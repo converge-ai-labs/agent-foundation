@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 import yaml
@@ -335,6 +336,35 @@ async def test_app_selection_is_independent_of_generic_root_and_child_selection(
     node = owners.resolver.resolve_agent(source, ThreadCompositionSelection.from_thread(thread))
     assert tuple(item.server_id for item in node.mcp_servers) == (("mcp-docs",) if keep_generic else ())
     assert all(not item.apps_enabled for item in node.mcp_servers)
+
+
+async def test_current_owner_resolves_latest_project_directories(apps) -> None:
+    operations, _ = apps
+    owners = operations.owners
+    original = await owners.store.threads.get("thread-1")
+    assert original is not None
+    await owners.store.threads.create(
+        thread_id="thread-follow",
+        configuration=ThreadConfiguration.model_validate(
+            original.configuration.model_dump() | {"working_directory_mode": "project"}
+        ),
+        initial_state=_initial(),
+    )
+    workspace = operations.configuration_root / "workspace"
+    with patch.object(owners.resolver, "resolve_agent", wraps=owners.resolver.resolve_agent) as resolve_agent:
+        assert (await owners.resolve("thread-follow")).recipe("mcp-docs").apps_enabled
+        assert resolve_agent.call_args.args[1].local_roots == (str(workspace),)
+
+        new_workspace = operations.configuration_root / "new-workspace"
+        new_workspace.mkdir()
+        path = operations.configuration_root / "projects/main.yaml"
+        project = yaml.safe_load(path.read_text())
+        project["roots"] = [{"path": str(new_workspace)}]
+        path.write_text(yaml.safe_dump(project))
+        await _accept(operations)
+
+        assert (await owners.resolve("thread-follow")).recipe("mcp-docs").apps_enabled
+        assert resolve_agent.call_args.args[1].local_roots == (str(new_workspace),)
 
 
 async def test_current_child_route_uses_current_parent_policy_and_never_historical_fallback(apps) -> None:

@@ -72,7 +72,7 @@ const nativeConfiguration = {
   ],
   default_environment: "remote",
   harness_plugin_ids: ["plugin-one"],
-} satisfies Schema<"ThreadConfiguration">;
+} satisfies Schema<"ResolvedThreadConfiguration">;
 
 function renderWithTransport(
   node: React.ReactNode,
@@ -203,7 +203,7 @@ it("removes only remote selections when an ACP chat already uses Full Control", 
     agent_source: { kind: "acp_agent", id: "acp-one" },
     default_model_id: null,
     environment_profile_id: "environment-native",
-  } satisfies Schema<"ThreadConfiguration">;
+  } satisfies Schema<"ResolvedThreadConfiguration">;
   const get = async (path: string) => ({
     data:
       path === "/api/selectors"
@@ -488,5 +488,138 @@ it("keeps previews mode-specific and requires a refreshed review after a conflic
       params: { path: { thread_id: "thread-one" } },
       body: { expected_version: 4, defaults_digest: "refreshed-digest" },
     },
+  );
+});
+
+it("previews destination directories and lets a user detach into Custom before saving", async () => {
+  const move = vi.fn(async () => ({
+    data: {
+      thread_id: "thread-one",
+      configuration: { ...nativeConfiguration, version: 4 },
+    },
+  }));
+  renderWithTransport(
+    <ThreadSelections
+      threadId="thread-one"
+      configuration={{
+        ...nativeConfiguration,
+        project_id: "project-a",
+        working_directory_mode: "project",
+      }}
+    />,
+    {
+      GET: vi.fn(async (path: string) => ({
+        data:
+          path === "/api/selectors"
+            ? selectors
+            : path === "/api/projects"
+              ? [
+                  {
+                    project_id: "project-a",
+                    name: "Source Project",
+                    roots: ["/workspace"],
+                  },
+                  {
+                    project_id: "project-b",
+                    name: "Target Project",
+                    roots: ["/target", "/other"],
+                  },
+                ]
+              : {},
+      })),
+      PATCH: move,
+    },
+  );
+  const user = userEvent.setup();
+  expect(screen.getByText("/workspace")).toBeTruthy();
+  expect(
+    screen.queryByRole("button", { name: "Edit local folders" }),
+  ).toBeNull();
+  await user.click(screen.getByRole("combobox", { name: "Project" }));
+  await user.click(
+    await screen.findByRole("option", { name: "Target Project" }),
+  );
+  expect(screen.getByText("/target")).toBeTruthy();
+  expect(screen.getByText("/other")).toBeTruthy();
+  expect(screen.queryByText("/workspace")).toBeNull();
+  await user.click(
+    screen.getByRole("combobox", { name: "Working directory source" }),
+  );
+  await user.click(screen.getByRole("option", { name: "Custom" }));
+  expect(
+    screen.getByRole("button", { name: "Edit local folders" }),
+  ).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Save for next run" }));
+  await waitFor(() =>
+    expect(move).toHaveBeenCalledWith(
+      "/api/threads/{thread_id}/configuration",
+      expect.objectContaining({
+        body: {
+          expected_version: 3,
+          patch: {
+            project_id: "project-b",
+            working_directory_mode: "custom",
+            local_roots: ["/target", "/other"],
+            environment_bindings: [],
+            default_environment: null,
+          },
+        },
+      }),
+    ),
+  );
+});
+
+it("keeps following the Coordinator when only the local mode changes", async () => {
+  const configuration = {
+    ...nativeConfiguration,
+    project_id: "project-a",
+    working_directory_mode: "coordinator" as const,
+  };
+  const save = vi.fn(async () => ({
+    data: {
+      thread_id: "worker",
+      configuration: {
+        ...configuration,
+        version: 4,
+        environment_profile_id: "environment-native",
+      },
+    },
+  }));
+  renderWithTransport(
+    <ThreadSelections
+      threadId="worker"
+      configuration={configuration}
+      coordinatorThreadId="owner"
+    />,
+    {
+      GET: vi.fn(async (path: string) => ({
+        data:
+          path === "/api/selectors"
+            ? selectors
+            : path.startsWith("/api/threads/")
+              ? { thread: { configuration } }
+              : [],
+      })),
+      PATCH: save,
+    },
+  );
+  const user = userEvent.setup();
+  expect(screen.getByText("Follow Coordinator")).toBeTruthy();
+  expect(
+    screen.queryByRole("button", { name: "Edit local folders" }),
+  ).toBeNull();
+  await user.click(screen.getByRole("combobox", { name: "Local mode" }));
+  await user.click(await screen.findByRole("option", { name: "Full Control" }));
+  await user.click(screen.getByRole("button", { name: "Save for next run" }));
+  await waitFor(() =>
+    expect(save).toHaveBeenCalledWith(
+      "/api/threads/{thread_id}/configuration",
+      expect.objectContaining({
+        body: {
+          expected_version: 3,
+          patch: { environment_profile_id: "environment-native" },
+        },
+      }),
+    ),
   );
 });

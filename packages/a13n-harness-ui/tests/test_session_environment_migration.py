@@ -65,7 +65,7 @@ def test_session_cutover_preserves_thread_and_converts_saved_policies(tmp_path):
             after = dict(connection.execute(text("SELECT * FROM thread_configuration")).mappings().one())
             converted = json.loads(after.pop("environment_bindings_json"))
             config.pop("environment_bindings_json")
-            assert after == config
+            assert after == {**config, "working_directory_mode": "legacy"}
             assert connection.execute(text("SELECT COUNT(*) FROM envd_session_binding")).scalar_one() == 0
         assert converted == [
             {**base, "session": {}},

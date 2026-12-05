@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, Literal, Self, TypedDict
 
 from a13n_harness import DeferredToolRequests, DeferredToolResume, HarnessState, SafeFailure
 from a13n_harness.environment.models import EnvironmentState
@@ -106,15 +106,36 @@ type AgentSource = (
 )
 
 
-class ThreadConfiguration(StoredContract):
+WorkingDirectoryMode = Literal["custom", "project", "coordinator"]
+DIRECTORY_FIELDS = frozenset({"local_roots", "environment_bindings", "default_environment"})
+
+
+class WorkingDirectoryValues(TypedDict):
+    local_roots: LocalRoots
+    environment_bindings: tuple[EnvironmentBindingSelection, ...]
+    default_environment: str | None
+
+
+class WorkingDirectories(StoredContract):
+    local_roots: LocalRoots = ()
+    environment_bindings: tuple[EnvironmentBindingSelection, ...] = Field(default=(), max_length=64)
+    default_environment: str | None = Field(default=None, min_length=1, max_length=63)
+
+    def directory_values(self) -> WorkingDirectoryValues:
+        return {
+            "local_roots": self.local_roots,
+            "environment_bindings": self.environment_bindings,
+            "default_environment": self.default_environment,
+        }
+
+
+class ResolvedThreadConfiguration(WorkingDirectories):
+    working_directory_mode: WorkingDirectoryMode = "custom"
     version: int = Field(ge=1)
     project_id: str | None = Field(default=None, min_length=1, max_length=128)
     agent_source: AgentSource
     default_model_id: str | None = Field(default=None, min_length=1, max_length=128)
-    local_roots: LocalRoots = ()
     environment_profile_id: str = Field(min_length=1, max_length=128)
-    environment_bindings: tuple[EnvironmentBindingSelection, ...] = Field(default=(), max_length=64)
-    default_environment: str | None = Field(default=None, min_length=1, max_length=63)
     harness_plugin_ids: tuple[str, ...] = ()
     environment_run_extension_ids: tuple[str, ...] = ()
     mcp_server_ids: tuple[str, ...] = ()
@@ -132,11 +153,27 @@ class ThreadConfiguration(StoredContract):
         return self
 
 
+class ThreadConfiguration(ResolvedThreadConfiguration):
+    """Persisted configuration head; following modes have no directory payload."""
+
+    @model_validator(mode="after")
+    def _working_directory_source(self) -> Self:
+        if self.working_directory_mode != "custom":
+            if self.project_id is None:
+                raise ValueError("Following working directories requires a Project")
+            if self.directory_values() != WorkingDirectories().directory_values():
+                raise ValueError("Following working directories cannot store a custom directory selection")
+            if self.agent_source.kind not in {"agent", "acp_agent"}:
+                raise ValueError("This Thread's working directories are managed by the Host")
+        return self
+
+
 class ThreadConfigurationPatch(StoredContract):
     """Patch whose ``model_fields_set`` distinguishes omitted axes."""
 
     project_id: str | None = None
     agent_source: AgentSource | None = None
+    working_directory_mode: WorkingDirectoryMode | None = None
     default_model_id: str | None = Field(default=None, min_length=1, max_length=128)
     local_roots: LocalRoots | None = None
     environment_profile_id: str | None = None
@@ -151,6 +188,8 @@ class ThreadConfigurationPatch(StoredContract):
         for name in self.model_fields_set:
             if name not in {"project_id", "default_model_id", "default_environment"} and getattr(self, name) is None:
                 raise ValueError(f"{name} cannot be null when supplied")
+        if self.working_directory_mode in {"project", "coordinator"} and self.model_fields_set & DIRECTORY_FIELDS:
+            raise ValueError("Choose either inherited or custom working directories")
         return self
 
     @property

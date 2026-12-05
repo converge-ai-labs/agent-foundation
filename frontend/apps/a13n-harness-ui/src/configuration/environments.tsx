@@ -45,6 +45,8 @@ export function EnvironmentsEditor({
   checkLocalReadiness = false,
   localAcp = false,
   defaultDirectoryActions,
+  readOnlyDirectories = false,
+  directoriesUnavailable = false,
   onChange,
 }: {
   value: EnvironmentSelection;
@@ -56,6 +58,8 @@ export function EnvironmentsEditor({
   checkLocalReadiness?: boolean;
   localAcp?: boolean;
   defaultDirectoryActions?: ReactNode;
+  readOnlyDirectories?: boolean;
+  directoriesUnavailable?: boolean;
   onChange: (patch: EnvironmentSelection) => void;
 }) {
   const { t } = useTranslation();
@@ -80,15 +84,17 @@ export function EnvironmentsEditor({
         className={styles.localEnvironment}
         aria-label={t("Local environment")}
       >
-        <LocalFolders
-          roots={roots}
-          allowEmpty={!requireWorkspace || !!bindings.length}
-          defaultIndex={roots.findIndex(
-            (_, index) => localAlias(index) === selected,
-          )}
-          readiness={readiness}
-          onChange={(next) => onChange(changeLocalRoots(value, next))}
-        />
+        {!readOnlyDirectories && (
+          <LocalFolders
+            roots={roots}
+            allowEmpty={!requireWorkspace || !!bindings.length}
+            defaultIndex={roots.findIndex(
+              (_, index) => localAlias(index) === selected,
+            )}
+            readiness={readiness}
+            onChange={(next) => onChange(changeLocalRoots(value, next))}
+          />
+        )}
         {localAcp ? (
           <SettingsRow
             label={t("Local mode")}
@@ -163,7 +169,15 @@ export function EnvironmentsEditor({
           </div>
         )}
       </section>
-      {localAcp ? (
+      {readOnlyDirectories ? (
+        directoriesUnavailable ? (
+          <p role="status" className="text-muted-foreground">
+            {t("Working directories unavailable")}
+          </p>
+        ) : (
+          <EnvironmentsSummary value={value} hideProfile />
+        )
+      ) : localAcp ? (
         <section
           className={styles.localEnvironment}
           aria-label={t("Remote environments")}
@@ -187,7 +201,7 @@ export function EnvironmentsEditor({
           }
         />
       )}
-      {localAcp && bindings.length > 0 && (
+      {!readOnlyDirectories && localAcp && bindings.length > 0 && (
         <div className={styles.remoteHeading}>
           <Button
             type="button"
@@ -211,7 +225,7 @@ export function EnvironmentsEditor({
           </Button>
         </div>
       )}
-      {(!localAcp || !bindings.length) && (
+      {!readOnlyDirectories && (!localAcp || !bindings.length) && (
         <DefaultWorkingDirectory
           value={value}
           allowUnsetDefault={allowUnsetDefault}
@@ -331,9 +345,11 @@ function LocalFolders({
 export function EnvironmentsSummary({
   value,
   profiles = [],
+  hideProfile = false,
 }: {
   value: EnvironmentSelection;
   profiles?: Schema<"ThreadSelectorCatalog">["environments"];
+  hideProfile?: boolean;
 }) {
   const { t } = useTranslation();
   const profile = profiles.find(
@@ -345,10 +361,11 @@ export function EnvironmentsSummary({
       <section className={styles.summaryEnvironment}>
         <p className="font-medium">{t("Local - Harness server")}</p>
         <p className="text-muted-foreground">
-          {profile?.name ?? value.environment_profile_id ?? t("Default mode")}
+          {!hideProfile &&
+            `${profile?.name ?? value.environment_profile_id ?? t("Default mode")} - `}
           {value.local_roots?.length
-            ? ` - ${directoryCount(value.local_roots.length)}`
-            : ` - ${t("Chat files only")}`}
+            ? directoryCount(value.local_roots.length)
+            : t("Chat files only")}
         </p>
         {(value.local_roots ?? []).map((path, index) => (
           <p key={path} className={styles.summaryPath}>

@@ -36,10 +36,10 @@ from a13n_harness_ui.model_fast import FastControl, apply_fast, fast_state
 from a13n_harness_ui.model_reasoning_mode import ReasoningModeControl, apply_reasoning_mode, reasoning_mode_state
 from a13n_harness_ui.model_thinking import ThinkingControl, apply_thinking, summarize_thinking
 from a13n_harness_ui.storage import (
-    ThreadConfiguration,
     ThreadConfigurationMutation,
     ThreadConfigurationPatch,
 )
+from a13n_harness_ui.storage.contracts import ResolvedThreadConfiguration
 from a13n_harness_ui.surfaces import (
     ExternalQuestionView,
     NewThreadDefaults,
@@ -169,7 +169,7 @@ class SessionBackend:
                 else None
             )
 
-    async def _draft_configuration(self) -> ThreadConfiguration:
+    async def _draft_configuration(self) -> ResolvedThreadConfiguration:
         projects = await self.app.cwd_project_ids(self.directory)
         # No exact match means ensure_session will create a new, empty-default Project.
         # Ambiguity remains an explicit error at creation rather than selecting a Project.
@@ -181,12 +181,35 @@ class SessionBackend:
             )
         )
 
+    async def working_directories_status(self) -> str:
+        if self.thread_id is not None:
+            selected = (await self.app.get_thread(self.thread_id)).thread.configuration
+            available = selected.working_directories_available
+        else:
+            try:
+                selected = await self._draft_configuration()
+            except ThreadError as exc:
+                if exc.code != "thread_agent_missing":
+                    raise
+                return "not selected"
+            available = True
+        mode = {"project": "following project", "coordinator": "following coordinator", "custom": "custom"}[
+            selected.working_directory_mode
+        ]
+        if not available:
+            return f"unavailable ({mode})"
+        directories = (
+            *selected.local_roots,
+            *(f"{binding.alias}: {binding.working_directory}" for binding in selected.environment_bindings),
+        )
+        return f"{', '.join(directories) or 'chat files only'} ({mode})"
+
     def _refresh_status(
         self,
         configuration: LoadedHarnessUiConfiguration,
         thread: ThreadSummary | None,
         *,
-        draft: ThreadConfiguration | None = None,
+        draft: ResolvedThreadConfiguration | None = None,
     ) -> bool:
         self.status.execution_status = (
             thread.last_execution.status if thread is not None and thread.last_execution is not None else None
@@ -555,11 +578,15 @@ class SessionBackend:
             project_id = await self.app.ensure_cwd_project(self.directory)
             source = await self.app.current_configuration()
             assert source is not None
-            patch = ThreadConfigurationPatch(
-                project_id=project_id,
-                local_roots=tuple(root.path for root in source.projects[project_id].roots),
-                default_environment="workspace",
-            )
+            if thread.configuration.working_directory_mode == "custom" and thread.configuration.environment_bindings:
+                patch = ThreadConfigurationPatch(
+                    project_id=project_id,
+                    working_directory_mode="custom",
+                    local_roots=tuple(root.path for root in source.projects[project_id].roots),
+                    default_environment="workspace",
+                )
+            else:
+                patch = ThreadConfigurationPatch(project_id=project_id, working_directory_mode="project")
         # Keep same-directory recovery available when the saved Agent was removed;
         # the user must be able to select a replacement with /agent first.
         if self.request.command is None and thread.configuration.agent_source.id in configuration.agents:

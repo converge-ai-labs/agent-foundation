@@ -7,6 +7,7 @@ import pytest
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.share_models import ShareCreate
+from a13n_harness_ui.storage import ThreadConfiguration
 from a13n_harness_ui.storage.database import short_session, transaction
 from a13n_harness_ui.storage.models import ShareGrantRecord
 from a13n_harness_ui.surfaces import NewThreadDefaults
@@ -20,10 +21,11 @@ pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 async def owned_child(app, root_id, *, title="Async child"):
     root = await app._store.threads.get(root_id)
     assert root is not None
+    selected = await app._threads.effective_configuration(root)
     return await app._store.threads.create(
         thread_id=f"thread_{uuid4().hex}",
         parent_thread_id=root_id,
-        configuration=root.configuration,
+        configuration=ThreadConfiguration.model_validate(selected.model_dump() | {"working_directory_mode": "custom"}),
         initial_state=root.initial_state,
         title=title,
     )

@@ -1,10 +1,11 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from a13n_harness import DeferredToolCall, DeferredToolRequests
 from a13n_harness_ui.surfaces import ApprovalRequestView
 from a13n_harness_ui.terminal_projection import TerminalProjectionService
+from a13n_harness_ui.thread_service import ThreadService
 from pydantic_ai.messages import ToolCallPart
 
 
@@ -31,6 +32,7 @@ async def test_approval_projection_preserves_omission_and_override_capabilities(
     projection = TerminalProjectionService(
         store=SimpleNamespace(threads=SimpleNamespace(get=AsyncMock(return_value=thread))),
         configurations=None,
+        thread_service=Mock(spec=ThreadService),
         threads=None,
         root_runs=SimpleNamespace(interaction_deadline=lambda _thread_id, _continuation_id: None),
         children=None,
@@ -87,6 +89,7 @@ async def test_external_and_question_projection_disclose_metadata_omissions(ques
     projection = TerminalProjectionService(
         store=SimpleNamespace(threads=SimpleNamespace(get=AsyncMock(return_value=thread))),
         configurations=None,
+        thread_service=Mock(spec=ThreadService),
         threads=None,
         root_runs=SimpleNamespace(interaction_deadline=lambda _thread_id, _continuation_id: None),
         children=None,
@@ -188,6 +191,7 @@ async def test_long_tool_names_survive_pending_and_decision_projection(proxy, ap
     projection = TerminalProjectionService(
         store=SimpleNamespace(threads=SimpleNamespace(get=AsyncMock(return_value=thread))),
         configurations=None,
+        thread_service=Mock(spec=ThreadService),
         threads=None,
         root_runs=SimpleNamespace(interaction_deadline=lambda _thread_id, _continuation_id: None),
         children=None,

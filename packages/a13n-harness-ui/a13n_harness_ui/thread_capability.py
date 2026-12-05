@@ -397,14 +397,19 @@ class ThreadToolController:
                 project_id=configuration.project_id,
                 agent_id=inherited_agent,
                 default_model_id=inherited_model_id,
-                local_roots=configuration.local_roots,
                 environment_profile_id=configuration.environment_profile_id,
-                environment_bindings=configuration.environment_bindings,
-                default_environment=configuration.default_environment,
                 harness_plugin_ids=configuration.harness_plugin_ids,
                 environment_run_extension_ids=configuration.environment_run_extension_ids,
                 mcp_server_ids=configuration.mcp_server_ids,
             )
+            if not worker and configuration.working_directory_mode == "custom":
+                defaults = defaults.model_copy(
+                    update={
+                        "local_roots": configuration.local_roots,
+                        "environment_bindings": configuration.environment_bindings,
+                        "default_environment": configuration.default_environment,
+                    }
+                )
         else:
             # Explicit selections (including agent_creation.default_agent) use normal Project/Agent defaults,
             # not the source's MCP or tool selection.

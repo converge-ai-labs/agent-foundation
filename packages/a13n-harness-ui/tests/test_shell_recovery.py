@@ -379,10 +379,11 @@ async def test_binding_owner_excludes_other_apps_but_shares_local_borrowers(tmp_
             async with asyncio.timeout(10):
                 while not (await owner.device_info(recipe.id)).available:
                     await asyncio.sleep(0.02)
-            from a13n_harness_ui.root_execution import _selection
 
+            source = await owner.current_configuration()
+            assert source is not None
             published = await owner._root_runs._executor._compositions.publish(
-                await owner.current_configuration(), _selection(await owner._threads.get(thread.thread_id))
+                source, await owner._root_runs._executor._selection(await owner._threads.get(thread.thread_id), source)
             )
             composition = await service.admit(
                 published.value.model_copy(

@@ -629,6 +629,7 @@ export function Composer({
   worktreeAvailable = false,
   acpCommands,
   skillDefaults,
+  skillCoordinator,
   prepareThread,
   queuedInput,
   coordinator,
@@ -676,6 +677,7 @@ export function Composer({
   worktreeAvailable?: boolean;
   acpCommands?: Schema<"AcpCommand">[];
   skillDefaults?: Schema<"NewThreadDefaults">;
+  skillCoordinator?: { id: string; configurationVersion?: number };
   prepareThread?: (coordinator: boolean) => Promise<void>;
   queuedInput?: { pending: boolean; locked: boolean; submit: () => void };
   coordinator?: {
@@ -854,6 +856,7 @@ export function Composer({
     local,
     externalAgent,
     skillDefaults,
+    skillCoordinator,
     draft.environment,
     activity.receipt_id,
     coordinatorActive || previewCoordinator,
@@ -865,9 +868,15 @@ export function Composer({
         local
           ? result(
               transport.client.POST("/api/threads/skills-preview", {
-                ...(previewCoordinator
-                  ? { params: { query: { coordinator: true } } }
-                  : {}),
+                ...(skillCoordinator
+                  ? {
+                      params: {
+                        query: { coordinator_thread_id: skillCoordinator.id },
+                      },
+                    }
+                  : previewCoordinator
+                    ? { params: { query: { coordinator: true } } }
+                    : {}),
                 body: {
                   ...skillDefaults,
                   ...draft.environment,

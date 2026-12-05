@@ -16,7 +16,10 @@ import {
   EnvironmentsEditor,
   invalidEnvironments,
 } from "../configuration/environments";
-import { environmentSummary } from "../configuration/environment-selection";
+import {
+  environmentSummary,
+  type EnvironmentSelection,
+} from "../configuration/environment-selection";
 import styles from "./new-conversation.module.css";
 import panelStyles from "./composer-settings.module.css";
 import {
@@ -40,13 +43,16 @@ export function RunEnvironments({
 }: {
   catalog?: Schema<"ThreadSelectorCatalog">;
   configuration?:
-    Schema<"ThreadConfigurationView"> | Schema<"ThreadConfiguration">;
+    Schema<"ThreadConfigurationView"> | Schema<"ResolvedThreadConfiguration">;
   value?: Schema<"EnvironmentSelectionPatch">;
   onChange: (value: Schema<"EnvironmentSelectionPatch"> | undefined) => void;
   disabled: boolean;
 }) {
   const { t } = useTranslation();
-  const [editing, setEditing] = useState<Schema<"EnvironmentSelectionPatch">>();
+  const [editing, setEditing] = useState<{
+    initial: EnvironmentSelection;
+    selection: EnvironmentSelection;
+  }>();
   useTaskOptionsDialog(editing !== undefined);
   const roots = value?.local_roots ?? configuration?.local_roots ?? [];
   const bindings =
@@ -59,14 +65,16 @@ export function RunEnvironments({
     local_roots: roots,
     environment_bindings: bindings,
   });
-  const invalid = editing ? invalidEnvironments(editing) : false;
-  const beginEditing = () =>
-    setEditing({
+  const invalid = editing ? invalidEnvironments(editing.selection) : false;
+  const beginEditing = () => {
+    const initial = {
       ...value,
       local_roots: roots,
       environment_bindings: bindings,
       default_environment: workingDefault ?? null,
-    });
+    };
+    setEditing({ initial, selection: initial });
+  };
   const closeEditor = () => {
     setEditing(undefined);
   };
@@ -95,7 +103,28 @@ export function RunEnvironments({
           disabled={disabled || invalid || !editing}
           onClick={() => {
             if (!editing || disabled) return;
-            onChange(editing);
+            const { initial, selection } = editing;
+            const next = { ...value };
+            if (
+              initial.environment_profile_id !==
+              selection.environment_profile_id
+            )
+              next.environment_profile_id = selection.environment_profile_id;
+            if (initial.default_environment !== selection.default_environment)
+              next.default_environment = selection.default_environment;
+            if (
+              JSON.stringify(initial.local_roots) !==
+              JSON.stringify(selection.local_roots)
+            )
+              next.local_roots = selection.local_roots;
+            if (
+              JSON.stringify(initial.environment_bindings) !==
+              JSON.stringify(selection.environment_bindings)
+            )
+              next.environment_bindings = selection.environment_bindings;
+            if (next.environment_profile_id === undefined)
+              delete next.environment_profile_id;
+            onChange(Object.keys(next).length ? next : undefined);
             closeEditor();
           }}
         >
@@ -106,11 +135,19 @@ export function RunEnvironments({
   );
   const content = editing && (
     <EnvironmentsEditor
-      value={editing}
+      value={editing.selection}
       profiles={catalog?.environments}
       inheritedProfile={configuration?.environment_profile_id}
       inheritLabel={t("Use chat default")}
-      onChange={(patch) => setEditing({ ...editing, ...patch })}
+      onChange={(patch) =>
+        setEditing(
+          (current) =>
+            current && {
+              ...current,
+              selection: { ...current.selection, ...patch },
+            },
+        )
+      }
     />
   );
   return (

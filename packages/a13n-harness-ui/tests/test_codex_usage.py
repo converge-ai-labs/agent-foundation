@@ -154,7 +154,9 @@ async def test_uncertain_reset_survives_cancel_and_retries_same_identity(error: 
     app = SimpleNamespace(codex_usage=AsyncMock(return_value=usage), redeem_codex_reset=AsyncMock(side_effect=error))
     with create_pipe_input(), create_app_session(output=DummyOutput()):
         shell = CliShell(CliRequest())
-        shell.backend = SimpleNamespace(app=app, cancel=AsyncMock())
+        shell.backend = SimpleNamespace(
+            app=app, working_directories_status=AsyncMock(return_value="not selected"), cancel=AsyncMock()
+        )
         await choose_codex_reset(shell, account_id="acct-work")
         await shell.menu_answer("credit-1")
         assert shell.selection.cursor == -1  # no implicit consent
@@ -184,7 +186,9 @@ async def test_confirmed_redemption_refresh_error_cannot_reopen_mutation() -> No
     )
     with create_pipe_input(), create_app_session(output=DummyOutput()):
         shell = CliShell(CliRequest())
-        shell.backend = SimpleNamespace(app=app, cancel=AsyncMock())
+        shell.backend = SimpleNamespace(
+            app=app, working_directories_status=AsyncMock(return_value="not selected"), cancel=AsyncMock()
+        )
         await choose_codex_reset(shell, account_id="acct-work")
         await shell.menu_answer("credit-1")
         await shell.menu_answer("yes")
@@ -224,7 +228,7 @@ async def test_status_usage_is_nonmodal_even_with_pending_redemption(pending, cr
     app = SimpleNamespace(subscriptions=AsyncMock(return_value=catalog), redeem_codex_reset=AsyncMock())
     with create_pipe_input(), create_app_session(output=DummyOutput()):
         shell = CliShell(CliRequest())
-        shell.backend = SimpleNamespace(app=app)
+        shell.backend = SimpleNamespace(app=app, working_directories_status=AsyncMock(return_value="not selected"))
         shell.status.model = "openai-codex:fixture"
         shell.composer.text = "keep this draft"
         if pending:
@@ -362,7 +366,7 @@ async def test_account_picker_targets_selected_native_identity(action):
     )
     with create_pipe_input(), create_app_session(output=DummyOutput()):
         shell = CliShell(CliRequest())
-        shell.backend = SimpleNamespace(app=app)
+        shell.backend = SimpleNamespace(app=app, working_directories_status=AsyncMock(return_value="not selected"))
         try:
             await choose_subscription_account(shell, reset=action == "reset")
             await shell.menu_answer("acct-work")

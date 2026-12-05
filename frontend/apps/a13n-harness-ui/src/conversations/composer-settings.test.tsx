@@ -85,7 +85,7 @@ const configuration = {
   environment_bindings: [],
   default_environment: "workspace",
   environment_profile_id: "native",
-} as unknown as Schema<"ThreadConfiguration">;
+} as unknown as Schema<"ResolvedThreadConfiguration">;
 const get = vi.fn(async () => ({ data: [] }));
 const post = vi.fn();
 const transport = { client: { GET: get, POST: post } } as unknown as Transport;

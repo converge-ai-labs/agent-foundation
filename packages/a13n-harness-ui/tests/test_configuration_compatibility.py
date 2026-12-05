@@ -599,17 +599,8 @@ async def test_unavailable_project_is_local_to_selected_run_and_history_survives
         source = await app.current_configuration()
         assert source is not None
         assert "project-dormant" in source.projects
-        selection = ThreadCompositionSelection(
-            thread_id=stored.thread_id,
-            version=stored.configuration.version,
-            project_id=stored.configuration.project_id,
-            local_roots=stored.configuration.local_roots,
-            agent_source_kind=stored.configuration.agent_source.kind,
-            agent_source_id=stored.configuration.agent_source.id,
-            environment_profile_id=stored.configuration.environment_profile_id,
-            harness_plugin_ids=stored.configuration.harness_plugin_ids,
-            environment_run_extension_ids=stored.configuration.environment_run_extension_ids,
-            mcp_server_ids=stored.configuration.mcp_server_ids,
+        selection = ThreadCompositionSelection.from_configuration(
+            stored.thread_id, await app._threads.effective_configuration(stored, generation=source)
         )
         executor = app._root_runs._executor
         published = await executor._compositions.publish(source, selection)

@@ -14,8 +14,10 @@ from a13n_harness_ui.extensions import HarnessUiExtensionCatalog
 from a13n_harness_ui.interactive.backend import SessionBackend
 from a13n_harness_ui.interactive.rendering import Status, StreamRenderer
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+from a13n_harness_ui.storage import ThreadConfigurationMutation, ThreadConfigurationPatch
 from pydantic_ai.models.function import FunctionModel
 
+from .test_device_configuration import binding, device
 from .test_interactive import (
     _configure_api_reasoning_model,
     _retained_history,
@@ -27,10 +29,15 @@ pytestmark = pytest.mark.usefixtures("migrated_databases")
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("custom_remote", [False, True])
 async def test_cross_directory_resume_reassigns_thread_without_retargeting_projects(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, custom_remote: bool
 ) -> None:
     path = await _seed(tmp_path, monkeypatch)
+    if custom_remote:
+        directory = path.parent / "devices"
+        directory.mkdir()
+        (directory / "build.yaml").write_text(device().model_dump_json())
     nested = tmp_path / "nested"
     nested.mkdir()
     async with open_harness_ui_app(
@@ -45,17 +52,33 @@ async def test_cross_directory_resume_reassigns_thread_without_retargeting_proje
         assert configuration.projects[first].roots[0].path == str(nested)
         backend = SessionBackend(app, CliRequest(), nested, Status())
         thread_id = await backend.ensure_session()
+        if custom_remote:
+            await app.update_thread_configuration(
+                thread_id=thread_id,
+                mutation=ThreadConfigurationMutation(
+                    expected_version=1,
+                    patch=ThreadConfigurationPatch(environment_bindings=(binding(),), default_environment="build"),
+                ),
+            )
+            same = SessionBackend(app, CliRequest(thread_id=thread_id), nested, Status())
+            assert await same.initialize()
+            assert (await same.working_directories_status()).endswith("(custom)")
+            assert (await app.get_thread(thread_id)).thread.configuration.default_environment == "build"
         before = await app.get_thread(thread_id)
         other = SessionBackend(app, CliRequest(thread_id=thread_id), tmp_path, Status())
         assert await other.initialize()
         after = await app.get_thread(thread_id)
         assert after.thread.configuration.project_id == "project-local"
+        assert after.thread.configuration.local_roots == (str(tmp_path),)
+        assert after.thread.configuration.working_directory_mode == ("custom" if custom_remote else "project")
+        if custom_remote:
+            assert after.thread.configuration.default_environment == "workspace"
         assert after.thread.configuration.version == before.thread.configuration.version + 1
         assert after.thread.configuration.model_dump(
-            exclude={"project_id", "version", "local_roots", "default_environment"}
+            exclude={"project_id", "version", "local_roots", "default_environment", "working_directories_available"}
         ) == (
             before.thread.configuration.model_dump(
-                exclude={"project_id", "version", "local_roots", "default_environment"}
+                exclude={"project_id", "version", "local_roots", "default_environment", "working_directories_available"}
             )
         )
         assert after.continuation_id == before.continuation_id
@@ -151,10 +174,10 @@ async def test_resume_creates_cwd_project_and_preserves_history_across_restart(
         assert project_id not in (None, "project-local")
         assert after.thread.configuration.version == before.thread.configuration.version + 1
         assert after.thread.configuration.model_dump(
-            exclude={"project_id", "version", "local_roots", "default_environment"}
+            exclude={"project_id", "version", "local_roots", "default_environment", "working_directories_available"}
         ) == (
             before.thread.configuration.model_dump(
-                exclude={"project_id", "version", "local_roots", "default_environment"}
+                exclude={"project_id", "version", "local_roots", "default_environment", "working_directories_available"}
             )
         )
         assert after.continuation_id == before.continuation_id
@@ -277,7 +300,7 @@ async def test_cli_reuses_and_resumes_projects_after_adding_roots(
         fresh_id = await fresh.ensure_session()
         assert (await app.get_thread(fresh_id)).thread.configuration.project_id == project_id
         assert (await app.get_thread(fresh_id)).thread.configuration.local_roots == (str(directory), str(extra))
-        assert (await app.get_thread(thread_id)).thread.configuration.local_roots == (str(directory),)
+        assert (await app.get_thread(thread_id)).thread.configuration.local_roots == (str(directory), str(extra))
         assert project_file.read_bytes() == source_bytes
 
 

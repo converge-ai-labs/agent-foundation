@@ -2723,6 +2723,7 @@ class CliShell:
         elif name == "status":
             tokens = f"{self.status.context_tokens:,}" if self.status.context_tokens is not None else "unknown"
             window = f"{self.status.context_window:,}" if self.status.context_window else "unknown"
+            directories = "not selected" if self.backend is None else await self.backend.working_directories_status()
             self.emit(
                 "Status · "
                 + self.status.state.capitalize()
@@ -2739,7 +2740,7 @@ class CliShell:
                 + f"Context      {tokens} / {window} tokens\n"
                 + f"Cache rate   {self.status.cache_rate_text}\n"
                 + f"Cache read   {self.status.cache_read_text}\nCache write  {self.status.cache_write_text}\n"
-                + f"Environment  {self.status.environment}\nWorkspace    {self.directory}\n"
+                + f"Environment  {self.status.environment}\nWorking dirs {directories}\nInvoked from {self.directory}\n"
                 + f"Session      {self.status.session_id or '(new)'}\nDisplay      {self.status.mode}",
                 kind="info",
             )

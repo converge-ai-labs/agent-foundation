@@ -39,7 +39,8 @@ async def test_new_child_admits_only_its_own_local_envd_grants(tmp_path, legacy)
         parent_thread = await app.create_thread(defaults=NewThreadDefaults(agent_id="agent-main"))
         stored = await app._store.threads.get(parent_thread.thread_id)
         assert stored is not None
-        selection = ThreadCompositionSelection.from_thread(stored)
+        configuration = await app._threads.effective_configuration(stored, generation=source)
+        selection = ThreadCompositionSelection.from_thread(stored, configuration=configuration)
         from dataclasses import replace
 
         selection = replace(selection, environment_profile_id="environment-sandbox")

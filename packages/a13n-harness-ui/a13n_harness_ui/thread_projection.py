@@ -48,6 +48,7 @@ from a13n_harness_ui.acp_sessions import AcpOption, AcpSessions, AcpSessionState
 from a13n_harness_ui.background_input import ACTIVITY_SOURCES
 from a13n_harness_ui.composition import CompositionAcceptanceService
 from a13n_harness_ui.composition.models import ResolvedAcpNode, ResolvedRunComposition
+from a13n_harness_ui.configuration.models import LoadedHarnessUiConfiguration
 from a13n_harness_ui.conversation import (
     TRANSCRIPT_PREFIX_LIMIT,
     TRANSCRIPT_TEXT_LIMIT,
@@ -67,10 +68,14 @@ from a13n_harness_ui.storage import (
     StoredChildCheckpoint,
     StoredThreadInitialState,
     Thread,
-    ThreadConfiguration,
 )
 from a13n_harness_ui.storage.continuations import ContinuationPayload
-from a13n_harness_ui.storage.contracts import ChildExecutionHead, Coordinator
+from a13n_harness_ui.storage.contracts import (
+    ChildExecutionHead,
+    Coordinator,
+    ResolvedThreadConfiguration,
+    ThreadConfiguration,
+)
 from a13n_harness_ui.storage.display import read_display_windows
 from a13n_harness_ui.storage.inspection import InspectionData, InspectionHeader, InspectionTurn
 from a13n_harness_ui.surfaces import (
@@ -99,6 +104,7 @@ from a13n_harness_ui.surfaces import (
 from a13n_harness_ui.thread_files import ThreadFiles
 from a13n_harness_ui.tool_evidence import applied_edit
 from a13n_harness_ui.tool_images import tool_image_unavailable, tool_images
+from a13n_harness_ui.working_directories import resolve_working_directories
 
 _MAX_CURSOR_BYTES = 3072
 _MAX_JSON_BYTES = 64 * 1024
@@ -224,7 +230,13 @@ class ThreadProjectionService:
 
     async def get_thread(self, thread_id: str) -> ThreadSummary:
         thread, owner, coordinator, worker_count = await self._required_thread_with_roles(thread_id)
-        return await self._summary(thread, owner=owner, coordinator=coordinator, worker_count=worker_count)
+        return await self._summary(
+            thread,
+            configuration=await self._single_configuration(thread, owner),
+            owner=owner,
+            coordinator=coordinator,
+            worker_count=worker_count,
+        )
 
     async def list_threads(self, **filters: Unpack[_ThreadFilters]) -> ThreadPage:
         page = await self.list_thread_records(**filters)
@@ -388,10 +400,25 @@ class ThreadProjectionService:
         thread_ids = tuple(item.thread_id for item in records)
         activities = {} if self._root_activities is None else await self._root_activities(thread_ids)
         owners, coordinators, worker_counts = await self._store.threads.roles(thread_ids)
+        source = (
+            await self._configurations.current()
+            if any(item.configuration.working_directory_mode != "custom" for item in records)
+            else None
+        )
+        owner_configurations = await self._store.threads.configurations_for(
+            {
+                owners[item.thread_id]
+                for item in records
+                if item.configuration.working_directory_mode == "coordinator" and item.thread_id in owners
+            }
+        )
         return tuple(
             [
                 await self._summary(
                     item,
+                    configuration=_effective_view(
+                        item.configuration, source, owner_configurations.get(owners.get(item.thread_id, ""))
+                    ),
                     activity=activities.get(item.thread_id),
                     owner=owners.get(item.thread_id),
                     coordinator=coordinators.get(item.thread_id),
@@ -405,7 +432,13 @@ class ThreadProjectionService:
         from a13n_harness_ui.bot_models import BOT_THREAD_ID
 
         thread, owner, coordinator, worker_count = await self._required_thread_with_roles(thread_id)
-        summary = await self._summary(thread, owner=owner, coordinator=coordinator, worker_count=worker_count)
+        summary = await self._summary(
+            thread,
+            configuration=await self._single_configuration(thread, owner),
+            owner=owner,
+            coordinator=coordinator,
+            worker_count=worker_count,
+        )
         continuation_id = None
         requests: tuple[DeferredRequestView, ...] = ()
         if thread.parent_thread_id is not None:
@@ -442,13 +475,16 @@ class ThreadProjectionService:
             continuation_id=continuation_id,
             deferred_requests=requests,
             available_actions=() if thread.memory_scope is not None else tuple(actions),
-            model_display=await self._acp_model_display(thread)
+            model_display=await self._acp_model_display(thread, summary.configuration)
             if thread.configuration.agent_source.kind == "acp_agent"
             else None,
         )
 
-    async def _acp_model_display(self, thread: Thread) -> ThreadModelDisplay:
-        configuration = thread.configuration
+    async def _acp_model_display(
+        self, thread: Thread, configuration: ThreadConfigurationView
+    ) -> ThreadModelDisplay | None:
+        if not configuration.working_directories_available:
+            return None
         agent_id = configuration.agent_source.id
         source = await self._configurations.current()
         resource = source.acp_agents.get(agent_id) if source is not None else None
@@ -755,10 +791,22 @@ class ThreadProjectionService:
             raise ThreadError("Thread does not exist.", code="thread_missing")
         return result
 
+    async def _single_configuration(self, thread: Thread, owner: str | None) -> ThreadConfigurationView:
+        configuration = thread.configuration
+        if configuration.working_directory_mode == "custom":
+            return _configuration(configuration)
+        owners = (
+            await self._store.threads.configurations_for({owner})
+            if owner is not None and configuration.working_directory_mode == "coordinator"
+            else {}
+        )
+        return _effective_view(configuration, await self._configurations.current(), owners.get(owner or ""))
+
     async def _summary(
         self,
         thread: Thread,
         *,
+        configuration: ThreadConfigurationView,
         activity: RootActivityView | None = None,
         owner: str | None,
         coordinator: Coordinator | None,
@@ -812,7 +860,7 @@ class ThreadProjectionService:
             pinned_at=thread.pinned_at,
             unread=False if owner is not None else thread.unread,
             read_state_version=thread.read_state_version,
-            configuration=_configuration(thread.configuration),
+            configuration=configuration,
             continuation_state="initial" if thread.continuation is None else "selected",
             root_activity=activity,
             completion=thread.completion,
@@ -1298,12 +1346,24 @@ def _acp_option_label(option: AcpOption | None) -> str | None:
     return next((_nonblank(choice.name) or value for choice in option.choices if choice.value == value), value)
 
 
-def _configuration(value: ThreadConfiguration) -> ThreadConfigurationView:
+def _effective_view(
+    configuration: ThreadConfiguration,
+    source: LoadedHarnessUiConfiguration | None,
+    owner: ThreadConfiguration | None,
+) -> ThreadConfigurationView:
+    try:
+        return _configuration(resolve_working_directories(configuration, source, owner=owner))
+    except ThreadError:
+        return _configuration(configuration).model_copy(update={"working_directories_available": False})
+
+
+def _configuration(value: ResolvedThreadConfiguration) -> ThreadConfigurationView:
     return ThreadConfigurationView(
         version=value.version,
         project_id=value.project_id,
         agent_source=AgentSourceView.from_stored(value.agent_source),
         default_model_id=value.default_model_id,
+        working_directory_mode=value.working_directory_mode,
         local_roots=value.local_roots,
         environment_profile_id=value.environment_profile_id,
         environment_bindings=value.environment_bindings,

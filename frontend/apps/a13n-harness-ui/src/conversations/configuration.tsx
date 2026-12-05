@@ -7,6 +7,7 @@ import { Link } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { applyThreadMutation } from "./thread-updates";
 import { refreshThread } from "./refresh";
+import { useThread } from "./queries";
 import { refreshActivity } from "./activity-updates";
 import { Button, Checkbox, ModalFrame, SegmentedControl } from "a13n-ui";
 import {
@@ -28,14 +29,24 @@ import {
 import { incompatibleAcpEnvironment } from "../configuration/environment-selection";
 import styles from "./conversation.module.css";
 
+function useDirectoryModeLabels() {
+  const { t } = useTranslation();
+  return {
+    custom: t("Custom"),
+    project: t("Follow Project"),
+    coordinator: t("Follow Coordinator"),
+  };
+}
+
 function ConfigurationSummary({
   configuration,
   changed,
 }: {
-  configuration: Schema<"ThreadConfiguration">;
+  configuration: Schema<"ResolvedThreadConfiguration">;
   changed?: readonly string[];
 }) {
   const { t } = useTranslation();
+  const modes = useDirectoryModeLabels();
   const { data: catalog } = useSelectors();
   const acp = configuration.agent_source.kind === "acp_agent";
   const show = (...fields: string[]) =>
@@ -88,6 +99,7 @@ function ConfigurationSummary({
         </div>
       )}
       {show(
+        "working_directory_mode",
         "local_roots",
         "environment_profile_id",
         "environment_bindings",
@@ -96,6 +108,7 @@ function ConfigurationSummary({
         <div className={styles.detailLongRow}>
           <dt>{t("Environments")}</dt>
           <dd>
+            <p>{modes[configuration.working_directory_mode ?? "custom"]}</p>
             <EnvironmentsSummary
               value={configuration}
               profiles={catalog?.environments}
@@ -248,6 +261,8 @@ export function ConversationConfiguration({
                   actionsContainer={actionsContainer}
                   onEditsChange={setSelectionEdits}
                   configuration={data.next_run.configuration}
+                  coordinatorThreadId={data.coordinator_thread_id}
+                  directoriesAvailable={data.working_directories_available}
                 />
               )}
             </section>
@@ -552,12 +567,16 @@ function ProjectDefaultsDialog({
 export function ThreadSelections({
   threadId,
   configuration: current,
+  coordinatorThreadId,
+  directoriesAvailable = true,
   embedded = false,
   actionsContainer,
   onEditsChange,
 }: {
   threadId: string;
-  configuration: Schema<"ThreadConfiguration">;
+  configuration: Schema<"ResolvedThreadConfiguration">;
+  coordinatorThreadId?: string | null;
+  directoriesAvailable?: boolean;
   embedded?: boolean;
   actionsContainer?: HTMLElement | null;
   onEditsChange?: (dirty: boolean) => void;
@@ -568,11 +587,11 @@ export function ThreadSelections({
   const queries = useQueryClient();
   const selectors = useSelectors();
   const projects = useProjects();
-  const [saved, setSaved] = useState<Schema<"ThreadConfiguration"> | null>(
-    null,
-  );
+  const [saved, setSaved] =
+    useState<Schema<"ResolvedThreadConfiguration"> | null>(null);
   const latest = saved && saved.version > current.version ? saved : current;
-  const [base, setBase] = useState<Schema<"ThreadConfiguration"> | null>(null);
+  const [base, setBase] =
+    useState<Schema<"ResolvedThreadConfiguration"> | null>(null);
   const configuration = base ?? latest;
   const [patch, updatePatch] = useState<Schema<"ThreadConfigurationPatch">>({});
   const agentId = patch.agent_id ?? configuration.agent_source.id;
@@ -584,7 +603,60 @@ export function ThreadSelections({
       (agentId === configuration.agent_source.id
         ? configuration.agent_source.kind
         : undefined)) === "acp_agent";
-  const environments = { ...configuration, ...patch };
+  const modes = useDirectoryModeLabels();
+  const projectId =
+    patch.project_id === undefined
+      ? configuration.project_id
+      : patch.project_id;
+  const clearingFollowedProject =
+    patch.project_id === null &&
+    configuration.working_directory_mode === "project";
+  const mode =
+    patch.working_directory_mode ??
+    (clearingFollowedProject
+      ? "custom"
+      : configuration.working_directory_mode) ??
+    "custom";
+  const project = projects.data?.find((item) => item.project_id === projectId);
+  const owner = useThread(
+    mode === "coordinator" && latest.working_directory_mode !== "coordinator"
+      ? (coordinatorThreadId ?? "")
+      : "",
+  );
+  const ownerConfiguration = owner.data?.thread.configuration;
+  const projectDirectories = {
+    local_roots: project?.roots ?? [],
+    environment_bindings: project?.defaults?.environment_bindings ?? [],
+    default_environment: project?.defaults?.default_environment ?? null,
+  };
+  const currentMode = latest.working_directory_mode ?? "custom";
+  const followsCurrent =
+    mode === currentMode && projectId === latest.project_id;
+  const directories =
+    mode === "custom"
+      ? clearingFollowedProject
+        ? projectDirectories
+        : configuration
+      : followsCurrent
+        ? latest
+        : mode === "project"
+          ? projectDirectories
+          : ownerConfiguration;
+  const unavailable =
+    mode !== "custom" &&
+    (followsCurrent
+      ? !directoriesAvailable
+      : mode === "project"
+        ? !project
+        : !ownerConfiguration ||
+          ownerConfiguration.working_directories_available === false);
+  const environments = {
+    ...configuration,
+    ...directories,
+    ...patch,
+    environment_profile_id:
+      patch.environment_profile_id ?? configuration.environment_profile_id,
+  };
   const selection = { ...patch };
   if (acp) {
     delete selection.default_model_id;
@@ -593,6 +665,46 @@ export function ThreadSelections({
   const setPatch = (next: Schema<"ThreadConfigurationPatch">) => {
     setBase(Object.keys(next).length ? configuration : null);
     updatePatch(next);
+  };
+  const withoutDirectories = () => {
+    const next = { ...patch };
+    delete next.local_roots;
+    delete next.environment_bindings;
+    delete next.default_environment;
+    return next;
+  };
+  const chooseProject = (value: string) => {
+    const next = withoutDirectories();
+    if (value === (configuration.project_id ?? "")) {
+      delete next.project_id;
+      delete next.working_directory_mode;
+    } else {
+      next.project_id = value || null;
+      if (value) next.working_directory_mode = "project";
+      else delete next.working_directory_mode;
+    }
+    setPatch(next);
+  };
+  const chooseDirectoryMode = (value: string) => {
+    const next = withoutDirectories();
+    if (value === "custom") {
+      if (mode === "custom") return;
+      next.working_directory_mode = "custom";
+      if (!followsCurrent || unavailable) {
+        next.local_roots = unavailable ? [] : (environments.local_roots ?? []);
+        next.environment_bindings = unavailable
+          ? []
+          : (environments.environment_bindings ?? []);
+        next.default_environment = unavailable
+          ? null
+          : (environments.default_environment ?? null);
+      }
+    } else if (value === "project" || value === "coordinator") {
+      if (value === currentMode && projectId === latest.project_id)
+        delete next.working_directory_mode;
+      else next.working_directory_mode = value;
+    }
+    setPatch(next);
   };
   const dirty = Object.keys(patch).length > 0;
   useEffect(() => onEditsChange?.(dirty), [onEditsChange, dirty]);
@@ -652,6 +764,7 @@ export function ThreadSelections({
             !Object.keys(selection).length ||
             mutation.isError ||
             stale ||
+            unavailable ||
             invalidEnvironments(environments) ||
             (acp && incompatibleAcpEnvironment(environments))
           }
@@ -667,14 +780,9 @@ export function ThreadSelections({
       <SettingsSection title={t("Agent & model")}>
         <ChoiceField
           label={t("Project")}
-          value={
-            patch.project_id === undefined
-              ? (configuration.project_id ?? "")
-              : (patch.project_id ?? "")
-          }
-          onValueChange={(value) =>
-            setPatch({ ...patch, project_id: value || null })
-          }
+          value={projectId ?? ""}
+          disabled={!!coordinatorThreadId}
+          onValueChange={chooseProject}
           options={[
             { value: "", label: t("Without a project") },
             ...(projects.data ?? []).map((project) => ({
@@ -735,21 +843,48 @@ export function ThreadSelections({
           />
         )}
       </SettingsSection>
-      {patch.project_id !== undefined && (
-        <p className={styles.settingsHint}>
-          {t("Moving a chat to a Project keeps its settings.")}
-        </p>
-      )}
       <SettingsSection title={t("Environments")}>
+        <ChoiceField
+          label={t("Working directory source")}
+          value={mode}
+          onValueChange={chooseDirectoryMode}
+          options={[
+            ...(projectId ? [{ value: "project", label: modes.project }] : []),
+            ...(coordinatorThreadId
+              ? [{ value: "coordinator", label: modes.coordinator }]
+              : []),
+            { value: "custom", label: modes.custom },
+          ]}
+        />
         <div className={layout.fieldGroup}>
           <EnvironmentsEditor
             value={environments}
             localAcp={acp}
+            readOnlyDirectories={mode !== "custom"}
+            directoriesUnavailable={unavailable}
             profiles={selectors.data?.environments}
             inheritedProfile={configuration.environment_profile_id}
             inheritLabel={t("Keep chat local mode")}
-            onChange={(environments) => setPatch({ ...patch, ...environments })}
+            onChange={(environments) => {
+              const next = { ...patch, ...environments };
+              if (
+                next.environment_profile_id === undefined ||
+                next.environment_profile_id ===
+                  configuration.environment_profile_id
+              )
+                delete next.environment_profile_id;
+              setPatch(next);
+            }}
           />
+          {acp &&
+            mode !== "custom" &&
+            !!environments.environment_bindings?.length && (
+              <p className={styles.settingsHint}>
+                {t(
+                  "ACP agents cannot use remote working directories. Choose Custom to edit them.",
+                )}
+              </p>
+            )}
         </div>
       </SettingsSection>
       <section className={styles.connectionSelections}>

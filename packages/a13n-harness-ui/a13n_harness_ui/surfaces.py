@@ -27,9 +27,16 @@ from a13n_harness_ui.model_controls import ModelControlSelection
 from a13n_harness_ui.model_fast import FastControl, FastState
 from a13n_harness_ui.model_reasoning_mode import ReasoningModeControl
 from a13n_harness_ui.model_thinking import ThinkingControl
-from a13n_harness_ui.storage import ThreadConfiguration
 from a13n_harness_ui.storage import ThreadConfigurationPatch as StoredThreadConfigurationPatch
-from a13n_harness_ui.storage.contracts import AgentSource, ThreadCompletion, ThreadExecution, ThreadReadReceipt
+from a13n_harness_ui.storage.contracts import (
+    DIRECTORY_FIELDS,
+    AgentSource,
+    ResolvedThreadConfiguration,
+    ThreadCompletion,
+    ThreadExecution,
+    ThreadReadReceipt,
+    WorkingDirectoryMode,
+)
 from a13n_harness_ui.thread_files import ThreadAttachment
 
 _MAX_FAILURE_MESSAGE = 32 * 1024
@@ -97,6 +104,8 @@ class ThreadConfigurationView(SurfaceModel):
     project_id: str | None = Field(default=None, min_length=1, max_length=128)
     agent_source: AgentSourceView
     default_model_id: str | None = Field(default=None, min_length=1, max_length=128)
+    working_directory_mode: WorkingDirectoryMode = "custom"
+    working_directories_available: bool = True
     local_roots: LocalRoots = ()
     environment_profile_id: str = Field(min_length=1, max_length=128)
     environment_bindings: tuple[EnvironmentBindingSelection, ...] = ()
@@ -106,7 +115,7 @@ class ThreadConfigurationView(SurfaceModel):
     mcp_server_ids: tuple[str, ...] = ()
 
 
-ConfigurationOrigin = Literal["explicit", "project", "agent", "global", "builtin", "thread"]
+ConfigurationOrigin = Literal["explicit", "project", "coordinator", "agent", "global", "builtin", "thread"]
 
 
 class ConfigurationProvenance(SurfaceModel):
@@ -123,7 +132,7 @@ class ConfigurationProvenance(SurfaceModel):
 
 
 class ThreadConfigurationResolution(SurfaceModel):
-    configuration: ThreadConfiguration
+    configuration: ResolvedThreadConfiguration
     provenance: ConfigurationProvenance
 
 
@@ -963,6 +972,7 @@ class ThreadConfigurationPatch(SurfaceModel):
     project_id: str | None = Field(default=None, min_length=1, max_length=128)
     agent_id: str | None = Field(default=None, min_length=1, max_length=128)
     default_model_id: str | None = Field(default=None, min_length=1, max_length=128)
+    working_directory_mode: WorkingDirectoryMode | None = None
     local_roots: LocalRoots | None = None
     environment_profile_id: str | None = Field(default=None, min_length=1, max_length=128)
     environment_bindings: tuple[EnvironmentBindingSelection, ...] | None = Field(default=None, max_length=64)
@@ -975,6 +985,8 @@ class ThreadConfigurationPatch(SurfaceModel):
     def _non_empty_and_non_null(self) -> Self:
         if not self.model_fields_set:
             raise ValueError("Thread configuration patch must not be empty")
+        if self.working_directory_mode in {"project", "coordinator"} and self.model_fields_set & DIRECTORY_FIELDS:
+            raise ValueError("Choose either inherited or custom working directories")
         values = self.model_dump(exclude_unset=True)
         for name, value in values.items():
             if name not in {"project_id", "default_model_id", "default_environment"} and value is None:
@@ -1000,8 +1012,8 @@ class ProjectDefaultsPreview(SurfaceModel):
     defaults_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     expected_version: int = Field(ge=1)
     patch: ProjectDefaultsPatch
-    current: ThreadConfiguration
-    replacement: ThreadConfiguration
+    current: ResolvedThreadConfiguration
+    replacement: ResolvedThreadConfiguration
 
 
 class ProjectDefaultsApply(SurfaceModel):
