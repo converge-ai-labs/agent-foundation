@@ -106,11 +106,12 @@ async def test_empty_preview_is_bounded_and_reports_truncation_without_starting(
     assert not empty.json()["selection_truncated"]
 
 
-async def test_preview_rejects_unauthorized_scope_before_provider_io(service):
+@pytest.mark.parametrize("role", ["viewer", "runner"])
+async def test_preview_rejects_unauthorized_scope_before_provider_io(service, role):
     backend = Backend(service, "unused")
     runtime = replace(service.runtime, traces=backend)
     with pytest.raises(ServiceError) as denied:
-        await analysis.preview(runtime, actor(service, "viewer"), service.tenant.workspace_id, AnalysisCreate())
+        await analysis.preview(runtime, actor(service, role), service.tenant.workspace_id, AnalysisCreate())
     assert denied.value.code == "forbidden"
     with pytest.raises(ServiceError) as missing:
         await analysis.preview(runtime, actor(service), new_object_id("ws"), AnalysisCreate())
@@ -118,10 +119,16 @@ async def test_preview_rejects_unauthorized_scope_before_provider_io(service):
     assert backend.requests == []
 
 
-async def test_preview_provider_unavailability_is_explicit(service):
+@pytest.mark.parametrize("scope", ["workspace", "agent"])
+@pytest.mark.parametrize("endpoint", [PATH, "/api/v1/finding-analyses"])
+async def test_preview_provider_unavailability_is_explicit(service, scripted_model, runs_kit, scope, endpoint):
+    body = {}
+    if scope == "agent":
+        agent = await runs_kit.create_agent(service, scripted_model)
+        body["agent_id"] = agent["id"]
     service.app.state.runtime = replace(service.runtime, traces=None)
     before = await counts(service)
-    response = await service.client.post(PATH, json={})
+    response = await service.client.post(endpoint, json=body, headers={"Idempotency-Key": "unavailable"})
     assert response.status_code == 503, response.text
     assert response.json()["error"]["code"] == "unavailable"
     assert await counts(service) == before

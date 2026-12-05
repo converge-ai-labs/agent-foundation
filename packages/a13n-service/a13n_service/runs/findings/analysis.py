@@ -141,6 +141,8 @@ async def _candidate_roots(
     else:
         streams.append((None, None, None))
 
+    # Empty Agent streams still require a configured backend after scope validation.
+    traces._available(runtime.traces)
     roots = []
     # Bound provider fan-out as well as returned roots, even for empty pages.
     budget = 100
