@@ -220,8 +220,12 @@ it("shows a revoked connection as not authorized and filters authorization progr
     ),
   ).toBeTruthy();
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await new Promise<void>((resolve) =>
+    window.requestAnimationFrame(() => resolve()),
+  );
+  const refreshedRow = (await screen.findByText("Notion")).closest("tr")!;
   await user.click(
-    within(row).getByRole("button", { name: "Connection actions" }),
+    within(refreshedRow).getByRole("button", { name: "Connection actions" }),
   );
   expect(await screen.findByRole("menuitem", { name: "Details" })).toBeTruthy();
   expect(

@@ -13,6 +13,8 @@ import httpx2
 import pytest
 from redis.asyncio import Redis
 from sqlalchemy import Engine, create_engine
+from testcontainers.core.config import testcontainers_config
+from testcontainers.core.container import Reaper
 from testcontainers.postgres import PostgresContainer
 from testcontainers.redis import RedisContainer
 
@@ -108,6 +110,10 @@ FAILED = pytest.StashKey[bool]()
 
 @pytest.fixture(scope="session")
 def stores(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Stores]:
+    if not testcontainers_config.ryuk_disabled:
+        # Reaper.get_instance() is not thread-safe; initialize Ryuk once before
+        # starting PostgreSQL and Redis in parallel.
+        Reaper.get_instance()
     postgres = PostgresContainer("postgres:17-alpine", driver="psycopg")
     redis = RedisContainer("redis:8-alpine")
     with ThreadPoolExecutor(max_workers=2) as pool:

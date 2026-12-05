@@ -229,10 +229,13 @@ def committed_worktree(tmp_path: Path) -> tuple[Path, str]:
     linked = tmp_path / "linked"
     shutil.copytree(tpl_root, root)
     shutil.copytree(tpl_linked, linked)
-    (linked / ".git").write_text(f"gitdir: {(root / '.git' / 'worktrees' / 'linked').as_posix()}\n", encoding="utf-8")
-    (root / ".git" / "worktrees" / "linked" / "gitdir").write_text(
-        f"{(linked / '.git').as_posix()}\n", encoding="utf-8"
-    )
+    # Windows marks `.git` hidden, which causes open(..., "w") to raise PermissionError.
+    linked_git = linked / ".git"
+    linked_git.unlink(missing_ok=True)
+    linked_git.write_text(f"gitdir: {(root / '.git' / 'worktrees' / 'linked').as_posix()}\n", encoding="utf-8")
+    worktree_gitdir = root / ".git" / "worktrees" / "linked" / "gitdir"
+    worktree_gitdir.unlink(missing_ok=True)
+    worktree_gitdir.write_text(f"{(linked / '.git').as_posix()}\n", encoding="utf-8")
     config_file = root / ".git" / "config"
     config_file.write_text(config_file.read_text(encoding="utf-8").replace(str(tpl_root), str(root)), encoding="utf-8")
     return linked, base

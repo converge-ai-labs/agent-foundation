@@ -267,9 +267,11 @@ async def test_bom_and_unchanged_folded_draft(tmp_path, monkeypatch) -> None:
 
 async def _until_file(path: Path) -> str:
     async with asyncio.timeout(8):
-        while not path.exists():
-            await asyncio.sleep(0.01)
-    return path.read_text(encoding="utf-8")
+        while True:
+            try:
+                return path.read_text(encoding="utf-8")
+            except (FileNotFoundError, PermissionError):
+                await asyncio.sleep(0.01)
 
 
 def _is_live(pid: int) -> bool:
