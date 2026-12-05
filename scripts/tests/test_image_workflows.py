@@ -478,26 +478,26 @@ def test_python_image_build_checks_installed_release_identity(component, tag, in
             exec(program, {})
 
 
-@pytest.mark.parametrize(
-    "package",
-    [
+@pytest.mark.parametrize("workflow_name,event", [("images.yml", "push"), ("ci-containers.yml", "pull_request")])
+def test_package_tests_do_not_trigger_images(workflow_name: str, event: str) -> None:
+    rel = f".github/workflows/{workflow_name}"
+    workflow = _load_yaml(rel)
+    filters = _load_filters(rel)
+    packages = (
         "a13n-envd-client",
         "a13n-harness",
         "a13n-stream-protocol",
         "a13n-harness-ui",
         "a13n-logging",
         "a13n-service",
-    ],
-)
-@pytest.mark.parametrize("suffix", ["tests/test_example.py", "tests/conftest.py", "tests/fixtures/data.json"])
-@pytest.mark.parametrize("workflow_name,event", [("images.yml", "push"), ("ci-containers.yml", "pull_request")])
-def test_package_tests_do_not_trigger_images(package: str, suffix: str, workflow_name: str, event: str) -> None:
-    rel = f".github/workflows/{workflow_name}"
-    workflow = _load_yaml(rel)
-    path = Path(f"packages/{package}/{suffix}")
-    assert not any(path.full_match(pattern) for pattern in workflow[True][event]["paths"])
-    filters = _load_filters(rel)
-    assert not any(path.full_match(pattern) for patterns in filters.values() for pattern in patterns)
+    )
+    paths = [
+        Path(f"packages/{package}/{suffix}")
+        for package in packages
+        for suffix in ("tests/test_example.py", "tests/conftest.py", "tests/fixtures/data.json")
+    ]
+    for patterns in (workflow[True][event]["paths"], *filters.values()):
+        assert not [path for path in paths if any(path.full_match(pattern) for pattern in patterns)]
 
 
 @pytest.mark.parametrize(
@@ -554,8 +554,18 @@ def test_development_images_retain_real_build_inputs(path: str, expected: set[st
 
 
 @pytest.mark.parametrize(
-    "test_path",
+    "rel,event,filter_id,selection",
     [
+        ("images.yml", "push", "filter", "service"),
+        ("ci-a13n-service-e2e.yml", "pull_request", "paths", "deploy"),
+        ("ci-a13n-service-e2e.yml", "push", "paths", "deploy"),
+    ],
+)
+def test_test_only_edits_do_not_select_images_but_mixed_edits_do(rel, event, filter_id, selection):
+    workflow = _load_yaml(f".github/workflows/{rel}")
+    steps = workflow["jobs"]["changes"]["steps"]
+    filters = yaml.safe_load(next(step for step in steps if step.get("id") == filter_id)["with"]["filters"])
+    for test_path in (
         "frontend/apps/a13n-console/src/routes/view.test.tsx",
         "frontend/apps/a13n-console/src/tests/fixtures/settings.json",
         "frontend/apps/a13n-console/test-durations.json",
@@ -565,23 +575,14 @@ def test_development_images_retain_real_build_inputs(path: str, expected: set[st
         "crates/a13n-envd/tests/test_daemon.rs",
         "packages/a13n-service/tests/fixtures/settings.json",
         "packages/a13n-harness/tests/test_runtime.py",
-    ],
-)
-@pytest.mark.parametrize(
-    "rel,event,filter_id,selection",
-    [
-        ("images.yml", "push", "filter", "service"),
-        ("ci-a13n-service-e2e.yml", "pull_request", "paths", "deploy"),
-        ("ci-a13n-service-e2e.yml", "push", "paths", "deploy"),
-    ],
-)
-def test_test_only_edits_do_not_select_images_but_mixed_edits_do(test_path, rel, event, filter_id, selection):
-    workflow = _load_yaml(f".github/workflows/{rel}")
-    steps = workflow["jobs"]["changes"]["steps"]
-    filters = yaml.safe_load(next(step for step in steps if step.get("id") == filter_id)["with"]["filters"])
-    assert not any(Path(test_path).full_match(pattern) for patterns in filters.values() for pattern in patterns)
-    assert not _frontend_image_matches(workflow, [test_path])
-    assert not _image_workflow_matches(workflow, [test_path], event)
+    ):
+        assert not any(Path(test_path).full_match(pattern) for patterns in filters.values() for pattern in patterns), (
+            test_path
+        )
+        assert not _frontend_image_matches(workflow, [test_path]), test_path
+        assert not _image_workflow_matches(workflow, [test_path], event), test_path
+
+    test_path = "frontend/apps/a13n-console/src/routes/view.test.tsx"
     mixed = [test_path, "frontend/apps/a13n-console/src/routes/view.tsx"]
     assert _frontend_image_matches(workflow, mixed)
     assert _image_workflow_matches(workflow, mixed, event)

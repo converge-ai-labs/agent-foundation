@@ -619,7 +619,13 @@ async fn initialize(child: &mut tokio::process::Child) -> serde_json::Value {
 #[tokio::test]
 async fn exporter_opt_in_and_explicit_monitoring_disable_are_preserved() {
     for mode in [
-        "default", "endpoint", "exporter", "none", "disabled", "null",
+        "default",
+        "endpoint",
+        "exporter",
+        "none",
+        "disabled",
+        "null",
+        "null-without-exporter",
     ] {
         let fixture = Fixture::new();
         let enabled = ["endpoint", "exporter"].contains(&mode);
@@ -636,7 +642,7 @@ async fn exporter_opt_in_and_explicit_monitoring_disable_are_preserved() {
         );
         let mut command = fixture.command();
         let mut config = json!({"device_id":"otlp-device", "default_working_directory":fixture.0});
-        if mode == "null" {
+        if matches!(mode, "null" | "null-without-exporter") {
             config["monitoring"] = serde_json::Value::Null;
         }
         command
@@ -645,7 +651,7 @@ async fn exporter_opt_in_and_explicit_monitoring_disable_are_preserved() {
         if mode != "exporter" {
             command.env_remove("OTEL_METRICS_EXPORTER");
         }
-        if mode != "default" {
+        if !matches!(mode, "default" | "null-without-exporter") {
             command.env("OTEL_EXPORTER_OTLP_ENDPOINT", &endpoint);
         }
         if mode == "none" {
@@ -664,6 +670,16 @@ async fn exporter_opt_in_and_explicit_monitoring_disable_are_preserved() {
             enabled,
             "{mode}: {descriptor}"
         );
+        if matches!(mode, "default" | "null-without-exporter") {
+            let described = call(&mut child, "device.describe", json!({})).await;
+            assert!(
+                !described["descriptor"]["available_methods"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("device.metrics")),
+                "{mode}: {described}"
+            );
+        }
         if let Some(receiver) = &mut receiver {
             receiver.sample().await;
         }

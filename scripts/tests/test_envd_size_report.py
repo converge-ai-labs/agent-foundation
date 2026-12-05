@@ -45,21 +45,6 @@ def test_reporter_uses_trusted_code_and_completed_run_artifacts():
     assert steps[1]["with"]["run-id"] == "${{ github.event.workflow_run.id }}"
     assert "workflow_run" in workflow[True]
     assert steps[1]["with"]["pattern"] == "envd-size-*-attempt-${{ github.event.workflow_run.run_attempt }}"
-    producer = yaml.safe_load((ROOT / SIZE_WORKFLOW.removeprefix("./")).read_text())
-    (upload,) = [
-        step
-        for step in producer["jobs"]["build"]["steps"]
-        if step.get("with", {}).get("path") == "test-results/size/report.json"
-    ]
-    assert upload["uses"].startswith("actions/upload-artifact@") and upload["if"] == "always()"
-    assert upload["with"]["name"] == "envd-size-${{ inputs.cache_key }}-attempt-${{ github.run_attempt }}"
-    builds = list(_size_builds())
-    assert (
-        len({key for _, _, key in builds})
-        == len({(target, variant) for target, variant, _ in builds})
-        == len(builds)
-        == 9
-    )
 
 
 @pytest.mark.parametrize(

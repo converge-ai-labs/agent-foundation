@@ -509,15 +509,30 @@ async fn process_record_pressure_reclaims_completed_output_groups() {
     wait["handle"] = handle.clone();
     wait["condition"] = json!("tree_cleaned");
     device.call(Some(&session), "process.wait", wait).await;
-    // Let the supervisor reader release its native ownership after reap.
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    device
-        .call(
-            Some(&session),
-            "process.start",
-            shell_params("second", "printf two"),
-        )
-        .await;
+    // `tree_cleaned` can precede release of the supervisor reader's last record reference.
+    // Retry only an explicit capacity rejection; a successful start ends the loop.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for attempt in 0_u64.. {
+            let second = device
+                .response(
+                    Some(&session),
+                    "process.start",
+                    shell_params(&format!("second-{attempt}"), "printf two"),
+                )
+                .await;
+            if second.get("error").is_none() {
+                break;
+            }
+            assert_eq!(second["error"]["data"]["error_type"], "busy", "{second}");
+            assert_eq!(
+                second["error"]["message"], "process capacity is unavailable",
+                "{second}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("completed process record was not reclaimed");
     let mut inspect = context("collected");
     inspect["handle"] = handle;
     let old = device

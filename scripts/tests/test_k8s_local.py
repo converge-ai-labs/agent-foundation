@@ -689,9 +689,19 @@ def test_failed_captured_command_does_not_disclose_secrets(monkeypatch):
     assert "secret" not in str(caught.value)
 
 
-@pytest.mark.parametrize("existing", [False, True])
-@pytest.mark.parametrize("environments", [False, True])
-@pytest.mark.parametrize("build_mode", ["local", "prebuilt", "gha"])
+# Build mode and the sandbox option interact; exercise both sandbox states for
+# each mode, alternating the independent existing-cluster branch.
+@pytest.mark.parametrize(
+    "existing,environments,build_mode",
+    [
+        (False, False, "local"),
+        (True, True, "local"),
+        (True, False, "prebuilt"),
+        (False, True, "prebuilt"),
+        (False, False, "gha"),
+        (True, True, "gha"),
+    ],
+)
 def test_startup_builds_loads_and_waits_before_bootstrapping(
     tmp_path, monkeypatch, capsys, existing, environments, build_mode
 ):

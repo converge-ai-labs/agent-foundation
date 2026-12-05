@@ -1,7 +1,12 @@
 #![cfg(target_os = "linux")]
 
 use serde_json::{Value, json};
-use std::{fs, path::PathBuf, process::Stdio, time::Duration};
+use std::{
+    fs,
+    path::PathBuf,
+    process::Stdio,
+    time::{Duration, Instant},
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, ChildStdout, Command},
@@ -135,24 +140,6 @@ async fn eof(peer: Peer) {
 }
 
 #[tokio::test]
-async fn standalone_daemon_keeps_monitoring_opt_in() {
-    for config in [json!({}), json!({"monitoring":null})] {
-        let fixture = Fixture::new();
-        let mut command = fixture.command(Value::Null);
-        command.env("A13N_ENVD_CONFIG_JSON", config.to_string());
-        let mut peer = Peer::start(command).await;
-        let described = peer.call("device.describe", json!({})).await;
-        assert!(
-            !described["descriptor"]["available_methods"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("device.metrics"))
-        );
-        eof(peer).await;
-    }
-}
-
-#[tokio::test]
 async fn selected_cgroup_is_separate_from_system_and_missing_fields_recover() {
     let fixture = Fixture::new();
     let cgroup = fixture.root.join("cgroup");
@@ -176,9 +163,23 @@ async fn selected_cgroup_is_separate_from_system_and_missing_fields_recover() {
     )
     .unwrap();
     let mut options = fixture.options();
+    options["sample_interval_ms"] = json!(10000);
     options["cgroup_v2_directory"] = json!(cgroup);
-    let mut child = Peer::start(fixture.command(options)).await;
+    let config = fixture.root.join("config.json");
+    fs::write(
+        &config,
+        json!({"device_id":"metrics-device", "monitoring":options}).to_string(),
+    )
+    .unwrap();
+    let mut command = fixture.command(Value::Null);
+    command.arg("--config").arg(config).env(
+        "A13N_ENVD_CONFIG_JSON",
+        r#"{"monitoring":{"sample_interval_ms":1000}}"#,
+    );
+    let mut child = Peer::start(command).await;
     let first = child.ready().await;
+    // The partial scalar overlay changes the interval but retains the configured cgroup.
+    assert_eq!(first["sample_interval_ms"], 1000);
     let metrics = &first["sample"]["cgroup_v2"];
     assert_eq!(metrics["cpu_usage_usec"], 12345);
     assert_eq!(metrics["cpu_user_usec"], 10000);
@@ -220,10 +221,15 @@ async fn selected_cgroup_is_separate_from_system_and_missing_fields_recover() {
     )
     .unwrap();
     fs::write(cgroup.join("memory.current"), "4096\n").unwrap();
+    let files_ready = Instant::now();
     timeout(Duration::from_secs(4), async {
         loop {
+            // A higher sequence can still be from a collection that started mid-update.
+            let since_update = files_ready.elapsed().as_millis().saturating_sub(1);
             let report = child.metrics().await;
-            if report["sample"]["sequence"] != first["sample"]["sequence"] {
+            if report["sample"]["sequence"] != first["sample"]["sequence"]
+                && u128::from(report["sample"]["sample_age_ms"].as_u64().unwrap()) < since_update
+            {
                 let metrics = &report["sample"]["cgroup_v2"];
                 assert_eq!(metrics["memory_current_bytes"], 4096);
                 assert_eq!(metrics["cpu_usage_usec"], 5);
@@ -260,14 +266,15 @@ async fn stalled_collection_keeps_one_aging_snapshot_and_recovers() {
     let mut options = fixture.options();
     options["cgroup_v2_directory"] = json!(cgroup);
     let mut child = Peer::start(fixture.command(options)).await;
-    let first = child.ready().await;
+    child.ready().await;
 
     // A FIFO deterministically holds the next native read in flight without
     // requiring a stalled network mount or blocking the test's async runtime.
-    fs::remove_file(&cpu).unwrap();
-    let path = CString::new(cpu.as_os_str().as_bytes()).unwrap();
+    let fifo = cgroup.join("cpu.fifo");
+    let path = CString::new(fifo.as_os_str().as_bytes()).unwrap();
     // SAFETY: path is NUL-terminated and remains alive for the call.
     assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    fs::rename(fifo, &cpu).unwrap();
     let mut writer = timeout(Duration::from_secs(5), async {
         loop {
             match fs::OpenOptions::new()
@@ -286,6 +293,10 @@ async fn stalled_collection_keeps_one_aging_snapshot_and_recovers() {
     .await
     .unwrap();
 
+    // A regular read could have completed before the FIFO was installed.
+    // Record the retained sample after the blocked reader has been observed.
+    let first = child.metrics().await;
+    assert_eq!(first["sample"]["cgroup_v2"]["cpu_usage_usec"], 10);
     // The EIP connection remains responsive, and repeated reads do not turn
     // the retained snapshot into new observations even after its interval.
     timeout(Duration::from_secs(4), async {
@@ -327,29 +338,5 @@ async fn stalled_collection_keeps_one_aging_snapshot_and_recovers() {
     })
     .await
     .unwrap();
-    eof(child).await;
-}
-
-#[tokio::test]
-async fn monitoring_configuration_supports_partial_json_overlays() {
-    let fixture = Fixture::new();
-    let mut options = fixture.options();
-    options["sample_interval_ms"] = json!(10000);
-    fs::write(
-        fixture.root.join("config.json"),
-        json!({"device_id":"metrics-device", "monitoring":options}).to_string(),
-    )
-    .unwrap();
-    let mut command = fixture.command(Value::Null);
-    command
-        .arg("--config")
-        .arg(fixture.root.join("config.json"))
-        .env(
-            "A13N_ENVD_CONFIG_JSON",
-            r#"{"monitoring":{"sample_interval_ms":1000}}"#,
-        );
-    let mut child = Peer::start(command).await;
-    let report = child.ready().await;
-    assert_eq!(report["sample_interval_ms"], 1000);
     eof(child).await;
 }

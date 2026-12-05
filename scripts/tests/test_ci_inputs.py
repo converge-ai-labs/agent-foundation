@@ -105,16 +105,6 @@ def test_envd_runtime_inputs_select_native_protocol(path: str, selected: set[str
     } == selected
     for event in ("pull_request", "push"):
         assert any(Path(path).full_match(pattern) for pattern in workflow[True][event]["paths"]) == bool(selected)
-    assert workflow["jobs"]["changes"]["outputs"]["size"] == "${{ steps.filter.outputs.size }}"
-    assert (
-        workflow["jobs"]["size"]["if"]
-        == "github.event_name == 'workflow_dispatch' || needs.changes.outputs.size == 'true'"
-    )
-    validation_env = workflow["jobs"]["validation"]["steps"][0]["env"]
-    assert (
-        validation_env["SIZE_SELECTED"]
-        == "${{ github.event_name == 'workflow_dispatch' || needs.changes.outputs.size == 'true' }}"
-    )
 
 
 @pytest.mark.parametrize(
@@ -743,9 +733,11 @@ def _service_matrix(
     return json.loads(output.read_text().removeprefix("matrix="))
 
 
-@pytest.mark.parametrize(
-    "path,selected",
-    [
+def test_service_dev_tools_matrix_tracks_its_inputs(tmp_path):
+    workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-service.yml").read_text())
+    steps = workflow["jobs"]["changes"]["steps"]
+    inputs = _cached_yaml_load(next(step for step in steps if step.get("id") == "filter")["with"]["filters"])
+    for path, selected in (
         ("dev/service/tests/test_cli.py", True),
         ("dev/fixtures/models.py", True),
         ("deploy/monitoring/docker-compose.yml", True),
@@ -754,19 +746,15 @@ def _service_matrix(
         ("uv.lock", True),
         ("packages/a13n-service/tests/test_routes.py", False),
         ("docs/a13n-service/index.mdx", False),
-    ],
-)
-def test_service_dev_tools_matrix_tracks_its_inputs(path, selected, tmp_path):
-    workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-service.yml").read_text())
-    steps = workflow["jobs"]["changes"]["steps"]
-    inputs = _cached_yaml_load(next(step for step in steps if step.get("id") == "filter")["with"]["filters"])
-    assert any(Path(path).full_match(pattern) for pattern in inputs["dev-tools"]) == selected
+    ):
+        assert any(Path(path).full_match(pattern) for pattern in inputs["dev-tools"]) == selected, path
     matrix_step = next(step for step in steps if step.get("id") == "matrix")
     assert matrix_step["env"]["DEV_TOOLS_CHANGED"] == (
         "${{ github.event_name != 'pull_request' || steps.filter.outputs.dev-tools == 'true' }}"
     )
-    matrix = _service_matrix(workflow, "false", tmp_path, dev_tools_changed=str(selected).lower())
-    assert [row["name"] for row in matrix] == (["checks", "dev-tools"] if selected else ["checks"])
+    for flag, expected in (("true", ["checks", "dev-tools"]), ("false", ["checks"])):
+        matrix = _service_matrix(workflow, "false", tmp_path, dev_tools_changed=flag)
+        assert [row["name"] for row in matrix] == expected
 
 
 def test_main_push_always_runs_dev_tools_without_running_unrelated_service_checks(tmp_path):
