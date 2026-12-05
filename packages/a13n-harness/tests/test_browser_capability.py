@@ -536,3 +536,52 @@ def test_screenshot_return_schema_describes_only_the_payload_or_string():
     assert len(json.dumps(schema)) < 1000
     assert "return_value" not in json.dumps(schema)
     assert not tool.include_return_schema
+
+
+async def test_browser_visual_screenshot_keeps_full_geometry_when_parallel_returns_have_identical_bytes():
+    from io import BytesIO
+
+    from a13n_harness.capabilities.browser import BrowserScreenshot
+    from a13n_harness.filters.image import ImageFilterCapability
+    from a13n_harness.image_input import ImageInputPolicy
+    from PIL import Image
+    from pydantic_ai import BinaryContent
+    from pydantic_ai.messages import ModelRequest, ToolReturnPart, UserPromptPart
+    from pydantic_ai.models.test import TestModel
+
+    buffer = BytesIO()
+    with Image.new("RGB", (100, 280), "blue") as image:
+        image.save(buffer, "JPEG")
+    jpeg = buffer.getvalue()
+    backend = AsyncMock(spec=BrowserBackend)
+    backend.screenshot.side_effect = [
+        BrowserScreenshot(jpeg, "opaque-token", 100, 280),
+        BrowserScreenshot(jpeg, "", 100, 280),
+    ]
+    schema = BrowserUseCapability(backend).get_toolset().tools["browser_screenshot"].function_schema
+    viewport = await schema.call({"full_page": False}, None)
+    full = await schema.call({"full_page": True}, None)
+    assert viewport.return_value["visual_action"] is True and full.return_value["visual_action"] is False
+    assert viewport.metadata.get("a13n.image.geometry") == "normalized" and full.metadata is None
+    assert all(item.vendor_metadata is None for item in (*viewport.content, *full.content))
+    assert viewport.content[0].identifier != full.content[0].identifier
+    history = [
+        ModelRequest(
+            parts=[
+                ToolReturnPart("browser_screenshot", viewport.return_value, metadata=viewport.metadata),
+                ToolReturnPart("other_tool", {"no extra content": True}),
+                ToolReturnPart("browser_screenshot", full.return_value, metadata=full.metadata),
+                UserPromptPart(viewport.content),
+                UserPromptPart(full.content),
+            ]
+        )
+    ]
+    policy = ImageInputPolicy(image_split_max_height=100, image_split_overlap=0, max_image_dimension=140)
+    projected = await ImageFilterCapability(policy).project_for_model(history, TestModel())
+    viewport_prompt, full_prompt = projected[0].parts[-2:]
+    (view,) = viewport_prompt.content
+    assert isinstance(view, BinaryContent) and view.identifier == viewport.content[0].identifier
+    with Image.open(BytesIO(view.data)) as image:
+        assert image.size == (50, 140)
+    assert len(full_prompt.content) == 3
+    assert history[0].parts[-2].content == viewport.content and history[0].parts[-1].content == full.content

@@ -1043,9 +1043,9 @@ async def test_preparation_cache_preserves_complete_projection(policy, monkeypat
     original = image_module._prepare_binary_image
     calls = []
 
-    def prepare(item, configuration, types):
+    def prepare(item, configuration, types, **kwargs):
         calls.append(item.identifier)
-        return original(item, configuration, types)
+        return original(item, configuration, types, **kwargs)
 
     monkeypatch.setattr(image_module, "_prepare_binary_image", prepare)
     for _ in range(2):
@@ -1101,9 +1101,9 @@ async def test_preparation_cache_invalidates_changed_inputs(change, monkeypatch:
     original = image_module._prepare_binary_image
     calls = []
 
-    def prepare(item, configuration, types):
+    def prepare(item, configuration, types, **kwargs):
         calls.append(item)
-        return original(item, configuration, types)
+        return original(item, configuration, types, **kwargs)
 
     monkeypatch.setattr(image_module, "_prepare_binary_image", prepare)
     actual = _project_images(history, policy, cache)
@@ -1126,9 +1126,9 @@ async def test_preparation_cache_bounds_and_prunes_without_scan_thrashing(
     original = image_module._prepare_binary_image
     calls = []
 
-    def prepare(item, configuration, types):
+    def prepare(item, configuration, types, **kwargs):
         calls.append(item.identifier)
-        return original(item, configuration, types)
+        return original(item, configuration, types, **kwargs)
 
     monkeypatch.setattr(image_module, "_prepare_binary_image", prepare)
     _project_images(history, policy, cache)
@@ -1151,9 +1151,9 @@ async def test_preparation_cache_is_logical_run_local_across_tool_rounds(
     original = image_module._prepare_binary_image
     preparations = []
 
-    def prepare(item, configuration, types):
+    def prepare(item, configuration, types, **kwargs):
         preparations.append(item.data)
-        return original(item, configuration, types)
+        return original(item, configuration, types, **kwargs)
 
     monkeypatch.setattr(image_module, "_prepare_binary_image", prepare)
 
@@ -1204,9 +1204,9 @@ async def test_preparation_cache_survives_nested_compaction(monkeypatch: pytest.
     preparations = []
     requests = []
 
-    def prepare(item, configuration, types):
+    def prepare(item, configuration, types, **kwargs):
         preparations.append(item.data)
-        return original(item, configuration, types)
+        return original(item, configuration, types, **kwargs)
 
     monkeypatch.setattr(image_module, "_prepare_binary_image", prepare)
 
@@ -1251,9 +1251,9 @@ async def test_native_agent_preparation_cache_is_fresh_for_each_run(monkeypatch:
     original = image_module._prepare_binary_image
     calls = []
 
-    def prepare(item, configuration, types):
+    def prepare(item, configuration, types, **kwargs):
         calls.append(item.data)
-        return original(item, configuration, types)
+        return original(item, configuration, types, **kwargs)
 
     monkeypatch.setattr(image_module, "_prepare_binary_image", prepare)
     native = BinaryImage(_png((12, 12)), media_type="image/png")
@@ -1599,3 +1599,34 @@ async def test_unconstrained_model_keeps_original_valid_raster(profile) -> None:
 def test_static_image_is_left_intact_when_no_conversion_target_is_supported() -> None:
     item = BinaryImage(_raster_bytes("TIFF"), media_type="image/tiff")
     assert image_module._prepare_binary_image(item, ImageInputPolicy(), frozenset({"image/webp"})) == [item]
+
+
+def test_image_preparation_cache_separates_geometry_for_an_identical_native_image():
+    binary = BinaryContent(_png((20, 200)), media_type="image/png", identifier="test-capture")
+    policy = ImageInputPolicy(image_split_max_height=100, image_split_overlap=0, max_image_dimension=160)
+    cache = image_module._ImagePreparationCache(policy)
+    projected = cache.prepare(binary, policy, None)
+    assert len(projected) == 2
+    assert cache.prepare(binary, policy, None, "pixel") == [image_module._RECAPTURE_PIXEL]
+    (normalized,) = cache.prepare(binary, policy, None, "normalized")
+    assert isinstance(normalized, BinaryContent)
+    with Image.open(io.BytesIO(normalized.data)) as decoded:
+        assert decoded.size == (16, 160)
+    assert cache.prepare(binary, policy, None) == projected
+
+
+@pytest.mark.parametrize("geometry", ["pixel", "normalized"])
+@pytest.mark.parametrize("target", ["image/png", "image/jpeg"])
+def test_actionable_capture_strips_exif_rotation_without_rotating_or_splitting(geometry, target):
+    buffer = io.BytesIO()
+    with Image.new("RGB", (30, 180), "blue") as image:
+        exif = image.getexif()
+        exif[274] = 6
+        image.save(buffer, "JPEG", exif=exif)
+    binary = BinaryContent(buffer.getvalue(), media_type="image/jpeg", identifier="test-pixel")
+    policy = ImageInputPolicy(image_split_max_height=100, image_split_overlap=0)
+    (result,) = image_module._prepare_binary_image(binary, policy, frozenset({target}), geometry=geometry)
+    assert isinstance(result, BinaryContent) and result.media_type == target and result.identifier == "test-pixel"
+    with Image.open(io.BytesIO(result.data)) as decoded:
+        assert decoded.size == (30, 180)
+        assert 274 not in decoded.getexif()

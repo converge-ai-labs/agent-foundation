@@ -1,4 +1,6 @@
 {
+  "Explicit native file-input capabilities. Null fields inherit the provider's value.": "显式指定原生文件输入能力。值为 null 的字段沿用提供方的设置。",
+  "Native file-input profile overrides for the model; null fields inherit provider defaults.": "覆盖模型的原生文件输入配置；值为 null 的字段沿用提供方的默认设置。",
   "Match the owning Service Run's recorded Agent ID. Traces without Agent correlation are excluded; omit this filter to retain historical lookup behavior.": "匹配所属 Service Run 记录的 Agent ID。缺少 Agent 关联的 Trace 不会匹配；省略此条件可保留历史查询行为。",
   "Root-span key:value selectors matching the trace listing rules, combined with AND. With agent_id, searches the Agent's newest 100 ended Runs in the window.": "沿用 Trace 列表的 key:value 规则筛选根 span，所有条件须同时满足。指定 agent_id 时，筛选范围为该 Agent 在时间窗内最近的 100 个已结束 Run。",
   "App Id": "App ID",

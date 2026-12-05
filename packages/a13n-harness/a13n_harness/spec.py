@@ -17,6 +17,7 @@ from pydantic_ai.usage import UsageLimits
 from a13n_harness.capability_types import first_party_declarative_capability_types
 from a13n_harness.filters.cold_start import ColdStartFilterConfiguration
 from a13n_harness.image_input import ImageInputPolicy
+from a13n_harness.media_profile import MediaProfileOverride
 from a13n_harness.video_input import UrlInputSupport, VideoInputPolicy, VideoUrlType
 
 
@@ -41,6 +42,11 @@ class HarnessModelCharacteristics(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     capabilities: frozenset[ModelCapability] = Field(default_factory=frozenset)
+    media_profile: MediaProfileOverride | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Native file-input profile overrides for the model; null fields inherit provider defaults.",
+    )
     image_input: ImageInputPolicy | None = Field(
         default_factory=ImageInputPolicy,
         exclude_if=lambda value: value == _DEFAULT_IMAGE_INPUT,
@@ -177,6 +183,7 @@ __all__ = [
     "AgentSpec",
     "HarnessModelCharacteristics",
     "ImageInputPolicy",
+    "MediaProfileOverride",
     "ModelCapability",
     "UrlInputSupport",
     "VideoInputPolicy",

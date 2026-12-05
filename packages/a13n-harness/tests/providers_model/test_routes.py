@@ -119,3 +119,48 @@ async def test_hosted_open_model_routes_enforce_allowed_hosts_and_own_client_lif
             client = model.provider.client
             assert not client.is_closed()
         assert client.is_closed()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("route", ["openai-responses:gpt-4o", "zai:glm-4.6v"])
+async def test_route_media_profile_reaches_native_tool_serialization_without_leaking_to_another_candidate(route):
+    from a13n_harness import MediaProfileOverride
+    from pydantic_ai import BinaryContent
+    from pydantic_ai.messages import ModelRequest, ToolReturnPart
+    from pydantic_ai.models.wrapper import WrapperModel
+
+    credential = ApiKeyCredential(api_key="fixture")
+    endpoint = "http://127.0.0.1:9/v1"
+    primary = await build_api_key_model(
+        route,
+        credential,
+        base_url=endpoint,
+        media_profile=MediaProfileOverride(supports_image_input=True, supported_image_media_types=frozenset()),
+    )
+    fallback = await build_api_key_model(route, credential, base_url=endpoint)
+    file = BinaryContent(b"synthetic png", media_type="image/png")
+    messages = [ModelRequest(parts=[ToolReturnPart("fetch_file", file)])]
+    async with primary, fallback:
+        assert not isinstance(primary, WrapperModel)
+        assert primary.profile["supported_image_media_types"] == frozenset()
+        assert any(
+            isinstance(part.content, str) and "was not sent" in part.content
+            for message in primary.prepare_messages(messages)
+            if isinstance(message, ModelRequest)
+            for part in message.parts
+            if isinstance(part, ToolReturnPart)
+        )
+        assert fallback.profile.get("supported_image_media_types") != frozenset()
+        assert fallback.prepare_messages(messages)[0].parts[0].content == file
+
+
+@pytest.mark.anyio
+async def test_unowned_inference_route_rejects_media_profile_before_construction():
+    from a13n_harness import MediaProfileOverride
+    from a13n_harness.errors import DefinitionError
+
+    with pytest.raises(DefinitionError) as error:
+        await build_api_key_model(
+            "unowned:model", ApiKeyCredential(api_key="fixture"), media_profile=MediaProfileOverride()
+        )
+    assert error.value.code == "media_profile_unsupported"

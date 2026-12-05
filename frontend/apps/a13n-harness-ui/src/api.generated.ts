@@ -7198,6 +7198,8 @@ export interface components {
         HarnessModelCharacteristics: {
             /** Capabilities */
             capabilities?: components["schemas"]["ModelCapability"][];
+            /** @description Native file-input profile overrides for the model; null fields inherit provider defaults. */
+            media_profile?: components["schemas"]["MediaProfileOverride"] | null;
             /** @description Image preparation policy; omitted uses native defaults, null disables automatic preparation. */
             image_input?: components["schemas"]["ImageInputPolicy"] | null;
             url_input?: components["schemas"]["UrlInputSupport"];
@@ -7728,6 +7730,28 @@ export interface components {
              * @default false
              */
             oauth?: boolean;
+        };
+        /**
+         * MediaProfileOverride
+         * @description Explicit native file-input capabilities. Null fields inherit the provider's value.
+         */
+        MediaProfileOverride: {
+            /** Supports Image Input */
+            supports_image_input?: boolean | null;
+            /** Supports Document Input */
+            supports_document_input?: boolean | null;
+            /** Supports Audio File Input */
+            supports_audio_file_input?: boolean | null;
+            /** Supports Video Input */
+            supports_video_input?: boolean | null;
+            /** Supported Image Media Types */
+            supported_image_media_types?: string[] | null;
+            /** Supported Document Media Types */
+            supported_document_media_types?: string[] | null;
+            /** Supported Audio Media Types */
+            supported_audio_media_types?: string[] | null;
+            /** Supported Video Media Types */
+            supported_video_media_types?: string[] | null;
         };
         /**
          * MemoryAgentSource

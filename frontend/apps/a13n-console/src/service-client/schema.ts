@@ -10598,6 +10598,9 @@ export interface components {
       context_window_tokens?: number | null;
       /** @description Image preparation policy; omitted uses native defaults, null disables automatic preparation. */
       image_input?: components["schemas"]["ImageInputPolicy"] | null;
+      /** @description Native file-input profile overrides for the model; null fields inherit provider defaults. */
+      media_profile?:
+        components["schemas"]["MediaProfileOverride-Input"] | null;
       /**
        * Proactive Context Management Threshold
        * @default 0.65
@@ -10622,6 +10625,9 @@ export interface components {
       context_window_tokens?: number | null;
       /** @description Image preparation policy; omitted uses native defaults, null disables automatic preparation. */
       image_input?: components["schemas"]["ImageInputPolicy"] | null;
+      /** @description Native file-input profile overrides for the model; null fields inherit provider defaults. */
+      media_profile?:
+        components["schemas"]["MediaProfileOverride-Output"] | null;
       /**
        * Proactive Context Management Threshold
        * @default 0.65
@@ -11353,6 +11359,50 @@ export interface components {
       version: number;
       /** Video */
       video?: string | null;
+    };
+    /**
+     * MediaProfileOverride
+     * @description Explicit native file-input capabilities. Null fields inherit the provider's value.
+     */
+    "MediaProfileOverride-Input": {
+      /** Supported Audio Media Types */
+      supported_audio_media_types?: string[] | null;
+      /** Supported Document Media Types */
+      supported_document_media_types?: string[] | null;
+      /** Supported Image Media Types */
+      supported_image_media_types?: string[] | null;
+      /** Supported Video Media Types */
+      supported_video_media_types?: string[] | null;
+      /** Supports Audio File Input */
+      supports_audio_file_input?: boolean | null;
+      /** Supports Document Input */
+      supports_document_input?: boolean | null;
+      /** Supports Image Input */
+      supports_image_input?: boolean | null;
+      /** Supports Video Input */
+      supports_video_input?: boolean | null;
+    };
+    /**
+     * MediaProfileOverride
+     * @description Explicit native file-input capabilities. Null fields inherit the provider's value.
+     */
+    "MediaProfileOverride-Output": {
+      /** Supported Audio Media Types */
+      supported_audio_media_types?: string[];
+      /** Supported Document Media Types */
+      supported_document_media_types?: string[];
+      /** Supported Image Media Types */
+      supported_image_media_types?: string[];
+      /** Supported Video Media Types */
+      supported_video_media_types?: string[];
+      /** Supports Audio File Input */
+      supports_audio_file_input?: boolean | null;
+      /** Supports Document Input */
+      supports_document_input?: boolean | null;
+      /** Supports Image Input */
+      supports_image_input?: boolean | null;
+      /** Supports Video Input */
+      supports_video_input?: boolean | null;
     };
     /**
      * MediaUnderstandingSelection

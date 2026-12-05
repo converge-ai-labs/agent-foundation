@@ -521,7 +521,18 @@ async def test_open_model_builds_the_native_model_with_the_revealed_secrets(mode
     account = await provider(
         model_http, config={"base_url": "http://127.0.0.1:9/v1"}, extra_headers={"x-gateway-key": "gw-secret"}
     )
-    await post(model_http, "/models", manual(account["id"], "gpt", model_name="gpt-5.5", model_api="openai.responses"))
+    created = await post(
+        model_http,
+        "/models",
+        manual(
+            account["id"],
+            "gpt",
+            model_name="gpt-5.5",
+            model_api="openai.responses",
+            characteristics={"media_profile": {"supported_image_media_types": [], "supports_video_input": False}},
+        ),
+    )
+    assert created["config"]["characteristics"]["media_profile"]["supported_image_media_types"] == []
     scope = WorkspaceScope(model_http.tenant.organization_id, model_http.tenant.workspace_id)
     async with short_session(runtime.storage) as session:
         resolved = await resolve_model(session, admin(model_http), scope, "gpt")
@@ -534,6 +545,8 @@ async def test_open_model_builds_the_native_model_with_the_revealed_secrets(mode
     ) as native:
         assert isinstance(native, OpenAIResponsesModel)
         assert native.model_name == "gpt-5.5"
+        assert native.profile["supported_image_media_types"] == frozenset()
+        assert native.profile["supports_video_input"] is False
         assert native.client.api_key == SECRET
         assert native.client.default_headers["x-gateway-key"] == "gw-secret"
         assert str(native.client.base_url) == "http://127.0.0.1:9/v1/"

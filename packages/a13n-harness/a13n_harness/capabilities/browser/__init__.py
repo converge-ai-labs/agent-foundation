@@ -2,6 +2,7 @@
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from secrets import token_hex
 from typing import TYPE_CHECKING, Annotated, Literal, Protocol, TypedDict, runtime_checkable
 
 from pydantic import Field, JsonValue
@@ -549,6 +550,7 @@ class BrowserUseCapability(AbstractCapability[AgentContext]):
                 ref = f"s{self._next_screenshot}"
                 self._next_screenshot += 1
                 self._screenshot = (ref, shot.token) if shot.token else None
+                identifier = f"browser-shot-{token_hex(12)}" if shot.token else None
                 return ToolReturn(
                     return_value={
                         "screenshot": ref,
@@ -556,7 +558,10 @@ class BrowserUseCapability(AbstractCapability[AgentContext]):
                         "height_css": shot.height,
                         "visual_action": bool(shot.token),
                     },
-                    content=[BinaryContent(data=shot.data, media_type="image/jpeg")],
+                    content=[BinaryContent(data=shot.data, media_type="image/jpeg", identifier=identifier)],
+                    metadata={"a13n.image.geometry": "normalized", "a13n.image.identifier": identifier}
+                    if identifier is not None
+                    else None,
                 )
             except BrowserHumanControl:
                 return ToolReturn(return_value=await handback())

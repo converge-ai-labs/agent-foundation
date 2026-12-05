@@ -21250,6 +21250,17 @@
             "uniqueItems": true,
             "title": "Capabilities"
           },
+          "media_profile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MediaProfileOverride"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Native file-input profile overrides for the model; null fields inherit provider defaults."
+          },
           "image_input": {
             "anyOf": [
               {
@@ -22515,6 +22526,118 @@
           "name"
         ],
         "title": "McpToolSettings"
+      },
+      "MediaProfileOverride": {
+        "properties": {
+          "supports_image_input": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Image Input"
+          },
+          "supports_document_input": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Document Input"
+          },
+          "supports_audio_file_input": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Audio File Input"
+          },
+          "supports_video_input": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Video Input"
+          },
+          "supported_image_media_types": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supported Image Media Types"
+          },
+          "supported_document_media_types": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supported Document Media Types"
+          },
+          "supported_audio_media_types": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supported Audio Media Types"
+          },
+          "supported_video_media_types": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supported Video Media Types"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "MediaProfileOverride",
+        "description": "Explicit native file-input capabilities. Null fields inherit the provider's value."
       },
       "MemoryAgentSource": {
         "properties": {

@@ -13,6 +13,7 @@ from .types import ModelConnection, ProviderConfiguration
 
 if TYPE_CHECKING:
     from pydantic_ai.models import Model
+    from pydantic_ai.profiles import ModelProfileSpec
     from pydantic_ai.providers import Provider
     from pydantic_ai.providers.openai_chatgpt import OpenAIChatGPTCredentialSource
 
@@ -70,10 +71,10 @@ def _provider(
     return provider
 
 
-def _model(name: str, provider: Provider[Any]) -> Model[Any]:
+def _model(name: str, provider: Provider[Any], *, profile: ModelProfileSpec | None = None) -> Model[Any]:
     from pydantic_ai.models.openai import OpenAIResponsesModel
 
-    return OpenAIResponsesModel(name, provider=provider)
+    return OpenAIResponsesModel(name, provider=provider, profile=profile)
 
 
 async def _discover(

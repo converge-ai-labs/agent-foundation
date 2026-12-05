@@ -12621,6 +12621,17 @@
             ],
             "description": "Image preparation policy; omitted uses native defaults, null disables automatic preparation."
           },
+          "media_profile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MediaProfileOverride-Input"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Native file-input profile overrides for the model; null fields inherit provider defaults."
+          },
           "proactive_context_management_threshold": {
             "anyOf": [
               {
@@ -12685,6 +12696,17 @@
               }
             ],
             "description": "Image preparation policy; omitted uses native defaults, null disables automatic preparation."
+          },
+          "media_profile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MediaProfileOverride-Output"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Native file-input profile overrides for the model; null fields inherit provider defaults."
           },
           "proactive_context_management_threshold": {
             "anyOf": [
@@ -14641,6 +14663,198 @@
           "version"
         ],
         "title": "MediaDefaults",
+        "type": "object"
+      },
+      "MediaProfileOverride-Input": {
+        "additionalProperties": false,
+        "description": "Explicit native file-input capabilities. Null fields inherit the provider's value.",
+        "properties": {
+          "supported_audio_media_types": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supported Audio Media Types"
+          },
+          "supported_document_media_types": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supported Document Media Types"
+          },
+          "supported_image_media_types": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supported Image Media Types"
+          },
+          "supported_video_media_types": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supported Video Media Types"
+          },
+          "supports_audio_file_input": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Audio File Input"
+          },
+          "supports_document_input": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Document Input"
+          },
+          "supports_image_input": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Image Input"
+          },
+          "supports_video_input": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Video Input"
+          }
+        },
+        "title": "MediaProfileOverride",
+        "type": "object"
+      },
+      "MediaProfileOverride-Output": {
+        "additionalProperties": false,
+        "description": "Explicit native file-input capabilities. Null fields inherit the provider's value.",
+        "properties": {
+          "supported_audio_media_types": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Supported Audio Media Types",
+            "type": "array"
+          },
+          "supported_document_media_types": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Supported Document Media Types",
+            "type": "array"
+          },
+          "supported_image_media_types": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Supported Image Media Types",
+            "type": "array"
+          },
+          "supported_video_media_types": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Supported Video Media Types",
+            "type": "array"
+          },
+          "supports_audio_file_input": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Audio File Input"
+          },
+          "supports_document_input": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Document Input"
+          },
+          "supports_image_input": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Image Input"
+          },
+          "supports_video_input": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Video Input"
+          }
+        },
+        "title": "MediaProfileOverride",
         "type": "object"
       },
       "MediaUnderstandingSelection": {

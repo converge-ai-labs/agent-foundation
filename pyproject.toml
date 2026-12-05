@@ -87,6 +87,7 @@ include = [
     "scripts/prepare-a13n-harness-ui-assets.py",
     "scripts/prepare-release-version.py",
     "scripts/prepare_a13n_harness_ui_assets.py",
+    "scripts/probe_model_media.py",
     "scripts/release_notes.py",
     "scripts/release_version.py",
     "scripts/run_python_tests.py",
