@@ -40,8 +40,8 @@ ROOT = Path(__file__).resolve().parents[2]
 CLI = Path(sys.executable).with_name("a13n-service")
 EMAIL, PASSWORD = "e2e@example.com", "e2e-fixture-password"
 # Leave room for database heartbeats while CI starts competing Service processes.
-LEASE_SECONDS = 4
-DRAIN_SECONDS = 5
+LEASE_SECONDS = 10
+DRAIN_SECONDS = 8
 STARTUP_SECONDS = 60
 
 
