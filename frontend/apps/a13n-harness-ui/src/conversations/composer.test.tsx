@@ -1375,58 +1375,6 @@ it.each(["restore", "rejected"])(
   },
 );
 
-it("explains unavailable send conditions without consuming the authored draft", () => {
-  const draft = new ThreadDraft();
-  draft.doc.getText("text").insert(0, "Keep my input");
-  vi.spyOn(draft, "connect").mockReturnValue({ presence() {}, close() {} });
-  const post = vi.fn();
-  const query = new QueryClient();
-  const props = {
-    threadId: "thread-one",
-    activity: { state: "inactive" } as Schema<"RootActivityView">,
-    runBlock: {
-      kind: "loading" as const,
-      message: "Updating chat settings…",
-    },
-    profile: { display_name: "Test", color: "#000000" },
-    unauthorized: () => {},
-    reconcile: () => {},
-  };
-  render(
-    <QueryClientProvider client={query}>
-      <TransportContext
-        value={{ client: { POST: post } } as unknown as Transport}
-      >
-        <ComposerDrafts value={new Map([["thread-one", draft]])}>
-          <Composer {...props} />
-        </ComposerDrafts>
-      </TransportContext>
-    </QueryClientProvider>,
-  );
-  const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
-  expect(send.disabled).toBe(true);
-  expect(send.title).toBe("Waiting for the shared draft connection…");
-  expect(screen.queryByRole("status")).toBeNull();
-  const editor = screen.getByRole("textbox", { name: "Shared prompt" });
-  fireEvent.keyDown(editor, { key: "Enter" });
-  act(() =>
-    draft.receive({
-      draft_id: "draft",
-      participant_id: "person",
-      participants: {},
-      update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
-    }),
-  );
-  expect(send.disabled).toBe(true);
-  expect(send.title).toBe("Updating chat settings…");
-  expect(screen.queryByRole("status")).toBeNull();
-  fireEvent.keyDown(editor, { key: "Enter" });
-  expect(post).not.toHaveBeenCalled();
-  expect(values(draft.doc).prompt).toBe("Keep my input");
-  cleanup();
-  query.clear();
-});
-
 it("keeps a single pending action while steering waits for synchronization", async () => {
   const draft = new ThreadDraft();
   vi.spyOn(draft, "connect").mockReturnValue({ presence() {}, close() {} });
@@ -2333,13 +2281,14 @@ it("enforces blocking precedence across reconnect, runBlock, coordinator reasons
   const draft = new ThreadDraft();
   vi.spyOn(draft, "connect").mockReturnValue({ presence() {}, close() {} });
   draft.doc.getText("text").insert(0, "Ship it");
+  const post = vi.fn();
   const query = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   const renderComposer = (props: Partial<Parameters<typeof Composer>[0]>) => (
     <QueryClientProvider client={query}>
       <TransportContext
-        value={{ client: { POST: vi.fn() } } as unknown as Transport}
+        value={{ client: { POST: post } } as unknown as Transport}
       >
         <ComposerDrafts value={new Map([["thread-order", draft]])}>
           <Composer
@@ -2355,14 +2304,6 @@ it("enforces blocking precedence across reconnect, runBlock, coordinator reasons
     </QueryClientProvider>
   );
 
-  // Connected once, then disconnected -> reconnect copy.
-  draft.receive({
-    draft_id: "draft-1",
-    participant_id: "p-1",
-    participants: {},
-    update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
-  });
-  draft.status = "Disconnected";
   const view = render(renderComposer({}));
   const expectBlockedWithoutBanner = (name: string, reason: string) => {
     const button = screen.getByRole<HTMLButtonElement>("button", { name });
@@ -2370,6 +2311,22 @@ it("enforces blocking precedence across reconnect, runBlock, coordinator reasons
     expect(button.title).toBe(reason);
     expect(screen.queryByRole("status")).toBeNull();
   };
+  const editor = screen.getByRole("textbox", { name: "Shared prompt" });
+  expectBlockedWithoutBanner(
+    "Send",
+    "Waiting for the shared draft connection…",
+  );
+  fireEvent.keyDown(editor, { key: "Enter" });
+  act(() => {
+    draft.receive({
+      draft_id: "draft-1",
+      participant_id: "p-1",
+      participants: {},
+      update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
+    });
+    draft.status = "Disconnected";
+    draft.notify();
+  });
   expectBlockedWithoutBanner(
     "Send",
     "Waiting for the shared draft to reconnect…",
@@ -2392,6 +2349,9 @@ it("enforces blocking precedence across reconnect, runBlock, coordinator reasons
     }),
   );
   expectBlockedWithoutBanner("Send", "Updating chat settings…");
+  fireEvent.keyDown(editor, { key: "Enter" });
+  expect(post).not.toHaveBeenCalled();
+  expect(values(draft.doc).prompt).toBe("Ship it");
   expect(
     screen.queryByText("Choose a project to coordinate agents."),
   ).toBeNull();

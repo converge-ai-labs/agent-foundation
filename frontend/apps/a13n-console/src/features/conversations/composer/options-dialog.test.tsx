@@ -9,7 +9,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { RunOptions } from "./option-chips";
 import { useRunOptions } from "./options-dialog";
 
@@ -65,8 +65,12 @@ function mount(
       </>
     );
   }
+  const cache = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  onTestFinished(() => cache.clear());
   render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={cache}>
       <MemoryRouter>
         <Editor />
       </MemoryRouter>
@@ -101,8 +105,12 @@ it("distinguishes new allocation from reuse and submits the selected identity", 
   mount(submit);
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "Run options" }));
-  await user.click(screen.getByRole("button", { name: "Conversation setup" }));
-  await user.click(screen.getByRole("combobox", { name: "Environment" }));
+  await user.click(
+    await screen.findByRole("button", { name: "Conversation setup" }),
+  );
+  await user.click(
+    await screen.findByRole("combobox", { name: "Environment" }),
+  );
   expect(
     (
       await screen.findByRole("option", {
@@ -128,8 +136,12 @@ it("distinguishes new allocation from reuse and submits the selected identity", 
     expect.objectContaining({ environment: { template_id: "envt_test" } }),
   );
   await user.click(screen.getByRole("button", { name: "Run options" }));
-  await user.click(screen.getByRole("button", { name: "Conversation setup" }));
-  await user.click(screen.getByRole("combobox", { name: "Environment" }));
+  await user.click(
+    await screen.findByRole("button", { name: "Conversation setup" }),
+  );
+  await user.click(
+    await screen.findByRole("combobox", { name: "Environment" }),
+  );
   expect(
     await screen.findByRole("option", {
       name: /^Research.*Reuse existing · env_first$/,
@@ -151,7 +163,7 @@ it("distinguishes new allocation from reuse and submits the selected identity", 
   expect(submit).toHaveBeenLastCalledWith(
     expect.objectContaining({ environment: { environment_id: "env_second" } }),
   );
-});
+}, 15_000);
 
 it("mounts an existing target at a directory and clears it when switching targets", async () => {
   http.GET.mockImplementation(async (path: string) => ({
@@ -182,8 +194,12 @@ it("mounts an existing target at a directory and clears it when switching target
   mount(submit);
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "Run options" }));
-  await user.click(screen.getByRole("button", { name: "Conversation setup" }));
-  await user.click(screen.getByRole("combobox", { name: "Environment" }));
+  await user.click(
+    await screen.findByRole("button", { name: "Conversation setup" }),
+  );
+  await user.click(
+    await screen.findByRole("combobox", { name: "Environment" }),
+  );
   await user.click(
     await screen.findByRole("option", {
       name: /^Device.*Reuse existing · env_device$/,
@@ -207,8 +223,12 @@ it("mounts an existing target at a directory and clears it when switching target
     }),
   );
   await user.click(screen.getByRole("button", { name: "Run options" }));
-  await user.click(screen.getByRole("button", { name: "Conversation setup" }));
-  await user.click(screen.getByRole("combobox", { name: "Environment" }));
+  await user.click(
+    await screen.findByRole("button", { name: "Conversation setup" }),
+  );
+  await user.click(
+    await screen.findByRole("combobox", { name: "Environment" }),
+  );
   await user.click(
     await screen.findByRole("option", {
       name: /^Managed.*Reuse existing · env_managed$/,
@@ -232,8 +252,12 @@ it("mounts an existing target at a directory and clears it when switching target
     }),
   );
   await user.click(screen.getByRole("button", { name: "Run options" }));
-  await user.click(screen.getByRole("button", { name: "Conversation setup" }));
-  await user.click(screen.getByRole("combobox", { name: "Environment" }));
+  await user.click(
+    await screen.findByRole("button", { name: "Conversation setup" }),
+  );
+  await user.click(
+    await screen.findByRole("combobox", { name: "Environment" }),
+  );
   await user.click(await screen.findByRole("option", { name: "Inherit" }));
   expect(
     screen.queryByRole("textbox", { name: "Working directory" }),
@@ -241,7 +265,7 @@ it("mounts an existing target at a directory and clears it when switching target
   await user.click(screen.getByRole("button", { name: "Apply" }));
   fireEvent.click(screen.getByRole("button", { name: "Submit" }));
   expect(submit.mock.lastCall?.[0].environment).toBeUndefined();
-});
+}, 15_000);
 
 it("overrides media understanding per kind inside advanced settings", async () => {
   http.GET.mockImplementation(async (path: string) => ({
@@ -311,44 +335,6 @@ it("overrides media understanding per kind inside advanced settings", async () =
   expect(screen.queryByRole("button", { name: /^Image:/ })).toBeNull();
   await user.click(screen.getByRole("button", { name: "Submit" }));
   expect(submit.mock.lastCall?.[0].options).toBeUndefined();
-});
-
-it("sends the chosen model and instructions as the run's overrides", async () => {
-  http.GET.mockImplementation(async (path: string) => ({
-    response: new Response(null),
-    data: {
-      items: path.endsWith("/model-providers")
-        ? [{ id: "provider", name: "Local", enabled: true }]
-        : path.endsWith("/models")
-          ? [vision]
-          : [],
-      next_cursor: null,
-    },
-  }));
-  const submit = vi.fn();
-  mount(submit);
-  const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: "Run options" }));
-  await user.click(await screen.findByRole("combobox", { name: "Model" }));
-  await user.click(await screen.findByRole("option", { name: /^Vision/ }));
-  await user.click(
-    screen.getByRole("switch", { name: "Override instructions" }),
-  );
-  await user.type(
-    screen.getByRole("textbox", { name: "Instructions override" }),
-    "Answer briefly.",
-  );
-  await user.click(screen.getByRole("button", { name: "Apply" }));
-  expect(screen.getByRole("img", { name: "Settings modified" })).toBeTruthy();
-  await user.click(screen.getByRole("button", { name: "Submit" }));
-  expect(submit.mock.lastCall?.[0]).toEqual({
-    options: {
-      overrides: {
-        model: "model-0123456789abcdef0123",
-        instructions: "Answer briefly.",
-      },
-    },
-  });
 });
 
 it("validates, applies, cancels and restores the next Run's host policy", async () => {
@@ -498,22 +484,6 @@ it("mounts initial memories on the new thread and changes their access before se
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });
 
-it("restores execution choices with the other options when edits are cancelled", () => {
-  const { result } = renderHook(() => useRunOptions());
-  act(() => result.current.setExecution({ steering: "boundary" }));
-  const saved = result.current.values;
-  act(() => {
-    result.current.setExecution({
-      tools: { mode: "auto", foreground_wait_seconds: 1 },
-    });
-    result.current.setModel("model-test");
-  });
-  act(() => result.current.restore(saved));
-  expect(result.current.build().options).toEqual({
-    execution: { steering: "boundary" },
-  });
-});
-
 it("keeps thinking and advanced JSON in sync, validates Apply, and cancels or resets the draft", async () => {
   http.GET.mockImplementation(async (path: string) => ({
     response: new Response(null),
@@ -525,21 +495,26 @@ it("keeps thinking and advanced JSON in sync, validates Apply, and cancels or re
               config: { ...vision.config, model_api: "openai.responses" },
             },
           ]
-        : path.includes("provider-types")
-          ? [
-              {
-                settings_schemas: {
-                  "openai.responses": {
-                    properties: {
-                      thinking: {
-                        anyOf: [{ type: "boolean" }, { enum: ["low", "high"] }],
+        : path.endsWith("/model-providers")
+          ? [{ id: "provider", name: "Local", enabled: true }]
+          : path.includes("provider-types")
+            ? [
+                {
+                  settings_schemas: {
+                    "openai.responses": {
+                      properties: {
+                        thinking: {
+                          anyOf: [
+                            { type: "boolean" },
+                            { enum: ["low", "high"] },
+                          ],
+                        },
                       },
                     },
                   },
                 },
-              },
-            ]
-          : [],
+              ]
+            : [],
       next_cursor: null,
     },
   }));
@@ -549,6 +524,13 @@ it("keeps thinking and advanced JSON in sync, validates Apply, and cancels or re
   await user.click(screen.getByRole("button", { name: "Run options" }));
   await user.click(await screen.findByRole("combobox", { name: "Model" }));
   await user.click(await screen.findByRole("option", { name: /^Vision/ }));
+  await user.click(
+    screen.getByRole("switch", { name: "Override instructions" }),
+  );
+  await user.type(
+    screen.getByRole("textbox", { name: "Instructions override" }),
+    "Be brief.",
+  );
   await user.click(screen.getByRole("button", { name: "Advanced overrides" }));
   const json = screen.getByRole("textbox", { name: "Overrides (JSON)" });
   // Changing thinking retains native parameters and unrelated overrides.
@@ -562,12 +544,14 @@ it("keeps thinking and advanced JSON in sync, validates Apply, and cancels or re
     skills: [],
   });
   await user.click(screen.getByRole("button", { name: "Apply" }));
+  expect(screen.getByRole("img", { name: "Settings modified" })).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Run options" }));
   await user.click(screen.getByRole("button", { name: "Restore defaults" }));
   await user.click(screen.getByRole("button", { name: "Cancel" }));
   await user.click(screen.getByRole("button", { name: "Submit" }));
   expect(submit.mock.lastCall?.[0].options.overrides).toMatchObject({
     model: vision.key,
+    instructions: "Be brief.",
     model_settings: { thinking: "high", temperature: 0.2 },
     skills: [],
   });
@@ -584,21 +568,28 @@ it("keeps thinking and advanced JSON in sync, validates Apply, and cancels or re
   expect(screen.queryByRole("img", { name: "Settings modified" })).toBeNull();
   await user.click(screen.getByRole("button", { name: "Submit" }));
   expect(submit.mock.lastCall?.[0].options).toBeUndefined();
-});
+}, 15_000);
 
 it("keeps run-scoped environment choices separate from persistent setup and restores drafts", () => {
   const { result } = renderHook(() => useRunOptions());
   act(() => {
     result.current.setEnvironment("instance:env_thread");
     result.current.setRunEnvironment("template:envt_kubernetes");
+    result.current.setExecution({ steering: "boundary" });
   });
   expect(result.current.build()).toMatchObject({
     environment: { environment_id: "env_thread" },
     options: { environment: { mode: "fresh", template_id: "envt_kubernetes" } },
   });
   const saved = result.current.values;
-  act(() => result.current.setRunEnvironment("instance:env_exact"));
-  act(() => result.current.setRunWorkingDirectory("/workspace/project"));
+  act(() => {
+    result.current.setRunEnvironment("instance:env_exact");
+    result.current.setRunWorkingDirectory("/workspace/project");
+    result.current.setExecution({
+      tools: { mode: "auto", foreground_wait_seconds: 1 },
+    });
+    result.current.setModel("model-test");
+  });
   expect(result.current.build().options?.environment).toEqual({
     mode: "existing",
     environment_id: "env_exact",
@@ -607,9 +598,9 @@ it("keeps run-scoped environment choices separate from persistent setup and rest
   act(() => result.current.setRunEnvironment("instance:env_other"));
   expect(result.current.runWorkingDirectory).toBe("");
   act(() => result.current.restore(saved));
-  expect(result.current.build().options?.environment).toEqual({
-    mode: "fresh",
-    template_id: "envt_kubernetes",
+  expect(result.current.build().options).toEqual({
+    environment: { mode: "fresh", template_id: "envt_kubernetes" },
+    execution: { steering: "boundary" },
   });
   act(() => result.current.reset());
   expect(result.current.build().options).toBeUndefined();

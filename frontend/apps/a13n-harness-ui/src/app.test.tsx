@@ -967,26 +967,11 @@ it("forgets the retained credential and closes protected views", async () => {
   ).toBeNull();
 });
 
-it("keeps the core draft at bare Home while an App inventory is still loading", async () => {
-  const route = vi.fn(async (request: Request) => {
-    if (new URL(request.url).pathname !== "/api/app-plugins/")
-      return fixture(request);
-    return new Promise<Response>((_, reject) => {
-      request.signal.addEventListener(
-        "abort",
-        () => reject(request.signal.reason),
-        { once: true },
-      );
-    });
-  });
-  vi.stubGlobal("fetch", route);
-  render(<BrowserApp />);
-  await screen.findByRole("heading", { name: "What can I help with?" });
-  expect(window.location.pathname).toBe("/");
-  expect(window.location.search).toBe("");
-});
-
 it("recovers configured App Home after the first inventory request fails", async () => {
+  let finishInventory!: () => void;
+  const firstInventory = new Promise<void>((resolve) => {
+    finishInventory = resolve;
+  });
   let available = false;
   appLoaders.module.mockResolvedValue({
     default: { home: () => <p>Recovered Home</p> },
@@ -995,7 +980,9 @@ it("recovers configured App Home after the first inventory request fails", async
     "fetch",
     vi.fn(async (request: Request) => {
       if (new URL(request.url).pathname === "/api/app-plugins/") {
-        return available ? json(appInventory()) : json({}, 500);
+        if (available) return json(appInventory());
+        await firstInventory;
+        return json({}, 500);
       }
       return fixture(request);
     }),
@@ -1006,14 +993,21 @@ it("recovers configured App Home after the first inventory request fails", async
   focusManager.setFocused(false);
   try {
     render(<BrowserApp />);
-    await screen.findByRole("link", { name: "App inventory unavailable" });
     await screen.findByRole("heading", { name: "What can I help with?" });
+    expect(window.location.pathname).toBe("/");
     expect(window.location.search).toBe("");
+    await act(async () => finishInventory());
+    await screen.findByRole("link", { name: "App inventory unavailable" });
+    expect(
+      screen.getByRole("heading", { name: "What can I help with?" }),
+    ).toBeTruthy();
     available = true;
     await act(async () => focusManager.setFocused(true));
     expect(await screen.findByText("Recovered Home")).toBeTruthy();
+    expect(window.location.pathname).toBe("/");
     expect(window.location.search).toBe("");
   } finally {
+    finishInventory();
     focusManager.setFocused(undefined);
   }
 });
@@ -1183,7 +1177,7 @@ it("restores the saved draft Project URL when Home is core", async () => {
     expect(window.location.search).toBe("?project=project-test"),
   );
   expect(
-    screen.getByRole("heading", { name: "What can I help with?" }),
+    await screen.findByRole("heading", { name: "What can I help with?" }),
   ).toBeTruthy();
 });
 

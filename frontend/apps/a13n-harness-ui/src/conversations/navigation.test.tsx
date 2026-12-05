@@ -3016,7 +3016,17 @@ it("keeps pinned chats ordered newest-pinned first across Projects and Recent vi
     {
       ...thread("Latest pin", "project-two"),
       pinned: true,
+      pinned_at: "2026-12-02T09:00:00Z",
+    },
+    {
+      ...thread("Whole second", null),
+      pinned: true,
       pinned_at: "2026-12-02T10:00:00Z",
+    },
+    {
+      ...thread("Sub second newer", "missing-project"),
+      pinned: true,
+      pinned_at: "2026-12-02T10:00:00.120000Z",
     },
   ];
   mount("/threads/Latest%20pin");
@@ -3024,7 +3034,7 @@ it("keeps pinned chats ordered newest-pinned first across Projects and Recent vi
   const links = within(pinned).getAllByRole("link");
   expect(
     links.map((item) => item.querySelector("strong")!.textContent),
-  ).toEqual(["Latest pin", "Earlier pin"]);
+  ).toEqual(["Sub second newer", "Whole second", "Latest pin", "Earlier pin"]);
   // Project Two stays collapsed because its selected chat is already surfaced in Pinned.
   const projectTwo = await screen.findByRole("region", { name: "Two" });
   expect(
@@ -3033,9 +3043,12 @@ it("keeps pinned chats ordered newest-pinned first across Projects and Recent vi
       .getAttribute("aria-expanded"),
   ).toBe("false");
   // Tooltip preserves owning project context on single-line pinned rows.
-  expect(links[0].querySelector("strong")!.getAttribute("title")).toBe(
+  expect(links.map((item) => item.querySelector("strong")!.title)).toEqual([
+    "Sub second newer · Unavailable projects",
+    "Whole second · Without a project",
     "Latest pin · Two",
-  );
+    "Earlier pin · One",
+  ]);
 
   // Switching to Recent view keeps Pinned above Recent without duplicating pinned chats.
   await user.click(
@@ -3069,12 +3082,20 @@ it("hides an archived pinned chat immediately from Pinned without waiting for li
   await user.click(
     within(pinned).getByRole("button", { name: "Actions for Pinned spec" }),
   );
-  await user.click(
-    await screen.findByRole("menuitem", { name: "Archive chat" }),
-  );
-  await waitFor(() =>
-    expect(screen.queryByRole("region", { name: "Pinned" })).toBeNull(),
-  );
+  let release!: () => void;
+  pausePinned = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Archive chat" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Pinned" })).toBeNull(),
+    );
+  } finally {
+    release();
+  }
 });
 
 it("shows active worker counts and disables archiving for a pinned idle Coordinator", async () => {
@@ -3125,6 +3146,7 @@ it("keeps collapsed Projects closed when deep-linking a worker whose pinned Coor
   };
   coordinators = [lead];
   offPageOwners = new Set([lead.thread_id]);
+  pinnedThreads = [{ ...thread("Late pinned row"), pinned: true }];
   workerThreads = [
     {
       ...thread("deep-worker", "project-two"),
@@ -3132,51 +3154,27 @@ it("keeps collapsed Projects closed when deep-linking a worker whose pinned Coor
       coordinator_thread_id: lead.thread_id,
     },
   ];
-  mount("/threads/deep-worker");
-  const projectTwo = await screen.findByRole("region", { name: "Two" });
-  // Pinned section anchors the off-page pinned Coordinator via owner lookup while Project Two stays collapsed.
-  const pinned = await screen.findByRole("region", { name: "Pinned" });
-  await within(pinned).findByRole("link", { name: /Offpage pinned lead/ });
-  expect(
-    within(projectTwo)
-      .getByRole("button", { name: /^Two/ })
-      .getAttribute("aria-expanded"),
-  ).toBe("false");
-  releasePinned();
-  await waitFor(() =>
+  try {
+    mount("/threads/deep-worker");
+    const projectTwo = await screen.findByRole("region", { name: "Two" });
+    // Pinned section anchors the off-page pinned Coordinator via owner lookup while Project Two stays collapsed.
+    const pinned = await screen.findByRole("region", { name: "Pinned" });
+    await within(pinned).findByRole("link", { name: /Offpage pinned lead/ });
     expect(
       within(projectTwo)
         .getByRole("button", { name: /^Two/ })
         .getAttribute("aria-expanded"),
-    ).toBe("false"),
-  );
-});
-
-it("orders pinned chats by UTC timestamp across sub-second formats and labels projectless and unavailable tooltips", async () => {
-  pinnedThreads = [
-    {
-      ...thread("Whole second", null),
-      pinned: true,
-      pinned_at: "2026-12-02T10:00:00Z",
-    },
-    {
-      ...thread("Sub second newer", "missing-project"),
-      pinned: true,
-      pinned_at: "2026-12-02T10:00:00.120000Z",
-    },
-  ];
-  mount();
-  const pinned = await screen.findByRole("region", { name: "Pinned" });
-  const links = await within(pinned).findAllByRole("link");
-  expect(
-    links.map((item) => item.querySelector("strong")!.textContent),
-  ).toEqual(["Sub second newer", "Whole second"]);
-  expect(links[0].querySelector("strong")!.getAttribute("title")).toBe(
-    "Sub second newer · Unavailable projects",
-  );
-  expect(links[1].querySelector("strong")!.getAttribute("title")).toBe(
-    "Whole second · Without a project",
-  );
+    ).toBe("false");
+    releasePinned();
+    await within(pinned).findByRole("link", { name: "Late pinned row" });
+    expect(
+      within(projectTwo)
+        .getByRole("button", { name: /^Two/ })
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+  } finally {
+    releasePinned();
+  }
 });
 
 it("preserves sidebar rows and focus, aggregating only currently visible failed refreshes", async () => {

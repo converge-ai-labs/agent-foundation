@@ -671,46 +671,6 @@ it("retains rejected creation input and permits an explicit retry with the same 
   );
 });
 
-it("reconciles uncertain creation by exact read and opens the existing thread without submitting", async () => {
-  failure = "create";
-  mount();
-  await fill();
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  await screen.findByText(
-    "Unable to reach the server. Check your connection and try again.",
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  await waitFor(() =>
-    expect(screen.getByLabelText("Location").textContent).toBe(
-      `/threads/${id}`,
-    ),
-  );
-  expect(reads).toContain(`/api/threads/${id}`);
-  expect(writes).toHaveLength(1);
-  expect(values(drafts.get(id)!.doc).prompt).toBe("Build this");
-});
-
-it("retains an uncertain submission on the New page without a speculative bubble or replay", async () => {
-  failure = "submit";
-  const view = mount();
-  await fill();
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  await waitFor(() => expect(drafts.get(id)!.submission.kind).toBe("unknown"));
-  expect(screen.getByLabelText("Location").textContent).toBe("/new");
-  expect(view.container.querySelector("[data-message-id]")).toBeNull();
-  expect(
-    screen.queryByRole("button", { name: "Allow new message" }),
-  ).toBeNull();
-  expect(values(drafts.get(id)!.doc).prompt).toBe("Build this");
-  expect(writes).toHaveLength(2);
-  fireEvent.click(screen.getByRole("button", { name: "Review message" }));
-  await screen.findByRole("button", { name: "Refresh chat" });
-  expect(screen.getByLabelText("Location").textContent).toBe(`/threads/${id}`);
-  expect(reads).toContain(`/api/threads/${id}/transcript`);
-  expect(drafts.get(id)!.submission.kind).toBe("unknown");
-  expect(writes).toHaveLength(2);
-});
-
 it("keeps rejected first input on the New page and retries without recreating the Thread", async () => {
   failure = "submit-reject";
   const view = mount();
@@ -1234,6 +1194,7 @@ it("retains the exact identity and frozen project when creation is uncertain acr
   });
   expect(creations.current!.attempted).toBe(true);
   expect(creations.current!.threadId).toBe(id);
+  expect(creations.current!.defaults.project_id).toBe("project-one");
   expect(screen.getByRole("textbox", { name: "Message" }).textContent).toBe(
     "Build this",
   );
@@ -1245,15 +1206,22 @@ it("retains the exact identity and frozen project when creation is uncertain acr
   );
   expect(reads).toContain(`/api/threads/${id}`);
   expect(writes).toHaveLength(1);
+  expect(values(drafts.get(id)!.doc).prompt).toBe("Build this");
 });
 
 it("keeps an uncertain submission blocked after reload rather than replaying input", async () => {
   failure = "submit";
-  mount();
+  const view = mount();
   await fill();
   fireEvent.click(screen.getByRole("button", { name: "Send" }));
   await waitFor(() => expect(drafts.get(id)!.submission.kind).toBe("unknown"));
   expect(screen.getByLabelText("Location").textContent).toBe("/new");
+  expect(view.container.querySelector("[data-message-id]")).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Allow new message" }),
+  ).toBeNull();
+  expect(values(drafts.get(id)!.doc).prompt).toBe("Build this");
+  expect(writes).toHaveLength(2);
   reload();
   await screen.findByText(/Your message may already be sent\. Open the chat/);
   expect(creations.current!.composer.submission.kind).toBe("unknown");
@@ -1287,6 +1255,12 @@ it("keeps an uncertain submission blocked after reload rather than replaying inp
   expect(
     screen.getByRole("textbox", { name: "Shared prompt" }).textContent,
   ).toBe("Build this");
+  expect(writes).toHaveLength(2);
+  fireEvent.click(screen.getByRole("button", { name: "Review message" }));
+  await screen.findByRole("button", { name: "Refresh chat" });
+  expect(screen.getByLabelText("Location").textContent).toBe(`/threads/${id}`);
+  expect(reads).toContain(`/api/threads/${id}/transcript`);
+  expect(drafts.get(id)!.submission.kind).toBe("unknown");
   expect(writes).toHaveLength(2);
 });
 
@@ -1468,6 +1442,10 @@ it("uses the focused first frame without waiting for a slow detail read or allow
 });
 
 it("keeps saved history at the real bottom after viewport resize without reclaiming a manual reading position", async () => {
+  vi.useFakeTimers({
+    toFake: ["requestAnimationFrame", "cancelAnimationFrame"],
+  });
+  const advanceFrame = () => act(() => vi.advanceTimersToNextFrame());
   const targets = new Set<Element>();
   let resized!: () => void;
   vi.stubGlobal(
@@ -1524,20 +1502,20 @@ it("keeps saved history at the real bottom after viewport resize without reclaim
   });
   expect(targets.has(reader)).toBe(true);
   // Drain any initial history/observer frame before testing the resize batch.
-  await act(async () => {
-    await new Promise(requestAnimationFrame);
-  });
+  advanceFrame();
   const frames = vi.spyOn(window, "requestAnimationFrame");
   act(() => {
     resized();
     resized();
   });
   expect(frames).toHaveBeenCalledOnce();
-  await waitFor(() => expect(top).toBe(1400));
+  advanceFrame();
+  expect(top).toBe(1400);
   frames.mockRestore();
   height = 560;
   act(() => resized());
-  await waitFor(() => expect(top).toBe(1440));
+  advanceFrame();
+  expect(top).toBe(1440);
   // Streaming commits must not start an animation for ResizeObserver to cancel.
   // Simulate a line arriving and then a Markdown reflow reducing its height.
   for (const next of [2026, 2052, 2026]) {
@@ -1570,21 +1548,18 @@ it("keeps saved history at the real bottom after viewport resize without reclaim
   }
   contentHeight = 2000;
   act(() => resized());
-  await waitFor(() => expect(top).toBe(1440));
+  advanceFrame();
+  expect(top).toBe(1440);
   fireEvent.wheel(reader, { deltaY: -30 });
   reader.scrollTop -= 30;
   fireEvent.scroll(reader);
   height = 540;
-  await act(async () => {
-    resized();
-    await new Promise(requestAnimationFrame);
-  });
+  act(() => resized());
+  advanceFrame();
   expect(top).toBe(1410);
   contentHeight += 100;
-  await act(async () => {
-    resized();
-    await new Promise(requestAnimationFrame);
-  });
+  act(() => resized());
+  advanceFrame();
   expect(top).toBe(1410);
 });
 

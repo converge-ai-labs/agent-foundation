@@ -15,6 +15,17 @@ export function cloudflareEligible(
   );
 }
 
+/** Choose the next provisioning step if Cloudflare is available but no provider is enabled. */
+export function cloudflareProvisioningStep(
+  deployments: readonly { status: string }[],
+  hasProviders: boolean,
+) {
+  for (const status of ["deploying", "needs_attention", "retiring"] as const) {
+    if (deployments.some((item) => item.status === status)) return status;
+  }
+  return hasProviders ? "review_providers" : "deploy";
+}
+
 export function providerForRuntime(
   providers: readonly Pick<Schema["Provider"], "enabled" | "id" | "type">[],
   runtime: string,

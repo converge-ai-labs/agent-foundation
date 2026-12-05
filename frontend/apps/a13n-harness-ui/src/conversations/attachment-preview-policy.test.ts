@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { expect, it } from "vitest";
 import {
   classifyAttachmentPreview,
@@ -15,12 +17,24 @@ it("inlines browser-renderable raster images, not file-only images or SVG", () =
   expect(isInlineImageAttachment("image/webp")).toBe(true);
   expect(isInlineImageAttachment("image/avif")).toBe(true);
   expect(isInlineImageAttachment("image/bmp")).toBe(true);
-  expect(isInlineImageAttachment("image/heic")).toBe(false);
-  expect(isInlineImageAttachment("image/heif")).toBe(false);
-  expect(isInlineImageAttachment("image/tiff")).toBe(false);
   expect(isInlineImageAttachment("image/svg+xml")).toBe(false);
   expect(isInlineImageAttachment("text/plain")).toBe(false);
   expect(isInlineImageAttachment(undefined)).toBe(false);
+});
+
+it("uses original-file previews for conversion-only raster MIME types", () => {
+  for (const extension of ["heic", "heif", "tiff"]) {
+    const mediaType = `image/${extension}`;
+    expect(isInlineImageAttachment(mediaType), mediaType).toBe(false);
+    expect(
+      classifyAttachmentPreview({
+        name: `image.${extension}`,
+        mediaType,
+        size: 1024,
+      }),
+      mediaType,
+    ).toEqual({ kind: "unsupported" });
+  }
 });
 
 it("classifies unsupported archives before size or MIME checks", () => {

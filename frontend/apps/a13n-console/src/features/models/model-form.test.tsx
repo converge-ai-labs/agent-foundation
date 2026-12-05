@@ -299,7 +299,7 @@ it("allows dismissing model setup while its pending save completes", async () =>
   expect(state.POST).toHaveBeenCalledOnce();
 });
 
-it("creates a manual model with JSON request defaults in its configuration", async () => {
+it("rejects invalid request defaults and saves the corrected manual model", async () => {
   mount({ providerId: "mprov_test" });
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: /Custom model/ }));
@@ -314,7 +314,13 @@ it("creates a manual model with JSON request defaults in its configuration", asy
     target: { value: "Company gateway" },
   });
   await user.click(screen.getByRole("switch", { name: "Enabled" }));
-  fireEvent.change(screen.getByLabelText("Settings JSON"), {
+  const settings = screen.getByLabelText("Settings JSON");
+  const add = screen.getByRole("button", { name: "Add model" });
+  fireEvent.change(settings, { target: { value: "[4096]" } });
+  await user.click(add);
+  expect(await screen.findByText("Enter a JSON object.")).toBeTruthy();
+  expect(state.POST).not.toHaveBeenCalled();
+  fireEvent.change(settings, {
     target: { value: '{"max_tokens":4096,"temperature":0.2}' },
   });
   await user.click(screen.getByRole("button", { name: "Add model" }));
@@ -337,25 +343,6 @@ it("creates a manual model with JSON request defaults in its configuration", asy
       },
     }),
   );
-});
-
-it("rejects request defaults that are not a JSON object", async () => {
-  mount({ providerId: "mprov_test" });
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: /Custom model/ }));
-  await user.type(
-    await screen.findByLabelText("Upstream model"),
-    "company-smart",
-  );
-  await user.type(screen.getByLabelText("Name"), "Smart");
-  await user.click(screen.getByRole("button", { name: "Advanced" }));
-  await user.type(screen.getByLabelText("Model key"), "smart");
-  fireEvent.change(screen.getByLabelText("Settings JSON"), {
-    target: { value: "[4096]" },
-  });
-  await user.click(screen.getByRole("button", { name: "Add model" }));
-  expect(await screen.findByText("Enter a JSON object.")).toBeTruthy();
-  expect(state.POST).not.toHaveBeenCalled();
 });
 
 it("keeps the catalog identity and price for an edited gateway upstream ID", async () => {
