@@ -282,31 +282,22 @@ def test_environment_mount_rejects_noncanonical_mount_path(
         )
 
 
-@pytest.mark.parametrize("field", ["working_directory", "provider_root"])
-@pytest.mark.parametrize(
-    "path",
-    [
-        "relative",
-        "/with/../parent",
-        "/double//slash",
-        "/trailing/",
-        "/D:/project/",
-        "/UNC/server/share/project/",
-        "/UNC/server/",
-        "/UNC/server/../",
-        "/D://",
-    ],
-)
-def test_environment_mount_rejects_noncanonical_provider_paths(
-    tmp_path: Path,
-    field: str,
-    path: str,
-) -> None:
-    with pytest.raises(ValueError, match="canonical absolute path"):
-        EnvironmentMount(
-            _environment(tmp_path, "invalid-provider-path"),
-            **{field: path},  # type: ignore[arg-type]
-        )
+def test_environment_mount_rejects_noncanonical_provider_paths(tmp_path: Path) -> None:
+    env = _environment(tmp_path, "invalid-provider-path")
+    for field in ("working_directory", "provider_root"):
+        for path in (
+            "relative",
+            "/with/../parent",
+            "/double//slash",
+            "/trailing/",
+            "/D:/project/",
+            "/UNC/server/share/project/",
+            "/UNC/server/",
+            "/UNC/server/../",
+            "/D://",
+        ):
+            with pytest.raises(ValueError, match="canonical absolute path"):
+                EnvironmentMount(env, **{field: path})  # type: ignore[arg-type]
 
 
 def test_high_level_sources_conflict_with_advanced_run_binding(tmp_path: Path) -> None:

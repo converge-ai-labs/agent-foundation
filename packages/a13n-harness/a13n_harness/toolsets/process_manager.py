@@ -87,6 +87,9 @@ def _retain_shell_output(request: CommandRequest) -> CommandRequest:
 
 
 _TERMINAL_PHASES = frozenset({"exited", "signaled", "timed_out", "cancelled", "failed"})
+_OWNED_OBSERVATION_WAIT_SECONDS = 1.0
+_OBSERVATION_RETRY_BASE_SECONDS = 0.1
+_WATCH_POLL_INTERVAL_SECONDS = 1.0
 _PROCESS_OBSERVATION_ACTIONS = frozenset(
     {
         EnvironmentAction.SHELL_EXEC,
@@ -416,7 +419,7 @@ class _ProcessController:
                     entry,
                     stdout_offset=stdout_offset,
                     stderr_offset=stderr_offset,
-                    wait_seconds=1,
+                    wait_seconds=_OWNED_OBSERVATION_WAIT_SECONDS,
                     max_inline_bytes=64 * 1024,
                 )
                 stdout = ShellStream.from_read(observation[1].stdout, requested_offset=stdout_offset)
@@ -579,7 +582,7 @@ class _ProcessController:
             except EnvironmentError as exc:
                 if exc.code not in {"environment_unavailable", "environment_timeout"} or retries == 3:
                     raise
-                await asyncio.sleep(0.1 * 2**retries)
+                await asyncio.sleep(_OBSERVATION_RETRY_BASE_SECONDS * 2**retries)
                 retries += 1
 
     async def _cancel_owned(self, entry: _ProcessEntry) -> None:
@@ -871,7 +874,7 @@ class _ProcessController:
     async def _watch(self, entry: _ProcessEntry) -> None:
         try:
             while not _is_final(entry.latest):
-                await asyncio.sleep(1)
+                await asyncio.sleep(_WATCH_POLL_INTERVAL_SECONDS)
                 inspected = await self._environment.processes.inspect(entry.handle)
                 self._adopt_info(entry, inspected)
                 if inspected.status.phase in {"unknown", "missing"}:

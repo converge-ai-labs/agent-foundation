@@ -61,21 +61,21 @@ def test_reconstruction_preserves_order_roles_and_merged_provenance() -> None:
     assert not any(isinstance(part, ToolCallPart | ToolReturnPart) for part in request.parts)
 
 
-@pytest.mark.parametrize("budget", [2048, 4096, DEFAULT_RECOVERY_CHARS])
-def test_reconstruction_total_budget_and_huge_inputs(budget: int) -> None:
+def test_reconstruction_total_budget_and_huge_inputs() -> None:
     messages = [
         input_request(mark_input(content_items("task " * 100_000), kind="task", run_id="run")),
         input_request(mark_input(content_items("correction " * 10_000), kind="steer", run_id="run")),
         *[ModelResponse(parts=[TextPart(f"record {i} " + "x" * 500)]) for i in range(500)],
     ]
-    first = reconstruct(messages, max_chars=budget)
-    second = reconstruct(messages, max_chars=budget)
-    assert first.prompt == second.prompt
-    assert len(first.prompt) <= budget
-    assert "task " in first.prompt and "correction " in first.prompt
-    assert first.omitted > 0
-    assert "could not be retained" in first.prompt
-    assert "Immediate root-cause investigation" in first.prompt
+    for budget in (2048, 4096, DEFAULT_RECOVERY_CHARS):
+        first = reconstruct(messages, max_chars=budget)
+        second = reconstruct(messages, max_chars=budget)
+        assert first.prompt == second.prompt
+        assert len(first.prompt) <= budget
+        assert "task " in first.prompt and "correction " in first.prompt
+        assert first.omitted > 0
+        assert "could not be retained" in first.prompt
+        assert "Immediate root-cause investigation" in first.prompt
 
 
 def test_reconstruction_keeps_correction_after_empty_task() -> None:
@@ -91,70 +91,72 @@ def test_reconstruction_keeps_correction_after_empty_task() -> None:
     assert len(rebuilt.prompt) <= 2048
 
 
-@pytest.mark.parametrize(
-    "budget,reference_chars,kept",
-    [(2048, 1021, True), (2048, 1022, False), (2048, 1024, False), (4096, 1024, True), (2048, 1025, False)],
-)
-def test_legacy_reconstruction_budgets_the_complete_retained_reference(
-    budget: int, reference_chars: int, kept: bool
-) -> None:
-    reference = ("/" + "segment/" * 128 + "history.txt")[:reference_chars]
+def test_legacy_reconstruction_budgets_the_complete_retained_reference() -> None:
     messages = [ModelRequest(parts=[UserPromptPart("legacy task")])]
-    rebuilt = reconstruct(messages, max_chars=budget, retained_reference=reference)
-    assert len(rebuilt.prompt) <= budget
-    assert WARNING in rebuilt.prompt
-    assert "provenance is unavailable" in rebuilt.prompt
-    assert "## Resume instructions" in rebuilt.prompt
-    if kept:
-        assert f"Retained original history: {reference}\n" in rebuilt.prompt
-    else:
-        assert "Retained original history:" not in rebuilt.prompt
-        assert reference[:128] not in rebuilt.prompt
-        if reference_chars <= 1024:
-            assert "history reference omitted" in rebuilt.prompt
+    for budget, reference_chars, kept in (
+        (2048, 1021, True),
+        (2048, 1022, False),
+        (2048, 1024, False),
+        (4096, 1024, True),
+        (2048, 1025, False),
+    ):
+        reference = ("/" + "segment/" * 128 + "history.txt")[:reference_chars]
+        rebuilt = reconstruct(messages, max_chars=budget, retained_reference=reference)
+        assert len(rebuilt.prompt) <= budget
+        assert WARNING in rebuilt.prompt
+        assert "provenance is unavailable" in rebuilt.prompt
+        assert "## Resume instructions" in rebuilt.prompt
+        if kept:
+            assert f"Retained original history: {reference}\n" in rebuilt.prompt
+        else:
+            assert "Retained original history:" not in rebuilt.prompt
+            assert reference[:128] not in rebuilt.prompt
+            if reference_chars <= 1024:
+                assert "history reference omitted" in rebuilt.prompt
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("segments,reference_kept", [(117, True), (127, False)])
-async def test_legacy_run_recovers_with_a_long_retained_reference(
-    monkeypatch: pytest.MonkeyPatch, segments: int, reference_kept: bool
-) -> None:
+async def test_legacy_run_recovers_with_a_long_retained_reference(monkeypatch: pytest.MonkeyPatch) -> None:
     import a13n_harness._context_recovery as recovery
 
-    reference = "/" + "segment/" * segments + "history"
-    calls: list[list[ModelMessage]] = []
+    async def run_case(segments: int, reference_kept: bool) -> None:
+        reference = "/" + "segment/" * segments + "history"
+        calls: list[list[ModelMessage]] = []
 
-    async def retained(*args, **kwargs):
-        return reference, "retained"
+        async def retained(*args, **kwargs):
+            return reference, "retained"
 
-    monkeypatch.setattr(recovery, "preserve_history", retained)
+        monkeypatch.setattr(recovery, "preserve_history", retained)
 
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
-        calls.append(deepcopy(messages))
-        if len(calls) <= 2:
-            raise ModelContextWindowExceededError("test", "too large")
-        yield "resumed"
+        async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+            calls.append(deepcopy(messages))
+            if len(calls) <= 2:
+                raise ModelContextWindowExceededError("test", "too large")
+            yield "resumed"
 
-    previous = HarnessState.new(message_history=[ModelRequest(parts=[UserPromptPart("legacy task")])])
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=stream),
-        context_recovery=ContextRecoveryPolicy(max_history_chars=2048),
-    )
-    result = await executable.run(None, previous_state=previous)
-    assert result.output_or_raise() == "resumed"
-    assert len(calls) == 3
-    resumed = str(calls[-1])
-    assert "legacy task" in resumed
-    if reference_kept:
-        assert reference in resumed
-    else:
-        assert "history reference omitted" in resumed
-    state = result.state.agent_context_state.get(recovery.CONTEXT_RECOVERY_STATE_ID)
-    assert state is not None and isinstance(state.data, dict)
-    assert state.data["after_chars"] <= 2048
-    assert state.data["outcome"] == "resumed"
+        previous = HarnessState.new(message_history=[ModelRequest(parts=[UserPromptPart("legacy task")])])
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            model=FunctionModel(stream_function=stream),
+            context_recovery=ContextRecoveryPolicy(max_history_chars=2048),
+        )
+        result = await executable.run(None, previous_state=previous)
+        assert result.output_or_raise() == "resumed"
+        assert len(calls) == 3
+        resumed = str(calls[-1])
+        assert "legacy task" in resumed
+        if reference_kept:
+            assert reference in resumed
+        else:
+            assert "history reference omitted" in resumed
+        state = result.state.agent_context_state.get(recovery.CONTEXT_RECOVERY_STATE_ID)
+        assert state is not None and isinstance(state.data, dict)
+        assert state.data["after_chars"] <= 2048
+        assert state.data["outcome"] == "resumed"
+
+    for segments, reference_kept in ((117, True), (127, False)):
+        await run_case(segments, reference_kept)
 
 
 @pytest.mark.anyio
@@ -230,85 +232,91 @@ async def test_persisted_history_recovers_after_switching_to_a_smaller_context_m
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("proactive", [False, True])
-async def test_primary_then_summary_overflow_resumes_without_transient_retry(proactive: bool) -> None:
-    calls: list[list[ModelMessage]] = []
+async def test_primary_then_summary_overflow_resumes_without_transient_retry() -> None:
+    async def run_case(proactive: bool) -> None:
+        calls: list[list[ModelMessage]] = []
 
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
-        calls.append(deepcopy(messages))
-        if len(calls) <= 2:
+        async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+            calls.append(deepcopy(messages))
+            if len(calls) <= 2:
+                raise ModelContextWindowExceededError("test", "too large")
+            yield "resumed"
+
+        async def summary(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            calls.append(deepcopy(messages))
             raise ModelContextWindowExceededError("test", "too large")
-        yield "resumed"
 
-    async def summary(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        calls.append(deepcopy(messages))
-        raise ModelContextWindowExceededError("test", "too large")
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            model=FunctionModel(function=summary, stream_function=stream),
+            capabilities=[CompactionCapability()] if proactive else [],
+        )
+        result = await executable.run("finish the task", bindings=RunBindings.embedded())
+        assert result.output_or_raise() == "resumed"
+        assert len(calls) == 3
+        assert "Latest task-start input" in str(calls[-1])
+        assert "finish the task" in str(calls[-1])
+        assert result.usage.requests == 3
 
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(function=summary, stream_function=stream),
-        capabilities=[CompactionCapability()] if proactive else [],
-    )
-    result = await executable.run("finish the task", bindings=RunBindings.embedded())
-    assert result.output_or_raise() == "resumed"
-    assert len(calls) == 3
-    assert "Latest task-start input" in str(calls[-1])
-    assert "finish the task" in str(calls[-1])
-    assert result.usage.requests == 3
+    for proactive in (False, True):
+        await run_case(proactive)
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("fallback_phase", ["ordinary", "summary"])
-async def test_context_recovery_does_not_pair_overflows_from_distinct_model_candidates(fallback_phase):
-    calls = []
+async def test_context_recovery_does_not_pair_overflows_from_distinct_model_candidates() -> None:
+    async def run_case(fallback_phase: str) -> None:
+        calls = []
 
-    def request_phase(messages):
-        is_summary = any(
-            isinstance(part, UserPromptPart) and part.content == _COMPACTION_PROMPT
-            for message in messages
-            for part in message.parts
+        def request_phase(messages):
+            is_summary = any(
+                isinstance(part, UserPromptPart) and part.content == _COMPACTION_PROMPT
+                for message in messages
+                for part in message.parts
+            )
+            return "summary" if is_summary else "ordinary"
+
+        async def primary(messages, info):
+            phase = request_phase(messages)
+            calls.append(("primary", phase))
+            if "Latest task-start input" in str(messages):
+                pytest.fail("overflow from two different models must not discard history")
+            if phase == fallback_phase:
+                raise ModelHTTPError(503, "shared-name", {"error": "unavailable"})
+            raise ModelContextWindowExceededError("shared-name", "too large")
+            yield  # pragma: no cover
+
+        async def secondary(messages, info):
+            calls.append(("secondary", request_phase(messages)))
+            raise ModelContextWindowExceededError("shared-name", "too large")
+            yield  # pragma: no cover
+
+        previous = HarnessState.new(
+            message_history=[
+                ModelRequest(parts=[UserPromptPart("full history")]),
+                ModelResponse(parts=[TextPart("answer")], usage=RequestUsage(input_tokens=9000)),
+            ]
         )
-        return "summary" if is_summary else "ordinary"
-
-    async def primary(messages, info):
-        phase = request_phase(messages)
-        calls.append(("primary", phase))
-        if "Latest task-start input" in str(messages):
-            pytest.fail("overflow from two different models must not discard history")
-        if phase == fallback_phase:
-            raise ModelHTTPError(503, "shared-name", {"error": "unavailable"})
-        raise ModelContextWindowExceededError("shared-name", "too large")
-        yield  # pragma: no cover
-
-    async def secondary(messages, info):
-        calls.append(("secondary", request_phase(messages)))
-        raise ModelContextWindowExceededError("shared-name", "too large")
-        yield  # pragma: no cover
-
-    previous = HarnessState.new(
-        message_history=[
-            ModelRequest(parts=[UserPromptPart("full history")]),
-            ModelResponse(parts=[TextPart("answer")], usage=RequestUsage(input_tokens=9000)),
-        ]
-    )
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=primary, model_name="shared-name"),
-        capabilities=(
-            CompactionCapability(CompactionPolicy(trigger_tokens=1000)),
-            ModelFallback(
-                FunctionModel(stream_function=secondary, model_name="shared-name"), fallback_on=(ModelHTTPError,)
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            model=FunctionModel(stream_function=primary, model_name="shared-name"),
+            capabilities=(
+                CompactionCapability(CompactionPolicy(trigger_tokens=1000)),
+                ModelFallback(
+                    FunctionModel(stream_function=secondary, model_name="shared-name"), fallback_on=(ModelHTTPError,)
+                ),
             ),
-        ),
-    )
-    result = await executable.run("continue", previous_state=previous)
-    assert result.status == "failed"
-    assert ("secondary", fallback_phase) in calls
-    assert result.usage.requests == len(calls)
-    assert result.state.agent_context_state.get(CONTEXT_RECOVERY_STATE_ID) is None
-    assert "full history" in str(result.state.message_history)
+        )
+        result = await executable.run("continue", previous_state=previous)
+        assert result.status == "failed"
+        assert ("secondary", fallback_phase) in calls
+        assert result.usage.requests == len(calls)
+        assert result.state.agent_context_state.get(CONTEXT_RECOVERY_STATE_ID) is None
+        assert "full history" in str(result.state.message_history)
+
+    for fallback_phase in ("ordinary", "summary"):
+        await run_case(fallback_phase)
 
 
 @pytest.mark.anyio
@@ -345,71 +353,77 @@ async def test_second_overflow_is_terminal_and_allowance_survives_host_takeover(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("enabled", [True, False])
-async def test_context_recovery_requires_native_summary_overflow_and_enabled_policy(enabled: bool) -> None:
-    calls = 0
+async def test_context_recovery_requires_native_summary_overflow_and_enabled_policy() -> None:
+    async def run_case(enabled: bool) -> None:
+        calls = 0
 
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
-        nonlocal calls
-        calls += 1
-        if calls == 2:
+        async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise ValueError("not a context overflow")
+            raise ModelContextWindowExceededError("test", "too large")
+            yield "unreachable"
+
+        async def summary(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            nonlocal calls
+            calls += 1
             raise ValueError("not a context overflow")
-        raise ModelContextWindowExceededError("test", "too large")
-        yield "unreachable"
 
-    async def summary(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        nonlocal calls
-        calls += 1
-        raise ValueError("not a context overflow")
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            model=FunctionModel(function=summary, stream_function=stream),
+            context_recovery=ContextRecoveryPolicy(enabled=enabled),
+        )
+        result = await executable.run("task", bindings=RunBindings.embedded())
+        assert result.status == "failed"
+        assert calls == (2 if enabled else 1)
+        assert "Context recovery" not in str(result.state)
 
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(function=summary, stream_function=stream),
-        context_recovery=ContextRecoveryPolicy(enabled=enabled),
-    )
-    result = await executable.run("task", bindings=RunBindings.embedded())
-    assert result.status == "failed"
-    assert calls == (2 if enabled else 1)
-    assert "Context recovery" not in str(result.state)
+    for enabled in (True, False):
+        await run_case(enabled)
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("primary_overflows", [False, True])
-async def test_summary_first_failure_is_reused_only_when_primary_overflows(primary_overflows: bool) -> None:
+async def test_summary_first_failure_is_reused_only_when_primary_overflows() -> None:
     from a13n_harness import HarnessState
     from a13n_harness._context_recovery import CONTEXT_RECOVERY_STATE_ID
     from a13n_harness.capabilities.context import _COMPACTION_PROMPT, CompactionPolicy
     from pydantic_ai.messages import UserPromptPart
     from pydantic_ai.usage import RequestUsage
 
-    calls: list[str] = []
+    async def run_case(primary_overflows: bool) -> None:
+        calls: list[str] = []
 
-    async def stream(messages, info):
-        is_summary = any(
-            isinstance(p, UserPromptPart) and p.content == _COMPACTION_PROMPT for m in messages for p in m.parts
+        async def stream(messages, info):
+            is_summary = any(
+                isinstance(p, UserPromptPart) and p.content == _COMPACTION_PROMPT for m in messages for p in m.parts
+            )
+            calls.append("summary" if is_summary else "primary")
+            if is_summary or (primary_overflows and calls == ["summary", "primary"]):
+                raise ModelContextWindowExceededError("test", "too large")
+            yield "done"
+
+        previous = HarnessState.new(
+            message_history=[
+                ModelRequest(parts=[UserPromptPart("old task")]),
+                ModelResponse(parts=[TextPart("old answer")], usage=RequestUsage(input_tokens=9000)),
+            ]
         )
-        calls.append("summary" if is_summary else "primary")
-        if is_summary or (primary_overflows and calls == ["summary", "primary"]):
-            raise ModelContextWindowExceededError("test", "too large")
-        yield "done"
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            model=FunctionModel(stream_function=stream),
+            capabilities=[CompactionCapability(CompactionPolicy(trigger_tokens=1000))],
+        )
+        result = await executable.run("continue", previous_state=previous)
+        assert result.output_or_raise() == "done"
+        assert calls == (["summary", "primary", "primary"] if primary_overflows else ["summary", "primary"])
+        assert (result.state.agent_context_state.get(CONTEXT_RECOVERY_STATE_ID) is not None) is primary_overflows
 
-    previous = HarnessState.new(
-        message_history=[
-            ModelRequest(parts=[UserPromptPart("old task")]),
-            ModelResponse(parts=[TextPart("old answer")], usage=RequestUsage(input_tokens=9000)),
-        ]
-    )
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=stream),
-        capabilities=[CompactionCapability(CompactionPolicy(trigger_tokens=1000))],
-    )
-    result = await executable.run("continue", previous_state=previous)
-    assert result.output_or_raise() == "done"
-    assert calls == (["summary", "primary", "primary"] if primary_overflows else ["summary", "primary"])
-    assert (result.state.agent_context_state.get(CONTEXT_RECOVERY_STATE_ID) is not None) is primary_overflows
+    for primary_overflows in (False, True):
+        await run_case(primary_overflows)
 
 
 @pytest.mark.anyio
@@ -486,30 +500,34 @@ async def test_completed_tools_are_not_replayed_and_detachment_survives_next_run
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("limit", [1, 2, 3])
-async def test_context_recovery_shares_request_limit(limit: int) -> None:
+async def test_context_recovery_shares_request_limit() -> None:
     from pydantic_ai.usage import UsageLimits
 
-    calls = 0
+    for limit in (1, 2, 3):
+        calls = 0
 
-    async def stream(messages, info):
-        nonlocal calls
-        calls += 1
-        if calls <= 2:
-            raise ModelContextWindowExceededError("test", "too large")
-        yield "done"
+        async def stream(messages, info):
+            nonlocal calls
+            calls += 1
+            if calls <= 2:
+                raise ModelContextWindowExceededError("test", "too large")
+            yield "done"
 
-    executable = HarnessBuilder().build(
-        AgentSpec(), output_type=str, model=FunctionModel(stream_function=stream), capabilities=[CompactionCapability()]
-    )
-    result = await executable.run("task", usage_limits=UsageLimits(request_limit=limit))
-    assert calls <= limit
-    assert (result.status == "completed") is (limit == 3)
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            model=FunctionModel(stream_function=stream),
+            capabilities=[CompactionCapability()],
+        )
+        result = await executable.run("task", usage_limits=UsageLimits(request_limit=limit))
+        assert calls <= limit
+        assert (result.status == "completed") is (limit == 3)
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("storage", ["readable", "missing-reader", "write-failure", "too-large"])
-async def test_retained_history_is_readable_after_run_and_failures_do_not_block(tmp_path, storage) -> None:
+async def test_retained_history_is_readable_after_run_and_failures_do_not_block(tmp_path) -> None:
+    import json
+
     from a13n_harness.environment import (
         DynamicEnvironmentCapability,
         DynamicEnvironmentConfiguration,
@@ -526,70 +544,75 @@ async def test_retained_history_is_readable_after_run_and_failures_do_not_block(
 
     from .environment_helpers import DirectLocalSource
 
-    source = DirectLocalSource(
-        DirectLocalEnvironmentConfiguration(root=DirectLocalRootConfiguration(path=tmp_path)),
-        environment_id="context-recovery-test",
-    )
-    environment = create_environment_runtime(
-        mounts={
-            "local": EnvironmentMount(
-                source=source, permission_ceiling=EnvironmentPermissionSet(operations=frozenset(EnvironmentAction))
-            )
-        },
-        default_mount="local",
-    )
-    if storage == "write-failure":
-        (tmp_path / "history").write_text("not a directory")
-    calls = []
-
-    async def stream(messages, info):
-        calls.append(deepcopy(messages))
-        if len(calls) <= 2:
-            raise ModelContextWindowExceededError("test", "too large")
-        if len(calls) == 3 and storage == "readable":
-            import json
-
-            path = next((tmp_path / "history").iterdir())
-            yield {
-                0: DeltaToolCall(
-                    name="view",
-                    json_args=json.dumps(
-                        {"file_path": "/workspace/history/" + path.name, "line_offset": 2, "line_limit": 20}
-                    ),
-                    tool_call_id="read-history",
+    async def run_case(storage: str) -> None:
+        root = tmp_path / storage
+        root.mkdir()
+        source = DirectLocalSource(
+            DirectLocalEnvironmentConfiguration(root=DirectLocalRootConfiguration(path=root)),
+            environment_id="context-recovery-test",
+        )
+        environment = create_environment_runtime(
+            mounts={
+                "local": EnvironmentMount(
+                    source=source, permission_ceiling=EnvironmentPermissionSet(operations=frozenset(EnvironmentAction))
                 )
-            }
-        else:
-            yield "done"
+            },
+            default_mount="local",
+        )
+        if storage == "write-failure":
+            (root / "history").write_text("not a directory")
+        calls = []
 
-    capabilities = [CompactionCapability()]
-    if storage != "missing-reader":
-        capabilities.append(DynamicEnvironmentCapability(DynamicEnvironmentConfiguration()))
-    executable = HarnessBuilder().build(
-        AgentSpec(), output_type=str, model=FunctionModel(stream_function=stream), capabilities=capabilities
-    )
-    text = "original evidence " + "x" * (11 * 1024 * 1024 if storage == "too-large" else 40000)
-    result = await executable.run(
-        text, bindings=RunBindings.embedded(environment=environment, retained_history_directory="/workspace/history")
-    )
-    assert result.output_or_raise() == "done"
-    assert "Context recovery" in str(calls[2])
-    if storage in {"readable", "too-large"}:
-        retained = next((tmp_path / "history").iterdir())
-        content = retained.read_text()
-        assert "original evidence" in content
-        assert max(map(len, content.splitlines())) <= 1002
-        assert "Historical evidence" in content
-        if storage == "readable":
-            returns = [p for m in calls[3] for p in m.parts if isinstance(p, ToolReturnPart)]
-            assert returns and "original evidence" in str(returns[-1].content)
+        async def stream(messages, info):
+            calls.append(deepcopy(messages))
+            if len(calls) <= 2:
+                raise ModelContextWindowExceededError("test", "too large")
+            if len(calls) == 3 and storage == "readable":
+                path = next((root / "history").iterdir())
+                yield {
+                    0: DeltaToolCall(
+                        name="view",
+                        json_args=json.dumps(
+                            {"file_path": "/workspace/history/" + path.name, "line_offset": 2, "line_limit": 20}
+                        ),
+                        tool_call_id="read-history",
+                    )
+                }
+            else:
+                yield "done"
+
+        capabilities = [CompactionCapability()]
+        if storage != "missing-reader":
+            capabilities.append(DynamicEnvironmentCapability(DynamicEnvironmentConfiguration()))
+        executable = HarnessBuilder().build(
+            AgentSpec(), output_type=str, model=FunctionModel(stream_function=stream), capabilities=capabilities
+        )
+        text = "original evidence " + "x" * (11 * 1024 * 1024 if storage == "too-large" else 40000)
+        result = await executable.run(
+            text,
+            bindings=RunBindings.embedded(environment=environment, retained_history_directory="/workspace/history"),
+        )
+        assert result.output_or_raise() == "done"
+        assert "Context recovery" in str(calls[2])
+        if storage in {"readable", "too-large"}:
+            retained = next((root / "history").iterdir())
+            content = retained.read_text()
+            assert "original evidence" in content
+            assert max(map(len, content.splitlines())) <= 1002
+            assert "Historical evidence" in content
+            if storage == "readable":
+                returns = [p for m in calls[3] for p in m.parts if isinstance(p, ToolReturnPart)]
+                assert returns and "original evidence" in str(returns[-1].content)
+            else:
+                assert retained.stat().st_size > 10 * 1024 * 1024
         else:
-            assert retained.stat().st_size > 10 * 1024 * 1024
-    else:
-        assert "Retained original history:" not in str(calls[2])
-        assert "History preservation:" in str(calls[2])
-        if storage != "write-failure":
-            assert not (tmp_path / "history").exists()
+            assert "Retained original history:" not in str(calls[2])
+            assert "History preservation:" in str(calls[2])
+            if storage != "write-failure":
+                assert not (root / "history").exists()
+
+    for storage in ("readable", "missing-reader", "write-failure", "too-large"):
+        await run_case(storage)
 
 
 def test_media_loss_and_unknown_provenance_are_explicit() -> None:
@@ -698,41 +721,43 @@ async def test_disabled_recovery_without_compaction_keeps_no_input_ledger() -> N
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("enabled", [False, True])
-async def test_recovery_policy_controls_default_runtime(enabled, monkeypatch) -> None:
+async def test_recovery_policy_controls_default_runtime(monkeypatch) -> None:
     import a13n_harness._context_recovery as recovery
+
+    with pytest.raises(ValueError, match="max_history_chars"):
+        ContextRecoveryPolicy(max_history_chars=2047)
 
     async def unexpected_preservation(*args, **kwargs):
         raise AssertionError("preservation is disabled")
 
     monkeypatch.setattr(recovery, "preserve_history", unexpected_preservation)
-    calls = []
 
-    async def stream(messages, info):
-        calls.append(deepcopy(messages))
-        if len(calls) <= 2:
-            raise ModelContextWindowExceededError("test", "too large")
-        yield "done"
+    async def run_case(enabled: bool) -> None:
+        calls = []
 
-    policy = ContextRecoveryPolicy(enabled=enabled, max_history_chars=3000, preserve_history=False)
-    executable = HarnessBuilder().build(
-        AgentSpec(), output_type=str, model=FunctionModel(stream_function=stream), context_recovery=policy
-    )
-    result = await executable.run("task" * 5000)
-    if enabled:
-        assert result.output_or_raise() == "done"
-        state = result.state.agent_context_state.get(recovery.CONTEXT_RECOVERY_STATE_ID)
-        assert state is not None and isinstance(state.data, dict)
-        assert state.data["after_chars"] <= 3000
-        assert state.data["preservation"] == "disabled by context recovery policy"
-    else:
-        assert result.status == "failed"
-        assert len(calls) == 1
+        async def stream(messages, info):
+            calls.append(deepcopy(messages))
+            if len(calls) <= 2:
+                raise ModelContextWindowExceededError("test", "too large")
+            yield "done"
 
+        policy = ContextRecoveryPolicy(enabled=enabled, max_history_chars=3000, preserve_history=False)
+        executable = HarnessBuilder().build(
+            AgentSpec(), output_type=str, model=FunctionModel(stream_function=stream), context_recovery=policy
+        )
+        result = await executable.run("task" * 5000)
+        if enabled:
+            assert result.output_or_raise() == "done"
+            state = result.state.agent_context_state.get(recovery.CONTEXT_RECOVERY_STATE_ID)
+            assert state is not None and isinstance(state.data, dict)
+            assert state.data["after_chars"] <= 3000
+            assert state.data["preservation"] == "disabled by context recovery policy"
+        else:
+            assert result.status == "failed"
+            assert len(calls) == 1
 
-def test_recovery_policy_rejects_unusable_budget() -> None:
-    with pytest.raises(ValueError, match="max_history_chars"):
-        ContextRecoveryPolicy(max_history_chars=2047)
+    for enabled in (False, True):
+        await run_case(enabled)
 
 
 @pytest.mark.anyio
@@ -759,48 +784,50 @@ async def test_cancellation_during_preservation_propagates(monkeypatch) -> None:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("proactive", [False, True])
-@pytest.mark.parametrize("summary_overflows", [False, True])
-async def test_primary_progress_allows_compaction_for_a_later_overflow(proactive, summary_overflows) -> None:
+async def test_primary_progress_allows_compaction_for_a_later_overflow() -> None:
     from a13n_harness._context_recovery import CONTEXT_RECOVERY_STATE_ID
     from pydantic_ai.capabilities import Capability
     from pydantic_ai.models.function import DeltaToolCall
 
-    calls = 0
-    executions = 0
+    async def run_case(proactive: bool, summary_overflows: bool) -> None:
+        calls = 0
+        executions = 0
 
-    async def work() -> str:
-        nonlocal executions
-        executions += 1
-        return "completed work"
+        async def work() -> str:
+            nonlocal executions
+            executions += 1
+            return "completed work"
 
-    async def stream(messages, info):
-        nonlocal calls
-        calls += 1
-        if calls in (1, 4) or (calls == 5 and summary_overflows):
-            raise ModelContextWindowExceededError("test", "too large")
-        if calls in (2, 5):
-            yield "Semantic summary of unfinished work"
-        elif calls == 3:
-            yield {0: DeltaToolCall(name="work", json_args="{}", tool_call_id="work-once")}
-        else:
-            yield "done"
+        async def stream(messages, info):
+            nonlocal calls
+            calls += 1
+            if calls in (1, 4) or (calls == 5 and summary_overflows):
+                raise ModelContextWindowExceededError("test", "too large")
+            if calls in (2, 5):
+                yield "Semantic summary of unfinished work"
+            elif calls == 3:
+                yield {0: DeltaToolCall(name="work", json_args="{}", tool_call_id="work-once")}
+            else:
+                yield "done"
 
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=stream),
-        capabilities=[Capability(id="work", tools=[work]), *([CompactionCapability()] if proactive else [])],
-        context_recovery=ContextRecoveryPolicy(preserve_history=False),
-    )
-    result = await executable.run("task")
-    assert result.output_or_raise() == "done"
-    assert calls == 6
-    assert executions == 1
-    marker = result.state.agent_context_state.get(CONTEXT_RECOVERY_STATE_ID)
-    assert (marker is not None) is summary_overflows
-    if marker is not None:
-        assert marker.data["outcome"] == "resumed"
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            model=FunctionModel(stream_function=stream),
+            capabilities=[Capability(id="work", tools=[work]), *([CompactionCapability()] if proactive else [])],
+            context_recovery=ContextRecoveryPolicy(preserve_history=False),
+        )
+        result = await executable.run("task")
+        assert result.output_or_raise() == "done"
+        assert calls == 6
+        assert executions == 1
+        marker = result.state.agent_context_state.get(CONTEXT_RECOVERY_STATE_ID)
+        assert (marker is not None) is summary_overflows
+        if marker is not None:
+            assert marker.data["outcome"] == "resumed"
+
+    for proactive, summary_overflows in ((False, False), (True, True)):
+        await run_case(proactive, summary_overflows)
 
 
 @pytest.mark.anyio
@@ -828,118 +855,122 @@ async def test_successful_summary_does_not_reset_compaction_without_primary_prog
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    "ending", ["value-error", "http-error", "usage-limit", "retry-exhausted", "resumed", "overflow"]
-)
-async def test_reconstruction_records_terminal_outcome_after_transient_retries(ending) -> None:
+async def test_reconstruction_records_terminal_outcome_after_transient_retries() -> None:
     from a13n_harness import HarnessEvent, HarnessExtensionEvent, ModelRecoveryPolicy
     from a13n_harness._context_recovery import CONTEXT_RECOVERY_STATE_ID
     from pydantic_ai.exceptions import ModelHTTPError
     from pydantic_ai.usage import UsageLimits
 
-    calls = 0
+    async def run_case(ending: str) -> None:
+        calls = 0
 
-    async def stream(messages, info):
-        nonlocal calls
-        calls += 1
-        if calls <= 2 or ending == "overflow":
-            raise ModelContextWindowExceededError("test", "too large")
-        if ending == "value-error":
-            raise ValueError("terminal failure")
-        if ending == "http-error":
-            raise ModelHTTPError(400, "test", "terminal failure")
-        if ending in {"retry-exhausted", "usage-limit"} or (ending == "resumed" and calls == 3):
-            raise ModelHTTPError(503, "test", "temporary failure")
-        yield "done"
+        async def stream(messages, info):
+            nonlocal calls
+            calls += 1
+            if calls <= 2 or ending == "overflow":
+                raise ModelContextWindowExceededError("test", "too large")
+            if ending == "value-error":
+                raise ValueError("terminal failure")
+            if ending == "http-error":
+                raise ModelHTTPError(400, "test", "terminal failure")
+            if ending in {"retry-exhausted", "usage-limit"} or (ending == "resumed" and calls == 3):
+                raise ModelHTTPError(503, "test", "temporary failure")
+            yield "done"
 
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=stream),
-        context_recovery=ContextRecoveryPolicy(preserve_history=False),
-        model_recovery=ModelRecoveryPolicy(
-            enabled=True, max_attempts=2, backoff_initial_seconds=0, backoff_max_seconds=0
-        ),
-    )
-    bindings = RunBindings.embedded(context_recovery_scope_id="host-run")
-    async with executable.stream(
-        "task", bindings=bindings, usage_limits=UsageLimits(request_limit=3 if ending == "usage-limit" else 10)
-    ) as run:
-        events = [event async for event in run]
-        result = run.result
-    assert result is not None
-    expected = "resumed" if ending == "resumed" else "overflow" if ending == "overflow" else "failed"
-    assert result.status == ("completed" if ending == "resumed" else "failed")
-    marker = result.state.agent_context_state.get(CONTEXT_RECOVERY_STATE_ID)
-    assert marker is not None
-    assert marker.data["pending"] is False
-    assert marker.data["outcome"] == expected
-    outcomes = [
-        event.event.payload["outcome"]
-        for event in events
-        if isinstance(event, HarnessEvent)
-        and isinstance(event.event, HarnessExtensionEvent)
-        and event.event.kind == "recovery"
-        and isinstance(event.event.payload, dict)
-        and "outcome" in event.event.payload
-    ]
-    assert outcomes == ["prepared", expected]
-    assert calls == (4 if ending in {"retry-exhausted", "resumed"} else 3)
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            model=FunctionModel(stream_function=stream),
+            context_recovery=ContextRecoveryPolicy(preserve_history=False),
+            model_recovery=ModelRecoveryPolicy(
+                enabled=True, max_attempts=2, backoff_initial_seconds=0, backoff_max_seconds=0
+            ),
+        )
+        bindings = RunBindings.embedded(context_recovery_scope_id="host-run")
+        async with executable.stream(
+            "task", bindings=bindings, usage_limits=UsageLimits(request_limit=3 if ending == "usage-limit" else 10)
+        ) as run:
+            events = [event async for event in run]
+            result = run.result
+        assert result is not None
+        expected = "resumed" if ending == "resumed" else "overflow" if ending == "overflow" else "failed"
+        assert result.status == ("completed" if ending == "resumed" else "failed")
+        marker = result.state.agent_context_state.get(CONTEXT_RECOVERY_STATE_ID)
+        assert marker is not None
+        assert marker.data["pending"] is False
+        assert marker.data["outcome"] == expected
+        outcomes = [
+            event.event.payload["outcome"]
+            for event in events
+            if isinstance(event, HarnessEvent)
+            and isinstance(event.event, HarnessExtensionEvent)
+            and event.event.kind == "recovery"
+            and isinstance(event.event.payload, dict)
+            and "outcome" in event.event.payload
+        ]
+        assert outcomes == ["prepared", expected]
+        assert calls == (4 if ending in {"retry-exhausted", "resumed"} else 3)
 
-    # A terminal failure must not refund the logical Host Run's reconstruction allowance.
-    calls = 0
-    second = await executable.run("continue", previous_state=result.state, bindings=bindings)
-    assert second.failure is not None and second.failure.code == "context_recovery_exhausted"
-    # Only a reconstruction that resumed leaves normal compaction available to a later Run in its scope.
-    assert calls == (2 if ending == "resumed" else 1)
+        # A terminal failure must not refund the logical Host Run's reconstruction allowance.
+        calls = 0
+        second = await executable.run("continue", previous_state=result.state, bindings=bindings)
+        assert second.failure is not None and second.failure.code == "context_recovery_exhausted"
+        # Only a reconstruction that resumed leaves normal compaction available to a later Run in its scope.
+        assert calls == (2 if ending == "resumed" else 1)
+
+    for ending in ("value-error", "http-error", "usage-limit", "retry-exhausted", "resumed", "overflow"):
+        await run_case(ending)
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("summary_succeeds", [True, False])
-async def test_compaction_after_resumed_reconstruction_never_reconstructs_twice(summary_succeeds) -> None:
+async def test_compaction_after_resumed_reconstruction_never_reconstructs_twice() -> None:
     from a13n_harness._context_recovery import CONTEXT_RECOVERY_STATE_ID
     from pydantic_ai.capabilities import Capability
     from pydantic_ai.models.function import DeltaToolCall
 
-    calls: list[list[ModelMessage]] = []
-    executions = 0
+    async def run_case(summary_succeeds: bool) -> None:
+        calls: list[list[ModelMessage]] = []
+        executions = 0
 
-    async def work() -> str:
-        nonlocal executions
-        executions += 1
-        return "completed work"
+        async def work() -> str:
+            nonlocal executions
+            executions += 1
+            return "completed work"
 
-    async def stream(messages, info):
-        calls.append(deepcopy(messages))
-        count = len(calls)
-        if count in (1, 2, 4):
-            raise ModelContextWindowExceededError("test", "too large")
-        if count == 3:
-            yield {0: DeltaToolCall(name="work", json_args="{}", tool_call_id="work-once")}
-        elif count == 5 and summary_succeeds:
-            yield "Semantic summary of unfinished work"
-        elif count == 5:
-            raise ModelContextWindowExceededError("test", "too large")
+        async def stream(messages, info):
+            calls.append(deepcopy(messages))
+            count = len(calls)
+            if count in (1, 2, 4):
+                raise ModelContextWindowExceededError("test", "too large")
+            if count == 3:
+                yield {0: DeltaToolCall(name="work", json_args="{}", tool_call_id="work-once")}
+            elif count == 5 and summary_succeeds:
+                yield "Semantic summary of unfinished work"
+            elif count == 5:
+                raise ModelContextWindowExceededError("test", "too large")
+            else:
+                yield "done"
+
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            model=FunctionModel(stream_function=stream),
+            capabilities=[Capability(id="work", tools=[work])],
+            context_recovery=ContextRecoveryPolicy(preserve_history=False),
+        )
+        result = await executable.run("task", bindings=RunBindings.embedded(context_recovery_scope_id="host-run"))
+        marker = result.state.agent_context_state.get(CONTEXT_RECOVERY_STATE_ID)
+        assert marker is not None and executions == 1
+        if summary_succeeds:
+            assert result.output_or_raise() == "done"
+            assert len(calls) == 6
+            assert marker.data["outcome"] == "resumed"
+            assert "Semantic summary of unfinished work" in str(calls[-1])
+            assert "Context recovery" in str(calls[-1]) and "task" in str(calls[-1])
         else:
-            yield "done"
+            assert result.failure is not None and result.failure.code == "context_recovery_exhausted"
+            assert len(calls) == 5
+            assert marker.data["outcome"] == "overflow"
 
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=stream),
-        capabilities=[Capability(id="work", tools=[work])],
-        context_recovery=ContextRecoveryPolicy(preserve_history=False),
-    )
-    result = await executable.run("task", bindings=RunBindings.embedded(context_recovery_scope_id="host-run"))
-    marker = result.state.agent_context_state.get(CONTEXT_RECOVERY_STATE_ID)
-    assert marker is not None and executions == 1
-    if summary_succeeds:
-        assert result.output_or_raise() == "done"
-        assert len(calls) == 6
-        assert marker.data["outcome"] == "resumed"
-        assert "Semantic summary of unfinished work" in str(calls[-1])
-        assert "Context recovery" in str(calls[-1]) and "task" in str(calls[-1])
-    else:
-        assert result.failure is not None and result.failure.code == "context_recovery_exhausted"
-        assert len(calls) == 5
-        assert marker.data["outcome"] == "overflow"
+    for summary_succeeds in (True, False):
+        await run_case(summary_succeeds)

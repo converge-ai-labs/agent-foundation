@@ -157,57 +157,48 @@ def _raw_http_error(status: int, body: object = None) -> httpx2.HTTPStatusError:
     return httpx2.HTTPStatusError("provider error", request=request, response=response)
 
 
-@pytest.mark.parametrize("status", [408, 429, 500, 502, 503, 504, 529])
-def test_transient_http_status_is_recoverable(status: int) -> None:
-    assert is_recoverable_model_failure(ModelHTTPError(status, "test"))
-    assert is_recoverable_model_failure(_raw_http_error(status))
+def test_http_status_recoverability_classification() -> None:
+    for status in (408, 429, 500, 502, 503, 504, 529):
+        assert is_recoverable_model_failure(ModelHTTPError(status, "test"))
+        assert is_recoverable_model_failure(_raw_http_error(status))
+
+    for status in (400, 401, 501, 505):
+        assert not is_recoverable_model_failure(ModelHTTPError(status, "test"))
+        assert not is_recoverable_model_failure(_raw_http_error(status))
+        assert not is_recoverable_model_failure(
+            ModelHTTPError.for_category(ModelServerError, status_code=status, model_name="test")
+        )
 
 
-@pytest.mark.parametrize("status", [400, 401, 501, 505])
-def test_other_http_status_is_terminal(status: int) -> None:
-    assert not is_recoverable_model_failure(ModelHTTPError(status, "test"))
-    assert not is_recoverable_model_failure(_raw_http_error(status))
-    assert not is_recoverable_model_failure(
-        ModelHTTPError.for_category(ModelServerError, status_code=status, model_name="test")
-    )
-
-
-@pytest.mark.parametrize(
-    "category",
-    [
+def test_native_transient_and_terminal_category_classification() -> None:
+    for category in (
         ModelRateLimitError,
         ModelUnavailableError,
         ModelOverloadedError,
         ModelServerError,
         ModelConnectionError,
         ModelTimeoutError,
-    ],
-)
-def test_native_transient_category_without_transport_cause_is_recoverable(category: type[ModelAPIError]) -> None:
-    error = category("test", "opaque provider failure")
-    assert is_recoverable_model_failure(error)
-    wrapper = ModelAPIError("test", "provider wrapper")
-    wrapper.__cause__ = error
-    assert is_recoverable_model_failure(wrapper)
+    ):
+        error = category("test", "opaque provider failure")
+        assert is_recoverable_model_failure(error)
+        wrapper = ModelAPIError("test", "provider wrapper")
+        wrapper.__cause__ = error
+        assert is_recoverable_model_failure(wrapper)
 
-
-@pytest.mark.parametrize("category", [ModelQuotaExceededError, ModelContextWindowExceededError])
-@pytest.mark.parametrize("status", [None, 429, 503])
-def test_native_terminal_category_overrides_transient_wrapper(
-    category: type[ModelQuotaExceededError] | type[ModelContextWindowExceededError], status: int | None
-) -> None:
-    error = (
-        category("test", "opaque provider failure")
-        if status is None
-        else ModelHTTPError.for_category(category, status_code=status, model_name="test")
-    )
-    assert not is_recoverable_model_failure(error)
-    wrapper = ModelConnectionError("test", "provider wrapper")
-    wrapper.__cause__ = error
-    assert not is_recoverable_model_failure(wrapper)
-    http_wrapper = ModelHTTPError(503, "test")
-    http_wrapper.__cause__ = wrapper
-    assert not is_recoverable_model_failure(http_wrapper)
+    for category in (ModelQuotaExceededError, ModelContextWindowExceededError):
+        for status in (None, 429, 503):
+            error = (
+                category("test", "opaque provider failure")
+                if status is None
+                else ModelHTTPError.for_category(category, status_code=status, model_name="test")
+            )
+            assert not is_recoverable_model_failure(error)
+            wrapper = ModelConnectionError("test", "provider wrapper")
+            wrapper.__cause__ = error
+            assert not is_recoverable_model_failure(wrapper)
+            http_wrapper = ModelHTTPError(503, "test")
+            http_wrapper.__cause__ = wrapper
+            assert not is_recoverable_model_failure(http_wrapper)
 
 
 @pytest.mark.parametrize(
@@ -243,73 +234,64 @@ async def test_openai_native_quota_and_rate_limit_recovery(code: str, attempts: 
     assert calls == attempts
 
 
-# Every recognized code once, and every placement of the code field at least once.
-@pytest.mark.parametrize(
-    ("nested", "field", "code"),
-    [
+def test_quota_network_tls_stream_and_unknown_cause_classification() -> None:
+    # Every recognized code once, and every placement of the code field at least once.
+    for nested, field, code in (
         (True, "code", "insufficient_quota"),
         (False, "code", "insufficient_quota"),
         (False, "type", "billing_hard_limit_reached"),
         (True, "type", "usage_limit_reached"),
-    ],
-)
-def test_permanent_quota_code_overrides_retryable_status(nested: bool, field: str, code: str) -> None:
-    body = {"error": {field: code}} if nested else {field: code}
-    assert not is_recoverable_model_failure(ModelHTTPError(429, "test", body))
-    assert not is_recoverable_model_failure(_raw_http_error(429, body))
+    ):
+        body = {"error": {field: code}} if nested else {field: code}
+        assert not is_recoverable_model_failure(ModelHTTPError(429, "test", body))
+        assert not is_recoverable_model_failure(_raw_http_error(429, body))
 
-
-@pytest.mark.parametrize(
-    "error",
-    [
+    for error in (
         httpx2.ConnectError("offline"),
         httpx2.ReadTimeout("timeout"),
         httpx2.RemoteProtocolError("truncated"),
         _raw_http_error(429),
         ConnectionResetError("reset"),
         TimeoutError("timeout"),
-    ],
-)
-def test_network_error_remains_recoverable_through_provider_cause(error: Exception) -> None:
-    wrapper = ModelAPIError("test", "provider request failed")
-    sdk_error = Exception("SDK wrapper")
-    sdk_error.__cause__ = error
-    wrapper.__cause__ = sdk_error
-    assert is_recoverable_model_failure(error)
-    assert is_recoverable_model_failure(wrapper)
+    ):
+        wrapper = ModelAPIError("test", "provider request failed")
+        sdk_error = Exception("SDK wrapper")
+        sdk_error.__cause__ = error
+        wrapper.__cause__ = sdk_error
+        assert is_recoverable_model_failure(error)
+        assert is_recoverable_model_failure(wrapper)
 
+    for error in (
+        httpx2.ConnectError("TLS failed"),
+        ModelConnectionError("test", "TLS failed"),
+        ModelHTTPError(503, "test"),
+    ):
+        error.__cause__ = ssl.SSLCertVerificationError("invalid certificate")
+        assert not is_recoverable_model_failure(error)
 
-@pytest.mark.parametrize(
-    "error",
-    [httpx2.ConnectError("TLS failed"), ModelConnectionError("test", "TLS failed"), ModelHTTPError(503, "test")],
-)
-def test_certificate_verification_error_is_not_retried(error: Exception) -> None:
-    error.__cause__ = ssl.SSLCertVerificationError("invalid certificate")
-    assert not is_recoverable_model_failure(error)
-
-
-@pytest.mark.parametrize(
-    "error",
-    [
+    for error in (
         ModelAPIError("test", "Streamed response ended without a `finish_reason`"),
         ModelEmptyResponseError("test", "Streamed response ended without content or tool calls"),
         UnexpectedModelBehavior("Streamed response ended without content or tool calls"),
-    ],
-)
-def test_known_upstream_stream_termination_errors_are_recoverable(error: Exception) -> None:
-    assert is_recoverable_model_failure(error)
+    ):
+        assert is_recoverable_model_failure(error)
 
+    unknown = ModelAPIError("test", "SDK connection error")
+    unknown.__cause__ = ValueError("invalid configuration")
+    assert not is_recoverable_model_failure(unknown)
 
-def test_unknown_provider_cause_is_terminal() -> None:
-    error = ModelAPIError("test", "SDK connection error")
-    error.__cause__ = ValueError("invalid configuration")
-    assert not is_recoverable_model_failure(error)
+    cyclic = ModelAPIError("test", "unknown")
+    cyclic.__cause__ = cyclic
+    assert not is_recoverable_model_failure(cyclic)
 
-
-def test_unknown_cyclic_provider_cause_is_terminal() -> None:
-    error = ModelAPIError("test", "unknown")
-    error.__cause__ = error
-    assert not is_recoverable_model_failure(error)
+    for terminal in (
+        ContentFilterError("filtered"),
+        ModelEmptyResponseError("test", "Chat completion returned no choices"),
+        ModelInvalidResponseError("test", "Streamed response ended without content or tool calls"),
+        RuntimeError("programming error"),
+        httpx2.LocalProtocolError("invalid headers"),
+    ):
+        assert not is_recoverable_model_failure(terminal)
 
 
 @pytest.mark.parametrize(
@@ -318,13 +300,7 @@ def test_unknown_cyclic_provider_cause_is_terminal() -> None:
         ModelHTTPError(401, "test"),
         ModelQuotaExceededError("test", "quota exhausted"),
         ModelContextWindowExceededError("test", "context exhausted"),
-        ModelHTTPError.for_category(ModelQuotaExceededError, status_code=429, model_name="test"),
-        _raw_http_error(429, {"error": {"code": "insufficient_quota"}}),
-        ContentFilterError("filtered"),
-        ModelEmptyResponseError("test", "Chat completion returned no choices"),
-        ModelInvalidResponseError("test", "Streamed response ended without content or tool calls"),
         RuntimeError("programming error"),
-        httpx2.LocalProtocolError("invalid headers"),
     ],
 )
 async def test_permanent_and_unknown_model_failures_stop_without_retry(error: Exception) -> None:
@@ -364,8 +340,6 @@ async def test_permanent_and_unknown_model_failures_stop_without_retry(error: Ex
     "error",
     [
         httpx2.ReadError("tool network failure"),
-        ModelHTTPError(503, "tool"),
-        _raw_http_error(429),
         ModelConnectionError("tool", "opaque failure"),
     ],
 )

@@ -51,28 +51,23 @@ def test_native_operation_unions_have_independent_catalog_actions():
         assert dispatch.facet == "accessibility"
 
 
-@pytest.mark.parametrize("backend,unit", [("uia", "ax_native"), ("ax", "atspi_character"), ("atspi", "uia_opaque")])
-def test_ranges_preserve_native_positioning(backend, unit):
-    with pytest.raises(ValidationError, match="Range unit"):
-        AccessibilityRangeReference(node=_node(backend=backend), range_handle="range-one", unit=unit)
+def test_accessibility_models_enforce_native_bounds_and_closed_unions():
+    for backend, unit in (("uia", "ax_native"), ("ax", "atspi_character"), ("atspi", "uia_opaque")):
+        with pytest.raises(ValidationError, match="Range unit"):
+            AccessibilityRangeReference(node=_node(backend=backend), range_handle="range-one", unit=unit)
 
+    for payload in ("a\0b", "😀" * 16385):
+        with pytest.raises(ValidationError):
+            UIARequest.model_validate({"request": {"op": "value_set", "value": payload}})
 
-@pytest.mark.parametrize("payload", ["a\0b", "😀" * 16385], ids=["nul", "over-utf8-limit"])
-def test_mutations_bound_utf8_bytes_and_reject_nul(payload):
-    with pytest.raises(ValidationError):
-        UIARequest.model_validate({"request": {"op": "value_set", "value": payload}})
+    for invalid_request in (
+        {"op": "execute", "method": "SetValue"},
+        {"op": "invoke", "focus_first": True},
+        {"op": "range_value_set", "value": float("nan")},
+    ):
+        with pytest.raises(ValidationError):
+            UIARequest.model_validate({"request": invalid_request})
 
-
-def test_closed_operations_reject_arbitrary_native_methods_and_arguments():
-    with pytest.raises(ValidationError):
-        UIARequest.model_validate({"request": {"op": "execute", "method": "SetValue"}})
-    with pytest.raises(ValidationError):
-        UIARequest.model_validate({"request": {"op": "invoke", "focus_first": True}})
-    with pytest.raises(ValidationError):
-        UIARequest.model_validate({"request": {"op": "range_value_set", "value": float("nan")}})
-
-
-def test_text_status_distinguishes_empty_protected_and_missing():
     assert AccessibilityTextContent(status="empty", source="TextPattern", text="").text == ""
     assert AccessibilityTextContent(status="protected", source="IsPassword").text is None
     with pytest.raises(ValidationError):
@@ -166,14 +161,31 @@ async def test_reference_routes_to_original_execution_not_current_default():
 
 
 @pytest.mark.anyio
-async def test_provider_artifacts_cannot_cross_execution_or_generation():
+async def test_provider_contract_violations_fail_closed():
     mount, provider = _mount("one")
     provider.result_reference = _node()
     runtime = create_environment_runtime(mounts={"one": mount}, default_mount="one")
     async with runtime.bind(thread_id="thread-one", run_id="run-one", instance=_instance(), host_refs={}) as env:
         with pytest.raises(EnvironmentError) as error:
             await env.computer.accessibility.roots(AccessibilityRootScope(), limits=AccessibilityLimits())
-    assert error.value.code == "environment_provider_failure"
+        assert error.value.code == "environment_provider_failure"
+
+        provider.result_reference = None
+        with pytest.raises(EnvironmentError) as bytes_error:
+            await env.computer.accessibility.roots(
+                AccessibilityRootScope(), limits=AccessibilityLimits(max_result_bytes=16)
+            )
+        assert bytes_error.value.code == "environment_provider_failure"
+
+    missing_mount, _ = _mount("one")
+    missing_mount.source.bound.operations = EnvironmentOperations(computer=object())
+    missing_runtime = create_environment_runtime(mounts={"one": missing_mount}, default_mount="one")
+    async with missing_runtime.bind(
+        thread_id="thread-one", run_id="run-one", instance=_instance(), host_refs={}
+    ) as env:
+        with pytest.raises(EnvironmentError) as missing_error:
+            await env.computer.accessibility.roots(AccessibilityRootScope(), limits=AccessibilityLimits())
+        assert missing_error.value.code == "environment_provider_failure"
 
 
 @pytest.mark.anyio
@@ -248,29 +260,6 @@ async def test_mutation_readback_requires_independent_inspection_permission():
 
 
 @pytest.mark.anyio
-async def test_result_bounds_are_enforced_before_publishing_observations():
-    mount, _ = _mount("one")
-    runtime = create_environment_runtime(mounts={"one": mount}, default_mount="one")
-    async with runtime.bind(thread_id="thread-one", run_id="run-one", instance=_instance(), host_refs={}) as env:
-        with pytest.raises(EnvironmentError) as error:
-            await env.computer.accessibility.roots(
-                AccessibilityRootScope(), limits=AccessibilityLimits(max_result_bytes=16)
-            )
-    assert error.value.code == "environment_provider_failure"
-
-
-@pytest.mark.anyio
-async def test_advertised_accessibility_action_requires_a_materialized_method():
-    mount, _ = _mount("one")
-    mount.source.bound.operations = EnvironmentOperations(computer=object())
-    runtime = create_environment_runtime(mounts={"one": mount}, default_mount="one")
-    async with runtime.bind(thread_id="thread-one", run_id="run-one", instance=_instance(), host_refs={}) as env:
-        with pytest.raises(EnvironmentError) as error:
-            await env.computer.accessibility.roots(AccessibilityRootScope(), limits=AccessibilityLimits())
-    assert error.value.code == "environment_provider_failure"
-
-
-@pytest.mark.anyio
 async def test_find_enforces_requested_match_limit(monkeypatch):
     from a13n_harness.environment.accessibility import AccessibilityFind
 
@@ -294,13 +283,14 @@ async def test_find_enforces_requested_match_limit(monkeypatch):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("collection", ["properties", "nested_values", "document_selections", "attributes"])
-async def test_content_enforces_each_requested_item_limit(monkeypatch, collection):
+async def test_content_enforces_each_requested_item_limit(monkeypatch):
     from a13n_harness.environment.accessibility import AccessibilityContent, AccessibilitySimpleRead
 
     mount, provider = _mount("one")
+    state = {"collection": "properties"}
 
     async def read(node, request, *, limits):
+        collection = state["collection"]
         item = {"name": "value", "source": "test", "value": {"kind": "scalar", "value": 1}}
         payload = {}
         if collection == "properties":
@@ -330,12 +320,14 @@ async def test_content_enforces_each_requested_item_limit(monkeypatch, collectio
     runtime = create_environment_runtime(mounts={"one": mount}, default_mount="one")
     async with runtime.bind(thread_id="thread-one", run_id="run-one", instance=_instance(), host_refs={}) as env:
         tree = await env.computer.accessibility.roots(AccessibilityRootScope(), limits=AccessibilityLimits())
-        with pytest.raises(EnvironmentError, match="Items exceed"):
-            await env.computer.accessibility.read(
-                tree.nodes[0].reference,
-                AccessibilitySimpleRead(kind="selection"),
-                limits=AccessibilityLimits(max_items=1),
-            )
+        for collection in ("properties", "nested_values", "document_selections", "attributes"):
+            state["collection"] = collection
+            with pytest.raises(EnvironmentError, match="Items exceed"):
+                await env.computer.accessibility.read(
+                    tree.nodes[0].reference,
+                    AccessibilitySimpleRead(kind="selection"),
+                    limits=AccessibilityLimits(max_items=1),
+                )
 
 
 @pytest.mark.anyio
@@ -396,13 +388,14 @@ async def test_content_nodes_keep_inventory_and_independent_node_budget(monkeypa
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("kind", ["scalar", "scalars", "text", "node_name"])
-async def test_native_text_payloads_obey_utf8_limit(monkeypatch, kind):
+async def test_native_text_payloads_obey_utf8_limit(monkeypatch):
     from a13n_harness.environment.accessibility import AccessibilityContent, AccessibilitySimpleRead
 
     mount, provider = _mount("one")
+    state = {"kind": "scalar"}
 
     async def read(node, request, *, limits):
+        kind = state["kind"]
         payload = {}
         if kind in {"scalar", "scalars"}:
             value = {"kind": kind, "value": "😀"} if kind == "scalar" else {"kind": kind, "values": ["😀"]}
@@ -425,13 +418,15 @@ async def test_native_text_payloads_obey_utf8_limit(monkeypatch, kind):
             .nodes[0]
             .reference
         )
-        await env.computer.accessibility.read(
-            node, AccessibilitySimpleRead(kind="selection"), limits=AccessibilityLimits(max_text_bytes=4)
-        )
-        with pytest.raises(EnvironmentError, match="Text exceeds"):
+        for kind in ("scalar", "scalars", "text", "node_name"):
+            state["kind"] = kind
             await env.computer.accessibility.read(
-                node, AccessibilitySimpleRead(kind="selection"), limits=AccessibilityLimits(max_text_bytes=3)
+                node, AccessibilitySimpleRead(kind="selection"), limits=AccessibilityLimits(max_text_bytes=4)
             )
+            with pytest.raises(EnvironmentError, match="Text exceeds"):
+                await env.computer.accessibility.read(
+                    node, AccessibilitySimpleRead(kind="selection"), limits=AccessibilityLimits(max_text_bytes=3)
+                )
 
 
 @pytest.mark.anyio
@@ -463,24 +458,24 @@ async def test_returned_continuation_must_keep_requested_root(monkeypatch):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("backend,unit", [("uia", "ax_native"), ("ax", "atspi_character"), ("atspi", "ax_native")])
-@pytest.mark.parametrize("operation", ["read", "range"])
-async def test_native_span_unit_is_checked_before_provider_dispatch(monkeypatch, backend, unit, operation):
+async def test_native_span_unit_is_checked_before_provider_dispatch():
     from a13n_harness.environment.accessibility import AccessibilityRangeSpan, AccessibilityTextRead, NativeSpan
 
     mount, provider = _mount("one")
     runtime = create_environment_runtime(mounts={"one": mount}, default_mount="one")
     async with runtime.bind(thread_id="thread-one", run_id="run-one", instance=_instance(), host_refs={}) as env:
         tree = await env.computer.accessibility.roots(AccessibilityRootScope(), limits=AccessibilityLimits())
-        node = tree.nodes[0].reference.model_copy(update={"backend": backend})
-        span = NativeSpan(unit=unit, start=0, end=1)
-        with pytest.raises(EnvironmentError, match="Text span does not match"):
-            if operation == "read":
-                await env.computer.accessibility.read(
-                    node, AccessibilityTextRead(span=span), limits=AccessibilityLimits()
-                )
-            else:
-                await env.computer.accessibility.range(
-                    node, AccessibilityRangeSpan(span=span), limits=AccessibilityLimits()
-                )
+        for backend, unit in (("uia", "ax_native"), ("ax", "atspi_character"), ("atspi", "ax_native")):
+            node = tree.nodes[0].reference.model_copy(update={"backend": backend})
+            span = NativeSpan(unit=unit, start=0, end=1)
+            for operation in ("read", "range"):
+                with pytest.raises(EnvironmentError, match="Text span does not match"):
+                    if operation == "read":
+                        await env.computer.accessibility.read(
+                            node, AccessibilityTextRead(span=span), limits=AccessibilityLimits()
+                        )
+                    else:
+                        await env.computer.accessibility.range(
+                            node, AccessibilityRangeSpan(span=span), limits=AccessibilityLimits()
+                        )
     assert provider.calls == ["roots"]

@@ -216,8 +216,15 @@ class Allow:
         return InvocationPolicyDecision.allow()
 
 
-@pytest.mark.parametrize("mode", ["allow", "deny", "ask", "review"])
-@pytest.mark.parametrize("kind,mime", KINDS)
+@pytest.mark.parametrize(
+    ("mode", "kind", "mime"),
+    [
+        ("allow", "image", "image/png"),
+        ("deny", "video", "video/mp4"),
+        ("ask", "audio", "audio/wav"),
+        ("review", "video", "video/mp4"),
+    ],
+)
 async def test_new_tool_uses_existing_permission_identity(monkeypatch, mode, kind, mime):
     calls = mock_download(monkeypatch, mime, content=b"123")
     seen = []

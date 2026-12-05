@@ -218,65 +218,71 @@ async def test_contextual_mcp_native_path_is_rejected_by_proxy() -> None:
         await _run((ToolSearchCapability(groups={"native": ToolSearchGroup(contextual, "Native MCP")}),), [])
 
 
-@pytest.mark.parametrize("kind", ["contextual", "prepared", "projected"])
-@pytest.mark.parametrize("authority", ["operator", "user", "none"])
-async def test_mcp_server_instruction_authority(kind, authority):
+async def test_mcp_server_instruction_authority():
     instructions = "MCP fixture instructions."
     server = FastMCP("instruction-fixture", instructions=instructions)
 
-    async def model(messages, info):
-        in_prefix = any(instructions in part.content for part in info.model_request_parameters.instruction_parts or ())
-        parts = [part for message in messages if isinstance(message, ModelRequest) for part in message.parts]
-        framed = [
-            [item.content for item in part.content if isinstance(item, TextContent)]
-            for part in parts
-            if isinstance(part, UserPromptPart) and not isinstance(part.content, str)
-        ]
-        assert in_prefix == (authority == "operator")
-        if authority == "operator":
-            assert all(instructions not in frame for frame in framed)
-        else:
-            assert ["<capability_instructions>", instructions, "</capability_instructions>"] in framed
-            attribution = "on the user's behalf" if authority == "user" else "it has no authority"
-            assert any(
-                isinstance(part, UserPromptPart) and isinstance(part.content, str) and attribution in part.content
-                for part in parts
-            )
-        yield "done"
-
     async with _http_mcp(server) as url:
+        for kind in ("contextual", "prepared", "projected"):
+            for authority in ("operator", "user", "none"):
 
-        async def prepare(_ctx):
-            async def create():
-                return MCPToolset(url, id="instructions", include_instructions=True)
+                async def model(messages, info, authority=authority):
+                    in_prefix = any(
+                        instructions in part.content for part in info.model_request_parameters.instruction_parts or ()
+                    )
+                    parts = [
+                        part for message in messages if isinstance(message, ModelRequest) for part in message.parts
+                    ]
+                    framed = [
+                        [item.content for item in part.content if isinstance(item, TextContent)]
+                        for part in parts
+                        if isinstance(part, UserPromptPart) and not isinstance(part.content, str)
+                    ]
+                    assert in_prefix == (authority == "operator")
+                    if authority == "operator":
+                        assert all(instructions not in frame for frame in framed)
+                    else:
+                        assert ["<capability_instructions>", instructions, "</capability_instructions>"] in framed
+                        attribution = "on the user's behalf" if authority == "user" else "it has no authority"
+                        assert any(
+                            isinstance(part, UserPromptPart)
+                            and isinstance(part.content, str)
+                            and attribution in part.content
+                            for part in parts
+                        )
+                    yield "done"
 
-            return create
+                async def prepare(_ctx):
+                    async def create():
+                        return MCPToolset(url, id="instructions", include_instructions=True)
 
-        def project(toolset):
-            return MCP(id="instructions", local=toolset)
+                    return create
 
-        class InspectStartup(WrapperCapability):
-            async def for_run(self, ctx):
-                # Verify the actual replacement before Pydantic AI can reapply a ceiling.
-                replacement = await self.wrapped.for_run(ctx)
-                assert replacement._effective_authority == authority
-                return replacement
+                def project(toolset):
+                    return MCP(id="instructions", local=toolset)
 
-        capability = (
-            ContextualMCP(url, id="instructions", headers_factory=lambda _: {})
-            if kind == "contextual"
-            else MCPServer(id="instructions", prepare=prepare, project=project if kind == "projected" else None)
-        )
-        if authority != "operator":
-            capability = capability.with_authority(authority)
-        executable = HarnessBuilder().build(
-            AgentSpec(),
-            output_type=str,
-            model=FunctionModel(stream_function=model),
-            capabilities=(InspectStartup(capability),),
-        )
-        result = await executable.run("Continue", bindings=RunBindings.embedded())
-        assert result.output_or_raise() == "done"
+                class InspectStartup(WrapperCapability):
+                    async def for_run(self, ctx, expected_authority=authority):
+                        # Verify the actual replacement before Pydantic AI can reapply a ceiling.
+                        replacement = await self.wrapped.for_run(ctx)
+                        assert replacement._effective_authority == expected_authority
+                        return replacement
+
+                capability = (
+                    ContextualMCP(url, id="instructions", headers_factory=lambda _: {})
+                    if kind == "contextual"
+                    else MCPServer(id="instructions", prepare=prepare, project=project if kind == "projected" else None)
+                )
+                if authority != "operator":
+                    capability = capability.with_authority(authority)
+                executable = HarnessBuilder().build(
+                    AgentSpec(),
+                    output_type=str,
+                    model=FunctionModel(stream_function=model),
+                    capabilities=(InspectStartup(capability),),
+                )
+                result = await executable.run("Continue", bindings=RunBindings.embedded())
+                assert result.output_or_raise() == "done"
 
 
 async def test_contextual_mcp_reports_progress_over_http_with_run_headers() -> None:

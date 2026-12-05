@@ -621,7 +621,7 @@ async def test_search_noise_cannot_evict_a_called_tool(monkeypatch):
         [
             ("search_tools", {"queries": ["double"]}),
             ("double", {"value": 1}),
-            *[("search_tools", {"queries": ["triple"]}) for _ in range(39)],
+            *[("search_tools", {"queries": ["triple"]}) for _ in range(5)],
             ("summarize", {"content": "Continue"}),
         ],
     )

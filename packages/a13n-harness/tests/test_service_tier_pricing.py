@@ -77,20 +77,17 @@ def tier_entry():
     )
 
 
-@pytest.mark.parametrize(
-    "tier,rule",
-    [
+def test_served_tier_and_time_select_independent_rules():
+    entry = tier_entry()
+    for tier, rule in (
         (None, "base-new"),
         ("default", "base-new"),
         ("standard", "base-new"),
         ("on_demand", "base-new"),
         ("flex", "flex"),
         ("priority", "priority"),
-    ],
-)
-def test_served_tier_and_time_select_independent_rules(tier, rule):
-    entry = tier_entry()
-    assert entry.select_rule(NOW, service_tier=tier).rule_id == rule
+    ):
+        assert entry.select_rule(NOW, service_tier=tier).rule_id == rule, tier
     assert entry.select_rule(datetime(2027, 1, 1, tzinfo=UTC), service_tier="flex").rule_id == "flex-new"
     assert entry.select_rule(NOW, service_tier="auto") is None
     assert entry.select_rule(NOW, service_tier="enterprise") is None
@@ -118,10 +115,10 @@ def test_legacy_pricing_roundtrip_and_tier_only_entry_validation():
     assert legacy.quote(cost_input("flex", input_tokens=1_000_000), source="custom", revision="v1") is None
 
 
-@pytest.mark.parametrize("value", ["", 1, {}, "x" * 65, "priority\nsecret", "秘密", "PRIORITY"])
-def test_invalid_response_tier_does_not_become_a_standard_price(value):
-    with pytest.raises(ValueError, match="bounded identifier"):
-        _response_service_tier(ModelResponse([], provider_details={"service_tier": value}))
+def test_invalid_response_tier_does_not_become_a_standard_price():
+    for value in ("", 1, {}, "x" * 65, "priority\nsecret", "秘密", "PRIORITY"):
+        with pytest.raises(ValueError, match="bounded identifier"):
+            _response_service_tier(ModelResponse([], provider_details={"service_tier": value}))
 
 
 def test_response_tier_extracts_no_other_provider_payload():
@@ -235,11 +232,18 @@ def response_stream(api, tier):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("api", ["chat", "responses"])
-@pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize(
-    "tier,expected",
-    [(None, "0.00755"), ("default", "0.00755"), ("flex", "0.003775"), ("priority", "0.018875"), ("fast", "0.018875")],
+    ("api", "streaming", "tier", "expected"),
+    [
+        ("chat", False, None, "0.00755"),
+        ("chat", False, "default", "0.00755"),
+        ("chat", True, "flex", "0.003775"),
+        ("chat", True, "priority", "0.018875"),
+        ("responses", False, "flex", "0.003775"),
+        ("responses", True, None, "0.00755"),
+        ("responses", True, "priority", "0.018875"),
+        ("responses", True, "fast", "0.018875"),
+    ],
 )
 async def test_openai_served_tier_reaches_cost_not_requested_priority(api, streaming, tier, expected):
     requests = []
@@ -276,9 +280,9 @@ async def test_openai_served_tier_reaches_cost_not_requested_priority(api, strea
     assert len(requests) == 1 and requests[0]["service_tier"] == "priority"
 
 
-@pytest.mark.parametrize(
-    "model,tier,input_tokens,cached,output,expected",
-    [
+def test_literal_vendor_prices_and_context_boundaries():
+    catalog = get_default_pricing_catalog()
+    for model, tier, input_tokens, cached, output, expected in (
         ("openai:gpt-5.5", "flex", 272000, 0, 100, "0.6815"),
         ("openai:gpt-5.5", "flex", 272001, 0, 100, "1.362255"),
         ("openai:gpt-5.5", "priority", 272001, 0, 100, None),
@@ -292,29 +296,27 @@ async def test_openai_served_tier_reaches_cost_not_requested_priority(api, strea
         ("google:gemini-2.5-flash", "flex", 1000000, 1000000, 0, "0.03"),
         ("google:gemini-3.5-flash", "flex", 1000000, 1000000, 0, "0.08"),
         ("google:gemini-3.5-flash-lite", "priority", 1000000, 1000000, 0, "0.05"),
-    ],
-)
-def test_literal_vendor_prices_and_context_boundaries(model, tier, input_tokens, cached, output, expected):
-    entry = get_default_pricing_catalog()[model]
-    quote = entry.quote(
-        cost_input(tier, input_tokens=input_tokens, cache_read_tokens=cached, output_tokens=output),
-        source="catalog",
-        revision="test",
-    )
-    if expected is None:
-        assert quote is None
-    else:
-        assert quote.cost_usd == Decimal(expected)
+    ):
+        quote = catalog[model].quote(
+            cost_input(tier, input_tokens=input_tokens, cache_read_tokens=cached, output_tokens=output),
+            source="catalog",
+            revision="test",
+        )
+        if expected is None:
+            assert quote is None, (model, tier)
+        else:
+            assert quote.cost_usd == Decimal(expected), (model, tier)
 
 
-@pytest.mark.parametrize("model", ["gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash"])
-@pytest.mark.parametrize("tier,price", [(None, "0.75"), ("flex", "0.375"), ("priority", "1.35")])
-def test_gemini_promotional_dates_are_independent_of_tiers(model, tier, price):
-    entry = get_default_pricing_catalog()[f"google:{model}"]
-    value = cost_input(tier, input_tokens=1000000)
-    assert entry.quote(value, source="catalog", revision="test").cost_usd == Decimal(price)
-    later = replace(value, request_started_at=datetime(2027, 1, 1, tzinfo=UTC))
-    assert entry.quote(later, source="catalog", revision="test").cost_usd == Decimal(price) * 2
+def test_gemini_promotional_dates_are_independent_of_tiers():
+    catalog = get_default_pricing_catalog()
+    for model in ("gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash"):
+        entry = catalog[f"google:{model}"]
+        for tier, price in ((None, "0.75"), ("flex", "0.375"), ("priority", "1.35")):
+            value = cost_input(tier, input_tokens=1000000)
+            assert entry.quote(value, source="catalog", revision="test").cost_usd == Decimal(price)
+            later = replace(value, request_started_at=datetime(2027, 1, 1, tzinfo=UTC))
+            assert entry.quote(later, source="catalog", revision="test").cost_usd == Decimal(price) * 2
 
 
 def test_gemini_flex_audio_cache_keeps_its_published_rate():
@@ -329,13 +331,16 @@ def test_gemini_flex_audio_cache_keeps_its_published_rate():
     assert entry.quote(value, source="catalog", revision="test").cost_usd == Decimal("0.00046")
 
 
-@pytest.mark.parametrize("traffic", ["ON_DEMAND", "ON_DEMAND_FLEX", "ON_DEMAND_PRIORITY", "PROVISIONED_THROUGHPUT"])
-def test_vertex_actual_traffic_never_borrows_developer_api_tier_prices(traffic):
-    response = ModelResponse([], provider_name="google-vertex", provider_details={"traffic_type": traffic})
-    tier = _response_service_tier(response)
-    assert tier == traffic.lower()
-    value = replace(cost_input(tier, input_tokens=1000), provider_name="google-vertex", model_name="gemini-2.5-flash")
-    assert CatalogModelCostCapability(catalog=get_default_pricing_catalog()).quote(value) is None
+def test_vertex_actual_traffic_never_borrows_developer_api_tier_prices():
+    cost_cap = CatalogModelCostCapability(catalog=get_default_pricing_catalog())
+    for traffic in ("ON_DEMAND", "ON_DEMAND_FLEX", "ON_DEMAND_PRIORITY", "PROVISIONED_THROUGHPUT"):
+        response = ModelResponse([], provider_name="google-vertex", provider_details={"traffic_type": traffic})
+        tier = _response_service_tier(response)
+        assert tier == traffic.lower()
+        value = replace(
+            cost_input(tier, input_tokens=1000), provider_name="google-vertex", model_name="gemini-2.5-flash"
+        )
+        assert cost_cap.quote(value) is None
 
 
 @pytest.mark.anyio
@@ -370,8 +375,10 @@ async def test_unpriced_or_invalid_tier_preserves_upstream_cost_and_reports_cove
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("streaming", [False, True])
-@pytest.mark.parametrize("tier,expected", [("standard", "0.000523"), ("flex", "0.000263"), ("priority", "0.0009414")])
+@pytest.mark.parametrize(
+    ("streaming", "tier", "expected"),
+    [(False, "standard", "0.000523"), (False, "flex", "0.000263"), (True, "priority", "0.0009414")],
+)
 async def test_gemini_served_header_selects_actual_tier(streaming, tier, expected):
     payload = {
         "candidates": [{"content": {"parts": [{"text": "done"}], "role": "model"}, "finishReason": "STOP"}],

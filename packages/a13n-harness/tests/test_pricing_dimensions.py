@@ -40,82 +40,93 @@ def quote(pricing, **usage):
     return pricing.quote(value, source="custom", revision="test")
 
 
-@pytest.mark.parametrize("modality", ["text", "audio", "image", "video"])
-@pytest.mark.parametrize("cache", ["read", "write"])
-def test_unused_media_prices_do_not_block_cached_text_requests(modality, cache):
-    pricing = entry(**{f"input_{modality}_mtok": "4", f"cache_{cache}_mtok": "0.1", "output_mtok": "10"})
-    original = pricing.model_dump_json()
-    result = quote(pricing, input_tokens=1000, output_tokens=100, **{f"cache_{cache}_tokens": 800})
-    assert result is not None and result.cost_usd == Decimal("0.00148")
-    assert pricing.model_dump_json() == original
+_MODALITIES = ("text", "audio", "image", "video")
+_CACHES = ("read", "write")
 
 
-@pytest.mark.parametrize("modality", ["text", "audio", "image", "video"])
-@pytest.mark.parametrize("cache", ["read", "write"])
-def test_disjoint_cached_and_media_tokens_need_no_intersection_tariff(modality, cache):
-    pricing = entry(**{f"input_{modality}_mtok": "4", f"cache_{cache}_mtok": "0.1", "output_mtok": "10"})
-    result = quote(
-        pricing,
-        input_tokens=1000,
-        output_tokens=100,
-        **{f"input_{modality}_tokens": 100, f"cache_{cache}_tokens": 400, f"cache_{modality}_{cache}_tokens": 0},
-    )
-    assert result is not None and result.cost_usd == Decimal("0.00244")
+def test_unused_media_prices_do_not_block_cached_text_requests():
+    for modality in _MODALITIES:
+        for cache in _CACHES:
+            pricing = entry(**{f"input_{modality}_mtok": "4", f"cache_{cache}_mtok": "0.1", "output_mtok": "10"})
+            original = pricing.model_dump_json()
+            result = quote(pricing, input_tokens=1000, output_tokens=100, **{f"cache_{cache}_tokens": 800})
+            assert result is not None and result.cost_usd == Decimal("0.00148")
+            assert pricing.model_dump_json() == original
 
 
-@pytest.mark.parametrize("modality", ["text", "audio", "image", "video"])
-@pytest.mark.parametrize("cached", [None, 100])
-def test_positive_or_ambiguous_intersections_without_prices_decline(modality, cached):
-    pricing = entry(**{f"input_{modality}_mtok": "4", "cache_read_mtok": "0.1"})
-    assert (
-        quote(
+def test_disjoint_cached_and_media_tokens_need_no_intersection_tariff():
+    for modality in _MODALITIES:
+        for cache in _CACHES:
+            pricing = entry(**{f"input_{modality}_mtok": "4", f"cache_{cache}_mtok": "0.1", "output_mtok": "10"})
+            result = quote(
+                pricing,
+                input_tokens=1000,
+                output_tokens=100,
+                **{
+                    f"input_{modality}_tokens": 100,
+                    f"cache_{cache}_tokens": 400,
+                    f"cache_{modality}_{cache}_tokens": 0,
+                },
+            )
+            assert result is not None and result.cost_usd == Decimal("0.00244")
+
+
+def test_positive_or_ambiguous_intersections_without_prices_decline():
+    for modality in _MODALITIES:
+        for cached in (None, 100):
+            pricing = entry(**{f"input_{modality}_mtok": "4", "cache_read_mtok": "0.1"})
+            assert (
+                quote(
+                    pricing,
+                    input_tokens=1000,
+                    cache_read_tokens=400,
+                    **{f"input_{modality}_tokens": 200, f"cache_{modality}_read_tokens": cached},
+                )
+                is None
+            )
+
+
+def test_published_cached_media_prices_apply_without_double_counting():
+    for modality in _MODALITIES:
+        pricing = entry(
+            **{
+                f"input_{modality}_mtok": "4",
+                f"cache_{modality}_read_mtok": "0.5",
+                "cache_read_mtok": "0.1",
+                "output_mtok": "10",
+            }
+        )
+        result = quote(
             pricing,
             input_tokens=1000,
             cache_read_tokens=400,
-            **{f"input_{modality}_tokens": 200, f"cache_{modality}_read_tokens": cached},
+            output_tokens=100,
+            **{f"input_{modality}_tokens": 200, f"cache_{modality}_read_tokens": 100},
         )
-        is None
-    )
+        assert result is not None and result.cost_usd == Decimal("0.00248")
 
 
-@pytest.mark.parametrize("modality", ["text", "audio", "image", "video"])
-def test_published_cached_media_prices_apply_without_double_counting(modality):
-    pricing = entry(
-        **{
-            f"input_{modality}_mtok": "4",
-            f"cache_{modality}_read_mtok": "0.5",
-            "cache_read_mtok": "0.1",
-            "output_mtok": "10",
-        }
-    )
-    result = quote(
-        pricing,
-        input_tokens=1000,
-        cache_read_tokens=400,
-        output_tokens=100,
-        **{f"input_{modality}_tokens": 200, f"cache_{modality}_read_tokens": 100},
-    )
-    assert result is not None and result.cost_usd == Decimal("0.00248")
+def test_unused_cache_ttl_intersections_and_ancestors_are_completed():
+    for modality in _MODALITIES:
+        pricing = entry(**{f"input_{modality}_mtok": "4", "cache_write_mtok": "3", "cache_write_1h_mtok": "5"})
+        result = quote(pricing, input_tokens=1000, cache_write_tokens=400, cache_write_1h_tokens=400)
+        assert result is not None and result.cost_usd == Decimal("0.0032")
 
 
-@pytest.mark.parametrize("modality", ["text", "audio", "image", "video"])
-def test_unused_cache_ttl_intersections_and_ancestors_are_completed(modality):
-    pricing = entry(**{f"input_{modality}_mtok": "4", "cache_write_mtok": "3", "cache_write_1h_mtok": "5"})
-    result = quote(pricing, input_tokens=1000, cache_write_tokens=400, cache_write_1h_tokens=400)
-    assert result is not None and result.cost_usd == Decimal("0.0032")
-
-
-@pytest.mark.parametrize("modality", ["text", "audio", "image", "video"])
-def test_output_media_and_reasoning_have_the_same_intersection_rules(modality):
-    pricing = entry(**{"output_mtok": "10", f"output_{modality}_mtok": "20", "output_reasoning_mtok": "15"})
-    result = quote(
-        pricing,
-        output_tokens=1000,
-        output_reasoning_tokens=200,
-        **{f"output_{modality}_tokens": 100, f"output_{modality}_reasoning_tokens": 0},
-    )
-    assert result is not None and result.cost_usd == Decimal("0.012")
-    assert quote(pricing, output_tokens=1000, output_reasoning_tokens=200, **{f"output_{modality}_tokens": 100}) is None
+def test_output_media_and_reasoning_have_the_same_intersection_rules():
+    for modality in _MODALITIES:
+        pricing = entry(**{"output_mtok": "10", f"output_{modality}_mtok": "20", "output_reasoning_mtok": "15"})
+        result = quote(
+            pricing,
+            output_tokens=1000,
+            output_reasoning_tokens=200,
+            **{f"output_{modality}_tokens": 100, f"output_{modality}_reasoning_tokens": 0},
+        )
+        assert result is not None and result.cost_usd == Decimal("0.012")
+        assert (
+            quote(pricing, output_tokens=1000, output_reasoning_tokens=200, **{f"output_{modality}_tokens": 100})
+            is None
+        )
 
 
 def test_context_tiers_still_use_the_complete_request_input():

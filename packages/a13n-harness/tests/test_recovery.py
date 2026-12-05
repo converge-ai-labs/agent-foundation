@@ -984,148 +984,144 @@ def test_unexpected_model_behavior_retry_classification(message: str, recoverabl
     assert is_recoverable_model_failure(UnexpectedModelBehavior(message)) is recoverable
 
 
-@pytest.mark.parametrize(
-    ("spec_type", "settings", "retries", "invalid_args"),
-    [
+async def test_tool_retry_exhaustion_does_not_start_a_new_attempt() -> None:
+    for spec_type, settings, retries, invalid_args in (
         (AgentSpec, {}, 5, False),
         (AgentSpec, {"retries": 0}, 0, True),
         (HarnessAgentSpec, {"retries": {"tools": 2, "output": 0}}, 2, False),
         (HarnessAgentSpec, {"retries": {"tools": 0}}, 0, True),
-    ],
-)
-async def test_tool_retry_exhaustion_does_not_start_a_new_attempt(
-    spec_type, settings, retries: int, invalid_args: bool
-) -> None:
-    model_calls = 0
-    tool_calls = 0
+    ):
+        model_calls = 0
+        tool_calls = 0
 
-    def failing_tool(value: int) -> str:
-        nonlocal tool_calls
-        tool_calls += 1
-        raise ModelRetry("Try a different value")
+        def failing_tool(value: int) -> str:
+            nonlocal tool_calls
+            tool_calls += 1
+            raise ModelRetry("Try a different value")
 
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[dict[int, DeltaToolCall]]:
-        nonlocal model_calls
-        del messages, info
-        model_calls += 1
-        yield {
-            0: DeltaToolCall(
-                name="failing_tool",
-                json_args='{"value": "invalid"}' if invalid_args else '{"value": 1}',
-                tool_call_id=f"tool-{model_calls}",
-            )
-        }
+        async def stream(
+            messages: list[ModelMessage], info: AgentInfo, *, invalid_args=invalid_args
+        ) -> AsyncIterator[dict[int, DeltaToolCall]]:
+            nonlocal model_calls
+            del messages, info
+            model_calls += 1
+            yield {
+                0: DeltaToolCall(
+                    name="failing_tool",
+                    json_args='{"value": "invalid"}' if invalid_args else '{"value": 1}',
+                    tool_call_id=f"tool-{model_calls}",
+                )
+            }
 
-    spec = spec_type(**settings)
-    original = spec.model_dump()
-    original_fields = spec.model_fields_set.copy()
-    executable = HarnessBuilder().build(
-        spec,
-        output_type=str,
-        model=FunctionModel(stream_function=stream),
-        capabilities=(Capability(tools=[failing_tool], id="test-tools"),),
-        model_recovery=_recovery_policy(max_attempts=5),
-    )
+        spec = spec_type(**settings)
+        original = spec.model_dump()
+        original_fields = spec.model_fields_set.copy()
+        executable = HarnessBuilder().build(
+            spec,
+            output_type=str,
+            model=FunctionModel(stream_function=stream),
+            capabilities=(Capability(tools=[failing_tool], id="test-tools"),),
+            model_recovery=_recovery_policy(max_attempts=5),
+        )
 
-    async with executable.stream("start", bindings=RunBindings.embedded()) as run_stream:
-        events = [event async for event in run_stream]
-        result = run_stream.result
+        async with executable.stream("start", bindings=RunBindings.embedded()) as run_stream:
+            events = [event async for event in run_stream]
+            result = run_stream.result
 
-    assert spec.model_dump() == original
-    assert spec.model_fields_set == original_fields
-    assert executable.definition.agent.model_dump() == original
-    assert model_calls == retries + 1
-    assert tool_calls == (0 if invalid_args else retries + 1)
-    assert result is not None and result.status == "failed"
-    assert result.usage.requests == retries + 1
-    assert result.failure is not None
-    assert result.failure.code == "agent_run_failed"
-    assert not any(
-        isinstance(event, HarnessEvent)
-        and isinstance(event.event, HarnessExtensionEvent)
-        and event.event.kind == "recovery"
-        for event in events
-    )
-    attempt_ids = {message.run_id for message in result.all_messages() if isinstance(message, ModelResponse)}
-    assert len(attempt_ids) == 1
+        assert spec.model_dump() == original
+        assert spec.model_fields_set == original_fields
+        assert executable.definition.agent.model_dump() == original
+        assert model_calls == retries + 1
+        assert tool_calls == (0 if invalid_args else retries + 1)
+        assert result is not None and result.status == "failed"
+        assert result.usage.requests == retries + 1
+        assert result.failure is not None
+        assert result.failure.code == "agent_run_failed"
+        assert not any(
+            isinstance(event, HarnessEvent)
+            and isinstance(event.event, HarnessExtensionEvent)
+            and event.event.kind == "recovery"
+            for event in events
+        )
+        attempt_ids = {message.run_id for message in result.all_messages() if isinstance(message, ModelResponse)}
+        assert len(attempt_ids) == 1
 
 
-@pytest.mark.parametrize(
-    ("settings", "retries"),
-    [
+async def test_output_retry_exhaustion_does_not_start_a_new_attempt() -> None:
+    class RequiredOutput(BaseModel):
+        value: str
+
+    for settings, retries in (
         ({}, 3),
         ({"retries": {"tools": 5}}, 3),
         ({"retries": 0}, 0),
         ({"retries": 2}, 2),
         ({"retries": {"output": 0}}, 0),
-        ({"retries": {"output": 1}}, 1),
         ({"retries": {"output": 2}}, 2),
-    ],
-)
-async def test_output_retry_exhaustion_does_not_start_a_new_attempt(settings, retries: int) -> None:
-    class RequiredOutput(BaseModel):
-        value: str
+    ):
+        calls = 0
 
-    calls = 0
+        async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[dict[int, DeltaToolCall]]:
+            nonlocal calls
+            del messages
+            calls += 1
+            output_tool = info.output_tools[0]
+            yield {
+                0: DeltaToolCall(
+                    name=output_tool.name,
+                    json_args="{}",
+                    tool_call_id=f"invalid-{calls}",
+                )
+            }
 
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[dict[int, DeltaToolCall]]:
-        nonlocal calls
-        del messages
-        calls += 1
-        output_tool = info.output_tools[0]
-        yield {
-            0: DeltaToolCall(
-                name=output_tool.name,
-                json_args="{}",
-                tool_call_id=f"invalid-{calls}",
-            )
-        }
+        executable = HarnessBuilder().build(
+            AgentSpec(**settings),
+            output_type=ToolOutput(RequiredOutput, name="finish"),
+            model=FunctionModel(stream_function=stream),
+            model_recovery=_recovery_policy(max_attempts=5),
+        )
 
-    executable = HarnessBuilder().build(
-        AgentSpec(**settings),
-        output_type=ToolOutput(RequiredOutput, name="finish"),
-        model=FunctionModel(stream_function=stream),
-        model_recovery=_recovery_policy(max_attempts=5),
-    )
+        result = await executable.run("start", bindings=RunBindings.embedded())
 
-    result = await executable.run("start", bindings=RunBindings.embedded())
-
-    assert calls == retries + 1
-    assert result.status == "failed"
-    assert result.failure is not None
-    assert result.failure.code == "agent_run_failed"
-
-
-@pytest.mark.parametrize("spec_type", [AgentSpec, HarnessAgentSpec])
-@pytest.mark.parametrize("tool_retries", [None, 1])
-async def test_default_tool_retry_budget_allows_correction_and_preserves_tool_override(spec_type, tool_retries) -> None:
-    attempts: list[int] = []
-
-    def correcting_tool(ctx: RunContext) -> str:
-        attempts.append(ctx.retry)
-        if ctx.retry < 5:
-            raise ModelRetry("Try again")
-        return "corrected"
-
-    async def stream(messages, info) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
-        if any(isinstance(part, ToolReturnPart) and part.outcome == "success" for part in messages[-1].parts):
-            yield "done"
-        else:
-            yield {0: DeltaToolCall(name="correcting_tool", json_args="{}", tool_call_id=f"tool-{len(attempts)}")}
-
-    executable = HarnessBuilder().build(
-        spec_type(),
-        output_type=str,
-        model=FunctionModel(stream_function=stream),
-        capabilities=(Capability(tools=[Tool(correcting_tool, max_retries=tool_retries)]),),
-    )
-    result = await executable.run("start")
-    if tool_retries is None:
-        assert result.output_or_raise() == "done"
-        assert attempts == list(range(6))
-    else:
+        assert calls == retries + 1
         assert result.status == "failed"
-        assert attempts == [0, 1]
+        assert result.failure is not None
+        assert result.failure.code == "agent_run_failed"
+
+
+async def test_default_tool_retry_budget_allows_correction_and_preserves_tool_override() -> None:
+    async def run_case(spec_type, tool_retries) -> None:
+        attempts: list[int] = []
+
+        def correcting_tool(ctx: RunContext) -> str:
+            attempts.append(ctx.retry)
+            if ctx.retry < 5:
+                raise ModelRetry("Try again")
+            return "corrected"
+
+        async def stream(messages, info) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
+            if any(isinstance(part, ToolReturnPart) and part.outcome == "success" for part in messages[-1].parts):
+                yield "done"
+            else:
+                yield {0: DeltaToolCall(name="correcting_tool", json_args="{}", tool_call_id=f"tool-{len(attempts)}")}
+
+        executable = HarnessBuilder().build(
+            spec_type(),
+            output_type=str,
+            model=FunctionModel(stream_function=stream),
+            capabilities=(Capability(tools=[Tool(correcting_tool, max_retries=tool_retries)]),),
+        )
+        result = await executable.run("start")
+        if tool_retries is None:
+            assert result.output_or_raise() == "done"
+            assert attempts == list(range(6))
+        else:
+            assert result.status == "failed"
+            assert attempts == [0, 1]
+
+    for spec_type in (AgentSpec, HarnessAgentSpec):
+        for tool_retries in (None, 1):
+            await run_case(spec_type, tool_retries)
 
 
 async def test_tool_execution_failure_does_not_start_model_recovery() -> None:

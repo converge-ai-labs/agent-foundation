@@ -2088,48 +2088,46 @@ async def test_managed_tools_accept_directory_paths_and_explain_invalid_paths(
 
 
 # Each root flavor creates at its mount root with write permission only, and below it with mkdir.
-@pytest.mark.parametrize(
-    ("tool", "root", "suffix", "nested"),
-    [
-        ("write", "/native/project", "/", False),
-        ("write", "C:/Project", "/.", False),
-        ("write", "//server/share/project", "//./", False),
-        ("write", "C:/Project", "//./", True),
-        ("edit", "//server/share/project", "/", True),
-        ("multi_edit", "/native/project", "/.", True),
-    ],
-)
-async def test_file_creation_derives_parent_from_normalized_path(
-    tmp_path: Path, tool: str, suffix: str, root: str, nested: bool
-) -> None:
-    relative_path = "sub/value.txt" if nested else "value.txt"
-    arguments: dict[str, Any] = {"file_path": f"{root}/./{relative_path}{suffix}"}
-    if tool == "write":
-        arguments["content"] = "created"
-    elif tool == "edit":
-        arguments.update(old_string="", new_string="created")
-    else:
-        arguments["edits"] = [file_toolset_module.FileTextEdit(old_string="", new_string="created")]
+async def test_file_creation_derives_parent_from_normalized_path(tmp_path: Path) -> None:
+    for index, (tool, root, suffix, nested) in enumerate(
+        (
+            ("write", "/native/project", "/", False),
+            ("write", "C:/Project", "/.", False),
+            ("write", "//server/share/project", "//./", False),
+            ("write", "C:/Project", "//./", True),
+            ("edit", "//server/share/project", "/", True),
+            ("multi_edit", "/native/project", "/.", True),
+        )
+    ):
+        case_root = tmp_path / f"case-{index}"
+        case_root.mkdir()
+        relative_path = "sub/value.txt" if nested else "value.txt"
+        arguments: dict[str, Any] = {"file_path": f"{root}/./{relative_path}{suffix}"}
+        if tool == "write":
+            arguments["content"] = "created"
+        elif tool == "edit":
+            arguments.update(old_string="", new_string="created")
+        else:
+            arguments["edits"] = [file_toolset_module.FileTextEdit(old_string="", new_string="created")]
 
-    operations = (
-        frozenset({EnvironmentAction.FILE_WRITE_TEXT})
-        if tool == "write" and not nested
-        else frozenset(EnvironmentAction)
-    )
-    runtime = create_environment_runtime(
-        mounts={"project": _local_mount(tmp_path, mount_path=root, operations=operations)}, default_mount="project"
-    )
-    bindings = RunBindings.embedded(environment=runtime)
-    async with runtime.bind(
-        thread_id="thread-1", run_id="run-1", instance=bindings.instance, host_refs={}
-    ) as environment:
-        await runtime._activate()
-        toolset = FileToolset(environment.files, file_scopes=environment)
-        ctx = cast(Any, SimpleNamespace(deps=SimpleNamespace(environment=environment), capabilities={}))
-        observed = await getattr(toolset, tool)(ctx, **arguments)
-    assert observed["ok"] is True
-    assert (tmp_path / relative_path).is_file()
-    assert (tmp_path / relative_path).read_text(encoding="utf-8") == "created"
+        operations = (
+            frozenset({EnvironmentAction.FILE_WRITE_TEXT})
+            if tool == "write" and not nested
+            else frozenset(EnvironmentAction)
+        )
+        runtime = create_environment_runtime(
+            mounts={"project": _local_mount(case_root, mount_path=root, operations=operations)}, default_mount="project"
+        )
+        bindings = RunBindings.embedded(environment=runtime)
+        async with runtime.bind(
+            thread_id="thread-1", run_id="run-1", instance=bindings.instance, host_refs={}
+        ) as environment:
+            await runtime._activate()
+            toolset = FileToolset(environment.files, file_scopes=environment)
+            ctx = cast(Any, SimpleNamespace(deps=SimpleNamespace(environment=environment), capabilities={}))
+            observed = await getattr(toolset, tool)(ctx, **arguments)
+        assert observed["ok"] is True
+        assert (case_root / relative_path).read_text(encoding="utf-8") == "created"
 
 
 async def test_resource_metadata_does_not_bind_execution_to_mount_incarnation(tmp_path: Path) -> None:
@@ -3256,9 +3254,8 @@ async def test_spill_cleanup_does_not_follow_replaced_mount(tmp_path: Path) -> N
         assert sentinel.read_bytes() == b"replacement"
 
 
-@pytest.mark.parametrize(
-    ("actions", "expected"),
-    [
+def test_file_tool_surface_requires_one_valid_branch():
+    for actions, expected in (
         ({EnvironmentAction.FILE_WRITE_TEXT}, {"write", "edit", "multi_edit"}),
         ({EnvironmentAction.FILE_LIST}, {"ls"}),
         ({EnvironmentAction.FILE_QUERY}, {"glob"}),
@@ -3268,13 +3265,9 @@ async def test_spill_cleanup_does_not_follow_replaced_mount(tmp_path: Path) -> N
         ({EnvironmentAction.FILE_READ_TEXT}, {"view"}),
         ({EnvironmentAction.FILE_STAT, EnvironmentAction.FILE_READ_BYTES}, {"view"}),
         ({EnvironmentAction.FILE_PATCH_TEXT}, set()),
-    ],
-)
-async def test_file_tool_surface_requires_one_valid_branch(actions, expected):
-    assert FileToolset.available_names([frozenset(actions)]) == expected
+    ):
+        assert FileToolset.available_names([frozenset(actions)]) == expected
 
-
-async def test_file_surface_keeps_media_on_one_mount_but_allows_cross_mount_copy():
     assert (
         FileToolset.available_names(
             [frozenset({EnvironmentAction.FILE_STAT}), frozenset({EnvironmentAction.FILE_READ_BYTES})]
@@ -3288,201 +3281,205 @@ async def test_file_surface_keeps_media_on_one_mount_but_allows_cross_mount_copy
 
 # edit and multi_edit share one creation path.
 @pytest.mark.parametrize("tool", ["write", "edit"])
-@pytest.mark.parametrize("nested", [False, True])
-async def test_write_only_tools_allow_create_but_require_parent_action(tmp_path: Path, tool: str, nested: bool):
+async def test_write_only_tools_allow_create_but_require_parent_action(tmp_path: Path, tool: str):
     from .test_content_capabilities import _one_tool_model, _tool_contents
 
-    path = "nested/new.txt" if nested else "new.txt"
-    arguments: dict[str, object] = {"file_path": path}
-    if tool == "write":
-        arguments["content"] = "new"
-    elif tool == "edit":
-        arguments.update(old_string="", new_string="new")
-    else:
-        arguments["edits"] = [{"old_string": "", "new_string": "new"}]
-    # Even an existing parent requires mkdir when the tool actually calls it.
-    (tmp_path / "nested").mkdir()
-    seen = []
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=_one_tool_model(tool, arguments, seen=seen),
-        capabilities=(DynamicEnvironmentCapability(_configuration()),),
-    )
-    result = await executable.run(
-        "create",
-        bindings=RunBindings.embedded(
-            environment=_local_binding(tmp_path, operations=frozenset({EnvironmentAction.FILE_WRITE_TEXT})),
-            capabilities=(_policy(),),
-        ),
-    )
-    assert result.output_or_raise() == "done"
-    content = next(item for item in _tool_contents(seen) if isinstance(item, dict))
-    assert content["ok"] is (not nested)
-    if nested:
-        assert content["error"]["code"] == "environment_denied"
-        assert not (tmp_path / path).exists()
-    else:
-        assert (tmp_path / path).read_text() == "new"
+    for nested in (False, True):
+        root = tmp_path / ("nested-case" if nested else "root-case")
+        root.mkdir()
+        path = "nested/new.txt" if nested else "new.txt"
+        arguments: dict[str, object] = {"file_path": path}
+        if tool == "write":
+            arguments["content"] = "new"
+        elif tool == "edit":
+            arguments.update(old_string="", new_string="new")
+        else:
+            arguments["edits"] = [{"old_string": "", "new_string": "new"}]
+        # Even an existing parent requires mkdir when the tool actually calls it.
+        (root / "nested").mkdir()
+        seen = []
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            model=_one_tool_model(tool, arguments, seen=seen),
+            capabilities=(DynamicEnvironmentCapability(_configuration()),),
+        )
+        result = await executable.run(
+            "create",
+            bindings=RunBindings.embedded(
+                environment=_local_binding(root, operations=frozenset({EnvironmentAction.FILE_WRITE_TEXT})),
+                capabilities=(_policy(),),
+            ),
+        )
+        assert result.output_or_raise() == "done"
+        content = next(item for item in _tool_contents(seen) if isinstance(item, dict))
+        assert content["ok"] is (not nested)
+        if nested:
+            assert content["error"]["code"] == "environment_denied"
+            assert not (root / path).exists()
+        else:
+            assert (root / path).read_text() == "new"
 
 
-@pytest.mark.parametrize("can_read", [False, True])
-async def test_existing_edit_requires_byte_read_not_patch_action(tmp_path: Path, can_read: bool):
+async def test_existing_edit_requires_byte_read_not_patch_action(tmp_path: Path):
     from .test_content_capabilities import _one_tool_model, _tool_contents
 
-    (tmp_path / "existing.txt").write_text("before")
-    actions = {EnvironmentAction.FILE_WRITE_TEXT}
-    if can_read:
-        actions.add(EnvironmentAction.FILE_READ_BYTES)
-    seen = []
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=_one_tool_model(
-            "edit", {"file_path": "existing.txt", "old_string": "before", "new_string": "after"}, seen=seen
-        ),
-        capabilities=(DynamicEnvironmentCapability(_configuration()),),
-    )
-    result = await executable.run(
-        "edit",
-        bindings=RunBindings.embedded(
-            environment=_local_binding(tmp_path, operations=frozenset(actions)),
-            capabilities=(_policy(),),
-        ),
-    )
-    assert result.output_or_raise() == "done"
-    content = next(item for item in _tool_contents(seen) if isinstance(item, dict))
-    assert content["ok"] is can_read
-    assert (tmp_path / "existing.txt").read_text() == ("after" if can_read else "before")
+    for can_read in (False, True):
+        root = tmp_path / f"read-{can_read}"
+        root.mkdir()
+        (root / "existing.txt").write_text("before")
+        actions = {EnvironmentAction.FILE_WRITE_TEXT}
+        if can_read:
+            actions.add(EnvironmentAction.FILE_READ_BYTES)
+        seen = []
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            model=_one_tool_model(
+                "edit", {"file_path": "existing.txt", "old_string": "before", "new_string": "after"}, seen=seen
+            ),
+            capabilities=(DynamicEnvironmentCapability(_configuration()),),
+        )
+        result = await executable.run(
+            "edit",
+            bindings=RunBindings.embedded(
+                environment=_local_binding(root, operations=frozenset(actions)),
+                capabilities=(_policy(),),
+            ),
+        )
+        assert result.output_or_raise() == "done"
+        content = next(item for item in _tool_contents(seen) if isinstance(item, dict))
+        assert content["ok"] is can_read
+        assert (root / "existing.txt").read_text() == ("after" if can_read else "before")
 
 
-@pytest.mark.parametrize("failure", ["write", "cancel", "cleanup"])
-async def test_spill_failure_keeps_owned_leaf_for_best_effort_cleanup(tmp_path: Path, monkeypatch, failure: str):
+async def test_spill_failure_keeps_owned_leaf_for_best_effort_cleanup(tmp_path: Path, monkeypatch):
     from a13n_harness.tools._output import _ToolResultSpillStore
 
-    runtime = _local_binding(tmp_path, mount_path="/mounted")
-    bindings = RunBindings.embedded(environment=runtime)
-    async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=bindings.instance, host_refs={}) as env:
-        await runtime._activate()
-        store = _ToolResultSpillStore(
-            cast(Any, SimpleNamespace(run_id="run-1", environment=env, tool_result_directory=None))
-        )
+    for failure in ("write", "cancel", "cleanup"):
+        root = tmp_path / failure
+        root.mkdir()
+        runtime = _local_binding(root, mount_path="/mounted")
+        bindings = RunBindings.embedded(environment=runtime)
+        with monkeypatch.context() as scoped:
+            async with runtime.bind(
+                thread_id="thread-1", run_id="run-1", instance=bindings.instance, host_refs={}
+            ) as env:
+                await runtime._activate()
+                store = _ToolResultSpillStore(
+                    cast(Any, SimpleNamespace(run_id="run-1", environment=env, tool_result_directory=None))
+                )
 
-        async def fail(*args, **kwargs):
-            if failure == "cancel":
-                raise asyncio.CancelledError
-            raise RuntimeError("unavailable")
+                async def fail(*args, failure=failure, **kwargs):
+                    if failure == "cancel":
+                        raise asyncio.CancelledError
+                    raise RuntimeError("unavailable")
 
-        if failure != "cleanup":
-            monkeypatch.setattr(VirtualFileOperator, "write_bytes_stream", fail)
-        if failure == "cancel":
-            with pytest.raises(asyncio.CancelledError):
-                await store.write(b"value", suffix=".txt")
-        else:
-            path = await store.write(b"value", suffix=".txt")
-            if failure == "cleanup":
-                assert path and path.startswith("/mounted/")
-                monkeypatch.setattr(VirtualFileOperator, "remove", fail)
-            else:
-                assert path is None
-        assert list((tmp_path / ".a13n/tmp/tool-results").iterdir())
-        await store.close()
-        assert bool(list((tmp_path / ".a13n/tmp/tool-results").iterdir())) is (failure == "cleanup")
+                if failure != "cleanup":
+                    scoped.setattr(VirtualFileOperator, "write_bytes_stream", fail)
+                if failure == "cancel":
+                    with pytest.raises(asyncio.CancelledError):
+                        await store.write(b"value", suffix=".txt")
+                else:
+                    path = await store.write(b"value", suffix=".txt")
+                    if failure == "cleanup":
+                        assert path and path.startswith("/mounted/")
+                        scoped.setattr(VirtualFileOperator, "remove", fail)
+                    else:
+                        assert path is None
+                assert list((root / ".a13n/tmp/tool-results").iterdir())
+                await store.close()
+                assert bool(list((root / ".a13n/tmp/tool-results").iterdir())) is (failure == "cleanup")
 
 
-@pytest.mark.parametrize(
-    ("tool", "mount_path", "file_path"),
-    [
-        ("write", "/data", "/data/new.txt"),
-        ("edit", "C:/", "C:/new.txt"),
-        ("multi_edit", "//server/share/", "//server/share/new.txt"),
-        ("write", "C:/Work", "c:/work/new.txt"),
-    ],
-)
-async def test_explicit_write_only_mount_without_default_has_usable_tools(
-    tmp_path: Path,
-    tool: str,
-    mount_path: str,
-    file_path: str,
-):
+async def test_explicit_write_only_mount_without_default_has_usable_tools(tmp_path: Path):
     from .test_content_capabilities import _one_tool_model, _tool_contents
 
-    runtime = create_environment_runtime(
-        mounts={
-            "sink": _local_mount(
-                tmp_path, mount_path=mount_path, operations=frozenset({EnvironmentAction.FILE_WRITE_TEXT})
-            )
-        },
-        default_mount=None,
-    )
-    arguments: dict[str, object] = {"file_path": file_path}
-    if tool == "write":
-        arguments["content"] = "new"
-    elif tool == "edit":
-        arguments.update(old_string="", new_string="new")
-    else:
-        arguments["edits"] = [{"old_string": "", "new_string": "new"}]
-    seen = []
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=_one_tool_model(tool, arguments, seen=seen),
-        capabilities=(DynamicEnvironmentCapability(_configuration()),),
-    )
-    result = await executable.run(
-        "create", bindings=RunBindings.embedded(environment=runtime, capabilities=(_policy(),))
-    )
-    assert result.output_or_raise() == "done"
-    assert next(item for item in _tool_contents(seen) if isinstance(item, dict))["ok"] is True
-    assert (tmp_path / "new.txt").read_text() == "new"
-
-
-@pytest.mark.parametrize(
-    ("name", "arguments", "paths"),
-    [
-        ("view", {"file_path": "input.txt"}, ("/input.txt",)),
-        ("write", {"file_path": "output.txt"}, ("/output.txt",)),
-        ("edit", {"file_path": "output.txt"}, ("/output.txt",)),
-        ("multi_edit", {"file_path": "output.txt"}, ("/output.txt",)),
-        ("ls", {"path": "folder"}, ("/folder",)),
-        ("glob", {}, ("/",)),
-        ("grep", {"root": "folder"}, ("/folder",)),
-        ("mkdir", {"paths": ["one", "two", "one"]}, ("/one", "/two")),
-        ("delete", {"paths": ["one", "two"]}, ("/one", "/two")),
-        ("move", {"pairs": [{"src": "one", "dst": "two"}]}, ("/one", "/two")),
-        ("copy", {"pairs": [{"src": "one", "dst": "two"}, {"src": "one", "dst": "three"}]}, ("/one", "/two", "/three")),
-    ],
-)
-async def test_file_toolset_owns_resource_metadata_without_dynamic_capability(
-    tmp_path: Path, name: str, arguments: dict[str, Any], paths: tuple[str, ...]
-) -> None:
-    runtime = _local_binding(tmp_path)
-    bindings = RunBindings.embedded(environment=runtime)
-    async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=bindings.instance, host_refs={}) as env:
-        await runtime._activate()
-        tool = FileToolset(env.files, file_scopes=env).get_toolset().tools[name]
-        resolver = tool.metadata[HARNESS_TOOL_METADATA_KEY].resource_resolver
-        resources = await resolver(arguments, context=cast(Any, None))
-        assert tuple(resource.identifier.rsplit(":", 1)[-1] for resource in resources) == paths
-        assert all(resource.namespace == "environment" and resource.kind == "file" for resource in resources)
-
-
-@pytest.mark.parametrize("name", ["mkdir", "delete", "move", "copy"])
-async def test_file_batch_resources_do_not_swallow_unresolved_endpoints(tmp_path: Path, name: str) -> None:
-    runtime = _local_binding(tmp_path)
-    bindings = RunBindings.embedded(environment=runtime)
-    async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=bindings.instance, host_refs={}) as env:
-        await runtime._activate()
-        tool = FileToolset(env.files, file_scopes=env).get_toolset().tools[name]
-        resolver = tool.metadata[HARNESS_TOOL_METADATA_KEY].resource_resolver
-        arguments = (
-            {"paths": ["valid", "/environment/missing/path"]}
-            if name in {"mkdir", "delete"}
-            else {"pairs": [{"src": "valid", "dst": "/environment/missing/path"}]}
+    for index, (tool, mount_path, file_path) in enumerate(
+        (
+            ("write", "/data", "/data/new.txt"),
+            ("edit", "C:/", "C:/new.txt"),
+            ("multi_edit", "//server/share/", "//server/share/new.txt"),
+            ("write", "C:/Work", "c:/work/new.txt"),
         )
-        with pytest.raises(EnvironmentError) as error:
-            await resolver(arguments, context=cast(Any, None))
-        assert error.value.code == "environment_selection_invalid"
+    ):
+        root = tmp_path / f"sink-{index}"
+        root.mkdir()
+        runtime = create_environment_runtime(
+            mounts={
+                "sink": _local_mount(
+                    root, mount_path=mount_path, operations=frozenset({EnvironmentAction.FILE_WRITE_TEXT})
+                )
+            },
+            default_mount=None,
+        )
+        arguments: dict[str, object] = {"file_path": file_path}
+        if tool == "write":
+            arguments["content"] = "new"
+        elif tool == "edit":
+            arguments.update(old_string="", new_string="new")
+        else:
+            arguments["edits"] = [{"old_string": "", "new_string": "new"}]
+        seen = []
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            model=_one_tool_model(tool, arguments, seen=seen),
+            capabilities=(DynamicEnvironmentCapability(_configuration()),),
+        )
+        result = await executable.run(
+            "create", bindings=RunBindings.embedded(environment=runtime, capabilities=(_policy(),))
+        )
+        assert result.output_or_raise() == "done"
+        assert next(item for item in _tool_contents(seen) if isinstance(item, dict))["ok"] is True
+        assert (root / "new.txt").read_text() == "new"
+
+
+async def test_file_toolset_owns_resource_metadata_without_dynamic_capability(tmp_path: Path) -> None:
+    runtime = _local_binding(tmp_path)
+    bindings = RunBindings.embedded(environment=runtime)
+    async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=bindings.instance, host_refs={}) as env:
+        await runtime._activate()
+        tools = FileToolset(env.files, file_scopes=env).get_toolset().tools
+        for name, arguments, paths in (
+            ("view", {"file_path": "input.txt"}, ("/input.txt",)),
+            ("write", {"file_path": "output.txt"}, ("/output.txt",)),
+            ("edit", {"file_path": "output.txt"}, ("/output.txt",)),
+            ("multi_edit", {"file_path": "output.txt"}, ("/output.txt",)),
+            ("ls", {"path": "folder"}, ("/folder",)),
+            ("glob", {}, ("/",)),
+            ("grep", {"root": "folder"}, ("/folder",)),
+            ("mkdir", {"paths": ["one", "two", "one"]}, ("/one", "/two")),
+            ("delete", {"paths": ["one", "two"]}, ("/one", "/two")),
+            ("move", {"pairs": [{"src": "one", "dst": "two"}]}, ("/one", "/two")),
+            (
+                "copy",
+                {"pairs": [{"src": "one", "dst": "two"}, {"src": "one", "dst": "three"}]},
+                ("/one", "/two", "/three"),
+            ),
+        ):
+            resolver = tools[name].metadata[HARNESS_TOOL_METADATA_KEY].resource_resolver
+            resources = await resolver(arguments, context=cast(Any, None))
+            assert tuple(resource.identifier.rsplit(":", 1)[-1] for resource in resources) == paths
+            assert all(resource.namespace == "environment" and resource.kind == "file" for resource in resources)
+
+
+async def test_file_batch_resources_do_not_swallow_unresolved_endpoints(tmp_path: Path) -> None:
+    runtime = _local_binding(tmp_path)
+    bindings = RunBindings.embedded(environment=runtime)
+    async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=bindings.instance, host_refs={}) as env:
+        await runtime._activate()
+        tools = FileToolset(env.files, file_scopes=env).get_toolset().tools
+        for name in ("mkdir", "delete", "move", "copy"):
+            resolver = tools[name].metadata[HARNESS_TOOL_METADATA_KEY].resource_resolver
+            arguments = (
+                {"paths": ["valid", "/environment/missing/path"]}
+                if name in {"mkdir", "delete"}
+                else {"pairs": [{"src": "valid", "dst": "/environment/missing/path"}]}
+            )
+            with pytest.raises(EnvironmentError) as error:
+                await resolver(arguments, context=cast(Any, None))
+            assert error.value.code == "environment_selection_invalid"
 
 
 async def test_file_batch_resources_are_observations_without_execution_authority(tmp_path: Path) -> None:

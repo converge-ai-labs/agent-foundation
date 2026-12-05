@@ -254,9 +254,8 @@ async def test_scrape_maps_failure_statuses(status: str, providers, policy) -> N
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    "payload",
-    [
+async def test_scrape_rejects_malformed_responses(providers, policy) -> None:
+    for payload in (
         [],
         {},
         {"data": []},
@@ -267,17 +266,15 @@ async def test_scrape_maps_failure_statuses(status: str, providers, policy) -> N
         {"data": {"results": [{"url": "https://example.com/article", "status": {}, "text": "ok"}]}},
         {"data": {"results": [{"status": "ok", "text": "ok", "text_truncated": "false"}]}},
         {"data": {"results": [{"url": "https://example.com/article", "status": "ok"}]}},
-    ],
-)
-async def test_scrape_rejects_malformed_responses(payload: object, providers, policy) -> None:
-    with pytest.raises(WebProviderError, match=r"^web_scrape_response_invalid$"):
-        async with providers["specstream"].open(
-            {},
-            {"api_key": "secret"},
-            transport=transport(lambda _: httpx2.Response(200, json=payload)),
-            options=ScrapeOptions(),
-        ) as web:
-            await web.scrape(scrape_request(), policy=policy)
+    ):
+        with pytest.raises(WebProviderError, match=r"^web_scrape_response_invalid$"):
+            async with providers["specstream"].open(
+                {},
+                {"api_key": "secret"},
+                transport=transport(lambda _, body=payload: httpx2.Response(200, json=body)),
+                options=ScrapeOptions(),
+            ) as web:
+                await web.scrape(scrape_request(), policy=policy)
 
 
 @pytest.mark.anyio

@@ -272,30 +272,33 @@ async def test_closed_file_facet_rejects_native_access(tmp_path: Path, action: s
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
-@pytest.mark.parametrize("permissions", [0o644, 0o755, 0o640, 0o600])
-@pytest.mark.parametrize("operation", ["replace", "upsert", "append", "patch", "stream", "copy"])
-async def test_content_update_preserves_existing_permissions(tmp_path: Path, permissions: int, operation: str) -> None:
+async def test_content_update_preserves_existing_permissions(tmp_path: Path) -> None:
     path = tmp_path / "file"
-    path.write_bytes(b"old\n")
-    path.chmod(permissions)
+    (tmp_path / "source").write_bytes(b"new\n")
     files = _files(tmp_path)
     try:
-        if operation == "patch":
-            await files.patch_text("/file", "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-old\n+new\n")
-        elif operation == "stream":
+        for operation in ("replace", "upsert", "append", "patch", "stream", "copy"):
+            for permissions in (0o644, 0o755, 0o640, 0o600):
+                path.write_bytes(b"old\n")
+                path.chmod(permissions)
+                if operation == "patch":
+                    await files.patch_text("/file", "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-old\n+new\n")
+                elif operation == "stream":
 
-            async def chunks():
-                yield b"new\n"
+                    async def chunks():
+                        yield b"new\n"
 
-            await files.write_bytes_stream("/file", chunks(), mode="replace")
-        elif operation == "copy":
-            (tmp_path / "source").write_bytes(b"new\n")
-            await files.copy("/source", "/file", replace=True)
-        else:
-            await files.write_text("/file", "new\n", mode=operation)
-        assert path.read_bytes() == (b"old\nnew\n" if operation == "append" else b"new\n")
-        assert stat.S_IMODE(path.stat().st_mode) == permissions
-        assert not list(tmp_path.glob(".a13n-write-*"))
+                    await files.write_bytes_stream("/file", chunks(), mode="replace")
+                elif operation == "copy":
+                    await files.copy("/source", "/file", replace=True)
+                else:
+                    await files.write_text("/file", "new\n", mode=operation)
+                assert path.read_bytes() == (b"old\nnew\n" if operation == "append" else b"new\n"), (
+                    operation,
+                    oct(permissions),
+                )
+                assert stat.S_IMODE(path.stat().st_mode) == permissions, (operation, oct(permissions))
+                assert not list(tmp_path.glob(".a13n-write-*"))
     finally:
         files.close()
 
@@ -328,43 +331,44 @@ async def test_content_update_does_not_transfer_special_mode_bits(tmp_path: Path
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
-@pytest.mark.parametrize("mask", [0o022, 0o027, 0o077])
-async def test_new_file_uses_host_creation_permissions(tmp_path: Path, mask: int) -> None:
-    # umask is process-global: never change it in the threaded test runner.
+async def test_new_file_uses_host_creation_permissions(tmp_path: Path) -> None:
+    # umask is process-global: run all mask variants inside one isolated child interpreter.
     script = """
 import asyncio, os, stat, sys
 from pathlib import Path
 from a13n_harness.providers.environment.direct_local.files import LocalFileOperator
 from a13n_harness.providers.environment.direct_local.shared import _DirectLocalFilePolicy
-root = Path(sys.argv[1])
-mask = int(sys.argv[2])
-os.umask(mask)
+base = Path(sys.argv[1])
 async def main():
-    files = LocalFileOperator(root=root, policy=_DirectLocalFilePolicy(max_value_bytes=1024),
-                              execution_id='workspace', generation='test')
-    try:
-        for mode in ['create', 'upsert']:
-            for operation in ['text', 'stream', 'copy']:
-                name = f'{mode}-{operation}'
-                if operation == 'text':
-                    await files.write_text('/' + name, 'new', mode=mode)
-                elif operation == 'stream':
-                    async def chunks():
-                        yield b'new'
-                    await files.write_bytes_stream('/' + name, chunks(), mode=mode)
-                else:
-                    (root / 'source').write_bytes(b'new')
-                    await files.copy('/source', '/' + name, replace=mode == 'upsert')
-                assert (root / name).read_bytes() == b'new'
-                assert stat.S_IMODE((root / name).stat().st_mode) == 0o666 & ~mask
-        assert not list(root.glob('.a13n-write-*'))
-    finally:
-        files.close()
+    for mask in (0o022, 0o027, 0o077):
+        os.umask(mask)
+        root = base / f'mask-{mask:o}'
+        root.mkdir()
+        files = LocalFileOperator(root=root, policy=_DirectLocalFilePolicy(max_value_bytes=1024),
+                                  execution_id='workspace', generation='test')
+        try:
+            for mode in ['create', 'upsert']:
+                for operation in ['text', 'stream', 'copy']:
+                    name = f'{mode}-{operation}'
+                    if operation == 'text':
+                        await files.write_text('/' + name, 'new', mode=mode)
+                    elif operation == 'stream':
+                        async def chunks():
+                            yield b'new'
+                        await files.write_bytes_stream('/' + name, chunks(), mode=mode)
+                    else:
+                        (root / 'source').write_bytes(b'new')
+                        await files.copy('/source', '/' + name, replace=mode == 'upsert')
+                    assert (root / name).read_bytes() == b'new'
+                    assert stat.S_IMODE((root / name).stat().st_mode) == 0o666 & ~mask
+            assert not list(root.glob('.a13n-write-*'))
+        finally:
+            files.close()
 asyncio.run(main())
 """
     result = await asyncio.to_thread(
         subprocess.run,
-        [sys.executable, "-c", script, str(tmp_path), str(mask)],
+        [sys.executable, "-c", script, str(tmp_path)],
         capture_output=True,
         text=True,
         timeout=30,

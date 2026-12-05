@@ -222,13 +222,21 @@ async def test_live_revocation_checks_reads_and_wait_completion(scoped_browser):
     browser.client.send_raw.assert_not_awaited()
 
 
-async def test_exact_target_reattachment_requires_fresh_observation(scoped_browser):
+async def test_reattachment_and_clear_selection_require_fresh_observation(scoped_browser):
     browser, _ = scoped_browser
     backend = CdpBrowserBackend(browser)
     await backend.attach("one")
     assert backend.targets == {"one"}
     assert backend.page.requires_observation
     assert "Observe" in await backend.interact(Press(kind="press", key="Enter"))
+
+    backend.clear_selection()
+    assert backend.targets == {"one"}
+    assert not any(tab.selected for tab in await backend.tabs("list"))
+    with pytest.raises(BrowserError, match="No tabs"):
+        await backend.observe()
+    await backend.tabs("select", target="one")
+    assert backend.page.target == "one" and backend.page.requires_observation
 
 
 async def test_failed_cleanup_retains_membership_for_retry(scoped_browser):
@@ -250,8 +258,7 @@ async def test_failed_cleanup_retains_membership_for_retry(scoped_browser):
     assert "one" not in infos
 
 
-@pytest.mark.parametrize("operation", ["navigate", "wait"])
-async def test_readiness_deadline_includes_scope_admission(scoped_browser, operation):
+async def test_readiness_deadline_includes_scope_admission(scoped_browser):
     import json
 
     from a13n_harness.capabilities.browser.actions import LoadCondition
@@ -259,13 +266,13 @@ async def test_readiness_deadline_includes_scope_admission(scoped_browser, opera
     browser, _ = scoped_browser
     scope = CdpBrowserBackend(browser, browser.pages["one"])
     async with scope._lock:
-        async with asyncio.timeout(1):
-            result = (
-                await scope.navigate("about:blank", timeout=0.01)
-                if operation == "navigate"
-                else await scope.wait(LoadCondition(kind="load"), timeout=0.01)
-            )
-    assert json.loads(result) == {"verification": "timed_out", "dispatch": "not_dispatched"}
+        for operation in (
+            lambda: scope.navigate("about:blank", timeout=0.01),
+            lambda: scope.wait(LoadCondition(kind="load"), timeout=0.01),
+        ):
+            async with asyncio.timeout(1):
+                result = await operation()
+            assert json.loads(result) == {"verification": "timed_out", "dispatch": "not_dispatched"}
     browser.client.send_raw.assert_not_awaited()
 
 
@@ -576,15 +583,3 @@ async def test_global_selection_waits_for_admitted_shared_page_input(scoped_brow
     assert typed == ["a", "b", "c"] and json.loads(result)["dispatch"] == "dispatched"
     assert page.requires_observation and not page.revision
     assert owner.page is shared.page and not shared.targets
-
-
-async def test_host_can_clear_selection_without_relinquishing_owned_tabs(scoped_browser):
-    browser, _ = scoped_browser
-    scope = CdpBrowserBackend(browser, browser.pages["one"])
-    scope.clear_selection()
-    assert scope.targets == {"one"}
-    assert not any(tab.selected for tab in await scope.tabs("list"))
-    with pytest.raises(BrowserError, match="No tabs"):
-        await scope.observe()
-    await scope.tabs("select", target="one")
-    assert scope.page.target == "one" and scope.page.requires_observation

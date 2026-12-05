@@ -137,9 +137,8 @@ async def test_fetch_accepts_maximum_url_length(providers) -> None:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    "operation,payload",
-    [
+async def test_malformed_responses_fail_safely(providers) -> None:
+    for operation, payload in (
         ("search", []),
         ("search", {}),
         ("search", {"results": [search_item("Bad", "file:///private")]}),
@@ -149,17 +148,15 @@ async def test_fetch_accepts_maximum_url_length(providers) -> None:
         ("scrape", {"content": "Missing title"}),
         ("scrape", {"title": None, "content": "Page"}),
         ("scrape", {"title": "Title", "content": 1}),
-    ],
-)
-async def test_malformed_responses_fail_safely(providers, operation, payload) -> None:
-    async with providers["deepseek"].open(
-        {}, {"api_key": "secret"}, transport=transport(lambda _: httpx2.Response(200, json=payload))
-    ) as web:
-        with pytest.raises(WebProviderError, match=f"^web_{operation}_response_invalid$"):
-            if operation == "search":
-                await web.search(WebSearchRequest(query="query", limit=1))
-            else:
-                await web.scrape(scrape_request())
+    ):
+        async with providers["deepseek"].open(
+            {}, {"api_key": "secret"}, transport=transport(lambda _, body=payload: httpx2.Response(200, json=body))
+        ) as web:
+            with pytest.raises(WebProviderError, match=f"^web_{operation}_response_invalid$"):
+                if operation == "search":
+                    await web.search(WebSearchRequest(query="query", limit=1))
+                else:
+                    await web.scrape(scrape_request())
 
 
 @pytest.mark.anyio

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 from decimal import Decimal
 from importlib.resources import files
 
@@ -12,6 +13,25 @@ from a13n_harness import model_catalog_updates as updates
 from a13n_harness.model_catalog import get_official_model_catalog
 from genai_prices.data_snapshot import DataSnapshot, get_snapshot, set_custom_snapshot
 from genai_prices.types import ClauseEquals, ModelInfo, ModelPrice, Provider
+
+_BUNDLED_DOCUMENT = yaml.safe_load(files("a13n_harness").joinpath("data/official-models.yaml").read_text())
+_MINIMAL_PAYLOAD = b"""
+schema_version: 2
+models:
+  test:catalog:
+    characteristics:
+      capabilities: []
+      context_window_tokens: 8192
+    source_url: https://example.com/model
+    pricing:
+      source: harness_overlay
+      source_revision: fixture
+      rules:
+        - rule_id: standard
+          prices:
+            - price_key: input_mtok
+              price: 1
+"""
 
 
 @pytest.fixture(autouse=True)
@@ -27,11 +47,11 @@ def isolated_catalogs(monkeypatch):
 
 
 def document():
-    return yaml.safe_load(files("a13n_harness").joinpath("data/official-models.yaml").read_text())
+    return copy.deepcopy(_BUNDLED_DOCUMENT)
 
 
 def payload(value=None):
-    return yaml.safe_dump(document() if value is None else value).encode()
+    return _MINIMAL_PAYLOAD if value is None else yaml.safe_dump(value).encode()
 
 
 def test_bundled_document_has_one_context_owner_and_optional_independent_views():
@@ -211,17 +231,17 @@ async def test_concurrent_hosts_share_attempt_and_cancellation_releases_claim():
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("disabled", ["0", "false", "OFF", "no"])
-async def test_disabled_loop_does_not_fetch_or_discard_published_data(monkeypatch, disabled):
+async def test_disabled_loop_does_not_fetch_or_discard_published_data(monkeypatch):
     previous = _official_data.parse_official_data(payload())
     _official_data.publish_official_data(previous)
-    monkeypatch.setenv("A13N_OFFICIAL_MODELS_AUTO_UPDATE", disabled)
 
     async def fetch():
         pytest.fail("disabled updater fetched")
 
-    await updates.run_official_model_updates(fetch)
-    assert _official_data.current_official_data() is previous
+    for disabled in ("0", "false", "OFF", "no"):
+        monkeypatch.setenv("A13N_OFFICIAL_MODELS_AUTO_UPDATE", disabled)
+        await updates.run_official_model_updates(fetch)
+        assert _official_data.current_official_data() is previous
 
 
 def test_default_enabled_and_reads_and_builds_never_start_downloader(monkeypatch):

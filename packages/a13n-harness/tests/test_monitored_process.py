@@ -50,6 +50,14 @@ pytestmark = [
     pytest.mark.skipif(sys.platform == "win32", reason="Direct Local process groups require POSIX"),
 ]
 
+
+@pytest.fixture(autouse=True)
+def _fast_watch_poll(monkeypatch: pytest.MonkeyPatch) -> None:
+    from a13n_harness.toolsets import process_manager
+
+    monkeypatch.setattr(process_manager, "_WATCH_POLL_INTERVAL_SECONDS", 0.01)
+
+
 _PROCESS_ID = re.compile(r"^process-[0-9a-f]{4}-[1-9][0-9]*$")
 
 
@@ -341,12 +349,14 @@ async def test_partial_wait_keeps_notice_until_last_available_page(tmp_path: Pat
             assert page["stdout"]["next_offset"] < page["stdout"]["available_end"]
             assert len(ctx.deps._steering.notifications) == 1
             text = page["stdout"]["text"]
-            while page["stdout"]["next_offset"] < page["stdout"]["available_end"]:
+            while page["stdout"]["next_offset"] < page["stdout"]["available_end"] or not (
+                page["stdout"]["observation_closed"] and page["stderr"]["observation_closed"]
+            ):
                 page = await controller.wait(
                     process_id,
                     stdout_offset=page["stdout"]["next_offset"],
                     stderr_offset=0,
-                    timeout_seconds=0,
+                    timeout_seconds=2,
                 )
                 text += page["stdout"]["text"]
             assert text == "x" * 20000
@@ -452,7 +462,7 @@ async def test_final_wait_prevents_native_final_drain_followup(tmp_path: Path) -
                     await controller.write_input(process_id, "go\n", close_stdin=True)
                     await asyncio.wait_for(controller._entries[process_id].watcher, timeout=3)
                     assert native_context.pending_messages
-                    result = await controller.wait(process_id, stdout_offset=0, stderr_offset=0, timeout_seconds=0)
+                    result = await controller.wait(process_id, stdout_offset=0, stderr_offset=0, timeout_seconds=2)
                     assert result["stdout"]["text"] == "done"
             yield "done"
 

@@ -8,7 +8,6 @@ import ssl
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import httpx2
 import pytest
@@ -28,8 +27,9 @@ def isolated_environment(monkeypatch: pytest.MonkeyPatch) -> None:
             monkeypatch.delenv(key)
 
 
-@pytest.fixture
-def tls_contexts(tmp_path: Path) -> tuple[ssl.SSLContext, ssl.SSLContext]:
+@pytest.fixture(scope="module")
+def tls_contexts(tmp_path_factory: pytest.TempPathFactory) -> tuple[ssl.SSLContext, ssl.SSLContext]:
+    tmp_path = tmp_path_factory.mktemp("tls")
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "origin.test")])
     certificate = (
@@ -132,25 +132,24 @@ def rejected_certificate(error: BaseException) -> bool:
     return isinstance(error, ssl.SSLCertVerificationError)
 
 
-@pytest.mark.parametrize("variable", ["http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"])
-async def test_native_http_proxy_bypasses_custom_direct_transport(
-    monkeypatch: pytest.MonkeyPatch, variable: str
-) -> None:
+async def test_native_http_proxy_bypasses_custom_direct_transport(monkeypatch: pytest.MonkeyPatch) -> None:
     def direct(request: httpx2.Request) -> httpx2.Response:
         pytest.fail("Proxy route must not use the direct transport")
 
     async with endpoint() as (port, seen):
-        monkeypatch.setenv(variable, f"http://127.0.0.1:{port}")
-        async with EnvironmentProxyClient(httpx2.MockTransport(direct), timeout=2) as client:
-            response = await client.post("http://origin.test/path", content=b"mutation")
-            assert response.text == "ok"
-        assert len(seen) == 1
-        assert seen[0].startswith(b"POST http://origin.test/path HTTP/1.1")
+        for variable in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"):
+            seen.clear()
+            with monkeypatch.context() as scoped:
+                scoped.setenv(variable, f"http://127.0.0.1:{port}")
+                async with EnvironmentProxyClient(httpx2.MockTransport(direct), timeout=2) as client:
+                    response = await client.post("http://origin.test/path", content=b"mutation")
+                    assert response.text == "ok"
+            assert len(seen) == 1
+            assert seen[0].startswith(b"POST http://origin.test/path HTTP/1.1")
 
 
-@pytest.mark.parametrize("bypass", ["origin.test", "*"])
-async def test_no_proxy_keeps_host_direct_transport(monkeypatch: pytest.MonkeyPatch, bypass: str) -> None:
-    direct = []
+async def test_no_proxy_keeps_host_direct_transport(monkeypatch: pytest.MonkeyPatch) -> None:
+    direct: list[str] = []
 
     def send(request: httpx2.Request) -> httpx2.Response:
         direct.append(str(request.url))
@@ -158,16 +157,17 @@ async def test_no_proxy_keeps_host_direct_transport(monkeypatch: pytest.MonkeyPa
 
     async with endpoint() as (port, seen):
         monkeypatch.setenv("ALL_PROXY", f"http://127.0.0.1:{port}")
-        monkeypatch.setenv("NO_PROXY", bypass)
-        async with EnvironmentProxyClient(httpx2.MockTransport(send), timeout=2) as client:
-            assert (await client.get("https://origin.test/path")).status_code == 200
-        assert direct == ["https://origin.test/path"]
-        assert not seen
+        for bypass in ("origin.test", "*"):
+            direct.clear()
+            monkeypatch.setenv("NO_PROXY", bypass)
+            async with EnvironmentProxyClient(httpx2.MockTransport(send), timeout=2) as client:
+                assert (await client.get("https://origin.test/path")).status_code == 200
+            assert direct == ["https://origin.test/path"]
+            assert not seen
 
 
-@pytest.mark.parametrize("variable", ["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"])
 async def test_native_tunnel_keeps_hostname_tls_and_proxy_auth(
-    monkeypatch: pytest.MonkeyPatch, tls_contexts: tuple[ssl.SSLContext, ssl.SSLContext], variable: str
+    monkeypatch: pytest.MonkeyPatch, tls_contexts: tuple[ssl.SSLContext, ssl.SSLContext]
 ) -> None:
     server_tls, client_tls = tls_contexts
 
@@ -175,20 +175,24 @@ async def test_native_tunnel_keeps_hostname_tls_and_proxy_auth(
         pytest.fail("Proxy route must not use the direct transport")
 
     async with endpoint(context=server_tls) as (port, origin), endpoint(proxy=True) as (proxy, seen):
-        monkeypatch.setenv(variable, f"http://user:password@127.0.0.1:{proxy}")
-        async with EnvironmentProxyClient(httpx2.MockTransport(direct), timeout=2, verify=client_tls) as client:
-            for _ in range(2):
-                response = await client.post(f"https://origin.test:{port}/path", content=b"mutation")
-                assert response.text == "ok"
-            with pytest.raises(httpx2.ConnectError, check=rejected_certificate):
-                await client.get(f"https://other.test:{port}/path")
-        assert client.is_closed
-        assert len(seen) == 2
-        assert seen[0].startswith(f"CONNECT origin.test:{port} HTTP/1.1".encode())
-        assert b"Proxy-Authorization: Basic dXNlcjpwYXNzd29yZA==" in seen[0]
-        assert len(origin) == 2
-        assert all(f"Host: origin.test:{port}\r\n".encode() in request for request in origin)
-        assert all(b"Proxy-Authorization" not in request for request in origin)
+        for variable in ("https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
+            origin.clear()
+            seen.clear()
+            with monkeypatch.context() as scoped:
+                scoped.setenv(variable, f"http://user:password@127.0.0.1:{proxy}")
+                async with EnvironmentProxyClient(httpx2.MockTransport(direct), timeout=2, verify=client_tls) as client:
+                    for _ in range(2):
+                        response = await client.post(f"https://origin.test:{port}/path", content=b"mutation")
+                        assert response.text == "ok"
+                    with pytest.raises(httpx2.ConnectError, check=rejected_certificate):
+                        await client.get(f"https://other.test:{port}/path")
+                assert client.is_closed
+            assert len(seen) == 2
+            assert seen[0].startswith(f"CONNECT origin.test:{port} HTTP/1.1".encode())
+            assert b"Proxy-Authorization: Basic dXNlcjpwYXNzd29yZA==" in seen[0]
+            assert len(origin) == 2
+            assert all(f"Host: origin.test:{port}\r\n".encode() in request for request in origin)
+            assert all(b"Proxy-Authorization" not in request for request in origin)
 
 
 async def test_rejected_proxy_does_not_fall_back_to_direct(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -223,10 +227,7 @@ async def test_direct_transport_closed_alongside_proxy(monkeypatch: pytest.Monke
         assert len(seen) == 1
 
 
-@pytest.mark.parametrize("kind", ["web", "connector", "memory"])
-async def test_default_provider_clients_honor_proxy_without_adding_retries(
-    monkeypatch: pytest.MonkeyPatch, kind: str
-) -> None:
+async def test_default_provider_clients_honor_proxy_without_adding_retries(monkeypatch: pytest.MonkeyPatch) -> None:
     from dataclasses import replace
 
     from a13n_harness.providers.connector.builtins import COMPOSIO
@@ -242,7 +243,7 @@ async def test_default_provider_clients_honor_proxy_without_adding_retries(
         yield http
 
     @asynccontextmanager
-    async def open_client():
+    async def open_client(kind: str):
         if kind == "connector":
             async with replace(COMPOSIO, open_provider=connector).open({}, {"api_key": "test"}) as client:
                 yield client
@@ -257,63 +258,41 @@ async def test_default_provider_clients_honor_proxy_without_adding_retries(
 
     async with endpoint(proxy=True, reject=True) as (proxy, seen):
         monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{proxy}")
-        async with open_client() as client:
-            with pytest.raises(httpx2.ProxyError):
-                await client.post("https://origin.test/write", content=b"mutation")
-        assert len(seen) == 1
-        assert seen[0].startswith(b"CONNECT origin.test:443 HTTP/1.1")
+        for kind in ("web", "connector", "memory"):
+            seen.clear()
+            async with open_client(kind) as client:
+                with pytest.raises(httpx2.ProxyError):
+                    await client.post("https://origin.test/write", content=b"mutation")
+            assert len(seen) == 1
+            assert seen[0].startswith(b"CONNECT origin.test:443 HTTP/1.1")
 
 
-@pytest.mark.parametrize(
-    "value,expected", [(None, True), ("true", True), (" TRUE ", True), ("false", False), (" FaLsE ", False)]
-)
-def test_operator_tls_verify_setting(monkeypatch: pytest.MonkeyPatch, value: str | None, expected: bool) -> None:
+def test_operator_tls_verify_setting_and_validation(monkeypatch: pytest.MonkeyPatch) -> None:
     from a13n_harness.http import outbound_tls_verify
 
-    monkeypatch.delenv("A13N_OUTBOUND_TLS_VERIFY", raising=False)
-    if value is not None:
+    for value, expected in ((None, True), ("true", True), (" TRUE ", True), ("false", False), (" FaLsE ", False)):
+        monkeypatch.delenv("A13N_OUTBOUND_TLS_VERIFY", raising=False)
+        if value is not None:
+            monkeypatch.setenv("A13N_OUTBOUND_TLS_VERIFY", value)
+        assert outbound_tls_verify() is expected
+
+    for value in ("", "0", "1", "off", "secret-invalid-value"):
         monkeypatch.setenv("A13N_OUTBOUND_TLS_VERIFY", value)
-    assert outbound_tls_verify() is expected
+        with pytest.raises(ValueError, match=r"^A13N_OUTBOUND_TLS_VERIFY must be true or false$"):
+            outbound_tls_verify()
 
 
-@pytest.mark.parametrize("value", ["", "0", "1", "off", "secret-invalid-value"])
-def test_invalid_tls_setting_fails_without_echoing_value(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
-    from a13n_harness.http import outbound_tls_verify
-
-    monkeypatch.setenv("A13N_OUTBOUND_TLS_VERIFY", value)
-    with pytest.raises(ValueError, match=r"^A13N_OUTBOUND_TLS_VERIFY must be true or false$"):
-        outbound_tls_verify()
-
-
-@pytest.mark.parametrize(
-    ("kind", "route", "verify"),
-    [
-        ("model", "direct", None),
-        ("model", "proxy", "false"),
-        ("web", "proxy", "true"),
-        ("web", "bypass", "false"),
-        ("envd", "direct", "true"),
-        ("envd", "direct", "false"),
-    ],
-)
 async def test_owned_clients_verify_self_signed_https_unless_operator_opts_out(
     monkeypatch: pytest.MonkeyPatch,
     tls_contexts: tuple[ssl.SSLContext, ssl.SSLContext],
-    kind: str,
-    route: str,
-    verify: str | None,
 ) -> None:
     from a13n_envd_client import HttpTransport
     from a13n_harness.http import outbound_tls_verify
     from a13n_harness.models.transport import create_model_http_client
     from a13n_harness.providers.web.transport import provider_client
 
-    monkeypatch.delenv("A13N_OUTBOUND_TLS_VERIFY", raising=False)
-    if verify is not None:
-        monkeypatch.setenv("A13N_OUTBOUND_TLS_VERIFY", verify)
-
     @asynccontextmanager
-    async def open_client(url: str):
+    async def open_client(kind: str, url: str):
         if kind == "model":
             async with create_model_http_client(timeout=2, connect=2, retry=None) as client:
                 yield client
@@ -329,20 +308,34 @@ async def test_owned_clients_verify_self_signed_https_unless_operator_opts_out(
 
     server_tls, _ = tls_contexts
     async with endpoint(context=server_tls) as (port, origin), endpoint(proxy=True) as (proxy, seen):
-        host = "origin.test" if route == "proxy" else "127.0.0.1"
-        if route != "direct":
-            monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{proxy}")
-        if route == "bypass":
-            monkeypatch.setenv("NO_PROXY", "127.0.0.1")
-        url = f"https://{host}:{port}"
-        async with open_client(url) as client:
-            if verify == "false":
-                assert (await client.get(url + "/path")).text == "ok"
-            else:
-                with pytest.raises(httpx2.ConnectError, check=rejected_certificate):
-                    await client.get(url + "/path")
-        assert len(origin) == (1 if verify == "false" else 0)
-        assert bool(seen) is (route == "proxy")
+        for kind, route, verify in (
+            ("model", "direct", None),
+            ("model", "proxy", "false"),
+            ("web", "proxy", "true"),
+            ("web", "bypass", "false"),
+            ("envd", "direct", "true"),
+            ("envd", "direct", "false"),
+        ):
+            origin.clear()
+            seen.clear()
+            with monkeypatch.context() as scoped:
+                scoped.delenv("A13N_OUTBOUND_TLS_VERIFY", raising=False)
+                if verify is not None:
+                    scoped.setenv("A13N_OUTBOUND_TLS_VERIFY", verify)
+                host = "origin.test" if route == "proxy" else "127.0.0.1"
+                if route != "direct":
+                    scoped.setenv("HTTPS_PROXY", f"http://127.0.0.1:{proxy}")
+                if route == "bypass":
+                    scoped.setenv("NO_PROXY", "127.0.0.1")
+                url = f"https://{host}:{port}"
+                async with open_client(kind, url) as client:
+                    if verify == "false":
+                        assert (await client.get(url + "/path")).text == "ok"
+                    else:
+                        with pytest.raises(httpx2.ConnectError, check=rejected_certificate):
+                            await client.get(url + "/path")
+            assert len(origin) == (1 if verify == "false" else 0)
+            assert bool(seen) is (route == "proxy")
 
 
 async def test_injected_transport_keeps_its_verified_tls_policy(

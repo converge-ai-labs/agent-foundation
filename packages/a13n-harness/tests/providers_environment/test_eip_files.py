@@ -25,12 +25,12 @@ def operator(*, methods=(), failure=None):
     return EIPFileOperator(session=session, environment_id="env", execution_id="workspace", generation="1"), session
 
 
-@pytest.mark.parametrize("path", ["/../outside", "/a/../../outside", "/a//b", "/a/./b", "/a/"])
-def test_invalid_wire_paths_become_environment_errors(path):
+def test_invalid_wire_paths_become_environment_errors():
     files, _ = operator()
-    with pytest.raises(EnvironmentError) as error:
-        files.to_eip_path(path)
-    assert error.value.code == "environment_request_invalid"
+    for path in ("/../outside", "/a/../../outside", "/a//b", "/a/./b", "/a/"):
+        with pytest.raises(EnvironmentError) as error:
+            files.to_eip_path(path)
+        assert error.value.code == "environment_request_invalid"
 
 
 async def forbidden_upload():
@@ -46,44 +46,41 @@ async def invoke_transfer(files, action):
     return await files.write_bytes_stream("/file", forbidden_upload(), mode="create")
 
 
-@pytest.mark.parametrize("action", ["read", "read-stream", "write"])
-async def test_unadvertised_transfers_fail_before_native_dispatch(action):
+async def test_unadvertised_transfers_fail_before_native_dispatch():
     files, session = operator()
-    with pytest.raises(EnvironmentError) as error:
-        await invoke_transfer(files, action)
-    assert error.value.code == "environment_unsupported"
+    for action in ("read", "read-stream", "write"):
+        with pytest.raises(EnvironmentError) as error:
+            await invoke_transfer(files, action)
+        assert error.value.code == "environment_unsupported"
     session.open_reader.assert_not_called()
     session.open_writer.assert_not_called()
 
 
-@pytest.mark.parametrize("action", ["read", "read-stream", "write"])
-async def test_closed_session_transfer_setup_is_converted(action):
-    files, _ = operator(methods=("file.open_reader", "file.open_writer"), failure=EIPSessionStateError("closed"))
-    with pytest.raises(EnvironmentError) as error:
-        await invoke_transfer(files, action)
-    assert error.value.code == "environment_unavailable"
+async def test_closed_and_cancelled_transfer_setup_preserve_semantics():
+    for action in ("read", "read-stream", "write"):
+        closed_files, _ = operator(
+            methods=("file.open_reader", "file.open_writer"), failure=EIPSessionStateError("closed")
+        )
+        with pytest.raises(EnvironmentError) as error:
+            await invoke_transfer(closed_files, action)
+        assert error.value.code == "environment_unavailable"
+
+        cancelled_files, _ = operator(
+            methods=("file.open_reader", "file.open_writer"), failure=asyncio.CancelledError()
+        )
+        with pytest.raises(asyncio.CancelledError):
+            await invoke_transfer(cancelled_files, action)
 
 
-@pytest.mark.parametrize("action", ["read", "read-stream", "write"])
-async def test_cancelled_transfer_setup_preserves_cancellation(action):
-    files, _ = operator(methods=("file.open_reader", "file.open_writer"), failure=asyncio.CancelledError())
-    with pytest.raises(asyncio.CancelledError):
-        await invoke_transfer(files, action)
-
-
-@pytest.mark.parametrize("maximum", [0, -1])
-async def test_text_read_rejects_invalid_budget_before_dispatch(maximum):
+async def test_text_read_budget_validation_and_forwarding():
     files, session = operator()
     session.client = SimpleNamespace(file_read_text=AsyncMock())
-    with pytest.raises(EnvironmentError) as error:
-        await files.read_text("/file", max_bytes=maximum)
-    assert error.value.code == "environment_request_invalid"
+    for maximum in (0, -1):
+        with pytest.raises(EnvironmentError) as error:
+            await files.read_text("/file", max_bytes=maximum)
+        assert error.value.code == "environment_request_invalid"
     session.client.file_read_text.assert_not_called()
 
-
-@pytest.mark.parametrize("maximum", [None, 512])
-async def test_text_read_forwards_caller_budget_and_line_observation(maximum):
-    files, session = operator()
     observed = SimpleNamespace(
         info=SimpleNamespace(path=eip.EIPPath(path="/file")),
         text="中文\n",
@@ -92,18 +89,18 @@ async def test_text_read_forwards_caller_budget_and_line_observation(maximum):
         has_more=True,
         truncated_lines=(3,),
     )
-    session.client = SimpleNamespace(file_read_text=AsyncMock(return_value=observed))
-    result = await files.read_text("/file", line_offset=2, line_limit=1000, max_bytes=maximum)
-    params = session.client.file_read_text.call_args.args[0]
-    assert params.text_byte_limit == maximum
-    assert params.line_offset == 2 and params.line_limit == 1000
-    assert result.text == observed.text
-    assert result.lines_read == 1 and result.has_more
-    assert result.truncated_lines == (3,)
+    for maximum in (None, 512):
+        session.client = SimpleNamespace(file_read_text=AsyncMock(return_value=observed))
+        result = await files.read_text("/file", line_offset=2, line_limit=1000, max_bytes=maximum)
+        params = session.client.file_read_text.call_args.args[0]
+        assert params.text_byte_limit == maximum
+        assert params.line_offset == 2 and params.line_limit == 1000
+        assert result.text == observed.text
+        assert result.lines_read == 1 and result.has_more
+        assert result.truncated_lines == (3,)
 
 
-@pytest.mark.parametrize("action", ["read", "stat", "write"])
-async def test_closed_session_control_setup_is_converted(action):
+async def test_closed_session_control_setup_is_converted():
     class ClosedSession:
         descriptor = SimpleNamespace(working_directory="/")
 
@@ -112,14 +109,14 @@ async def test_closed_session_control_setup_is_converted(action):
             raise EIPSessionStateError("closed")
 
     files = EIPFileOperator(session=ClosedSession(), environment_id="env", execution_id="workspace", generation="1")
-    with pytest.raises(EnvironmentError) as error:
-        if action == "read":
-            await files.read_text("/file")
-        elif action == "stat":
-            await files.stat("/file")
-        else:
-            await files.write_text("/file", "replacement", mode="replace")
-    assert error.value.code == "environment_unavailable"
+    for op in (
+        lambda: files.read_text("/file"),
+        lambda: files.stat("/file"),
+        lambda: files.write_text("/file", "replacement", mode="replace"),
+    ):
+        with pytest.raises(EnvironmentError) as error:
+            await op()
+        assert error.value.code == "environment_unavailable"
 
 
 def discovery_fragment(text="中文\n", *, part=None, offset=0, path="/skills/a/SKILL.md"):
@@ -174,49 +171,55 @@ async def test_document_discovery_assembles_contiguous_utf8_prefix_without_extra
     assert all(call.args[0].result_byte_limit == 4096 for call in calls)
 
 
-@pytest.mark.parametrize("damage", ["offset", "digest", "metadata", "unfinished", "nonprogress", "outside", "empty"])
-async def test_document_discovery_rejects_inconsistent_fragments(damage):
+async def test_document_discovery_rejects_inconsistent_fragments():
     from a13n_harness.environment.files import FileDocumentRequest
 
-    first = discovery_fragment(part="中")
-    second = discovery_fragment(part="文\n", offset=3)
-    position = eip.FileDiscoveryPosition(candidate_offset=1, text_byte_offset=3)
-    if damage == "offset":
-        second = second.model_copy(update={"text_byte_offset": 2})
-    elif damage == "digest":
-        second = second.model_copy(update={"prefix_digest": eip.ContentDigest(algorithm="sha256", value="0" * 64)})
-    elif damage == "metadata":
-        second = second.model_copy(update={"prefix": second.prefix.model_copy(update={"has_more": True})})
-    elif damage == "nonprogress":
-        position = eip.FileDiscoveryPosition(candidate_offset=0, text_byte_offset=0)
-    elif damage == "outside":
-        first = discovery_fragment(path="/elsewhere/a/SKILL.md")
-    elif damage == "empty":
-        first = discovery_fragment(part="")
-    pages = [
-        eip.FileDiscoverDocumentsResult(
-            documents=(first,),
-            next_position=position if damage != "unfinished" else None,
-            entries_exceeded=False,
-            omitted_unrepresentable_entries=0,
-        ),
-        eip.FileDiscoverDocumentsResult(documents=(second,), entries_exceeded=False, omitted_unrepresentable_entries=0),
-    ]
-    files, _ = discovery_operator(pages)
-    with pytest.raises(EnvironmentError) as error:
-        _ = [item async for item in files.discover_documents(FileDocumentRequest(root="/skills", basename="SKILL.md"))]
-    assert error.value.code in {"environment_provider_failure", "environment_conflict"}
+    for damage in ("offset", "digest", "metadata", "unfinished", "nonprogress", "outside", "empty"):
+        first = discovery_fragment(part="中")
+        second = discovery_fragment(part="文\n", offset=3)
+        position = eip.FileDiscoveryPosition(candidate_offset=1, text_byte_offset=3)
+        if damage == "offset":
+            second = second.model_copy(update={"text_byte_offset": 2})
+        elif damage == "digest":
+            second = second.model_copy(update={"prefix_digest": eip.ContentDigest(algorithm="sha256", value="0" * 64)})
+        elif damage == "metadata":
+            second = second.model_copy(update={"prefix": second.prefix.model_copy(update={"has_more": True})})
+        elif damage == "nonprogress":
+            position = eip.FileDiscoveryPosition(candidate_offset=0, text_byte_offset=0)
+        elif damage == "outside":
+            first = discovery_fragment(path="/elsewhere/a/SKILL.md")
+        elif damage == "empty":
+            first = discovery_fragment(part="")
+        pages = [
+            eip.FileDiscoverDocumentsResult(
+                documents=(first,),
+                next_position=position if damage != "unfinished" else None,
+                entries_exceeded=False,
+                omitted_unrepresentable_entries=0,
+            ),
+            eip.FileDiscoverDocumentsResult(
+                documents=(second,), entries_exceeded=False, omitted_unrepresentable_entries=0
+            ),
+        ]
+        files, _ = discovery_operator(pages)
+        with pytest.raises(EnvironmentError) as error:
+            _ = [
+                item
+                async for item in files.discover_documents(FileDocumentRequest(root="/skills", basename="SKILL.md"))
+            ]
+        assert error.value.code in {"environment_provider_failure", "environment_conflict"}
 
 
-@pytest.mark.parametrize(
-    "exceeded,omitted,code", [(True, 0, "environment_too_large"), (False, 1, "environment_unsupported")]
-)
-async def test_document_discovery_incomplete_roots_raise(exceeded, omitted, code):
+async def test_document_discovery_incomplete_roots_raise():
     from a13n_harness.environment.files import FileDocumentRequest
 
-    files, _ = discovery_operator(
-        [eip.FileDiscoverDocumentsResult(entries_exceeded=exceeded, omitted_unrepresentable_entries=omitted)]
-    )
-    with pytest.raises(EnvironmentError) as error:
-        _ = [item async for item in files.discover_documents(FileDocumentRequest(root="/skills", basename="SKILL.md"))]
-    assert error.value.code == code
+    for exceeded, omitted, code in ((True, 0, "environment_too_large"), (False, 1, "environment_unsupported")):
+        files, _ = discovery_operator(
+            [eip.FileDiscoverDocumentsResult(entries_exceeded=exceeded, omitted_unrepresentable_entries=omitted)]
+        )
+        with pytest.raises(EnvironmentError) as error:
+            _ = [
+                item
+                async for item in files.discover_documents(FileDocumentRequest(root="/skills", basename="SKILL.md"))
+            ]
+        assert error.value.code == code

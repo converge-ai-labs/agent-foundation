@@ -728,20 +728,17 @@ def test_native_provider_settings_do_not_select_a_host_backend() -> None:
     )
 
 
-@pytest.mark.parametrize("configuration", [WebSearchConfiguration, WebScrapeConfiguration])
-@pytest.mark.parametrize(
-    "selection",
-    [
-        {"backends": ["default", "native"]},
-        {"backends": ["default", "default"]},
-        {"backends": ["default"], "native": {"max_uses": 3}},
-        {"backends": ["native"], "deny_domains": ["example.com"]},
-        {"backends": ["default"], "mode": "host"},
-    ],
-)
-def test_invalid_ordered_routes_are_rejected(configuration, selection):
-    with pytest.raises(ValidationError):
-        configuration.model_validate(selection)
+def test_invalid_ordered_routes_are_rejected():
+    for configuration in (WebSearchConfiguration, WebScrapeConfiguration):
+        for selection in (
+            {"backends": ["default", "native"]},
+            {"backends": ["default", "default"]},
+            {"backends": ["default"], "native": {"max_uses": 3}},
+            {"backends": ["native"], "deny_domains": ["example.com"]},
+            {"backends": ["default"], "mode": "host"},
+        ):
+            with pytest.raises(ValidationError):
+                configuration.model_validate(selection)
 
 
 @pytest.mark.parametrize(

@@ -54,9 +54,8 @@ def _videos(messages) -> list[VideoUrl]:
     ]
 
 
-@pytest.mark.parametrize(
-    ("capabilities", "url", "expected"),
-    [
+def test_video_url_admission_is_explicit_and_provider_neutral() -> None:
+    cases = [
         ((), YOUTUBE, "video_url_unsupported"),
         (("video_understanding",), YOUTUBE, "video_url_unsupported"),
         (("youtube",), YOUTUBE, None),
@@ -68,69 +67,62 @@ def _videos(messages) -> list[VideoUrl]:
         (("youtube",), "https://user:secret@example.com/video.mp4", "video_url_invalid"),
         (("youtube",), "https://example.com/video.mp4?apikey=secret", "video_url_invalid"),
         (("youtube",), "https://example.com/video.mp4#secret", "video_url_invalid"),
-    ],
-)
-def test_video_url_admission_is_explicit_and_provider_neutral(capabilities, url, expected) -> None:
-    assert video_url_error(VideoUrl(url), _characteristics(*capabilities)) == expected
+    ]
+    for capabilities, url, expected in cases:
+        assert video_url_error(VideoUrl(url), _characteristics(*capabilities)) == expected
+    for force_download in (True, "allow-local"):
+        assert (
+            video_url_error(VideoUrl(VIDEO, force_download=force_download), _characteristics("video_understanding"))
+            == "video_url_invalid"
+        )
 
 
-@pytest.mark.parametrize("force_download", [True, "allow-local"])
-def test_video_urls_cannot_request_a_download(force_download) -> None:
-    assert (
-        video_url_error(VideoUrl(VIDEO, force_download=force_download), _characteristics("video_understanding"))
-        == "video_url_invalid"
-    )
+async def test_default_tool_visibility_follows_run_support_with_grouped_guidance() -> None:
+    async def run_case(capabilities, allowed_hosts, instructions_enabled) -> None:
+        seen = []
 
+        async def respond(messages, info):
+            seen.append((deepcopy(messages), info))
+            yield "done"
 
-@pytest.mark.parametrize(
-    ("capabilities", "allowed_hosts", "instructions_enabled"),
-    [
+        agent = HarnessBuilder().build(
+            AgentSpec(model_characteristics=_characteristics(*capabilities)),
+            output_type=str,
+            model=FunctionModel(stream_function=respond),
+        )
+        result = await agent.run(
+            "Inspect the video",
+            bindings=RunBindings.embedded(
+                configuration=RunConfiguration(allowed_hosts=allowed_hosts), toolset_instructions=instructions_enabled
+            ),
+        )
+        assert result.output_or_raise() == "done"
+        definitions = {tool.name: tool for tool in seen[0][1].function_tools}
+        native_youtube = "youtube" in capabilities and allowed_hosts is None
+        inline_video = "video_understanding" in capabilities
+        expected = native_youtube or inline_video
+        assert ("read_media_url" in definitions) is expected
+        guidance = repr(seen[0][0]) + str(seen[0][1].instructions)
+        assert ("<tool-name>read_media_url</tool-name>" in guidance) is (expected and instructions_enabled)
+        assert ("YouTube links are attached as native" in guidance) is (expected and instructions_enabled)
+        assert ("Direct HTTP(S) media resources are downloaded" in guidance) is (expected and instructions_enabled)
+        assert "read_media_url_youtube" not in guidance and "read_media_url_inline" not in guidance
+        if expected:
+            description = definitions["read_media_url"].description
+            assert ("native YouTube links" in description) is native_youtube
+            assert ("bounded direct HTTP(S) video downloads" in description) is inline_video
+
+    for capabilities, allowed_hosts, instructions_enabled in (
         ((), None, True),
         (("video_understanding",), frozenset(), True),
         (("youtube",), None, True),
         (("youtube",), frozenset({"youtube.com"}), False),
         (("video_understanding", "youtube"), None, False),
-    ],
-)
-async def test_default_tool_visibility_follows_run_support_with_grouped_guidance(
-    capabilities, allowed_hosts, instructions_enabled
-) -> None:
-    seen = []
-
-    async def respond(messages, info):
-        seen.append((deepcopy(messages), info))
-        yield "done"
-
-    agent = HarnessBuilder().build(
-        AgentSpec(model_characteristics=_characteristics(*capabilities)),
-        output_type=str,
-        model=FunctionModel(stream_function=respond),
-    )
-    result = await agent.run(
-        "Inspect the video",
-        bindings=RunBindings.embedded(
-            configuration=RunConfiguration(allowed_hosts=allowed_hosts), toolset_instructions=instructions_enabled
-        ),
-    )
-    assert result.output_or_raise() == "done"
-    definitions = {tool.name: tool for tool in seen[0][1].function_tools}
-    native_youtube = "youtube" in capabilities and allowed_hosts is None
-    inline_video = "video_understanding" in capabilities
-    expected = native_youtube or inline_video
-    assert ("read_media_url" in definitions) is expected
-    guidance = repr(seen[0][0]) + str(seen[0][1].instructions)
-    assert ("<tool-name>read_media_url</tool-name>" in guidance) is (expected and instructions_enabled)
-    assert ("YouTube links are attached as native" in guidance) is (expected and instructions_enabled)
-    assert ("Direct HTTP(S) media resources are downloaded" in guidance) is (expected and instructions_enabled)
-    assert "read_media_url_youtube" not in guidance and "read_media_url_inline" not in guidance
-    if expected:
-        description = definitions["read_media_url"].description
-        assert ("native YouTube links" in description) is native_youtube
-        assert ("bounded direct HTTP(S) video downloads" in description) is inline_video
+    ):
+        await run_case(capabilities, allowed_hosts, instructions_enabled)
 
 
-@pytest.mark.parametrize(("url", "media_type", "error"), [(YOUTUBE, None, None)])
-async def test_read_media_url_attaches_native_content_without_a_reader(url, media_type, error) -> None:
+async def test_read_media_url_attaches_native_content_without_a_reader() -> None:
     seen = []
 
     async def stream(messages, info) -> AsyncIterator[str | DeltaToolCalls]:
@@ -147,7 +139,7 @@ async def test_read_media_url_attaches_native_content_without_a_reader(url, medi
                 0: DeltaToolCall(
                     name="read_media_url",
                     json_args=json.dumps(
-                        {"url": url, "media_type": media_type, "instructions": "Summarize speech with timestamps."}
+                        {"url": YOUTUBE, "media_type": None, "instructions": "Summarize speech with timestamps."}
                     ),
                     tool_call_id="video-1",
                 )
@@ -163,15 +155,11 @@ async def test_read_media_url_attaches_native_content_without_a_reader(url, medi
     )
     assert result.output_or_raise() == "done"
     videos = _videos(seen[-1])
-    if error:
-        assert not videos
-        assert error in repr(seen[-1])
-    else:
-        assert len(videos) == 1
-        assert videos[0].url == url
-        assert videos[0].force_download is False
-        assert videos[0].vendor_metadata is None
-        assert "Summarize speech with timestamps." in repr(seen[-1])
+    assert len(videos) == 1
+    assert videos[0].url == YOUTUBE
+    assert videos[0].force_download is False
+    assert videos[0].vendor_metadata is None
+    assert "Summarize speech with timestamps." in repr(seen[-1])
     assert not any(
         isinstance(item, BinaryContent)
         for message in seen[-1]
@@ -182,28 +170,28 @@ async def test_read_media_url_attaches_native_content_without_a_reader(url, medi
     )
 
 
-@pytest.mark.parametrize("surface", ["user-list", "user-tuple", "tool-list", "tool-scalar"])
-def test_url_filter_preserves_history_and_other_content(surface) -> None:
+def test_url_filter_preserves_history_and_other_content() -> None:
     supported = VideoUrl(YOUTUBE, identifier="youtube", vendor_metadata={"fps": 1.0})
     unsupported = VideoUrl(VIDEO)
     contents = ["before", supported, unsupported, BinaryContent(b"video", media_type="video/mp4"), "after"]
-    part = (
-        UserPromptPart(contents if surface == "user-list" else tuple(contents))
-        if surface.startswith("user")
-        else ToolReturnPart("video", contents if surface == "tool-list" else unsupported, tool_call_id="video-1")
-    )
-    history = [ModelRequest(parts=[part])]
-    snapshot = deepcopy(history)
-    projected = project_video_urls(history, _characteristics("youtube"))
-    assert projected is not None
-    assert history == snapshot
-    assert len(_videos(projected)) == (0 if surface == "tool-scalar" else 1)
-    assert "filtered-content" in repr(projected)
-    if surface != "tool-scalar":
-        assert _videos(projected)[0].identifier == "youtube"
-        assert _videos(projected)[0].vendor_metadata == {"fps": 1.0}
-        assert "before" in repr(projected) and "after" in repr(projected)
-    assert project_video_urls(history, _characteristics("youtube", "video_understanding")) is not None
+    for surface in ("user-list", "user-tuple", "tool-list", "tool-scalar"):
+        part = (
+            UserPromptPart(contents if surface == "user-list" else tuple(contents))
+            if surface.startswith("user")
+            else ToolReturnPart("video", contents if surface == "tool-list" else unsupported, tool_call_id="video-1")
+        )
+        history = [ModelRequest(parts=[part])]
+        snapshot = deepcopy(history)
+        projected = project_video_urls(history, _characteristics("youtube"))
+        assert projected is not None
+        assert history == snapshot
+        assert len(_videos(projected)) == (0 if surface == "tool-scalar" else 1)
+        assert "filtered-content" in repr(projected)
+        if surface != "tool-scalar":
+            assert _videos(projected)[0].identifier == "youtube"
+            assert _videos(projected)[0].vendor_metadata == {"fps": 1.0}
+            assert "before" in repr(projected) and "after" in repr(projected)
+        assert project_video_urls(history, _characteristics("youtube", "video_understanding")) is not None
 
 
 async def test_model_switch_filters_request_but_retains_native_history() -> None:
@@ -333,18 +321,18 @@ async def test_non_streaming_request_filters_urls_without_rewriting_history() ->
     assert _videos(result.all_messages())
 
 
-@pytest.mark.parametrize("source", ["definition", "run"])
-def test_video_url_owner_cannot_be_replaced_by_caller_capabilities(source) -> None:
+def test_video_url_owner_cannot_be_replaced_by_caller_capabilities() -> None:
     from a13n_harness.capabilities import VideoUrlCapability
     from a13n_harness.errors import DefinitionError
 
-    with pytest.raises(DefinitionError) as exc:
-        if source == "run":
-            executable = HarnessBuilder().build(AgentSpec(), output_type=str)
-            executable.stream("Inspect", bindings=RunBindings.embedded(capabilities=(VideoUrlCapability(),)))
-        else:
-            HarnessBuilder().build(AgentSpec(), output_type=str, capabilities=(VideoUrlCapability(),))
-    assert exc.value.code == "capability_scope_invalid"
+    for source in ("definition", "run"):
+        with pytest.raises(DefinitionError) as exc:
+            if source == "run":
+                executable = HarnessBuilder().build(AgentSpec(), output_type=str)
+                executable.stream("Inspect", bindings=RunBindings.embedded(capabilities=(VideoUrlCapability(),)))
+            else:
+                HarnessBuilder().build(AgentSpec(), output_type=str, capabilities=(VideoUrlCapability(),))
+        assert exc.value.code == "capability_scope_invalid"
 
 
 def test_request_only_url_projection_preserves_prompt_annotations() -> None:

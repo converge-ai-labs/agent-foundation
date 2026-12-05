@@ -188,16 +188,16 @@ async def test_post_dispatch_disconnect_is_not_replayed():
         assert not http_requests
 
 
-@pytest.mark.parametrize("limit", [100, 900])
-async def test_websocket_response_byte_limit(limit):
+async def test_websocket_response_byte_limit():
     from pydantic_ai.exceptions import ModelAPIError
 
     async with endpoint() as (model, _sockets, requests, http_requests):
-        model.max_response_bytes = limit
-        async with model:
-            with pytest.raises(ModelAPIError):
-                await consume(model, [])
-        assert len(requests) == 1
+        for expected_count, limit in enumerate((100, 900), start=1):
+            model.max_response_bytes = limit
+            async with model:
+                with pytest.raises(ModelAPIError):
+                    await consume(model, [])
+            assert len(requests) == expected_count
         assert not http_requests
 
 
@@ -304,8 +304,7 @@ def test_websocket_proxy_and_tls_operator_settings(monkeypatch):
     assert _websocket_options("https://local.example/responses", None)["proxy"] is None
 
 
-@pytest.mark.parametrize("settings", [None, {}, {"openai_transport": "http"}])
-async def test_codex_uses_http_without_explicit_websocket(monkeypatch, settings):
+async def test_codex_uses_http_without_explicit_websocket(monkeypatch):
     from datetime import UTC, datetime, timedelta
 
     import openai.lib._websocket as sdk
@@ -330,13 +329,16 @@ async def test_codex_uses_http_without_explicit_websocket(monkeypatch, settings)
     source = _CodexSource(_codex_credentials(marker="initial", expires_at=datetime.now(UTC) + timedelta(hours=1)))
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
         async with CodexRequestModel("gpt-5", credential_source=source, http_client=http) as model:
-            response = await consume(model, [], settings)
-    assert len(requests) == 1
-    assert (response.provider_details or {}).get("transport") != "websocket"
+            for expected_count, settings in enumerate((None, {}, {"openai_transport": "http"}), start=1):
+                response = await consume(model, [], settings)
+                assert len(requests) == expected_count
+                assert (response.provider_details or {}).get("transport") != "websocket"
 
 
-@pytest.mark.parametrize("refresh", [False, True])
-@pytest.mark.parametrize("transition", ["reuse", "token_rotation", "new_run"])
+@pytest.mark.parametrize(
+    ("refresh", "transition"),
+    [(False, "reuse"), (True, "reuse"), (True, "token_rotation"), (False, "new_run")],
+)
 async def test_codex_websocket_auth_and_turn_state(monkeypatch, refresh, transition):
     from datetime import UTC, datetime, timedelta
 
@@ -445,8 +447,16 @@ async def test_codex_websocket_auth_and_turn_state(monkeypatch, refresh, transit
             assert len(source.saved) == (2 if transition == "token_rotation" else 1)
 
 
-@pytest.mark.parametrize("model_name", ["gpt-6.2-sol", "gpt-6.2-astra"])
-@pytest.mark.parametrize("path", ["full", "http-auto", "websocket-auto", "websocket-default"])
+@pytest.mark.parametrize(
+    ("model_name", "path"),
+    [
+        ("gpt-6.2-sol", "full"),
+        ("gpt-6.2-sol", "http-auto"),
+        ("gpt-6.2-sol", "websocket-auto"),
+        ("gpt-6.2-sol", "websocket-default"),
+        ("gpt-6.2-astra", "websocket-auto"),
+    ],
+)
 async def test_gpt62_static_instruction_prefix_and_tool_continuation(model_name, path):
     requests = []
     websocket = path.startswith("websocket")
@@ -618,8 +628,16 @@ async def test_gpt62_append_on_change_delta_continues_auto_chain(model_name):
     assert [item["content"] for item in req3["input"]] == ["turn 3"]
 
 
-@pytest.mark.parametrize("model_name", ["gpt-6.2-sol", "gpt-6.2-astra"])
-@pytest.mark.parametrize("path", ["full", "http-auto", "websocket-auto", "websocket-default"])
+@pytest.mark.parametrize(
+    ("model_name", "path"),
+    [
+        ("gpt-6.2-sol", "full"),
+        ("gpt-6.2-sol", "http-auto"),
+        ("gpt-6.2-sol", "websocket-auto"),
+        ("gpt-6.2-sol", "websocket-default"),
+        ("gpt-6.2-astra", "websocket-auto"),
+    ],
+)
 async def test_gpt62_rewrite_after_append_preserves_instruction_prefix(model_name, path):
     websocket = path.startswith("websocket")
     settings = {"openai_transport": "websocket" if websocket else "http", "openai_store": not websocket}

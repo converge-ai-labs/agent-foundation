@@ -264,9 +264,9 @@ def test_official_context_merge_preserves_explicit_supplements_and_missing_media
     assert "capabilities" not in facts.model_fields_set
 
 
-@pytest.mark.parametrize(
-    "key,context,input_price,output_price",
-    [
+def test_reviewed_provider_prices_and_context():
+    catalog = get_default_pricing_catalog()
+    for key, context, input_price, output_price in (
         ("anthropic:claude-sonnet-5-5", 1000000, "2", "10"),
         ("anthropic:claude-haiku-5-5", 1000000, "0.1", "0.5"),
         ("moonshotai:kimi-k3", 1048576, "3", "15"),
@@ -282,14 +282,12 @@ def test_official_context_merge_preserves_explicit_supplements_and_missing_media
         ("google:gemini-4-argon", 1048576, "2", "10"),
         ("openai:gpt-5.5-pro", 1050000, "30", "180"),
         ("openai:gpt-4.1", 1047576, "2", "8"),
-    ],
-)
-def test_reviewed_provider_prices_and_context(key, context, input_price, output_price):
-    entry = get_default_pricing_catalog()[key]
-    assert entry.context_window == context
-    parts = {part.price_key: part.price for part in entry.rules[0].prices}
-    assert parts["input_mtok"] == Decimal(input_price)
-    assert parts["output_mtok"] == Decimal(output_price)
+    ):
+        entry = catalog[key]
+        assert entry.context_window == context, key
+        parts = {part.price_key: part.price for part in entry.rules[0].prices}
+        assert parts["input_mtok"] == Decimal(input_price), key
+        assert parts["output_mtok"] == Decimal(output_price), key
 
 
 @pytest.mark.parametrize("tokens,rate", [(199999, "2"), (200000, "4")])

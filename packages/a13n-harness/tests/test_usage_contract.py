@@ -537,9 +537,12 @@ async def test_finished_request_releases_capacity_before_reporting() -> None:
     assert len(calls) == 2
 
 
-@pytest.mark.parametrize(
-    "field",
-    [
+def test_observations_cannot_change_generation_ownership() -> None:
+    from a13n_harness.errors import RunError
+    from a13n_harness.usage import validate_contribution
+
+    original = record(request_usage=BoundedRequestUsage(input_tokens=1))
+    for field in (
         "run_id",
         "call_id",
         "model_id",
@@ -553,25 +556,19 @@ async def test_finished_request_releases_capacity_before_reporting() -> None:
         "tool_call_id",
         "request_started_at",
         "response_ordinal",
-    ],
-)
-def test_observations_cannot_change_generation_ownership(field) -> None:
-    from a13n_harness.errors import RunError
-    from a13n_harness.usage import validate_contribution
-
-    original = record(request_usage=BoundedRequestUsage(input_tokens=1))
-    changed = original.model_copy(
-        update={
-            field: _NOW.replace(year=2027)
-            if field == "request_started_at"
-            else 1
-            if field == "response_ordinal"
-            else "different",
-        }
-    )
-    for before, after in ((original, changed), (changed, original)):
-        with pytest.raises(RunError, match="attribution"):
-            validate_contribution(before, after)
+    ):
+        changed = original.model_copy(
+            update={
+                field: _NOW.replace(year=2027)
+                if field == "request_started_at"
+                else 1
+                if field == "response_ordinal"
+                else "different",
+            }
+        )
+        for before, after in ((original, changed), (changed, original)):
+            with pytest.raises(RunError, match="attribution"):
+                validate_contribution(before, after)
 
 
 def test_update_refines_only_observation_and_preserves_policy() -> None:
