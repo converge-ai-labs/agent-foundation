@@ -32,31 +32,23 @@ Both `/traces` and `/traces/search` accept an optional `agent_id` through the AP
 
 ## Find and improve execution issues
 
-Use **Insights → Findings** to turn trace evidence into a reviewed improvement:
+Use **Insights → Findings** to investigate a time window, review trace evidence and track when an issue recurs. Analysis requires a trace query backend.
 
-1. Choose **Analyze traces**, choose the workspace, one Agent or multiple Sessions, then select checks and a time range, and optionally add **Requirements for this analysis**. For one ended trace, use **Analyze trace**.
-2. Open the analysis run from **Analysis history**. Read its summary, evidence and selection limits.
-3. Open a finding, select **Edit assessment**, choose confirmed, expected, insufficient or false positive, add a **Review note**, and **Save assessment**.
-4. For a finding worth changing, choose **Review with Composer**, send the proposed message, inspect the recommendation and approve a configuration write when appropriate.
+1. Select **Analyze traces** and choose a workspace, Agent or set of Sessions. Set a time range and checks; add trace attributes or investigation instructions if needed. On an ended trace, use **Analyze trace** to investigate that trace directly.
+2. In **Analysis history**, open the analysis details to see its scope, actual trace reads and citations, new findings and recurrences. Open the Run for the analyst's conclusions and coverage limits.
+3. Open a finding and check the cited spans before you edit its assessment. **Recurrences** lists subsequent evidence for the same issue without changing the original diagnosis or review note.
+4. To investigate a fix, choose **Review with Composer**, send the proposed message, and review any configuration change before approving it.
 
-Analysis requires a trace query backend. Starting it automatically maintains the built-in Finding Agent's required tools while preserving your model, supported model settings and supplemental instructions. No separate preparation is needed. Selection scans at most 100 roots and chooses at most 20 traces. Execution/recovery rules prioritize failed runs and error/fatal roots within that scan. Counts report how many traces were selected, read, and cited; review findings against their linked span evidence before changing configuration.
+To run this regularly, open **Automatic analysis → Configure**. Enable it, choose a cadence and optionally narrow the scope to one Agent. **Run now** applies the saved settings using your workspace permissions. It skips a quiet window without starting a Run. Open the latest analysis link for the result; **Last covered** shows the cutoff the next check starts from. With automatic reopening enabled, newly verified post-close evidence can reopen a confirmed finding; assessments and notes remain unchanged.
 
-Use `attribute` in `POST /api/v1/finding-analyses` to filter by the same non-`a13n.` root-span attributes as the Traces list. Specify up to eight `key:value` selectors; all must match, and values can contain colons. For custom business keys such as `order.id`, record them on the root span; Session and Run labels stay separate.
+On the API you can pass up to eight `attribute` selectors for exact, non-`a13n.` root span attributes. Every selector must match. Record business properties such as `order.id` on the root span.
 
 ```sh
 curl -fsS "${A13N_SERVICE_URL%/}/api/v1/finding-analyses" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: analyze-order-123' \
-  -d '{"attribute":["order.id:123","deployment:production"],"max_traces":10}'
+  -d '{"attribute":["order.id:123","deployment:production"]}'
 ```
 
-Workspace and Session scopes filter before sampling roots. With `agent_id`, analysis searches the Agent's newest 100 ended Runs in the window; narrow the window or use workspace scope to find older matches. Console analysis details show the recorded selectors, and Finding Agent receives them with its targets. Idempotent retries return the accepted selection. `selection_truncated` flags capped results; if nothing matches, the API returns an error without starting an analysis.
-
-Categories group observed symptoms across unclear requests, instruction issues, tool design, tool usage, tool execution, answer quality, context gaps, workflow issues and boundary violations; inspect the cited spans to confirm the underlying root cause. Policy-expected permission denials reflect normal enforcement, while unsupported success claims belong under answer quality.
-
-The analysis starts with a bounded selection of existing findings and reviewer feedback for the same agent revision. Changing the assessment clears the old rationale. Closing or reopening preserves saved feedback. When that initial selection is incomplete, Finding Agent can look up earlier findings and read their current assessments and notes. The accepted analysis keeps its original input.
-
-Finding Agent can compare the user's request with the run's final answer and recorded messages. To check whether a failure was recovered, it can inspect attempts and read the tool's retained result. It can also find related traces by run, thread or session, or search a time window by duration or cost. It opens a trace before citing it in a finding. Selected, read and cited counts describe different facts.
-
-The analysis Run is a results and control view: inspect its summary, stop active work or start a new analysis from Findings. Use a custom copy of Finding Agent for ordinary chat. Recovery keeps the same analysis Run and restores retained tool results without repeating admitted effects. If acceptance is uncertain, **Retry previous request** retries the original command; **Start new analysis** submits your edited scope as a distinct command. External producers can use `POST /findings` with a stable `source_key` unique to their workspace/principal. They own trace/span references; Service validates cited runs and agent revisions.
+The Finding Agent queries current Runs, traces and reviews as it investigates. A manual request can start an analysis even when no traces match its window. If acceptance is uncertain, retry with the same request key and unchanged body. External producers can submit `POST /findings` with a stable `source_key` and evidence from the named Agent revision.

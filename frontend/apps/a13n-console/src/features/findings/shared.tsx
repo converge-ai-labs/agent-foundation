@@ -56,6 +56,12 @@ export const rules = [
 ] as const;
 
 /** Run states in which an analysis can still read traces and publish findings. */
+export const triggerLabels = {
+  manual: "Manual",
+  scheduled: "Scheduled",
+  run_now: "Run now",
+} as const;
+
 export function isActive(analysis: Schema["Analysis"]) {
   return ["accepted", "running", "waiting"].includes(analysis.run_status);
 }
@@ -106,7 +112,7 @@ export function useAnalyses(cursor: string | undefined) {
   const progress = query.data?.items
     .map(
       (item) =>
-        `${item.id}:${item.run_status}:${item.finding_count}:${item.cited_trace_count}`,
+        `${item.id}:${item.run_status}:${item.finding_count}:${item.recurrence_count}:${item.cited_trace_count}`,
     )
     .join(";");
   useEffect(() => {
@@ -127,9 +133,9 @@ export function useScopeName() {
   return {
     agentName,
     scopeName: (analysis: Schema["Analysis"]) =>
-      analysis.selection.session_ids?.length
+      analysis.scope.session_ids?.length
         ? t("Sessions ({{count}})", {
-            count: analysis.selection.session_ids.length,
+            count: analysis.scope.session_ids.length,
           })
         : agentName(analysis.agent_id),
   };

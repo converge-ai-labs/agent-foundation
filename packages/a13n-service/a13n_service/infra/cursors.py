@@ -116,7 +116,10 @@ async def id_page[T](
 
 
 # The (time, id) columns a keyset page is ordered by.
-type KeysetOrder = tuple[InstrumentedAttribute[datetime], InstrumentedAttribute[str]]
+# Nullable timestamps may be used when the caller's filters exclude NULL rows.
+type KeysetOrder = tuple[
+    InstrumentedAttribute[datetime] | InstrumentedAttribute[datetime | None], InstrumentedAttribute[str]
+]
 
 
 async def keyset_page[T](

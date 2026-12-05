@@ -317,11 +317,18 @@ def test_worker_has_no_mcp_and_unmarked_routes_are_absent() -> None:
         ("/api/v1/findings", "get"),
         ("/api/v1/findings", "post"),
         ("/api/v1/findings/{finding_id}", "get"),
+        ("/api/v1/findings/{finding_id}/recurrences", "get"),
         ("/api/v1/finding-analyses", "get"),
+        ("/api/v1/finding-analyses/{analysis_id}", "get"),
+        ("/api/v1/finding-automation", "get"),
+        ("/api/v1/finding-automation/status", "get"),
+        ("/api/v1/runs/summary", "get"),
     } <= selected
     assert {
         ("/api/v1/findings/{finding_id}", "patch"),
         ("/api/v1/finding-analyses", "post"),
+        ("/api/v1/finding-automation", "put"),
+        ("/api/v1/finding-automation/run", "post"),
         ("/api/v1/finding-agent", "post"),
     }.isdisjoint(selected)
     assert not any(

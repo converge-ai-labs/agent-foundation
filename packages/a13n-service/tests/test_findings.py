@@ -7,7 +7,6 @@ from typing import get_args
 
 import pytest
 from a13n_service.api_tools import tool_name
-from a13n_service.infra.db import transaction
 from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.platform import PLATFORM_GROUPS, PLATFORM_TOOLS
@@ -20,13 +19,10 @@ from a13n_service.runs.findings import analysis, preset
 from a13n_service.runs.findings.routes import router as findings_router
 from a13n_service.runs.findings.schemas import Category
 from a13n_service.runs.routes import router as runs_router
-from a13n_service.runs.schemas import Failure
-from a13n_service.runs.tables import RunRow
 from a13n_service.tenancy.authorize import BUILT_IN_ROLES, Grant, Principal
 from a13n_service.tenancy.organization_routes import router as organizations_router
 
 from .conftest import domain_http
-from .test_builtin_agents import historical_start
 
 pytestmark = pytest.mark.anyio
 TRACE = "a" * 32
@@ -277,14 +273,16 @@ async def test_native_analysis_validates_evidence_and_derives_counts(service, sc
     created = await service.client.post("/api/v1/finding-analyses", json=body, headers=headers)
     assert created.status_code == 201, created.text
     result = created.json()
-    assert result["selection"]["instructions"] == body["instructions"]
+    assert result["instructions"] == body["instructions"]
     assert result["agent_id"] == agent["id"]
-    assert result["selected_traces"] == [{"trace_id": TRACE, "run_id": run["id"]}]
+    assert result["scope"]["trace_id"] == TRACE
     assert result["finding_count"] == result["cited_trace_count"] == 0
     assert "reported" not in result and "limitations" not in result
     assert (await service.client.post("/api/v1/finding-analyses", json=body, headers=headers)).status_code == 200
     assert (
-        await service.client.post("/api/v1/finding-analyses", json={**body, "max_traces": 2}, headers=headers)
+        await service.client.post(
+            "/api/v1/finding-analyses", json={**body, "instructions": "Different instructions"}, headers=headers
+        )
     ).status_code == 409
     from a13n_service.runs.findings.schemas import FindingCreate
     from a13n_service.runs.findings.service import create_finding
@@ -315,7 +313,7 @@ async def test_native_analysis_validates_evidence_and_derives_counts(service, sc
     assert len(rows) == 2 and all(row["analysis_id"] == result["id"] for row in rows)
     assert rows[0]["source_run_id"] == result["run_id"]
     status = (await service.client.get("/api/v1/finding-analyses")).json()["items"][0]
-    assert status["selection"]["instructions"] == body["instructions"]
+    assert status["instructions"] == body["instructions"]
     assert status["read_trace_ids"] == [TRACE]
     assert status["finding_count"] == 2 and status["cited_trace_count"] == 1
     assert (status["session_id"], status["thread_id"]) == (result["session_id"], result["thread_id"])
@@ -404,141 +402,7 @@ async def test_analysis_credential_uses_workspace_trace_authority(service, scrip
 
     status = (await service.client.get("/api/v1/finding-analyses")).json()["items"][0]
     assert status["read_trace_ids"] == [TRACE, "c" * 32]
-    assert len(status["read_trace_ids"]) > len(status["selected_traces"])
     assert status["finding_count"] == status["cited_trace_count"] == 1
-
-
-async def test_workspace_analysis_reviews_multiple_agents_and_excludes_finder_runs(service, scripted_model, runs_kit):
-    first, first_run = await target(service, scripted_model, runs_kit)
-    second = await runs_kit.add_agent(service, "Second", "scripted")
-    scripted_model.say("Done")
-    second_run = (await runs_kit.start_thread(service, second, "another task"))["run"]
-    await (await runs_kit.attempt(service))
-    finder = (await service.client.post("/api/v1/finding-agent")).json()
-    scripted_model.say("No analysis requested")
-    finder_run = (await historical_start(runs_kit, service, finder, "hello"))["run"]
-    async with runs_kit.platform_runtime(service) as served:
-        await (await runs_kit.attempt(service, runtime=served))
-
-    class WorkspaceBackend(Backend):
-        async def query(self, query):
-            self.requests.append(query)
-            return SpanPage(
-                items=[root for root in self.roots if query.trace_id in (None, root.trace_id)], next_cursor=None
-            )
-
-    backend = WorkspaceBackend(service, first_run["id"])
-    backend.roots = [backend.root]
-    for trace_id, run_id in (
-        ("b" * 32, second_run["id"]),
-        ("c" * 32, finder_run["id"]),
-        ("d" * 32, new_object_id("run")),
-    ):
-        backend.roots.append(
-            backend.root.model_copy(
-                update={
-                    "trace_id": trace_id,
-                    "attributes": correlation_attributes(
-                        service.tenant.organization_id, service.tenant.workspace_id, run_id=run_id
-                    ),
-                }
-            )
-        )
-    runtime = replace(service.runtime, traces=backend)
-    service.app.state.runtime = runtime
-    created = await service.client.post(
-        "/api/v1/finding-analyses", json={}, headers={"Idempotency-Key": "workspace-analysis"}
-    )
-    assert created.status_code == 201, created.text
-    result = created.json()
-    assert result["agent_id"] is None and result["selection"]["agent_id"] is None
-    assert result["selected_traces"] == [
-        {"trace_id": TRACE, "run_id": first_run["id"]},
-        {"trace_id": "b" * 32, "run_id": second_run["id"]},
-    ]
-    assert result["selection"]["started_after"] and result["selection"]["started_before"]
-    navigation = navigation_in(await analysis_input(service, result["run_id"]))
-    assert set(navigation) == {TRACE, "b" * 32}
-    console = f"{runtime.settings.server.public_url}/workspace/{service.tenant.workspace_id}"
-    for trace_id, agent, run in ((TRACE, first, first_run), ("b" * 32, second, second_run)):
-        assert navigation[trace_id] == {
-            "trace_id": trace_id,
-            "run_id": run["id"],
-            "agent_id": agent["id"],
-            "agent_revision_id": agent["default_revision_id"],
-            "agent_name": agent["name"],
-            "agent_url": f"{console}/agents/{agent['id']}",
-            "run_url": f"{console}/sessions/{run['session_id']}/threads/{run['thread_id']}/runs/{run['id']}?view=chat",
-            "trace_url": f"{console}/traces/{trace_id}",
-        }
-    replay = await service.client.post(
-        "/api/v1/finding-analyses", json={}, headers={"Idempotency-Key": "workspace-analysis"}
-    )
-    assert replay.json()["selection"] == result["selection"]
-    assert replay.json()["selected_traces"] == result["selected_traces"]
-    # Two first reads in parallel must preserve both observations.
-    import asyncio
-
-    await asyncio.gather(
-        analysis.record_read(runtime, actor(service), service.tenant.workspace_id, result["run_id"], TRACE),
-        analysis.record_read(runtime, actor(service), service.tenant.workspace_id, result["run_id"], "b" * 32),
-    )
-    read_status = (await service.client.get("/api/v1/finding-analyses")).json()["items"][0]
-    assert set(read_status["read_trace_ids"]) == {TRACE, "b" * 32}
-    for index, (agent, run, trace_id) in enumerate(((first, first_run, TRACE), (second, second_run, "b" * 32))):
-        scripted_model.call("get_trace", {"trace_id": trace_id}, call_id=f"r{index}")
-        submitted = finding(agent, run)
-        submitted["evidence"][0]["trace_id"] = trace_id
-        submitted["source_key"] = result["id"] + f":{index}"
-        scripted_model.call("create_finding", submitted, call_id=f"s{index}")
-    scripted_model.say("Two issues reported")
-    async with runs_kit.platform_runtime(service, runtime) as served:
-        await (await runs_kit.attempt(service, runtime=served))
-    rows = (await service.client.get("/api/v1/findings")).json()["items"]
-    assert {row["agent_id"] for row in rows} == {first["id"], second["id"]}
-    assert all(row["analysis_id"] == result["id"] and row["source_run_id"] == result["run_id"] for row in rows)
-    status = (await service.client.get("/api/v1/finding-analyses")).json()["items"][0]
-    assert status["run_status"] == "completed" and set(status["read_trace_ids"]) == {TRACE, "b" * 32}
-    assert status["finding_count"] == status["cited_trace_count"] == 2
-    # Repeated observations remain idempotent.
-
-    await asyncio.gather(
-        analysis.record_read(runtime, actor(service), service.tenant.workspace_id, result["run_id"], TRACE),
-        analysis.record_read(runtime, actor(service), service.tenant.workspace_id, result["run_id"], "b" * 32),
-    )
-    refreshed = (await service.client.get("/api/v1/finding-analyses")).json()["items"][0]
-    assert set(refreshed["read_trace_ids"]) == {TRACE, "b" * 32}
-    while not scripted_model.requests.empty():
-        last_request = scripted_model.requests.get_nowait()
-    prompt = str(last_request["messages"])
-    assert first["default_revision_id"] in prompt and second["default_revision_id"] in prompt
-    from a13n_service.runs.findings.schemas import FindingCreate
-    from a13n_service.runs.findings.service import create_finding
-
-    # An analysis still cannot cite an unread trace or misattribute another Agent's Run.
-    for evidence in (
-        {"run_id": first_run["id"], "trace_id": "c" * 32},
-        {"run_id": second_run["id"], "trace_id": "b" * 32},
-        {"run_id": first_run["id"], "trace_id": "b" * 32},
-    ):
-        submitted = {**finding(first, first_run), "source_key": "invalid-evidence", "evidence": [evidence]}
-        with pytest.raises(ServiceError):
-            await create_finding(
-                runtime,
-                actor(service),
-                service.tenant.workspace_id,
-                FindingCreate.model_validate(submitted),
-                source_run_id=result["run_id"],
-            )
-
-    capped = await service.client.post(
-        "/api/v1/finding-analyses", json={"max_traces": 1}, headers={"Idempotency-Key": "capped-analysis"}
-    )
-    assert capped.status_code == 201, capped.text
-    assert capped.json()["selected_traces"] == [{"trace_id": TRACE, "run_id": first_run["id"]}]
-    assert capped.json()["selection_truncated"]
-    assert capped.json()["finding_count"] == capped.json()["cited_trace_count"] == 0
-    assert set(navigation_in(await analysis_input(service, capped.json()["run_id"]))) == {TRACE}
 
 
 async def test_analysis_needs_a_trace_backend(findings_http, scripted_model, runs_kit):
@@ -601,74 +465,6 @@ async def analysis_input(service, run_id):
         return json.dumps(task, ensure_ascii=False)
 
 
-def navigation_in(prompt):
-    return {item["trace_id"]: item for item in json.loads(prompt)["targets"]}
-
-
-@pytest.mark.parametrize("public_url", ["https://console.example.test/a13n/"])
-async def test_analysis_navigation_uses_database_identity_and_freezes_names(
-    service, scripted_model, runs_kit, public_url
-):
-    from a13n_service.runs.findings.schemas import AnalysisCreate
-
-    agent, run = await target(service, scripted_model, runs_kit)
-    await service.client.post("/api/v1/finding-agent")
-    backend = Backend(service, run["id"])
-    # Display/navigation metadata in traces must not override the authorized Run's identities.
-    backend.root = backend.root.model_copy(
-        update={
-            "attributes": {
-                **backend.root.attributes,
-                "a13n.observation.metadata.session_id": "untrusted-session",
-                "a13n.observation.session.id": "untrusted-thread",
-                "agent_name": "untrusted-name",
-                "run_url": "https://untrusted.example.test",
-            }
-        }
-    )
-    settings = service.runtime.settings
-    runtime = replace(
-        service.runtime,
-        traces=backend,
-        settings=settings.model_copy(update={"server": settings.server.model_copy(update={"public_url": public_url})}),
-    )
-    request = AnalysisCreate(trace_id=TRACE)
-    first, created = await analysis.start(
-        runtime, actor(service), service.tenant.workspace_id, request, request_key="navigation"
-    )
-    assert created
-    prompt = await analysis_input(service, first.run_id)
-    item = navigation_in(prompt)[TRACE]
-    console = f"{public_url.rstrip('/')}/workspace/{service.tenant.workspace_id}"
-    assert item["agent_name"] == agent["name"]
-    assert item["agent_url"] == f"{console}/agents/{agent['id']}"
-    assert item["run_url"] == (
-        f"{console}/sessions/{run['session_id']}/threads/{run['thread_id']}/runs/{run['id']}?view=chat"
-    )
-    assert item["trace_url"] == f"{console}/traces/{TRACE}"
-    assert "untrusted-session" not in prompt and "untrusted.example.test" not in prompt
-    name = '评审 [Agent] "renamed"'
-    renamed = await service.client.patch(
-        f"/api/v1/agents/{agent['id']}", json={"name": name}, headers=runs_kit.if_match(agent)
-    )
-    assert renamed.status_code == 200, renamed.text
-    replay, created = await analysis.start(
-        runtime, actor(service), service.tenant.workspace_id, request, request_key="navigation"
-    )
-    assert not created and replay.id == first.id
-    assert await analysis_input(service, replay.run_id) == prompt
-    newer, created = await analysis.start(
-        runtime, actor(service), service.tenant.workspace_id, request, request_key="navigation-new"
-    )
-    assert created
-    updated = navigation_in(await analysis_input(service, newer.run_id))[TRACE]
-    assert updated == {**item, "agent_name": name}
-
-
-def feedback_in(prompt):
-    return json.loads(prompt)["feedback"]
-
-
 async def test_reviewer_notes_atomic_clear_redaction_and_immutable_diagnosis(service, scripted_model, runs_kit):
     agent, run = await target(service, scripted_model, runs_kit)
     body = finding(agent, run)
@@ -700,222 +496,6 @@ async def test_reviewer_notes_atomic_clear_redaction_and_immutable_diagnosis(ser
         assert response.status_code == 400, response.text
 
 
-async def test_feedback_input_is_frozen_on_retry_and_scripted_diagnosis_uses_correction(
-    service, scripted_model, runs_kit
-):
-    agent, run = await target(service, scripted_model, runs_kit)
-    row = await reviewed(service, runs_kit, finding(agent, run))
-    runtime = replace(service.runtime, traces=Backend(service, run["id"]))
-    service.app.state.runtime = runtime
-    await service.client.post("/api/v1/finding-agent")
-    request = {"trace_id": TRACE}
-    header = {"Idempotency-Key": "feedback-1"}
-    first = await service.client.post("/api/v1/finding-analyses", json=request, headers=header)
-    assert first.status_code == 201, first.text
-    prompt = await analysis_input(service, first.json()["run_id"])
-    feedback = feedback_in(prompt)
-    assert [item["id"] for item in feedback["items"]] == [row["id"]]
-    item = feedback["items"][0]
-    assert item["assessment"] == "false_positive" and item["assessment_note"] == row["assessment_note"]
-    assert item["diagnosis"]["explanation"] == row["explanation"]
-    assert item["version"] == row["version"] and not feedback["truncated"]
-    changed = await service.client.patch(
-        f"/api/v1/findings/{row['id']}",
-        json={"assessment": "confirmed", "assessment_note": "New evidence"},
-        headers=runs_kit.if_match(row),
-    )
-    assert changed.status_code == 200
-    replay = await service.client.post("/api/v1/finding-analyses", json=request, headers=header)
-    assert replay.status_code == 200 and replay.json()["id"] == first.json()["id"]
-    assert await analysis_input(service, first.json()["run_id"]) == prompt
-    scripted_model.call("get_trace", {"trace_id": TRACE}, call_id="read")
-    scripted_model.say(
-        "The previous completion diagnosis was disproven: successful recovery means no issue is established."
-    )
-    async with runs_kit.platform_runtime(service, runtime) as served:
-        await (await runs_kit.attempt(service, runtime=served))
-    while not scripted_model.requests.empty():
-        model_request = scripted_model.requests.get_nowait()
-    assert row["assessment_note"] in str(model_request["messages"])
-    assert "what new evidence supports a different conclusion" in str(model_request["messages"])
-    assert (await service.client.get("/api/v1/findings", params={"closed": "false"})).json()["items"] == []
-    newer = await service.client.post(
-        "/api/v1/finding-analyses", json=request, headers={"Idempotency-Key": "feedback-2"}
-    )
-    assert newer.status_code == 201
-    latest = feedback_in(await analysis_input(service, newer.json()["run_id"]))["items"][0]
-    assert latest["assessment"] == "confirmed" and latest["assessment_note"] == "New evidence"
-    assert latest["version"] == changed.json()["version"]
-
-
-async def test_feedback_exact_revision_workspace_isolation_and_total_budgets(service, scripted_model, runs_kit):
-    from a13n_service.runs.findings import service as findings
-    from a13n_service.runs.schemas import canonical_json
-
-    first, first_run = await target(service, scripted_model, runs_kit)
-    second = await runs_kit.add_agent(service, "Second", "scripted")
-    scripted_model.say("Done")
-    second_run = (await runs_kit.start_thread(service, second, "second request"))["run"]
-    await (await runs_kit.attempt(service))
-    for index in range(24):
-        agent, run = (first, first_run) if index % 2 else (second, second_run)
-        await reviewed(service, runs_kit, {**finding(agent, run), "source_key": f"feedback-{index}"})
-    unreviewed = await service.client.post(
-        "/api/v1/findings", json={**finding(first, first_run), "source_key": "unreviewed"}
-    )
-    pairs = {(first["id"], first["default_revision_id"]), (second["id"], second["default_revision_id"])}
-    context = await findings.analysis_context(
-        service.runtime.storage, actor(service), service.tenant.workspace_id, pairs
-    )
-    assert len(context["items"]) <= findings.CONTEXT_ITEMS and context["truncated"]
-    assert len(canonical_json(context)) <= findings.CONTEXT_BYTES
-    prior = next(item for item in context["items"] if item["id"] == unreviewed.json()["id"])
-    assert prior["assessment"] == "unreviewed" and prior["assessment_note"] == "" and not prior["closed"]
-    assert prior["diagnosis"]["explanation"] == unreviewed.json()["explanation"]
-    assert {item["agent_id"] for item in context["items"]} == {first["id"], second["id"]}
-    assert context == await findings.analysis_context(
-        service.runtime.storage, actor(service), service.tenant.workspace_id, pairs
-    )
-    # A real later revision of the same Agent does not inherit earlier judgments.
-    head = await service.client.get(f"/api/v1/agents/{first['id']}")
-    old_revision = (
-        await service.client.get(f"/api/v1/agents/{first['id']}/revisions/{first['default_revision_id']}")
-    ).json()
-    changed = await service.client.post(
-        f"/api/v1/agents/{first['id']}/revisions",
-        json={"config": {**old_revision["config"], "instructions": "A revised instruction"}},
-        headers={"If-Match": head.headers["etag"]},
-    )
-    assert changed.status_code == 201, changed.text
-    new_revision_id = changed.json()["id"]
-    different_revision = await findings.analysis_context(
-        service.runtime.storage, actor(service), service.tenant.workspace_id, {(first["id"], new_revision_id)}
-    )
-    assert different_revision["items"] == []
-    scripted_model.say("Done")
-    new_run = (await runs_kit.start_thread(service, first, "new revision", agent_revision_id=new_revision_id))["run"]
-    await (await runs_kit.attempt(service))
-    newer = await reviewed(
-        service,
-        runs_kit,
-        {**finding({**first, "default_revision_id": new_revision_id}, new_run), "source_key": "new-revision"},
-    )
-    new_context = await findings.analysis_context(
-        service.runtime.storage, actor(service), service.tenant.workspace_id, {(first["id"], new_revision_id)}
-    )
-    assert [item["id"] for item in new_context["items"]] == [newer["id"]]
-    old_context = await findings.analysis_context(
-        service.runtime.storage, actor(service), service.tenant.workspace_id, pairs
-    )
-    assert newer["id"] not in {item["id"] for item in old_context["items"]}
-    other = await service.client.post(
-        f"/api/v1/organizations/{service.tenant.organization_id}/workspaces", json={"name": "Other"}
-    )
-    hidden = await findings.analysis_context(service.runtime.storage, actor(service), other.json()["id"], pairs)
-    assert hidden["items"] == []
-    # A long note is explicitly shortened, with a global serialized byte budget.
-    await reviewed(service, runs_kit, {**finding(first, first_run), "source_key": "long-note"}, note="界" * 2048)
-    bounded = await findings.analysis_context(
-        service.runtime.storage, actor(service), service.tenant.workspace_id, pairs
-    )
-    assert bounded["items"][0]["assessment_note"] == "界" * 1024
-    assert "assessment_note" in bounded["items"][0]["truncated_fields"]
-    assert bounded["truncated"] and len(canonical_json(bounded)) <= findings.CONTEXT_BYTES
-
-
-async def test_error_priority_cross_page_selection_and_feedback_from_final_cap(service, scripted_model, runs_kit):
-    first, first_run = await target(service, scripted_model, runs_kit)
-    second = await runs_kit.add_agent(service, "Second", "scripted")
-    scripted_model.say("Done")
-    second_run = (await runs_kit.start_thread(service, second, "later error"))["run"]
-    await (await runs_kit.attempt(service))
-    first_feedback = await reviewed(service, runs_kit, finding(first, first_run))
-    second_feedback = await reviewed(service, runs_kit, {**finding(second, second_run), "source_key": "second"})
-
-    class PriorityBackend(Backend):
-        async def query(self, query):
-            self.requests.append(query)
-            if query.trace_id:
-                return SpanPage(items=[self.root], next_cursor=None)
-            root = self.root.model_copy(update={"status": "ok", "level": "info"})
-            if query.cursor:
-                root = self.root.model_copy(
-                    update={
-                        "trace_id": "b" * 32,
-                        "attributes": correlation_attributes(
-                            service.tenant.organization_id, service.tenant.workspace_id, run_id=second_run["id"]
-                        ),
-                    }
-                )
-            return SpanPage(items=[root], next_cursor=None if query.cursor else "next")
-
-    runtime = replace(service.runtime, traces=PriorityBackend(service, first_run["id"]))
-    service.app.state.runtime = runtime
-    await service.client.post("/api/v1/finding-agent")
-    response = await service.client.post(
-        "/api/v1/finding-analyses", json={"max_traces": 1}, headers={"Idempotency-Key": "priority"}
-    )
-    assert response.status_code == 201, response.text
-    assert response.json()["selected_traces"] == [{"trace_id": "b" * 32, "run_id": second_run["id"]}]
-    context = feedback_in(await analysis_input(service, response.json()["run_id"]))
-    assert [item["id"] for item in context["items"]] == [second_feedback["id"]]
-    assert first_feedback["id"] not in str(context)
-    answer_only = await service.client.post(
-        "/api/v1/finding-analyses",
-        json={"max_traces": 1, "presets": ["answer"]},
-        headers={"Idempotency-Key": "answer-priority"},
-    )
-    assert answer_only.json()["selected_traces"] == [{"trace_id": TRACE, "run_id": first_run["id"]}]
-
-
-async def test_unreviewed_diagnosis_is_context_not_confirmation_and_retry_keeps_values(
-    service, scripted_model, runs_kit
-):
-    agent, run = await target(service, scripted_model, runs_kit)
-    previous = await service.client.post("/api/v1/findings", json=finding(agent, run))
-    assert previous.status_code == 201, previous.text
-    row = previous.json()
-    runtime = replace(service.runtime, traces=Backend(service, run["id"]))
-    service.app.state.runtime = runtime
-    await service.client.post("/api/v1/finding-agent")
-    body, headers = {"trace_id": TRACE}, {"Idempotency-Key": "existing-unreviewed"}
-    accepted = await service.client.post("/api/v1/finding-analyses", json=body, headers=headers)
-    assert accepted.status_code == 201, accepted.text
-    prompt = await analysis_input(service, accepted.json()["run_id"])
-    item = feedback_in(prompt)["items"][0]
-    assert item["id"] == row["id"] and item["assessment"] == "unreviewed"
-    assert item["diagnosis"]["explanation"] == row["explanation"]
-    assert not item["closed"] and item["assessment_note"] == ""
-    closed = await service.client.patch(
-        f"/api/v1/findings/{row['id']}", json={"closed": True}, headers=runs_kit.if_match(row)
-    )
-    assert closed.status_code == 200, closed.text
-    retried = await service.client.post("/api/v1/finding-analyses", json=body, headers=headers)
-    assert retried.status_code == 200
-    assert await analysis_input(service, retried.json()["run_id"]) == prompt
-    scripted_model.call("get_trace", {"trace_id": TRACE}, call_id="read")
-    scripted_model.say(
-        f"Equivalent evidence is already recorded in {row['id']}; it remains unreviewed. No new finding."
-    )
-    async with runs_kit.platform_runtime(service, runtime) as served:
-        await (await runs_kit.attempt(service, runtime=served))
-    while not scripted_model.requests.empty():
-        request = scripted_model.requests.get_nowait()
-    messages = str(request["messages"])
-    assert row["id"] in messages
-    assert "earlier diagnosis" in messages
-    assert "Cite an existing Finding for equivalent evidence" in messages
-    stored = (await service.client.get("/api/v1/findings")).json()["items"]
-    assert [entry["id"] for entry in stored] == [row["id"]]
-    assert stored[0]["assessment"] == "unreviewed" and stored[0]["closed"]
-    new = await service.client.post(
-        "/api/v1/finding-analyses", json=body, headers={"Idempotency-Key": "existing-closed"}
-    )
-    assert new.status_code == 201, new.text
-    current = feedback_in(await analysis_input(service, new.json()["run_id"]))["items"][0]
-    assert current["id"] == row["id"] and current["closed"] and current["assessment"] == "unreviewed"
-
-
 async def test_findings_mcp_reads_preserve_review_filters_history_and_workspace_confinement(
     service, scripted_model, runs_kit
 ):
@@ -944,163 +524,19 @@ async def test_findings_mcp_reads_preserve_review_filters_history_and_workspace_
         assert read["headers"]["etag"] == f'"{row["id"]}:{row["version"]}"'
         history = await call(http, service, "GET", "/finding-analyses", limit=1)
         assert history["body"]["items"][0]["id"] == result.json()["id"]
-        assert history["body"]["items"][0]["selected_traces"] == result.json()["selected_traces"]
+        detail = await call(http, service, "GET", "/finding-analyses/{analysis_id}", analysis_id=result.json()["id"])
+        assert detail["body"]["scope"] == result.json()["scope"]
+        assert (await call(http, service, "GET", "/findings/{finding_id}/recurrences", finding_id=row["id"]))["body"][
+            "items"
+        ] == []
+        assert (await call(http, service, "GET", "/finding-automation"))["body"]["enabled"] is False
+        assert (await call(http, service, "GET", "/finding-automation/status"))["body"]["watermark"] is None
     other = await service.client.post(f"{service.organization}/workspaces", json={"name": "MCP other"})
     async with client(service, await key(service, other.json()["id"])) as http:
         hidden = await call(http, service, "GET", "/findings/{finding_id}", finding_id=row["id"])
         assert hidden["status"] == 404
         empty = await call(http, service, "GET", "/finding-analyses")
         assert empty["body"]["items"] == []
-
-
-async def test_manual_scope_filters_before_sampling_and_represents_each_session(service, scripted_model, runs_kit):
-    agent, first = await target(service, scripted_model, runs_kit)
-    other = await runs_kit.add_agent(service, "Other", "scripted")
-    scripted_model.say("Done")
-    second = (await runs_kit.start_thread(service, other, "second session"))["run"]
-    await (await runs_kit.attempt(service))
-    await service.client.post("/api/v1/finding-agent")
-
-    class ScopedBackend(Backend):
-        async def query(self, query):
-            self.requests.append(query)
-            return SpanPage(
-                items=[
-                    root
-                    for root in roots
-                    if all(root.attributes.get(key) == value for key, value in query.attributes.items())
-                ][: query.limit],
-                next_cursor=None,
-            )
-
-    backend = ScopedBackend(service, first["id"])
-    roots = [
-        backend.root.model_copy(
-            update={
-                "trace_id": char * 32,
-                "attributes": correlation_attributes(
-                    service.tenant.organization_id,
-                    service.tenant.workspace_id,
-                    run_id=run["id"],
-                    session_id=run["session_id"],
-                ),
-            }
-        )
-        for char, run in [("a", first), ("b", first), ("c", second)]
-    ]
-    service.app.state.runtime = replace(service.runtime, traces=backend)
-
-    async def analyze(body, key):
-        return await service.client.post("/api/v1/finding-analyses", json=body, headers={"Idempotency-Key": key})
-
-    scoped = await analyze({"agent_id": other["id"]}, "one-agent")
-    assert scoped.status_code == 201, scoped.text
-    assert [item["run_id"] for item in scoped.json()["selected_traces"]] == [second["id"]]
-    assert "attribute" not in scoped.json()["selection"]
-    requests = len(backend.requests)
-    replay = await analyze({"agent_id": other["id"], "attribute": []}, "one-agent")
-    assert replay.status_code == 200, replay.text
-    assert replay.json()["id"] == scoped.json()["id"]
-    assert len(backend.requests) == requests
-    assert all(q.attributes["a13n.observation.metadata.service_run_id"] == second["id"] for q in backend.requests)
-    sessions = [first["session_id"], second["session_id"]]
-    body = {"session_ids": sessions, "max_traces": 2}
-    result = await analyze(body, "sessions")
-    assert result.status_code == 201, result.text
-    assert [item["session_id"] for item in result.json()["selected_traces"]] == sessions
-    assert result.json()["selection_truncated"]
-    assert (await analyze({**body, "max_traces": 1}, "too-many-sessions")).is_error
-    assert (await analyze({**body, "agent_id": agent["id"]}, "mixed-scope")).is_error
-
-
-async def test_analysis_filters_root_metadata_before_sampling_and_freezes_selection(service, scripted_model, runs_kit):
-    agent, run = await target(service, scripted_model, runs_kit)
-    selectors = ["order.id:order:123", "retry.enabled:true"]
-    correlation = correlation_attributes(
-        service.tenant.organization_id, service.tenant.workspace_id, run_id=run["id"], session_id=run["session_id"]
-    )
-
-    class MetadataBackend(Backend):
-        async def query(self, query):
-            self.requests.append(query)
-            assert query.roots
-            assert (
-                query.attributes.items()
-                >= {
-                    "order.id": "order:123",
-                    "retry.enabled": "true",
-                    **correlation_attributes(service.tenant.organization_id, service.tenant.workspace_id),
-                }.items()
-            )
-            # A backend may return an empty filtered page while its cursor continues.
-            # Service must also reject a provider's nonmatching, child or foreign roots.
-            root = self.root.model_copy(
-                update={"attributes": {**correlation, "order.id": "order:123", "retry.enabled": True}}
-            )
-            if query.cursor is None:
-                return SpanPage(
-                    items=[
-                        root.model_copy(update={"attributes": {**root.attributes, "order.id": "another"}}),
-                        root.model_copy(update={"attributes": {**root.attributes, "retry.enabled": False}}),
-                        root.model_copy(update={"parent_id": "c" * 16}),
-                        root.model_copy(
-                            update={
-                                "attributes": {**root.attributes, "a13n.observation.metadata.workspace_id": "other"}
-                            }
-                        ),
-                    ],
-                    next_cursor="matching-page",
-                )
-            assert query.cursor == "matching-page"
-            return SpanPage(items=[root, root.model_copy(update={"trace_id": "d" * 32})], next_cursor=None)
-
-    backend = MetadataBackend(service, run["id"])
-    service.app.state.runtime = replace(service.runtime, traces=backend)
-    for scope in ("workspace", "agent", "session"):
-        backend.requests.clear()
-        body: dict[str, object] = {"attribute": selectors, "max_traces": 1}
-        if scope == "agent":
-            body["agent_id"] = agent["id"]
-        elif scope == "session":
-            body["session_ids"] = [run["session_id"]]
-        headers = {"Idempotency-Key": f"metadata-{scope}"}
-        result = await service.client.post("/api/v1/finding-analyses", json=body, headers=headers)
-        assert result.status_code == 201, result.text
-        accepted = result.json()
-        assert accepted["selection"]["attribute"] == selectors
-        prompt = json.loads(await analysis_input(service, accepted["run_id"]))
-        assert prompt["attribute"] == selectors
-        expected = {"trace_id": TRACE, "run_id": run["id"]}
-        if scope == "session":
-            expected["session_id"] = run["session_id"]
-        assert accepted["selected_traces"] == [expected]
-        assert accepted["selection_truncated"]
-        assert len(backend.requests) == 2
-        if scope == "agent":
-            assert all(
-                query.attributes["a13n.observation.metadata.service_run_id"] == run["id"] for query in backend.requests
-            )
-        elif scope == "session":
-            assert all(
-                query.attributes["a13n.observation.metadata.session_id"] == run["session_id"]
-                for query in backend.requests
-            )
-        history = (await service.client.get("/api/v1/finding-analyses")).json()["items"]
-        matched = next(item for item in history if item["id"] == accepted["id"])
-        assert matched["selection"] == accepted["selection"]
-        assert matched["selected_traces"] == accepted["selected_traces"]
-        # An identical retry returns the frozen choice without querying mutable telemetry again.
-        backend.requests.clear()
-        replay = await service.client.post("/api/v1/finding-analyses", json=body, headers=headers)
-        assert replay.status_code == 200, replay.text
-        assert replay.json()["id"] == accepted["id"]
-        assert replay.json()["selected_traces"] == accepted["selected_traces"]
-        assert json.loads(await analysis_input(service, accepted["run_id"])) == prompt
-        changed = await service.client.post(
-            "/api/v1/finding-analyses", json={**body, "attribute": ["order.id:another"]}, headers=headers
-        )
-        assert changed.status_code == 409, changed.text
-        assert backend.requests == []
 
 
 async def test_analysis_metadata_rejects_invalid_selectors_even_without_candidate_runs(
@@ -1145,90 +581,450 @@ async def test_analysis_metadata_rejects_invalid_selectors_even_without_candidat
     assert (await service.client.get("/api/v1/finding-analyses")).json()["items"] == []
 
 
-async def test_analysis_metadata_empty_pages_are_bounded_and_do_not_start_an_analysis(findings_http):
-    service = findings_http
-
-    class EmptyBackend(Backend):
-        async def query(self, query):
-            self.requests.append(query)
-            assert query.attributes["order.id"] == "absent"
-            return SpanPage(items=[], next_cursor=str(len(self.requests)))
-
-    backend = EmptyBackend(service, "unused")
+async def test_broad_admission_freezes_scope_and_prior_success_without_provider_reads(
+    service, scripted_model, runs_kit
+):
+    await runs_kit.create_agent(service, scripted_model)
+    backend = Backend(service, "unused")
     service.app.state.runtime = replace(service.runtime, traces=backend)
-    result = await service.client.post(
-        "/api/v1/finding-analyses",
-        json={"attribute": ["order.id:absent"]},
-        headers={"Idempotency-Key": "empty-metadata"},
+    body = {"attribute": ["deployment:production"], "instructions": "Compare deployments."}
+    first = await service.client.post("/api/v1/finding-analyses", json=body, headers={"Idempotency-Key": "first"})
+    assert first.status_code == 201, first.text
+    assert not backend.requests
+    original = first.json()
+    assert original["scope"]["attribute"] == body["attribute"]
+    assert original["trigger"] == "manual"
+    assert original["focus_before"] == original["scope"]["started_before"]
+    task = json.loads(await analysis_input(service, original["run_id"]))
+    assert task["scope"] == original["scope"]
+    assert set(task) == {
+        "kind",
+        "analysis_id",
+        "scope",
+        "trigger",
+        "focus_after",
+        "focus_before",
+        "previous_analysis_id",
+        "previous_run_id",
+        "previous_analysis_at",
+        "trace_queryable_since",
+        "presets",
+        "requirements",
+        "auto_reopen",
+    }
+    scripted_model.say("No traces in the focus window.")
+    async with runs_kit.platform_runtime(service, service.app.state.runtime) as runtime:
+        await (await runs_kit.attempt(service, runtime=runtime))
+    second = await service.client.post("/api/v1/finding-analyses", json=body, headers={"Idempotency-Key": "second"})
+    assert second.status_code == 201, second.text
+    assert second.json()["previous_analysis_id"] == original["id"]
+    assert second.json()["thread_id"] != original["thread_id"]
+    followup = json.loads(await analysis_input(service, second.json()["run_id"]))
+    assert followup["previous_run_id"] == original["run_id"]
+    assert followup["previous_analysis_at"] == original["focus_before"]
+    missing = await service.client.post(
+        "/api/v1/finding-analyses", json={"trace_id": "c" * 32}, headers={"Idempotency-Key": "missing"}
     )
-    assert result.status_code == 400, result.text
-    assert result.json()["error"]["details"]["field"] == "selection"
-    assert len(backend.requests) == 5
-    assert (await service.client.get("/api/v1/finding-analyses")).json()["items"] == []
+    assert missing.status_code == 404, missing.text
+    assert [q.trace_id for q in backend.requests] == ["c" * 32]
 
 
-async def test_agent_metadata_selection_retains_the_documented_unfiltered_run_cap(service, scripted_model, runs_kit):
-    agent, oldest = await target(service, scripted_model, runs_kit)
+async def test_seal_window_summary_and_keyset(service, scripted_model, runs_kit):
+    before = datetime.now(UTC) - timedelta(minutes=1)
+    agent, first = await target(service, scripted_model, runs_kit)
+    scripted_model.say("Second task.")
+    second = (await runs_kit.start_thread(service, agent, "second"))["run"]
+    await (await runs_kit.attempt(service))
+    service.app.state.runtime = replace(service.runtime, traces=Backend(service, first["id"]))
+    fresh = await service.client.post(
+        "/api/v1/finding-analyses", json={}, headers={"Idempotency-Key": "sealed-finding"}
+    )
+    assert fresh.status_code == 201, fresh.text
+    scripted_model.say("Analysis completed.")
+    async with runs_kit.platform_runtime(service, service.app.state.runtime) as runtime:
+        await (await runs_kit.attempt(service, runtime=runtime))
+    bounds = {"sealed_after": before.isoformat(), "sealed_before": datetime.now(UTC).isoformat()}
+    response = await service.client.get("/api/v1/runs/summary", params=bounds)
+    assert response.status_code == 200, response.text
+    summary = response.json()
+    assert (summary["total"], summary["completed"], summary["failed"], summary["retried"]) == (2, 2, 0, 0)
+    assert summary["omitted_groups"] == 0
+    group = summary["groups"][0]
+    assert group["agent_name"] == agent["name"]
+    assert group["samples"] == [{"run_id": second["id"], "kind": "completed"}]
+    assert (
+        await service.client.get("/api/v1/runs/summary", params={"sealed_after": before.isoformat()})
+    ).json() == summary
+    filtered = {**bounds, "agent_revision_id": agent["default_revision_id"], "limit": 1}
+    one = (await service.client.get("/api/v1/runs", params=filtered)).json()
+    two = (await service.client.get("/api/v1/runs", params={**filtered, "cursor": one["next_cursor"]})).json()
+    assert [one["items"][0]["id"], two["items"][0]["id"]] == [second["id"], first["id"]]
+    assert two["next_cursor"] is None
+
+
+async def test_summary_caps_groups_but_counts_all_runs_and_prioritizes_failures_and_retries(
+    service, scripted_model, runs_kit
+):
+    from a13n_service.runs.claim import claim
+    from a13n_service.runs.schemas import Failure, Outcome
+    from a13n_service.runs.seal import release_attempt, seal_attempt
+
+    await runs_kit.pause_sweeps(service)
+    before = datetime.now(UTC) - timedelta(minutes=1)
+    model = await runs_kit.create_model(service, scripted_model)
+    priority = await runs_kit.add_agent(service, "priority group", model)
+    for index in range(12):
+        agent = await runs_kit.add_agent(service, f"sample group {index}", model)
+        scripted_model.say("Completed normally.")
+        await runs_kit.start_thread(service, agent, "ordinary run")
+        await (await runs_kit.attempt(service))
+
+    failed = (await runs_kit.start_thread(service, priority, "failed run"))["run"]
+    (lease,) = await claim(service.runtime, worker_id="summary-test", worker_build="test", limit=1)
+    assert lease.run_id == failed["id"]
+    await seal_attempt(service.runtime, lease, Outcome.failed("test_failure", "Run failed"))
+    retried = (await runs_kit.start_thread(service, priority, "retried run"))["run"]
+    (lease,) = await claim(service.runtime, worker_id="summary-test", worker_build="test", limit=1)
+    assert lease.run_id == retried["id"]
+    await release_attempt(
+        service.runtime,
+        lease,
+        status="failed",
+        failure=Failure(code="temporary_failure", message="Worker lost provider"),
+    )
+    scripted_model.say("Completed after retry.")
+    await (await runs_kit.attempt(service))
+
+    scripted_model.say("Completed normally.")
+    normal = (await runs_kit.start_thread(service, priority, "ordinary run"))["run"]
+    await (await runs_kit.attempt(service))
+    bounds = {"sealed_after": before.isoformat(), "sealed_before": datetime.now(UTC).isoformat()}
+    response = await service.client.get("/api/v1/runs/summary", params=bounds)
+    assert response.status_code == 200, response.text
+    summary = response.json()
+    assert (summary["total"], summary["completed"], summary["failed"], summary["retried"]) == (15, 14, 1, 1)
+    assert len(summary["groups"]) == 12 and summary["omitted_groups"] == 1
+    assert summary["groups"][0]["samples"] == [
+        {"run_id": failed["id"], "kind": "failed"},
+        {"run_id": retried["id"], "kind": "recovered"},
+        {"run_id": normal["id"], "kind": "completed"},
+    ]
+    peers = [group["agent_id"] for group in summary["groups"][1:]]
+    assert peers == sorted(peers)
+    assert (await service.client.get("/api/v1/runs/summary", params=bounds)).json() == summary
+
+
+async def enable_automation(service):
+    config = await service.client.get("/api/v1/finding-automation")
+    assert config.status_code == 200, config.text
+    assert config.json()["enabled"] is False
+    saved = await service.client.put(
+        "/api/v1/finding-automation",
+        json={"enabled": True, "cadence_seconds": 3600},
+        headers={"If-Match": config.headers["ETag"]},
+    )
+    assert saved.status_code == 200, saved.text
+    return saved.headers["ETag"]
+
+
+async def test_automation_watermark_single_active_and_quiet_replay(service, scripted_model, runs_kit):
+    import asyncio
+
+    from a13n_service.runs.findings import automation
+
+    runtime = replace(service.runtime, traces=Backend(service, "unused"))
+    service.app.state.runtime = runtime
+    endpoint = "/api/v1/finding-automation"
+    etag = await enable_automation(service)
+    initial = (await service.client.get(f"{endpoint}/status")).json()["watermark"]
+    assert (
+        timedelta(hours=23, minutes=59)
+        < datetime.now(UTC) - datetime.fromisoformat(initial)
+        < timedelta(hours=24, minutes=1)
+    )
+    stale = await service.client.put(
+        endpoint, json={"enabled": False}, headers={"If-Match": f'"{service.tenant.workspace_id}:0"'}
+    )
+    assert stale.status_code == 412, stale.text
+
+    async def run_now(key):
+        return await service.client.post(f"{endpoint}/run", headers={"Idempotency-Key": key})
+
+    quiet = await run_now("quiet")
+    assert quiet.json() == {"outcome": "no_new_runs", "analysis": None}
+    await target(service, scripted_model, runs_kit)
+    assert (await run_now("quiet")).json() == quiet.json()
+    results = await asyncio.gather(run_now("now-a"), run_now("now-b"))
+    assert sorted(value.status_code for value in results) == [200, 409]
+    index = next(i for i, value in enumerate(results) if value.status_code == 200)
+    accepted = results[index].json()["analysis"]
+    assert accepted["trigger"] == "run_now" and accepted["focus_after"] == initial
+    assert accepted["auto_reopen"] is True
+    assert (await run_now(("now-a", "now-b")[index])).json()["analysis"]["id"] == accepted["id"]
+    assert not runtime.traces.requests
+    scripted_model.say("Inspection complete, no new findings.")
+    async with runs_kit.platform_runtime(service, runtime) as served:
+        await (await runs_kit.attempt(service, runtime=served))
+    await automation.sweep(runtime)
+    status = (await service.client.get(f"{endpoint}/status")).json()
+    assert status["watermark"] == accepted["focus_before"]
+    assert status["last_successful_analysis_id"] == accepted["id"]
+    assert status["last_analysis"]["read_trace_ids"] == []
+    assert "ETag" not in (await service.client.get(f"{endpoint}/status")).headers
+    assert (await service.client.get(endpoint)).headers["ETag"] == etag
+    assert (await run_now("quiet-after")).json()["outcome"] == "no_new_runs"
+
+
+async def test_run_now_uses_callers_authority_and_preserves_cadence_on_failure(
+    service, scripted_model, runs_kit, monkeypatch
+):
+    from a13n_service.infra.db import transaction
+    from a13n_service.runs.findings import automation
+    from a13n_service.runs.findings.tables import AnalysisRow
+    from a13n_service.runs.tables import RunRow
+    from a13n_service.tenancy import grants
+    from a13n_service.tenancy.access import principal_for
+    from a13n_service.tenancy.authorize import WorkspaceScope
+    from a13n_service.tenancy.tables import PrincipalRow
+
+    await runs_kit.pause_sweeps(service)
+    _, ordinary = await target(service, scripted_model, runs_kit)
+    runtime = replace(service.runtime, traces=Backend(service, ordinary["id"]))
+    await enable_automation(service)  # The workspace admin saves the policy.
+    admin = actor(service)
+    workspace = service.tenant.workspace_id
+    scope = WorkspaceScope(service.tenant.organization_id, workspace)
+    caller_id = new_object_id("usr")
+    async with transaction(runtime.storage) as session:
+        member = PrincipalRow(id=caller_id, kind="user", name="Run now caller", email="run-now-caller@example.test")
+        session.add(member)
+        await session.flush()
+        await grants.add_grant(session, member, scope, "builder", actor_id=admin.id)
+        caller = await principal_for(session, runtime.access, caller_id, confinement=scope)
+
+    scheduled = (await automation.get_status(runtime, caller, workspace)).next_due_at
+    unavailable = await automation.run_now(replace(runtime, traces=None), caller, workspace, request_key="offline")
+    assert unavailable.outcome == "trace_unavailable"
+    assert (await automation.get_status(runtime, caller, workspace)).next_due_at == scheduled
+
+    async def fail_admission(*args, **kwargs):
+        raise ServiceError("unavailable", "Finding Agent temporarily unavailable")
+
+    with monkeypatch.context() as failure:
+        failure.setattr(analysis, "admit", fail_admission)
+        refused = await automation.run_now(runtime, caller, workspace, request_key="admission-failed")
+        assert refused.outcome == "admission_failed"
+        assert (await automation.get_status(runtime, caller, workspace)).next_due_at == scheduled
+
+    result = await automation.run_now(runtime, caller, workspace, request_key="as-caller")
+    assert result.outcome == "admitted" and result.analysis is not None
+    async with transaction(runtime.storage) as session:
+        row = await session.get_one(AnalysisRow, result.analysis.id)
+        run = await session.get_one(RunRow, row.run_id)
+        assert row.created_by_id == run.principal_id == run.authority["principal_id"] == caller_id
+        assert set(run.authority["verbs"]) == {"read", "run", "write"}
+
+
+async def make_automation_due(service):
+    from a13n_service.infra.db import now, transaction
+    from a13n_service.runs.findings.tables import FindingAutomationRow
+
     async with transaction(service.runtime.storage) as session:
-        original = await session.get_one(RunRow, oldest["id"])
-        assert original.sealed_at is not None
-        # A cancelled realtime Run needs neither an Inbox source nor an execution checkpoint.
-        session.add_all(
-            RunRow(
-                id=new_object_id("run"),
-                organization_id=original.organization_id,
-                workspace_id=original.workspace_id,
-                session_id=original.session_id,
-                thread_id=original.thread_id,
-                agent_id=original.agent_id,
-                agent_revision_id=original.agent_revision_id,
-                revision_selection=original.revision_selection,
-                principal_id=original.principal_id,
-                authority=original.authority,
-                options=original.options,
-                options_digest=original.options_digest,
-                mcp_headers=original.mcp_headers,
-                environment_mounts=original.environment_mounts,
-                trigger="realtime",
-                lineage="root",
-                status="cancelled",
-                failure=Failure(code="cancelled", message="Cancelled before execution").model_dump(mode="json"),
-                labels={},
-                max_attempts=1,
-                created_at=original.created_at + timedelta(microseconds=index),
-                sealed_at=original.sealed_at + timedelta(microseconds=index),
-            )
-            for index in range(1, 101)
+        policy = await session.get_one(FindingAutomationRow, service.tenant.workspace_id)
+        policy.next_due_at = await now(session) - timedelta(seconds=1)
+
+
+@pytest.mark.parametrize("terminal", ["failed", "cancelled", "waiting"])
+async def test_sweep_releases_noncompleted_analysis_without_advancing_watermark(
+    service, scripted_model, runs_kit, terminal
+):
+    import asyncio
+    from contextlib import suppress
+
+    from a13n_service.runs.attempts import AttemptControl, LeaseLost
+    from a13n_service.runs.claim import claim
+    from a13n_service.runs.execute import execute
+    from a13n_service.runs.findings import automation
+    from a13n_service.runs.schemas import Outcome, Pending, PendingCall
+    from a13n_service.runs.seal import seal_attempt
+
+    await runs_kit.pause_sweeps(service)
+    _, ordinary = await target(service, scripted_model, runs_kit)
+    runtime = replace(service.runtime, traces=Backend(service, ordinary["id"]))
+    service.app.state.runtime = runtime
+    await enable_automation(service)
+    endpoint = "/api/v1/finding-automation/status"
+    initial = (await service.client.get(endpoint)).json()["watermark"]
+    await make_automation_due(service)
+    await automation.sweep(runtime)
+    last = (await service.client.get(endpoint)).json()["last_analysis"]
+    assert last["trigger"] == "scheduled" and last["focus_after"] == initial
+    (lease,) = await claim(runtime, worker_id="automated-review", worker_build="test", limit=1)
+    assert lease.run_id == last["run_id"]
+    if terminal == "waiting":
+        gate = asyncio.Event()
+        scripted_model.say("Model held at its first checkpoint", gate=gate)
+        control = AttemptControl(deadline=asyncio.get_running_loop().time() + runtime.settings.worker.lease_seconds)
+        async with runs_kit.platform_runtime(service, runtime) as served:
+            worker = asyncio.create_task(execute(served, lease, control))
+            try:
+                await runs_kit.checkpointed(service, lease.run_id)
+                pending = Pending(
+                    approvals=(), calls=(PendingCall(tool_call_id="call_test", tool_name="lookup", arguments={}),)
+                )
+                await seal_attempt(served, lease, Outcome(status="waiting", pending=pending))
+            finally:
+                gate.set()
+                with suppress(LeaseLost):  # This test sealed the worker's Run above.
+                    await worker
+    else:
+        outcome = (
+            Outcome.failed("test_failure", "Review could not finish") if terminal == "failed" else Outcome.cancelled()
+        )
+        await seal_attempt(runtime, lease, outcome)
+    assert (await runs_kit.get_run(service, lease.run_id))["status"] == terminal
+    await make_automation_due(service)
+    await automation.sweep(runtime)
+    result = (await service.client.get(endpoint)).json()
+    assert result["watermark"] == initial and result["last_successful_analysis_id"] is None
+    successor = result["last_analysis"]
+    assert successor["id"] != last["id"] and successor["focus_after"] == initial
+    assert successor["trigger"] == "scheduled"
+
+
+async def test_sweep_uses_current_editor_grants_without_widening_saved_authority(service, scripted_model, runs_kit):
+    from a13n_service.infra.db import transaction
+    from a13n_service.runs.findings import automation
+    from a13n_service.runs.findings.schemas import AutomationPolicy
+    from a13n_service.runs.tables import RunRow
+    from a13n_service.tenancy import grants
+    from a13n_service.tenancy.access import WorkspacePath, principal_for
+    from a13n_service.tenancy.authorize import WorkspaceScope
+    from a13n_service.tenancy.schemas import GrantUpdate
+    from a13n_service.tenancy.tables import PrincipalRow
+
+    await runs_kit.pause_sweeps(service)
+    _, ordinary = await target(service, scripted_model, runs_kit)
+    runtime = replace(service.runtime, traces=Backend(service, ordinary["id"]))
+    service.app.state.runtime = runtime
+    admin = actor(service)
+    workspace = service.tenant.workspace_id
+    scope = WorkspaceScope(service.tenant.organization_id, workspace)
+    editor_id = new_object_id("usr")
+    async with transaction(runtime.storage) as session:
+        editor = PrincipalRow(id=editor_id, kind="user", name="Policy editor", email="policy-editor@example.test")
+        session.add(editor)
+        await session.flush()
+        grant = await grants.add_grant(session, editor, scope, "builder", actor_id=admin.id)
+        grant_id = grant.id
+        principal = await principal_for(session, runtime.access, editor_id)
+    await automation.configure(
+        runtime, principal, workspace, AutomationPolicy(enabled=True), if_match=f'"{workspace}:0"'
+    )
+    initial = (await automation.get_status(runtime, admin, workspace)).watermark
+    path = WorkspacePath(workspace)
+    downgraded = await grants.change_role(
+        runtime.storage, runtime.access, admin, path, grant_id, GrantUpdate(role="viewer")
+    )
+    await make_automation_due(service)
+    await automation.sweep(runtime)
+    denied = await automation.get_status(runtime, admin, workspace)
+    assert denied.last_dispatch_outcome == "authority_invalid" and denied.last_analysis is None
+    assert denied.watermark == initial
+    await grants.change_role(runtime.storage, runtime.access, admin, path, downgraded.id, GrantUpdate(role="admin"))
+    await make_automation_due(service)
+    await automation.sweep(runtime)
+    restored = await automation.get_status(runtime, admin, workspace)
+    assert restored.last_dispatch_outcome == "admitted" and restored.last_analysis is not None
+    async with transaction(runtime.storage) as session:
+        run = await session.get_one(RunRow, restored.last_analysis.run_id)
+        assert run.authority["principal_id"] == editor_id
+        assert set(run.authority["verbs"]) == {"read", "run", "write"}
+
+
+@pytest.mark.parametrize(
+    ("assessment", "after_close"),
+    [("confirmed", True), ("confirmed", False), ("expected", True), ("false_positive", True), ("unreviewed", True)],
+)
+async def test_recurrence_records_once_and_preserves_human_review(
+    service, scripted_model, runs_kit, assessment, after_close
+):
+    from a13n_service.runs.claim import claim
+    from a13n_service.runs.findings import recurrences
+    from a13n_service.runs.findings.schemas import Evidence
+
+    agent, original = await target(service, scripted_model, runs_kit)
+    if after_close:
+        row = await reviewed(service, runs_kit, finding(agent, original), assessment=assessment, note="Human note")
+    scripted_model.say("Again.")
+    evidence_run = (await runs_kit.start_thread(service, agent, "new occurrence"))["run"]
+    await (await runs_kit.attempt(service))
+    if not after_close:
+        row = await reviewed(service, runs_kit, finding(agent, original), assessment=assessment, note="Human note")
+    assert row["closed_at"] is not None
+    other_revision_run = None
+    if assessment == "confirmed" and after_close:
+        base = f"/api/v1/agents/{agent['id']}"
+        prior = (await service.client.get(f"{base}/revisions/{agent['default_revision_id']}")).json()
+        created = await service.client.post(
+            f"{base}/revisions",
+            json={"config": {**prior["config"], "instructions": "A different revision"}, "make_default": True},
+            headers=runs_kit.if_match(agent),
+        )
+        assert created.status_code == 201, created.text
+        scripted_model.say("Sealed on the new revision.")
+        other_revision_run = (await runs_kit.start_thread(service, agent, "new revision"))["run"]
+        assert other_revision_run["agent_revision_id"] == created.json()["id"]
+        await (await runs_kit.attempt(service))
+    backend = Backend(service, evidence_run["id"])
+    runtime = replace(service.runtime, traces=backend)
+    service.app.state.runtime = runtime
+    await enable_automation(service)
+    response = await service.client.post("/api/v1/finding-automation/run", headers={"Idempotency-Key": "recurrence"})
+    assert response.status_code == 200, response.text
+    investigation = response.json()["analysis"]
+    (lease,) = await claim(runtime, worker_id="recurrence-test", worker_build="test", limit=1)
+    assert lease.run_id == investigation["run_id"]
+    workspace = service.tenant.workspace_id
+    evidence = Evidence(run_id=evidence_run["id"], trace_id=TRACE)
+
+    async def record(evidence):
+        return await recurrences.record_recurrence(
+            runtime,
+            actor(service),
+            workspace,
+            row["id"],
+            evidence,
+            note="Verified again",
+            reopen=True,
+            source_run_id=lease.run_id,
         )
 
-    class OldMatchBackend(Backend):
-        async def query(self, query):
-            self.requests.append(query)
-            assert query.attributes["deployment"] == "production"
-            run_id = query.attributes.get("a13n.observation.metadata.service_run_id")
-            return SpanPage(items=[self.root] if run_id in (None, oldest["id"]) else [], next_cursor=None)
-
-    backend = OldMatchBackend(service, oldest["id"])
-    backend.root = backend.root.model_copy(
-        update={"attributes": {**backend.root.attributes, "deployment": "production"}}
+    with pytest.raises(ServiceError, match="read a trace"):
+        await record(evidence)
+    await analysis.record_read(runtime, actor(service), workspace, lease.run_id, TRACE)
+    with pytest.raises(ServiceError, match="named Run"):
+        await record(Evidence(run_id=original["id"], trace_id=TRACE))
+    if other_revision_run is not None:
+        root = backend.root
+        backend.root = Backend(service, other_revision_run["id"]).root
+        with pytest.raises(ServiceError, match="same Agent revision"):
+            await record(Evidence(run_id=other_revision_run["id"], trace_id=TRACE))
+        backend.root = root
+    result = await record(evidence)
+    reopened = assessment == "confirmed" and after_close
+    assert result.created and result.reopened == reopened
+    assert result.reopen_skipped_reason == (
+        None if reopened else "not_confirmed" if after_close else "evidence_predates_close"
     )
-    service.app.state.runtime = replace(service.runtime, traces=backend)
-    body = {"attribute": ["deployment:production"]}
-    scoped = await service.client.post(
-        "/api/v1/finding-analyses",
-        json={**body, "agent_id": agent["id"]},
-        headers={"Idempotency-Key": "agent-old-match"},
-    )
-    assert scoped.status_code == 400, scoped.text
-    assert len(backend.requests) == 100
-    assert all(query.limit == 1 for query in backend.requests)
-    assert oldest["id"] not in {
-        query.attributes["a13n.observation.metadata.service_run_id"] for query in backend.requests
-    }
-    backend.requests.clear()
-    workspace = await service.client.post(
-        "/api/v1/finding-analyses", json=body, headers={"Idempotency-Key": "workspace-old-match"}
-    )
-    assert workspace.status_code == 201, workspace.text
-    assert workspace.json()["selected_traces"] == [{"trace_id": TRACE, "run_id": oldest["id"]}]
-    assert len(backend.requests) == 1
+    replay = await record(evidence)
+    assert replay.recurrence == result.recurrence and not replay.created
+    current = (await service.client.get(f"/api/v1/findings/{row['id']}")).json()
+    assert current["assessment_note"] == row["assessment_note"] and current["assessment"] == assessment
+    assert current["closed"] == (not reopened)
+    assert current["closed_at"] == (None if reopened else row["closed_at"])
+    assert current["version"] == row["version"] + int(reopened)
+    detail = (await service.client.get(f"/api/v1/finding-analyses/{investigation['id']}")).json()
+    assert detail["finding_count"] == 0 and detail["recurrence_count"] == detail["cited_trace_count"] == 1
+    history = (await service.client.get(f"/api/v1/findings/{row['id']}/recurrences")).json()
+    assert [item["id"] for item in history["items"]] == [result.recurrence.id]

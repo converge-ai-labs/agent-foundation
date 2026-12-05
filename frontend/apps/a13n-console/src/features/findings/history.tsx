@@ -9,6 +9,7 @@ import { useTranslation } from "react-i18next";
 import { Link, useSearchParams } from "react-router";
 import { useClient } from "../../auth/context";
 import { useWorkspace } from "../../layout/workspace";
+import { ApiError } from "../../service-client";
 import { data, type Schema } from "../../shared/api";
 import {
   CollectionFooter,
@@ -28,12 +29,13 @@ import { TextAreaField } from "../../shared/forms";
 import { CopyButton, Identifier } from "../../shared/identity";
 import { Panel } from "../../shared/page";
 import { RefreshButton } from "../../shared/time-range";
-import { SessionTraceCount } from "./session-scope";
+import { ScopeSessionLink } from "./session-scope";
 import {
   isActive,
   rules,
   runPath,
   runStatusLabels,
+  triggerLabels,
   useAnalyses,
   useScopeName,
 } from "./shared";
@@ -69,22 +71,22 @@ function AnalysisStatus({ analysis }: { analysis: Schema["Analysis"] }) {
 /** What was requested, without counts: a trace, a window, or every session trace. */
 function RequestSummary({ analysis }: { analysis: Schema["Analysis"] }) {
   const { t } = useTranslation();
-  const { selection } = analysis;
-  const checks = selection.presets?.length ?? rules.length;
+  const { scope } = analysis;
+  const after = analysis.focus_after ?? scope.started_after;
+  const before = analysis.focus_before ?? scope.started_before;
   return (
     <span className={styles.hint}>
-      {selection.trace_id ? (
+      {scope.trace_id ? (
         t("Single trace")
-      ) : selection.started_after && selection.started_before ? (
+      ) : after && before ? (
         <>
-          <Timestamp value={selection.started_after} /> –{" "}
-          <Timestamp value={selection.started_before} />
+          <Timestamp value={after} /> – <Timestamp value={before} />
         </>
       ) : (
-        t("All available session traces")
+        t("All available traces")
       )}
       {" · "}
-      {t("{{checks}} of 3 checks", { checks })}
+      {t(triggerLabels[analysis.trigger])}
     </span>
   );
 }
@@ -155,7 +157,7 @@ export function AnalysisHistory({ onStart }: { onStart?: () => void }) {
     { scopeName } = useScopeName(),
     { selectedId, select } = useSelectedAnalysis(),
     query = useAnalyses(page.cursor);
-  const selected = query.data?.items.find((item) => item.id === selectedId);
+
   return (
     <>
       <Toolbar
@@ -168,7 +170,7 @@ export function AnalysisHistory({ onStart }: { onStart?: () => void }) {
       />
       <ErrorNotice error={query.error} retry={() => void query.refetch()} />
       {query.isPending ? (
-        <Loading variant="table" columns={3} />
+        <Loading variant="table" columns={4} />
       ) : (
         query.isSuccess &&
         (query.data.items.length ? (
@@ -203,6 +205,26 @@ export function AnalysisHistory({ onStart }: { onStart?: () => void }) {
                 render: (item) => <AnalysisStatus analysis={item} />,
               },
               {
+                label: t("Results"),
+                dataColumn: "results",
+                render: (item) => {
+                  if (isActive(item)) return "—";
+                  const counts = [
+                    item.finding_count &&
+                      t("{{count}} findings", { count: item.finding_count }),
+                    item.recurrence_count &&
+                      t("{{count}} recurrences", {
+                        count: item.recurrence_count,
+                      }),
+                  ].filter(Boolean);
+                  return counts.length
+                    ? counts.join(" · ")
+                    : item.run_status === "completed"
+                      ? t("No findings")
+                      : "—";
+                },
+              },
+              {
                 label: t("Created"),
                 dataColumn: "created",
                 render: (item) => (
@@ -230,11 +252,7 @@ export function AnalysisHistory({ onStart }: { onStart?: () => void }) {
         <Pagination page={page} next={query.data?.next_cursor} />
       </CollectionFooter>
       {selectedId && (
-        <SelectedAnalysis
-          id={selectedId}
-          current={selected}
-          onClose={() => select(null)}
-        />
+        <SelectedAnalysis id={selectedId} onClose={() => select(null)} />
       )}
     </>
   );
@@ -243,11 +261,9 @@ export function AnalysisHistory({ onStart }: { onStart?: () => void }) {
 /** Resolve a deep link independently of the history table's current page. */
 function SelectedAnalysis({
   id,
-  current,
   onClose,
 }: {
   id: string;
-  current?: Schema["Analysis"];
   onClose: () => void;
 }) {
   const { t } = useTranslation(),
@@ -255,29 +271,22 @@ function SelectedAnalysis({
     { workspace } = useWorkspace();
   const query = useQuery({
     queryKey: ["finding-analysis", workspace.id, id],
-    enabled: !current,
-    queryFn: async ({ signal }) => {
-      // The list is the existing read API. Stop as soon as the requested item
-      // is found; ordinary row inspection needs no additional requests.
-      let cursor: string | undefined;
-      do {
-        const page = await client
-          .workspace(workspace.id)
-          .GET("/api/v1/finding-analyses", {
-            params: { query: { limit: 100, cursor } },
-            signal,
-          })
-          .then(data);
-        const analysis = page.items.find((item) => item.id === id);
-        if (analysis) return analysis;
-        cursor = page.next_cursor ?? undefined;
-      } while (cursor);
-      return null;
-    },
+    queryFn: ({ signal }) =>
+      client
+        .workspace(workspace.id)
+        .GET("/api/v1/finding-analyses/{analysis_id}", {
+          params: { path: { analysis_id: id } },
+          signal,
+        })
+        .then(data)
+        .catch((error: unknown) => {
+          if (error instanceof ApiError && error.status === 404) return null;
+          throw error;
+        }),
     refetchInterval: (query) =>
       query.state.data && isActive(query.state.data) ? 3000 : false,
   });
-  const analysis = current ?? query.data;
+  const analysis = query.data;
   return analysis ? (
     <AnalysisInspector analysis={analysis} onClose={onClose} />
   ) : (
@@ -300,8 +309,7 @@ function SelectedAnalysis({
 }
 
 /**
- * Inspects one analysis beside the history it belongs to. Selected, read and
- * cited traces are separate facts; none of them measures review coverage.
+ * Inspects one analysis beside the history it belongs to.
  */
 function AnalysisInspector({
   analysis,
@@ -313,17 +321,15 @@ function AnalysisInspector({
   const { t } = useTranslation(),
     { basePath } = useWorkspace(),
     { scopeName } = useScopeName();
-  const { selection } = analysis;
+  const { scope } = analysis;
+  const after = analysis.focus_after ?? scope.started_after;
+  const before = analysis.focus_before ?? scope.started_before;
   const active = isActive(analysis);
-  const selectedIds = new Set(
-    analysis.selected_traces.map((trace) => trace.trace_id),
-  );
   const readIds = new Set(analysis.read_trace_ids);
   const traces = [
-    ...analysis.selected_traces.map((trace) => trace.trace_id),
-    ...analysis.read_trace_ids.filter((id) => !selectedIds.has(id)),
+    ...new Set([...(scope.trace_id ? [scope.trace_id] : []), ...readIds]),
   ];
-  const presets = new Set(selection.presets ?? rules.map((rule) => rule.key));
+  const presets = new Set(analysis.presets);
   return (
     <Panel
       open
@@ -342,6 +348,10 @@ function AnalysisInspector({
             </dd>
           </div>
           <div>
+            <dt>{t("Trigger")}</dt>
+            <dd>{t(triggerLabels[analysis.trigger])}</dd>
+          </div>
+          <div>
             <dt>{t("Created")}</dt>
             <dd>
               <Timestamp value={analysis.created_at} />
@@ -350,7 +360,7 @@ function AnalysisInspector({
           <div>
             <dt>{t("Scope")}</dt>
             <dd>
-              {analysis.agent_id && !selection.session_ids?.length ? (
+              {analysis.agent_id && !scope.session_ids?.length ? (
                 <Link
                   className={styles.link}
                   to={`${basePath}/agents/${analysis.agent_id}`}
@@ -363,29 +373,41 @@ function AnalysisInspector({
             </dd>
           </div>
           <div>
-            <dt>{t("Time range")}</dt>
+            <dt>{t("Focus window")}</dt>
             <dd>
-              {selection.trace_id ? (
+              {scope.trace_id ? (
                 t("Single trace")
-              ) : selection.started_after && selection.started_before ? (
+              ) : after && before ? (
                 <span>
-                  <Timestamp value={selection.started_after} /> –{" "}
-                  <Timestamp value={selection.started_before} />
+                  <Timestamp value={after} /> – <Timestamp value={before} />
                 </span>
               ) : (
-                t("All available session traces")
+                t("All available traces")
               )}
             </dd>
           </div>
-          {!!selection.attribute?.length && (
+          {!!scope.attribute?.length && (
             <div>
               <dt>{t("Attributes")}</dt>
               <dd>
-                {selection.attribute.map((selector) => (
+                {scope.attribute.map((selector) => (
                   <div key={selector}>
                     <code>{selector}</code>
                   </div>
                 ))}
+              </dd>
+            </div>
+          )}
+          {analysis.previous_analysis_id && (
+            <div>
+              <dt>{t("Comparison")}</dt>
+              <dd>
+                <Link
+                  className={styles.link}
+                  to={`${basePath}/findings?tab=history&analysis=${encodeURIComponent(analysis.previous_analysis_id)}`}
+                >
+                  {t("Previous analysis")}
+                </Link>
               </dd>
             </div>
           )}
@@ -441,11 +463,6 @@ function AnalysisInspector({
           <h3 id={`${analysis.id}-evidence`}>{t("Evidence")}</h3>
           <dl className={styles.figures}>
             <div>
-              <dt>{t("Selected")}</dt>
-              <dd>{analysis.selected_traces.length}</dd>
-              <p>{t("Initial target traces")}</p>
-            </div>
-            <div>
               <dt>{t("trace.read")}</dt>
               <dd>{analysis.read_trace_ids.length}</dd>
               <p>{t("Traces opened successfully")}</p>
@@ -456,8 +473,13 @@ function AnalysisInspector({
               <p>{t("Traces cited as evidence")}</p>
             </div>
             <div>
-              <dt>{t("Findings")}</dt>
+              <dt>{t("New findings")}</dt>
               <dd>{analysis.finding_count}</dd>
+              <p>{active ? t("Published so far") : t("Published")}</p>
+            </div>
+            <div>
+              <dt>{t("Recurrences")}</dt>
+              <dd>{analysis.recurrence_count}</dd>
               <p>{active ? t("Published so far") : t("Published")}</p>
             </div>
           </dl>
@@ -466,11 +488,6 @@ function AnalysisInspector({
               "Counts do not indicate full coverage. Open the analysis run for the full report.",
             )}
           </p>
-          {analysis.selection_truncated && (
-            <p className={styles.hint}>
-              {t("Trace limit reached. More traces may be available.")}
-            </p>
-          )}
         </section>
         {traces.length > 0 && (
           <section
@@ -491,11 +508,6 @@ function AnalysisInspector({
                       copyLabel={t("Copy trace ID")}
                     />
                   </span>
-                  <span className={styles.traceOrigin}>
-                    {selectedIds.has(trace)
-                      ? t("Selected")
-                      : t("Found by analyst")}
-                  </span>
                   <span
                     className={styles.traceRead}
                     data-read={readIds.has(trace) || undefined}
@@ -511,32 +523,24 @@ function AnalysisInspector({
             </ul>
           </section>
         )}
-        {!!selection.session_ids?.length && (
+        {!!scope.session_ids?.length && (
           <section
             className={styles.inspectorSection}
             aria-labelledby={`${analysis.id}-sessions`}
           >
             <h3 id={`${analysis.id}-sessions`}>{t("Requested sessions")}</h3>
             <ul className={styles.scopeSessions}>
-              {selection.session_ids.map((id) => (
-                <SessionTraceCount
-                  key={id}
-                  id={id}
-                  count={
-                    analysis.selected_traces.filter(
-                      (trace) => trace.session_id === id,
-                    ).length
-                  }
-                />
+              {scope.session_ids.map((id) => (
+                <ScopeSessionLink key={id} id={id} />
               ))}
             </ul>
           </section>
         )}
-        {selection.instructions && (
+        {analysis.instructions && (
           <TextAreaField
             readOnly
             label={t("Requirements for this analysis")}
-            value={selection.instructions}
+            value={analysis.instructions}
             onChange={() => {}}
           />
         )}

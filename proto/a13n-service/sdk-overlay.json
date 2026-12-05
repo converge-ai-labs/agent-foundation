@@ -393,6 +393,23 @@
       ],
       "workspace_scoped": true
     },
+    "cancel_run": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "runs",
+        "{run_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/runs/{run_id}/cancel",
+      "retry": "safe_repeat_post",
+      "sdk_method": "cancel",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
     "cancel_tool_execution": {
       "idempotency_key": false,
       "if_match": "none",
@@ -611,6 +628,23 @@
       "path": "/api/v1/connector-providers/{provider_id}/event-webhook",
       "retry": "none",
       "sdk_method": "create",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "configure_finding_automation": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PUT",
+      "node": [
+        "findings",
+        "automation"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/finding-automation",
+      "retry": "none",
+      "sdk_method": "update",
       "success_statuses": [
         200
       ],
@@ -2674,6 +2708,59 @@
       ],
       "workspace_scoped": true
     },
+    "get_finding_analysis": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "findings",
+        "analyses",
+        "{analysis_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/finding-analyses/{analysis_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_finding_automation": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "findings",
+        "automation"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/finding-automation",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_finding_automation_status": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "findings",
+        "automation",
+        "status"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/finding-automation/status",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
     "get_inbox_entry": {
       "idempotency_key": false,
       "if_match": "none",
@@ -3705,23 +3792,6 @@
       ],
       "workspace_scoped": true
     },
-    "cancel_run": {
-      "idempotency_key": false,
-      "if_match": "none",
-      "method": "POST",
-      "node": [
-        "runs",
-        "{run_id}"
-      ],
-      "pagination": "none",
-      "path": "/api/v1/runs/{run_id}/cancel",
-      "retry": "safe_repeat_post",
-      "sdk_method": "cancel",
-      "success_statuses": [
-        200
-      ],
-      "workspace_scoped": true
-    },
     "list_account_audit_events": {
       "idempotency_key": false,
       "if_match": "none",
@@ -4250,6 +4320,24 @@
       ],
       "workspace_scoped": true
     },
+    "list_finding_recurrences": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "findings",
+        "{finding_id}",
+        "recurrences"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/findings/{finding_id}/recurrences",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
     "list_findings": {
       "idempotency_key": false,
       "if_match": "none",
@@ -4767,27 +4855,6 @@
       "path": "/api/v1/workspaces/{workspace_id}/service-accounts/{account_id}/connections",
       "retry": "safe_read",
       "sdk_method": "list",
-      "success_statuses": [
-        200
-      ],
-      "workspace_scoped": false
-    },
-    "set_service_account_connection_access": {
-      "idempotency_key": false,
-      "if_match": "none",
-      "method": "PUT",
-      "node": [
-        "workspaces",
-        "{workspace_id}",
-        "service_accounts",
-        "{account_id}",
-        "connections",
-        "{connection_id}"
-      ],
-      "pagination": "none",
-      "path": "/api/v1/workspaces/{workspace_id}/service-accounts/{account_id}/connections/{connection_id}",
-      "retry": "none",
-      "sdk_method": "set_access",
       "success_statuses": [
         200
       ],
@@ -6469,6 +6536,23 @@
       ],
       "workspace_scoped": true
     },
+    "run_finding_automation": {
+      "idempotency_key": true,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "findings",
+        "automation"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/finding-automation/run",
+      "retry": "idempotent_keyed_post",
+      "sdk_method": "run_now",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
     "run_image": {
       "idempotency_key": false,
       "if_match": "none",
@@ -6631,6 +6715,27 @@
       ],
       "workspace_scoped": true
     },
+    "set_service_account_connection_access": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "PUT",
+      "node": [
+        "workspaces",
+        "{workspace_id}",
+        "service_accounts",
+        "{account_id}",
+        "connections",
+        "{connection_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/workspaces/{workspace_id}/service-accounts/{account_id}/connections/{connection_id}",
+      "retry": "none",
+      "sdk_method": "set_access",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
     "start_analysis": {
       "idempotency_key": true,
       "if_match": "none",
@@ -6716,6 +6821,22 @@
       "success_statuses": [
         200,
         201
+      ],
+      "workspace_scoped": true
+    },
+    "summarize_runs": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "runs"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/runs/summary",
+      "retry": "safe_read",
+      "sdk_method": "summarize",
+      "success_statuses": [
+        200
       ],
       "workspace_scoped": true
     },
@@ -7605,6 +7726,24 @@
       ],
       "workspace_scoped": false
     },
+    "upgrade_cloudflare_deployment": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "providers",
+        "cloudflare_deployments",
+        "{deployment_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/cloudflare-deployments/{deployment_id}/upgrade",
+      "retry": "none",
+      "sdk_method": "upgrade",
+      "success_statuses": [
+        202
+      ],
+      "workspace_scoped": true
+    },
     "usage_agents": {
       "idempotency_key": false,
       "if_match": "none",
@@ -7653,24 +7792,6 @@
       "sdk_method": "get",
       "success_statuses": [
         200
-      ],
-      "workspace_scoped": true
-    },
-    "upgrade_cloudflare_deployment": {
-      "idempotency_key": false,
-      "if_match": "required",
-      "method": "POST",
-      "node": [
-        "providers",
-        "cloudflare_deployments",
-        "{deployment_id}"
-      ],
-      "pagination": "none",
-      "path": "/api/v1/cloudflare-deployments/{deployment_id}/upgrade",
-      "retry": "none",
-      "sdk_method": "upgrade",
-      "success_statuses": [
-        202
       ],
       "workspace_scoped": true
     },

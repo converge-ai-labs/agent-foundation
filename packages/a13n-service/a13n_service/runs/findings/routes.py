@@ -6,17 +6,22 @@ from a13n_service.infra.http import IdempotencyKey, IfMatch, PageLimit, tagged
 from a13n_service.infra.platform import platform_operation
 from a13n_service.resources.agents import presets
 from a13n_service.resources.agents.schemas import Agent
-from a13n_service.runs.findings import analysis, preset, service
+from a13n_service.runs.findings import analysis, automation, preset, recurrences, service
 from a13n_service.runs.findings.schemas import (
     Analysis,
     AnalysisCreate,
     AnalysisPage,
     Assessment,
+    AutomationConfig,
+    AutomationDispatch,
+    AutomationPolicy,
+    AutomationStatus,
     Category,
     Finding,
     FindingCreate,
     FindingPage,
     FindingUpdate,
+    RecurrencePage,
     Severity,
 )
 from a13n_service.runs.requests import CurrentRuntime
@@ -63,6 +68,63 @@ async def list_finding_analyses(
     runtime: CurrentRuntime, workspace_id: WorkspaceId, actor: Actor, limit: PageLimit = 20, cursor: str | None = None
 ) -> AnalysisPage:
     return await analysis.list_analyses(runtime, actor, workspace_id, limit=limit, cursor=cursor)
+
+
+@router.get(
+    "/finding-analyses/{analysis_id}", response_model=Analysis, openapi_extra=platform_operation("execution", "read")
+)
+async def get_finding_analysis(
+    runtime: CurrentRuntime,
+    workspace_id: WorkspaceId,
+    actor: Actor,
+    analysis_id: str,
+) -> Analysis:
+    """Read analysis scope, focus window, Run status and evidence counts."""
+    return await analysis.get_analysis(runtime, actor, workspace_id, analysis_id)
+
+
+@router.get(
+    "/finding-automation", response_model=AutomationConfig, openapi_extra=platform_operation("execution", "read")
+)
+async def get_finding_automation(
+    response: Response, runtime: CurrentRuntime, workspace_id: WorkspaceId, actor: Actor
+) -> AutomationConfig:
+    """Read the workspace investigation policy and its configuration ETag."""
+    return tagged(response, await automation.get_config(runtime, actor, workspace_id))
+
+
+@router.put("/finding-automation", response_model=AutomationConfig)
+async def configure_finding_automation(
+    response: Response,
+    runtime: CurrentRuntime,
+    workspace_id: WorkspaceId,
+    actor: Actor,
+    body: AutomationPolicy,
+    if_match: IfMatch = None,
+) -> AutomationConfig:
+    """Replace the policy under If-Match and delegate execution within the editor's current workspace authority."""
+    return tagged(response, await automation.configure(runtime, actor, workspace_id, body, if_match=if_match))
+
+
+@router.get(
+    "/finding-automation/status", response_model=AutomationStatus, openapi_extra=platform_operation("execution", "read")
+)
+async def get_finding_automation_status(
+    runtime: CurrentRuntime, workspace_id: WorkspaceId, actor: Actor
+) -> AutomationStatus:
+    """Read the next check, completed watermark and latest automated analysis without changing the policy ETag."""
+    return await automation.get_status(runtime, actor, workspace_id)
+
+
+@router.post("/finding-automation/run", response_model=AutomationDispatch)
+async def run_finding_automation(
+    runtime: CurrentRuntime,
+    workspace_id: WorkspaceId,
+    actor: Actor,
+    key: IdempotencyKey,
+) -> AutomationDispatch:
+    """Check the saved policy now. A quiet window does not create an analysis Run."""
+    return await automation.run_now(runtime, actor, workspace_id, request_key=key)
 
 
 @router.post(
@@ -128,4 +190,23 @@ async def update_finding(
     return tagged(
         response,
         await service.update_finding(runtime.storage, actor, workspace_id, finding_id, body, if_match=if_match),
+    )
+
+
+@router.get(
+    "/findings/{finding_id}/recurrences",
+    response_model=RecurrencePage,
+    openapi_extra=platform_operation("execution", "read"),
+)
+async def list_finding_recurrences(
+    runtime: CurrentRuntime,
+    workspace_id: WorkspaceId,
+    actor: Actor,
+    finding_id: str,
+    limit: PageLimit = 20,
+    cursor: str | None = None,
+) -> RecurrencePage:
+    """List independently verified subsequent Runs for a Finding, newest first."""
+    return await recurrences.list_recurrences(
+        runtime.storage, actor, workspace_id, finding_id, limit=limit, cursor=cursor
     )

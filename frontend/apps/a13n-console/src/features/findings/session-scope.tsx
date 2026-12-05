@@ -167,16 +167,9 @@ export function SessionScopePicker({
   );
 }
 
-export function SessionTraceCount({
-  id,
-  count,
-}: {
-  id: string;
-  count: number;
-}) {
+export function ScopeSessionLink({ id }: { id: string }) {
   const client = useClient(),
-    { workspace, basePath } = useWorkspace(),
-    { t } = useTranslation();
+    { workspace, basePath } = useWorkspace();
   const session = useQuery(
     conversationQueries(client, workspace.id).session(id),
   );
@@ -184,10 +177,7 @@ export function SessionTraceCount({
     <li>
       <Link className={styles.link} to={sessionPath(basePath, id)}>
         {session.data ? scopeSessionTitle(session.data) : id}
-      </Link>{" "}
-      <span>
-        {t("Selected traces")} · {count}
-      </span>
+      </Link>
     </li>
   );
 }

@@ -37,7 +37,7 @@ def test_execution_catalog_owns_every_existing_operation_and_has_no_http_argumen
         *content_tools.TOOLS,
     )
     names = {tool.name for tool in definitions}
-    assert len(names) == len(definitions) == 33
+    assert len(names) == len(definitions) == 35
     assert names == {
         "list_organization_sources",
         "list_sessions",
@@ -50,6 +50,7 @@ def test_execution_catalog_owns_every_existing_operation_and_has_no_http_argumen
         "list_inbox",
         "get_inbox_entry",
         "list_runs",
+        "summarize_runs",
         "get_run",
         "list_run_items",
         "get_run_configuration",
@@ -69,6 +70,7 @@ def test_execution_catalog_owns_every_existing_operation_and_has_no_http_argumen
         "list_finding_analyses",
         "list_findings",
         "create_finding",
+        "record_finding_recurrence",
         "get_finding",
         "read_content",
         "search_content",
@@ -87,6 +89,8 @@ def test_execution_catalog_owns_every_existing_operation_and_has_no_http_argumen
         read.inputs.model_validate({"reference": "x", "offset": 10})
     filters = next(tool for tool in definitions if tool.name == "list_runs")
     assert "filters" not in filters.inputs.model_fields
+    summary = next(tool for tool in definitions if tool.name == "summarize_runs")
+    assert summary.inputs.model_json_schema()["required"] == ["sealed_after"]
 
 
 async def test_run_content_references_continue_search_and_reject_changed_versions(service):

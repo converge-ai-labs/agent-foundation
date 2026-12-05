@@ -1,32 +1,36 @@
-"""On-demand analysis starts an ordinary run atomically with its bounded provenance."""
+"""Admit an ordinary Run with frozen scope, not a preselected list of traces."""
 
-import asyncio
 import hashlib
-from collections import deque
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from typing import cast
 
-from sqlalchemy import distinct, func, select, true, type_coerce
+from sqlalchemy import distinct, func, select, true, type_coerce, union_all
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.infra import cursors
 from a13n_service.infra.db import advisory_lock, short_session, transaction, violated_constraint
-from a13n_service.infra.errors import conflict, invalid
+from a13n_service.infra.errors import ServiceError, conflict, invalid, not_found
 from a13n_service.infra.ids import new_object_id
-from a13n_service.providers.traces import Span
 from a13n_service.resources.agents import presets
 from a13n_service.resources.agents import service as agents
 from a13n_service.resources.agents.tables import AgentRow
 from a13n_service.resources.rows import audit_row
-from a13n_service.runs import traces
+from a13n_service.runs import listings, traces
 from a13n_service.runs.accept import Source, accept
 from a13n_service.runs.findings import preset
-from a13n_service.runs.findings import service as findings
-from a13n_service.runs.findings.inputs import AnalysisInput, Target
-from a13n_service.runs.findings.schemas import Analysis, AnalysisCreate, AnalysisPage, SelectedTrace
-from a13n_service.runs.findings.tables import AnalysisRow, FindingRow
+from a13n_service.runs.findings.inputs import AnalysisInput
+from a13n_service.runs.findings.schemas import (
+    DEFAULT_PRESETS,
+    Analysis,
+    AnalysisCreate,
+    AnalysisPage,
+    AnalysisScope,
+    AnalysisTrigger,
+)
+from a13n_service.runs.findings.tables import AnalysisRow, FindingRecurrenceRow, FindingRow
 from a13n_service.runs.inbox import Request, append_message, find_request
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.schemas import (
@@ -43,354 +47,310 @@ from a13n_service.runs.submit import validate_message
 from a13n_service.runs.tables import RunRow, SessionRow
 from a13n_service.runs.threads import new_thread
 from a13n_service.tenancy.access import workspace_scope
-from a13n_service.tenancy.authorize import Principal, execution_authority
+from a13n_service.tenancy.authorize import ExecutionAuthority, Principal, WorkspaceScope, execution_authority
 
 
-async def _finding_counts(session: AsyncSession, rows: Sequence[AnalysisRow]) -> dict[str, tuple[int, int]]:
+async def _finding_counts(session: AsyncSession, rows: Sequence[AnalysisRow]) -> dict[str, tuple[int, int, int]]:
     if not rows:
         return {}
+    ids = [row.id for row in rows]
     evidence = func.jsonb_array_elements(FindingRow.evidence).table_valued("value").lateral()
-    query = (
+    original = (
         select(
-            AnalysisRow.id,
-            func.count(distinct(FindingRow.id)),
-            func.count(distinct(type_coerce(evidence.c.value, JSONB)["trace_id"].astext)),
+            AnalysisRow.id.label("analysis_id"),
+            FindingRow.id.label("event_id"),
+            type_coerce(evidence.c.value, JSONB)["trace_id"].astext.label("trace_id"),
         )
         .select_from(FindingRow)
         .join(AnalysisRow, AnalysisRow.run_id == FindingRow.source_run_id)
         .join(evidence, true())
-        .where(
-            FindingRow.workspace_id == rows[0].workspace_id,
-            AnalysisRow.id.in_([row.id for row in rows]),
-        )
-        .group_by(AnalysisRow.id)
+        .where(FindingRow.workspace_id == rows[0].workspace_id, AnalysisRow.id.in_(ids))
     )
-    return {analysis_id: (findings, traces) for analysis_id, findings, traces in await session.execute(query)}
+    recurrences = select(
+        FindingRecurrenceRow.source_analysis_id, FindingRecurrenceRow.id, FindingRecurrenceRow.trace_id
+    ).where(FindingRecurrenceRow.source_analysis_id.in_(ids))
+    events = union_all(original, recurrences).subquery()
+    query = select(
+        events.c.analysis_id,
+        func.count(distinct(events.c.event_id)).filter(events.c.event_id.startswith("fnd_")),
+        func.count(distinct(events.c.event_id)).filter(events.c.event_id.startswith("frc_")),
+        func.count(distinct(events.c.trace_id)),
+    ).group_by(events.c.analysis_id)
+    return {key: (new, recurring, cited) for key, new, recurring, cited in await session.execute(query)}
 
 
-def _read_model(row: AnalysisRow, run: RunRow, counts: tuple[int, int]) -> Analysis:
-    return Analysis.model_validate(
-        {
-            **{
-                name: getattr(row, name)
-                for name in (
-                    "id",
-                    "agent_id",
-                    "run_id",
-                    "selection",
-                    "selected_traces",
-                    "selection_truncated",
-                    "read_trace_ids",
-                    "created_at",
-                )
-            },
-            "session_id": run.session_id,
-            "thread_id": run.thread_id,
-            "run_status": run.status,
-            "finding_count": counts[0],
-            "cited_trace_count": counts[1],
-        }
+def _read_model(row: AnalysisRow, run: RunRow, counts: tuple[int, int, int]) -> Analysis:
+    return Analysis(
+        id=row.id,
+        agent_id=row.agent_id,
+        run_id=run.id,
+        session_id=run.session_id,
+        thread_id=run.thread_id,
+        run_status=run.status,
+        scope=AnalysisScope.model_validate({k: v for k, v in row.selection.items() if k in AnalysisScope.model_fields}),
+        presets=row.selection.get("presets", list(DEFAULT_PRESETS)),
+        instructions=row.selection.get("instructions", ""),
+        trigger=cast(AnalysisTrigger, row.trigger or "manual"),  # Historical analyses are manual.
+        focus_after=row.focus_after,
+        focus_before=row.focus_before,
+        previous_analysis_id=row.previous_analysis_id,
+        auto_reopen=row.auto_reopen,
+        read_trace_ids=row.read_trace_ids,
+        finding_count=counts[0],
+        recurrence_count=counts[1],
+        cited_trace_count=counts[2],
+        created_at=row.created_at,
     )
 
 
-async def _view(session: AsyncSession, row: AnalysisRow) -> Analysis:
+async def view(session: AsyncSession, row: AnalysisRow) -> Analysis:
     run = await session.get_one(RunRow, row.run_id)
     counts = await _finding_counts(session, [row])
-    return _read_model(row, run, counts.get(row.id, (0, 0)))
+    return _read_model(row, run, counts.get(row.id, (0, 0, 0)))
 
 
-async def _candidate_roots(
-    runtime: Runtime, actor: Principal, workspace_id: str, body: AnalysisCreate, after: datetime, before: datetime
-) -> tuple[list[Span], bool]:
-    if body.trace_id:
-        return [await traces.get_trace(runtime.storage, runtime.traces, actor, workspace_id, body.trace_id)], False
-
-    # Each stream applies its scope at the provider before consuming the shared scan budget.
-    streams: deque[tuple[str | None, str | None, str | None]] = deque()
-    capped = False
-    if body.agent_id or body.session_ids:
-        async with short_session(runtime.storage) as session:
-            if body.agent_id:
-                # Agent scope caps unfiltered Runs before querying each Run's trace metadata.
-                run_ids = list(
-                    await session.scalars(
-                        select(RunRow.id)
-                        .where(
-                            RunRow.workspace_id == workspace_id,
-                            RunRow.agent_id == body.agent_id,
-                            RunRow.status.in_(("completed", "failed", "cancelled")),
-                            RunRow.created_at <= before,
-                            RunRow.sealed_at >= after,
-                        )
-                        .order_by(RunRow.created_at.desc(), RunRow.id.desc())
-                        .limit(101)
-                    )
-                )
-                capped = len(run_ids) > 100
-                streams.extend((None, run_id, None) for run_id in run_ids[:100])
-            else:
-                found = await session.scalar(
-                    select(func.count())
-                    .select_from(SessionRow)
-                    .where(SessionRow.workspace_id == workspace_id, SessionRow.id.in_(body.session_ids))
-                )
-                if found != len(body.session_ids):
-                    raise invalid("session_ids", "Unknown session in this workspace")
-                streams.extend((session_id, None, None) for session_id in body.session_ids)
-    else:
-        streams.append((None, None, None))
-
-    roots = []
-    # Bound provider fan-out as well as returned roots, even for empty pages.
-    budget = 100
-    while streams and budget:
-        limit = min(20, max(1, budget // len(streams)))
-        batch = [streams.popleft() for _ in range(min(4, len(streams), budget // limit))]
-        pages = await asyncio.gather(
-            *(
-                traces.list_traces(
-                    runtime.storage,
-                    runtime.traces,
-                    actor,
-                    workspace_id,
-                    session_id=session_id,
-                    run_id=run_id,
-                    thread_id=None,
-                    attributes=body.attribute,
-                    started_after=after,
-                    started_before=before,
-                    cursor=cursor,
-                    limit=limit,
-                )
-                for session_id, run_id, cursor in batch
-            )
+async def get_analysis(runtime: Runtime, actor: Principal, workspace_id: str, analysis_id: str) -> Analysis:
+    async with short_session(runtime.storage) as session:
+        scope = await workspace_scope(session, actor, workspace_id, "read")
+        row = await session.scalar(
+            select(AnalysisRow).where(AnalysisRow.workspace_id == scope.workspace_id, AnalysisRow.id == analysis_id)
         )
-        for (session_id, run_id, _), page in zip(batch, pages, strict=True):
-            roots.extend(page.items)
-            budget -= limit if page.next_cursor else max(1, len(page.items))
-            if page.next_cursor:
-                streams.append((session_id, run_id, page.next_cursor))
-    return roots, capped or bool(streams)
+        if row is None:
+            raise not_found("finding_analysis", analysis_id)
+        return await view(session, row)
+
+
+def request_digest(body: AnalysisCreate) -> str:
+    return hashlib.sha256(canonical_json(body.model_dump(mode="json"))).hexdigest()
+
+
+async def replay(
+    session: AsyncSession, scope: WorkspaceScope, actor: Principal, request_key: str, digest: str
+) -> AnalysisRow | None:
+    row = await session.scalar(
+        select(AnalysisRow).where(
+            AnalysisRow.workspace_id == scope.workspace_id,
+            AnalysisRow.created_by_id == actor.id,
+            AnalysisRow.request_key == request_key,
+        )
+    )
+    if row is not None and row.request_digest != digest:
+        raise conflict("request", request_key, "idempotency_key_reused")
+    return row
+
+
+async def validate_agent(session: AsyncSession, scope: WorkspaceScope, agent_id: str | None) -> None:
+    if agent_id is not None:
+        agent = await agents.resolve_agent(session, scope.workspace_id, agent_id)
+        if agent.preset_kind == "finding":
+            raise invalid("agent_id", "Finding Agent cannot analyze itself")
 
 
 async def start(
     runtime: Runtime, actor: Principal, workspace_id: str, body: AnalysisCreate, *, request_key: str
 ) -> tuple[Analysis, bool]:
-    digest = hashlib.sha256(canonical_json(body.model_dump(mode="json"))).hexdigest()
+    digest = request_digest(body)
     async with short_session(runtime.storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "run")
         await workspace_scope(session, actor, workspace_id, "write")
-        existing = await session.scalar(
-            select(AnalysisRow).where(
-                AnalysisRow.workspace_id == scope.workspace_id,
-                AnalysisRow.created_by_id == actor.id,
-                AnalysisRow.request_key == request_key,
-            )
-        )
+        existing = await replay(session, scope, actor, request_key, digest)
         if existing is not None:
-            if existing.request_digest != digest:
-                raise conflict("request", request_key, "idempotency_key_reused")
-            return await _view(session, existing), False
-        if body.agent_id is not None:
-            target = await agents.resolve_agent(session, scope.workspace_id, body.agent_id)
-            if target.preset_kind == "finding":
-                raise invalid("agent_id", "Finding Agent cannot analyze itself")
-    # Validate even when an Agent has no candidate Runs, before any provider I/O.
-    traces.parse_attribute_selectors(body.attribute)
-    before = body.started_before or datetime.now(UTC)
-    after = body.started_after or before - timedelta(days=1)
-    if body.session_ids and body.started_after is None:
-        after = before - traces.MAX_WINDOW
-    if not body.trace_id and not timedelta(0) < before - after <= traces.MAX_WINDOW:
-        raise invalid("started_after", "the window must end after it starts and span at most 31 days")
-    selected: list[SelectedTrace] = []
-    targets: dict[str, dict[str, str]] = {}
-    target_id = body.agent_id
-    priorities: dict[str, int] = {}
-    console = f"{runtime.settings.server.public_url.rstrip('/')}/workspace/{scope.workspace_id}"
-    roots, truncated = await _candidate_roots(runtime, actor, scope.workspace_id, body, after, before)
-    run_ids = [root.attributes.get("a13n.observation.metadata.service_run_id") for root in roots]
-    async with short_session(runtime.storage) as session:
-        await workspace_scope(session, actor, workspace_id, "run")
-        query = (
-            select(RunRow, AgentRow.name)
-            .join(AgentRow, RunRow.agent_id == AgentRow.id)
-            .where(
-                RunRow.workspace_id == scope.workspace_id,
-                AgentRow.preset_kind.is_distinct_from("finding"),
-                RunRow.sealed_at.is_not(None),
-                RunRow.status.in_(("completed", "failed", "cancelled")),
-                RunRow.id.in_([value for value in run_ids if isinstance(value, str)]),
-            )
-        )
-        if body.agent_id is not None:
-            query = query.where(RunRow.agent_id == body.agent_id)
+            return await view(session, existing), False
+        await validate_agent(session, scope, body.agent_id)
         if body.session_ids:
-            query = query.where(RunRow.session_id.in_(body.session_ids))
-        allowed = {
-            run.id: {
-                "agent_id": run.agent_id,
-                "agent_revision_id": run.agent_revision_id,
-                "agent_name": name,
-                "session_id": run.session_id,
-                "agent_url": f"{console}/agents/{run.agent_id}",
-                "run_url": f"{console}/sessions/{run.session_id}/threads/{run.thread_id}/runs/{run.id}?view=chat",
-                "status": run.status,
-            }
-            for run, name in await session.execute(query)
-        }
-    for root, run_id in zip(roots, run_ids, strict=True):
-        if (
-            isinstance(run_id, str)
-            and run_id in allowed
-            and root.ended_at is not None
-            and all(item.trace_id != root.trace_id for item in selected)
-        ):
-            selected.append(
-                SelectedTrace(
-                    trace_id=root.trace_id,
-                    run_id=run_id,
-                    session_id=allowed[run_id]["session_id"] if body.session_ids else None,
+            found = await session.scalar(
+                select(func.count())
+                .select_from(SessionRow)
+                .where(
+                    SessionRow.workspace_id == scope.workspace_id,
+                    SessionRow.id.in_(body.session_ids),
                 )
             )
-            targets[root.trace_id] = {
-                key: value for key, value in allowed[run_id].items() if key not in {"status", "session_id"}
-            } | {"trace_url": f"{console}/traces/{root.trace_id}"}
-            priorities[root.trace_id] = int(
-                ("execution" in body.presets or "recovery" in body.presets)
-                and (
-                    allowed[run_id]["status"] == "failed" or root.status == "error" or root.level in ("error", "fatal")
-                )
-            )
-            if body.trace_id:
-                target_id = allowed[run_id]["agent_id"]
-    selected.sort(key=lambda item: -priorities[item.trace_id])
-    if body.session_ids:
-        # Reserve the highest-ranked candidate of each represented session.
-        first = {}
-        for item in selected:
-            first.setdefault(item.session_id, item.trace_id)
-        selected.sort(key=lambda item: item.trace_id not in first.values())
-    truncated |= len(selected) > body.max_traces
-    selected = selected[: body.max_traces]
-    if not selected:
-        raise invalid(
-            "trace_id" if body.trace_id else "selection",
-            "no completed, queryable traces in the selected scope",
-        )
-    context = await findings.analysis_context(
-        runtime.storage,
-        actor,
-        workspace_id,
-        {(targets[item.trace_id]["agent_id"], targets[item.trace_id]["agent_revision_id"]) for item in selected},
-    )
-    analysis_id = new_object_id("fan")
-    task = AnalysisInput(
-        analysis_id=analysis_id,
-        attribute=body.attribute,
-        targets=[Target.model_validate({**item.model_dump(), **targets[item.trace_id]}) for item in selected],
-        presets={key: preset.RULES[key] for key in body.presets},
-        requirements=body.instructions,
-        selection_truncated=truncated,
-        feedback=context,
-    )
-    payload = MessagePayload(
-        content=(
-            TextPart(
-                type="text",
-                text="Review the analysis task below, inspect evidence, submit defensible Findings and summarize conclusions and limitations.",
-            ),
-            JsonPart(type="json", value=task.model_dump(mode="json")),
-        )
-    )
+            if found != len(body.session_ids):
+                raise invalid("session_ids", "Unknown session in this workspace")
+    traces.parse_attribute_selectors(body.attribute)
+    if runtime.traces is None:
+        raise ServiceError("unavailable", "Trace query is not configured", {"dependency": "trace"})
+    evidence_run_id = None
+    if body.trace_id is not None:
+        root = await traces.get_trace(runtime.storage, runtime.traces, actor, scope.workspace_id, body.trace_id)
+        reference = root.attributes.get("a13n.observation.metadata.service_run_id")
+        if root.ended_at is None or not isinstance(reference, str):
+            raise invalid("trace_id", "the trace must belong to a started, ended Run")
+        evidence_run_id = reference
+    else:
+        before = body.started_before or datetime.now(UTC)
+        after = body.started_after or before - (traces.MAX_WINDOW if body.session_ids else timedelta(days=1))
+        if not timedelta(0) < before - after <= traces.MAX_WINDOW:
+            raise invalid("started_after", "the window must end after it starts and span at most 31 days")
+        body = body.model_copy(update={"started_after": after, "started_before": before})
     try:
         async with transaction(runtime.storage) as session:
             scope = await workspace_scope(session, actor, workspace_id, "run")
             await workspace_scope(session, actor, workspace_id, "write")
             await advisory_lock(session, "finding_analysis", scope.workspace_id, actor.id, request_key)
-            existing = await session.scalar(
-                select(AnalysisRow).where(
-                    AnalysisRow.workspace_id == scope.workspace_id,
-                    AnalysisRow.created_by_id == actor.id,
-                    AnalysisRow.request_key == request_key,
-                )
-            )
+            existing = await replay(session, scope, actor, request_key, digest)
             if existing is not None:
-                if existing.request_digest != digest:
-                    raise conflict("request", request_key, "idempotency_key_reused")
-                return await _view(session, existing), False
-            if await find_request(session, scope.workspace_id, actor.id, request_key) is not None:
-                raise conflict("request", request_key, "idempotency_key_reused")
-            finder = await presets.prepare_in_session(
-                session,
-                actor,
-                scope,
-                kind="finding",
-                name=preset.NAME,
-                description=preset.DESCRIPTION,
-                configuration=preset.configuration,
-                preferred=(),
-                registry=runtime.registry,
-                plugins=runtime.plugins,
-            )
-            message = Message(
-                agent_id=finder.id,
-                agent_revision_id=finder.default_revision_id,
-                input=payload,
-                options=RunOptions(max_usage=UsageLimit(requests=40)),
-            )
-            owner = new_session(scope.organization_id, scope.workspace_id, actor.id)
-            owner.labels = {"a13n.finding": analysis_id}
-            session.add(owner)
-            thread = new_thread(owner, mcp_headers={})
-            session.add(thread)
-            await session.flush()
-            authority = execution_authority(actor, scope)
-            revision, overrides, options = await validate_message(
-                session, runtime, actor, scope, thread, message, authority=authority
-            )
-            entry = await append_message(
-                session,
-                thread,
-                message,
-                principal_id=actor.id,
-                authority=authority,
-                request=Request.of(request_key, "thread", scope.workspace_id, body),
-                control=runtime.settings.control,
-            )
-            await accept(
+                return await view(session, existing), False
+            if evidence_run_id is not None:
+                target_id = await session.scalar(
+                    select(RunRow.agent_id)
+                    .join(AgentRow, AgentRow.id == RunRow.agent_id)
+                    .where(
+                        RunRow.id == evidence_run_id,
+                        *listings.investigable_runs(scope.workspace_id, body.agent_id),
+                    )
+                )
+                if target_id is None:
+                    raise invalid("trace_id", "the trace must belong to a started, ended non-Finding Run in scope")
+                body = body.model_copy(update={"agent_id": target_id})
+            row = await admit(
                 session,
                 runtime,
-                thread,
-                explicit=Source.message(entry, "input", actor, revision, overrides, options=options),
+                actor,
+                scope,
+                body,
+                request_key,
+                digest,
+                execution_authority(actor, scope),
+                focus_after=body.started_after,
+                focus_before=body.started_before,
             )
-            if entry.assigned_run_id is None:
-                raise conflict("workspace", scope.workspace_id, "analysis_not_accepted")
-            row = AnalysisRow(
-                id=analysis_id,
-                organization_id=scope.organization_id,
-                workspace_id=scope.workspace_id,
-                agent_id=target_id,
-                run_id=entry.assigned_run_id,
-                request_key=request_key,
-                request_digest=digest,
-                selection=body.model_copy(
-                    update={"started_after": after, "started_before": before} if body.trace_id is None else {}
-                ).model_dump(mode="json"),
-                selected_traces=[item.model_dump(mode="json") for item in selected],
-                selection_truncated=truncated,
-                read_trace_ids=[],
-                created_by_id=actor.id,
-                updated_by_id=actor.id,
-            )
-            session.add(row)
-            audit_row(session, actor, row, "create")
-            await session.flush()
-            return await _view(session, row), True
+            return await view(session, row), True
     except IntegrityError as error:
         if violated_constraint(error) != "uq_inbox_entries_request":
             raise
         raise conflict("request", request_key, "idempotency_key_reused") from error
+
+
+async def _previous_success(session: AsyncSession, scope: WorkspaceScope, body: AnalysisCreate) -> AnalysisRow | None:
+    if body.trace_id is not None:
+        return None
+    # Same broad investigation scope, without the historical window bounds.
+    return await session.scalar(
+        select(AnalysisRow)
+        .join(RunRow, RunRow.id == AnalysisRow.run_id)
+        .where(
+            AnalysisRow.workspace_id == scope.workspace_id,
+            AnalysisRow.agent_id.is_not_distinct_from(body.agent_id),
+            AnalysisRow.selection["trace_id"].astext.is_(None),
+            RunRow.status == "completed",
+            func.coalesce(AnalysisRow.selection["session_ids"], type_coerce([], JSONB))
+            == type_coerce(body.session_ids, JSONB),
+            func.coalesce(AnalysisRow.selection["attribute"], type_coerce([], JSONB))
+            == type_coerce(body.attribute, JSONB),
+        )
+        .order_by(AnalysisRow.created_at.desc(), AnalysisRow.id.desc())
+        .limit(1)
+    )
+
+
+async def admit(
+    session: AsyncSession,
+    runtime: Runtime,
+    actor: Principal,
+    scope: WorkspaceScope,
+    body: AnalysisCreate,
+    request_key: str,
+    digest: str,
+    authority: ExecutionAuthority,
+    *,
+    trigger: AnalysisTrigger = "manual",
+    focus_after: datetime | None = None,
+    focus_before: datetime | None = None,
+    auto_reopen: bool = False,
+) -> AnalysisRow:
+    if await find_request(session, scope.workspace_id, actor.id, request_key) is not None:
+        raise conflict("request", request_key, "idempotency_key_reused")
+    analysis_id = new_object_id("fan")
+    previous = await _previous_success(session, scope, body)
+    task = AnalysisInput(
+        analysis_id=analysis_id,
+        scope=AnalysisScope.model_validate(
+            {k: v for k, v in body.model_dump().items() if k in AnalysisScope.model_fields}
+        ),
+        trigger=trigger,
+        focus_after=focus_after,
+        focus_before=focus_before,
+        previous_analysis_id=previous.id if previous else None,
+        previous_run_id=previous.run_id if previous else None,
+        previous_analysis_at=(previous.focus_before or previous.created_at) if previous else None,
+        trace_queryable_since=datetime.now(UTC) - traces.MAX_WINDOW,
+        presets={key: preset.RULES[key] for key in body.presets},
+        requirements=body.instructions,
+        auto_reopen=auto_reopen,
+    )
+    finder = await presets.prepare_in_session(
+        session,
+        actor,
+        scope,
+        kind="finding",
+        name=preset.NAME,
+        description=preset.DESCRIPTION,
+        configuration=preset.configuration,
+        preferred=(),
+        registry=runtime.registry,
+        plugins=runtime.plugins,
+    )
+    message = Message(
+        agent_id=finder.id,
+        agent_revision_id=finder.default_revision_id,
+        input=MessagePayload(
+            content=(
+                TextPart(
+                    type="text",
+                    text="Investigate the supplied scope. Verify trace evidence and report findings, recurrences and coverage limits.",
+                ),
+                JsonPart(type="json", value=task.model_dump(mode="json")),
+            )
+        ),
+        options=RunOptions(max_usage=UsageLimit(requests=100)),
+    )
+    owner = new_session(scope.organization_id, scope.workspace_id, actor.id)
+    owner.labels = {"a13n.finding": analysis_id}
+    session.add(owner)
+    thread = new_thread(owner, mcp_headers={})
+    session.add(thread)
+    await session.flush()
+    revision, overrides, options = await validate_message(
+        session, runtime, actor, scope, thread, message, authority=authority
+    )
+    entry = await append_message(
+        session,
+        thread,
+        message,
+        principal_id=actor.id,
+        authority=authority,
+        request=Request.of(request_key, "thread", scope.workspace_id, body),
+        control=runtime.settings.control,
+    )
+    await accept(
+        session, runtime, thread, explicit=Source.message(entry, "input", actor, revision, overrides, options=options)
+    )
+    if entry.assigned_run_id is None:
+        raise conflict("workspace", scope.workspace_id, "analysis_not_accepted")
+    row = AnalysisRow(
+        id=analysis_id,
+        organization_id=scope.organization_id,
+        workspace_id=scope.workspace_id,
+        agent_id=body.agent_id,
+        run_id=entry.assigned_run_id,
+        request_key=request_key,
+        request_digest=digest,
+        selection=body.model_dump(mode="json"),
+        trigger=trigger,
+        focus_after=focus_after,
+        focus_before=focus_before,
+        previous_analysis_id=task.previous_analysis_id,
+        auto_reopen=auto_reopen,
+        read_trace_ids=[],
+        created_by_id=actor.id,
+        updated_by_id=actor.id,
+    )
+    session.add(row)
+    audit_row(session, actor, row, "create")
+    await session.flush()
+    return row
 
 
 async def list_analyses(
@@ -408,14 +368,13 @@ async def list_analyses(
             cursor=cursor,
             newest_first=True,
         )
-        # Navigation and status come from Runs; evidence counts are aggregated for this bounded page.
         runs = {
             run.id: run
-            for run in (await session.scalars(select(RunRow).where(RunRow.id.in_([row.run_id for row in rows])))).all()
+            for run in await session.scalars(select(RunRow).where(RunRow.id.in_([row.run_id for row in rows])))
         }
         counts = await _finding_counts(session, rows)
         return AnalysisPage(
-            items=[_read_model(row, runs[row.run_id], counts.get(row.id, (0, 0))) for row in rows],
+            items=[_read_model(row, runs[row.run_id], counts.get(row.id, (0, 0, 0))) for row in rows],
             next_cursor=next_cursor,
         )
 
@@ -428,7 +387,10 @@ async def record_read(runtime: Runtime, actor: Principal, workspace_id: str, run
         scope = await workspace_scope(session, actor, workspace_id, "read")
         row = await session.scalar(
             select(AnalysisRow)
-            .where(AnalysisRow.workspace_id == scope.workspace_id, AnalysisRow.run_id == run_id)
+            .where(
+                AnalysisRow.workspace_id == scope.workspace_id,
+                AnalysisRow.run_id == run_id,
+            )
             .with_for_update()
         )
         if row is not None and trace_id not in row.read_trace_ids:

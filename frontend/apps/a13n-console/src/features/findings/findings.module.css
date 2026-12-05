@@ -472,10 +472,13 @@
   min-width: 0;
 }
 .historyTable [data-column="status"] {
-  width: 8rem;
+  width: min(8rem, 22%);
+}
+.historyTable [data-column="results"] {
+  width: min(11rem, 24%);
 }
 .historyTable [data-column="created"] {
-  width: 9rem;
+  width: min(9rem, 22%);
 }
 .rowTitle[aria-current] {
   text-decoration: underline;
@@ -604,9 +607,6 @@
   color: var(--a13n-text);
   text-decoration: underline;
 }
-.traceOrigin {
-  color: var(--a13n-secondary);
-}
 .traceRead {
   color: var(--a13n-tertiary);
   text-align: right;
@@ -626,9 +626,6 @@
     min-height: 0;
     padding: 8px 0;
   }
-  .traceOrigin {
-    grid-row: 2;
-  }
   .inspectorAction {
     justify-self: stretch;
   }
@@ -639,4 +636,50 @@
   .findingDetail [data-folded-rail="above"] > aside {
     order: 1;
   }
+}
+
+.automationBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding: 12px 16px;
+  border: 1px solid var(--a13n-border);
+  border-radius: var(--a13n-radius-group);
+}
+.automationMeta,
+.automationFields,
+.recurrence {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.automationLine,
+.automationActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.automationLine {
+  font-size: var(--a13n-text-sm);
+  color: var(--a13n-secondary);
+}
+.automationLine strong {
+  color: var(--a13n-foreground);
+  font-weight: 600;
+}
+.automationFields {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  gap: 16px;
+}
+.recurrence {
+  padding-block: 12px;
+}
+.recurrence + .recurrence {
+  border-top: 1px solid var(--a13n-border-soft);
 }

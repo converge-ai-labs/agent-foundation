@@ -52,6 +52,8 @@ from a13n_service.runs.schemas import (
     RunLabels,
     RunPage,
     RunQuery,
+    RunSummary,
+    RunSummaryQuery,
     RunView,
     SessionCreate,
     SessionPage,
@@ -494,6 +496,17 @@ async def list_runs(
     runtime: CurrentRuntime, workspace_id: WorkspaceId, actor: Actor, query: Annotated[RunQuery, Query()]
 ) -> RunPage:
     return await listings.list_runs(runtime.storage, actor, workspace_id, query)
+
+
+@router.get("/runs/summary", response_model=RunSummary, openapi_extra=platform_operation("execution", "read"))
+async def summarize_runs(
+    runtime: CurrentRuntime,
+    workspace_id: WorkspaceId,
+    actor: Actor,
+    query: Annotated[RunSummaryQuery, Query()],
+) -> RunSummary:
+    """Summarize started, ended non-Finding Runs by Agent revision in a seal-time window."""
+    return await listings.summarize_runs(runtime.storage, actor, workspace_id, query)
 
 
 @router.get(

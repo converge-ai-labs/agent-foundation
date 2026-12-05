@@ -13,7 +13,6 @@ from a13n_service.infra.telemetry import correlation_attributes
 from a13n_service.providers.traces import SpanPage
 from a13n_service.runs.claim import claim
 from a13n_service.runs.findings import analysis, preset
-from a13n_service.runs.findings import service as findings
 from a13n_service.runs.findings.schemas import AnalysisCreate
 from a13n_service.runs.seal import release_attempt
 from a13n_service.runs.tool_executions.store import Store
@@ -263,42 +262,44 @@ async def test_finder_reads_recovered_run_and_retained_tool_result(service, scri
         assert "dispatched" in result["fragment"]["text"]
 
 
-async def test_finder_discovers_related_trace_and_reads_omitted_feedback(
-    service, scripted_model, runs_kit, trace_backend, analyst_tools, monkeypatch
+async def test_finder_discovers_related_trace_reads_live_feedback_and_records_recurrence(
+    service, scripted_model, runs_kit, trace_backend, analyst_tools
 ):
     await runs_kit.pause_sweeps(service)
     agent, run = await target(service, scripted_model, runs_kit)
     await scripted_model.request()
-    prior = await reviewed(service, runs_kit, finding(agent, run))
-    monkeypatch.setattr(findings, "CONTEXT_ITEMS", 0)
-    attributes = correlation_attributes(service.tenant.organization_id, service.tenant.workspace_id, run_id=run["id"])
+    prior = await reviewed(service, runs_kit, finding(agent, run), assessment="confirmed")
+    scripted_model.say("The same failure recurred.")
+    later = (await runs_kit.start_thread(service, agent, "repeat the same problem"))["run"]
+    await (await runs_kit.attempt(service))
+    await scripted_model.request()
+    attributes = correlation_attributes(service.tenant.organization_id, service.tenant.workspace_id, run_id=later["id"])
     now = datetime.now(UTC)
-
-    def root(trace_id):
-        return {
-            **langfuse_row("b" * 16, {"attributes": attributes}, trace_id=trace_id),
-            "startTime": (now - timedelta(seconds=5)).isoformat(),
-            "endTime": now.isoformat(),
-        }
-
-    selected, related = root(TRACE), root("c" * 32)
+    related = {
+        **langfuse_row("b" * 16, {"attributes": attributes}, trace_id="c" * 32),
+        "startTime": (now - timedelta(seconds=5)).isoformat(),
+        "endTime": now.isoformat(),
+    }
     runtime = replace(service.runtime, traces=trace_backend.langfuse())
     service.app.state.runtime = runtime
-    trace_backend.answer(roots_page(selected))
     created, _ = await analysis.start(
-        runtime, actor(service), service.tenant.workspace_id, AnalysisCreate(trace_id=TRACE), request_key="related"
+        runtime,
+        actor(service),
+        service.tenant.workspace_id,
+        AnalysisCreate(agent_id=agent["id"]),
+        request_key="related",
     )
-    assert [item.trace_id for item in created.selected_traces] == [TRACE]
-    assert json.loads(await analysis_input(service, created.run_id))["feedback"] == {"items": [], "truncated": True}
+    task = json.loads(await analysis_input(service, created.run_id))
+    assert task["scope"]["agent_id"] == agent["id"] and "feedback" not in task
     async with analyst_tools(runtime, created) as call:
-        trace_backend.answer(roots_page(selected, related))
-        listed = await call("list_traces", {"run_id": run["id"]}, "list")
-        assert {item["trace_id"] for item in listed["items"]} == {TRACE, related["traceId"]}
+        trace_backend.answer(roots_page(related))
+        listed = await call("list_traces", {"run_id": later["id"]}, "list")
+        assert [item["trace_id"] for item in listed["items"]] == [related["traceId"]]
         trace_backend.answer(roots_page(related), metrics_page())
         ranked = await call(
             "search_traces",
             {
-                "run_id": run["id"],
+                "run_id": later["id"],
                 "started_after": (now - timedelta(hours=1)).isoformat(),
                 "started_before": now.isoformat(),
                 "order_by": "duration",
@@ -311,14 +312,27 @@ async def test_finder_discovers_related_trace_and_reads_omitted_feedback(
         (match,) = history["items"]
         assert match["agent_revision_id"] == run["agent_revision_id"]
         feedback = await call("get_finding", {"finding_id": match["id"]}, "review")
-        assert feedback["closed"] and feedback["assessment"] == "false_positive"
+        assert feedback["closed"] and feedback["assessment"] == "confirmed"
         assert feedback["assessment_note"] == prior["assessment_note"]
-        path = "/api/v1/finding-analyses"
-        assert (await service.client.get(path)).json()["items"][0]["read_trace_ids"] == []
+        path = f"/api/v1/finding-analyses/{created.id}"
+        assert (await service.client.get(path)).json()["read_trace_ids"] == []
         trace_backend.answer(roots_page(related))
         detail = await call("get_trace", {"trace_id": discovered}, "read")
         assert detail["summary"]["trace_id"] == discovered
-        assert (await service.client.get(path)).json()["items"][0]["read_trace_ids"] == [discovered]
+        trace_backend.answer(roots_page(related))
+        args = {
+            "finding_id": prior["id"],
+            "evidence": {"run_id": later["id"], "trace_id": discovered},
+            "note": "Verified the same failure on another Run.",
+        }
+        recorded = await call("record_finding_recurrence", args, "record")
+        assert recorded["created"] and not recorded["reopened"]
+        assert recorded["recurrence"]["source_analysis_id"] == created.id
+        assert recorded["recurrence"]["evidence"]["run_id"] == later["id"]
+        replay = await call("record_finding_recurrence", args, "replay")
+        assert not replay["created"] and replay["recurrence"] == recorded["recurrence"]
+        result = (await service.client.get(path)).json()
+        assert result["read_trace_ids"] == [discovered] and result["recurrence_count"] == 1
 
 
 async def test_native_submission_binds_read_trace_to_its_actual_run_and_replays_without_backend(

@@ -20,6 +20,7 @@ const http = vi.hoisted(() => ({
   GET: vi.fn(),
   POST: vi.fn(),
   PATCH: vi.fn(),
+  PUT: vi.fn(),
 }));
 const composer = vi.hoisted(() => ({ start: vi.fn() }));
 const backend = vi.hoisted(() => ({ type: null as null | "logfire" }));
@@ -74,22 +75,47 @@ beforeEach(() => {
   backend.type = null;
   access.permissions = ["read", "run", "write"];
   http.GET.mockImplementation(async (path: string) => ({
+    response: new Response(null, { headers: { ETag: '"ws_test:0"' } }),
     data:
-      path === "/api/v1/findings/{finding_id}"
-        ? finding
-        : path === "/api/v1/agents/{agent_id}/revisions/{revision_id}"
-          ? { id: "apr_cited", number: 3 }
-          : path === "/api/v1/runs/{run_id}"
-            ? { session_id: "sess_target", thread_id: "thread_target" }
-            : {
-                items:
-                  path === "/api/v1/agents"
-                    ? [{ id: "ap_target", name: "Research", preset_kind: null }]
-                    : path === "/api/v1/models"
-                      ? [{ key: "test", name: "Fixture model", enabled: true }]
-                      : [],
-                next_cursor: null,
-              },
+      path === "/api/v1/finding-automation"
+        ? {
+            id: "ws_test",
+            version: 0,
+            enabled: false,
+            auto_reopen: true,
+            presets: ["execution", "recovery", "answer"],
+          }
+        : path === "/api/v1/finding-automation/status"
+          ? { next_due_at: null, last_analysis: null }
+          : path === "/api/v1/finding-analyses/{analysis_id}"
+            ? null
+            : path === "/api/v1/findings/{finding_id}"
+              ? finding
+              : path === "/api/v1/agents/{agent_id}/revisions/{revision_id}"
+                ? { id: "apr_cited", number: 3 }
+                : path === "/api/v1/runs/{run_id}"
+                  ? { session_id: "sess_target", thread_id: "thread_target" }
+                  : {
+                      items:
+                        path === "/api/v1/agents"
+                          ? [
+                              {
+                                id: "ap_target",
+                                name: "Research",
+                                preset_kind: null,
+                              },
+                            ]
+                          : path === "/api/v1/models"
+                            ? [
+                                {
+                                  key: "test",
+                                  name: "Fixture model",
+                                  enabled: true,
+                                },
+                              ]
+                            : [],
+                      next_cursor: null,
+                    },
   }));
 });
 afterEach(() => {
@@ -179,6 +205,17 @@ it("submits selected rules and a bounded scope through the managed preset and or
     screen.queryByRole("combobox", { name: "Agent to analyze" }),
   ).toBeNull();
   await user.click(screen.getByRole("checkbox", { name: /Answer quality/ }));
+  expect(
+    screen.queryByRole("textbox", { name: "Trace attributes" }),
+  ).toBeNull();
+  const disclosure = screen.getByRole("button", {
+    name: "Trace attributes (optional)",
+  });
+  await user.click(disclosure);
+  const selectors = screen.getByRole("textbox", { name: "Trace attributes" });
+  expect(selectors.getAttribute("placeholder")).toBe("order.id:123");
+  fireEvent.change(selectors, { target: { value: "order.id:123" } });
+  await user.click(disclosure);
   fireEvent.change(
     screen.getByRole("textbox", { name: "Requirements for this analysis" }),
     { target: { value: "Check unsupported success claims." } },
@@ -195,9 +232,9 @@ it("submits selected rules and a bounded scope through the managed preset and or
       "/api/v1/finding-analyses",
       expect.objectContaining({
         body: expect.objectContaining({
-          max_traces: 10,
           presets: ["execution", "recovery"],
           instructions: "Check unsupported success claims.",
+          attribute: ["order.id:123"],
         }),
         params: { header: { "Idempotency-Key": expect.any(String) } },
       }),
@@ -235,7 +272,6 @@ it("analyzes a trace-page selection without choosing an agent", async () => {
       expect.objectContaining({
         body: expect.objectContaining({
           trace_id: "a".repeat(32),
-          max_traces: 1,
           started_after: undefined,
           started_before: undefined,
         }),
@@ -331,43 +367,40 @@ it("keeps an unreadable cited run as a quiet note and retries only transient fai
 
 it("switches collections without stacking tables and preserves analysis evidence in row details", async () => {
   const original = http.GET.getMockImplementation()!;
+  const inspected = {
+    ...analysis,
+    id: "fan_test",
+    trigger: "scheduled",
+    previous_analysis_id: "fan_previous",
+    scope: { attribute: ["order.id:123", "deployment:production"] },
+    instructions: "Check unsupported success claims.",
+    read_trace_ids: ["a".repeat(32), "c".repeat(32)],
+    finding_count: 3,
+    cited_trace_count: 1,
+    recurrence_count: 2,
+  };
   http.GET.mockImplementation(async (path: string, ...args: unknown[]) =>
     path === "/api/v1/finding-analyses"
-      ? {
-          data: {
-            items: [
-              {
-                id: "fan_test",
-                agent_id: null,
-                session_id: "sess_analysis",
-                thread_id: "thread_analysis",
-                run_id: "run_analysis",
-                run_status: "completed",
-                selection: {
-                  instructions: "Check unsupported success claims.",
-                  attribute: ["order.id:123", "deployment:production"],
-                },
-                selected_traces: [
-                  { trace_id: "a".repeat(32), run_id: "run_a" },
-                  { trace_id: "b".repeat(32), run_id: "run_b" },
-                ],
-                read_trace_ids: ["a".repeat(32), "c".repeat(32)],
-                finding_count: 3,
-                cited_trace_count: 1,
-                selection_truncated: true,
-                created_at: "2026-10-09T10:00:00Z",
-              },
-            ],
-            next_cursor: null,
-          },
-        }
-      : original(path, ...args),
+      ? { data: { items: [inspected], next_cursor: null } }
+      : path === "/api/v1/finding-analyses/{analysis_id}"
+        ? {
+            data:
+              (args[0] as { params: { path: { analysis_id: string } } }).params
+                .path.analysis_id === "fan_previous"
+                ? { ...analysis, id: "fan_previous", run_id: "run_previous" }
+                : inspected,
+          }
+        : original(path, ...args),
   );
   const user = mount();
   await screen.findByText("No findings in this view");
   expect(screen.queryByRole("table", { name: "Analysis history" })).toBeNull();
   await user.click(screen.getByRole("tab", { name: "Analysis history" }));
-  await screen.findByRole("table", { name: "Analysis history" });
+  const table = await screen.findByRole("table", { name: "Analysis history" });
+  expect(
+    within(table).getByRole("columnheader", { name: "Results" }),
+  ).toBeTruthy();
+  expect(within(table).getByText("3 findings · 2 recurrences")).toBeTruthy();
   expect(screen.queryByText("No findings in this view")).toBeNull();
   expect(screen.queryByText(/Coverage not reported/)).toBeNull();
   expect(screen.queryByRole("link", { name: "Open analysis run" })).toBeNull();
@@ -382,15 +415,15 @@ it("switches collections without stacking tables and preserves analysis evidence
   expect(fact("Scope")).toBe("Workspace traces");
   expect(fact("Attributes")).toContain("order.id:123");
   expect(fact("Attributes")).toContain("deployment:production");
-  expect(fact("Selected")).toBe("2");
+  expect(fact("Trigger")).toBe("Scheduled");
+  expect(fact("Recurrences")).toBe("2");
   expect(fact("trace.read")).toBe("2");
   expect(fact("Cited")).toBe("1");
-  expect(fact("Findings")).toBe("3");
+  expect(fact("New findings")).toBe("3");
   expect(
     within(details).getByText("Check unsupported success claims."),
   ).toBeTruthy();
   expect(screen.queryByText(/Coverage not reported/)).toBeNull();
-  expect(screen.getByText(/Trace limit reached/)).toBeTruthy();
   expect(
     screen
       .getByRole("link", { name: "Open analysis run" })
@@ -404,12 +437,21 @@ it("switches collections without stacking tables and preserves analysis evidence
   expect(
     screen.getByRole("link", { name: "a".repeat(32) }).getAttribute("href"),
   ).toBe("/workspace/ws_test/traces/" + "a".repeat(32));
-  // Selection, successful reads and analyst-discovered reads stay distinct.
+  // A read trace links to the trace browser and reports its read status.
   const row = (trace: string) =>
     screen.getByRole("link", { name: trace }).closest("li")!.textContent;
-  expect(row("a".repeat(32))).toMatch(/Selected.*trace\.read/);
-  expect(row("b".repeat(32))).toMatch(/Selected.*Not read/);
-  expect(row("c".repeat(32))).toMatch(/Found by analyst.*trace\.read/);
+  expect(row("a".repeat(32))).toMatch(/trace\.read/);
+  expect(row("c".repeat(32))).toMatch(/trace\.read/);
+  await user.click(
+    within(details).getByRole("link", { name: "Previous analysis" }),
+  );
+  await waitFor(() =>
+    expect(
+      screen
+        .getByRole("link", { name: "Open analysis run" })
+        .getAttribute("href"),
+    ).toContain("/runs/run_previous"),
+  );
   await user.keyboard("{Escape}");
   await waitFor(() =>
     expect(
@@ -685,12 +727,13 @@ it("observes analysis progress on the initial Findings tab and refreshes partial
                 thread_id: "thread_analysis",
                 run_id: "run_analysis",
                 run_status: count ? "failed" : "running",
-                selection: {},
-                selected_traces: [],
+                scope: {},
+                trigger: "manual",
+                presets: ["execution"],
                 read_trace_ids: [],
                 finding_count: count,
                 cited_trace_count: count,
-                selection_truncated: false,
+                recurrence_count: 0,
                 created_at: "2026-10-09T10:00:00Z",
               },
             ],
@@ -741,38 +784,30 @@ const analysis = {
   thread_id: "thread_analysis",
   run_id: "run_analysis",
   run_status: "completed",
-  selection: {},
-  selected_traces: [],
+  scope: {},
+  trigger: "manual",
+  presets: ["execution"],
   read_trace_ids: [],
   finding_count: 0,
   cited_trace_count: 0,
-  selection_truncated: false,
+  recurrence_count: 0,
   created_at: "2026-10-09T10:00:00Z",
 };
 
 it("resolves an analysis deep link beyond the first history page", async () => {
   const original = http.GET.getMockImplementation()!;
   http.GET.mockImplementation(async (path, options) =>
-    path === "/api/v1/finding-analyses"
-      ? {
-          data: {
-            items: [
-              options.params.query.cursor
-                ? { ...analysis, id: "fan_older", run_id: "run_older" }
-                : analysis,
-            ],
-            next_cursor: options.params.query.cursor ? null : "older",
-          },
-        }
+    path === "/api/v1/finding-analyses/{analysis_id}"
+      ? { data: { ...analysis, id: "fan_older", run_id: "run_older" } }
       : original(path, options),
   );
   mount("/workspace/ws_test/findings?tab=history&analysis=fan_older");
   const link = await screen.findByRole("link", { name: "Open analysis run" });
   expect(link.getAttribute("href")).toContain("/runs/run_older");
   expect(http.GET).toHaveBeenCalledWith(
-    "/api/v1/finding-analyses",
+    "/api/v1/finding-analyses/{analysis_id}",
     expect.objectContaining({
-      params: { query: { limit: 100, cursor: "older" } },
+      params: { path: { analysis_id: "fan_older" } },
     }),
   );
 });
@@ -795,7 +830,9 @@ it("opens a new analysis while the history table remains on its second page", as
             next_cursor: options.params.query.cursor ? null : "older",
           },
         }
-      : original(path, options),
+      : path === "/api/v1/finding-analyses/{analysis_id}"
+        ? { data: { ...analysis, id: "fan_new", run_id: "run_new" } }
+        : original(path, options),
   );
   http.POST.mockImplementation(async () => {
     created = true;
@@ -820,4 +857,145 @@ it("shows a missing deep-linked analysis explicitly and lets the inspector close
   await screen.findByText("Analysis not found");
   await user.click(screen.getByRole("button", { name: "Close" }));
   await waitFor(() => expect(screen.queryByRole("complementary")).toBeNull());
+});
+
+it("configures automatic analysis with a policy ETag and reports a quiet Run now", async () => {
+  const config = {
+    id: "ws_test",
+    version: 1,
+    enabled: true,
+    cadence_seconds: 86400,
+    auto_reopen: true,
+    presets: ["execution", "recovery", "answer"],
+  };
+  http.PUT.mockResolvedValue({
+    data: config,
+    response: new Response(null, { headers: { ETag: '"ws_test:1"' } }),
+  });
+  http.POST.mockResolvedValue({
+    data: { outcome: "no_new_runs", analysis: null },
+  });
+  const user = mount();
+  const bar = await screen.findByRole("region", { name: "Automatic analysis" });
+  const configure = await within(bar).findByRole("button", {
+    name: "Configure",
+  });
+  expect(within(bar).queryByRole("button", { name: "Run now" })).toBeNull();
+  await user.click(configure);
+  const modal = await screen.findByRole("dialog", {
+    name: "Configure automatic analysis",
+  });
+  await user.click(
+    within(modal).getByRole("checkbox", { name: "Enable automatic analysis" }),
+  );
+  await user.click(within(modal).getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(http.PUT).toHaveBeenCalledWith(
+      "/api/v1/finding-automation",
+      expect.objectContaining({
+        body: expect.objectContaining({ enabled: true, auto_reopen: true }),
+        params: { header: { "If-Match": '"ws_test:0"' } },
+      }),
+    ),
+  );
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("dialog", { name: "Configure automatic analysis" }),
+    ).toBeNull(),
+  );
+  await user.click(within(bar).getByRole("button", { name: "Run now" }));
+  await within(bar).findByText("No new runs to analyze");
+  expect(http.POST).toHaveBeenCalledWith(
+    "/api/v1/finding-automation/run",
+    expect.objectContaining({
+      params: { header: { "Idempotency-Key": expect.any(String) } },
+    }),
+  );
+});
+
+it("shows coverage without repeating a stale admission beside a completed analysis", async () => {
+  const original = http.GET.getMockImplementation()!;
+  http.GET.mockImplementation(async (path, options) => {
+    if (path === "/api/v1/finding-automation") {
+      return {
+        response: new Response(null, { headers: { ETag: '"ws_test:1"' } }),
+        data: {
+          id: "ws_test",
+          version: 1,
+          enabled: true,
+          cadence_seconds: 86400,
+        },
+      };
+    }
+    if (path === "/api/v1/finding-automation/status") {
+      return {
+        data: {
+          watermark: "2026-10-09T11:00:00Z",
+          last_analysis: analysis,
+          last_dispatch_outcome: "admitted",
+        },
+      };
+    }
+    return original(path, options);
+  });
+  mount();
+  const bar = await screen.findByRole("region", { name: "Automatic analysis" });
+  await within(bar).findByRole("link", {
+    name: "Latest analysis run: Completed",
+  });
+  expect(within(bar).getByText(/Last covered/)).toBeTruthy();
+  expect(within(bar).queryByText("Analysis started")).toBeNull();
+});
+
+it("omits the recurrences section when the query returns no evidence", async () => {
+  const original = http.GET.getMockImplementation()!;
+  const getRecurrences = vi.fn(() => ({
+    data: { items: [], next_cursor: null },
+  }));
+  http.GET.mockImplementation(async (path, options) =>
+    path === "/api/v1/findings/{finding_id}/recurrences"
+      ? getRecurrences()
+      : original(path, options),
+  );
+  mount("/workspace/ws_test/findings/fnd_test");
+  await waitFor(() => expect(getRecurrences).toHaveBeenCalled());
+  expect(screen.queryByRole("heading", { name: "Recurrences" })).toBeNull();
+});
+
+it("keeps recurrence evidence and original review separate on a finding", async () => {
+  const original = http.GET.getMockImplementation()!;
+  const trace = "c".repeat(32);
+  http.GET.mockImplementation(async (path, options) =>
+    path === "/api/v1/findings/{finding_id}/recurrences"
+      ? {
+          data: {
+            items: [
+              {
+                id: "frc_test",
+                source_analysis_id: "fan_recur",
+                reopened: true,
+                note: "Failure recurred",
+                evidence: { run_id: "run_new", trace_id: trace },
+                created_at: "2026-10-09T11:00:00Z",
+              },
+            ],
+            next_cursor: null,
+          },
+        }
+      : original(path, options),
+  );
+  mount("/workspace/ws_test/findings/fnd_test");
+  await screen.findByText("Automatically reopened");
+  expect(
+    screen.getByText("The tool could not complete the task."),
+  ).toBeTruthy();
+  expect(screen.getByText("Failure recurred")).toBeTruthy();
+  expect(
+    screen.getByRole("link", { name: "Source analysis" }).getAttribute("href"),
+  ).toContain("analysis=fan_recur");
+  expect(
+    screen
+      .getAllByRole("link", { name: "Trace 1" })
+      .map((link) => link.getAttribute("href")),
+  ).toContain(`/workspace/ws_test/traces/${trace}`);
 });
