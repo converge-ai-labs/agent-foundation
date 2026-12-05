@@ -453,6 +453,50 @@ jobs:
           path: frontend/apps/a13n-harness-ui/test-results/*.xml
           retention-days: 7
 
+  webui-checks:
+    name: WebUI checks
+    needs: changes
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.distribution == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+          cache-suffix: py3.13-ui
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: frontend/package.json
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install WebUI dependencies
+        run: pnpm --dir frontend install --frozen-lockfile
+
+      - name: Check WebUI
+        run: |
+          pnpm --dir frontend exec prettier --check apps/a13n-harness-ui
+          pnpm --dir frontend --filter a13n-harness-ui-webui run check
+
   distribution:
     name: UI distribution
     needs: changes
@@ -499,11 +543,6 @@ jobs:
       - name: Install WebUI dependencies
         run: pnpm --dir frontend install --frozen-lockfile
 
-      - name: Check WebUI
-        run: |
-          pnpm --dir frontend exec prettier --check apps/a13n-harness-ui
-          pnpm --dir frontend --filter a13n-harness-ui-webui run check
-
       - name: Build WebUI assets
         run: pnpm --dir frontend --filter a13n-harness-ui-webui run build
 
@@ -541,7 +580,7 @@ jobs:
 
   linux:
     name: UI (Linux)
-    needs: [changes, checks, tests, frontend, webui, distribution]
+    needs: [changes, checks, tests, frontend, webui, webui-checks, distribution]
     if: >-
       always() &&
       (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
@@ -554,15 +593,17 @@ jobs:
           TESTS_RESULT: ${{ needs.tests.result }}
           FRONTEND_RESULT: ${{ needs.frontend.result }}
           DISTRIBUTION_RESULT: ${{ needs.distribution.result }}
+          WEBUI_CHECKS_RESULT: ${{ needs.webui-checks.result }}
           WEBUI_RESULT: ${{ needs.webui.result }}
           CHECKS_SELECTED: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.tests == 'true' }}
           TESTS_SELECTED: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.tests == 'true' }}
           FRONTEND_SELECTED: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.frontend == 'true' }}
           DISTRIBUTION_SELECTED: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.distribution == 'true' }}
+          WEBUI_CHECKS_SELECTED: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.distribution == 'true' }}
           WEBUI_SELECTED: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.distribution == 'true' }}
         run: |
           test "$CHANGES_RESULT" = success
-          for component in CHECKS TESTS FRONTEND WEBUI DISTRIBUTION; do
+          for component in CHECKS TESTS FRONTEND WEBUI WEBUI_CHECKS DISTRIBUTION; do
             selected="${component}_SELECTED"
             result="${component}_RESULT"
             expected=skipped

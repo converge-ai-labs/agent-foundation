@@ -28,6 +28,31 @@ def _load_filters(workflow_rel: str) -> dict[str, list[str]]:
     return yaml.safe_load(step["with"]["filters"])
 
 
+def _image_workflow_matches(workflow: dict, paths: list[str], event: str) -> bool:
+    def selected(path: str) -> bool:
+        include = False
+        for pattern in workflow[True][event]["paths"]:
+            if Path(path).full_match(pattern.removeprefix("!")):
+                include = not pattern.startswith("!")
+        return include
+
+    return any(selected(path) for path in paths)
+
+
+def _frontend_image_matches(workflow: dict, paths: list[str]) -> bool:
+    step = next(step for step in workflow["jobs"]["changes"]["steps"] if step.get("id") == "frontend-image")
+    assert step["with"]["predicate-quantifier"] == "every"
+    patterns = yaml.safe_load(step["with"]["filters"])["service"]
+
+    def satisfies(path: str, pattern: str) -> bool:
+        excluded = pattern.startswith("!")
+        prefix, values = pattern.removeprefix("!").split("{", 1)
+        choices, suffix = values.split("}", 1)
+        return any(Path(path).full_match(prefix + choice + suffix) for choice in choices.split(",")) != excluded
+
+    return any(all(satisfies(path, pattern) for pattern in patterns) for path in paths)
+
+
 @functools.lru_cache(maxsize=1)
 def _has_docker_compose() -> bool:
     if shutil.which("docker") is None:
@@ -493,6 +518,7 @@ def test_package_tests_do_not_trigger_images(package: str, suffix: str, workflow
         ("frontend/apps/a13n-harness-ui/src/shell/workbench.tsx", set()),
         ("frontend/packages/a13n-ui/src/components/button.tsx", {"service"}),
         ("frontend/pnpm-lock.yaml", {"service"}),
+        ("frontend/patches/some-package.patch", {"service"}),
         ("frontend/tsconfig.base.json", {"service"}),
         ("docs/a13n-harness-ui/configuration.md", set()),
         ("docs/a13n-harness-ui/meta.json", set()),
@@ -511,6 +537,7 @@ def test_package_tests_do_not_trigger_images(package: str, suffix: str, workflow
         ("uv.lock", {"service"}),
         ("frontend/apps/a13n-console/src/app.tsx", {"service"}),
         ("proto/a13n-service/openapi.json", {"service"}),
+        ("scripts/export-a13n-service-openapi.py", {"service"}),
         ("frontend/apps/a13n-docs/index.md", set()),
     ],
 )
@@ -520,8 +547,47 @@ def test_development_images_retain_real_build_inputs(path: str, expected: set[st
     filters = _load_filters(rel)
     assert all(not pattern.startswith("!") for patterns in filters.values() for pattern in patterns)
     actual = {name for name, patterns in filters.items() if any(Path(path).full_match(pattern) for pattern in patterns)}
+    if _frontend_image_matches(workflow, [path]):
+        actual.add("service")
     assert actual == expected
-    assert any(Path(path).full_match(pattern) for pattern in workflow[True]["push"]["paths"]) == bool(expected)
+    assert _image_workflow_matches(workflow, [path], "push") == bool(expected)
+
+
+@pytest.mark.parametrize(
+    "test_path",
+    [
+        "frontend/apps/a13n-console/src/routes/view.test.tsx",
+        "frontend/apps/a13n-console/src/tests/fixtures/settings.json",
+        "frontend/apps/a13n-console/test-durations.json",
+        "frontend/packages/a13n-ui/src/button.spec.tsx",
+        "frontend/packages/a13n-ui/src/tests/fixtures/data.json",
+        "frontend/packages/a13n-ui/test-durations.json",
+        "crates/a13n-envd/tests/test_daemon.rs",
+        "packages/a13n-service/tests/fixtures/settings.json",
+        "packages/a13n-harness/tests/test_runtime.py",
+    ],
+)
+@pytest.mark.parametrize(
+    "rel,event,filter_id,selection",
+    [
+        ("images.yml", "push", "filter", "service"),
+        ("ci-a13n-service-e2e.yml", "pull_request", "paths", "deploy"),
+        ("ci-a13n-service-e2e.yml", "push", "paths", "deploy"),
+    ],
+)
+def test_test_only_edits_do_not_select_images_but_mixed_edits_do(test_path, rel, event, filter_id, selection):
+    workflow = _load_yaml(f".github/workflows/{rel}")
+    steps = workflow["jobs"]["changes"]["steps"]
+    filters = yaml.safe_load(next(step for step in steps if step.get("id") == filter_id)["with"]["filters"])
+    assert not any(Path(test_path).full_match(pattern) for patterns in filters.values() for pattern in patterns)
+    assert not _frontend_image_matches(workflow, [test_path])
+    assert not _image_workflow_matches(workflow, [test_path], event)
+    mixed = [test_path, "frontend/apps/a13n-console/src/routes/view.tsx"]
+    assert _frontend_image_matches(workflow, mixed)
+    assert _image_workflow_matches(workflow, mixed, event)
+    source = "packages/a13n-service/a13n_service/providers/environment/desktop_guest.py"
+    assert any(Path(source).full_match(pattern) for pattern in filters[selection])
+    assert _image_workflow_matches(workflow, [test_path, source], event)
 
 
 @pytest.mark.parametrize(
@@ -752,8 +818,19 @@ def test_shared_sandbox_binary_is_source_keyed_and_required_by_ci_consumers():
     steps = workflow["jobs"]["build"]["steps"]
     cache = next(step for step in steps if step.get("id") == "binary")
     assert "restore-keys" not in cache["with"]
-    for source in (path, "Cargo.toml", "Cargo.lock", "crates/a13n-envd/**"):
+    for source in (
+        path,
+        "Cargo.toml",
+        "Cargo.lock",
+        "crates/a13n-envd/Cargo.toml",
+        "crates/a13n-envd/build.rs",
+        "crates/a13n-envd/build_support/**",
+        "crates/a13n-envd/src/**",
+        "crates/a13n-envd/protocol/**",
+    ):
         assert source in cache["with"]["key"]
+    assert "crates/a13n-envd/tests" not in cache["with"]["key"]
+    assert "crates/a13n-envd/**" not in cache["with"]["key"]
     build = next(step for step in steps if "cargo build" in step.get("run", ""))
     assert "--release --locked" in build["run"]
     assert '--no-default-features --features "$features"' in build["run"]

@@ -350,20 +350,29 @@ eip-verify: ## Verify checked EIP artifacts without modifying the repository
 	@uv run --locked --package a13n-workspace python -m scripts.eip_codegen verify
 	@uv run --locked --package a13n-workspace python -m pytest $(EIP_GENERATOR_TESTS)
 
-.PHONY: eip-integration-test
-eip-integration-test: ## Run EIP native wire, adapter, example and Service external-target integration tests
-	$(if $(filter file,$(origin EIP_BINARY)),cargo test --locked --package a13n-envd $(ENVD_CARGO_ARGS) --lib --test device_startup --no-run)
-	@cargo test --locked --package a13n-envd $(ENVD_CARGO_ARGS) --lib eip::tests::
+# Both targets run Python integrations with the same test executable.
+define EIP_PYTHON_INTEGRATION_TESTS
 	@test -x "$(EIP_BINARY)"
 	@uv sync --locked --package a13n-service --package a13n-workspace
 	@A13N_ENVD_TEST_BINARY="$(EIP_BINARY)" A13N_ENVD_EXECUTABLE="$(EIP_BINARY)" uv run --locked --no-sync python -m pytest $(if $(EIP_TEST_REPORT_DIR),--junitxml=$(EIP_TEST_REPORT_DIR)/eip.xml) $(EIP_CLIENT_TESTS)/test_generated_protocol.py $(EIP_CLIENT_TESTS)/test_device_sessions.py $(EIP_CLIENT_TESTS)/test_http_e2e.py $(EIP_CLIENT_TESTS)/test_reverse_websocket_e2e.py $(EIP_CLIENT_TESTS)/test_stdio_e2e.py $(EIP_HARNESS_TESTS)/test_local_envd_e2e.py $(EIP_HARNESS_TESTS)/test_remote_envd_e2e.py
 	@A13N_ENVD_TEST_BINARY="$(EIP_BINARY)" uv run --project examples/environment-provider --locked python -m pytest $(if $(EIP_TEST_REPORT_DIR),--junitxml=$(EIP_TEST_REPORT_DIR)/eip-example.xml) examples/environment-provider/tests
 	@A13N_ENVD_TEST_BINARY="$(EIP_BINARY)" uv run --locked --no-sync python -m pytest $(if $(EIP_TEST_REPORT_DIR),--junitxml=$(EIP_TEST_REPORT_DIR)/eip-service.xml) packages/a13n-service/tests/test_environments_envd.py
+endef
+
+.PHONY: eip-test-prepare
+eip-test-prepare:
+	$(if $(filter file,$(origin EIP_BINARY)),cargo test --locked --package a13n-envd $(ENVD_CARGO_ARGS) --lib --test device_startup --no-run)
+
+.PHONY: eip-integration-test
+eip-integration-test: eip-test-prepare ## Run EIP native wire, adapter, example and Service external-target integration tests
+	@cargo test --locked --package a13n-envd $(ENVD_CARGO_ARGS) --lib eip::tests::
+	$(EIP_PYTHON_INTEGRATION_TESTS)
 
 .PHONY: eip-test
-eip-test: eip-integration-test ## Run complete EIP integration and daemon tests
-	@uv run --locked --no-sync python -m pytest $(EIP_CLIENT_TESTS) $(EIP_HARNESS_TESTS)/test_local_envd.py $(EIP_HARNESS_TESTS)/test_remote_envd.py --ignore=$(EIP_CLIENT_TESTS)/test_generated_protocol.py --ignore=$(EIP_CLIENT_TESTS)/test_device_sessions.py --ignore=$(EIP_CLIENT_TESTS)/test_http_e2e.py --ignore=$(EIP_CLIENT_TESTS)/test_reverse_websocket_e2e.py --ignore=$(EIP_CLIENT_TESTS)/test_stdio_e2e.py
+eip-test: eip-test-prepare ## Run complete EIP integration and daemon tests
 	@cargo test --locked --package a13n-envd $(ENVD_CARGO_ARGS)
+	$(EIP_PYTHON_INTEGRATION_TESTS)
+	@uv run --locked --no-sync python -m pytest $(EIP_CLIENT_TESTS) $(EIP_HARNESS_TESTS)/test_local_envd.py $(EIP_HARNESS_TESTS)/test_remote_envd.py --ignore=$(EIP_CLIENT_TESTS)/test_generated_protocol.py --ignore=$(EIP_CLIENT_TESTS)/test_device_sessions.py --ignore=$(EIP_CLIENT_TESTS)/test_http_e2e.py --ignore=$(EIP_CLIENT_TESTS)/test_reverse_websocket_e2e.py --ignore=$(EIP_CLIENT_TESTS)/test_stdio_e2e.py
 
 .PHONY: envd-app-install envd-app-test
 envd-app-install: ## Install the macOS Envd app around ENVD_BINARY; pass ENVD_APP_ARGS=--replace to upgrade

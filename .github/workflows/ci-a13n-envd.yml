@@ -5,6 +5,8 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - ".github/workflows/ci-a13n-envd.yml"
+      - ".github/workflows/ci-envd-size-build.yml"
+      - ".github/actions/cache-ci-microsandbox/**"
       - ".github/workflows/release-a13n-envd.yml"
       - "scripts/envd_size.py"
       - "Cargo.lock"
@@ -42,6 +44,8 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/ci-a13n-envd.yml"
+      - ".github/workflows/ci-envd-size-build.yml"
+      - ".github/actions/cache-ci-microsandbox/**"
       - ".github/workflows/release-a13n-envd.yml"
       - "scripts/envd_size.py"
       - "Cargo.lock"
@@ -115,6 +119,7 @@ jobs:
           filters: |
             daemon:
               - '.github/workflows/ci-a13n-envd.yml'
+              - '.github/actions/cache-ci-microsandbox/**'
               - 'Makefile'
               - 'conftest.py'
               - '.github/workflows/release-a13n-envd.yml'
@@ -131,6 +136,8 @@ jobs:
               - 'uv.lock'
             size:
               - '.github/workflows/ci-a13n-envd.yml'
+              - '.github/workflows/ci-envd-size-build.yml'
+              - '.github/actions/cache-ci-microsandbox/**'
               - '.github/workflows/release-a13n-envd.yml'
               - 'scripts/envd_size.py'
               - 'Cargo.toml'
@@ -441,6 +448,13 @@ jobs:
         with:
           workspaces: . -> target
           shared-key: a13n-envd-tests-${{ matrix.cache-key }}
+          save-if: ${{ runner.os != 'Windows' || github.ref == 'refs/heads/main' }}
+
+      - name: Cache the pinned Microsandbox runtime bundle
+        if: matrix.envd-variant == 'vm'
+        uses: ./.github/actions/cache-ci-microsandbox
+        with:
+          target: ${{ matrix.target }}
 
       - name: Run complete a13n-envd checks
         if: matrix.complete
@@ -586,145 +600,86 @@ jobs:
           retention-days: 7
 
   size:
-    name: Envd release size (${{ matrix.target }}, ${{ matrix.envd-variant }})
     needs: changes
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.size == 'true'
-    runs-on: ${{ matrix.runner }}
-    # VM builds compile both the guest worker and the host daemon.
-    timeout-minutes: ${{ matrix.envd-variant == 'vm' && 30 || 20 }}
-    env:
-      BOXLITE_DEPS_STUB: "2"
-      BOXLITE_EMBED_RUNTIME: "1"
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            envd-variant: slim
-            features: ""
-            cache-key: slim-linux-x86_64
-          - runner: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            envd-variant: slim
-            features: ""
-            cache-key: slim-linux-aarch64
           - runner: windows-2025
             target: x86_64-pc-windows-msvc
             envd-variant: slim
-            features: ""
             cache-key: slim-windows
           - runner: macos-15
             target: aarch64-apple-darwin
             envd-variant: slim
-            features: ""
             cache-key: slim-macos
           - runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             envd-variant: default
-            features: desktop
             cache-key: linux-x86_64
           - runner: windows-2025
             target: x86_64-pc-windows-msvc
             envd-variant: default
-            features: desktop
             cache-key: windows
           - runner: macos-15
             target: aarch64-apple-darwin
             envd-variant: default
-            features: desktop
             cache-key: macos
-          - runner: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            envd-variant: vm
-            features: vm
-            cache-key: linux-x86_64-vm
-          - runner: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            envd-variant: vm
-            features: vm
-            cache-key: linux-aarch64-vm
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          persist-credentials: false
+    uses: ./.github/workflows/ci-envd-size-build.yml
+    with:
+      runner: ${{ matrix.runner }}
+      target: ${{ matrix.target }}
+      variant: ${{ matrix.envd-variant }}
+      cache_key: ${{ matrix.cache-key }}
 
-      - name: Install VM build dependency
-        if: matrix.envd-variant == 'vm'
-        run: sudo apt-get update && sudo apt-get install --yes protobuf-compiler
+  size-slim-x86-64:
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.size == 'true'
+    uses: ./.github/workflows/ci-envd-size-build.yml
+    with:
+      runner: ubuntu-24.04
+      target: x86_64-unknown-linux-gnu
+      variant: slim
+      cache_key: slim-linux-x86_64
+      upload_guest: true
 
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.13"
+  size-vm-x86-64:
+    needs: size-slim-x86-64
+    # A valid guest is reusable even when the slim binary exceeds its size budget.
+    if: ${{ !cancelled() && needs.size-slim-x86-64.outputs.guest_artifact != '' }}
+    uses: ./.github/workflows/ci-envd-size-build.yml
+    with:
+      runner: ubuntu-24.04
+      target: x86_64-unknown-linux-gnu
+      variant: vm
+      cache_key: linux-x86_64-vm
 
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@1.96.0
+  size-slim-aarch64:
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.size == 'true'
+    uses: ./.github/workflows/ci-envd-size-build.yml
+    with:
+      runner: ubuntu-24.04-arm
+      target: aarch64-unknown-linux-gnu
+      variant: slim
+      cache_key: slim-linux-aarch64
+      upload_guest: true
 
-      - name: Cache production Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: . -> target
-          shared-key: a13n-envd-${{ matrix.cache-key }}
-
-      - name: Restore the exact-source slim guest worker
-        if: matrix.envd-variant == 'vm'
-        uses: actions/cache/restore@v5
-        with:
-          path: target/release/a13n-envd-guest-worker
-          key: envd-slim-guest-v1-ubuntu24-rust1.96-${{ matrix.target }}-${{ github.sha }}
-
-      - name: Build production binary without test executables
-        shell: bash
-        env:
-          FEATURES: ${{ matrix.features }}
-        run: |
-          if [[ "$FEATURES" == vm ]]; then
-            if [[ ! -x target/release/a13n-envd-guest-worker ]]; then
-              cargo build --release --locked --package a13n-envd --no-default-features --features ""
-              cp target/release/a13n-envd target/release/a13n-envd-guest-worker
-            fi
-            export A13N_ENVD_GUEST_WORKER_BINARY="$PWD/target/release/a13n-envd-guest-worker"
-          fi
-          cargo build --release --locked --package a13n-envd --no-default-features --features "$FEATURES"
-
-      - name: Prepare the Linux slim guest worker for reuse
-        if: matrix.envd-variant == 'slim' && runner.os == 'Linux'
-        shell: bash
-        run: cp target/release/a13n-envd target/release/a13n-envd-guest-worker
-
-      - name: Cache the exact-source slim guest worker
-        if: matrix.envd-variant == 'slim' && runner.os == 'Linux'
-        uses: actions/cache/save@v5
-        with:
-          path: target/release/a13n-envd-guest-worker
-          key: envd-slim-guest-v1-ubuntu24-rust1.96-${{ matrix.target }}-${{ github.sha }}
-
-      - name: Measure release binary and archive size
-        if: ${{ !cancelled() }}
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-          ENVD_VARIANT: ${{ matrix.envd-variant }}
-          EXE_SUFFIX: ${{ runner.os == 'Windows' && '.exe' || '' }}
-        run: |
-          python3 scripts/envd_size.py --binary "target/release/a13n-envd$EXE_SUFFIX" \
-            --target "$TARGET" --variant "$ENVD_VARIANT" --output "test-results/size/report.json"
-
-      - name: Retain size report even on budget failure
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: envd-size-${{ matrix.cache-key }}-attempt-${{ github.run_attempt }}
-          path: test-results/size/report.json
-          if-no-files-found: warn
-          retention-days: 7
-
+  size-vm-aarch64:
+    needs: size-slim-aarch64
+    # A valid guest is reusable even when the slim binary exceeds its size budget.
+    if: ${{ !cancelled() && needs.size-slim-aarch64.outputs.guest_artifact != '' }}
+    uses: ./.github/workflows/ci-envd-size-build.yml
+    with:
+      runner: ubuntu-24.04-arm
+      target: aarch64-unknown-linux-gnu
+      variant: vm
+      cache_key: linux-aarch64-vm
 
   validation:
     name: a13n-envd checks
-    needs: [changes, protocol, client, daemon, size]
+    needs: [changes, protocol, client, daemon, size, size-slim-x86-64, size-slim-aarch64, size-vm-x86-64, size-vm-aarch64]
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -736,6 +691,10 @@ jobs:
           CLIENT_RESULT: ${{ needs.client.result }}
           DAEMON_RESULT: ${{ needs.daemon.result }}
           SIZE_RESULT: ${{ needs.size.result }}
+          SIZE_SLIM_X86_64_RESULT: ${{ needs.size-slim-x86-64.result }}
+          SIZE_SLIM_AARCH64_RESULT: ${{ needs.size-slim-aarch64.result }}
+          SIZE_VM_X86_64_RESULT: ${{ needs.size-vm-x86-64.result }}
+          SIZE_VM_AARCH64_RESULT: ${{ needs.size-vm-aarch64.result }}
           PROTOCOL_SELECTED: ${{ github.event_name == 'workflow_dispatch' || needs.changes.outputs.protocol == 'true' }}
           CLIENT_SELECTED: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.client == 'true' }}
           SIZE_SELECTED: ${{ github.event_name == 'workflow_dispatch' || needs.changes.outputs.size == 'true' }}
@@ -750,4 +709,7 @@ jobs:
               expected=success
             fi
             test "${!result}" = "$expected" || exit 1
+          done
+          for result in "$SIZE_SLIM_X86_64_RESULT" "$SIZE_SLIM_AARCH64_RESULT" "$SIZE_VM_X86_64_RESULT" "$SIZE_VM_AARCH64_RESULT"; do
+            test "$result" = "$SIZE_RESULT" || exit 1
           done

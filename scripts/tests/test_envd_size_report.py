@@ -10,6 +10,7 @@ import yaml
 
 ROOT = Path(__file__).parents[2]
 REPORTER = ROOT / ".github/scripts/envd-size-comment.cjs"
+SIZE_WORKFLOW = "./.github/workflows/ci-envd-size-build.yml"
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="Node.js required")
 REPORT = dict(
     target="x86_64-unknown-linux-gnu",
@@ -22,6 +23,19 @@ REPORT = dict(
 )
 
 
+def _size_builds():
+    producer = yaml.safe_load((ROOT / ".github/workflows/ci-a13n-envd.yml").read_text())
+    for job in producer["jobs"].values():
+        if job.get("uses") != SIZE_WORKFLOW:
+            continue
+        if "strategy" in job:
+            for row in job["strategy"]["matrix"]["include"]:
+                yield row["target"], row["envd-variant"], row["cache-key"]
+        else:
+            inputs = job["with"]
+            yield inputs["target"], inputs["variant"], inputs["cache_key"]
+
+
 def test_reporter_uses_trusted_code_and_completed_run_artifacts():
     workflow = yaml.safe_load((ROOT / ".github/workflows/envd-size-report.yml").read_text())
     assert workflow["permissions"]["pull-requests"] == "write"
@@ -31,15 +45,21 @@ def test_reporter_uses_trusted_code_and_completed_run_artifacts():
     assert steps[1]["with"]["run-id"] == "${{ github.event.workflow_run.id }}"
     assert "workflow_run" in workflow[True]
     assert steps[1]["with"]["pattern"] == "envd-size-*-attempt-${{ github.event.workflow_run.run_attempt }}"
-    producer = yaml.safe_load((ROOT / ".github/workflows/ci-a13n-envd.yml").read_text())
-    uploads = [
+    producer = yaml.safe_load((ROOT / SIZE_WORKFLOW.removeprefix("./")).read_text())
+    (upload,) = [
         step
-        for job in producer["jobs"].values()
-        for step in job.get("steps", [])
+        for step in producer["jobs"]["build"]["steps"]
         if step.get("with", {}).get("path") == "test-results/size/report.json"
     ]
-    assert len(uploads) == 1
-    assert uploads[0]["with"]["name"] == "envd-size-${{ matrix.cache-key }}-attempt-${{ github.run_attempt }}"
+    assert upload["uses"].startswith("actions/upload-artifact@") and upload["if"] == "always()"
+    assert upload["with"]["name"] == "envd-size-${{ inputs.cache_key }}-attempt-${{ github.run_attempt }}"
+    builds = list(_size_builds())
+    assert (
+        len({key for _, _, key in builds})
+        == len({(target, variant) for target, variant, _ in builds})
+        == len(builds)
+        == 9
+    )
 
 
 @pytest.mark.parametrize(
@@ -104,8 +124,7 @@ post({github, context, core: {info() {}}, directory: process.cwd()})
         else:
             assert "**1 build within budget.**" in args["body"]
         assert "<summary>Budgets and build details</summary>" in args["body"]
-        producer = yaml.safe_load((ROOT / ".github/workflows/ci-a13n-envd.yml").read_text())
-        expected_builds = len(producer["jobs"]["size"]["strategy"]["matrix"]["include"])
+        expected_builds = len(list(_size_builds()))
         assert f"1/{expected_builds} build reports available for this attempt" in args["body"]
         if scenario == "rerun":
             assert "(attempt 2)" in args["body"]
@@ -136,3 +155,23 @@ def test_report_render_distinguishes_slim_from_ordinary():
     )
     assert "| Default |" in result.stdout
     assert "| Slim |" in result.stdout
+
+
+@pytest.mark.parametrize("missing", [0, 1])
+def test_report_render_counts_every_size_build(missing):
+    reports = [
+        REPORT | {"target": target, "variant": variant, "microsandbox_copies": 1, "guest_worker_copies": 1}
+        for target, variant, _ in _size_builds()
+    ]
+    program = "console.log(require(process.argv[1]).render(JSON.parse(process.argv[2]), {id: 1, head_sha: 'abc', run_attempt: 1}, {owner: 'o', repo: 'r'}))"
+    result = subprocess.run(
+        ["node", "-e", program, str(REPORTER), json.dumps(reports[missing:])],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert f"**{len(reports) - missing} builds within budget.**" in result.stdout
+    if missing:
+        assert f"{len(reports) - missing}/{len(reports)} build reports available" in result.stdout
+    else:
+        assert "build reports available" not in result.stdout

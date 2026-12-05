@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import shlex
 import subprocess
 from pathlib import Path
@@ -22,6 +23,9 @@ WORKFLOW = ROOT / ".github/workflows/ci-a13n-harness-ui.yml"
         ("WEBUI", True, "failure"),
         ("WEBUI", True, "cancelled"),
         ("DISTRIBUTION", False, "skipped"),
+        ("WEBUI_CHECKS", False, "skipped"),
+        ("WEBUI_CHECKS", True, "skipped"),
+        ("WEBUI_CHECKS", True, "failure"),
         ("TESTS", False, "success"),
     ],
 )
@@ -30,15 +34,15 @@ def test_linux_gate_requires_exact_selected_results(component: str, selected: bo
     assert "github.event_name != 'schedule'" not in gate_job["if"]
     gate = gate_job["steps"][0]
     env = {"CHANGES_RESULT": "success"}
-    for name in ("CHECKS", "TESTS", "FRONTEND", "WEBUI", "DISTRIBUTION"):
+    for name in ("CHECKS", "TESTS", "FRONTEND", "WEBUI", "WEBUI_CHECKS", "DISTRIBUTION"):
         env[f"{name}_RESULT"] = "success"
         env[f"{name}_SELECTED"] = "true"
         assert gate["env"][f"{name}_SELECTED"] == (
             "${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs."
-            + ({"CHECKS": "tests", "WEBUI": "distribution"}.get(name, name.lower()))
+            + ({"CHECKS": "tests", "WEBUI": "distribution", "WEBUI_CHECKS": "distribution"}.get(name, name.lower()))
             + " == 'true' }}"
         )
-        assert gate["env"][f"{name}_RESULT"] == "${{ needs." + name.lower() + ".result }}"
+        assert gate["env"][f"{name}_RESULT"] == "${{ needs." + name.lower().replace("_", "-") + ".result }}"
     env[f"{component}_RESULT"] = result
     env[f"{component}_SELECTED"] = str(selected).lower()
     completed = subprocess.run(["bash", "-e", "-c", gate["run"]], env=env, check=False)
@@ -240,10 +244,24 @@ def test_frontend_matrix_shards_console_and_tests_shared_packages_once() -> None
     assert "strategy.job-index" in reports["with"]["name"]
 
 
-def test_frontend_and_webui_distribution_check_disjoint_formatting_inputs() -> None:
+def test_frontend_and_webui_checks_run_independently_and_check_disjoint_formatting_inputs() -> None:
     jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
     frontend = next(step for step in jobs["frontend"]["steps"] if step["name"] == "Check frontend workspace")
-    webui = next(step for step in jobs["distribution"]["steps"] if step["name"] == "Check WebUI")
+    webui_job, distribution = jobs["webui-checks"], jobs["distribution"]
+    assert webui_job["needs"] == distribution["needs"] == "changes"
+    assert webui_job["if"] == distribution["if"]
+    assert {"webui-checks", "distribution"} <= set(jobs["linux"]["needs"])
+    assert all(step["name"] != "Check WebUI" for step in distribution["steps"])
+    webui = next(step for step in webui_job["steps"] if step["name"] == "Check WebUI")
+    assert "--filter a13n-harness-ui-webui run check" in webui["run"]
+    setup = {
+        step.get("uses", "").split("@", 1)[0]: step for step in webui_job["steps"][: webui_job["steps"].index(webui)]
+    }
+    assert setup["actions/setup-python"]["with"]["python-version"] == "3.13"
+    assert "astral-sh/setup-uv" in setup
+    scripts = json.loads((ROOT / "frontend/apps/a13n-harness-ui/package.json").read_text())["scripts"]
+    assert scripts["check"] == "pnpm run typecheck && pnpm run generate:check"
+    assert scripts["typecheck"] == "tsc --noEmit"
 
     def formatting_inputs(step: dict) -> list[str]:
         commands = [shlex.split(line) for line in step["run"].splitlines()]

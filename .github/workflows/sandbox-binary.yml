@@ -37,7 +37,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: tmp/sandbox-binaries/${{ inputs.arch }}/a13n-envd
-          key: sandbox-binary-${{ runner.os }}-${{ inputs.arch }}-${{ inputs.variant }}-${{ hashFiles('.github/workflows/sandbox-binary.yml', 'Cargo.toml', 'Cargo.lock', 'crates/a13n-envd/**') }}
+          key: sandbox-binary-${{ runner.os }}-${{ inputs.arch }}-${{ inputs.variant }}-${{ hashFiles('.github/workflows/sandbox-binary.yml', 'Cargo.toml', 'Cargo.lock', 'crates/a13n-envd/Cargo.toml', 'crates/a13n-envd/README.md', 'crates/a13n-envd/LICENSE', 'crates/a13n-envd/build.rs', 'crates/a13n-envd/build_support/**', 'crates/a13n-envd/src/**', 'crates/a13n-envd/protocol/**') }}
       - name: Set up Rust
         if: steps.binary.outputs.cache-hit != 'true'
         uses: dtolnay/rust-toolchain@1.96.0

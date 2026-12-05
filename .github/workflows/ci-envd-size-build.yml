@@ -1,0 +1,143 @@
+name: Envd production size
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        required: true
+      target:
+        type: string
+        required: true
+      variant:
+        type: string
+        required: true
+      cache_key:
+        type: string
+        required: true
+      upload_guest:
+        type: boolean
+        default: false
+    outputs:
+      guest_artifact:
+        description: ID of the uploaded guest, independent of the release size budget
+        value: ${{ jobs.build.outputs.guest_artifact }}
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  BOXLITE_DEPS_STUB: "2"
+  BOXLITE_EMBED_RUNTIME: "1"
+
+jobs:
+  build:
+    name: Envd release size (${{ inputs.target }}, ${{ inputs.variant }})
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.variant == 'vm' && 30 || 20 }}
+    outputs:
+      guest_artifact: ${{ steps.upload-guest.outputs.artifact-id }}
+    env:
+      TARGET: ${{ inputs.target }}
+      ENVD_VARIANT: ${{ inputs.variant }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install VM build dependency
+        if: inputs.variant == 'vm'
+        run: sudo apt-get update && sudo apt-get install --yes protobuf-compiler
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@1.96.0
+
+      - name: Cache production Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+          shared-key: a13n-envd-${{ inputs.cache_key }}
+          save-if: ${{ runner.os != 'Windows' || github.ref == 'refs/heads/main' }}
+
+      - name: Cache the pinned Microsandbox runtime bundle
+        if: inputs.variant == 'vm'
+        uses: ./.github/actions/cache-ci-microsandbox
+        with:
+          target: ${{ inputs.target }}
+
+      - name: Download the exact-source slim guest worker
+        if: inputs.variant == 'vm'
+        uses: actions/download-artifact@v5
+        with:
+          # Default download scope is this run. A retry can reuse a successful producer in this run.
+          name: envd-size-guest-${{ inputs.target }}-${{ github.sha }}
+          path: ${{ runner.temp }}/envd-guest
+
+      - name: Build production binary without test executables
+        id: release
+        shell: bash
+        run: |
+          case "$ENVD_VARIANT" in
+            slim) features='' ;;
+            default) features=desktop ;;
+            vm)
+              guest="$RUNNER_TEMP/envd-guest"
+              printf '%s\n' "$GITHUB_SHA" "$TARGET" | cmp - "$guest/source"
+              (cd "$guest" && sha256sum --check --strict sha256sum.txt)
+              install -m 0755 "$guest/a13n-envd" "$guest/guest-worker"
+              test -x "$guest/guest-worker"
+              export A13N_ENVD_GUEST_WORKER_BINARY="$guest/guest-worker"
+              features=vm
+              ;;
+            *) exit 1 ;;
+          esac
+          cargo build --release --locked --package a13n-envd --no-default-features --features "$features"
+
+      - name: Prepare the Linux slim guest worker for reuse
+        if: inputs.upload_guest
+        shell: bash
+        run: |
+          test "$ENVD_VARIANT" = slim
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -x target/release/a13n-envd
+          guest="$RUNNER_TEMP/envd-guest"
+          install -D -m 0755 target/release/a13n-envd "$guest/a13n-envd"
+          printf '%s\n' "$GITHUB_SHA" "$TARGET" > "$guest/source"
+          (cd "$guest" && sha256sum a13n-envd > sha256sum.txt)
+
+      - name: Upload the exact-source slim guest worker
+        id: upload-guest
+        if: inputs.upload_guest
+        uses: actions/upload-artifact@v4
+        with:
+          name: envd-size-guest-${{ inputs.target }}-${{ github.sha }}
+          path: ${{ runner.temp }}/envd-guest
+          if-no-files-found: error
+          overwrite: true
+          # Keep a successful producer available for re-runs of failed jobs.
+          retention-days: 30
+
+      - name: Measure release binary and archive size
+        if: ${{ !cancelled() && steps.release.outcome == 'success' }}
+        shell: bash
+        env:
+          EXE_SUFFIX: ${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: |
+          python3 scripts/envd_size.py --binary "target/release/a13n-envd$EXE_SUFFIX" \
+            --target "$TARGET" --variant "$ENVD_VARIANT" --output "test-results/size/report.json"
+
+      - name: Retain size report even on budget failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: envd-size-${{ inputs.cache_key }}-attempt-${{ github.run_attempt }}
+          path: test-results/size/report.json
+          if-no-files-found: warn
+          retention-days: 7
