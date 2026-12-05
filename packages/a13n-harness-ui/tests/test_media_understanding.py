@@ -293,7 +293,7 @@ async def test_media_native_first_with_configured_auxiliary_in_root_and_child(
     async def stream(messages, info):
         if delegated and "delegate" in {tool.name for tool in info.function_tools}:
             returned = {
-                part.tool_name
+                part.tool_name: part.content
                 for message in messages
                 if isinstance(message, ModelRequest)
                 for part in message.parts
@@ -302,7 +302,8 @@ async def test_media_native_first_with_configured_auxiliary_in_root_and_child(
             if "delegate" not in returned:
                 name, args = "delegate", {"subagent_name": "agent-worker", "prompt": "Read image"}
             elif "wait_subagent" not in returned:
-                name, args = "wait_subagent", {"timeout_seconds": 10}
+                name = "wait_subagent"
+                args = {"execution_id": returned["delegate"]["execution_id"], "timeout_seconds": 10}
             else:
                 yield "child finished"
                 return
