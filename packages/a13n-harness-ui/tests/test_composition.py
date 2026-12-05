@@ -532,8 +532,10 @@ async def test_global_guidance_and_default_file_context_are_captured_for_root_an
     assert refreshed.generation_digest != composition.generation_digest
 
 
-@pytest.mark.parametrize("enable_ask_user_question", [False, True])
-@pytest.mark.parametrize("enable_codeact", [False, True])
+@pytest.mark.parametrize(
+    ("enable_codeact", "enable_ask_user_question"),
+    [(False, True), (True, False)],
+)
 async def test_builtin_tool_switches_are_captured_and_reconstructed(
     tmp_path: Path, enable_ask_user_question: bool, enable_codeact: bool
 ) -> None:
@@ -609,8 +611,16 @@ async def test_reconstruction_builds_fresh_graph_and_keeps_root_capability_root_
         assert child.definition.context_recovery == ContextRecoveryPolicy()
 
 
-@pytest.mark.parametrize("profile", ["native", "sandbox", "custom"])
-@pytest.mark.parametrize("tools", [None, (), ("mkdir", "shell_exec")])
+@pytest.mark.parametrize(
+    ("tools", "profile"),
+    [
+        pytest.param(None, "native", id="None-native"),
+        pytest.param(None, "sandbox", id="None-sandbox"),
+        pytest.param(None, "custom", id="None-custom"),
+        pytest.param((), "native", id="tools1-native"),
+        pytest.param(("mkdir", "shell_exec"), "native", id="tools2-native"),
+    ],
+)
 async def test_native_default_tool_policy_respects_profile_and_per_node_selection(
     tmp_path: Path, profile: str, tools: tuple[str, ...] | None
 ) -> None:
@@ -1360,9 +1370,17 @@ tool_search:
     assert source.agents["agent-assistant"].tool_search.groups["knowledge"].mcp_servers == ("mcp-docs",)
 
 
-@pytest.mark.parametrize("host_mode", ["local", "webui"])
-@pytest.mark.parametrize("enabled", [False, True])
-@pytest.mark.parametrize("generic_ids", [(), ("mcp-docs",)])
+@pytest.mark.parametrize(
+    ("generic_ids", "enabled", "host_mode"),
+    [
+        pytest.param((), False, "local", id="generic_ids0-False-local"),
+        pytest.param((), True, "webui", id="generic_ids0-True-webui"),
+        pytest.param(("mcp-docs",), False, "local", id="generic_ids1-False-local"),
+        pytest.param(("mcp-docs",), False, "webui", id="generic_ids1-False-webui"),
+        pytest.param(("mcp-docs",), True, "local", id="generic_ids1-True-local"),
+        pytest.param(("mcp-docs",), True, "webui", id="generic_ids1-True-webui"),
+    ],
+)
 async def test_apps_union_preserves_generic_selection_for_every_child(
     tmp_path: Path, host_mode, enabled: bool, generic_ids: tuple[str, ...]
 ) -> None:

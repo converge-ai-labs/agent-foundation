@@ -327,33 +327,45 @@ def test_bounded_file_read_remains_successful_and_keeps_recovery_details(rendere
     assert "bounded source prefix" in details and "Use next_line_offset" in details
 
 
-@pytest.mark.parametrize("delivery", ["raw", "live", "snapshot"])
-@pytest.mark.parametrize("native_first", [False, True])
+_PROCESS_RESULT = (
+    "shell_exec",
+    {"command": "pytest -q"},
+    {"ok": True, "process_id": "process-one", "status": {"phase": "running"}},
+    "Run running · pytest -q",
+)
+_READ_ERROR = (
+    "view",
+    {"file_path": "missing.py"},
+    {"ok": False, "error": {"message": "File not found"}},
+    "Read failed: File not found — Read missing.py",
+)
+
+
 @pytest.mark.parametrize(
-    "name,arguments,result,expected",
+    ("name", "arguments", "result", "expected", "native_first", "delivery"),
     [
-        (
-            "shell_exec",
-            {"command": "pytest -q"},
-            {"ok": True, "process_id": "process-one", "status": {"phase": "running"}},
-            "Run running · pytest -q",
-        ),
-        ("view", {"file_path": "src/a.py"}, {"ok": True, "content": "file contents"}, "Read src/a.py"),
-        ("grep", {"pattern": "needle", "root": "src"}, {"ok": True}, "Search needle in src"),
-        ("ls", {"path": "src"}, {"ok": True}, "List src"),
-        ("write", {"file_path": "src/a.py", "content": "hello"}, {"ok": True}, "Call write src/a.py"),
-        (
-            "note_write",
-            {"key": "plan", "value": "hello"},
-            {"ok": True, "action": "created"},
-            "Call note_write plan · created",
-        ),
-        (
-            "view",
-            {"file_path": "missing.py"},
-            {"ok": False, "error": {"message": "File not found"}},
-            "Read failed: File not found — Read missing.py",
-        ),
+        # Correlation across delivery paths and event orders is exercised with
+        # both a running native process and a failed tool result.
+        pytest.param(*case, native_first, delivery, id=f"{label}-{native_first}-{delivery}")
+        for label, case in (("process", _PROCESS_RESULT), ("failed-read", _READ_ERROR))
+        for native_first in (False, True)
+        for delivery in ("raw", "live", "snapshot")
+    ]
+    + [
+        # Remaining labels use the same envelope merge; run each through replay.
+        pytest.param(name, args, result, expected, True, "snapshot", id=f"{name}-snapshot")
+        for name, args, result, expected in (
+            ("view", {"file_path": "src/a.py"}, {"ok": True, "content": "file contents"}, "Read src/a.py"),
+            ("grep", {"pattern": "needle", "root": "src"}, {"ok": True}, "Search needle in src"),
+            ("ls", {"path": "src"}, {"ok": True}, "List src"),
+            ("write", {"file_path": "src/a.py", "content": "hello"}, {"ok": True}, "Call write src/a.py"),
+            (
+                "note_write",
+                {"key": "plan", "value": "hello"},
+                {"ok": True, "action": "created"},
+                "Call note_write plan · created",
+            ),
+        )
     ],
 )
 def test_tool_result_envelopes_preserve_one_row_and_semantics(

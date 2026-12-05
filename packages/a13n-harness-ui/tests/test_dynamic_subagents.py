@@ -772,11 +772,12 @@ async def test_resume_uses_the_same_concurrency_limit(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(("single", "mode"), [(True, "immediate"), (False, "queued")])
 async def test_user_message_during_subagent_wait(tmp_path, monkeypatch, single, mode):
-    finish_child, waiting, user_seen, result_seen = Event(), Event(), Event(), Event()
+    child_in_model, finish_child, waiting, user_seen, result_seen = (Event() for _ in range(5))
     wait_results = []
 
     async def model(messages, info):
         if "send_parent_message" in {tool.name for tool in info.function_tools}:
+            child_in_model.set()
             await finish_child.wait()
             yield "CHILD_FINISHED"
             return
@@ -784,6 +785,9 @@ async def test_user_message_during_subagent_wait(tmp_path, monkeypatch, single, 
         if not results:
             yield {0: DeltaToolCall(name="delegate", json_args='{"subagent_name":"explorer","prompt":"inspect"}')}
         elif results[-1].tool_name == "delegate":
+            # The aggregate wait wakes on any child state change, including
+            # the initial checkpoint saved before the child's model request.
+            await child_in_model.wait()
             args = {"timeout_seconds": 180}
             if single:
                 args["execution_id"] = results[-1].content["execution_id"]

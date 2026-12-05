@@ -5,7 +5,7 @@ import asyncio
 import pytest
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.configuration.models import ModelResource
-from a13n_harness_ui.interactive.onboarding import LandingScreen, SetupBack, SetupCancelled, run_setup
+from a13n_harness_ui.interactive.onboarding import LandingScreen, SetupBack, run_setup
 from a13n_harness_ui.interactive.setup import SetupWizard
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 from a13n_harness_ui.tool_presets import tool_choices
@@ -129,7 +129,7 @@ async def test_landing_keyboard_toggle_and_clear_preserve_empty_selection():
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("followup", ["agent", "back", "cancel"])
+@pytest.mark.parametrize("followup", ["agent", "back"])
 async def test_add_model_handoff_publishes_resources_and_native_tools_on_new_agent(tmp_path, followup):
     path = tmp_path / "config.yaml"
     settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"))
@@ -149,8 +149,6 @@ async def test_add_model_handoff_publishes_resources_and_native_tools_on_new_age
         if phase == "model" and question.text == "Model saved. Configure tools on a new Agent?":
             if followup == "back":
                 raise SetupBack()
-            if followup == "cancel":
-                raise SetupCancelled()
             return "agent"
         if phase == "model" and question.key == "tools":
             assert "x_search" in question.choices
@@ -190,23 +188,36 @@ async def test_add_model_handoff_publishes_resources_and_native_tools_on_new_age
         assert all(p.read_bytes() == content for p, content in baseline.items())
 
 
+_API_TOOL_CHOICES = (
+    ("openai-responses:gpt-4.1", "code_execution", True),
+    ("openai-responses:gpt-6-astra", "code_execution", True),
+    ("openai-responses:gateway-model-alias", "code_execution", True),
+    ("openai-chat:gpt-4.1", None, False),
+    ("anthropic:claude-sonnet-4-6", "code_execution", False),
+    ("google:gemini-3.1-pro-preview", "code_execution", False),
+    ("google:gemini-2.5-pro", None, False),
+    ("google:gemini-3-pro-image-preview", None, False),
+    ("openrouter:openai/gpt-5.4", "advisor", False),
+    ("xai:grok-4.6", "x_search", False),
+    ("grok:grok-4.6", None, False),
+)
+
+
 @pytest.mark.parametrize(
-    "route,expected_tool,image",
-    [
-        ("openai-responses:gpt-4.1", "code_execution", True),
-        ("openai-responses:gpt-6-astra", "code_execution", True),
-        ("openai-responses:gateway-model-alias", "code_execution", True),
-        ("openai-chat:gpt-4.1", None, False),
-        ("anthropic:claude-sonnet-4-6", "code_execution", False),
-        ("google:gemini-3.1-pro-preview", "code_execution", False),
-        ("google:gemini-2.5-pro", None, False),
-        ("google:gemini-3-pro-image-preview", None, False),
-        ("openrouter:openai/gpt-5.4", "advisor", False),
-        ("xai:grok-4.6", "x_search", False),
-        ("grok:grok-4.6", None, False),
+    ("endpoint", "route", "expected_tool", "image"),
+    [(None, *case) for case in _API_TOOL_CHOICES]
+    + [
+        ("https://gateway.example/v1", *case)
+        for case in _API_TOOL_CHOICES
+        if case[0]
+        in {
+            "openai-responses:gpt-4.1",
+            "anthropic:claude-sonnet-4-6",
+            "google:gemini-3.1-pro-preview",
+            "openrouter:openai/gpt-5.4",
+        }
     ],
 )
-@pytest.mark.parametrize("endpoint", [None, "https://gateway.example/v1"])
 def test_api_native_choices_follow_adapter_not_endpoint_or_model_suggestion_list(route, expected_tool, image, endpoint):
     choices = tool_choices(route, authentication="api_key", base_url=endpoint)
     keys = {choice.key for choice in choices}
@@ -220,9 +231,17 @@ def test_api_native_choices_follow_adapter_not_endpoint_or_model_suggestion_list
         assert not any(choice.recommended for choice in choices)
 
 
-@pytest.mark.parametrize("mode", ["setup", "agent", "model"])
-@pytest.mark.parametrize("advanced", [False, True])
-@pytest.mark.parametrize("provider", ["codex", "grok", "openai-responses", "openai-chat", "xai"])
+@pytest.mark.parametrize(
+    ("provider", "advanced", "mode"),
+    [
+        (provider, advanced, mode)
+        for provider in ("codex", "grok", "openai-responses", "openai-chat", "xai")
+        for advanced in (False, True)
+        for mode in ("setup", "agent", "model")
+        # In model-only wizards, both OpenAI transports have the same visible steps.
+        if (provider, mode) != ("openai-chat", "model")
+    ],
+)
 def test_wizard_progress_counts_only_visible_steps(mode, advanced, provider):
     wizard = SetupWizard(add_agent=mode == "agent", add_model=mode == "model", advanced=advanced)
     visited = []

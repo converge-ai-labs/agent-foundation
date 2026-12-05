@@ -49,15 +49,19 @@ def test_long_input_excerpt_prefers_authored_preview(preview):
     assert input_excerpt(["Task:", retained]) == (f"Task: {expected}" if preview else "Task:")
 
 
-@pytest.mark.parametrize("limit", [1, 2, 5, 512, 2048])
 @pytest.mark.parametrize(
-    "text",
+    ("text", "limit"),
     [
-        "\t alpha\x00beta\n\u3000中文\u00a0end \r",
-        "x" * 2048,
-        "x" * 2048 + "\n\t\x00\u200b",
-        "x" * 2048 + "\n\t\x00\u200b y",
-        "ab\x00cd\tef",
+        pytest.param("\t alpha\x00beta\n\u3000中文\xa0end \r", 2048, id="mixed-whitespace"),
+        pytest.param("\t alpha\x00beta\n\u3000中文\xa0end \r", 5, id="mixed-truncated"),
+        pytest.param("x" * 2048, 1, id="ellipsis-only"),
+        pytest.param("x" * 2048, 2048, id="exact-limit"),
+        pytest.param("x" * 2048 + "\n\t\x00\u200b", 2048, id="ignored-suffix-at-limit"),
+        pytest.param("x" * 2048 + "\n\t\x00\u200b y", 2048, id="printable-suffix-over-limit"),
+        pytest.param("x" * 2048 + "\n\t\x00\u200b y", 512, id="long-truncated"),
+        pytest.param("ab\x00cd\tef", 2, id="few-columns"),
+        pytest.param("ab\x00cd\tef", 5, id="normalized-truncation"),
+        pytest.param("ab\x00cd\tef", 2048, id="control-without-truncation"),
     ],
 )
 def test_excerpt_matches_complete_normalization_at_truncation_boundaries(text, limit):

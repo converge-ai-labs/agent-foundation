@@ -371,8 +371,8 @@ _MIGRATION_TEST_STEMS = frozenset(
 def default_migrated_databases(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, migrated_database_template: bytes
 ) -> None:
-    """Apply template-stamped databases automatically to all non-migration/storage-schema tests."""
-    if request.node.path.stem in _MIGRATION_TEST_STEMS:
+    """Stamp ordinary App databases unless the test selects its own fixture or checks migrations."""
+    if "migrated_databases" in request.fixturenames or request.node.path.stem in _MIGRATION_TEST_STEMS:
         return
     _install_stamped_migrator(monkeypatch, migrated_database_template, skip_verified_checks=True)
 
@@ -410,30 +410,29 @@ def _install_stamped_migrator(
         monkeypatch.setattr(database, "DatabaseMigrator", migrator)
         return
 
-    stamped: set[Path] = set()
+    freshly_stamped: set[Path] = set()
 
     class _StampedDatabaseMigrator:
         def __init__(self, path: Path | str, *, busy_timeout_seconds: float = DEFAULT_SQLITE_BUSY_TIMEOUT_SECONDS):
             target = Path(path).resolve()
             self._target = target
             self._busy_timeout_seconds = busy_timeout_seconds
-            if not target.exists():
+            self._stamped = not target.exists()
+            if self._stamped:
                 target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 with target.open("xb") as stream:
                     stream.write(migrated_database_template)
-                stamped.add(target)
+                freshly_stamped.add(target)
+            else:
+                freshly_stamped.discard(target)
 
         def _real(self) -> DatabaseMigrator:
             return DatabaseMigrator(self._target, busy_timeout_seconds=self._busy_timeout_seconds)
 
         def upgrade(self) -> None:
-            if self._target in stamped:
-                return
             self._real().upgrade()
 
         def verify_current(self) -> None:
-            if self._target in stamped:
-                return
             self._real().verify_current()
 
         def __getattr__(self, name: str):
@@ -441,19 +440,13 @@ def _install_stamped_migrator(
 
     monkeypatch.setattr(database, "DatabaseMigrator", _StampedDatabaseMigrator)
     original_run_protected = database._run_protected
-
-    def fast_run_protected(path: Path, operation):
-        owner = getattr(operation, "__self__", None)
-        if isinstance(owner, _StampedDatabaseMigrator) and owner._target in stamped:
-            return
-        original_run_protected(path, operation)
-
-    monkeypatch.setattr(database, "_run_protected", fast_run_protected)
     original_check_database = database.check_database
 
     async def fast_check_database(db, *, timeout_seconds: float = 20.0) -> None:
         raw_path = db.engine.url.database or ""
-        if raw_path and Path(raw_path).resolve() in stamped:
+        if raw_path and (path := Path(raw_path).resolve()) in freshly_stamped:
+            # Only the first opening may reuse the template's integrity checks.
+            freshly_stamped.remove(path)
             return
         await original_check_database(db, timeout_seconds=timeout_seconds)
 
@@ -463,9 +456,9 @@ def _install_stamped_migrator(
     class _FastToThread:
         @staticmethod
         async def run_sync(func, *args, **kwargs):
-            if func is fast_run_protected and len(args) >= 2:
+            if func is original_run_protected and len(args) >= 2:
                 owner = getattr(args[1], "__self__", None)
-                if isinstance(owner, _StampedDatabaseMigrator) and owner._target in stamped:
+                if isinstance(owner, _StampedDatabaseMigrator) and owner._stamped and args[1] == owner.upgrade:
                     return None
             return await original_to_thread.run_sync(func, *args, **kwargs)
 

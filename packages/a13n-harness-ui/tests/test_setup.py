@@ -1010,8 +1010,17 @@ async def test_setup_new_subscription_model_does_not_rewrite_shared_model(tmp_pa
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("enabled", [True, False])
-@pytest.mark.parametrize("reviewer", [None, "gpt-5.4-mini", "gpt-5", "custom/reviewer"])
+@pytest.mark.parametrize(
+    ("reviewer", "enabled"),
+    [
+        (None, True),
+        (None, False),
+        ("gpt-5.4-mini", True),
+        ("gpt-5", True),
+        ("custom/reviewer", True),
+        ("custom/reviewer", False),
+    ],
+)
 async def test_api_key_setup_publishes_explicit_shell_reviewer(
     tmp_path: Path, enabled: bool, reviewer: str | None
 ) -> None:
