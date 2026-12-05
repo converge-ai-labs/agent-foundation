@@ -12,7 +12,7 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -458,6 +458,82 @@ def test_the_scripted_model_answers_holds_and_records_requests():
             ask("[never] Wait", timeout=0.1)
         wait_until(lambda: statuses("[never]") == ["abandoned"])
         assert statuses("[text]") == ["answered"] and statuses("[again]") == ["answered", "answered"]
+
+
+def test_store_startup_failure_joins_parallel_start_before_cleanup(monkeypatch):
+    from e2e.service import conftest
+
+    calls = []
+    error = RuntimeError("PostgreSQL did not start")
+
+    def fail():
+        raise error
+
+    def redis_start():
+        calls.append("redis started")
+
+    pending = []
+
+    @contextmanager
+    def executor(*, max_workers):
+        assert max_workers == 2
+
+        def submit(start):
+            if start is redis_start:
+                pending.append(start)
+            return SimpleNamespace(result=start)
+
+        try:
+            yield SimpleNamespace(submit=submit)
+        finally:
+            for start in pending:
+                start()
+
+    monkeypatch.setattr(conftest, "ThreadPoolExecutor", executor)
+    pg = SimpleNamespace(start=fail, stop=lambda: calls.append("postgres stopped"))
+    redis = SimpleNamespace(start=redis_start, stop=lambda: calls.append("redis stopped"))
+    with pytest.raises(RuntimeError) as caught:
+        conftest._start_stores(pg, redis)
+    assert caught.value is error
+    assert calls == ["redis started", "redis stopped", "postgres stopped"]
+
+
+def test_scripted_model_reset_fences_waiting_held_and_streaming_requests():
+    with (
+        fixture_process("dev.fixtures.scripted_model") as url,
+        httpx2.Client(base_url=url, trust_env=False, timeout=5) as client,
+        ThreadPoolExecutor(max_workers=2) as pool,
+    ):
+
+        def ask(marker):
+            return client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": marker}]})
+
+        def status(marker):
+            return [
+                item["status"] for item in client.get("/fixture/requests", params={"marker": marker}).json()["items"]
+            ]
+
+        def script(**turn):
+            client.post("/fixture/turns", json=turn).raise_for_status()
+
+        script(to="[held]", hold="gate", text="old")
+        waiting, held = pool.submit(ask, "[waiting]"), pool.submit(ask, "[held]")
+        wait_until(lambda: status("[waiting]") == ["waiting"] and status("[held]") == ["held"])
+        script(to="[stream]", text="abcd", chunks=2, pause_after_first_chunk="")
+        with client.stream(
+            "POST", "/v1/chat/completions", json={"stream": True, "messages": [{"role": "user", "content": "[stream]"}]}
+        ) as response:
+            lines = response.iter_lines()
+            assert any('"content": "ab"' in line for line in lines)
+            client.post("/fixture/reset").raise_for_status()
+            script(to="[waiting]", text="new")
+            assert not any('"content": "cd"' in line or "[DONE]" in line for line in lines)
+        for future in (waiting, held):
+            stale = future.result(timeout=2)
+            assert stale.status_code == 503
+            assert stale.json()["error"]["message"] == "Scripted fixture was reset"
+        assert client.get("/fixture/requests").json() == {"items": []}
+        assert ask("[waiting]").json()["choices"][0]["message"]["content"] == "new"
 
 
 @pytest.fixture(scope="module")

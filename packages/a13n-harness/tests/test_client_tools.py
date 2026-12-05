@@ -15,7 +15,9 @@ from a13n_harness import (
     DefinitionError,
     HarnessBuilder,
     RunBindings,
+    RunError,
 )
+from a13n_harness.capabilities import RuntimeContextCapability
 from a13n_harness.environment.advanced import EmptyEnvironmentRuntime
 from a13n_harness.tools import (
     ClientToolDefinition,
@@ -29,7 +31,7 @@ from a13n_harness.tools import (
     ToolOutputPolicy,
 )
 from pydantic import ValidationError
-from pydantic_ai import Tool
+from pydantic_ai import DeferredToolResults, RunContext, Tool, ToolReturn
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.capabilities import AbstractCapability, Capability
 from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart
@@ -194,6 +196,81 @@ async def test_child_deferred_terminal_guard_fails_instead_of_suspending(monkeyp
     assert result.usage.requests == 1
 
 
+async def test_client_tool_instructions_are_deterministic_and_run_frozen() -> None:
+    seen: list[str | None] = []
+
+    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+        del messages
+        seen.append(info.instructions)
+        yield {
+            0: DeltaToolCall(
+                name="client_action",
+                json_args=json.dumps({"value": 1}),
+                tool_call_id="external-1",
+            )
+        }
+
+    spec = ClientToolsSpec(
+        default_toolsets=(
+            ClientToolsetDefinition(
+                toolset_id="client",
+                tools=(_tool("client_action", instruction="Ask the user before sending."),),
+            ),
+        )
+    )
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        model=FunctionModel(stream_function=stream),
+        capabilities=(ClientToolsCapability(spec=spec),),
+    )
+    result = await executable.run("go", bindings=RunBindings.embedded())
+
+    assert result.status == "suspended"
+    assert seen == ["Client tool `client_action`: Ask the user before sending."]
+
+
+async def test_run_override_replaces_defaults_and_empty_override_clears_them() -> None:
+    seen_names: list[set[str]] = []
+
+    @dataclass
+    class CaptureTools(AbstractCapability[Any]):
+        async def before_model_request(self, ctx: RunContext[Any], request_context):
+            seen_names.append(ctx.available_tool_names)
+            return request_context
+
+    spec = ClientToolsSpec(
+        default_toolsets=(_toolset("default_action"),),
+        allow_run_override=True,
+    )
+    replacement = _build(spec, tool_name="replacement_action", extra_capabilities=(CaptureTools(),))
+    replaced = await replacement.run(
+        "go",
+        bindings=RunBindings.embedded(client_toolsets=(_toolset("replacement_action"),)),
+    )
+    assert replaced.status == "suspended"
+    assert replaced.deferred is not None
+    assert [call.target_call.tool_name for call in replaced.deferred.calls] == ["replacement_action"]
+    assert "default_action" not in seen_names[0]
+
+    async def text_stream(messages, info):
+        del messages, info
+        yield "done"
+
+    cleared = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        model=FunctionModel(stream_function=text_stream),
+        capabilities=(ClientToolsCapability(spec=spec), CaptureTools()),
+    )
+    clear_result = await cleared.run(
+        "go",
+        bindings=RunBindings.embedded(client_toolsets=()),
+    )
+    assert clear_result.status == "completed"
+    assert "default_action" not in seen_names[-1]
+
+
 async def test_override_policy_and_owner_are_fail_closed() -> None:
     spec = ClientToolsSpec(default_toolsets=(_toolset("default_action"),), allow_run_override=False)
     executable = _build(spec, tool_name="replacement_action")
@@ -236,6 +313,87 @@ async def test_external_suspend_detach_rebuild_and_resume() -> None:
 
     assert second.status == "completed"
     assert "ok" in second.output_or_raise()
+
+
+async def test_deferred_result_boundary_preserves_prior_wire_history_until_provider_advances() -> None:
+    spec = ClientToolsSpec(default_toolsets=(_toolset("client_action"),))
+    first = await _build(
+        spec,
+        tool_name="client_action",
+        extra_capabilities=(RuntimeContextCapability(),),
+    ).run("go", bindings=RunBindings.embedded())
+    assert first.state is not None and first.deferred is not None
+    original = list(first.state.message_history)
+    seen: list[list[ModelMessage]] = []
+
+    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        del info
+        seen.append(messages)
+        yield "done"
+
+    rebuilt = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        model=FunctionModel(stream_function=stream),
+        capabilities=(
+            ClientToolsCapability(spec=spec),
+            RuntimeContextCapability(),
+        ),
+    )
+    requests = first.deferred
+    result = await rebuilt.run(
+        bindings=RunBindings.embedded(),
+        previous_state=first.state,
+        deferred_resume=DeferredToolResume(
+            requests,
+            requests.build_results(calls={requests.calls[0].target_call.tool_call_id: {"ok": True}}),
+        ),
+    )
+
+    assert result.output_or_raise() == "done"
+    assert seen[0][: len(original)] == original
+    assert isinstance(seen[0][-1], ModelRequest)
+    assert any(isinstance(part, ToolReturnPart) for part in seen[0][-1].parts)
+
+
+async def test_deferred_external_results_reject_wrapped_non_finite_values_and_cycles() -> None:
+    first = await _build(
+        ClientToolsSpec(default_toolsets=(_toolset("client_action"),)),
+        tool_name="client_action",
+    ).run("go", bindings=RunBindings.embedded())
+    assert first.state is not None and first.deferred is not None
+    requests = first.deferred
+    call_id = requests.calls[0].target_call.tool_call_id
+
+    with pytest.raises(RunError) as wrapped_nan:
+        _build(
+            ClientToolsSpec(default_toolsets=(_toolset("client_action"),)),
+            tool_name="client_action",
+        ).stream(
+            bindings=RunBindings.embedded(),
+            previous_state=first.state,
+            deferred_resume=DeferredToolResume(
+                requests,
+                DeferredToolResults(calls={call_id: ToolReturn({"value": float("nan")})}),
+            ),
+        )
+    assert wrapped_nan.value.code == "deferred_results_invalid"
+
+    cyclic: dict[str, Any] = {}
+    cyclic["self"] = cyclic
+    with pytest.raises(RunError) as cycle:
+        _build(
+            ClientToolsSpec(default_toolsets=(_toolset("client_action"),)),
+            tool_name="client_action",
+        ).stream(
+            bindings=RunBindings.embedded(),
+            previous_state=first.state,
+            deferred_resume=DeferredToolResume(
+                requests,
+                DeferredToolResults(calls={call_id: cyclic}),
+            ),
+        )
+    assert cycle.value.code == "deferred_results_invalid"
 
 
 async def test_mixed_external_and_approval_batch_resumes_through_native_categories() -> None:
@@ -352,6 +510,17 @@ class _PrefixTools(AbstractCapability[Any]):
         return toolset.prefixed("changed_")
 
 
+async def test_client_tool_final_name_cannot_be_changed_by_an_inner_wrapper() -> None:
+    executable = _build(
+        ClientToolsSpec(default_toolsets=(_toolset("client_action"),)),
+        tool_name="changed_client_action",
+        extra_capabilities=(_PrefixTools(),),
+    )
+    with pytest.raises(DefinitionError) as exc_info:
+        await executable.run("go", bindings=RunBindings.embedded())
+    assert exc_info.value.code == "client_tool_name_changed"
+
+
 def test_client_declarations_reject_authority_metadata_and_non_object_schema() -> None:
     with pytest.raises(ValidationError):
         ClientToolDefinition(
@@ -377,10 +546,42 @@ def test_client_declarations_reject_authority_metadata_and_non_object_schema() -
         )
 
 
+async def test_consumed_external_results_do_not_freeze_later_tool_surfaces() -> None:
+    class PendingSurface(AbstractCapability):
+        def get_wrapper_toolset(self, toolset):
+            def include(ctx, definition):
+                return ctx.run_step == 0 or not any(
+                    isinstance(part, ToolReturnPart) for message in ctx.messages for part in message.parts
+                )
+
+            return toolset.filtered(include)
+
+    executable = _build(
+        ClientToolsSpec(default_toolsets=(_toolset("client_action"),)),
+        tool_name="client_action",
+        extra_capabilities=(PendingSurface(),),
+    )
+    suspended = await executable.run("go", bindings=RunBindings.embedded())
+    assert suspended.state is not None and suspended.deferred is not None
+    request = suspended.deferred.calls[0].target_call
+    completed = await executable.run(
+        previous_state=suspended.state,
+        bindings=RunBindings.embedded(),
+        deferred_resume=DeferredToolResume(
+            suspended.deferred, suspended.deferred.build_results(calls={request.tool_call_id: "received"})
+        ),
+    )
+    assert completed.output_or_raise() == "client-result:received"
+
+
 @pytest.mark.parametrize(
     ("declaration", "policy", "rules", "suspended"),
     [
+        ("inherit", "inherit", {}, True),
+        ("deny", "inherit", {}, False),
         ("allow", "deny", {}, False),
+        ("deny", "allow", {}, True),
+        ("deny", "inherit", {"*": "allow"}, True),
         ("deny", "inherit", {"*": "deny", "tool/client/*": "deny", "tool/client/client_action": "allow"}, True),
     ],
 )
@@ -427,6 +628,16 @@ async def test_client_declaration_permission_uses_native_identity_precedence(dec
 
 
 # Ask and review share one external-tool check; review is covered by test_review_context.
+async def test_client_effective_approval_modes_are_unsupported():
+    from a13n_harness.tools.permissions import ToolPermissions, ToolPermissionsCapability
+
+    agent = _build(
+        ClientToolsSpec(default_toolsets=(_toolset("client_action"),)),
+        tool_name="client_action",
+        extra_capabilities=(ToolPermissionsCapability(ToolPermissions(default="ask")),),
+    )
+    with pytest.raises(DefinitionError, match="External tools do not support"):
+        await agent.run("go")
 
 
 @pytest.mark.parametrize("nested", [False, True])
@@ -440,3 +651,25 @@ def test_client_metadata_cannot_supply_permission_identity(nested):
     data["metadata"] = metadata
     with pytest.raises(ValidationError, match="reserved Harness key"):
         ClientToolDefinition.model_validate(data)
+
+
+async def test_negative_closure_does_not_replace_missing_runtime_deferred_function():
+    from pydantic_ai import CallDeferred, ToolFailed
+
+    async def local_action(value: int):
+        raise CallDeferred()
+
+    first = await _build(
+        ClientToolsSpec(), tool_name="local_action", extra_capabilities=(Capability(id="local", tools=[local_action]),)
+    ).run("go")
+    assert first.deferred is not None and first.state is not None
+    assert first.deferred.metadata["external-1"]["a13n.harness.deferred-function-id"]
+    missing = _build(ClientToolsSpec(), tool_name="local_action")
+    with pytest.raises(DefinitionError, match="current tool surface"):
+        await missing.run(
+            previous_state=first.state,
+            deferred_resume=DeferredToolResume(
+                first.deferred,
+                first.deferred.build_results(calls={"external-1": ToolFailed("Unavailable")}),
+            ),
+        )

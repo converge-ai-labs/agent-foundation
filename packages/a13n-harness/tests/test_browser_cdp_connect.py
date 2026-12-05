@@ -40,7 +40,7 @@ async def test_direct_cdp_headers_and_secret_free_client_logs(caplog):
     assert "url-secret" not in caplog.text and "header-secret" not in caplog.text
 
 
-@pytest.mark.parametrize("status", [301, 307])
+@pytest.mark.parametrize("status", [301, 302, 307, 308])
 async def test_direct_cdp_refuses_redirect_before_forwarding_secrets(status, caplog):
     redirected = []
     requests = []
@@ -92,7 +92,7 @@ async def test_direct_cdp_open_timeout_is_bounded():
         try:
             async with asyncio.timeout(1):
                 with pytest.raises(BrowserError, match="Cannot connect"):
-                    await Chromium.connect(f"ws://127.0.0.1:{port}/?token=secret", discover=False, timeout=0.01)
+                    await Chromium.connect(f"ws://127.0.0.1:{port}/?token=secret", discover=False, timeout=0.05)
         finally:
             finished.set()
 
@@ -111,7 +111,7 @@ async def test_direct_cdp_cancellation_closes_open_socket():
 
     async with serve(handler, "127.0.0.1", 0) as server:
         port = server.sockets[0].getsockname()[1]
-        with anyio.move_on_after(0.02) as cancelled:
+        with anyio.move_on_after(0.1) as cancelled:
             await Chromium.connect(f"ws://127.0.0.1:{port}/", discover=False, timeout=5)
         assert cancelled.cancel_called
         async with asyncio.timeout(1):

@@ -817,55 +817,51 @@ it("edits OpenRouter routing through the same draft and saves advanced routing k
   );
 });
 
-it("reflects and toggles WebSocket transport", async () => {
-  const settings = { openai_transport: "websocket" };
-  const originalGet = state.GET.getMockImplementation()!;
-  state.GET.mockImplementation(async (path: string, args: unknown) =>
-    path.endsWith("{key}")
-      ? {
-          data: { ...model, config: { ...model.config, settings } },
-          response: response(),
-        }
-      : originalGet(path, args),
-  );
-  mount({ modelKey: "smart" });
-  const user = userEvent.setup();
-  fireEvent.click(
-    await screen.findByRole("button", { name: /^Advanced/ }, { interval: 5 }),
-  );
-  const checkbox = screen.getByRole("checkbox", { name: "Use WebSocket" });
-  expect(checkbox.getAttribute("aria-checked")).toBe("true");
-  await user.click(checkbox);
-  expect(
-    JSON.parse(
-      (screen.getByLabelText("Settings JSON") as HTMLTextAreaElement).value,
-    ).openai_transport,
-  ).toBe("http");
-  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
-  await waitFor(
-    () =>
+it.each([undefined, "websocket"])(
+  "reflects and saves WebSocket transport (%s)",
+  async (transport) => {
+    const settings = transport ? { openai_transport: transport } : {};
+    const originalGet = state.GET.getMockImplementation()!;
+    state.GET.mockImplementation(async (path: string, args: unknown) =>
+      path.endsWith("{key}")
+        ? {
+            data: { ...model, config: { ...model.config, settings } },
+            response: response(),
+          }
+        : originalGet(path, args),
+    );
+    mount({ modelKey: "smart" });
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: /^Advanced/ }));
+    const checkbox = screen.getByRole("checkbox", { name: "Use WebSocket" });
+    expect(checkbox.getAttribute("aria-checked")).toBe(
+      String(transport === "websocket"),
+    );
+    await user.click(checkbox);
+    const expected = transport === "websocket" ? "http" : "websocket";
+    expect(
+      JSON.parse(
+        (screen.getByLabelText("Settings JSON") as HTMLTextAreaElement).value,
+      ).openai_transport,
+    ).toBe(expected);
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() =>
       expect(state.PATCH).toHaveBeenCalledWith(
         `${modelsPath}/{key}`,
         expect.objectContaining({
           body: expect.objectContaining({
             config: expect.objectContaining({
               settings: expect.objectContaining({
-                openai_transport: "http",
+                openai_transport: expected,
                 extra_headers: model.config.extra_headers,
               }),
             }),
           }),
         }),
       ),
-    { interval: 5 },
-  );
-  await user.click(checkbox);
-  expect(
-    JSON.parse(
-      (screen.getByLabelText("Settings JSON") as HTMLTextAreaElement).value,
-    ).openai_transport,
-  ).toBe("websocket");
-});
+    );
+  },
+);
 
 it("preserves stored native settings when only the name is edited", async () => {
   const settings = {

@@ -36,35 +36,14 @@ function emitDeclarations(configPath, outDir) {
     dirname(configPath),
     { outDir },
   );
-  const host = ts.createCompilerHost(parsed.options);
-  const getSourceFile = host.getSourceFile.bind(host);
-  host.getSourceFile = (fileName, languageVersion, onError, shouldCreate) => {
-    // Collapse Phosphor's ~1,500 per-icon re-export files into one declaration
-    // file; the SDK forbids exporting Phosphor types, so checking icon names
-    // against Icon is equivalent and avoids loading ~3,000 declaration files.
-    if (fileName.endsWith("/@phosphor-icons/react/dist/index.d.ts")) {
-      const text = host.readFile(fileName);
-      if (text) {
-        const synthesized = text
-          .replace(/^export \* as SSR from .+$/m, "")
-          .replace(
-            /^export \* from '\.\/csr\/([A-Za-z0-9_]+)';$/gm,
-            "export declare const $1: Icon, $1Icon: Icon;",
-          );
-        return ts.createSourceFile(fileName, synthesized, languageVersion);
-      }
-    }
-    return getSourceFile(fileName, languageVersion, onError, shouldCreate);
-  };
   const program = ts.createProgram({
     rootNames: parsed.fileNames,
     options: parsed.options,
-    host,
   });
   const emitResult = program.emit();
   const diagnostics = ts
     .getPreEmitDiagnostics(program)
-    .concat(emitResult.diagnostics);
+    .concat(parsed.errors, emitResult.diagnostics);
   if (diagnostics.length > 0) {
     throw new Error(
       ts.formatDiagnosticsWithColorAndContext(diagnostics, {
@@ -76,11 +55,18 @@ function emitDeclarations(configPath, outDir) {
   }
 }
 
-export async function buildAppSdk(outFile = "dist/console-sdk/index.d.ts") {
-  const rootDir = dirname(fileURLToPath(import.meta.url));
+const sdkConfig = join(
+  dirname(fileURLToPath(import.meta.url)),
+  "tsconfig.sdk.json",
+);
+
+export async function buildAppSdk(
+  outFile = "dist/console-sdk/index.d.ts",
+  { configPath = sdkConfig } = {},
+) {
   const declarations = await mkdtemp(join(tmpdir(), "a13n-console-sdk-"));
   try {
-    emitDeclarations(join(rootDir, "tsconfig.sdk.json"), declarations);
+    emitDeclarations(configPath, declarations);
     const bundle = await rollup({
       input: join(
         declarations,

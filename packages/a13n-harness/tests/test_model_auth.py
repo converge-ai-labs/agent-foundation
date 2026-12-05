@@ -2,14 +2,19 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 from collections.abc import Iterator, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import MappingProxyType
 from urllib.parse import parse_qs, urlsplit
 
+import anyio
 import httpx2
+import jwt
 import pytest
 from a13n_harness.model_affinity import derive_model_affinity_id
+from a13n_harness.models import codex as model_auth_runtime
 from a13n_harness.models.codex import CodexRequestModel
 from a13n_harness.providers.model.oauth import (
     CredentialPersistenceError,
@@ -22,11 +27,13 @@ from a13n_harness.providers.model.oauth import (
     build_grok_model,
     refresh_grok_credentials,
 )
+from cryptography.hazmat.primitives.asymmetric import rsa
 from pydantic_ai import RunContext
 from pydantic_ai.exceptions import UserError
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.models.openai import OpenAIResponsesModelSettings
 from pydantic_ai.providers.openai_codex import OpenAICodexCredentials
+from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RunUsage
 
 pytestmark = pytest.mark.anyio
@@ -220,6 +227,45 @@ async def test_stale_credentials_are_saved_before_the_rotated_token_is_sent() ->
     assert source.events == ["load", "load", "refresh", "save", "send"]
 
 
+async def test_refresh_adopts_a_newer_same_account_source_value() -> None:
+    old = _grok_credentials(marker="old", expires_at=datetime.now(UTC) - timedelta(minutes=1))
+    sibling = _grok_credentials(marker="sibling", expires_at=datetime.now(UTC) + timedelta(hours=1))
+
+    class SequencedSource(_GrokSource):
+        async def load(self) -> GrokCredentials:
+            credentials = old if self.loads == 0 else sibling
+            self.current = credentials
+            return await super().load()
+
+    source = SequencedSource(old)
+    refreshes = 0
+
+    async def refresh(credentials: GrokCredentials) -> GrokCredentials:
+        nonlocal refreshes
+        del credentials
+        refreshes += 1
+        return _grok_credentials(marker="callback", expires_at=datetime.now(UTC) + timedelta(hours=1))
+
+    async def handle(request: httpx2.Request) -> httpx2.Response:
+        assert request.headers["authorization"] == "Bearer grok-access-sibling"
+        return httpx2.Response(200)
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
+        build_grok_model(
+            "gpt-5",
+            credential_source=source.coordinator,
+            refresh=refresh,
+            refresh_window=timedelta(hours=2),
+            http_client=client,
+        )
+        response = await client.get(f"{_GROK_BASE_URL}/responses")
+
+    assert response.status_code == 200
+    assert refreshes == 0
+    assert source.saved == []
+    assert source.loads == 2
+
+
 async def test_live_model_rejects_a_source_account_switch() -> None:
     source = _GrokSource(_grok_credentials(marker="first", expires_at=datetime.now(UTC) + timedelta(hours=1)))
     sends = 0
@@ -273,6 +319,107 @@ async def test_persistence_failure_prevents_the_rotated_token_from_being_sent() 
     assert source.current.access_token == "grok-access-old"
 
 
+async def test_later_request_requires_a_new_grant_after_uncertain_refresh() -> None:
+    source = _GrokSource(_grok_credentials(marker="old", expires_at=datetime.now(UTC) - timedelta(minutes=1)))
+    refreshes = 0
+    sends = 0
+
+    async def refresh(credentials: GrokCredentials) -> GrokCredentials:
+        nonlocal refreshes
+        del credentials
+        refreshes += 1
+        if refreshes == 1:
+            raise CredentialRefreshError("grok", "Refresh response was lost.")
+        return _grok_credentials(marker="new", expires_at=datetime.now(UTC) + timedelta(hours=1))
+
+    async def handle(request: httpx2.Request) -> httpx2.Response:
+        nonlocal sends
+        sends += 1
+        assert request.headers["authorization"] == "Bearer grok-access-new"
+        return httpx2.Response(200)
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
+        build_grok_model("gpt-5", credential_source=source.coordinator, refresh=refresh, http_client=client)
+        with pytest.raises(CredentialRefreshError):
+            await client.get(f"{_GROK_BASE_URL}/responses")
+        with pytest.raises(ModelAuthenticationError, match="unknown"):
+            await client.get(f"{_GROK_BASE_URL}/responses")
+        source.current = _grok_credentials(marker="new-grant", expires_at=datetime.now(UTC) - timedelta(minutes=1))
+        response = await client.get(f"{_GROK_BASE_URL}/responses")
+
+    assert response.status_code == 200
+    assert refreshes == 2
+    assert sends == 1
+
+
+async def test_concurrent_stale_requests_block_old_grant_until_reauthentication() -> None:
+    source = _GrokSource(_grok_credentials(marker="old", expires_at=datetime.now(UTC) - timedelta(minutes=1)))
+    refreshes = 0
+    failures: list[ModelAuthenticationError] = []
+
+    async def refresh(credentials: GrokCredentials) -> GrokCredentials:
+        nonlocal refreshes
+        del credentials
+        refreshes += 1
+        await anyio.sleep(0.02)
+        if refreshes == 1:
+            raise CredentialRefreshError("grok", "Refresh response was lost.")
+        return _grok_credentials(marker="new", expires_at=datetime.now(UTC) + timedelta(hours=1))
+
+    async def handle(request: httpx2.Request) -> httpx2.Response:
+        assert request.headers["authorization"] == "Bearer grok-access-new"
+        return httpx2.Response(200)
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
+        build_grok_model("gpt-5", credential_source=source.coordinator, refresh=refresh, http_client=client)
+
+        async def send() -> None:
+            try:
+                await client.get(f"{_GROK_BASE_URL}/responses")
+            except ModelAuthenticationError as exc:
+                failures.append(exc)
+
+        async with anyio.create_task_group() as tasks:
+            for _ in range(5):
+                tasks.start_soon(send)
+
+        assert refreshes == 1
+        with pytest.raises(ModelAuthenticationError, match="unknown"):
+            await client.get(f"{_GROK_BASE_URL}/responses")
+        source.current = _grok_credentials(marker="new-grant", expires_at=datetime.now(UTC) - timedelta(minutes=1))
+        recovered = await client.get(f"{_GROK_BASE_URL}/responses")
+
+    assert recovered.status_code == 200
+    assert refreshes == 2
+    assert len(failures) == 5
+
+
+async def test_invalid_refreshed_credentials_are_not_saved_or_sent() -> None:
+    source = _GrokSource(_grok_credentials(marker="old", expires_at=datetime.now(UTC) - timedelta(minutes=1)))
+    sends = 0
+
+    async def refresh(credentials: GrokCredentials) -> GrokCredentials:
+        return GrokCredentials(
+            account_id=credentials.account_id,
+            access_token="new-access",
+            refresh_token="new-refresh",
+        )
+
+    async def handle(request: httpx2.Request) -> httpx2.Response:
+        nonlocal sends
+        del request
+        sends += 1
+        return httpx2.Response(200)
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
+        build_grok_model("gpt-5", credential_source=source.coordinator, refresh=refresh, http_client=client)
+        with pytest.raises(CredentialRefreshError):
+            await client.get(f"{_GROK_BASE_URL}/responses")
+
+    assert source.saved == []
+    assert sends == 0
+
+
 async def test_one_401_refreshes_and_replays_the_same_request_body_once() -> None:
     source = _GrokSource(_grok_credentials(marker="old", expires_at=datetime.now(UTC) + timedelta(hours=1)))
     refreshed = _grok_credentials(marker="new", expires_at=datetime.now(UTC) + timedelta(hours=1))
@@ -302,6 +449,57 @@ async def test_one_401_refreshes_and_replays_the_same_request_body_once() -> Non
     assert source.saved == [refreshed]
 
 
+async def test_grok_refresh_bypasses_model_auth_when_oidc_uses_model_origin() -> None:
+    credentials = GrokCredentials(
+        account_id="account-1",
+        auth_mode="oidc",
+        create_time=datetime.now(UTC) - timedelta(hours=1),
+        expires_at=datetime.now(UTC) - timedelta(minutes=1),
+        issuer="https://api.x.ai",
+        client_id="client-id",
+        access_token="grok-access-old",
+        refresh_token="grok-refresh-old",
+    )
+    source = _GrokSource(credentials)
+    events: list[str] = []
+
+    async def handle(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/.well-known/openid-configuration":
+            assert request.headers.get("authorization") is None
+            events.append("discovery")
+            return httpx2.Response(
+                200,
+                json={
+                    "issuer": "https://api.x.ai",
+                    "token_endpoint": "https://api.x.ai/oauth/token",
+                },
+            )
+        if request.url.path == "/oauth/token":
+            assert request.headers.get("authorization") is None
+            events.append("token")
+            return httpx2.Response(
+                200,
+                json={
+                    "access_token": "grok-access-new",
+                    "refresh_token": "grok-refresh-new",
+                    "expires_in": 3600,
+                },
+            )
+        events.append("model")
+        assert request.headers["authorization"] == "Bearer grok-access-new"
+        return httpx2.Response(200)
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
+        build_grok_model("grok-code", credential_source=source.coordinator, http_client=client)
+        with anyio.fail_after(1):
+            response = await client.get(f"{_GROK_BASE_URL}/models")
+
+    assert response.status_code == 200
+    assert events == ["discovery", "token", "model"]
+    assert len(source.saved) == 1
+    assert source.saved[0].access_token == "grok-access-new"
+
+
 async def test_grok_refresh_rejects_mismatched_discovery_issuer_before_token_exchange() -> None:
     credentials = _grok_credentials(marker="old", expires_at=datetime.now(UTC) - timedelta(minutes=1))
     requests: list[httpx2.Request] = []
@@ -323,6 +521,114 @@ async def test_grok_refresh_rejects_mismatched_discovery_issuer_before_token_exc
     assert [request.method for request in requests] == ["GET"]
 
 
+async def test_concurrent_401s_block_old_grant_until_reauthentication() -> None:
+    source = _GrokSource(_grok_credentials(marker="old", expires_at=datetime.now(UTC) + timedelta(hours=1)))
+    refreshes = 0
+    initial_requests = 0
+    all_started = anyio.Event()
+    request_lock = anyio.Lock()
+    failures: list[ModelAuthenticationError] = []
+
+    async def refresh(credentials: GrokCredentials) -> GrokCredentials:
+        nonlocal refreshes
+        del credentials
+        refreshes += 1
+        if refreshes == 1:
+            raise CredentialRefreshError("grok", "Refresh response was lost.")
+        return _grok_credentials(marker="new", expires_at=datetime.now(UTC) + timedelta(hours=1))
+
+    async def handle(request: httpx2.Request) -> httpx2.Response:
+        nonlocal initial_requests
+        if request.headers["authorization"] == "Bearer grok-access-new":
+            return httpx2.Response(200)
+        async with request_lock:
+            initial_requests += 1
+            if initial_requests == 5:
+                all_started.set()
+        await all_started.wait()
+        return httpx2.Response(401)
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
+        build_grok_model("gpt-5", credential_source=source.coordinator, refresh=refresh, http_client=client)
+
+        async def send() -> None:
+            try:
+                await client.get(f"{_GROK_BASE_URL}/responses")
+            except ModelAuthenticationError as exc:
+                failures.append(exc)
+
+        async with anyio.create_task_group() as tasks:
+            for _ in range(5):
+                tasks.start_soon(send)
+
+        assert refreshes == 1
+        with pytest.raises(ModelAuthenticationError, match="unknown"):
+            await client.get(f"{_GROK_BASE_URL}/responses")
+        source.current = _grok_credentials(marker="new-grant", expires_at=datetime.now(UTC) - timedelta(minutes=1))
+        recovered = await client.get(f"{_GROK_BASE_URL}/responses")
+
+    assert recovered.status_code == 200
+    assert refreshes == 2
+    assert initial_requests == 5
+    assert len(failures) == 5
+    assert all(isinstance(error, ModelAuthenticationError) for error in failures)
+
+
+async def test_concurrent_stale_requests_share_one_process_local_refresh() -> None:
+    source = _GrokSource(_grok_credentials(marker="old", expires_at=datetime.now(UTC) - timedelta(minutes=1)))
+    refreshed = _grok_credentials(marker="new", expires_at=datetime.now(UTC) + timedelta(hours=1))
+    refreshes = 0
+    authorizations: list[str] = []
+
+    async def refresh(credentials: GrokCredentials) -> GrokCredentials:
+        nonlocal refreshes
+        assert credentials.access_token == "grok-access-old"
+        refreshes += 1
+        await anyio.sleep(0.01)
+        return refreshed
+
+    async def handle(request: httpx2.Request) -> httpx2.Response:
+        authorizations.append(request.headers["authorization"])
+        return httpx2.Response(200)
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
+        build_grok_model("grok-code", credential_source=source.coordinator, refresh=refresh, http_client=client)
+
+        async def send() -> None:
+            response = await client.get(f"{_GROK_BASE_URL}/models")
+            assert response.status_code == 200
+
+        async with anyio.create_task_group() as tasks:
+            for _ in range(8):
+                tasks.start_soon(send)
+
+    assert refreshes == 1
+    assert source.saved == [refreshed]
+    assert authorizations == ["Bearer grok-access-new"] * 8
+
+
+async def test_caller_owned_client_stays_open_after_model_lifecycle() -> None:
+    source = _GrokSource(_grok_credentials(marker="current", expires_at=datetime.now(UTC) + timedelta(hours=1)))
+    client = httpx2.AsyncClient()
+    try:
+        model = build_grok_model("grok-code", credential_source=source.coordinator, http_client=client)
+        assert model.provider is not None
+        assert model.provider.name == "grok"
+        async with model:
+            pass
+        assert client.is_closed is False
+    finally:
+        await client.aclose()
+
+
+async def test_builder_rejects_a_client_that_already_has_authentication() -> None:
+    source = _CodexSource(_codex_credentials(marker="current", expires_at=datetime.now(UTC) + timedelta(hours=1)))
+
+    async with httpx2.AsyncClient(auth=httpx2.BasicAuth("name", "secret")) as client:
+        with pytest.raises(UserError, match="already has auth configured"):
+            CodexRequestModel("gpt-5", credential_source=source, http_client=client)
+
+
 def test_grok_credentials_hide_all_tokens_from_representations() -> None:
     credentials = _grok_credentials(marker="secret", expires_at=datetime.now(UTC) + timedelta(hours=1))
     rendered = repr(credentials)
@@ -330,6 +636,70 @@ def test_grok_credentials_hide_all_tokens_from_representations() -> None:
     assert "grok-access-secret" not in rendered
     assert "grok-refresh-secret" not in rendered
     assert "account-1" in rendered
+
+
+def test_codex_turn_state_capture_skips_unrelated_repeated_headers() -> None:
+    state = model_auth_runtime._CodexTurnState()
+
+    state.capture(_RepeatedValueHeaders())
+
+    assert state.value == "turn-state"
+
+
+@pytest.mark.parametrize("observer_fails", [False, True])
+async def test_codex_response_observer_runs_before_stream_without_replay(observer_fails: bool) -> None:
+    source = _CodexSource(_codex_credentials(marker="current", expires_at=datetime.now(UTC) + timedelta(hours=1)))
+    requests = []
+    observations = []
+
+    async def observe(headers: Mapping[str, str]) -> None:
+        observations.append(headers["x-codex-primary-used-percent"])
+        if observer_fails:
+            raise OSError("snapshot publication failed")
+
+    async def handle(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(
+            200,
+            headers={"content-type": "text/event-stream", "x-codex-primary-used-percent": "42"},
+            content=_responses_sse(),
+        )
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
+        model = CodexRequestModel("gpt-5", credential_source=source, http_client=client, response_headers=observe)
+        async with model.request_stream([], None, ModelRequestParameters()) as response:
+            assert observations == ["42"]
+            async for _ in response:
+                pass
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize(
+    "url, observed",
+    [
+        ("https://chatgpt.com/backend-api/codex/responses", True),
+        ("https://chatgpt.com:443/backend-api/codex/responses", True),
+        ("http://chatgpt.com/backend-api/codex/responses", False),
+        ("https://chatgpt.com:8443/backend-api/codex/responses", False),
+        ("https://example.com/responses", False),
+    ],
+)
+async def test_codex_error_response_observer_is_origin_scoped(url: str, observed: bool) -> None:
+    source = _CodexSource(_codex_credentials(marker="current", expires_at=datetime.now(UTC) + timedelta(hours=1)))
+    observations = []
+
+    async def observe(headers: Mapping[str, str]) -> None:
+        observations.append(headers["x-codex-primary-used-percent"])
+
+    async with httpx2.AsyncClient(
+        transport=httpx2.MockTransport(
+            lambda request: httpx2.Response(429, headers={"x-codex-primary-used-percent": "100"}),
+        )
+    ) as client:
+        CodexRequestModel("gpt-5", credential_source=source, http_client=client, response_headers=observe)
+        response = await client.get(url)
+        assert response.status_code == 429
+    assert observations == (["100"] if observed else [])
 
 
 async def test_codex_routing_hint_and_turn_state_follow_effective_run() -> None:
@@ -414,6 +784,187 @@ async def test_codex_routing_hint_and_turn_state_follow_effective_run() -> None:
     ]
 
 
+async def test_codex_turn_state_ignores_401_and_captures_successful_replay() -> None:
+    source = _CodexSource(_codex_credentials(marker="old", expires_at=datetime.now(UTC) + timedelta(hours=1)))
+    refreshed = _codex_credentials(marker="new", expires_at=datetime.now(UTC) + timedelta(hours=1))
+    request_headers: list[httpx2.Headers] = []
+
+    async def handle(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/oauth/token":
+            return httpx2.Response(
+                200,
+                json={
+                    "access_token": refreshed.access_token,
+                    "refresh_token": refreshed.refresh_token,
+                    "account_id": refreshed.account_id,
+                },
+            )
+        request_headers.append(request.headers.copy())
+        if len(request_headers) == 1:
+            return httpx2.Response(401, headers={_CODEX_TURN_STATE_HEADER: "unauthorized-state"})
+        state = "valid-state" if len(request_headers) == 2 else "ignored-state"
+        return httpx2.Response(
+            200,
+            headers={"content-type": "text/event-stream", _CODEX_TURN_STATE_HEADER: state},
+            content=_responses_sse(),
+        )
+
+    async with httpx2.AsyncClient(
+        transport=httpx2.MockTransport(handle),
+        headers={_CODEX_TURN_STATE_HEADER: "client-stale-state"},
+    ) as client:
+        model = CodexRequestModel(
+            "gpt-5",
+            credential_source=source,
+            http_client=client,
+        )
+        usage = RunUsage()
+        context = RunContext(deps=object(), model=model, usage=usage, run_id="run-one")
+        settings = OpenAIResponsesModelSettings(extra_headers={_CODEX_TURN_STATE_HEADER: "request-stale-state"})
+        for _ in range(2):
+            async with model.request_stream([], settings, ModelRequestParameters(), context) as response:
+                async for _ in response:
+                    pass
+
+    assert [headers["authorization"] for headers in request_headers] == [
+        "Bearer codex-access-old",
+        "Bearer codex-access-new",
+        "Bearer codex-access-new",
+    ]
+    assert [headers[_CODEX_ROUTING_HINT_HEADER] for headers in request_headers] == ["model=gpt-5"] * 3
+    assert [headers.get(_CODEX_TURN_STATE_HEADER) for headers in request_headers] == [
+        None,
+        None,
+        "valid-state",
+    ]
+    assert source.saved == [refreshed]
+
+
+async def test_codex_turn_state_is_isolated_between_concurrent_runs() -> None:
+    source = _CodexSource(_codex_credentials(marker="current", expires_at=datetime.now(UTC) + timedelta(hours=1)))
+    first_started = {"one": anyio.Event(), "two": anyio.Event()}
+    seen: dict[tuple[str, str], httpx2.Headers] = {}
+
+    async def handle(request: httpx2.Request) -> httpx2.Response:
+        run = request.headers["x-test-run"]
+        phase = request.headers["x-test-phase"]
+        seen[(run, phase)] = request.headers.copy()
+        if phase == "first":
+            first_started[run].set()
+            other = "two" if run == "one" else "one"
+            await first_started[other].wait()
+        return httpx2.Response(
+            200,
+            headers={"content-type": "text/event-stream", _CODEX_TURN_STATE_HEADER: f"state-{run}"},
+            content=_responses_sse(),
+        )
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
+        model = CodexRequestModel("gpt-5", credential_source=source, http_client=client)
+        contexts = {
+            run: RunContext(deps=object(), model=model, usage=RunUsage(), run_id=f"run-{run}") for run in ("one", "two")
+        }
+
+        async def consume(run: str, phase: str) -> None:
+            settings = OpenAIResponsesModelSettings(extra_headers={"x-test-run": run, "x-test-phase": phase})
+            async with model.request_stream([], settings, ModelRequestParameters(), contexts[run]) as response:
+                async for _ in response:
+                    pass
+
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(consume, "one", "first")
+            tasks.start_soon(consume, "two", "first")
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(consume, "one", "continuation")
+            tasks.start_soon(consume, "two", "continuation")
+
+    assert seen[("one", "first")].get(_CODEX_TURN_STATE_HEADER) is None
+    assert seen[("two", "first")].get(_CODEX_TURN_STATE_HEADER) is None
+    assert seen[("one", "continuation")][_CODEX_TURN_STATE_HEADER] == "state-one"
+    assert seen[("two", "continuation")][_CODEX_TURN_STATE_HEADER] == "state-two"
+    assert all(headers[_CODEX_ROUTING_HINT_HEADER] == "model=gpt-5" for headers in seen.values())
+
+
+async def test_grok_browser_oauth_discovers_endpoints_and_verifies_identity() -> None:
+    issuer = "https://issuer.example"
+    client_id = "public-client"
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk = jwt.algorithms.RSAAlgorithm.to_jwk(private_key.public_key(), as_dict=True)
+    jwk["kid"] = "key-1"
+    requests: list[httpx2.Request] = []
+    flow: GrokOAuthFlow | None = None
+
+    async def handle(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        if request.url.path.endswith("/.well-known/openid-configuration"):
+            return httpx2.Response(
+                200,
+                json={
+                    "issuer": issuer,
+                    "authorization_endpoint": f"{issuer}/authorize",
+                    "token_endpoint": f"{issuer}/oauth2/token",
+                    "jwks_uri": f"{issuer}/.well-known/jwks.json",
+                    "id_token_signing_alg_values_supported": ["RS256"],
+                },
+            )
+        if request.url.path == "/oauth2/token":
+            assert flow is not None
+            id_token = jwt.encode(
+                {
+                    "iss": issuer,
+                    "aud": client_id,
+                    "sub": "user-1",
+                    "nonce": flow.nonce,
+                    "exp": int((datetime.now(UTC) + timedelta(minutes=5)).timestamp()),
+                },
+                private_key,
+                algorithm="RS256",
+                headers={"kid": "key-1"},
+            )
+            return httpx2.Response(
+                200,
+                json={
+                    "access_token": "access-secret",
+                    "refresh_token": "refresh-secret",
+                    "id_token": id_token,
+                    "expires_in": 3600,
+                },
+            )
+        if request.url.path.endswith("/jwks.json"):
+            return httpx2.Response(200, json={"keys": [jwk]})
+        raise AssertionError(f"unexpected request: {request.url}")
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
+        flow = await GrokOAuthFlow.discover(
+            issuer=issuer,
+            client_id=client_id,
+            scopes=("openid", "offline_access"),
+            redirect_uri="http://127.0.0.1:43210/callback",
+            referrer="a13n-harness-ui",
+            http_client=client,
+        )
+        query = parse_qs(urlsplit(flow.authorization_url()).query)
+        credentials = await flow.exchange_code("authorization-code")
+
+    assert query == {
+        "response_type": ["code"],
+        "client_id": [client_id],
+        "redirect_uri": ["http://127.0.0.1:43210/callback"],
+        "scope": ["openid offline_access"],
+        "state": [flow.state],
+        "nonce": [flow.nonce],
+        "code_challenge": [flow.code_challenge],
+        "code_challenge_method": ["S256"],
+        "referrer": ["a13n-harness-ui"],
+    }
+    assert credentials.account_id == "user-1"
+    assert credentials.access_token == "access-secret"
+    assert credentials.refresh_token == "refresh-secret"
+    token_form = parse_qs(requests[1].content.decode())
+    assert token_form["code"] == ["authorization-code"]
+    assert token_form["code_verifier"] == [flow.code_verifier]
+
+
 async def test_grok_browser_oauth_rejects_mismatched_discovery_issuer() -> None:
     async def handle(request: httpx2.Request) -> httpx2.Response:
         del request
@@ -487,6 +1038,70 @@ async def test_grok_device_oauth_polls_pending_and_slow_down_without_exposing_de
     assert credentials.refresh_token == "refresh-secret"
 
 
+async def test_grok_device_oauth_lifetime_starts_with_authorization_response(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 100.0
+
+    async def handle(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path != "/oauth2/device/code":
+            raise AssertionError("an expired device code must not be polled")
+        return httpx2.Response(
+            200,
+            json={
+                "device_code": "device-secret",
+                "user_code": "ABCD-1234",
+                "verification_uri": "https://accounts.example/device",
+                "expires_in": 1,
+            },
+        )
+
+    monkeypatch.setattr("a13n_harness.providers.model.oauth.grok.time.monotonic", lambda: now)
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
+        authorization = await GrokDeviceAuthorizationFlow.start(
+            issuer="https://issuer.example",
+            client_id="public-client",
+            scopes=("openid",),
+            http_client=client,
+        )
+        now = 101.0
+        with pytest.raises(CredentialRefreshError, match="Device authorization expired"):
+            await authorization.wait_for_credentials()
+
+
+async def test_grok_device_oauth_bounds_each_token_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_sleep(delay: float) -> None:
+        del delay
+
+    async def handle(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/oauth2/device/code":
+            return httpx2.Response(
+                200,
+                json={
+                    "device_code": "device-secret",
+                    "user_code": "ABCD-1234",
+                    "verification_uri": "https://accounts.example/device",
+                    "expires_in": 600,
+                },
+            )
+        await anyio.Event().wait()
+        raise AssertionError("unreachable")
+
+    monkeypatch.setattr("a13n_harness.providers.model.oauth.grok.anyio.sleep", fake_sleep)
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
+        authorization = await GrokDeviceAuthorizationFlow.start(
+            issuer="https://issuer.example",
+            client_id="public-client",
+            scopes=("openid",),
+            http_client=client,
+        )
+        authorization = replace(authorization, _expires_at=time.monotonic() + 0.01)
+        with pytest.raises(CredentialRefreshError, match="Device authorization expired"):
+            await authorization.wait_for_credentials()
+
+
 async def test_grok_device_oauth_rejects_untrusted_verification_url() -> None:
     async def handle(request: httpx2.Request) -> httpx2.Response:
         del request
@@ -513,6 +1128,45 @@ async def test_grok_device_oauth_rejects_untrusted_verification_url() -> None:
 def _unsigned_jwt(payload: dict[str, object]) -> str:
     encoded = base64.urlsafe_b64encode(json.dumps(payload).encode()).rstrip(b"=").decode()
     return f"header.{encoded}.signature"
+
+
+async def test_codex_subscription_settings_use_bound_thread_not_gateway_header() -> None:
+    original = ModelSettings(
+        max_tokens=123,
+        temperature=0.4,
+        top_p=0.8,
+        openai_store=True,
+        openai_user="unsupported",
+        extra_headers={
+            "X-Session-ID": "thread-1",
+            "Thread-ID": "explicit-thread",
+            "X-Custom": "custom",
+        },
+    )
+
+    source = _CodexSource(_codex_credentials(marker="current", expires_at=datetime.now(UTC) + timedelta(hours=1)))
+    async with httpx2.AsyncClient() as client:
+        model = CodexRequestModel("gpt-5", credential_source=source, http_client=client, thread_id="bound-thread")
+        settings = model._affinity_settings(original)
+
+    assert settings["openai_store"] is True
+    assert settings["max_tokens"] == original["max_tokens"]
+    assert settings["temperature"] == original["temperature"]
+    assert settings["top_p"] == original["top_p"]
+    assert settings["openai_user"] == original["openai_user"]
+    assert settings["extra_headers"] == {
+        "X-Session-ID": "thread-1",
+        "Thread-ID": "explicit-thread",
+        "X-Custom": "custom",
+        "session-id": derive_model_affinity_id("bound-thread"),
+        "x-client-request-id": derive_model_affinity_id("bound-thread"),
+    }
+    assert original["openai_store"] is True
+    assert original["extra_headers"] == {
+        "X-Session-ID": "thread-1",
+        "Thread-ID": "explicit-thread",
+        "X-Custom": "custom",
+    }
 
 
 async def test_codex_device_authorization_uses_vendor_protocol_and_device_redirect(
@@ -565,6 +1219,29 @@ async def test_codex_device_authorization_uses_vendor_protocol_and_device_redire
     assert attempts == 3
 
 
+async def test_codex_device_unsupported_expiry_and_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
+    from a13n_harness.providers.model.oauth import CodexDeviceAuthorizationFlow, DeviceAuthorizationError
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _: httpx2.Response(404))) as client:
+        with pytest.raises(DeviceAuthorizationError) as caught:
+            await CodexDeviceAuthorizationFlow.start(http_client=client)
+        assert caught.value.reason == "unsupported"
+    async with httpx2.AsyncClient(
+        transport=httpx2.MockTransport(
+            lambda _: httpx2.Response(
+                200, json={"device_auth_id": "private-device", "user_code": "ABC-123", "interval": 1}
+            )
+        )
+    ) as client:
+        grant = await CodexDeviceAuthorizationFlow.start(http_client=client)
+        with pytest.raises(DeviceAuthorizationError) as caught:
+            await replace(grant, _expires_at=time.monotonic() - 1).wait_for_login()
+        assert caught.value.reason == "expired"
+        with anyio.move_on_after(0.01) as scope:
+            await grant.wait_for_login()
+        assert scope.cancel_called
+
+
 @pytest.mark.parametrize("streaming", [False, True])
 async def test_codex_official_dialect_and_cached_credentials_are_used_without_gateway_affinity(streaming) -> None:
     from pydantic_ai.providers.openai_codex import OpenAICodexProvider
@@ -609,6 +1286,105 @@ async def test_codex_official_dialect_and_cached_credentials_are_used_without_ga
         assert not {"max_output_tokens", "temperature", "top_p"} & body.keys()
 
 
+@pytest.mark.parametrize("mode", ["standard", "pro"])
+@pytest.mark.parametrize(
+    "extra_body",
+    [
+        None,
+        {"reasoning": {"mode": "pro"}},
+        MappingProxyType({"reasoning": MappingProxyType({"mode": "pro", "summary": "detailed"})}),
+    ],
+)
+async def test_codex_omits_reasoning_mode_from_the_request(mode, extra_body) -> None:
+    source = _CodexSource(_codex_credentials(marker="current", expires_at=datetime.now(UTC) + timedelta(hours=1)))
+    bodies = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        bodies.append(json.loads(request.content))
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=_responses_sse())
+
+    settings = OpenAIResponsesModelSettings(openai_reasoning_mode=mode, openai_reasoning_effort="high")
+    if extra_body is not None:
+        settings["extra_body"] = extra_body
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
+        model = CodexRequestModel("gpt-5.6-sol", credential_source=source, http_client=client)
+        await model.request([], settings, ModelRequestParameters())
+    reasoning = bodies[0]["reasoning"]
+    assert "mode" not in reasoning
+    if extra_body is not None and "summary" in extra_body["reasoning"]:
+        assert reasoning["summary"] == "detailed"
+    else:
+        assert reasoning["effort"] == "high"
+    assert settings["openai_reasoning_mode"] == mode
+    if extra_body is not None:
+        assert extra_body["reasoning"]["mode"] == "pro"
+
+
+async def test_codex_official_refresh_persistence_failure_keeps_rotated_memory() -> None:
+    from pydantic_ai.providers.openai_codex import CredentialsPersistenceError, OpenAICodexProvider
+
+    old = OpenAICodexCredentials(
+        account_id="account-1",
+        access_token=_unsigned_jwt({"exp": 1}),
+        refresh_token="old-refresh",
+    )
+    new = OpenAICodexCredentials(
+        account_id="account-1",
+        access_token=_unsigned_jwt({"exp": 2000000000}),
+        refresh_token="new-refresh",
+    )
+    source = _CodexSource(old, fail_save=True)
+    requests = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request.url.path)
+        if request.url.path == "/oauth/token":
+            return httpx2.Response(200, json={"access_token": new.access_token, "refresh_token": new.refresh_token})
+        assert request.headers["authorization"] == f"Bearer {new.access_token}"
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=_responses_sse())
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
+        model = CodexRequestModel("gpt-5", credential_source=source, http_client=client)
+        with pytest.raises(CredentialsPersistenceError):
+            await model.request([], None, ModelRequestParameters())
+        assert isinstance(model.provider, OpenAICodexProvider)
+        assert model.provider.credentials == new
+        assert requests == ["/oauth/token"]
+        await model.request([], None, ModelRequestParameters())
+    assert source.current == old
+    assert source.saved == [new]
+    assert requests == ["/oauth/token", "/backend-api/codex/responses"]
+
+
+@pytest.mark.parametrize("verify", ["true", "false"])
+async def test_codex_owned_client_supports_nested_entry_and_reopening(monkeypatch, verify) -> None:
+    import ssl
+
+    monkeypatch.setenv("A13N_OUTBOUND_TLS_VERIFY", verify)
+    source = _CodexSource(_codex_credentials(marker="current", expires_at=datetime.now(UTC) + timedelta(hours=1)))
+    model = CodexRequestModel("gpt-5", credential_source=source)
+    assert model.provider is not None
+    original = model.provider.client
+    async with model:
+        async with model:
+            assert not original.is_closed()
+        assert not original.is_closed()
+    assert original.is_closed()
+    assert model._client._transport._pool._ssl_context.verify_mode == (
+        ssl.CERT_REQUIRED if verify == "true" else ssl.CERT_NONE
+    )
+    async with model:
+        assert model.provider is not None
+        reopened = model.provider.client
+        assert model._client._transport._pool._ssl_context.verify_mode == (
+            ssl.CERT_REQUIRED if verify == "true" else ssl.CERT_NONE
+        )
+        assert reopened is not original
+        assert not reopened.is_closed()
+    assert reopened.is_closed()
+    assert source.loads == 0
+
+
 async def test_codex_login_retains_id_token_using_upstream_pkce(monkeypatch: pytest.MonkeyPatch) -> None:
     from a13n_harness.providers.model.oauth import CodexLoginFlow, codex_login
     from pydantic_ai.providers.openai_codex import OpenAICodexOAuthFlow
@@ -637,3 +1413,39 @@ async def test_codex_login_retains_id_token_using_upstream_pkce(monkeypatch: pyt
     assert login.id_token == identity
     assert identity not in repr(login)
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_codex_host_review_headers_do_not_change_priority_routing(streaming) -> None:
+    source = _CodexSource(_codex_credentials(marker="guardian", expires_at=datetime.now(UTC) + timedelta(hours=1)))
+    seen = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content)
+        seen.append(body)
+        assert request.headers["x-openai-subagent"] == "guardian"
+        assert request.headers["x-codex-guardian"] == "reviewer"
+        assert request.headers["x-codex-routing-hint"] == "model=gpt-5.6-luna;tier=priority"
+        assert body["service_tier"] == "priority"
+        assert body["client_metadata"] == {"parent_response_id": "resp_parent", "x-openai-subagent": "guardian"}
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=_responses_sse())
+
+    settings = OpenAIResponsesModelSettings(
+        openai_service_tier="priority",
+        extra_headers={"x-openai-subagent": "guardian", "x-codex-guardian": "reviewer"},
+        extra_body={
+            "service_tier": "priority",
+            "client_metadata": {"parent_response_id": "resp_parent", "x-openai-subagent": "guardian"},
+        },
+    )
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
+        model = CodexRequestModel("gpt-5.6-luna", credential_source=source, http_client=client)
+        if streaming:
+            async with model.request_stream([], settings, ModelRequestParameters()) as stream:
+                async for _ in stream:
+                    pass
+        else:
+            await model.request([], settings, ModelRequestParameters())
+    assert len(seen) == 1
+    assert settings["openai_service_tier"] == "priority"
+    assert settings["extra_body"]["service_tier"] == "priority"

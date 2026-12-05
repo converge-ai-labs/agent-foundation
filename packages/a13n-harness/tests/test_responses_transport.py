@@ -8,6 +8,7 @@ import pytest
 from a13n_harness import HarnessBuilder
 from a13n_harness.models.responses import ResponsesModel
 from openai import AsyncOpenAI
+from pydantic_ai import Agent
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.messages import InstructionPart, ModelRequest, ToolCallPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models import ModelRequestParameters
@@ -139,6 +140,37 @@ async def test_native_auto_continuation_reuses_socket_with_store_false():
         assert not http_requests
 
 
+async def test_native_handshake_status_is_preserved():
+    from pydantic_ai.exceptions import ModelHTTPError
+
+    def reject(socket, request):
+        return socket.respond(503, "Unavailable")
+
+    async with endpoint(process_request=reject) as (model, _sockets, requests, http_requests):
+        async with model:
+            with pytest.raises(ModelHTTPError) as error:
+                await consume(model, [])
+        assert error.value.status_code == 503
+        assert not requests
+        assert not http_requests
+
+
+async def test_native_connect_failure_uses_http(monkeypatch):
+    import openai.lib._websocket as sdk
+
+    async def unavailable(*args, **kwargs):
+        raise OSError("Connection unavailable")
+
+    monkeypatch.setattr(sdk, "_WebSocketConnect", unavailable)
+    async with endpoint() as (model, _sockets, requests, http_requests):
+        async with model:
+            with pytest.warns(UserWarning, match="could not be established"):
+                result = await consume(model, [])
+        assert (result.provider_details or {}).get("transport") != "websocket"
+        assert not requests
+        assert len(http_requests) == 1
+
+
 async def test_post_dispatch_disconnect_is_not_replayed():
     requests = []
 
@@ -156,7 +188,7 @@ async def test_post_dispatch_disconnect_is_not_replayed():
         assert not http_requests
 
 
-@pytest.mark.parametrize("limit", [100])
+@pytest.mark.parametrize("limit", [100, 900])
 async def test_websocket_response_byte_limit(limit):
     from pydantic_ai.exceptions import ModelAPIError
 
@@ -207,6 +239,45 @@ async def test_redirect_does_not_forward_credentials():
             assert len(http_requests) == 1
 
 
+async def test_native_header_mismatch_and_busy_lane_use_http():
+    async with endpoint() as (model, _sockets, requests, http_requests):
+        async with model:
+            async with model.request_stream([], {"extra_headers": {"x-session": "one"}}, PARAMETERS) as first:
+                await consume(model, [], {"extra_headers": {"x-session": "one"}})
+                async for _ in first:
+                    pass
+            await consume(model, [], {"extra_headers": {"x-session": "two"}})
+        assert len(requests) == 1
+        assert len(http_requests) == 2
+
+
+async def test_native_idle_close_reconnects():
+    from anyio import Event
+
+    closed = Event()
+    sockets, requests = [], []
+
+    async def respond(socket):
+        sockets.append(socket)
+        async for message in socket:
+            requests.append(json.loads(message))
+            for event in events(f"resp-{len(requests)}"):
+                await socket.send(json.dumps(event))
+            if len(sockets) == 1:
+                await socket.close()
+                closed.set()
+
+    async with endpoint(handler=respond) as (model, _, _, http_requests):
+        async with model:
+            first = await consume(model, [])
+            await closed.wait()
+            second = await consume(model, [first, ModelRequest(parts=[UserPromptPart("Again")])])
+        assert second.provider_details["transport"] == "websocket"
+        assert len(sockets) == 2
+        assert len(requests) == 2
+        assert not http_requests
+
+
 def test_websocket_proxy_and_tls_operator_settings(monkeypatch):
     import ssl
 
@@ -233,7 +304,39 @@ def test_websocket_proxy_and_tls_operator_settings(monkeypatch):
     assert _websocket_options("https://local.example/responses", None)["proxy"] is None
 
 
-@pytest.mark.parametrize(("refresh", "transition"), [(True, "token_rotation")])
+@pytest.mark.parametrize("settings", [None, {}, {"openai_transport": "http"}])
+async def test_codex_uses_http_without_explicit_websocket(monkeypatch, settings):
+    from datetime import UTC, datetime, timedelta
+
+    import openai.lib._websocket as sdk
+    from a13n_harness.models.codex import CodexRequestModel
+
+    from .test_model_auth import _codex_credentials, _CodexSource
+
+    requests = []
+
+    async def forbidden_socket(*args, **kwargs):
+        pytest.fail("Codex must not select WebSocket implicitly")
+
+    async def respond(request):
+        requests.append(request)
+        return httpx2.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content="".join(f"data: {json.dumps(event)}\n\n" for event in events()),
+        )
+
+    monkeypatch.setattr(sdk, "_WebSocketConnect", forbidden_socket)
+    source = _CodexSource(_codex_credentials(marker="initial", expires_at=datetime.now(UTC) + timedelta(hours=1)))
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
+        async with CodexRequestModel("gpt-5", credential_source=source, http_client=http) as model:
+            response = await consume(model, [], settings)
+    assert len(requests) == 1
+    assert (response.provider_details or {}).get("transport") != "websocket"
+
+
+@pytest.mark.parametrize("refresh", [False, True])
+@pytest.mark.parametrize("transition", ["reuse", "token_rotation", "new_run"])
 async def test_codex_websocket_auth_and_turn_state(monkeypatch, refresh, transition):
     from datetime import UTC, datetime, timedelta
 
@@ -342,13 +445,8 @@ async def test_codex_websocket_auth_and_turn_state(monkeypatch, refresh, transit
             assert len(source.saved) == (2 if transition == "token_rotation" else 1)
 
 
-@pytest.mark.parametrize(
-    ("model_name", "path"),
-    [
-        ("gpt-6.2-sol", "full"),
-        ("gpt-6.2-astra", "websocket-default"),
-    ],
-)
+@pytest.mark.parametrize("model_name", ["gpt-6.2-sol", "gpt-6.2-astra"])
+@pytest.mark.parametrize("path", ["full", "http-auto", "websocket-auto", "websocket-default"])
 async def test_gpt62_static_instruction_prefix_and_tool_continuation(model_name, path):
     requests = []
     websocket = path.startswith("websocket")
@@ -451,3 +549,136 @@ async def test_gpt62_static_instruction_prefix_and_tool_continuation(model_name,
     assert switched["input"][0]["content"] == "Agent B instructions"
     assert switched["input"][1] == initial["input"][1]
     assert all(item.get("content") != "Agent A instructions" for item in switched["input"])
+
+
+@pytest.mark.parametrize("model_name", ["gpt-6.2-sol", "gpt-6.2-astra"])
+async def test_gpt62_append_on_change_delta_continues_auto_chain(model_name):
+    requests = []
+
+    def reply(request):
+        requests.append(request)
+        n = len(requests)
+        return httpx2.Response(
+            200,
+            json={
+                "id": f"resp-{n}",
+                "object": "response",
+                "created_at": 0,
+                "status": "completed",
+                "model": model_name,
+                "output": [
+                    {
+                        "type": "message",
+                        "id": f"msg-{n}",
+                        "role": "assistant",
+                        "status": "completed",
+                        "content": [{"type": "output_text", "text": f"reply-{n}", "annotations": []}],
+                    }
+                ],
+                "parallel_tool_calls": True,
+                "tool_choice": "auto",
+                "tools": [],
+            },
+        )
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(lambda req: reply(json.loads(req.content)))) as http:
+        client = AsyncOpenAI(api_key="test-key", http_client=http)
+        model = ResponsesModel(
+            model_name,
+            provider=OpenAIProvider(openai_client=client),
+            settings={"openai_previous_response_id": "auto", "openai_store": True},
+        )
+        catalog = "Catalog V1"
+        agent = Agent(model, instructions="Static A")
+
+        @agent.instructions(name="catalog", on_change="append")
+        def catalog_instructions():
+            return catalog
+
+        first = await agent.run("turn 1")
+        catalog = "Catalog V2"
+        second = await agent.run("turn 2", message_history=first.all_messages())
+        await agent.run("turn 3", message_history=second.all_messages())
+
+    req1, req2, req3 = requests
+    assert "previous_response_id" not in req1
+    assert "instructions" not in req1
+    assert req1["input"][0]["content"] == "Static A"
+    assert "Catalog V1" in req1["input"][1]["content"]
+
+    # An append-on-change update continues the stored chain and sends only the
+    # new user turn plus the incremental context delta, without resending Static A.
+    assert req2["previous_response_id"] == "resp-1"
+    assert "instructions" not in req2
+    assert any("Catalog V2" in item.get("content", "") for item in req2["input"])
+    assert all(item.get("content") != "Static A" for item in req2["input"])
+
+    assert req3["previous_response_id"] == "resp-2"
+    assert "instructions" not in req3
+    assert [item["content"] for item in req3["input"]] == ["turn 3"]
+
+
+@pytest.mark.parametrize("model_name", ["gpt-6.2-sol", "gpt-6.2-astra"])
+@pytest.mark.parametrize("path", ["full", "http-auto", "websocket-auto", "websocket-default"])
+async def test_gpt62_rewrite_after_append_preserves_instruction_prefix(model_name, path):
+    websocket = path.startswith("websocket")
+    settings = {"openai_transport": "websocket" if websocket else "http", "openai_store": not websocket}
+    if path.endswith("-auto"):
+        settings["openai_previous_response_id"] = "auto"
+
+    async with endpoint(model_name=model_name, settings=settings) as (model, sockets, ws_requests, http_requests):
+        catalog = "Catalog V1"
+        request_local = "Request-local V1"
+        agent = Agent(model, instructions="Static A")
+
+        @agent.instructions(name="catalog", on_change="append")
+        def catalog_instructions():
+            return catalog
+
+        @agent.instructions(name="request-local", on_change="rewrite")
+        def request_instructions():
+            return request_local
+
+        async def turn(prompt, history=None):
+            async with agent.run_stream(prompt, message_history=history) as result:
+                assert await result.get_output() == "OK"
+                return result.all_messages()
+
+        async with model:
+            first = await turn("turn 1")
+            catalog = "Catalog V2"
+            second = await turn("turn 2", first)
+            request_local = "Request-local V2"
+            await turn("turn 3", second)
+
+    if websocket:
+        assert len(sockets) == 1
+        assert not http_requests
+        initial, appended, rewritten = ws_requests
+    else:
+        assert not ws_requests
+        initial, appended, rewritten = http_requests
+
+    assert "previous_response_id" not in initial
+    assert [request["instructions"] for request in (initial, appended, rewritten)] == [
+        "Request-local V1",
+        "Request-local V1",
+        "Request-local V2",
+    ]
+    assert initial["input"][0]["content"] == "Static A"
+    assert "Catalog V1" in initial["input"][1]["content"]
+    assert sum("Catalog V2" in str(item.get("content", "")) for item in appended["input"]) == 1
+
+    if path == "full":
+        assert "previous_response_id" not in appended
+        assert "previous_response_id" not in rewritten
+        assert appended["input"][: len(initial["input"])] == initial["input"]
+        # The entire prior input, including the recorded delta, stays in place.
+        assert rewritten["input"][: len(appended["input"])] == appended["input"]
+        assert sum("Catalog V2" in str(item.get("content", "")) for item in rewritten["input"]) == 1
+    else:
+        assert appended["previous_response_id"] == "resp-1"
+        assert all("Static A" not in str(item.get("content", "")) for item in appended["input"])
+        # The server-side chain already contains the leading input and append delta.
+        assert rewritten["previous_response_id"] == "resp-2"
+        assert rewritten["input"] == [{"role": "user", "content": "turn 3"}]

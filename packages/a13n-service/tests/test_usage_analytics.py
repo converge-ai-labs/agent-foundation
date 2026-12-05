@@ -110,9 +110,9 @@ async def observed_run(
                         "id": entry_id,
                         "thread_id": new_thread_id,
                         "position": entry_pos,
-                        "status": "pending",
+                        "status": "assigned",
                         "request_key": f"usage-{entry_id}",
-                        "assigned_run_id": None,
+                        "assigned_run_id": run_id,
                     }
                 )
             )

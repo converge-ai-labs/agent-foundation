@@ -4,45 +4,13 @@ import userEvent, {
   PointerEventsCheckLevel,
 } from "@testing-library/user-event";
 
-const FAST_TYPE_INPUT_TYPES = new Set([
-  "",
-  "text",
-  "search",
-  "url",
-  "email",
-  "password",
-  "tel",
-]);
-
 if (!(userEvent.setup as { __fast?: boolean }).__fast) {
   const originalSetup = userEvent.setup.bind(userEvent);
-  const fastSetup = ((options?: Parameters<typeof userEvent.setup>[0]) => {
-    const user = originalSetup({
+  const fastSetup = ((options?: Parameters<typeof userEvent.setup>[0]) =>
+    originalSetup({
       pointerEventsCheck: PointerEventsCheckLevel.Never,
       ...options,
-    });
-    const origType = user.type.bind(user);
-    user.type = async (element, text, typeOptions) => {
-      if (
-        text.length > 1 &&
-        typeOptions?.initialSelectionStart === undefined &&
-        typeOptions?.initialSelectionEnd === undefined &&
-        !text.includes("{") &&
-        !text.includes("[") &&
-        ((element instanceof HTMLInputElement &&
-          FAST_TYPE_INPUT_TYPES.has(element.type)) ||
-          element instanceof HTMLTextAreaElement)
-      ) {
-        if (!typeOptions?.skipClick && document.activeElement !== element) {
-          await user.click(element);
-        }
-        await user.paste(text);
-        return;
-      }
-      return origType(element, text, typeOptions);
-    };
-    return user;
-  }) as typeof userEvent.setup & { __fast?: boolean };
+    })) as typeof userEvent.setup & { __fast?: boolean };
   fastSetup.__fast = true;
   Object.assign(userEvent, { setup: fastSetup });
 }

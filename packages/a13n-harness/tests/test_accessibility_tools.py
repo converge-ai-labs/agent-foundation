@@ -252,7 +252,7 @@ async def test_result_metadata_and_capabilities_remain_on_reference_mount(monkey
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("invalid", ["readback"])
+@pytest.mark.parametrize("invalid", ["readback", "receipt"])
 async def test_post_dispatch_evidence_failure_requires_reconciliation(monkeypatch, invalid):
     mount, provider = _mount("one", actions=ACCESSIBILITY_READ_ACTIONS | {EnvironmentAction.COMPUTER_UIA_INVOKE})
 
@@ -400,12 +400,14 @@ async def test_screenshot_hit_test_and_projection_keep_original_mount_and_coordi
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("op", "clipboard", "allow_clipboard"),
+    "op,clipboard",
     [
-        ("text_copy", EnvironmentAction.COMPUTER_WRITE_CLIPBOARD, False),
-        ("text_paste", EnvironmentAction.COMPUTER_READ_CLIPBOARD, True),
+        ("text_copy", EnvironmentAction.COMPUTER_WRITE_CLIPBOARD),
+        ("text_cut", EnvironmentAction.COMPUTER_WRITE_CLIPBOARD),
+        ("text_paste", EnvironmentAction.COMPUTER_READ_CLIPBOARD),
     ],
 )
+@pytest.mark.parametrize("allow_clipboard", [False, True])
 async def test_capability_permission_includes_required_clipboard_authority(monkeypatch, op, clipboard, allow_clipboard):
     action = EnvironmentAction(f"environment.computer.atspi_{op}")
     actions = ACCESSIBILITY_READ_ACTIONS | {action} | ({clipboard} if allow_clipboard else set())

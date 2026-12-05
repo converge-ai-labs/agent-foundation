@@ -142,10 +142,6 @@ class Module:
     distribution: str | None  # packages/<distribution>, None for scripts
 
 
-_NON_CODE_RE = re.compile(r'"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|#[^\n]*')
-_IMPORT_LINE_RE = re.compile(r"^[ \t]*(?:import[ \t]+|from[ \t]+[\.\w]+[ \t]+import\b)", re.M)
-
-
 class PythonGraph:
     """Reverse import graph over workspace packages, their tests and scripts."""
 
@@ -206,107 +202,42 @@ class PythonGraph:
             return self._resolve(f"scripts.{name}", module)
         return None
 
-    @staticmethod
-    def _resolve_relative(package: str, dots: int, module_name: str) -> str:
-        if dots:
-            base_parts = package.split(".") if package else []
-            base = ".".join(base_parts[: len(base_parts) - dots + 1])
-            return f"{base}.{module_name}" if module_name else base
-        return module_name
-
     def _import_names(self, path: Path, module: Module) -> list[tuple[str, list[tuple[str, str]]]]:
-        """Return (module name, [(imported name, bound name)]) for every import statement in the file."""
-        cached = self._imports_cache.get(path)
-        if cached is not None:
-            return cached
-        results: list[tuple[str, list[tuple[str, str]]]] = []
-        self._imports_cache[path] = results
+        """Return (module name, [(imported name, bound name)]) for each import in the file."""
+        if path in self._imports_cache:
+            return self._imports_cache[path]
+        imports: list[tuple[str, list[tuple[str, str]]]] = []
+        self._imports_cache[path] = imports
         try:
-            text = path.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            return results
-        if "import" not in text:
-            return results
-        # Strip string literals and comments so imports inside embedded snippets are ignored.
-        cleaned = _NON_CODE_RE.sub("", text)
-        if not _IMPORT_LINE_RE.search(cleaned):
-            return results
-        lines = cleaned.splitlines()
-        statements: list[str] = []
-        i = 0
-        count = len(lines)
-        while i < count:
-            line = lines[i]
-            if _IMPORT_LINE_RE.match(line):
-                stmt = line.lstrip()
-                depth = stmt.count("(") - stmt.count(")")
-                while depth > 0 or stmt.rstrip().endswith("\\"):
-                    i += 1
-                    if i >= count:
-                        break
-                    nxt = lines[i]
-                    stmt += "\n" + nxt
-                    depth += nxt.count("(") - nxt.count(")")
-                statements.append(stmt)
-            i += 1
+            source = path.read_text(encoding="utf-8")
+            if "import" not in source:
+                return imports
+            tree = ast.parse(source, filename=str(path))
+        except (SyntaxError, UnicodeDecodeError):
+            return imports
         package = module.name if path.name == "__init__.py" else module.name.rpartition(".")[0]
-        complex_stmts: list[str] = []
-        for stmt in statements:
-            if ";" in stmt or "\\" in stmt:
-                complex_stmts.append(stmt)
-                continue
-            if stmt.startswith("import "):
-                if "\n" in stmt or "(" in stmt:
-                    complex_stmts.append(stmt)
-                    continue
-                for part in stmt[7:].split(","):
-                    name = part.strip().split(" as ", 1)[0].strip()
-                    if name:
-                        results.append((name, []))
-            elif stmt.startswith("from "):
-                head, sep, tail = stmt[5:].partition(" import ")
-                if not sep:
-                    complex_stmts.append(stmt)
-                    continue
-                head = head.strip()
-                dots = len(head) - len(head.lstrip("."))
-                prefix = self._resolve_relative(package, dots, head[dots:])
-                body = tail.strip()
-                if body.startswith("(") and body.endswith(")"):
-                    body = body[1:-1]
-                elif "(" in body or ")" in body or "\n" in body:
-                    complex_stmts.append(stmt)
-                    continue
-                names: list[tuple[str, str]] = []
-                for part in body.split(","):
-                    item = part.strip()
-                    if not item:
-                        continue
-                    if " as " in item:
-                        imported, _, bound = item.partition(" as ")
-                        names.append((imported.strip(), bound.strip()))
-                    else:
-                        names.append((item, item))
-                results.append((prefix, names))
+        statements: deque[ast.AST] = deque(tree.body)
+        while statements:
+            node = statements.popleft()
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    imports.append((alias.name, []))
+            elif isinstance(node, ast.ImportFrom):
+                if node.level:
+                    base_parts = package.split(".") if package else []
+                    base = ".".join(base_parts[: len(base_parts) - node.level + 1])
+                    prefix = f"{base}.{node.module}" if node.module else base
+                else:
+                    prefix = node.module or ""
+                imports.append((prefix, [(alias.name, alias.asname or alias.name) for alias in node.names]))
             else:
-                complex_stmts.append(stmt)
-        if complex_stmts:
-            try:
-                tree = ast.parse("\n".join(complex_stmts), filename=str(path))
-            except SyntaxError:
-                try:
-                    tree = ast.parse(text, filename=str(path))
-                except SyntaxError:
-                    return results
-                results.clear()
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Import):
-                    for alias in node.names:
-                        results.append((alias.name, []))
-                elif isinstance(node, ast.ImportFrom):
-                    prefix = self._resolve_relative(package, node.level, node.module or "")
-                    results.append((prefix, [(alias.name, alias.asname or alias.name) for alias in node.names]))
-        return results
+                # Imports are statements. Expressions (e.g. large literal tables) cannot contain them.
+                statements.extend(
+                    child
+                    for child in ast.iter_child_nodes(node)
+                    if isinstance(child, (ast.stmt, ast.ExceptHandler, ast.match_case))
+                )
+        return imports
 
     def _reexports(self, init: Path) -> dict[str, Path]:
         """Names a package ``__init__`` re-exports, mapped to the module that defines them."""

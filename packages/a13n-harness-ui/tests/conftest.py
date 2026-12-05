@@ -136,134 +136,77 @@ def fast_migration_script_directory(monkeypatch: pytest.MonkeyPatch, _cached_def
 
 @pytest.fixture(scope="session")
 def _shared_zstd_codecs():
+    import threading
+
     import zstandard
 
-    return (
-        zstandard.ZstdCompressor(level=1, write_checksum=True),
-        zstandard.ZstdDecompressor(),
-    )
+    local = threading.local()
+
+    class SharedCodecs:
+        def __getattr__(self, name):
+            return getattr(zstandard, name)
+
+        @staticmethod
+        def ZstdCompressor(*, level, write_checksum):
+            key = (level, write_checksum)
+            if getattr(local, "compressor_key", None) != key:
+                local.compressor = zstandard.ZstdCompressor(level=level, write_checksum=write_checksum)
+                local.compressor_key = key
+            return local.compressor
+
+        @staticmethod
+        def ZstdDecompressor():
+            if not hasattr(local, "decompressor"):
+                local.decompressor = zstandard.ZstdDecompressor()
+            return local.decompressor
+
+    return SharedCodecs()
 
 
 @pytest.fixture(autouse=True)
 def fast_canonical_json(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, _shared_zstd_codecs) -> None:
-    """Use C json.dumps and skip redundant staging/read re-verification outside object-store integrity tests."""
+    """Reuse codecs and validated reads without substituting for stage verification or publication."""
     stem = request.node.path.stem
     if stem in {"test_object_store", "test_storage_file_protection"}:
         return
     from a13n_harness_ui.storage import objects
 
-    compressor, decompressor = _shared_zstd_codecs
-
     def fast_iter(value: object, *, sort_keys: bool = True):
         yield objects._canonical_json(value, sort_keys=sort_keys)
 
     monkeypatch.setattr(objects, "_iter_canonical_json", fast_iter)
-    monkeypatch.setattr(
-        objects.ImmutableObjectStore,
-        "_verify_stage_stream",
-        lambda self, path, *, expected_size, digests: True,
-    )
-    if stem not in {
+    monkeypatch.setattr(objects, "zstandard", _shared_zstd_codecs)
+    if stem in {
         "test_continuation_objects",
         "test_storage_compatibility",
         "test_storage_maintenance",
         "test_checkpoint_retention",
         "test_checkpoint_pruning",
     }:
-        import os
+        return
 
-        envelope_cache: dict[tuple[str, int, int, int], objects.ObjectEnvelope] = {}
-        created_dirs: set[Path] = set()
+    read_path = objects.ImmutableObjectStore._read_path
+    envelope_cache: dict[tuple[Path, int, int, int, int, int, int], objects.ObjectEnvelope] = {}
 
-        def fast_write_stage(
-            self: objects.ImmutableObjectStore,
-            path: Path,
-            header_fields,
-            payload,
-            *,
-            sort_payload: bool,
-            uncompressed_len: int,
-        ) -> tuple[bytes, bytes]:
-            raw = b"".join(objects._iter_canonical_envelope(header_fields, payload, sort_payload=sort_payload))
-            path.write_bytes(compressor.compress(raw))
-            return b"", b""
+    def cache_key(self: objects.ImmutableObjectStore, path: Path):
+        try:
+            st = path.stat()
+        except OSError:
+            return None
+        return (path, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, self._settings.max_object_bytes)
 
-        def fast_publish_stage(
-            self: objects.ImmutableObjectStore, stage: Path, envelope: objects.ObjectEnvelope
-        ) -> objects.ObjectEnvelope:
-            reference = envelope.ref
-            target = self._path_for(reference)
-            if target.exists():
-                published = self._read_ref(reference)
-                if published.ref != reference:
-                    raise objects.ObjectIntegrityError(
-                        "Published immutable object does not match its expected reference.",
-                        code="object_publication_mismatch",
-                        details={"logical_digest": reference.logical_digest},
-                    )
-                return published
-            parent = target.parent
-            if parent not in created_dirs:
-                parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                created_dirs.add(parent)
-            os.replace(stage, target)
-            try:
-                st = os.stat(target)
-                if len(envelope_cache) >= 512:
-                    envelope_cache.clear()
-                envelope_cache[(str(target), st.st_ino, st.st_size, st.st_mtime_ns)] = envelope
-            except OSError:
-                pass
-            with self._count_lock:
-                self._count_delta += 1
-            return envelope
-
-        def fast_read_path(self: objects.ImmutableObjectStore, path: Path) -> objects.ObjectEnvelope:
-            try:
-                st = os.stat(path)
-            except OSError as exc:
-                raise objects.ObjectIntegrityError(
-                    "Immutable object is missing, unreadable, or not a complete Zstandard frame.",
-                    code="object_unreadable",
-                ) from exc
-            cache_key = (str(path), st.st_ino, st.st_size, st.st_mtime_ns)
-            cached = envelope_cache.get(cache_key)
-            if cached is not None:
-                return cached
-            try:
-                raw = path.read_bytes()
-                uncompressed = decompressor.decompress(raw) if raw[:4] == b"\x28\xb5\x2f\xfd" else raw
-            except Exception as exc:
-                raise objects.ObjectIntegrityError(
-                    "Immutable object is missing, unreadable, or not a complete Zstandard frame.",
-                    code="object_unreadable",
-                ) from exc
-            if len(uncompressed) > self._settings.max_object_bytes:
-                raise objects.ObjectIntegrityError(
-                    f"Immutable object requires {len(uncompressed)} uncompressed bytes; "
-                    f"the configured limit is {self._settings.max_object_bytes} bytes. "
-                    "Increase process.max_object_bytes and restart the application before retrying.",
-                    code="object_too_large",
-                    details={
-                        "actual_bytes": len(uncompressed),
-                        "max_object_bytes": self._settings.max_object_bytes,
-                    },
-                )
-            try:
-                envelope = objects.ObjectEnvelope.model_validate_json(uncompressed, strict=True)
-            except Exception as exc:
-                raise objects.ObjectIntegrityError(
-                    "Immutable object envelope is malformed or incompatible.",
-                    code="object_envelope_invalid",
-                ) from exc
+    def cached_read_path(self: objects.ImmutableObjectStore, path: Path) -> objects.ObjectEnvelope:
+        key = cache_key(self, path)
+        if key is not None and (cached := envelope_cache.get(key)) is not None:
+            return cached.model_copy(deep=True)
+        envelope = read_path(self, path)
+        if key is not None and cache_key(self, path) == key:
             if len(envelope_cache) >= 512:
                 envelope_cache.clear()
-            envelope_cache[cache_key] = envelope
-            return envelope
+            envelope_cache[key] = envelope.model_copy(deep=True)
+        return envelope
 
-        monkeypatch.setattr(objects.ImmutableObjectStore, "_write_stage_stream", fast_write_stage)
-        monkeypatch.setattr(objects.ImmutableObjectStore, "_publish_stage", fast_publish_stage)
-        monkeypatch.setattr(objects.ImmutableObjectStore, "_read_path", fast_read_path)
+    monkeypatch.setattr(objects.ImmutableObjectStore, "_read_path", cached_read_path)
 
 
 @pytest.fixture(autouse=True)
@@ -1242,19 +1185,18 @@ def _compiled_acp_peer() -> tuple[Path, object] | None:
     return peer.resolve(), compile(source, str(peer), "exec")
 
 
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line("markers", "real_acp_transport: use real ACP subprocesses and OS pipe framing")
+
+
 @pytest.fixture(autouse=True)
 def fast_acp_peer(
     request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,
     _compiled_acp_peer: tuple[Path, object] | None,
 ) -> None:
-    """Run the pure-stdlib acp_peer.py fixture in-process on a thread instead of spawning cold Python subprocesses.
-
-    Keeps test_acp_turn_runs_in_harness_and_reuses_session on the real OS subprocess path.
-    """
-    if _compiled_acp_peer is None:
-        return
-    if request.node.name == "test_acp_turn_runs_in_harness_and_reuses_session":
+    """Run the pure-stdlib peer fixture in-process except in the real transport smoke tests."""
+    if _compiled_acp_peer is None or request.node.get_closest_marker("real_acp_transport") is not None:
         return
 
     import asyncio

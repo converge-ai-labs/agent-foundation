@@ -77,7 +77,7 @@ class NativeCommands:
         return True
 
 
-@pytest.mark.parametrize("discovery_only", [True])
+@pytest.mark.parametrize("discovery_only", [False, True])
 async def test_cross_run_discovery_authorization_lazy_observation_and_explicit_kill(monkeypatch, discovery_only):
     native = NativeCommands()
     sandbox = SimpleNamespace(sandbox_id="sandbox-persistent", commands=native)

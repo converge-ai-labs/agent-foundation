@@ -6,7 +6,12 @@ import { expect, it } from "vitest";
 it("type-checks the generated SDK from an App consumer", async () => {
   const { buildAppSdk } = (await import(
     new URL("../../build-app-sdk.mjs", import.meta.url).href
-  )) as { buildAppSdk(outFile: string): Promise<void> };
+  )) as {
+    buildAppSdk(
+      outFile: string,
+      options: { configPath: string },
+    ): Promise<void>;
+  };
   const temp = mkdtempSync(
     join(process.cwd(), "node_modules/.console-sdk-test-"),
   );
@@ -19,7 +24,23 @@ it("type-checks the generated SDK from an App consumer", async () => {
       join(temp, "node_modules"),
       "junction",
     );
-    await buildAppSdk(declarations);
+    const configPath = join(temp, "tsconfig.json");
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        extends: resolve("tsconfig.sdk.json"),
+        files: ["./icons.ts"],
+      }),
+    );
+    writeFileSync(
+      join(temp, "icons.ts"),
+      `import { ArchiveBoxIcon, CheckIcon, SSR } from "@phosphor-icons/react";
+      ArchiveBoxIcon({ size: 16 });
+      SSR.ArchiveBoxIcon({ size: 16 });
+      // @ts-expect-error Icon props cannot be replaced by a number.
+      CheckIcon(12345);`,
+    );
+    await buildAppSdk(declarations, { configPath });
     writeFileSync(
       consumer,
       `import {

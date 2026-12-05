@@ -15,18 +15,11 @@ from a13n_harness.providers.environment.direct_local.configuration import Direct
 from a13n_harness.providers.environment.direct_local.execution import DirectLocalExecution
 from a13n_harness.providers.environment.native.commands import NativeCommands
 from a13n_harness.providers.environment.sprites.shared import SpritesEnvironmentConfiguration
-
-from ._guest_worker import run_guest_helper
+from a13n_harness.providers.environment.vercel.shared import VercelEnvironmentConfiguration
 
 pytestmark = pytest.mark.anyio
 VARIABLE = "A13N_TEST_TOOL_ENDPOINT"
 VALUE = "https://example.test/a?quote=';中文=$HOME"
-_POSIX_PROBE = os.name == "posix" and Path("/bin/sh").exists()
-_PROBE_EXECUTABLE = "/bin/sh" if _POSIX_PROBE else str(Path(sys.executable).resolve())
-_POSIX_SH_SCRIPT = (
-    f'p() {{ if [ "${{{VARIABLE}+x}}" = x ]; then printf "S%s\\0" "${VARIABLE}"; else printf "U\\0"; fi; }}; '
-    f'p; /bin/sh -c \'if [ "${{{VARIABLE}+x}}" = x ]; then printf "S%s\\0" "${VARIABLE}"; else printf "U\\0"; fi\''
-)
 CHILD_SCRIPT = f"import os,json; print(json.dumps(os.getenv({VARIABLE!r}, 'missing')))"
 SCRIPT = (
     f"import os,sys,subprocess,json; print(json.dumps([os.getenv({VARIABLE!r}), "
@@ -34,32 +27,20 @@ SCRIPT = (
 )
 
 
-def parse_probe(raw: bytes) -> list[str | None]:
-    if not _POSIX_PROBE:
-        return json.loads(raw)
-    parts = raw.decode("utf-8").split("\0")[:2]
-    parent = None if parts[0] == "U" else parts[0][1:]
-    child = "missing" if parts[1] == "U" else parts[1][1:]
-    return [parent, child]
-
-
 def request(environment=None):
     return CommandRequest(
-        command=ArgvCommand(
-            executable=_PROBE_EXECUTABLE,
-            arguments=("-c", _POSIX_SH_SCRIPT if _POSIX_PROBE else SCRIPT),
-        ),
+        command=ArgvCommand(executable=str(Path(sys.executable).resolve()), arguments=("-c", SCRIPT)),
         environment=environment or CommandEnvironment(),
         output_policy=EnvironmentOutputPolicy(max_inline_bytes=4096, max_output_bytes=4096, overflow="truncate"),
     )
 
 
-@pytest.mark.parametrize("inherit", [True])
+@pytest.mark.parametrize("inherit", [False, True])
 async def test_local_defaults_override_unset_children_and_host_isolation(tmp_path, monkeypatch, inherit):
     monkeypatch.setenv(VARIABLE, "host")
     config = DirectLocalEnvironmentConfiguration(
         root={"path": str(tmp_path)},
-        allowed_executables=[_PROBE_EXECUTABLE],
+        allowed_executables=[sys.executable],
         allowed_environment_keys=[VARIABLE],
         inherit_environment=inherit,
         environment={VARIABLE: VALUE},
@@ -75,7 +56,7 @@ async def test_local_defaults_override_unset_children_and_host_isolation(tmp_pat
             ]:
                 result = await execution.operations.shell.exec(request(patch))
                 assert result.status.exit_code == 0
-                assert parse_probe(result.output.stdout.inline) == [expected, expected or "missing"]
+                assert json.loads(result.output.stdout.inline) == [expected, expected or "missing"]
             assert os.environ[VARIABLE] == "host"
         finally:
             await execution.close()
@@ -88,12 +69,18 @@ async def test_local_defaults_override_unset_children_and_host_isolation(tmp_pat
     "model",
     [
         SpritesEnvironmentConfiguration,
+        VercelEnvironmentConfiguration,
         BoxdEnvironmentConfiguration,
     ],
 )
 async def test_native_guest_defaults_are_literal_and_command_scoped(tmp_path, model):
     async def execute(argv, timeout):
-        return await run_guest_helper(argv, timeout)
+        process = await asyncio.create_subprocess_exec(
+            *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        )
+        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout)
+        assert process.returncode == 0, stderr
+        return stdout.decode()
 
     config = model(root=str(tmp_path), python=sys.executable, environment={VARIABLE: VALUE})
     commands = NativeCommands(execute, config, "generation-one", "exec-one")
@@ -104,7 +91,7 @@ async def test_native_guest_defaults_are_literal_and_command_scoped(tmp_path, mo
     ]:
         result = await commands.exec(request(patch))
         assert result.status.exit_code == 0
-        assert parse_probe(result.output.stdout.inline) == [expected, expected or "missing"]
+        assert json.loads(result.output.stdout.inline) == [expected, expected or "missing"]
     assert config.environment == {VARIABLE: VALUE}
 
 
@@ -125,7 +112,7 @@ async def test_run_defaults_real_processes_are_isolated_on_shared_target(tmp_pat
     monkeypatch.setenv(VARIABLE, "host")
     recipe = DirectLocalEnvironmentConfiguration(
         root={"path": str(tmp_path)},
-        allowed_executables=[_PROBE_EXECUTABLE],
+        allowed_executables=[sys.executable],
         allowed_environment_keys=[VARIABLE],
         environment={VARIABLE: "recipe"},
     )
@@ -181,7 +168,7 @@ async def test_run_defaults_real_processes_are_isolated_on_shared_target(tmp_pat
             ]:
                 result = await environment.shell.exec(request(patch))
                 assert result.status.exit_code == 0
-                assert parse_probe(result.output.stdout.inline) == [
+                assert json.loads(result.output.stdout.inline) == [
                     expected,
                     expected if expected is not None else "missing",
                 ]
@@ -193,7 +180,7 @@ async def test_run_defaults_real_processes_are_isolated_on_shared_target(tmp_pat
                         break
                     await asyncio.sleep(0.01)
             assert info.status.exit_code == 0
-            assert parse_probe(info.output.stdout.inline) == [label, label]
+            assert json.loads(info.output.stdout.inline) == [label, label]
             await environment.processes.release(started.process.handle)
             # Injection must still pass through the provider's allowlist.
             with pytest.raises(EnvironmentError) as denied:

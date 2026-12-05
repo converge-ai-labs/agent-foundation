@@ -23,9 +23,8 @@ pytestmark = [
 
 
 class Reader:
-    def __init__(self, path, chunk_size=65536):
+    def __init__(self, path):
         self.path = path
-        self.chunk_size = chunk_size
         self.closed = False
         self.consumed = 0
         self.started = asyncio.Event()
@@ -50,7 +49,7 @@ class Reader:
             if self.block:
                 self.started.set()
                 await asyncio.Event().wait()
-        chunk = self.source.read(self.chunk_size)
+        chunk = self.source.read(65536)
         if not chunk:
             raise StopAsyncIteration
         self.consumed += len(chunk)
@@ -58,14 +57,16 @@ class Reader:
 
 
 @pytest.fixture
-def guest(tmp_path):
+def guest(tmp_path, request):
     actions = []
     reader = Reader(tmp_path / "file")
+    # Verify real isolated Python startup for a representative end-to-end read.
+    cold = request.node.originalname == "test_default_limit_rejects_above_100_mib_and_closes_reader"
 
     async def run(command, **kwargs):
         argv = shlex.split(command)
         actions.append(json.loads(argv[-1])["action"])
-        stdout = await run_guest_helper(argv, kwargs.get("timeout", 30))
+        stdout = await run_guest_helper(argv, kwargs.get("timeout", 30), cold=cold)
         return SimpleNamespace(stdout=stdout)
 
     async def read(path, **kwargs):
@@ -87,7 +88,7 @@ def guest(tmp_path):
     )
 
 
-@pytest.mark.parametrize("size", [0, 65537])
+@pytest.mark.parametrize("size", [0, 1, 65535, 65536, 65537, 1024 * 1024, 16 * 1024 * 1024, 100 * 1024 * 1024])
 async def test_complete_read_uses_one_resolution_and_one_native_download(guest, size):
     payload = (bytes(range(256)) * ((size + 255) // 256))[:size]
     guest.reader.path.write_bytes(payload)
@@ -98,7 +99,6 @@ async def test_complete_read_uses_one_resolution_and_one_native_download(guest, 
 
 
 async def test_default_limit_rejects_above_100_mib_and_closes_reader(guest):
-    guest.reader.chunk_size = 1024 * 1024
     maximum = guest.commands.configuration.max_file_bytes
     assert maximum == 100 * 1024 * 1024
     with guest.reader.path.open("wb") as source:
@@ -112,7 +112,7 @@ async def test_default_limit_rejects_above_100_mib_and_closes_reader(guest):
     guest.sandbox.files.read.assert_awaited_once()
 
 
-@pytest.mark.parametrize("maximum,size", [(65536, 65537)])
+@pytest.mark.parametrize("maximum,size", [(4096, 4096), (65536, 65536), (65536, 65537), (4096, 200000)])
 async def test_complete_read_enforces_actual_bytes_and_closes_on_overflow(guest, maximum, size):
     guest.commands.configuration = guest.commands.configuration.model_copy(update={"max_file_bytes": maximum})
     guest.reader.path.write_bytes(b"x" * size)
@@ -127,9 +127,29 @@ async def test_complete_read_enforces_actual_bytes_and_closes_on_overflow(guest,
     assert guest.actions == ["resolve"]
 
 
+@pytest.mark.parametrize("failure", ["cancel", "transport"])
+async def test_complete_read_closes_native_reader_on_interruption(guest, failure):
+    guest.reader.path.write_bytes(b"x" * 200000)
+    if failure == "cancel":
+        guest.reader.block = True
+        task = asyncio.create_task(guest.files.read_bytes("/file"))
+        await asyncio.wait_for(guest.reader.started.wait(), 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        guest.reader.failure = EnvironmentError("Download failed", code="environment_unavailable")
+        with pytest.raises(EnvironmentError) as caught:
+            await guest.files.read_bytes("/file")
+        assert caught.value is guest.reader.failure
+    assert guest.reader.closed
+    assert guest.reader.consumed == 65536
+    assert guest.actions == ["resolve"]  # Failed downloads never retry through a helper.
+
+
 @pytest.mark.parametrize(
     "offset,length",
-    [(65530, 20), (200000, None)],
+    [(0, 0), (0, 3), (0, 131072), (65530, 20), (65537, None), (131072, None), (200000, 5), (200000, None)],
 )
 async def test_ranges_keep_seek_and_eof_semantics_without_downloading_prefix(guest, offset, length):
     payload = bytes(range(256)) * 512
@@ -140,6 +160,27 @@ async def test_ranges_keep_seek_and_eof_semantics_without_downloading_prefix(gue
     assert all(action == "read" for action in guest.actions)
     if length == 0:
         assert guest.actions == []
+
+
+@pytest.mark.parametrize("offset,length", [(-1, None), (0, -1), (0, 4097)])
+async def test_invalid_ranges_rejected_before_io(guest, offset, length):
+    guest.commands.configuration = guest.commands.configuration.model_copy(update={"max_file_bytes": 4096})
+    with pytest.raises(EnvironmentError) as caught:
+        await guest.files.read_bytes("/file", offset=offset, length=length)
+    assert caught.value.code == "environment_request_invalid"
+    assert guest.actions == []
+    guest.sandbox.files.read.assert_not_awaited()
+
+
+async def test_nonzero_offset_limit_applies_to_remaining_bytes(guest):
+    guest.commands.configuration = guest.commands.configuration.model_copy(update={"max_file_bytes": 4096})
+    guest.reader.path.write_bytes(b"x" * 8192)
+    assert len(await guest.files.read_bytes("/file", offset=4096)) == 4096
+    assert len(await guest.files.read_bytes("/file", offset=1, length=4096)) == 4096
+    with pytest.raises(EnvironmentError) as caught:
+        await guest.files.read_bytes("/file", offset=4095)
+    assert caught.value.code == "environment_too_large"
+    guest.sandbox.files.read.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -161,7 +202,7 @@ async def test_complete_read_retains_path_validation_before_download(guest, tmp_
     guest.sandbox.files.read.assert_not_awaited()
 
 
-@pytest.mark.parametrize("line", ["中文\r\n"])
+@pytest.mark.parametrize("line", ["abcd\n", "中文\r\n", "𐐀𐐁\n"])
 async def test_text_caller_budget_defers_whole_lines(guest, line):
     content = line * 3 + "tail"
     guest.reader.path.write_text(content)
@@ -173,3 +214,40 @@ async def test_text_caller_budget_defers_whole_lines(guest, line):
     second = await guest.files.read_text("/file", line_offset=2, max_bytes=budget)
     assert first.text + second.text == content
     assert not second.has_more
+
+
+@pytest.mark.parametrize("maximum", [1, 4, 8])
+@pytest.mark.parametrize("suffix", ["", "\n"])
+async def test_text_caller_budget_clips_first_line_with_progress(guest, maximum, suffix):
+    guest.reader.path.write_text("😀" * 10 + suffix)
+    page = await guest.files.read_text("/file", max_bytes=maximum)
+    assert len(page.text.encode()) <= maximum
+    assert page.lines_read == 1 and not page.has_more
+    assert page.truncated_lines == (1,)
+    if suffix:
+        assert page.text.endswith(suffix)
+
+
+@pytest.mark.parametrize("maximum", [0, -1])
+async def test_invalid_text_budget_rejected_before_io(guest, maximum):
+    with pytest.raises(EnvironmentError) as caught:
+        await guest.files.read_text("/file", max_bytes=maximum)
+    assert caught.value.code == "environment_request_invalid"
+    assert guest.actions == []
+
+
+@pytest.mark.parametrize("operation", ["text", "append", "patch"])
+async def test_text_append_and_patch_use_native_complete_read(guest, operation):
+    guest.reader.path.write_text("old\n")
+    if operation == "text":
+        assert (await guest.files.read_text("/file")).text == "old\n"
+    elif operation == "append":
+        await guest.files.write_text("/file", "new\n", mode="append")
+        assert guest.reader.path.read_text() == "old\nnew\n"
+    else:
+        await guest.files.patch_text("/file", "@@ -1 +1 @@\n-old\n+new\n")
+        assert guest.reader.path.read_text() == "new\n"
+    # Text append validates UTF-8, then the byte append path reads the original.
+    assert guest.sandbox.files.read.await_count == (2 if operation == "append" else 1)
+    assert "read" not in guest.actions
+    assert guest.reader.closed

@@ -1,5 +1,7 @@
 """Shared startup recovery is independent of Host policy and business dispatch."""
 
+import asyncio
+
 import pytest
 from a13n_harness import AgentSpec, HarnessBuilder, RunBindings, mcp
 from a13n_harness.mcp import InitializationRetryClient, MCPServer
@@ -39,6 +41,60 @@ async def test_bounded_initialization_retry_and_cleanup(failures, monkeypatch):
     assert attempts == min(failures + 1, 3)
     assert delays == [1, 2][: min(failures, 2)]
     assert not client.is_connected()
+
+
+@pytest.mark.parametrize("failure_source", ["client", "transport"])
+async def test_cleanup_failure_preserves_initialization_error_without_retry(monkeypatch, failure_source):
+    attempts = 0
+    original = TimeoutError("initialization timed out")
+    cleanup = ValueError("cleanup failed")
+
+    async def enter(self):
+        nonlocal attempts
+        attempts += 1
+        raise original
+
+    async def close(self):
+        raise cleanup if failure_source == "client" else original
+
+    async def close_transport():
+        raise cleanup
+
+    async def backoff(delay):
+        pytest.fail("A client whose cleanup failed must not be retried")
+
+    monkeypatch.setattr(Client, "__aenter__", enter)
+    monkeypatch.setattr(InitializationRetryClient, "close", close)
+    monkeypatch.setattr(mcp, "sleep", backoff)
+    client = InitializationRetryClient(FastMCP("fixture"))
+    monkeypatch.setattr(client.transport, "close", close_transport)
+    with pytest.raises(TimeoutError, match="initialization timed out") as failure:
+        await client.__aenter__()
+    assert failure.value is original and failure.value.__cause__ is cleanup
+    assert attempts == 1
+
+
+async def test_cancellation_during_backoff_does_not_retry(monkeypatch):
+    attempts = 0
+    backing_off = asyncio.Event()
+
+    async def enter(self):
+        nonlocal attempts
+        attempts += 1
+        raise TimeoutError()
+
+    async def backoff(delay):
+        backing_off.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(Client, "__aenter__", enter)
+    monkeypatch.setattr(mcp, "sleep", backoff)
+    task = asyncio.create_task(InitializationRetryClient(FastMCP("fixture")).__aenter__())
+    await backing_off.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert attempts == 1
 
 
 @pytest.mark.parametrize("on_error", [None, "raise", "skip"])
@@ -114,6 +170,53 @@ async def test_startup_policy_is_cached_per_run_and_later_run_retries(on_error, 
     assert inventories[-1] == {"healthy_tool", "recovered"}
     assert openings == 2
     assert not any(client.is_connected() for client in clients)
+
+
+async def test_preparation_errors_are_never_skipped():
+    async def prepare(ctx):
+        raise PermissionError("authority refused")
+
+    agent = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        model=FunctionModel(lambda messages, info: "unused"),
+        capabilities=(MCPServer(id="denied", prepare=prepare, on_error="skip"),),
+    )
+    with pytest.raises(PermissionError, match="authority refused"):
+        await agent.run("hello", bindings=RunBindings.embedded())
+
+
+async def test_ready_business_error_does_not_replay():
+    calls = 0
+    server = FastMCP("fixture")
+
+    @server.tool
+    def effect() -> str:
+        nonlocal calls
+        calls += 1
+        raise TimeoutError("effect may already have happened")
+
+    async with InitializationRetryClient(server) as client:
+        result = await client.call_tool_mcp("effect", {})
+    assert result.is_error and calls == 1
+
+
+async def test_startup_is_an_explicit_run_binding():
+    async def prepare(ctx):
+        async def create_toolset():
+            raise ValueError("server unavailable")
+
+        return create_toolset
+
+    async def stream(messages, info):
+        yield "continued"
+
+    agent = HarnessBuilder().build(AgentSpec(), output_type=str, model=FunctionModel(stream_function=stream))
+    result = await agent.run(
+        "hello",
+        bindings=RunBindings.embedded(capabilities=(MCPServer(id="optional", prepare=prepare, on_error="skip"),)),
+    )
+    assert result.output_or_raise() == "continued"
 
 
 @pytest.mark.parametrize("tools", [None, (), ("selected",)])

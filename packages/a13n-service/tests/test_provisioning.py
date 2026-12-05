@@ -154,6 +154,7 @@ async def test_user_edits_disabling_and_deletion_survive_startup(service, initia
     assert len(await receipts(runtime, workspace_id)) == 2
 
 
+@pytest.mark.real_storage_lifecycle
 async def test_failed_probe_retries_without_a_session_then_startup_recovers(runtime, tenant, initializer, ping):
     await initializer._ensure(tenant.workspace_id, "local")
     del initializer.components["local"]

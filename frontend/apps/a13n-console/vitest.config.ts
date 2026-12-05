@@ -34,16 +34,20 @@ function cacheLargeStaticJson(): Plugin {
     load(id) {
       if (!id.startsWith(prefix)) return null;
       const clean = id.slice(prefix.length, -3);
-      if (clean.endsWith("/proto/a13n-service/openapi.json")) {
-        return `import { readFileSync } from "node:fs";
-const cache = (process[Symbol.for("a13n.test.json")] ??= Object.create(null));
-const data = (cache[${JSON.stringify(clean)}] ??= JSON.parse(readFileSync(${JSON.stringify(clean)}, "utf8")));
-export const components = data.components;
-export default data;`;
-      }
+      const exports = clean.endsWith("/proto/a13n-service/openapi.json")
+        ? "export const components = data.components;"
+        : "";
       return `import { readFileSync } from "node:fs";
 const cache = (process[Symbol.for("a13n.test.json")] ??= Object.create(null));
-const data = (cache[${JSON.stringify(clean)}] ??= JSON.parse(readFileSync(${JSON.stringify(clean)}, "utf8")));
+function freeze(value) {
+  if (value !== null && typeof value === "object") {
+    for (const child of Object.values(value)) freeze(child);
+    Object.freeze(value);
+  }
+  return value;
+}
+const data = (cache[${JSON.stringify(clean)}] ??= freeze(JSON.parse(readFileSync(${JSON.stringify(clean)}, "utf8"))));
+${exports}
 export default data;`;
     },
   };

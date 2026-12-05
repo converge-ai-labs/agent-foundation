@@ -68,6 +68,109 @@ const sourceHighlighting = syntaxHighlighting(
   ]),
 );
 
+// Share the four layout variants instead of adding a new document stylesheet per mount.
+const sourceThemes = new Map<number, Extension>();
+
+function sourceTheme(fill: boolean, filename: boolean): Extension {
+  const key = Number(fill) * 2 + Number(filename);
+  const existing = sourceThemes.get(key);
+  if (existing) return existing;
+  const theme = EditorView.theme({
+    "&": {
+      fontSize: "var(--harness-code-size, 12px)",
+      ...(fill
+        ? { height: filename ? "auto" : "100%" }
+        : {
+            border: "1px solid var(--a13n-border)",
+            borderRadius: "6px",
+            overflow: "hidden",
+          }),
+      backgroundColor: filename ? "var(--a13n-surface)" : "var(--a13n-canvas)",
+      color: "var(--a13n-text)",
+    },
+    "&.cm-focused": {
+      outline: fill ? "none" : "2px solid var(--a13n-signal-soft)",
+      outlineOffset: "1px",
+    },
+    ".cm-content": {
+      padding: filename ? "12px 0" : "8px 0",
+      minHeight: filename ? "0" : fill ? "100%" : "160px",
+    },
+    ".cm-line": { padding: "0 12px" },
+    ".cm-gutters": {
+      backgroundColor: "var(--a13n-surface)",
+      color: "var(--a13n-secondary)",
+      border: "none",
+    },
+    // The selection layer sits behind the text: an opaque active line
+    // hides mouse/keyboard selections on that line.
+    ".cm-activeLine": {
+      backgroundColor: filename ? "transparent" : "var(--a13n-hover)",
+    },
+    ".cm-activeLineGutter": {
+      backgroundColor: filename ? "transparent" : "var(--a13n-selected)",
+    },
+    ".cm-cursor": { borderLeftColor: "var(--a13n-text)" },
+    ".cm-selectionBackground": {
+      backgroundColor:
+        "color-mix(in srgb, var(--a13n-signal) 16%, transparent)",
+    },
+    "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground":
+      {
+        backgroundColor:
+          "color-mix(in srgb, var(--a13n-signal) 26%, transparent)",
+      },
+    ".cm-panels, .cm-tooltip": {
+      backgroundColor: "var(--a13n-elevated)",
+      color: "var(--a13n-text)",
+      borderColor: "var(--a13n-border)",
+    },
+    ".cm-panel.cm-search": {
+      fontSize: "var(--a13n-text-body)",
+      padding: "8px 32px 8px 8px",
+      lineHeight: "2.4",
+    },
+    ".cm-panel.cm-search input[type=checkbox]": {
+      accentColor: "var(--a13n-signal)",
+    },
+    ".cm-searchMatch": {
+      backgroundColor: "var(--a13n-signal-soft)",
+      outline: "1px solid var(--a13n-signal-soft)",
+    },
+    ".cm-searchMatch-selected": {
+      backgroundColor:
+        "color-mix(in srgb, var(--a13n-signal) 30%, transparent)",
+    },
+    ".cm-textfield, .cm-button": {
+      background: "var(--a13n-surface)",
+      color: "var(--a13n-text)",
+      border: "1px solid var(--a13n-border)",
+      borderRadius: "4px",
+      minHeight: "32px",
+      padding: "4px 8px",
+      font: "inherit",
+    },
+    ".cm-button:hover": { background: "var(--a13n-hover)" },
+    ".cm-foldPlaceholder": {
+      backgroundColor: "var(--a13n-surface)",
+      color: "var(--a13n-secondary)",
+      borderColor: "var(--a13n-border)",
+    },
+    ".cm-scroller": {
+      fontFamily: "var(--a13n-mono)",
+      lineHeight: "1.65",
+      maxHeight: filename ? "72dvh" : fill ? "none" : "min(400px, 50dvh)",
+      overflow: "auto",
+      overscrollBehavior: "contain",
+    },
+    "@media (max-width: 640px) and (pointer: coarse)": {
+      "&": { fontSize: "max(16px, var(--harness-code-size, 12px))" },
+    },
+  });
+  sourceThemes.set(key, theme);
+  return theme;
+}
+
 export type SourceEditorHandle = {
   focus: () => void;
   find: () => void;
@@ -254,100 +357,7 @@ export function SourceEditor({
           if (update.selectionSet || update.docChanged)
             reportCursor(update.state);
         }),
-        EditorView.theme({
-          "&": {
-            fontSize: "var(--harness-code-size, 12px)",
-            ...(fill
-              ? { height: filename ? "auto" : "100%" }
-              : {
-                  border: "1px solid var(--a13n-border)",
-                  borderRadius: "6px",
-                  overflow: "hidden",
-                }),
-            backgroundColor: filename
-              ? "var(--a13n-surface)"
-              : "var(--a13n-canvas)",
-            color: "var(--a13n-text)",
-          },
-          "&.cm-focused": {
-            outline: fill ? "none" : "2px solid var(--a13n-signal-soft)",
-            outlineOffset: "1px",
-          },
-          ".cm-content": {
-            padding: filename ? "12px 0" : "8px 0",
-            minHeight: filename ? "0" : fill ? "100%" : "160px",
-          },
-          ".cm-line": { padding: "0 12px" },
-          ".cm-gutters": {
-            backgroundColor: "var(--a13n-surface)",
-            color: "var(--a13n-secondary)",
-            border: "none",
-          },
-          // The selection layer sits behind the text: an opaque active line
-          // hides mouse/keyboard selections on that line.
-          ".cm-activeLine": {
-            backgroundColor: filename ? "transparent" : "var(--a13n-hover)",
-          },
-          ".cm-activeLineGutter": {
-            backgroundColor: filename ? "transparent" : "var(--a13n-selected)",
-          },
-          ".cm-cursor": { borderLeftColor: "var(--a13n-text)" },
-          ".cm-selectionBackground": {
-            backgroundColor:
-              "color-mix(in srgb, var(--a13n-signal) 16%, transparent)",
-          },
-          "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground":
-            {
-              backgroundColor:
-                "color-mix(in srgb, var(--a13n-signal) 26%, transparent)",
-            },
-          ".cm-panels, .cm-tooltip": {
-            backgroundColor: "var(--a13n-elevated)",
-            color: "var(--a13n-text)",
-            borderColor: "var(--a13n-border)",
-          },
-          ".cm-panel.cm-search": {
-            fontSize: "var(--a13n-text-body)",
-            padding: "8px 32px 8px 8px",
-            lineHeight: "2.4",
-          },
-          ".cm-panel.cm-search input[type=checkbox]": {
-            accentColor: "var(--a13n-signal)",
-          },
-          ".cm-searchMatch": {
-            backgroundColor: "var(--a13n-signal-soft)",
-            outline: "1px solid var(--a13n-signal-soft)",
-          },
-          ".cm-searchMatch-selected": {
-            backgroundColor:
-              "color-mix(in srgb, var(--a13n-signal) 30%, transparent)",
-          },
-          ".cm-textfield, .cm-button": {
-            background: "var(--a13n-surface)",
-            color: "var(--a13n-text)",
-            border: "1px solid var(--a13n-border)",
-            borderRadius: "4px",
-            minHeight: "32px",
-            padding: "4px 8px",
-            font: "inherit",
-          },
-          ".cm-button:hover": { background: "var(--a13n-hover)" },
-          ".cm-foldPlaceholder": {
-            backgroundColor: "var(--a13n-surface)",
-            color: "var(--a13n-secondary)",
-            borderColor: "var(--a13n-border)",
-          },
-          ".cm-scroller": {
-            fontFamily: "var(--a13n-mono)",
-            lineHeight: "1.65",
-            maxHeight: filename ? "72dvh" : fill ? "none" : "min(400px, 50dvh)",
-            overflow: "auto",
-            overscrollBehavior: "contain",
-          },
-          "@media (max-width: 640px) and (pointer: coarse)": {
-            "&": { fontSize: "max(16px, var(--harness-code-size, 12px))" },
-          },
-        }),
+        sourceTheme(fill, Boolean(filename)),
         extensions ?? [],
       ],
     });

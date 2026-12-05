@@ -10,6 +10,7 @@ from a13n_harness import (
     DefinitionError,
     HarnessBuilder,
     RunBindings,
+    RunError,
 )
 from a13n_harness.context import AgentContext
 from a13n_harness.mcp import (
@@ -21,10 +22,11 @@ from a13n_harness.mcp import (
 from a13n_harness.tools.metadata import HARNESS_TOOL_METADATA_KEY
 from a13n_harness.toolsets import FINAL_TOOL_OUTPUT_HARD_CHARS, tool_output_bytes, tool_output_text
 from mcp.server import MCPServer
+from pydantic_ai import Agent as PydanticAgent
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import MCP, AbstractCapability
 from pydantic_ai.mcp import MCPToolset
-from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 from pydantic_ai.usage import RunUsage
 
@@ -103,7 +105,7 @@ def test_native_mcp_capability_reconstructs_from_agent_spec_and_builds() -> None
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("kind", ["json"])
+@pytest.mark.parametrize("kind", ["text", "json"])
 async def test_local_mcp_oversized_results_use_unmanaged_truncation(kind: str) -> None:
     server = MCPServer("oversized-results")
 
@@ -216,11 +218,46 @@ def test_mcp_context_headers_resolve_exact_sources_and_canonical_json() -> None:
     }
 
 
+def test_mcp_context_headers_report_required_missing_values() -> None:
+    resolver = MCPContextHeaders(
+        MCPContextHeadersConfig(
+            headers={"X-Missing": MCPContextHeaderBinding("identity.agent_id")},
+        )
+    )
+
+    with pytest.raises(RunError) as error:
+        resolver(cast(AgentContext, _MCPContextDeps()))
+
+    assert error.value.code == "mcp_context_header_missing"
+    assert error.value.details == {
+        "header": "X-Missing",
+        "source": "identity.agent_id",
+    }
+
+
 # Names that stop short of the "identity." and "context.metadata." prefixes; other unknown names share one rejection.
+@pytest.mark.parametrize("source", ["identity", "context.metadata"])
+def test_mcp_context_header_bindings_reject_unsupported_sources(source: str) -> None:
+    with pytest.raises(DefinitionError) as error:
+        MCPContextHeaderBinding(source)
+
+    assert error.value.code == "mcp_context_header_invalid"
+
+
+def test_mcp_context_header_config_rejects_case_insensitive_duplicates() -> None:
+    with pytest.raises(DefinitionError) as error:
+        MCPContextHeadersConfig(
+            headers={
+                "X-Tenant": MCPContextHeaderBinding("identity.tenant_id"),
+                "x-tenant": MCPContextHeaderBinding("identity.user_id"),
+            }
+        )
+
+    assert error.value.code == "mcp_context_header_conflict"
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("authority", ["operator"])
+@pytest.mark.parametrize("authority", ["operator", "none"])
 async def test_contextual_mcp_builds_and_reuses_one_fresh_upstream_capability_per_logical_run(authority) -> None:
     calls: list[str] = []
 
@@ -258,6 +295,103 @@ async def test_contextual_mcp_builds_and_reuses_one_fresh_upstream_capability_pe
     assert native.allowed_tools == ["search"]
 
 
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"url": "mcp.example.com/mcp", "native": True, "local": False},
+        {"url": "https://mcp.example.com/mcp", "native": False, "local": False},
+    ],
+)
+def test_contextual_mcp_rejects_invalid_static_recipes(arguments: dict[str, object]) -> None:
+    with pytest.raises(DefinitionError) as error:
+        ContextualMCP(
+            id="context-server",
+            headers_factory=lambda context: {"X-Run": context.run_id},
+            **arguments,  # type: ignore[arg-type]
+        )
+
+    assert error.value.code == "mcp_definition_invalid"
+
+
+def test_contextual_mcp_rejects_ids_containing_colons() -> None:
+    with pytest.raises(DefinitionError) as error:
+        ContextualMCP(
+            "https://mcp.example.com/mcp",
+            id="context:server",
+            headers_factory=lambda context: {"X-Run": context.run_id},
+        )
+
+    assert error.value.code == "mcp_definition_invalid"
+
+
+@pytest.mark.anyio
+async def test_contextual_mcp_replacement_is_reextracted_by_pydantic_ai() -> None:
+    def model(messages, info):
+        del messages
+        native = info.model_request_parameters.native_tools[0]
+        assert native.headers == {"X-Run": "run-1"}
+        return ModelResponse(parts=[TextPart(content="done")])
+
+    capability = ContextualMCP(
+        "https://mcp.example.com/mcp",
+        id="context-server",
+        headers_factory=lambda context: {"X-Run": context.run_id},
+        native=True,
+        local=False,
+    )
+    agent = PydanticAgent(
+        FunctionModel(model),
+        deps_type=AgentContext,
+        capabilities=(capability,),
+    )
+
+    result = await agent.run("test", deps=cast(AgentContext, _MCPContextDeps()))
+
+    assert result.output == "done"
+
+
+@pytest.mark.anyio
+async def test_contextual_mcp_constructs_local_transport_after_header_resolution() -> None:
+    capability = ContextualMCP(
+        "https://mcp.example.com/mcp",
+        id="context-server",
+        headers_factory=lambda context: {"X-Run": context.run_id},
+        native=False,
+        local=True,
+    )
+
+    active = await capability.for_run(_run_context(_MCPContextDeps()))
+
+    assert isinstance(active, MCP)
+    assert active.headers == {"X-Run": "run-1"}
+    assert active.local is not None
+    assert active.get_toolset() is not None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["omitted", "list", "handler"])
+async def test_contextual_mcp_passes_roots_to_local_client(kind: str) -> None:
+    async def roots_handler(_):
+        return ["file:///project"]
+
+    roots = {"omitted": None, "list": ["file:///project"], "handler": roots_handler}[kind]
+    capability = ContextualMCP(
+        "https://mcp.example.com/mcp",
+        id="context-server",
+        headers_factory=lambda _: {},
+        roots=roots,
+    )
+    active = await capability.for_run(_run_context(_MCPContextDeps()))
+    assert isinstance(active, MCP)
+    assert isinstance(active.local, MCPToolset)
+    callback = active.local.client._session_kwargs["list_roots_callback"]
+    if kind == "omitted":
+        assert callback is None
+    else:
+        assert callback is not None
+        assert [str(root.uri) for root in (await callback(None)).roots] == ["file:///project"]
+
+
 @pytest.mark.anyio
 async def test_contextual_mcp_rejects_static_and_resolved_header_conflicts() -> None:
     capability = ContextualMCP(
@@ -273,6 +407,108 @@ async def test_contextual_mcp_rejects_static_and_resolved_header_conflicts() -> 
         await capability.for_run(_run_context(_MCPContextDeps()))
 
     assert error.value.code == "mcp_context_header_conflict"
+
+
+@pytest.mark.anyio
+async def test_native_mcp_toolset_lifecycle_is_isolated_on_concurrent_cancellation() -> None:
+    import asyncio
+
+    from pydantic_ai.toolsets import DynamicToolset, FunctionToolset
+
+    entered: list[str] = []
+    closed: list[str] = []
+    active = asyncio.Event()
+
+    class OwnedTools(FunctionToolset[AgentContext]):
+        def __init__(self, run_id: str):
+            super().__init__(id="owned")
+            self.run_id = run_id
+
+        async def __aenter__(self):
+            entered.append(self.run_id)
+            return await super().__aenter__()
+
+        async def __aexit__(self, *args):
+            closed.append(self.run_id)
+            return await super().__aexit__(*args)
+
+    def factory(ctx: RunContext[AgentContext]) -> OwnedTools:
+        return OwnedTools(ctx.deps.run_id)
+
+    async def model(messages, info):
+        if len(entered) == 2:
+            active.set()
+        await asyncio.Event().wait()
+        yield "unreachable"
+
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        model=FunctionModel(stream_function=model),
+        output_type=str,
+        capabilities=(MCP(id="owned", local=DynamicToolset(factory, per_run_step=False)),),
+    )
+    tasks = [asyncio.create_task(executable.run("test", bindings=RunBindings.embedded())) for _ in range(2)]
+    try:
+        async with asyncio.timeout(5):
+            await active.wait()
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    assert len(entered) == 2
+    assert len(set(entered)) == 2
+    assert sorted(closed) == sorted(entered)
+
+
+@pytest.mark.anyio
+async def test_local_mcp_invocation_retains_client_after_foreground_run_close():
+    import asyncio
+
+    from a13n_harness.capabilities.tool_execution import ToolExecutionCapability
+    from a13n_harness.tool_execution import ToolExecutionConfig, ToolExecutionRuntime
+
+    server = MCPServer("retained-call")
+    entered, finish = asyncio.Event(), asyncio.Event()
+    calls = 0
+    receipt = None
+
+    @server.tool()
+    async def lookup() -> str:
+        nonlocal calls
+        calls += 1
+        entered.set()
+        await finish.wait()
+        return "retained MCP value"
+
+    async def model(messages, info):
+        nonlocal receipt
+        returns = _tool_returns(messages)
+        if not returns:
+            yield {0: DeltaToolCall(name="lookup", json_args="{}", tool_call_id="retained-mcp")}
+        else:
+            receipt = returns[-1].content
+            yield "conversation continues"
+
+    runtime = ToolExecutionRuntime()
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        model=FunctionModel(stream_function=model),
+        capabilities=(
+            MCP(local=server, id="retained-call"),
+            ToolExecutionCapability(ToolExecutionConfig(mode="auto", foreground_wait_seconds=0)),
+        ),
+    )
+    result = await executable.run("start", bindings=RunBindings.embedded(tool_execution=runtime))
+    assert result.status == "completed"
+    await entered.wait()
+    assert receipt["execution_id"].startswith("exec-")
+    finish.set()
+    completed = await runtime.wait(result.thread_id, receipt["execution_id"])
+    assert completed.record.status == "succeeded", completed.record
+    assert "retained MCP value" in str(completed.result)
+    assert calls == 1
+    assert await runtime.close() == ()
 
 
 @pytest.mark.anyio

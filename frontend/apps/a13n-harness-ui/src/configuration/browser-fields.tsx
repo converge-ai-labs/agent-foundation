@@ -59,7 +59,7 @@ export function BrowserFields({
   useEffect(() => {
     const timer = setTimeout(
       () => setSelection({ executable, vnc_executable: vncExecutable }),
-      import.meta.env.MODE === "test" ? 5 : 350,
+      350,
     );
     return () => clearTimeout(timer);
   }, [executable, vncExecutable]);

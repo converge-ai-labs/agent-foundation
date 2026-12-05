@@ -470,7 +470,7 @@ it("refreshes incomplete ACP options on opening Agent & Model in a saved chat", 
   }
 }, 15_000);
 
-it.each(["inactive"] as const)(
+it.each(["inactive", "running"] as const)(
   "shows retained ACP choices in a cold %s Thread without prewarming the peer",
   async (state) => {
     await i18n.changeLanguage("en");
@@ -563,6 +563,11 @@ it.each(["inactive"] as const)(
     await waitFor(() => expect(panel.textContent).toContain("Gemini 3 Pro"));
     expect(panel.textContent).toContain("High reasoning");
     const user = userEvent.setup({ pointerEventsCheck: 0 });
+    if (state === "running") {
+      await user.click(panel);
+      expect(reads).toBe(0);
+      return;
+    }
     const composer = screen.getByRole("region", { name: "Message composer" });
     await user.type(within(composer).getByRole("textbox"), "a");
     const send = screen.getByRole<HTMLButtonElement>("button", {
@@ -2864,7 +2869,7 @@ it("only reads Pinned with mobile chat navigation open, and isolates Settings fr
     addEventListener() {},
     removeEventListener() {},
   }));
-  let pinnedReads = 0;
+  const pinnedReadPaths: string[] = [];
   vi.mocked(fetch).mockImplementation(async (input) => {
     const request = input as Request;
     const url = new URL(request.url);
@@ -2872,20 +2877,21 @@ it("only reads Pinned with mobile chat navigation open, and isolates Settings fr
       url.pathname === "/api/threads/activity" &&
       url.searchParams.get("pinned") === "true"
     ) {
-      pinnedReads++;
+      pinnedReadPaths.push(window.location.pathname);
       return json({}, 500);
     }
     return fixture(request);
   });
   render(<BrowserApp />);
   const open = await screen.findByRole("button", { name: "Open navigation" });
-  expect(pinnedReads).toBe(0);
+  const chatPath = window.location.pathname;
+  expect(pinnedReadPaths).toEqual([]);
   await userEvent.click(open);
   const drawer = await screen.findByRole("dialog", { name: "Harness UI" });
   const failure = "Couldn't load pinned chats.";
   await within(drawer).findByText(failure);
   expect(screen.getAllByText(failure)).toHaveLength(1);
-  const readsWhileOpen = pinnedReads;
+  expect(pinnedReadPaths).not.toEqual([]);
   await userEvent.click(
     within(drawer).getByRole("button", { name: "Workspace menu" }),
   );
@@ -2894,5 +2900,6 @@ it("only reads Pinned with mobile chat navigation open, and isolates Settings fr
   );
   await waitFor(() => expect(window.location.pathname).toMatch(/^\/settings/));
   expect(screen.queryByText(failure)).toBeNull();
-  expect(pinnedReads).toBe(readsWhileOpen);
+  // Background invalidation may refetch while the drawer is still open.
+  expect(new Set(pinnedReadPaths)).toEqual(new Set([chatPath]));
 });

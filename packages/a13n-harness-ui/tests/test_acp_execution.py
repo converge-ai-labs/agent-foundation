@@ -792,6 +792,7 @@ async def test_acp_preview_isolates_defaults_without_changing_public_scope(tmp_p
         await sessions.close()
 
 
+@pytest.mark.real_acp_transport
 async def test_acp_turn_runs_in_harness_and_reuses_session(tmp_path: Path) -> None:
     sessions = AcpSessions()
     toolset: FunctionToolset[AgentContext] = FunctionToolset()

@@ -67,6 +67,15 @@ def test_changed_module_selects_its_own_tests_and_reports_consumers(workspace: P
     }
 
 
+def test_inline_imports_select_tests_without_counting_quoted_code(workspace: Path) -> None:
+    (workspace / "packages/a13n-core/tests/support.py").write_text(
+        'snippet = "from a13n_core.unused import VALUE"\nif True: from a13n_core.models import VALUE\n'
+    )
+    changed = "packages/a13n-core/a13n_core/models.py"
+    assert _tests(workspace, changed) == {"packages/a13n-core/tests/test_models.py"}
+    assert _tests(workspace, "packages/a13n-core/a13n_core/unused.py") == {"packages/a13n-core/tests"}
+
+
 def test_test_helper_and_conftest_select_their_scope(workspace: Path) -> None:
     assert _tests(workspace, "packages/a13n-core/tests/support.py") == {"packages/a13n-core/tests/test_models.py"}
     assert _tests(workspace, "packages/a13n-app/tests/conftest.py") == {"packages/a13n-app/tests"}

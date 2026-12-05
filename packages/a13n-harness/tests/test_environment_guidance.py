@@ -139,6 +139,46 @@ async def test_model_gets_one_routing_guide_exact_actions_and_described_selector
         assert "mount_id" not in mount
 
 
+async def test_disabled_computer_has_no_tools_or_specific_guidance(tmp_path):
+    captured = await _capture_example(tmp_path, computer_enabled=False)
+    assert "environment-routing" in captured["instructions"]
+    assert "environment-computer" not in captured["instructions"]
+    assert not any(tool["name"].startswith("computer_") for tool in captured["tools"])
+
+
+@pytest.mark.parametrize("default_mount", ["desktop", None])
+@pytest.mark.parametrize("instructions", [True, False])
+async def test_single_desktop_needs_routing_only_without_a_default(default_mount, instructions):
+    mount, _ = _desktop("desktop")
+    captured = await _capture_environment(
+        create_environment_runtime(mounts={"desktop": mount}, default_mount=default_mount),
+        instructions=instructions,
+    )
+    guide = captured["instructions"]
+    assert guide.count("<tool-name>environment-routing</tool-name>") == int(instructions and default_mount is None)
+    assert guide.count("<tool-name>environment-computer</tool-name>") == int(instructions)
+    if instructions:
+        assert "foreground focus" in guide
+        assert "never blindly repeat input" in guide
+        assert "most recent 16" in guide
+    payload = json.loads(captured["environment"].split("\n", 1)[1])
+    assert payload["default_mount"] == default_mount
+    assert payload["mounts"][0]["name"] == "desktop"
+    assert "type_text" in payload["mounts"][0]["operations"]["computer"]
+    assert len(captured["tools"]) == 11
+
+
+async def test_no_exposed_environment_tools_need_no_routing_guide(tmp_path):
+    mounts, _ = _example_mounts(tmp_path)
+    captured = await _capture_environment(
+        create_environment_runtime(mounts=mounts, default_mount="workspace"),
+        configuration=DynamicEnvironmentConfiguration(files_enabled=False, shell_enabled=False, computer_enabled=False),
+    )
+    assert captured["tools"] == []
+    assert "<tool-name>environment-" not in captured["instructions"]
+    assert len(json.loads(captured["environment"].split("\n", 1)[1])["mounts"]) == 5
+
+
 @pytest.mark.parametrize("instructions", [True, False])
 async def test_routing_guide_tracks_empty_single_multiple_and_default_changes(tmp_path, instructions):
     runtime = create_empty_environment_runtime()
@@ -217,6 +257,24 @@ async def test_routing_guide_tracks_empty_single_multiple_and_default_changes(tm
             assert "<tool-name>environment-" not in request["instructions"]
 
 
+async def test_desktop_provenance_and_explicit_keyboard_alias_keep_input_on_intended_mount(tmp_path):
+    mounts, computers = _example_mounts(tmp_path)
+    runtime = create_environment_runtime(mounts=mounts, default_mount="desktop-primary")
+    async with runtime.bind(thread_id="thread-one", run_id="run-one", instance=_instance(), host_refs={}) as env:
+        tools = ComputerToolset(env)
+        assert (await tools.computer_describe())["alias"] == "desktop-primary"
+        observed = await tools.computer_observe(alias="desktop-editor")
+        assert observed.return_value["alias"] == "desktop-editor"
+        reference = observed.return_value["observation_id"]
+        assert (await tools.computer_click(reference, ComputerPoint(x=1, y=1)))["ok"]
+        assert (await tools.computer_type_text("hello", alias=observed.return_value["alias"]))["ok"]
+        assert computers["desktop-primary"].inputs == []
+        assert [request.kind for request in computers["desktop-editor"].inputs] == ["click", "type_text"]
+        # Observing/clicking never changes the default. The docs must not imply otherwise.
+        assert (await tools.computer_type_text("default"))["ok"]
+        assert [request.kind for request in computers["desktop-primary"].inputs] == ["type_text"]
+
+
 async def test_public_errors_explain_selection_denial_and_observation_recovery(tmp_path):
     mounts, computers = _example_mounts(tmp_path)
     runtime = create_environment_runtime(mounts=mounts)
@@ -263,3 +321,18 @@ async def test_replacement_and_new_toolset_cannot_restore_observations_from_text
         assert computer.inputs == replacement_computer.inputs == []
         projection = await env.project_model_context(ModelContextProjectionRequest(kind=ModelContextRequestKind.INPUT))
         assert '"computer"' in projection.blocks[0].content
+
+
+@pytest.mark.parametrize("instructions", [True, False])
+@pytest.mark.parametrize("coordinate_space", ["pixels", "normalized_1000"])
+async def test_configured_coordinate_space_reaches_model_guidance(tmp_path, instructions, coordinate_space):
+    mounts, _ = _example_mounts(tmp_path)
+    captured = await _capture_environment(
+        create_environment_runtime(mounts=mounts, default_mount="desktop-primary"),
+        instructions=instructions,
+        configuration=DynamicEnvironmentConfiguration(
+            computer_enabled=True, computer_coordinate_space=coordinate_space
+        ),
+    )
+    assert (f"Computer coordinate_space is {coordinate_space}." in captured["instructions"]) == instructions
+    assert ("Do NOT multiply" in captured["instructions"]) == (instructions and coordinate_space == "normalized_1000")

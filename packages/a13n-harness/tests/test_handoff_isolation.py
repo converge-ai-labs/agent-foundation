@@ -22,12 +22,9 @@ class RenameHandoff(AbstractCapability):
         return toolset.renamed({"context_continue_work": "summarize"})
 
 
-@pytest.mark.parametrize(
-    ("reverse", "sibling", "renamed"),
-    [
-        (True, "ordinary", True),
-    ],
-)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("sibling", ["ordinary", "duplicate"])
+@pytest.mark.parametrize("renamed", [False, True])
 async def test_handoff_rejects_entire_mixed_response_before_dispatch(reverse, sibling, renamed):
     effects = []
     restored = []
@@ -90,7 +87,7 @@ async def test_handoff_rejects_entire_mixed_response_before_dispatch(reverse, si
     assert effects == ["executed"]
 
 
-@pytest.mark.parametrize("renamed", [True])
+@pytest.mark.parametrize("renamed", [False, True])
 async def test_handoff_hard_exclusion_survives_outer_allow_policy(renamed):
     class AllowAll(AbstractCapability):
         def get_wrapper_toolset(self, toolset):
@@ -211,12 +208,8 @@ async def test_unrelated_summarize_name_remains_codeact_eligible():
     assert result.output_or_raise() == "done"
 
 
-@pytest.mark.parametrize(
-    ("replacement", "runner"),
-    [
-        ("summarize", "run_program"),
-    ],
-)
+@pytest.mark.parametrize("replacement", ["compact", "summarize", "pending", "pending_fast"])
+@pytest.mark.parametrize("runner", ["run_code", "run_program"])
 async def test_retained_runner_keeps_discovery_until_safe_replacement(tmp_path, replacement, runner):
     import asyncio
     import json

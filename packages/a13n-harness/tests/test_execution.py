@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Awaitable
+import threading
+import warnings
+from collections.abc import AsyncIterator, Awaitable, Coroutine
 from dataclasses import dataclass
 from typing import Annotated, Any
 
@@ -18,18 +20,23 @@ from a13n_harness import (
     PluginError,
     RunBindings,
     RunError,
+    StateError,
     SubagentDefinition,
 )
 from a13n_harness import AgentSpec as HarnessAgentSpec
-from pydantic import BaseModel, ConfigDict, RootModel
+from a13n_harness import DeferredToolRequests as HarnessDeferredToolRequests
+from a13n_harness.context import AgentContext
+from a13n_harness.environment.models import EnvironmentState
+from a13n_harness.events import _RunEventEmitter
+from pydantic import BaseModel, ConfigDict, Field, RootModel
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.capabilities import Capability
-from pydantic_ai.exceptions import ModelHTTPError
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.exceptions import ModelHTTPError, UnexpectedModelBehavior
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, PartStartEvent, TextPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
-from pydantic_ai.output import TextOutput
+from pydantic_ai.output import NativeOutput, PromptedOutput, TextOutput, ToolOutput
 from pydantic_ai.tools import DeferredToolRequests, Tool
-from pydantic_ai.usage import UsageLimits
+from pydantic_ai.usage import RunUsage, UsageLimits
 from typing_extensions import TypedDict
 
 pytestmark = pytest.mark.anyio
@@ -153,10 +160,8 @@ def _build(model: FunctionModel):
     )
 
 
-async def test_omitted_limits_allow_more_than_fifty_requests_for_plain_native_spec(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def step() -> None:
+async def test_omitted_limits_allow_more_than_fifty_requests_for_plain_native_spec() -> None:
+    def step() -> None:
         return None
 
     async def stream(
@@ -165,7 +170,7 @@ async def test_omitted_limits_allow_more_than_fifty_requests_for_plain_native_sp
     ) -> AsyncIterator[str | DeltaToolCalls]:
         del info
         response_count = sum(isinstance(message, ModelResponse) for message in messages)
-        if response_count < 2:
+        if response_count < 51:
             yield {
                 0: DeltaToolCall(
                     name="step",
@@ -182,22 +187,11 @@ async def test_omitted_limits_allow_more_than_fifty_requests_for_plain_native_sp
         model=FunctionModel(stream_function=stream),
         capabilities=(Capability(tools=[Tool(step)]),),
     )
-    assert (executable.definition_usage_limits().request_limit or 0) > 50
 
-    seen_limits: list[UsageLimits | None] = []
-    original_iter = executable._agent.iter
-
-    def capture_iter(*args, **kwargs):
-        seen_limits.append(kwargs.get("usage_limits"))
-        return original_iter(*args, **kwargs)
-
-    monkeypatch.setattr(executable._agent, "iter", capture_iter)
     result = await executable.run("start")
 
     assert result.output_or_raise() == "done"
-    assert result.usage.requests == 3
-    assert seen_limits and seen_limits[0] is not None
-    assert (seen_limits[0].request_limit or 0) > 50
+    assert result.usage.requests == 52
 
 
 async def test_agent_spec_limits_apply_unless_one_run_supplies_an_exact_override() -> None:
@@ -252,6 +246,46 @@ async def test_stream_is_lazy_and_delivers_one_terminal_result_after_events() ->
     assert result.usage.requests == 1
 
 
+async def test_previous_environment_states_are_host_owned_and_current_states_are_exported() -> None:
+    calls: list[tuple[ModelMessage, ...]] = []
+    executable = _build(_turn_model(calls))
+    previous = HarnessState.new(
+        environment_states={
+            "workspace": EnvironmentState(
+                provider_key="test_provider",
+                state_version="state-1",
+                state={"target": "previous"},
+            )
+        }
+    )
+
+    async def input_factory(preparation) -> str:
+        assert preparation.environment.snapshot.mounts == ()
+        assert preparation.environment.snapshot.default_mount is None
+        assert preparation.environment.dump_states() == {}
+        return "current"
+
+    result = await executable.run(
+        input_factory=input_factory,
+        bindings=RunBindings.embedded(),
+        previous_state=previous,
+    )
+
+    assert result.output_or_raise() == "turn-1"
+    assert result.state is not None
+    assert result.state.environment_states == {}
+
+
+async def test_enter_and_exit_without_iteration_does_not_start_the_agent() -> None:
+    calls: list[tuple[ModelMessage, ...]] = []
+    executable = _build(_turn_model(calls))
+
+    async with executable.stream("hello", bindings=RunBindings.embedded()):
+        pass
+
+    assert calls == []
+
+
 async def test_run_consumes_the_canonical_stream_and_state_resumes_a_rebuilt_agent() -> None:
     first_calls: list[tuple[ModelMessage, ...]] = []
     first_executable = _build(_turn_model(first_calls))
@@ -285,10 +319,71 @@ async def test_run_consumes_the_canonical_stream_and_state_resumes_a_rebuilt_age
     assert first_executable.definition is not rebuilt_executable.definition
 
 
+@pytest.mark.parametrize("annotation", ["awaitable", "coroutine", "annotated_awaitable"])
+async def test_output_functions_may_annotate_their_awaitable_result(annotation: str) -> None:
+    output_thread_ids: list[int] = []
+
+    async def transform(value: str) -> str:
+        return f"{value}|parsed"
+
+    def awaitable_output(value: str) -> Awaitable[str]:
+        output_thread_ids.append(threading.get_ident())
+        return transform(value)
+
+    def coroutine_output(value: str) -> Coroutine[Any, Any, str]:
+        output_thread_ids.append(threading.get_ident())
+        return transform(value)
+
+    def annotated_awaitable_output(value: str) -> Annotated[Awaitable[str], "async-result"]:
+        output_thread_ids.append(threading.get_ident())
+        return transform(value)
+
+    output_functions = {
+        "awaitable": awaitable_output,
+        "coroutine": coroutine_output,
+        "annotated_awaitable": annotated_awaitable_output,
+    }
+    output_function = output_functions[annotation]
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message="Could not generate return schema.*")
+        executable = HarnessBuilder().build(
+            AgentSpec(name="test-agent"),
+            output_type=TextOutput(output_function),
+            model=_turn_model([]),
+        )
+        result = await executable.run("hello", bindings=RunBindings.embedded())
+
+    assert isinstance(executable.definition.output_type, TextOutput)
+    assert executable.definition.output_type.output_function is output_function
+    assert output_thread_ids and all(thread_id != threading.get_ident() for thread_id in output_thread_ids)
+    assert result.output_or_raise() == "turn-1|parsed"
+
+
+async def test_sync_annotated_output_constraints_are_preserved() -> None:
+    def constrained_output(value: str) -> Annotated[str, Field(min_length=3)]:
+        del value
+        return "x"
+
+    executable = HarnessBuilder().build(
+        AgentSpec(name="test-agent"),
+        output_type=TextOutput(constrained_output),
+        model=_turn_model([]),
+    )
+
+    with pytest.raises(PluginError) as exc_info:
+        await executable.run("hello", bindings=RunBindings.embedded())
+
+    assert exc_info.value.code == "plugin_result_invalid"
+
+
 @pytest.mark.parametrize(
     "output_function",
     [
+        _leaking_list_output,
         _leaking_model_output,
+        _leaking_dataclass_output,
+        _leaking_root_output,
+        _leaking_extra_output,
     ],
 )
 async def test_nested_deferred_runtime_value_cannot_complete_as_business_output(output_function: Any) -> None:
@@ -302,6 +397,20 @@ async def test_nested_deferred_runtime_value_cannot_complete_as_business_output(
         await executable.run("hello", bindings=RunBindings.embedded())
 
     assert exc_info.value.code == "plugin_result_invalid"
+
+
+@pytest.mark.parametrize("output_type", [[], ()])
+async def test_empty_output_sequence_uses_the_definition_error_boundary(output_type: Any) -> None:
+    with pytest.raises(DefinitionError) as exc_info:
+        HarnessBuilder().build(
+            AgentSpec(),
+            output_type=output_type,
+            model=_turn_model([]),
+        )
+
+    assert exc_info.value.code == "agent_build_failed"
+    assert str(exc_info.value) == "Agent construction failed."
+    assert isinstance(exc_info.value.__cause__, ValueError)
 
 
 type _DeferredAlias = DeferredToolRequests
@@ -322,6 +431,20 @@ def _annotated_awaitable_deferred_from_text(
     "output_spec",
     [
         DeferredToolRequests,
+        HarnessDeferredToolRequests,
+        list[HarnessDeferredToolRequests],
+        _DeferredAlias,
+        Annotated[DeferredToolRequests, "reserved"],
+        (str, DeferredToolRequests),
+        str | DeferredToolRequests,
+        list[DeferredToolRequests],
+        _NestedModelOutput,
+        _NestedDataclassOutput,
+        _NestedTypedDictOutput,
+        _GenericDataclassOutput[DeferredToolRequests],
+        NativeOutput(DeferredToolRequests),
+        PromptedOutput(DeferredToolRequests),
+        ToolOutput(DeferredToolRequests),
         TextOutput(_annotated_awaitable_deferred_from_text),
     ],
 )
@@ -335,10 +458,37 @@ async def test_deferred_requests_cannot_be_declared_as_business_output(output_sp
     assert exc_info.value.code == "output_contract_reserved"
 
 
+async def test_agent_spec_output_schema_cannot_override_business_output() -> None:
+    with pytest.raises(DefinitionError) as exc_info:
+        AgentDefinition(
+            agent=AgentSpec(
+                output_schema={
+                    "type": "object",
+                    "properties": {"value": {"type": "string"}},
+                    "required": ["value"],
+                },
+            ),
+            output_type=str,
+            model=_turn_model([]),
+        )
+    assert exc_info.value.code == "output_contract_conflict"
+
+
+async def test_missing_build_time_output_contract_is_rejected() -> None:
+    with pytest.raises(DefinitionError) as exc_info:
+        AgentDefinition(
+            agent=AgentSpec(),
+            output_type=None,
+            model=_turn_model([]),
+        )
+    assert exc_info.value.code == "output_contract_missing"
+
+
 @pytest.mark.parametrize(
     ("output_type", "expected"),
     [
         (_ModelOutput, _ModelOutput(value=7)),
+        (_DataclassOutput, _DataclassOutput(value=7)),
         (_TypedDictOutput, {"value": 7}),
     ],
 )
@@ -381,6 +531,58 @@ async def test_agent_spec_object_schema_becomes_native_structured_dict_output() 
 
     assert result.output_or_raise() == {"value": 11}
     assert observed_schemas == [expected_schema]
+
+
+async def test_invalid_agent_spec_output_schema_fails_during_build() -> None:
+    with pytest.raises(DefinitionError) as exc_info:
+        HarnessBuilder().build(
+            AgentSpec(output_schema={"type": "array", "items": {"type": "string"}}),
+            output_type=None,
+            model=_structured_output_model({"value": 1}),
+        )
+
+    assert exc_info.value.code == "agent_build_failed"
+    assert exc_info.value.__cause__ is not None
+
+
+async def test_declarative_schema_build_still_supports_native_deferred_suspension() -> None:
+    def change(value: int) -> int:
+        return value
+
+    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[DeltaToolCalls]:
+        del messages, info
+        yield {
+            0: DeltaToolCall(
+                name="change",
+                json_args=json.dumps({"value": 1}),
+                tool_call_id="approval-1",
+            )
+        }
+
+    executable = HarnessBuilder().build(
+        AgentSpec(
+            output_schema={
+                "type": "object",
+                "properties": {"value": {"type": "integer"}},
+                "required": ["value"],
+            },
+        ),
+        output_type=None,
+        model=FunctionModel(stream_function=stream),
+        capabilities=(
+            Capability(
+                tools=[Tool(change, requires_approval=True)],
+                id="test-tools",
+            ),
+        ),
+    )
+
+    result = await executable.run("suspend", bindings=RunBindings.embedded())
+
+    assert result.status == "suspended"
+    assert result.output is None
+    assert result.deferred is not None
+    assert len(result.deferred.approvals) == 1
 
 
 async def test_builder_recursively_builds_reusable_authored_subagents() -> None:
@@ -430,6 +632,49 @@ async def test_builder_recursively_builds_reusable_authored_subagents() -> None:
     assert second_child_result.output_or_raise() == "turn-1"
 
 
+async def test_duplicate_subagent_names_fail_before_build() -> None:
+    child_definition = AgentDefinition(
+        agent=AgentSpec(name="child-agent"),
+        output_type=str,
+        model=_turn_model([]),
+    )
+    duplicate = SubagentDefinition(
+        name="child",
+        description="A child.",
+        agent=child_definition,
+    )
+
+    with pytest.raises(DefinitionError) as exc_info:
+        HarnessBuilder().build(
+            AgentSpec(name="parent-agent"),
+            output_type=str,
+            model=_turn_model([]),
+            subagents=(duplicate, duplicate),
+        )
+    assert exc_info.value.code == "subagent_name_duplicate"
+
+
+async def test_every_run_gets_a_fresh_context() -> None:
+    executable = _build(_turn_model([]))
+    contexts = []
+
+    async with executable.stream("one", bindings=RunBindings.embedded()) as first_stream:
+        contexts.append(first_stream.context)
+        async for _ in first_stream:
+            pass
+
+    async with executable.stream("two", bindings=RunBindings.embedded()) as second_stream:
+        contexts.append(second_stream.context)
+        async for _ in second_stream:
+            pass
+
+    assert contexts[0] is not contexts[1]
+    assert contexts[0].state is not contexts[1].state
+    assert contexts[0].plugins is not contexts[1].plugins
+    assert contexts[0].run_id != contexts[1].run_id
+    assert contexts[0].thread_id != contexts[1].thread_id
+
+
 async def test_context_restores_state_owned_thread_identity() -> None:
     executable = _build(_turn_model([]))
     previous = HarnessState.new()
@@ -445,6 +690,26 @@ async def test_context_restores_state_owned_thread_identity() -> None:
     assert isinstance(terminal, HarnessRunResultEvent)
     assert terminal.result.state is not None
     assert terminal.result.state.thread_id == previous.thread_id
+
+
+async def test_input_factory_runs_once_after_noop_environment_entry() -> None:
+    calls: list[str] = []
+    model_calls: list[tuple[ModelMessage, ...]] = []
+    executable = _build(_turn_model(model_calls))
+
+    async def input_factory(preparation):
+        assert preparation.environment.snapshot.mounts == ()
+        calls.append(preparation.run_id)
+        return "from factory"
+
+    async with executable.stream(input_factory=input_factory, bindings=RunBindings.embedded()) as stream:
+        assert calls == [stream.run_id]
+        assert model_calls == []
+        async for _ in stream:
+            pass
+
+    assert len(calls) == 1
+    assert len(model_calls) == 1
 
 
 async def test_native_cancellation_becomes_a_cancelled_result() -> None:
@@ -472,7 +737,34 @@ async def test_native_cancellation_becomes_a_cancelled_result() -> None:
         assert stream.result is terminal.result
 
 
-@pytest.mark.parametrize("cancel_before_entry", [True])
+async def test_prestart_cancellation_never_calls_the_model_or_counts_budget_baseline() -> None:
+    calls: list[tuple[ModelMessage, ...]] = []
+    executable = _build(_turn_model(calls))
+    supplied_usage = RunUsage(requests=7, details={"cached": 2})
+
+    async with executable.stream(
+        "cancel before start",
+        bindings=RunBindings.embedded(),
+        usage=supplied_usage,
+    ) as stream:
+        stream.cancel()
+        started = await stream.__anext__()
+        assert isinstance(started, HarnessEvent)
+        assert isinstance(started.event, HarnessExtensionEvent)
+        assert started.event.payload["type"] == "run_started"
+        terminal = await stream.__anext__()
+
+    assert isinstance(terminal, HarnessRunResultEvent)
+    assert terminal.result.status == "cancelled"
+    assert terminal.result.state is not None
+    assert terminal.result.state.message_history == ()
+    assert await stream.export_state() == terminal.result.state
+    assert terminal.result.usage.requests == 0
+    assert terminal.result.usage.details == {}
+    assert calls == []
+
+
+@pytest.mark.parametrize("cancel_before_entry", [False, True])
 async def test_prestart_cancellation_preserves_imported_history_and_shutdown_checkpoint(
     cancel_before_entry: bool,
 ) -> None:
@@ -505,6 +797,78 @@ async def test_prestart_cancellation_preserves_imported_history_and_shutdown_che
 
     resumed = await executable.run("next turn", previous_state=result.state)
     assert resumed.output_or_raise() == "turn-2"
+
+
+async def test_started_stream_closes_the_model_when_the_caller_stops_early() -> None:
+    closed = asyncio.Event()
+
+    async def open_stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        del messages, info
+        try:
+            yield "partial"
+            await asyncio.Event().wait()
+        finally:
+            closed.set()
+
+    executable = _build(FunctionModel(stream_function=open_stream))
+
+    async with executable.stream("start", bindings=RunBindings.embedded()) as stream:
+        while True:
+            item = await stream.__anext__()
+            assert isinstance(item, HarnessEvent)
+            if isinstance(item.event, PartStartEvent):
+                break
+
+    await asyncio.wait_for(closed.wait(), timeout=2)
+
+
+async def test_concurrent_next_is_rejected_without_closing_the_active_stream() -> None:
+    started = asyncio.Event()
+
+    async def blocking_stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        del messages, info
+        started.set()
+        await asyncio.Event().wait()
+        yield "unreachable"
+
+    executable = _build(FunctionModel(stream_function=blocking_stream))
+
+    async with executable.stream("hello", bindings=RunBindings.embedded()) as stream:
+        for expected_type in ("run_started", "model_request_started"):
+            lifecycle = await stream.__anext__()
+            assert isinstance(lifecycle, HarnessEvent)
+            assert isinstance(lifecycle.event, HarnessExtensionEvent)
+            assert lifecycle.event.payload["type"] == expected_type
+
+        from a13n_harness.events import InputTextEvent
+
+        observed_input = await stream.__anext__()
+        assert isinstance(observed_input, HarnessEvent) and isinstance(observed_input.event, InputTextEvent)
+        assert observed_input.event.source == "user"
+        for source_id in ("a13n.environment-mounts", "a13n.agent-context"):
+            projected_context = await stream.__anext__()
+            assert isinstance(projected_context, HarnessEvent) and isinstance(projected_context.event, InputTextEvent)
+            assert projected_context.event.source == "context"
+            assert projected_context.event.metadata.source_id == source_id
+        next_entered = asyncio.Event()
+
+        async def read_next():
+            next_entered.set()
+            return await stream.__anext__()
+
+        active_next = asyncio.create_task(read_next())
+        await next_entered.wait()
+        await started.wait()
+        with pytest.raises(RunError) as exc_info:
+            await stream.__anext__()
+        assert exc_info.value.code == "run_stream_concurrent_next"
+
+        stream.cancel()
+        terminal = await asyncio.wait_for(active_next, timeout=2)
+        while isinstance(terminal, HarnessEvent):
+            terminal = await asyncio.wait_for(stream.__anext__(), timeout=2)
+        assert isinstance(terminal, HarnessRunResultEvent)
+        assert terminal.result.status == "cancelled"
 
 
 async def test_stream_steer_delivers_native_asap_input() -> None:
@@ -544,7 +908,9 @@ async def test_stream_steer_delivers_native_asap_input() -> None:
         assert terminal_error.value.code == "run_not_active"
 
 
-@pytest.mark.parametrize("source", ["tool_execution"])
+@pytest.mark.parametrize(
+    "source", ["async_subagent", "background_process", "envd_session", "parent_agent", "tool_execution"]
+)
 async def test_harness_lifecycle_notice_steers_active_run_and_emits_public_event(source) -> None:
     started = asyncio.Event()
     release = asyncio.Event()
@@ -617,6 +983,20 @@ async def test_harness_lifecycle_notice_steers_active_run_and_emits_public_event
     }
 
 
+async def test_stream_steer_requires_an_active_native_run() -> None:
+    executable = _build(_turn_model([]))
+    stream = executable.stream("initial", bindings=RunBindings.embedded())
+
+    with pytest.raises(RunError) as before_entry:
+        await stream.steer("early")
+    assert before_entry.value.code == "run_not_active"
+
+    async with stream:
+        with pytest.raises(RunError) as before_iteration:
+            await stream.steer("still early")
+        assert before_iteration.value.code == "run_not_active"
+
+
 async def test_usage_limit_has_a_specific_safe_failure() -> None:
     executable = _build(_turn_model([]))
 
@@ -635,7 +1015,7 @@ async def test_usage_limit_has_a_specific_safe_failure() -> None:
 
 @pytest.mark.parametrize(
     "error",
-    [ModelHTTPError(429, "test-model", "private-provider-body")],
+    [UnexpectedModelBehavior("private-provider-body"), ModelHTTPError(429, "test-model", "private-provider-body")],
 )
 async def test_recognized_pydantic_run_failure_becomes_a_failed_result(
     error: Exception, caplog: pytest.LogCaptureFixture
@@ -670,6 +1050,103 @@ async def test_closed_stream_exports_its_validated_result_state() -> None:
     terminal = items[-1]
     assert isinstance(terminal, HarnessRunResultEvent)
     assert await stream.export_state() == terminal.result.state
+
+
+async def test_closed_stream_export_failure_does_not_mask_consumer_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fail_export(self, message_history):
+        del self, message_history
+        raise ValueError("invalid capability state")
+
+    executable = _build(_turn_model([]))
+    stream = executable.stream("hello", bindings=RunBindings.embedded())
+    with pytest.raises(RuntimeError, match="consumer failed"):
+        async with stream:
+            monkeypatch.setattr(AgentContext, "export_state", fail_export)
+            raise RuntimeError("consumer failed")
+    with pytest.raises(StateError) as error:
+        await stream.export_state()
+    assert error.value.code == "run_state_unavailable"
+    assert isinstance(error.value.__cause__, ValueError)
+
+
+async def test_event_consumer_stop_wakes_a_blocked_environment_change_producer() -> None:
+    emitter = _RunEventEmitter("thread-1", "run-1", capacity=1)
+    event = HarnessExtensionEvent(kind="context", payload={"type": "environment_changed"})
+    emitter.start_consuming()
+    await emitter.emit(event)
+    blocked = asyncio.create_task(emitter.emit(event))
+    await asyncio.sleep(0)
+    assert not blocked.done()
+
+    emitter.stop_consuming()
+
+    with pytest.raises(RunError) as stopped:
+        await asyncio.wait_for(blocked, timeout=0.2)
+    assert stopped.value.code == "event_consumer_stopped"
+    emitter.close()
+
+
+async def test_binding_failure_during_cancellation_preserves_empty_history_state() -> None:
+    from pydantic_ai import RunContext
+    from pydantic_ai.capabilities import AbstractCapability
+
+    class SavedValue(BaseModel):
+        value: int
+
+    class FailingBinding(AbstractCapability[AgentContext]):
+        async def for_run(self, ctx: RunContext[AgentContext]) -> AbstractCapability[AgentContext]:
+            await ctx.deps.state.write("test.saved", SavedValue(value=7), version="1")
+            stream.cancel()
+            raise RuntimeError("binding failed during cancellation")
+
+    calls: list[tuple[ModelMessage, ...]] = []
+    executable = HarnessBuilder().build(
+        AgentSpec(), output_type=str, model=_turn_model(calls), capabilities=(FailingBinding(),)
+    )
+    stream = executable.stream("start")
+    async with stream:
+        items = [item async for item in stream]
+    terminal = items[-1]
+    assert isinstance(terminal, HarnessRunResultEvent)
+    assert terminal.result.status == "cancelled"
+    assert terminal.result.state is not None
+    assert terminal.result.state.message_history == ()
+    assert terminal.result.state.agent_context_state.entries["test.saved"].data == {"value": 7}
+    assert await stream.export_state() == terminal.result.state
+    assert calls == []
+
+
+async def test_stream_steer_records_host_input_id_in_exported_history() -> None:
+    from a13n_harness.capabilities.steering import steering_input_ids
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls: list[tuple[ModelMessage, ...]] = []
+
+    async def steering_stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        del info
+        calls.append(tuple(messages))
+        if len(calls) == 1:
+            started.set()
+            await release.wait()
+            yield "first response"
+        else:
+            yield "done"
+
+    executable = _build(FunctionModel(stream_function=steering_stream))
+    async with executable.stream("initial", bindings=RunBindings.embedded()) as stream:
+        consumer = asyncio.create_task(_consume_stream(stream))
+        await started.wait()
+        assert steering_input_ids((await stream.export_state()).message_history) == ()
+        await stream.steer("host context", input_id="inb_1")
+        release.set()
+        items = await asyncio.wait_for(consumer, timeout=2)
+
+    terminal = items[-1]
+    assert isinstance(terminal, HarnessRunResultEvent)
+    assert terminal.result.state is not None
+    assert steering_input_ids(terminal.result.state.message_history) == ("inb_1",)
+    assert steering_input_ids(calls[1]) == ("inb_1",)
 
 
 async def test_pending_steering_survives_cancel_and_restores_before_new_input() -> None:
@@ -722,6 +1199,36 @@ async def test_pending_steering_survives_cancel_and_restores_before_new_input() 
     assert len(state.agent_context_state.entries["a13n.steering"].data["pending_requests"]) == 1
 
 
+async def test_immediate_steering_without_runtime_rejects_before_acceptance_during_model_generation() -> None:
+    from a13n_harness.capabilities.steering import steering_input_ids
+
+    started, finish = asyncio.Event(), asyncio.Event()
+    calls = 0
+
+    async def responding(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        nonlocal calls
+        calls += 1
+        yield "partial"
+        started.set()
+        await finish.wait()
+        yield " completed"
+
+    executable = _build(FunctionModel(stream_function=responding))
+    async with executable.stream("initial") as stream:
+        consumer = asyncio.create_task(_consume_stream(stream))
+        await started.wait()
+        with pytest.raises(RunError) as caught:
+            await stream.steer("rejected", input_id="rejected-input", immediate=True)
+        assert caught.value.code == "tool_execution_unbound"
+        assert not consumer.done()
+        await stream.steer("accepted", input_id="accepted-input")
+        finish.set()
+        await asyncio.wait_for(consumer, 2)
+        assert stream.result.status == "completed"
+        assert steering_input_ids(stream.result.state.message_history) == ("accepted-input",)
+        assert calls == 2  # Queued input runs only after the original response completes.
+
+
 async def test_immediate_steering_reenters_logical_run_and_preserves_partial_output() -> None:
     from a13n_harness.capabilities.steering import steering_input_ids
     from a13n_harness.tool_execution import ToolExecutionRuntime
@@ -767,3 +1274,65 @@ async def test_immediate_steering_reenters_logical_run_and_preserves_partial_out
         and any(isinstance(part, TextPart) and part.content == "partial response" for part in message.parts)
         for message in calls[1]
     )
+
+
+async def test_session_notice_binding_is_run_local_and_reaches_model_history() -> None:
+    from a13n_harness.environment.session_recovery import _SESSION_REPLACEMENT_NOTIFIER
+
+    callbacks = []
+    calls = []
+    turn = 0
+
+    async def acquire() -> str:
+        callback = _SESSION_REPLACEMENT_NOTIFIER.get()
+        assert callback is not None
+        if callbacks:
+            # Retained callbacks belong to their originating Run, even on the same Thread.
+            await callbacks[0]("session-old-run")
+        callbacks.append(callback)
+        await asyncio.create_task(callback(f"session-{len(callbacks)}"))
+        return "primary-result"
+
+    async def model(messages, info):
+        nonlocal turn
+        del info
+        calls.append(tuple(messages))
+        turn += 1
+        if turn == 1:
+            yield {0: DeltaToolCall(name="acquire", json_args="{}", tool_call_id="acquire-one")}
+        else:
+            yield "done"
+
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        model=FunctionModel(stream_function=model),
+        capabilities=(Capability(tools=[Tool(acquire)]),),
+    )
+    state = HarnessState.new()
+    for index in range(2):
+        turn = 0
+        calls.clear()
+        async with executable.stream("acquire", previous_state=state, bindings=RunBindings.embedded()) as stream:
+            items = await _consume_stream(stream)
+        terminal = items[-1]
+        assert isinstance(terminal, HarnessRunResultEvent)
+        assert terminal.result.output_or_raise() == "done"
+        state = terminal.result.state
+        assert "primary-result" in str(calls[-1])
+        # Native queuing may merge the prompt into a tool-result request without request metadata.
+        assert str(calls[-1]).count("The Envd Session was replaced.") == index + 1
+        from pydantic_ai.messages import EnqueuedMessagesEvent
+
+        notices = [
+            message
+            for item in items
+            if isinstance(item, HarnessEvent) and isinstance(item.event, EnqueuedMessagesEvent)
+            for message in item.event.messages
+            if isinstance(message, ModelRequest)
+            and (message.metadata or {}).get("a13n.steering-source") == "envd_session"
+        ]
+        references = [(message.metadata or {}).get("a13n.notification-references") for message in notices]
+        assert references == [[f"session-{index + 1}"]]
+        assert ["session-old-run"] not in references
+        assert _SESSION_REPLACEMENT_NOTIFIER.get() is None

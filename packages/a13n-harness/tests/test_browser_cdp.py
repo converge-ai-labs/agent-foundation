@@ -16,24 +16,6 @@ from a13n_harness.capabilities.browser.scope import CdpBrowserBackend
 pytestmark = pytest.mark.anyio
 
 
-@pytest.fixture(autouse=True)
-def _fast_browser_polling(monkeypatch: pytest.MonkeyPatch) -> None:
-    from a13n_harness.capabilities.browser import cdp, interaction, randr
-
-    real_sleep = asyncio.sleep
-
-    class _FastAsyncio:
-        def __getattr__(self, name: str):
-            return getattr(asyncio, name)
-
-        async def sleep(self, delay: float, result=None):
-            return await real_sleep(0, result=result)
-
-    fast = _FastAsyncio()
-    for mod in (cdp, interaction, randr):
-        monkeypatch.setattr(mod, "asyncio", fast)
-
-
 @pytest.fixture
 def browser():
     client = Mock()
@@ -180,17 +162,12 @@ async def test_page_input_requires_handback_observation_and_a_supported_key(brow
 
 
 async def test_closed_socket_is_a_browser_error_and_does_not_accumulate_requests():
-    from cdp_use.client import CDPClient
+    from cdp_use import CDPClient
     from websockets.exceptions import ConnectionClosedError
 
-    client = CDPClient.__new__(CDPClient)
-    client.url = "ws://localhost:9222/devtools/browser/fixture"
-    client.msg_id = 0
-    client.pending_requests = {}
-    client._message_handler_task = None
+    client = CDPClient("ws://localhost:9222/devtools/browser/fixture")
     client.ws = AsyncMock()
     client.ws.send.side_effect = ConnectionClosedError(None, None)
-    client.register = Mock()
     browser = Chromium(client)
     try:
         for _ in range(3):
@@ -522,16 +499,16 @@ async def test_new_tab_timeout_reports_unknown_after_open_dispatch(browser):
     assert opened and caught.value.dispatch == "unknown"
 
 
-async def test_text_characters_do_not_alias_unrelated_virtual_keys(browser):
+@pytest.mark.parametrize("key,code", [("!", 0), ("'", 0), (".", 0), ("a", 65), ("5", 53), ("é", 0)])
+async def test_text_characters_do_not_alias_unrelated_virtual_keys(browser, key, code):
     from a13n_harness.capabilities.browser.interaction import press
 
-    for key, code in [("!", 0), ("'", 0), (".", 0), ("a", 65), ("5", 53), ("é", 0)]:
-        browser.dispatch_input = AsyncMock()
-        await press(browser, Page("owned", "session"), key, literal=True)
-        events = [call.args[2] for call in browser.dispatch_input.await_args_list]
-        assert events[0]["text"] == key
-        assert [event["windowsVirtualKeyCode"] for event in events] == [code, code]
-        assert [event["type"] for event in events] == ["keyDown", "keyUp"]
+    browser.dispatch_input = AsyncMock()
+    await press(browser, Page("owned", "session"), key, literal=True)
+    events = [call.args[2] for call in browser.dispatch_input.await_args_list]
+    assert events[0]["text"] == key
+    assert [event["windowsVirtualKeyCode"] for event in events] == [code, code]
+    assert [event["type"] for event in events] == ["keyDown", "keyUp"]
 
 
 async def test_shift_letter_sends_uppercase_text_and_releases_keys(browser):
@@ -544,15 +521,15 @@ async def test_shift_letter_sends_uppercase_text_and_releases_keys(browser):
     assert [event["key"] for event in events[2:]] == ["A", "Shift"]
 
 
-async def test_shift_punctuation_chords(browser):
+@pytest.mark.parametrize("key,expected", list(zip("1234567890-=[]\\;',./`", '!@#$%^&*()_+{}|:"<>?~', strict=True)))
+async def test_shift_punctuation_chords(browser, key, expected):
     from a13n_harness.capabilities.browser.interaction import press
 
-    for key, expected in zip("1234567890-=[]\\;',./`", '!@#$%^&*()_+{}|:"<>?~', strict=True):
-        browser.dispatch_input = AsyncMock()
-        await press(browser, Page("owned", "session"), "Shift+" + key)
-        events = [call.args[2] for call in browser.dispatch_input.await_args_list]
-        assert events[1]["text"] == events[1]["key"] == expected
-        assert [event["key"] for event in events[2:]] == [expected, "Shift"]
+    browser.dispatch_input = AsyncMock()
+    await press(browser, Page("owned", "session"), "Shift+" + key)
+    events = [call.args[2] for call in browser.dispatch_input.await_args_list]
+    assert events[1]["text"] == events[1]["key"] == expected
+    assert [event["key"] for event in events[2:]] == [expected, "Shift"]
 
 
 @pytest.mark.parametrize("whole_page", [False, True])
@@ -586,38 +563,36 @@ async def test_capture_checks_page_invalidation_not_unrelated_frame_events(brows
             await pointer(browser, page, Click(kind="click", target=target), target)
 
 
-async def test_element_wait_revalidates_after_read_and_release(browser):
+@pytest.mark.parametrize("event_stage", ["Runtime.callFunctionOn", "Runtime.releaseObject"])
+@pytest.mark.parametrize("invalidated_frame", ["unrelated", "root", None])
+async def test_element_wait_revalidates_after_read_and_release(browser, event_stage, invalidated_frame):
     from a13n_harness.capabilities.browser.actions import ElementCondition
     from a13n_harness.capabilities.browser.cdp import Frame, Node
 
-    for event_stage in ("Runtime.callFunctionOn", "Runtime.releaseObject"):
-        for invalidated_frame in ("unrelated", "root", None):
-            browser.owners.clear()
-            browser.scopes.clear()
-            page = Page("owned", "session", revision="observed")
-            page.frames["root"] = Frame("root", "session")
-            page.elements["button"] = Node(1, "root", "session")
-            browser.pages[page.target] = page
-            backend = CdpBrowserBackend(browser, page)
+    page = Page("owned", "session", revision="observed")
+    page.frames["root"] = Frame("root", "session")
+    page.elements["button"] = Node(1, "root", "session")
+    browser.pages[page.target] = page
+    backend = CdpBrowserBackend(browser, page)
 
-            async def send(method, params, session, _stage=event_stage, _frame=invalidated_frame, _page=page):
-                if method == _stage:
-                    _page.invalidate(None if _frame is None else {_frame})
-                if method == "DOM.resolveNode":
-                    return {"object": {"objectId": "button"}}
-                if method == "Runtime.callFunctionOn":
-                    return {"result": {"value": True}}
-                return {}
+    async def send(method, params, session):
+        if method == event_stage:
+            page.invalidate(None if invalidated_frame is None else {invalidated_frame})
+        if method == "DOM.resolveNode":
+            return {"object": {"objectId": "button"}}
+        if method == "Runtime.callFunctionOn":
+            return {"result": {"value": True}}
+        return {}
 
-            browser.client.send_raw.side_effect = send
-            condition = ElementCondition(kind="element", target=Ref(kind="ref", ref="button"))
-            if invalidated_frame == "unrelated":
-                result = await backend.wait(condition, revision="observed", timeout=0.2)
-                assert '"verification": "passed"' in result
-            else:
-                with pytest.raises(BrowserError, match="expired"):
-                    await backend.wait(condition, revision="observed", timeout=0.2)
-            assert page.epoch == 1
+    browser.client.send_raw.side_effect = send
+    condition = ElementCondition(kind="element", target=Ref(kind="ref", ref="button"))
+    if invalidated_frame == "unrelated":
+        result = await backend.wait(condition, revision="observed", timeout=0.2)
+        assert '"verification": "passed"' in result
+    else:
+        with pytest.raises(BrowserError, match="expired"):
+            await backend.wait(condition, revision="observed", timeout=0.2)
+    assert page.epoch == 1
 
 
 @pytest.mark.parametrize("failure", ["start", "capture", "cancel", "stop"])

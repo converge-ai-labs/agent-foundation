@@ -45,15 +45,11 @@ async def _http_mcp(server: FastMCP, *, json_response: bool = True):
         port = listener.getsockname()[1]
         app = server.http_app(path="/mcp", stateless_http=True, json_response=json_response)
         started = asyncio.Event()
-        stop = asyncio.Event()
 
         class ReadyServer(uvicorn.Server):
             async def startup(self, sockets=None):
                 await super().startup(sockets=sockets)
                 started.set()
-
-            async def main_loop(self):
-                await stop.wait()
 
         http = ReadyServer(uvicorn.Config(app, log_level="error", access_log=False))
         async with asyncio.TaskGroup() as tasks:
@@ -63,12 +59,13 @@ async def _http_mcp(server: FastMCP, *, json_response: bool = True):
                 yield f"http://127.0.0.1:{port}/mcp"
             finally:
                 http.should_exit = True
-                stop.set()
                 await asyncio.wait_for(task, 10)
 
 
-async def test_contextual_mcp_proxy_real_http_isolates_concurrent_runs_and_reuses_recovery_headers() -> None:
-    codeact = True
+@pytest.mark.parametrize("codeact", [False, True])
+async def test_contextual_mcp_proxy_real_http_isolates_concurrent_runs_and_reuses_recovery_headers(
+    codeact: bool,
+) -> None:
     server = FastMCP("proxy-context")
     invocations: list[dict[str, str]] = []
     discoveries: list[tuple[str, str]] = []
@@ -221,57 +218,11 @@ async def test_contextual_mcp_native_path_is_rejected_by_proxy() -> None:
         await _run((ToolSearchCapability(groups={"native": ToolSearchGroup(contextual, "Native MCP")}),), [])
 
 
-@pytest.fixture(scope="module")
-def _instruction_mcp_url() -> tuple[str, str]:
-    import threading
-
+@pytest.mark.parametrize("kind", ["contextual", "prepared", "projected"])
+@pytest.mark.parametrize("authority", ["operator", "user", "none"])
+async def test_mcp_server_instruction_authority(kind, authority):
     instructions = "MCP fixture instructions."
     server = FastMCP("instruction-fixture", instructions=instructions)
-    listener = socket.socket()
-    listener.bind(("127.0.0.1", 0))
-    listener.listen()
-    port = listener.getsockname()[1]
-    app = server.http_app(path="/mcp", stateless_http=True, json_response=True)
-    ready = threading.Event()
-    http_holder: list[tuple[uvicorn.Server, asyncio.AbstractEventLoop, asyncio.Event]] = []
-
-    class ReadyServer(uvicorn.Server):
-        def __init__(self, config: uvicorn.Config) -> None:
-            super().__init__(config)
-            self._stop = asyncio.Event()
-
-        async def startup(self, sockets=None):
-            await super().startup(sockets=sockets)
-            http_holder.append((self, asyncio.get_running_loop(), self._stop))
-            ready.set()
-
-        async def main_loop(self):
-            await self._stop.wait()
-
-    def serve() -> None:
-        http = ReadyServer(uvicorn.Config(app, log_level="error", access_log=False))
-        asyncio.run(http.serve(sockets=[listener]))
-
-    thread = threading.Thread(target=serve, daemon=True)
-    thread.start()
-    assert ready.wait(10)
-    try:
-        yield f"http://127.0.0.1:{port}/mcp", instructions
-    finally:
-        if http_holder:
-            http, loop, stop = http_holder[0]
-            http.should_exit = True
-            loop.call_soon_threadsafe(stop.set)
-        thread.join(timeout=10)
-        listener.close()
-
-
-@pytest.mark.parametrize(
-    ("kind", "authority"),
-    [("contextual", "operator"), ("prepared", "user"), ("projected", "none")],
-)
-async def test_mcp_server_instruction_authority(_instruction_mcp_url, kind, authority):
-    url, instructions = _instruction_mcp_url
 
     async def model(messages, info):
         in_prefix = any(instructions in part.content for part in info.model_request_parameters.instruction_parts or ())
@@ -293,37 +244,39 @@ async def test_mcp_server_instruction_authority(_instruction_mcp_url, kind, auth
             )
         yield "done"
 
-    async def prepare(_ctx):
-        async def create():
-            return MCPToolset(url, id="instructions", include_instructions=True)
+    async with _http_mcp(server) as url:
 
-        return create
+        async def prepare(_ctx):
+            async def create():
+                return MCPToolset(url, id="instructions", include_instructions=True)
 
-    def project(toolset):
-        return MCP(id="instructions", local=toolset)
+            return create
 
-    class InspectStartup(WrapperCapability):
-        async def for_run(self, ctx):
-            # Verify the actual replacement before Pydantic AI can reapply a ceiling.
-            replacement = await self.wrapped.for_run(ctx)
-            assert replacement._effective_authority == authority
-            return replacement
+        def project(toolset):
+            return MCP(id="instructions", local=toolset)
 
-    capability = (
-        ContextualMCP(url, id="instructions", headers_factory=lambda _: {})
-        if kind == "contextual"
-        else MCPServer(id="instructions", prepare=prepare, project=project if kind == "projected" else None)
-    )
-    if authority != "operator":
-        capability = capability.with_authority(authority)
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=model),
-        capabilities=(InspectStartup(capability),),
-    )
-    result = await executable.run("Continue", bindings=RunBindings.embedded())
-    assert result.output_or_raise() == "done"
+        class InspectStartup(WrapperCapability):
+            async def for_run(self, ctx):
+                # Verify the actual replacement before Pydantic AI can reapply a ceiling.
+                replacement = await self.wrapped.for_run(ctx)
+                assert replacement._effective_authority == authority
+                return replacement
+
+        capability = (
+            ContextualMCP(url, id="instructions", headers_factory=lambda _: {})
+            if kind == "contextual"
+            else MCPServer(id="instructions", prepare=prepare, project=project if kind == "projected" else None)
+        )
+        if authority != "operator":
+            capability = capability.with_authority(authority)
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            model=FunctionModel(stream_function=model),
+            capabilities=(InspectStartup(capability),),
+        )
+        result = await executable.run("Continue", bindings=RunBindings.embedded())
+        assert result.output_or_raise() == "done"
 
 
 async def test_contextual_mcp_reports_progress_over_http_with_run_headers() -> None:

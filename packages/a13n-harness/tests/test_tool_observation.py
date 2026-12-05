@@ -71,7 +71,7 @@ def _environment(root: Path):
 # Content level only gates the NONE redaction check, so NONE runs on both paths and FULL once.
 @pytest.mark.parametrize(
     ("content", "nested"),
-    [(HarnessTraceContent.NONE, False), (HarnessTraceContent.FULL, True)],
+    [(HarnessTraceContent.NONE, False), (HarnessTraceContent.NONE, True), (HarnessTraceContent.FULL, True)],
 )
 async def test_environment_failures_mark_only_owning_native_tool_span(
     tmp_path: Path, content: HarnessTraceContent, nested: bool
@@ -190,7 +190,7 @@ async def test_business_false_is_not_a_failure_and_parallel_reports_are_isolated
     assert "private exception" not in json.dumps(dict(failure.attributes))
 
 
-@pytest.mark.parametrize("mode", ["disabled", "unsampled"])
+@pytest.mark.parametrize("mode", ["disabled", "metrics", "unsampled"])
 async def test_inactive_tool_observation_does_not_enrich_host_span(mode: str) -> None:
     provider, exporter = _provider()
     configuration = None
@@ -217,6 +217,69 @@ async def test_inactive_tool_observation_does_not_enrich_host_span(mode: str) ->
     assert len(spans) == 1
     assert spans[0].status.status_code is StatusCode.UNSET
     assert not any("tool" in key for key in spans[0].attributes)
+
+
+async def test_tool_metadata_failures_are_failsoft(monkeypatch: pytest.MonkeyPatch) -> None:
+    import a13n_harness._tool_observation as observation
+
+    (
+        provider,
+        _,
+    ) = _provider()
+    tools = FunctionToolset()
+
+    @tools.tool_plain
+    def failed() -> dict[str, Any]:
+        return shell_error_result(EnvironmentError("private exception", code="environment_denied"))
+
+    def broken(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("telemetry failed")
+
+    monkeypatch.setattr(observation, "record_span_metadata", broken)
+    executable = HarnessBuilder(instrumentation=HarnessInstrumentation(tracer_provider=provider)).build(
+        AgentSpec(), output_type=str, model=TestModel(), capabilities=[Capability(toolsets=[tools])]
+    )
+    result = await executable.run("inspect")
+    assert result.status == "completed"
+    assert "environment_denied" in result.output_or_raise()
+
+
+async def test_preparation_failure_is_reported_without_dispatch() -> None:
+    from a13n_harness.tools import HarnessTool, HarnessToolMetadata, ToolOutputPolicy
+
+    provider, exporter = _provider()
+
+    def action() -> str:
+        pytest.fail("preparation failure must not dispatch the tool")
+
+    async def resources(arguments: Any, *, context: Any) -> Any:
+        raise EnvironmentError(
+            "private resolution error",
+            code="environment_selection_invalid",
+            details={"reason": "mount_selection_unavailable"},
+        )
+
+    tool = HarnessTool(
+        action,
+        harness_metadata=HarnessToolMetadata(
+            tool_id="test.preparation",
+            effects=frozenset({"read"}),
+            credential_audiences=(),
+            idempotency="read_only",
+            resource_resolver=resources,
+            output_policy=ToolOutputPolicy(max_inline_bytes=1024, max_output_bytes=4096),
+        ),
+    )
+    executable = HarnessBuilder(instrumentation=HarnessInstrumentation(tracer_provider=provider)).build(
+        AgentSpec(), output_type=str, model=TestModel(), capabilities=[Capability(tools=[tool])]
+    )
+    result = await executable.run("inspect")
+    assert result.status == "completed"
+    assert "environment_selection_invalid" in result.output_or_raise()
+    span = next(span for span in exporter.get_finished_spans() if span.attributes.get("gen_ai.tool.name") == "action")
+    assert span.attributes["a13n.tool.failure.stage"] == "preparation"
+    assert span.attributes["a13n.tool.failure.reason"] == "mount_selection_unavailable"
+    assert span.status.status_code is StatusCode.ERROR
 
 
 async def test_disabled_inline_run_masks_parent_tool_reporting() -> None:
@@ -250,7 +313,40 @@ async def test_disabled_inline_run_masks_parent_tool_reporting() -> None:
     assert "a13n.search.provider.type" not in span.attributes
 
 
-async def test_first_party_error_projectors_report_without_changing_results() -> None:
+async def test_reporting_is_bounded_and_does_not_take_over_tool_internal_spans() -> None:
+    from opentelemetry import trace
+
+    provider, exporter = _provider()
+    tools = FunctionToolset()
+
+    @tools.tool_plain
+    def action() -> str:
+        with provider.get_tracer("tool-internal").start_as_current_span("internal"):
+            record_tool_operation_failure("environment_denied")
+            record_tool_outcome_unknown()
+            set_tool_span_attributes({"a13n.search.provider.type": "test"})
+        record_tool_operation_failure("/private/error", reason="/private/path")
+        record_tool_operation_failure("second_error", reason="second_reason")
+        assert trace.get_current_span().is_recording()
+        return "failure reported"
+
+    executable = HarnessBuilder(instrumentation=HarnessInstrumentation(tracer_provider=provider)).build(
+        AgentSpec(), output_type=str, model=TestModel(), capabilities=[Capability(toolsets=[tools])]
+    )
+    assert (await executable.run("inspect")).status == "completed"
+    spans = exporter.get_finished_spans()
+    internal = next(span for span in spans if span.name == "internal")
+    assert not internal.attributes
+    assert internal.status.status_code is StatusCode.UNSET
+    tool = next(span for span in spans if span.attributes.get("gen_ai.tool.name") == "action")
+    assert tool.attributes["a13n.tool.result.status"] == "operation_failed"
+    assert "a13n.tool.failure.code" not in tool.attributes
+    assert "a13n.tool.failure.reason" not in tool.attributes
+    assert tool.status.status_code is StatusCode.ERROR
+
+
+@pytest.mark.parametrize("source", ["web", "documents", "file_media", "note_key", "note_value"])
+async def test_first_party_error_projectors_report_without_changing_results(source: str) -> None:
     from a13n_harness.toolsets._media import media_understanding_error
     from a13n_harness.toolsets.documents import _document_error
     from a13n_harness.toolsets.web import _web_error
@@ -263,37 +359,223 @@ async def test_first_party_error_projectors_report_without_changing_results() ->
         "note_key": lambda: _validate_note_key(""),
         "note_value": lambda: _validate_note("key", "\x00"),
     }
-    expected = {name: fn() for name, fn in projectors.items()}
+    project = projectors[source]
+    expected = project()
     provider, exporter = _provider()
     tools = FunctionToolset()
-    returned: dict[str, Any] = {}
+    returned = []
 
-    for name, fn in projectors.items():
-
-        def _make(tool_name: str, projector: Any):
-            def _action() -> Any:
-                result = projector()
-                returned[tool_name] = result
-                return result
-
-            _action.__name__ = tool_name
-            return _action
-
-        tools.add_function(_make(name, fn), name=name)
+    @tools.tool_plain
+    def action() -> Any:
+        result = project()
+        returned.append(result)
+        return result
 
     executable = HarnessBuilder(
         instrumentation=HarnessInstrumentation(tracer_provider=provider, trace_content=HarnessTraceContent.NONE)
     ).build(AgentSpec(), output_type=str, model=TestModel(), capabilities=[Capability(toolsets=[tools])])
     assert (await executable.run("inspect")).status == "completed"
-    assert returned == expected
-    spans = {
-        span.attributes.get("gen_ai.tool.name"): span
-        for span in exporter.get_finished_spans()
-        if span.attributes.get("gen_ai.tool.name") in projectors
-    }
-    for name, exp in expected.items():
-        assert exp is not None
-        span = spans[name]
-        assert span.attributes["a13n.tool.failure.code"] == exp["error"]["code"]
-        assert span.attributes["a13n.tool.result.status"] == "operation_failed"
+    assert returned == [expected]
+    span = next(span for span in exporter.get_finished_spans() if span.attributes.get("gen_ai.tool.name") == "action")
+    assert expected is not None
+    assert span.attributes["a13n.tool.failure.code"] == expected["error"]["code"]
+    assert span.attributes["a13n.tool.result.status"] == "operation_failed"
+    assert span.status.status_code is StatusCode.ERROR
+
+
+async def test_video_url_failure_marks_tool_span_without_exposing_source() -> None:
+    from a13n_harness import AgentSpec as HarnessAgentSpec
+    from a13n_harness.spec import HarnessModelCharacteristics, ModelCapability
+
+    provider, exporter = _provider()
+    requests = 0
+    returned: list[Any] = []
+
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+        nonlocal requests
+        requests += 1
+        if requests == 1:
+            yield {
+                0: DeltaToolCall(
+                    name="read_media_url",
+                    json_args=json.dumps({"url": "file:///private/video.mp4"}),
+                    tool_call_id="video",
+                )
+            }
+        else:
+            returned.extend(
+                part.content
+                for message in messages
+                if isinstance(message, ModelRequest)
+                for part in message.parts
+                if isinstance(part, ToolReturnPart)
+            )
+            yield "done"
+
+    executable = HarnessBuilder(
+        instrumentation=HarnessInstrumentation(tracer_provider=provider, trace_content=HarnessTraceContent.NONE)
+    ).build(
+        HarnessAgentSpec(
+            model_characteristics=HarnessModelCharacteristics(capabilities={ModelCapability.VIDEO_UNDERSTANDING})
+        ),
+        output_type=str,
+        model=FunctionModel(stream_function=model),
+    )
+    assert (await executable.run("inspect")).output_or_raise() == "done"
+    assert requests == 2
+    assert returned[0]["error"]["code"] == "media_url_invalid"
+    span = next(
+        span for span in exporter.get_finished_spans() if span.attributes.get("gen_ai.tool.name") == "read_media_url"
+    )
+    assert span.attributes["a13n.tool.failure.code"] == "media_url_invalid"
+    assert span.attributes["a13n.tool.result.status"] == "operation_failed"
+    assert span.status.status_code is StatusCode.ERROR
+    assert "private/video.mp4" not in json.dumps(dict(span.attributes))
+
+
+@pytest.mark.parametrize(
+    ("name", "arguments", "code"),
+    [
+        ("note_get", {"key": "missing"}, "note_not_found"),
+        ("note_delete", {"key": "missing"}, None),
+        ("task_get", {"task_id": "task-1"}, "task_not_found"),
+        ("task_create", {"subject": "", "description": "invalid"}, "task_request_invalid"),
+    ],
+)
+async def test_working_state_distinguishes_operation_failure_from_idempotent_absence(
+    name: str, arguments: dict[str, Any], code: str | None
+) -> None:
+    from a13n_harness.capabilities import WorkingStateCapability
+
+    provider, exporter = _provider()
+    requests = 0
+
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+        nonlocal requests
+        requests += 1
+        if requests == 1:
+            yield {0: DeltaToolCall(name=name, json_args=json.dumps(arguments), tool_call_id="working-state")}
+        else:
+            yield "done"
+
+    executable = HarnessBuilder(instrumentation=HarnessInstrumentation(tracer_provider=provider)).build(
+        AgentSpec(),
+        output_type=str,
+        model=FunctionModel(stream_function=model),
+        capabilities=[WorkingStateCapability()],
+    )
+    assert (await executable.run("inspect")).status == "completed"
+    span = next(span for span in exporter.get_finished_spans() if span.attributes.get("gen_ai.tool.name") == name)
+    if code is None:
+        assert span.attributes["a13n.tool.result.status"] == "returned"
+        assert span.status.status_code is StatusCode.UNSET
+    else:
+        assert span.attributes["a13n.tool.failure.code"] == code
         assert span.status.status_code is StatusCode.ERROR
+
+
+async def test_http_status_failure_is_distinct_from_head_absence_probe() -> None:
+    from a13n_harness.toolsets.web import WebResponse, _head_projection, _status_error
+
+    provider, exporter = _provider()
+
+    async def body() -> AsyncIterator[bytes]:
+        yield b""
+
+    response = WebResponse(
+        status_code=404,
+        final_url="https://example.test/private",
+        canonical_url="https://example.test/private",
+        headers={},
+        body=body(),
+        reason="private",
+    )
+    tools = FunctionToolset()
+
+    @tools.tool_plain
+    def probe() -> Any:
+        return _head_projection(response)
+
+    @tools.tool_plain
+    def fetch() -> Any:
+        return _status_error(response)
+
+    executable = HarnessBuilder(
+        instrumentation=HarnessInstrumentation(tracer_provider=provider, trace_content=HarnessTraceContent.NONE)
+    ).build(AgentSpec(), output_type=str, model=TestModel(), capabilities=[Capability(toolsets=[tools])])
+    assert (await executable.run("inspect")).status == "completed"
+    spans = {span.attributes.get("gen_ai.tool.name"): span for span in exporter.get_finished_spans()}
+    assert spans["probe"].status.status_code is StatusCode.UNSET
+    assert spans["probe"].attributes["a13n.tool.result.status"] == "returned"
+    assert spans["fetch"].status.status_code is StatusCode.ERROR
+    assert spans["fetch"].attributes["a13n.tool.failure.code"] == "web_http_status"
+    assert "private" not in json.dumps(dict(spans["fetch"].attributes))
+
+
+async def test_explicit_uncertainty_is_not_failure_or_business_result_inference() -> None:
+    provider, exporter = _provider()
+    tools = FunctionToolset()
+    calls = []
+
+    @tools.tool_plain
+    async def unknown() -> dict[str, str]:
+        calls.append("unknown")
+        record_tool_outcome_unknown()
+        set_tool_span_attributes({"a13n.search.provider.type": "test"})
+        await asyncio.sleep(0)
+        return {"kind": "outcome_unknown"}
+
+    @tools.tool_plain
+    async def business() -> dict[str, str]:
+        calls.append("business")
+        await asyncio.sleep(0)
+        return {"kind": "outcome_unknown"}
+
+    executable = HarnessBuilder(instrumentation=HarnessInstrumentation(tracer_provider=provider)).build(
+        AgentSpec(), output_type=str, model=TestModel(), capabilities=[Capability(toolsets=[tools])]
+    )
+    assert (await executable.run("inspect")).status == "completed"
+    assert sorted(calls) == ["business", "unknown"]
+    spans = exporter.get_finished_spans()
+    tools_by_name = {span.attributes.get("gen_ai.tool.name"): span for span in spans}
+    unknown_span = tools_by_name["unknown"]
+    assert unknown_span.attributes["a13n.tool.result.status"] == "outcome_unknown"
+    assert unknown_span.attributes["langfuse.observation.metadata.tool_result_status"] == "outcome_unknown"
+    assert unknown_span.attributes["a13n.search.provider.type"] == "test"
+    assert unknown_span.status.status_code is StatusCode.UNSET
+    assert not unknown_span.events
+    assert "a13n.tool.failure.code" not in unknown_span.attributes
+    assert tools_by_name["business"].attributes["a13n.tool.result.status"] == "returned"
+    for span in spans:
+        if span is not unknown_span:
+            assert "a13n.search.provider.type" not in span.attributes
+            assert span.attributes.get("a13n.tool.result.status") != "outcome_unknown"
+
+
+async def test_public_tool_enrichment_is_failsoft(monkeypatch: pytest.MonkeyPatch) -> None:
+    from opentelemetry.sdk.trace import Span
+
+    provider, exporter = _provider()
+    original = Span.set_attributes
+    tools = FunctionToolset()
+
+    @tools.tool_plain
+    def action() -> str:
+        def broken(*args: Any, **kwargs: Any) -> None:
+            raise RuntimeError("telemetry unavailable")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Span, "set_attributes", broken)
+            set_tool_span_attributes({"a13n.search.provider.type": "test"})
+            patch.setattr(Span, "is_recording", broken)
+            record_tool_outcome_unknown()
+        assert Span.set_attributes is original
+        return "done"
+
+    executable = HarnessBuilder(instrumentation=HarnessInstrumentation(tracer_provider=provider)).build(
+        AgentSpec(), output_type=str, model=TestModel(), capabilities=[Capability(toolsets=[tools])]
+    )
+    assert (await executable.run("inspect")).status == "completed"
+    span = next(span for span in exporter.get_finished_spans() if span.attributes.get("gen_ai.tool.name") == "action")
+    assert span.attributes["a13n.tool.result.status"] == "returned"
+    assert "a13n.search.provider.type" not in span.attributes
