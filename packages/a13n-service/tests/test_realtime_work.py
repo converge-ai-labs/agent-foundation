@@ -20,6 +20,13 @@ from .test_realtime import ScriptedRealtimeProvider, create_voice_agent
 pytestmark = pytest.mark.anyio
 
 
+@pytest.fixture(autouse=True)
+def _fast_realtime_transport(monkeypatch: pytest.MonkeyPatch) -> None:
+    from a13n_service.runs import realtime_transport
+
+    monkeypatch.setattr(realtime_transport, "_COMMIT_WAIT", 0.02)
+
+
 @asynccontextmanager
 async def call(service, url, parent, **options):
     response = await service.client.post(f"{service.api}/realtime/sessions", json={"agent_id": parent["id"], **options})
@@ -42,8 +49,11 @@ async def invoke(provider, name, arguments):
         ToolCall("call_work", tool_name=name, args=json.dumps(arguments), response_usage_follows=True)
     )
     await provider.connection.incoming.put(ResponseDone())
+    deferred = []
     while not isinstance(result := await provider.connection.outgoing.get(), ToolResult):
-        pass
+        deferred.append(result)
+    for frame in deferred:
+        await provider.connection.outgoing.put(frame)
     await provider.connection.incoming.put(ResponseDone())
     return result.output
 
@@ -95,7 +105,7 @@ async def test_retained_call_completes_between_voice_sessions(executing, runs_ki
                 finish["first"].set()
             await service.runtime.executions.join()
             while not any(row["kind"] == "tool_result" for row in await runs_kit.inbox(service, first["thread_id"])):
-                await asyncio.sleep(0.05)
+                await asyncio.sleep(0.01)
             image = base64.b64decode(
                 "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jV0sAAAAASUVORK5CYII="
             )
@@ -158,13 +168,8 @@ async def test_retained_call_completes_between_voice_sessions(executing, runs_ki
             assert calls == ["first", "third"]
 
 
-@pytest.mark.parametrize("permission", ["allow", "ask"], ids=["budget-exhaustion", "approval-resume"])
-async def test_voice_spawn_uses_text_child_approval_and_budget(
-    executing, runs_kit, scripted_model, monkeypatch, permission
-):
+async def test_voice_spawn_uses_text_child_approval_and_budget(executing, runs_kit, scripted_model, monkeypatch):
     service = executing
-    provider = ScriptedRealtimeProvider()
-    monkeypatch.setattr(OpenAIRealtimeModel, "connect", provider.connect)
     await create_voice_agent(service, runs_kit)
     budget = 3
     text = await runs_kit.create_model(service, scripted_model)
@@ -178,44 +183,53 @@ async def test_voice_spawn_uses_text_child_approval_and_budget(
 
     async with serve_mcp(server.http_app(path="/mcp")) as mcp, serve_http(service.app, lifespan="off") as url:
         connection = await create(service, {"config": {"url": mcp + "/mcp"}})
-        parent = await runs_kit.add_agent(
-            service,
-            "Voice parent",
-            "voice",
-            subagents={"mode": "async", "dynamic": {"enabled": True, "allowed_models": [text], "default_model": text}},
-            connection_tools=[{"connection_id": connection["id"], "permission": permission}],
-        )
-        if permission == "ask":
-            scripted_model.call("review", {}, call_id="child_call")
-        else:
-            for index in range(budget):
-                scripted_model.call("review", {}, call_id=f"child_{index}")
-        async with asyncio.timeout(45), call(service, url, parent, max_usage={"requests": budget}):
-            receipt = await invoke(
-                provider, "spawn_subagent", {"name": "worker", "instructions": "Review.", "prompt": "Work"}
+        for permission in ("allow", "ask"):
+            provider = ScriptedRealtimeProvider()
+            monkeypatch.setattr(OpenAIRealtimeModel, "connect", provider.connect)
+            calls.clear()
+            while not scripted_model.requests.empty():
+                scripted_model.requests.get_nowait()
+            parent = await runs_kit.add_agent(
+                service,
+                f"Voice parent {permission}",
+                "voice",
+                subagents={
+                    "mode": "async",
+                    "dynamic": {"enabled": True, "allowed_models": [text], "default_model": text},
+                },
+                connection_tools=[{"connection_id": connection["id"], "permission": permission}],
             )
-            child_id = json.loads(receipt)["execution_id"]
-            while (child := await runs_kit.get_run(service, child_id))["status"] not in {"waiting", "failed"}:
-                await asyncio.sleep(0.05)
-            assert child["options"]["max_usage"] == {"requests": budget}
-            if permission == "allow":
-                assert child["failure"]["code"] == "usage_limit_exceeded", child
-                assert scripted_model.requests.qsize() == budget
-                notice = await child_notice(provider, child_id)
-                assert notice["status"] == "failed" and notice["failure"]["code"] == "usage_limit_exceeded"
-                return
-            assert child["status"] == "waiting" and calls == []
-            assert [item["tool_call_id"] for item in child["pending"]["approvals"]] == ["child_call"]
-            scripted_model.say("Reviewed")
-            response = await service.client.post(
-                f"{service.api}/runs/{child_id}/resume",
-                json={"approvals": {"child_call": {"action": "approve"}}, "calls": {}},
-                headers=runs_kit.fresh_key(),
-            )
-            assert response.status_code == 201, response.text
-            successor = response.json()["id"]
-            while (run := await runs_kit.get_run(service, successor))["status"] not in {"completed", "failed"}:
-                await asyncio.sleep(0.05)
-            assert run["status"] == "completed" and calls == ["review"]
-            notice = await child_notice(provider, successor)
-            assert notice["status"] == "completed" and "Reviewed" in str(notice["output"])
+            if permission == "ask":
+                scripted_model.call("review", {}, call_id="child_call")
+            else:
+                for index in range(budget):
+                    scripted_model.call("review", {}, call_id=f"child_{index}")
+            async with asyncio.timeout(45), call(service, url, parent, max_usage={"requests": budget}):
+                receipt = await invoke(
+                    provider, "spawn_subagent", {"name": "worker", "instructions": "Review.", "prompt": "Work"}
+                )
+                child_id = json.loads(receipt)["execution_id"]
+                while (child := await runs_kit.get_run(service, child_id))["status"] not in {"waiting", "failed"}:
+                    await asyncio.sleep(0.01)
+                assert child["options"]["max_usage"] == {"requests": budget}
+                if permission == "allow":
+                    assert child["failure"]["code"] == "usage_limit_exceeded", child
+                    assert scripted_model.requests.qsize() == budget
+                    notice = await child_notice(provider, child_id)
+                    assert notice["status"] == "failed" and notice["failure"]["code"] == "usage_limit_exceeded"
+                    continue
+                assert child["status"] == "waiting" and calls == []
+                assert [item["tool_call_id"] for item in child["pending"]["approvals"]] == ["child_call"]
+                scripted_model.say("Reviewed")
+                response = await service.client.post(
+                    f"{service.api}/runs/{child_id}/resume",
+                    json={"approvals": {"child_call": {"action": "approve"}}, "calls": {}},
+                    headers=runs_kit.fresh_key(),
+                )
+                assert response.status_code == 201, response.text
+                successor = response.json()["id"]
+                while (run := await runs_kit.get_run(service, successor))["status"] not in {"completed", "failed"}:
+                    await asyncio.sleep(0.01)
+                assert run["status"] == "completed" and calls == ["review"]
+                notice = await child_notice(provider, successor)
+                assert notice["status"] == "completed" and "Reviewed" in str(notice["output"])

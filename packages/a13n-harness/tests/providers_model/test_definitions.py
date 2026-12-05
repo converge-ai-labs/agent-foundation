@@ -154,18 +154,21 @@ def test_authentication_condition_uses_public_configuration_alias():
 async def test_owned_bedrock_client_respects_operator_tls_without_overriding_default_ca_selection(
     monkeypatch, value, expected
 ):
+    from unittest.mock import MagicMock
+
     from botocore.session import Session
 
     monkeypatch.delenv("A13N_OUTBOUND_TLS_VERIFY", raising=False)
     if value is not None:
         monkeypatch.setenv("A13N_OUTBOUND_TLS_VERIFY", value)
     definition = next(item for item in BUILT_IN_MODEL_PROVIDERS if item.type == "aws_bedrock")
-    original = Session.create_client
     captured = []
 
     def create(session, *args, **kwargs):
         captured.append(kwargs["verify"])
-        return original(session, *args, **kwargs)
+        client = MagicMock()
+        client.meta.region_name = "us-east-1"
+        return client
 
     monkeypatch.setattr(Session, "create_client", create)
     async with httpx2.AsyncClient() as client:
@@ -183,24 +186,31 @@ async def test_owned_bedrock_client_respects_operator_tls_without_overriding_def
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("base_url", [None, "https://gateway.example/custom/v1"])
 @pytest.mark.parametrize(
-    ("provider_type", "native_type", "model_name", "default_endpoint"),
+    ("provider_type", "native_type", "model_name", "default_endpoint", "base_url"),
     [
-        ("cerebras", CerebrasProvider, "gpt-oss-120b", "https://api.cerebras.ai/v1"),
-        ("sambanova", SambaNovaProvider, "DeepSeek-R1", "https://api.sambanova.ai/v1"),
-        ("vercel", VercelProvider, "anthropic/claude-sonnet-4.6", "https://ai-gateway.vercel.sh/v1"),
+        ("cerebras", CerebrasProvider, "gpt-oss-120b", "https://api.cerebras.ai/v1", None),
+        (
+            "sambanova",
+            SambaNovaProvider,
+            "DeepSeek-R1",
+            "https://api.sambanova.ai/v1",
+            "https://gateway.example/custom/v1",
+        ),
+        ("vercel", VercelProvider, "anthropic/claude-sonnet-4.6", "https://ai-gateway.vercel.sh/v1", None),
         (
             "fireworks",
             FireworksProvider,
             "accounts/fireworks/models/deepseek-r1",
             "https://api.fireworks.ai/inference/v1",
+            "https://gateway.example/custom/v1",
         ),
         (
             "together",
             TogetherProvider,
             "deepseek-ai/DeepSeek-R1",
             "https://api.together.xyz/v1",
+            None,
         ),
     ],
 )

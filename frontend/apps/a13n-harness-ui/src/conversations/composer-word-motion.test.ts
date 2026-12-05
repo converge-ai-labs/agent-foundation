@@ -9,9 +9,14 @@ vi.hoisted(() => {
 });
 
 import { EditorSelection, EditorState } from "@codemirror/state";
-import { EditorView, keymap } from "@codemirror/view";
+import { EditorView, keymap, type KeyBinding } from "@codemirror/view";
 import { defaultKeymap } from "@codemirror/commands";
 import { composerWordKeymap } from "./composer-word-motion";
+
+const asMac = (bindings: readonly KeyBinding[]) =>
+  bindings.map((binding) =>
+    binding.mac ? { ...binding, key: binding.mac } : binding,
+  );
 
 let view: EditorView;
 afterEach(() => view?.destroy());
@@ -23,7 +28,7 @@ function editor(text: string, anchor = 0) {
     selection: { anchor },
     extensions: [
       EditorState.allowMultipleSelections.of(true),
-      keymap.of([...composerWordKeymap, ...defaultKeymap]),
+      keymap.of([...asMac(composerWordKeymap), ...asMac(defaultKeymap)]),
     ],
   });
   return view;

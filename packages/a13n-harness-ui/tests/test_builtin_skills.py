@@ -512,7 +512,14 @@ async def test_async_child_selects_and_reads_its_own_guidance_bundle(tmp_path, m
         receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Delegate the bounded task.")
         operation = await app.wait_root_operation(receipt.receipt_id)
         assert operation.status is RootOperationStatus.completed, operation
-        executions = await app.query_child_executions(parent_thread_id=thread.thread_id)
+        from anyio import fail_after, sleep
+
+        with fail_after(5):
+            while True:
+                executions = await app.query_child_executions(parent_thread_id=thread.thread_id)
+                if len(executions.executions) == 1 and executions.executions[0].persisted_status == "succeeded":
+                    break
+                await sleep(0.005)
         assert len(executions.executions) == 1
         assert executions.executions[0].persisted_status == "succeeded"
     assert calls["child"] == (2 if child_references else 1)

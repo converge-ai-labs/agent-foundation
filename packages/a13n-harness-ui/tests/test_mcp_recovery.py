@@ -53,9 +53,9 @@ async def test_initialization_retries_then_later_run_recovers(ownership, monkeyp
     monkeypatch.setattr(Client, "_negotiate", negotiate)
     monkeypatch.setattr(client_module, "sleep", backoff)
     connections = (
-        AppConnections()
+        AppConnections(cleanup_timeout_seconds=0.1)
         if ownership == "apps"
-        else Connections(input_handler=input_handler if ownership == "input" else None)
+        else Connections(input_handler=input_handler if ownership == "input" else None, cleanup_timeout_seconds=0.1)
     )
     async with _http_mcp(FastMCP("Recovery fixture")) as url:
         capability = HarnessUiMCP(
@@ -213,9 +213,9 @@ async def test_default_skip_keeps_other_tools_and_recovers_on_later_run(
     monkeypatch.setattr(Client, "_negotiate", negotiate)
     monkeypatch.setattr(client_module, "sleep", backoff)
     connections = (
-        AppConnections()
+        AppConnections(cleanup_timeout_seconds=0.1)
         if ownership == "apps"
-        else Connections(input_handler=input_handler if ownership == "input" else None)
+        else Connections(input_handler=input_handler if ownership == "input" else None, cleanup_timeout_seconds=0.1)
     )
     monkeypatch.setattr(HarnessUiMCP, "for_run", for_run)
     async with _http_mcp(recovering) as unavailable_url, _http_mcp(healthy) as healthy_url:
@@ -429,9 +429,9 @@ async def test_default_skip_propagates_run_cancellation_during_startup(ownership
     monkeypatch.setattr(Client, "_negotiate", negotiate)
     monkeypatch.setattr(client_module, "sleep", backoff)
     connections = (
-        AppConnections()
+        AppConnections(cleanup_timeout_seconds=0.1)
         if ownership == "apps"
-        else Connections(input_handler=input_handler if ownership == "input" else None)
+        else Connections(input_handler=input_handler if ownership == "input" else None, cleanup_timeout_seconds=0.1)
     )
     async with _http_mcp(FastMCP("cancelled")) as url:
         capability = HarnessUiMCP(

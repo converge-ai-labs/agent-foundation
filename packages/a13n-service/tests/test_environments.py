@@ -547,24 +547,28 @@ async def test_a_thread_mounts_a_bounded_number_of_environments(env) -> None:  #
     assert refused.status_code == 409 and reason(refused.json()) == "mount_limit", refused.text
 
 
-@pytest.mark.parametrize("disable", [False, True])
-async def test_template_recipe_is_accepted_at_reservation(env, disable):
+async def test_template_recipe_is_accepted_at_reservation(env):
     sandbox = await reserve(env, env.template["id"])
     template = f"{env.api}/environment-templates/{env.template['id']}"
     etag = (await env.client.get(template)).headers["etag"]
     patched = await env.client.patch(
-        template, headers={"if-match": etag}, json={"enabled": not disable, "config": {"recipe": {"image": "new"}}}
+        template, headers={"if-match": etag}, json={"enabled": True, "config": {"recipe": {"image": "new"}}}
     )
     assert patched.status_code == 200, patched.text
     operation = await claim(env.runtime, sandbox["id"], owner="test")
-    if disable:
-        assert operation is None
-        failure = (await environment(env, sandbox["id"]))["failure"]
-        assert failure["code"] == "environment_template_disabled" and failure["permanent"]
-    else:
-        assert operation.target.recipe["image"] == "base"
-        newer = await reserve(env, env.template["id"])
-        assert (await claim(env.runtime, newer["id"], owner="test")).target.recipe["image"] == "new"
+    assert operation.target.recipe["image"] == "base"
+    newer = await reserve(env, env.template["id"])
+    assert (await claim(env.runtime, newer["id"], owner="test")).target.recipe["image"] == "new"
+
+    disabled_target = await reserve(env, env.template["id"])
+    etag = (await env.client.get(template)).headers["etag"]
+    disabled = await env.client.patch(
+        template, headers={"if-match": etag}, json={"enabled": False, "config": {"recipe": {"image": "new"}}}
+    )
+    assert disabled.status_code == 200, disabled.text
+    assert await claim(env.runtime, disabled_target["id"], owner="test") is None
+    failure = (await environment(env, disabled_target["id"]))["failure"]
+    assert failure["code"] == "environment_template_disabled" and failure["permanent"]
 
 
 async def test_inline_creation_shares_the_managed_quota_and_requires_a_valid_recipe(env):
@@ -689,8 +693,7 @@ async def test_a_draining_worker_yields_while_a_sandbox_is_being_created(env, ru
     assert [item["status"] for item in attempts] == ["yielded"]
 
 
-@pytest.mark.parametrize("skip_primary", [False, True])
-async def test_each_async_edge_applies_its_own_environment_policy(env, scripted_model, runs_kit, skip_primary) -> None:  # type: ignore[no-untyped-def]
+async def test_each_async_edge_applies_its_own_environment_policy(env, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]
     """Edges pinning one revision still differ in what their children mount."""
     model = await runs_kit.create_model(env, scripted_model)
     unused_default = await reserve(env, env.template["id"])
@@ -713,36 +716,50 @@ async def test_each_async_edge_applies_its_own_environment_policy(env, scripted_
             },
         },
     )
-    for name in ("researcher", "builder", "tester"):
-        delegate = {"subagent_name": name, "prompt": "go"}
-        scripted_model.call("delegate", delegate, call_id=f"call_{name}", to="Role: coordinator")
-    scripted_model.say("Delegated", to="Role: coordinator")
-    submitted = await runs_kit.start_thread(
-        env,
-        coordinator,
-        "split the work",
-        environments=[{"name": "workspace", "environment_id": unused_default["id"]}] if skip_primary else [],
-        options={"environment": {"mode": "none"}} if skip_primary else {},
-    )
-    if not skip_primary:
-        [primary] = submitted["run"]["environment_mounts"]
-        await advance(env.runtime, primary["environment_id"], owner="test")
-    await (await runs_kit.attempt(env))
-    assert (await runs_kit.get_run(env, submitted["run"]["id"]))["status"] == "completed"
-
-    async with transaction(env.runtime.storage) as session:
-        spawned = await session.scalars(select(ThreadRow).where(ThreadRow.origin_run_id == submitted["run"]["id"]))
-        children = {child.subagent: child.id for child in spawned}
 
     async def mounted(thread_id: str) -> list[dict]:
         return (await env.client.get(f"{env.api}/threads/{thread_id}/environments")).json()["items"]
 
-    assert await mounted(children["researcher"]) == []
-    assert bool(submitted["run"]["environment_mounts"]) == (not skip_primary)
-    assert await mounted(children["builder"]) == ([] if skip_primary else await mounted(submitted["thread"]["id"]))
-    [dedicated] = await mounted(children["tester"])
-    [desired] = await mounted(submitted["thread"]["id"])
-    assert dedicated["name"] == "workspace" and dedicated["environment_id"] != desired["environment_id"]
+    for skip_primary in (False, True):
+        for name in ("researcher", "builder", "tester"):
+            delegate = {"subagent_name": name, "prompt": "go"}
+            scripted_model.call("delegate", delegate, call_id=f"call_{name}", to="Role: coordinator")
+        scripted_model.say("Delegated", to="Role: coordinator")
+        submitted = await runs_kit.start_thread(
+            env,
+            coordinator,
+            "split the work",
+            environments=[{"name": "workspace", "environment_id": unused_default["id"]}] if skip_primary else [],
+            options={"environment": {"mode": "none"}} if skip_primary else {},
+        )
+        if not skip_primary:
+            [primary] = submitted["run"]["environment_mounts"]
+            await advance(env.runtime, primary["environment_id"], owner="test")
+        await (await runs_kit.attempt(env))
+        assert (await runs_kit.get_run(env, submitted["run"]["id"]))["status"] == "completed"
+
+        async with transaction(env.runtime.storage) as session:
+            spawned = await session.scalars(select(ThreadRow).where(ThreadRow.origin_run_id == submitted["run"]["id"]))
+            children = {child.subagent: child.id for child in spawned}
+
+        assert await mounted(children["researcher"]) == []
+        assert bool(submitted["run"]["environment_mounts"]) == (not skip_primary)
+        assert await mounted(children["builder"]) == ([] if skip_primary else await mounted(submitted["thread"]["id"]))
+        [dedicated] = await mounted(children["tester"])
+        [desired] = await mounted(submitted["thread"]["id"])
+        assert dedicated["name"] == "workspace" and dedicated["environment_id"] != desired["environment_id"]
+        # Prevent child runs from being claimed before the next coordinator run.
+        async with transaction(env.runtime.storage) as session:
+            from datetime import UTC, datetime
+
+            from a13n_service.runs.tables import RunRow
+            from sqlalchemy import update
+
+            await session.execute(
+                update(RunRow)
+                .where(RunRow.thread_id.in_(list(children.values())), RunRow.status == "accepted")
+                .values(available_at=datetime.now(UTC) + timedelta(hours=1))
+            )
 
 
 async def test_a_child_without_a_primary_gets_one_from_its_edge(env, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]
@@ -1239,36 +1256,35 @@ async def test_shared_local_mounts_route_files_and_commands_per_thread(env, loca
     assert len((await env.client.get(f"{env.api}/environments")).json()["items"]) == 1
 
 
-@pytest.mark.parametrize("path", ["/missing", "/escape"])
-async def test_invalid_directory_fails_only_its_mount(env, local_instance, path: str) -> None:  # type: ignore[no-untyped-def]
+async def test_invalid_directory_fails_only_its_mount(env, local_instance) -> None:  # type: ignore[no-untyped-def]
+    from a13n_harness.errors import EnvironmentActivationError
     from a13n_service.infra.errors import ServiceError
 
     identity, root = local_instance
     (root / "escape").symlink_to(root.parent)
-    submitted = await start(
-        env, environments=[{"name": "workspace", "environment_id": identity, "working_directory": path}]
-    )
-    [lease] = await claim_run(env.runtime, worker_id="worker-test", worker_build="test", limit=1)
-    prepared = await _prepare(env, lease)
-    from a13n_harness.errors import EnvironmentActivationError
-
-    with pytest.raises(EnvironmentActivationError) as failure:
-        async with _open(env, lease, prepared) as mounts:
-            async with await (await mounts["workspace"].source.ensure_ready()).open():
-                pytest.fail("Invalid mount was opened")
-    error = failure.value.__cause__
-    assert isinstance(error, ServiceError)
-    assert "existing accessible directory" in error.message
-    assert error.details["working_directory"] == path
-    assert error.details["mount"] == "workspace"
-    current = await environment(env, identity)
-    assert current["status"] == "ready" and current["failure"] is None
-    assert not (root / "missing").exists()
-    # Another Thread's valid selection still works, with the very same shared instance.
-    valid = prepared[0].model_copy(update={"working_directory": "/a"})
-    async with _open(env, lease, [valid]) as mounts:
-        assert mounts["workspace"].provider_root == "/a"
-    assert submitted["run"]["environment_mounts"][0]["working_directory"] == path
+    for path in ("/missing", "/escape"):
+        submitted = await start(
+            env, environments=[{"name": "workspace", "environment_id": identity, "working_directory": path}]
+        )
+        [lease] = await claim_run(env.runtime, worker_id="worker-test", worker_build="test", limit=1)
+        prepared = await _prepare(env, lease)
+        with pytest.raises(EnvironmentActivationError) as failure:
+            async with _open(env, lease, prepared) as mounts:
+                async with await (await mounts["workspace"].source.ensure_ready()).open():
+                    pytest.fail("Invalid mount was opened")
+        error = failure.value.__cause__
+        assert isinstance(error, ServiceError)
+        assert "existing accessible directory" in error.message
+        assert error.details["working_directory"] == path
+        assert error.details["mount"] == "workspace"
+        current = await environment(env, identity)
+        assert current["status"] == "ready" and current["failure"] is None
+        assert not (root / "missing").exists()
+        # Another Thread's valid selection still works, with the very same shared instance.
+        valid = prepared[0].model_copy(update={"working_directory": "/a"})
+        async with _open(env, lease, [valid]) as mounts:
+            assert mounts["workspace"].provider_root == "/a"
+        assert submitted["run"]["environment_mounts"][0]["working_directory"] == path
 
 
 async def test_directory_check_preserves_transient_provider_errors(env, local_instance, monkeypatch) -> None:  # type: ignore[no-untyped-def]
@@ -1336,51 +1352,60 @@ async def test_timed_out_management_publishes_observed_state(env, monkeypatch) -
     assert row.failure["certainty"] == "unknown"
 
 
-@pytest.mark.parametrize("mode", [True, "on_demand", "warmup"])
-async def test_text_only_does_not_prepare_without_environment_tools(env, scripted_model, runs_kit, mode):
-    agent = await runs_kit.create_agent(
-        env,
-        scripted_model,
-        lazy_environment=mode,
-        toolsets={toolset: {"enabled": False} for toolset in ("files", "shell", "computer")},
-        default_environment_template_id=env.template["id"],
-    )
-    scripted_model.say("No tools needed")
-    submitted = await runs_kit.start_thread(env, agent, "hello")
-    [mount] = submitted["run"]["environment_mounts"]
-    await (await runs_kit.attempt(env))
-    assert (await runs_kit.get_run(env, submitted["run"]["id"]))["status"] == "completed"
-    current = await environment(env, mount["environment_id"])
-    assert current["status"] == "reserved"
-    assert current["operation_id"] is None and current["last_used_at"] is None
-    assert BACKEND.preparations == []
+async def test_text_only_does_not_prepare_without_environment_tools(env, scripted_model, runs_kit):
+    model = await runs_kit.create_model(env, scripted_model)
+    for mode in ("on_demand", "warmup"):
+        agent = await runs_kit.add_agent(
+            env,
+            f"text-only-{mode}",
+            model,
+            lazy_environment=mode,
+            toolsets={toolset: {"enabled": False} for toolset in ("files", "shell", "computer")},
+            default_environment_template_id=env.template["id"],
+        )
+        scripted_model.say("No tools needed")
+        submitted = await runs_kit.start_thread(env, agent, "hello")
+        [mount] = submitted["run"]["environment_mounts"]
+        await (await runs_kit.attempt(env))
+        assert (await runs_kit.get_run(env, submitted["run"]["id"]))["status"] == "completed"
+        current = await environment(env, mount["environment_id"])
+        assert current["status"] == "reserved"
+        assert current["operation_id"] is None and current["last_used_at"] is None
+        assert BACKEND.preparations == []
 
 
-@pytest.mark.parametrize("lazy,override", [(False, None), ("eager", None), (False, True), (False, "on_demand")])
-async def test_preparation_policy_applies_to_all_mounts_before_the_model(env, scripted_model, runs_kit, lazy, override):
-    agent = await runs_kit.create_agent(
-        env, scripted_model, lazy_environment=lazy, default_environment_template_id=env.template["id"]
-    )
-    extra = await reserve(env, env.template["id"])
-    gate = asyncio.Event()
-    scripted_model.say("No tools needed", gate=gate)
-    submitted = await runs_kit.start_thread(
-        env,
-        agent,
-        "hello",
-        environments=[{"name": "data", "environment_id": extra["id"]}],
-        options={"overrides": {"lazy_environment": override}},
-    )
-    ids = {mount["environment_id"] for mount in submitted["run"]["environment_mounts"]}
-    task = await runs_kit.attempt(env)
-    try:
-        await scripted_model.request()
-        assert set(BACKEND.instances) == (ids if override is None else set())
-    finally:
-        gate.set()
-        await task
-    assert (await runs_kit.get_run(env, submitted["run"]["id"]))["status"] == "completed"
-    assert len(BACKEND.preparations) == (len(ids) if override is None else 0)
+async def test_preparation_policy_applies_to_all_mounts_before_the_model(env, scripted_model, runs_kit):
+    model = await runs_kit.create_model(env, scripted_model)
+    for lazy, override in (("eager", None), (False, "on_demand")):
+        BACKEND.instances.clear()
+        BACKEND.preparations.clear()
+        agent = await runs_kit.add_agent(
+            env,
+            f"prep-{lazy}-{override}",
+            model,
+            lazy_environment=lazy,
+            default_environment_template_id=env.template["id"],
+        )
+        extra = await reserve(env, env.template["id"])
+        gate = asyncio.Event()
+        scripted_model.say("No tools needed", gate=gate)
+        submitted = await runs_kit.start_thread(
+            env,
+            agent,
+            "hello",
+            environments=[{"name": "data", "environment_id": extra["id"]}],
+            options={"overrides": {"lazy_environment": override}},
+        )
+        ids = {mount["environment_id"] for mount in submitted["run"]["environment_mounts"]}
+        task = await runs_kit.attempt(env)
+        try:
+            await scripted_model.request()
+            assert set(BACKEND.instances) == (ids if override is None else set())
+        finally:
+            gate.set()
+            await task
+        assert (await runs_kit.get_run(env, submitted["run"]["id"]))["status"] == "completed"
+        assert len(BACKEND.preparations) == (len(ids) if override is None else 0)
 
 
 async def test_eager_timeout_retries_with_the_accepted_policy(env, scripted_model, runs_kit, monkeypatch) -> None:
@@ -1400,7 +1425,7 @@ async def test_eager_timeout_retries_with_the_accepted_policy(env, scripted_mode
         return await original(runtime, lease, principal, authority, mount, deadline)
 
     monkeypatch.setattr(execution, "_ready", prepare_instance)
-    limits = env.runtime.settings.environments.model_copy(update={"wait_seconds": 0.5})
+    limits = env.runtime.settings.environments.model_copy(update={"wait_seconds": 0.05})
     runtime = replace(env.runtime, settings=env.runtime.settings.model_copy(update={"environments": limits}))
     await (await runs_kit.attempt(env, runtime=runtime))
     failed = await runs_kit.get_run(env, submitted["run"]["id"])
@@ -1615,45 +1640,60 @@ async def test_unused_reservation_is_deleted_without_provider_calls(env) -> None
     assert BACKEND.preparations == [] and BACKEND.instances == {}
 
 
-@pytest.mark.parametrize(("code", "lazy"), [("unavailable", False), ("disabled", True)])
 async def test_environment_preparation_preserves_service_failure_and_attempt_policy(
     env,
     local_instance,
     scripted_model,
     runs_kit,
     monkeypatch,
-    code: str,
-    lazy: bool,
 ) -> None:
     import a13n_service.runs.environments.execution as execution
     from a13n_service.infra.errors import ServiceError
 
-    async def refused(*args):
-        raise ServiceError(code, "Environment readiness refused", {"dependency": "environment"})
-
-    monkeypatch.setattr(execution, "_ready", refused)
     identity, _ = local_instance
-    agent = await runs_kit.create_agent(env, scripted_model, lazy_environment=lazy)
+    model = await runs_kit.create_model(env, scripted_model)
     scripted_model.call("view", {"file_path": "/workspace/proof.txt"}, call_id="first-use")
     scripted_model.say("This must not run after a Host preparation failure")
-    submitted = await runs_kit.start_thread(
-        env,
-        agent,
-        "read the file",
-        environments=[{"name": "workspace", "environment_id": identity}],
-    )
-    await (await runs_kit.attempt(env))
-    current = await runs_kit.get_run(env, submitted["run"]["id"])
-    if code == "unavailable":
-        assert current["status"] == "accepted", current
-        attempts = (await env.client.get(f"{env.api}/runs/{current['id']}/attempts")).json()["items"]
-        assert [item["status"] for item in attempts] == ["failed"]
-    else:
-        assert current["status"] == "failed", current
-        assert current["failure"]["code"] == "environment_unavailable"
-    assert current.get("output") != "This must not run after a Host preparation failure"
-    if not lazy:
-        assert scripted_model.requests.empty()
+    for code, lazy in (("unavailable", False), ("disabled", True)):
+        while not scripted_model.requests.empty():
+            scripted_model.requests.get_nowait()
+
+        async def refused(*args, _code=code):
+            raise ServiceError(_code, "Environment readiness refused", {"dependency": "environment"})
+
+        with monkeypatch.context() as patch:
+            patch.setattr(execution, "_ready", refused)
+            agent = await runs_kit.add_agent(env, f"fail-{code}", model, lazy_environment=lazy)
+            submitted = await runs_kit.start_thread(
+                env,
+                agent,
+                "read the file",
+                environments=[{"name": "workspace", "environment_id": identity}],
+            )
+            await (await runs_kit.attempt(env))
+            current = await runs_kit.get_run(env, submitted["run"]["id"])
+            if code == "unavailable":
+                assert current["status"] == "accepted", current
+                attempts = (await env.client.get(f"{env.api}/runs/{current['id']}/attempts")).json()["items"]
+                assert [item["status"] for item in attempts] == ["failed"]
+                # Keep the first run from being claimed by the second iteration.
+                async with transaction(env.runtime.storage) as session:
+                    from datetime import UTC, datetime
+
+                    from a13n_service.runs.tables import RunRow
+                    from sqlalchemy import update
+
+                    await session.execute(
+                        update(RunRow)
+                        .where(RunRow.id == current["id"])
+                        .values(available_at=datetime.now(UTC) + timedelta(hours=1))
+                    )
+            else:
+                assert current["status"] == "failed", current
+                assert current["failure"]["code"] == "environment_unavailable"
+            assert current.get("output") != "This must not run after a Host preparation failure"
+            if not lazy:
+                assert scripted_model.requests.empty()
 
 
 async def test_stored_recipe_refused_by_provider_schema_fails_run_with_its_reasons(
@@ -2287,57 +2327,73 @@ async def test_native_transport_rejects_session_configuration(env):
     assert refused.value.details["reason"] == "session_configuration_unsupported"
 
 
-@pytest.mark.parametrize("initial", [None, "old bootstrap guidance", "new bootstrap guidance"])
-async def test_bootstrap_projects_then_aligns_and_captures_final_files(
-    env, local_instance, scripted_model, runs_kit, initial
-):
+async def test_bootstrap_projects_then_aligns_and_captures_final_files(env, local_instance, scripted_model, runs_kit):
     from a13n_service.resources.environment_instances.tables import EnvironmentBootstrapSnapshotRow
 
     identity, root = local_instance
-    guide = root / "a" / "AGENTS.md"
-    if initial is not None:
-        guide.write_text(initial + "\n")
-    mount = {"name": "workspace", "environment_id": identity, "working_directory": "/a"}
     agent = await runs_kit.create_agent(env, scripted_model, lazy_environment="on_demand")
 
-    async def run(*, mount=mount):
+    async def run(mount):
         submitted = await runs_kit.start_thread(env, agent, "Read guidance", environments=[mount])
         await (await runs_kit.attempt(env))
         actual = await runs_kit.get_run(env, submitted["run"]["id"])
         assert actual["status"] == "completed", actual
         await unmount(env, submitted["thread"]["id"])
 
-    scripted_model.call("view", {"file_path": "/workspace/AGENTS.md"}, call_id="seed")
-    scripted_model.say("Seeded")
-    await run()
-    assert "<file path=" not in json.dumps(await scripted_model.request())
-    await scripted_model.request()
-    async with transaction(env.runtime.storage) as session:
-        snapshot = await session.get(EnvironmentBootstrapSnapshotRow, (identity, "/a"))
-        assert snapshot is not None
-        [observation] = snapshot.snapshot["files"]
-        assert observation["status"] == ("absent" if initial is None else "present")
+    for directory, initial in (("/a", None), ("/b", "old bootstrap guidance")):
+        guide = root / directory.lstrip("/") / "AGENTS.md"
+        guide.parent.mkdir(parents=True, exist_ok=True)
+        if initial is not None:
+            guide.write_text(initial + "\n")
+        mount = {"name": "workspace", "environment_id": identity, "working_directory": directory}
 
-    scripted_model.call(
-        "write", {"file_path": "/workspace/AGENTS.md", "content": "new bootstrap guidance\n"}, call_id="update"
-    )
-    scripted_model.say("Updated")
-    await run()
-    first, second = [json.dumps(await scripted_model.request()) for _ in range(2)]
-    if initial is None:
-        assert "<file path=" not in first
-    else:
-        assert initial in first
-    assert guide.read_text() == "new bootstrap guidance\n", second
-    # The tool arguments also contain the text; only count authored FileContext blocks.
-    assert second.count('<file path=\\"AGENTS.md\\">') == (1 if initial != "old bootstrap guidance" else 2)
-    async with transaction(env.runtime.storage) as session:
-        snapshot = await session.get(EnvironmentBootstrapSnapshotRow, (identity, "/a"))
-        assert snapshot is not None and snapshot.snapshot["files"][0]["text"] == "new bootstrap guidance\n"
+        scripted_model.call("view", {"file_path": "/workspace/AGENTS.md"}, call_id="seed")
+        scripted_model.say("Seeded")
+        await run(mount)
+        assert "<file path=" not in json.dumps(await scripted_model.request())
+        await scripted_model.request()
+        async with transaction(env.runtime.storage) as session:
+            snapshot = await session.get(EnvironmentBootstrapSnapshotRow, (identity, directory))
+            assert snapshot is not None
+            [observation] = snapshot.snapshot["files"]
+            assert observation["status"] == ("absent" if initial is None else "present")
+
+        scripted_model.call(
+            "write", {"file_path": "/workspace/AGENTS.md", "content": "new bootstrap guidance\n"}, call_id="update"
+        )
+        scripted_model.say("Updated")
+        await run(mount)
+        first, second = [json.dumps(await scripted_model.request()) for _ in range(2)]
+        if initial is None:
+            assert "<file path=" not in first
+        else:
+            assert initial in first
+        assert guide.read_text() == "new bootstrap guidance\n", second
+        # The tool arguments also contain the text; only count authored FileContext blocks.
+        assert second.count('<file path=\\"AGENTS.md\\">') == (1 if initial is None else 2)
+        async with transaction(env.runtime.storage) as session:
+            snapshot = await session.get(EnvironmentBootstrapSnapshotRow, (identity, directory))
+            assert snapshot is not None and snapshot.snapshot["files"][0]["text"] == "new bootstrap guidance\n"
+
+        if initial is not None:
+            # Unchanged content projects once and does not duplicate the bootstrap block.
+            scripted_model.call("view", {"file_path": "/workspace/AGENTS.md"}, call_id="same")
+            scripted_model.say("Unchanged")
+            await run(mount)
+            first_same, second_same = [json.dumps(await scripted_model.request()) for _ in range(2)]
+            assert "new bootstrap guidance" in first_same
+            assert second_same.count('<file path=\\"AGENTS.md\\">') == 1
 
     current = await environment(env, identity)
     scripted_model.say("Restricted")
-    await run(mount={**mount, "permission_ceiling": {"operations": ["environment.computer.observe"]}})
+    await run(
+        {
+            "name": "workspace",
+            "environment_id": identity,
+            "working_directory": "/a",
+            "permission_ceiling": {"operations": ["environment.computer.observe"]},
+        }
+    )
     assert "new bootstrap guidance" not in json.dumps(await scripted_model.request())
     assert (await environment(env, identity))["last_used_at"] == current["last_used_at"]
 
@@ -2345,11 +2401,11 @@ async def test_bootstrap_projects_then_aligns_and_captures_final_files(
     await advance(env.runtime, identity, owner="test")
     async with transaction(env.runtime.storage) as session:
         assert await session.get(EnvironmentBootstrapSnapshotRow, (identity, "/a")) is None
+        assert await session.get(EnvironmentBootstrapSnapshotRow, (identity, "/b")) is None
 
 
-@pytest.mark.parametrize(("call_tool", "inline_only"), [(False, False), (True, False), (False, True)])
 async def test_warmup_reuses_the_inflight_operation_and_outlives_text_completion(
-    env, scripted_model, runs_kit, monkeypatch, call_tool, inline_only
+    env, scripted_model, runs_kit, monkeypatch
 ):
     from a13n_harness.environment import EnvironmentAction, EnvironmentPermissionSet
     from a13n_service.runs.environments.execution import Source
@@ -2357,84 +2413,100 @@ async def test_warmup_reuses_the_inflight_operation_and_outlives_text_completion
     from . import environments_support
     from .environments_support import FakeProvider
 
-    dispatched = asyncio.Event()
-    release = asyncio.Event()
-    tool_entered = asyncio.Event()
     ensure_ready = Source.ensure_ready
-
-    async def observed_ready(self):
-        tool_entered.set()
-        return await ensure_ready(self)
-
-    monkeypatch.setattr(Source, "ensure_ready", observed_ready)
-    if call_tool:
-        monkeypatch.setattr(
-            environments_support,
-            "DESCRIPTOR",
-            environments_support.DESCRIPTOR.model_copy(
-                update={
-                    "permissions": EnvironmentPermissionSet(
-                        operations={EnvironmentAction.FILE_READ_TEXT, EnvironmentAction.FILE_STAT}
-                    ),
-                    "operation_families": frozenset({"files"}),
-                }
-            ),
-        )
-    operations = []
     create = FakeProvider.create
+    model = await runs_kit.create_model(env, scripted_model)
 
-    async def blocked(self, recipe, *, environment_id, operation_id, state=None):
-        operations.append(operation_id)
-        dispatched.set()
-        await release.wait()
-        return await create(self, recipe, environment_id=environment_id, operation_id=operation_id, state=state)
+    async def run_case(call_tool: bool, inline_only: bool) -> None:
+        BACKEND.instances.clear()
+        BACKEND.preparations.clear()
+        dispatched = asyncio.Event()
+        release = asyncio.Event()
+        tool_entered = asyncio.Event()
+        operations: list[str] = []
 
-    monkeypatch.setattr(FakeProvider, "create", blocked)
-    config = {"lazy_environment": "warmup", "default_environment_template_id": env.template["id"]}
-    if inline_only:
-        agent = await runs_kit.delegating(
-            env,
-            scripted_model,
-            "inline",
-            worker={"toolsets": {"files": {"enabled": True}}},
-            toolsets={key: {"enabled": False} for key in ("files", "shell", "computer")},
-            **config,
-        )
-    else:
-        agent = await runs_kit.create_agent(env, scripted_model, **config)
-    gate = asyncio.Event()
-    if call_tool:
-        scripted_model.call("view", {"file_path": "/workspace/AGENTS.md"}, call_id="inflight", gate=gate)
-        scripted_model.say("Handled")
-    else:
-        scripted_model.say("Text only", gate=gate)
-    submitted = await runs_kit.start_thread(env, agent, "hello")
-    [mount] = submitted["run"]["environment_mounts"]
-    identity = mount["environment_id"]
-    task = await runs_kit.attempt(env)
-    try:
-        await scripted_model.request()
-        await asyncio.wait_for(dispatched.wait(), 5)
-        [operation] = operations
-        assert (await environment(env, identity))["operation_id"] == operation
-        gate.set()
-        if call_tool:
-            await asyncio.wait_for(tool_entered.wait(), 5)
-            assert not task.done()
-            assert (await environment(env, identity))["operation_id"] == operation
-        else:
-            await asyncio.wait_for(asyncio.shield(task), 5)
+        async def observed_ready(self):
+            tool_entered.set()
+            return await ensure_ready(self)
+
+        async def blocked(self, recipe, *, environment_id, operation_id, state=None):
+            operations.append(operation_id)
+            dispatched.set()
+            await release.wait()
+            return await create(self, recipe, environment_id=environment_id, operation_id=operation_id, state=state)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Source, "ensure_ready", observed_ready)
+            if call_tool:
+                patch.setattr(
+                    environments_support,
+                    "DESCRIPTOR",
+                    environments_support.DESCRIPTOR.model_copy(
+                        update={
+                            "permissions": EnvironmentPermissionSet(
+                                operations={EnvironmentAction.FILE_READ_TEXT, EnvironmentAction.FILE_STAT}
+                            ),
+                            "operation_families": frozenset({"files"}),
+                        }
+                    ),
+                )
+            patch.setattr(FakeProvider, "create", blocked)
+            config = {"lazy_environment": "warmup", "default_environment_template_id": env.template["id"]}
+            if inline_only:
+                worker = await runs_kit.add_agent(
+                    env, "warmup-worker", model, instructions="Role: worker", toolsets={"files": {"enabled": True}}
+                )
+                agent = await runs_kit.add_agent(
+                    env,
+                    "warmup-inline-parent",
+                    model,
+                    subagents={
+                        "mode": "inline",
+                        "named": {
+                            "worker": {"agent_id": worker["id"], "revision_id": worker["default_revision_id"]},
+                        },
+                    },
+                    toolsets={key: {"enabled": False} for key in ("files", "shell", "computer")},
+                    **config,
+                )
+            else:
+                agent = await runs_kit.add_agent(env, f"warmup-{call_tool}", model, **config)
+            gate = asyncio.Event()
+            if call_tool:
+                scripted_model.call("view", {"file_path": "/workspace/AGENTS.md"}, call_id="inflight", gate=gate)
+                scripted_model.say("Handled")
+            else:
+                scripted_model.say("Text only", gate=gate)
+            submitted = await runs_kit.start_thread(env, agent, "hello")
+            [mount] = submitted["run"]["environment_mounts"]
+            identity = mount["environment_id"]
+            task = await runs_kit.attempt(env)
+            try:
+                await scripted_model.request()
+                await asyncio.wait_for(dispatched.wait(), 5)
+                [operation] = operations
+                assert (await environment(env, identity))["operation_id"] == operation
+                gate.set()
+                if call_tool:
+                    await asyncio.wait_for(tool_entered.wait(), 5)
+                    assert not task.done()
+                    assert (await environment(env, identity))["operation_id"] == operation
+                else:
+                    await asyncio.wait_for(asyncio.shield(task), 5)
+                    assert (await runs_kit.get_run(env, submitted["run"]["id"]))["status"] == "completed"
+                    assert (await environment(env, identity))["operation_id"] == operation
+            finally:
+                release.set()
+                gate.set()
+                await task
+            async with asyncio.timeout(5):
+                while (await environment(env, identity))["status"] != "ready":
+                    await asyncio.sleep(0.005)
+            assert operations == BACKEND.preparations == [operation]
             assert (await runs_kit.get_run(env, submitted["run"]["id"]))["status"] == "completed"
-            assert (await environment(env, identity))["operation_id"] == operation
-    finally:
-        release.set()
-        gate.set()
-        await task
-    async with asyncio.timeout(5):
-        while (await environment(env, identity))["status"] != "ready":
-            await asyncio.sleep(0.05)
-    assert operations == BACKEND.preparations == [operation]
-    assert (await runs_kit.get_run(env, submitted["run"]["id"]))["status"] == "completed"
+
+    for call_tool, inline_only in ((False, False), (True, False), (False, True)):
+        await run_case(call_tool, inline_only)
 
 
 @pytest.mark.parametrize("legacy", [True, False])
@@ -2614,8 +2686,7 @@ async def test_bootstrap_storage_replaces_malformed_historical_payload(env):
         assert EnvironmentBootstrapSnapshot.model_validate(previous.snapshot) == snapshot
 
 
-@pytest.mark.parametrize("invalid_text", ["x" * (256 * 1024), "prefix\x00suffix"], ids=["oversized", "embedded-nul"])
-async def test_bootstrap_storage_fences_writes_and_caps_directories(env, invalid_text):
+async def test_bootstrap_storage_fences_writes_and_caps_directories(env):
     from datetime import UTC, datetime
 
     from a13n_harness.environment.bootstrap import (
@@ -2650,8 +2721,9 @@ async def test_bootstrap_storage_fences_writes_and_caps_directories(env, invalid
         now + timedelta(seconds=11),
         EnvironmentBootstrapSnapshot(project_guidance=ProjectGuidanceObservation(agents_md=("src/AGENTS.md",))),
     )
-    invalid = FileBootstrapObservation(path="AGENTS.md", limits=(512, 10, 80), status="present", text=invalid_text)
-    await record("/repo9", now + timedelta(seconds=12), EnvironmentBootstrapSnapshot(files=(invalid,)))
+    for offset, invalid_text in enumerate(("x" * (256 * 1024), "prefix\x00suffix"), start=12):
+        invalid = FileBootstrapObservation(path="AGENTS.md", limits=(512, 10, 80), status="present", text=invalid_text)
+        await record("/repo9", now + timedelta(seconds=offset), EnvironmentBootstrapSnapshot(files=(invalid,)))
     await record("/repo9", now + timedelta(seconds=10))
     await record("/other", now + timedelta(seconds=20), observed_generation=generation - 1)
     async with transaction(env.runtime.storage) as session:

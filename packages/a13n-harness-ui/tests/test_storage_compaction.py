@@ -53,24 +53,36 @@ def test_storage_compact_reclaims_space_and_preserves_metadata(tmp_path: Path, l
         assert db.execute("PRAGMA quick_check").fetchall() == [("ok",)]
 
 
+@pytest.mark.xdist_group("harness-ui-posix-zygote")
 @pytest.mark.anyio
-async def test_shared_app_gate_blocks_compact_in_another_process(tmp_path: Path) -> None:
+async def test_shared_app_gate_blocks_compact_in_another_process(
+    tmp_path: Path, migrated_database_template: bytes, posix_zygote
+) -> None:
     settings = StorageSettings(data_root=tmp_path)
     path = tmp_path / "metadata.sqlite3"
+    path.write_bytes(migrated_database_template)
+    code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from a13n_harness_ui.storage.database import compact_database\n"
+        "try:\n"
+        "    compact_database(Path(sys.argv[1]), busy_timeout_seconds=0)\n"
+        "except Exception as exc:\n"
+        "    print(exc, file=sys.stderr)\n"
+        "    raise SystemExit(1)\n"
+    )
 
     def attempt() -> subprocess.CompletedProcess[str]:
+        if posix_zygote is not None:
+            completed = posix_zygote.run(code, argv=["-c", str(path)], timeout=20)
+            return subprocess.CompletedProcess(
+                completed.args,
+                completed.returncode,
+                completed.stdout.decode(errors="replace"),
+                completed.stderr.decode(errors="replace"),
+            )
         return subprocess.run(
-            [
-                sys.executable,
-                "-c",
-                "from a13n_harness_ui.cli import main; main()",
-                "--data-root",
-                str(tmp_path),
-                "storage",
-                "compact",
-                "--busy-timeout",
-                "0",
-            ],
+            [sys.executable, "-c", code, str(path)],
             capture_output=True,
             text=True,
             timeout=20,
@@ -98,9 +110,9 @@ async def test_exclusive_gate_blocks_app_before_migration(tmp_path: Path) -> Non
         assert path.is_file()
 
 
-def test_storage_compact_rejects_uncoordinated_wal_reader(tmp_path: Path) -> None:
+def test_storage_compact_rejects_uncoordinated_wal_reader(tmp_path: Path, migrated_database_template: bytes) -> None:
     path = tmp_path / "metadata.sqlite3"
-    DatabaseMigrator(path).upgrade()
+    path.write_bytes(migrated_database_template)
     with closing(sqlite3.connect(path)) as external:
         external.execute("BEGIN")
         external.execute("SELECT version_num FROM alembic_version").fetchone()
@@ -109,9 +121,11 @@ def test_storage_compact_rejects_uncoordinated_wal_reader(tmp_path: Path) -> Non
     compact_database(path, busy_timeout_seconds=0)
 
 
-def test_storage_compact_recovers_committed_wal_before_rebuilding(tmp_path: Path) -> None:
+def test_storage_compact_recovers_committed_wal_before_rebuilding(
+    tmp_path: Path, migrated_database_template: bytes
+) -> None:
     path = tmp_path / "metadata.sqlite3"
-    DatabaseMigrator(path).upgrade()
+    path.write_bytes(migrated_database_template)
     subprocess.run(
         [
             sys.executable,
@@ -136,9 +150,9 @@ def test_storage_compact_recovers_committed_wal_before_rebuilding(tmp_path: Path
         assert db.execute("SELECT value FROM wal_probe").fetchall() == [(42,)]
 
 
-def test_storage_compact_refuses_to_rebuild_corrupt_database(tmp_path: Path) -> None:
+def test_storage_compact_refuses_to_rebuild_corrupt_database(tmp_path: Path, migrated_database_template: bytes) -> None:
     path = tmp_path / "metadata.sqlite3"
-    DatabaseMigrator(path).upgrade()
+    path.write_bytes(migrated_database_template)
     with closing(sqlite3.connect(path)) as db:
         db.execute("CREATE TABLE damage_probe (id INTEGER PRIMARY KEY, value TEXT)")
         db.execute("INSERT INTO damage_probe VALUES (1, 'evidence')")
@@ -155,10 +169,10 @@ def test_storage_compact_refuses_to_rebuild_corrupt_database(tmp_path: Path) -> 
 
 
 def test_storage_compact_preserves_database_when_free_space_is_insufficient(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, migrated_database_template: bytes
 ) -> None:
     path = tmp_path / "metadata.sqlite3"
-    DatabaseMigrator(path).upgrade()
+    path.write_bytes(migrated_database_template)
     before = path.read_bytes()
     monkeypatch.setattr(database_module.shutil, "disk_usage", lambda _path: SimpleNamespace(free=0))
     with pytest.raises(StoreError, match="Not enough free space"):

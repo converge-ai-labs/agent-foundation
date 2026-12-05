@@ -382,9 +382,24 @@ async def test_platform_catalog_is_cached_across_steps_and_handoff_but_not_runs(
                 assert lists == run
 
 
-async def test_native_platform_read_and_write_review_survive_resume(skill_service, scripted_model, runs_kit, listen):
+async def test_native_platform_read_and_write_review_survive_resume(
+    skill_service, scripted_model, runs_kit, listen, monkeypatch
+):
+    import httpx2
+    from a13n_service.runs import platform_tools as platform_tools_module
+
     service = skill_service
     await runs_kit.pause_sweeps(service)
+    seen_timeouts: list[tuple[object, object]] = []
+    real_init = platform_tools_module.MCPToolset.__init__
+
+    def capture_init(self, *args, **kwargs):
+        http_client = kwargs.get("http_client")
+        if http_client is not None:
+            seen_timeouts.append((http_client.timeout, kwargs.get("init_timeout")))
+        return real_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(platform_tools_module.MCPToolset, "__init__", capture_init)
     schema = service.app.openapi()["paths"]
     read_name = tool_name(schema["/api/v1/agents"]["get"]["operationId"])
     write_name = "update_agent_metadata"
@@ -416,7 +431,7 @@ async def test_native_platform_read_and_write_review_survive_resume(skill_servic
         nonlocal first_request
         if first_request:
             first_request = False
-            await asyncio.sleep(5.1)
+            await asyncio.sleep(0.05)
         await service.app(scope, receive, send)
 
     async with listen(slow_control) as url:
@@ -427,6 +442,9 @@ async def test_native_platform_read_and_write_review_survive_resume(skill_servic
         )
         submitted = await runs_kit.start_thread(service, agent, "inspect and update")
         await (await runs_kit.attempt(service, runtime=runtime))
+        assert seen_timeouts and all(
+            http_timeout == httpx2.Timeout(60) and init_timeout == 60 for http_timeout, init_timeout in seen_timeouts
+        ), seen_timeouts
         run = await runs_kit.get_run(service, submitted["run"]["id"])
         assert run["status"] == "waiting", run
         offered = {tool["function"]["name"] for tool in scripted_model.requests.get_nowait()["tools"]}

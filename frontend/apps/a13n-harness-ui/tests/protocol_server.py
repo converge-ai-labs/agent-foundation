@@ -13,28 +13,76 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 
-import uvicorn
-from a13n_harness_ui import model_catalog
-from a13n_harness_ui.app import open_harness_ui_app
-from a13n_harness_ui.model_runtime import HarnessUiModelResolver
-from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
-from a13n_harness_ui.webui import create_webui
-from pydantic_ai.exceptions import UsageLimitExceeded
-from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolReturnPart, UserPromptPart
-from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+# Prepare the disposable fixture root and native Git repository concurrently
+# while uvicorn, a13n_harness_ui, and pydantic_ai are being imported.
+_BOOT_STACK = ExitStack()
+_BOOT_DIRECTORY = (
+    sys.argv[sys.argv.index("--root") + 1]
+    if "--root" in sys.argv
+    else _BOOT_STACK.enter_context(TemporaryDirectory(prefix="a13n-webui-protocol-"))
+)
+_BOOT_ROOT = Path(_BOOT_DIRECTORY)
+_BOOT_ROOT.mkdir(parents=True, exist_ok=True)
+_SHARE_COMPUTER = "--native" in sys.argv
+_NATIVE_ROOT = _BOOT_ROOT / "native"
+_GIT_SETUP_THREAD: Thread | None = None
+_GIT_SETUP_ERROR: list[BaseException] = []
+if _SHARE_COMPUTER:
+    _NATIVE_ROOT.mkdir(exist_ok=True)
+    _REPOSITORY = _NATIVE_ROOT / "repository"
+    _REPOSITORY.mkdir(exist_ok=True)
+
+    def _prepare_native_repository() -> None:
+        try:
+            git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+            git_env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull})
+            subprocess.run(["git", "init", "-q"], cwd=_REPOSITORY, env=git_env, check=True, capture_output=True)
+            (_REPOSITORY / "tracked.txt").write_text("base\n", encoding="utf-8")
+            subprocess.run(["git", "add", "tracked.txt"], cwd=_REPOSITORY, env=git_env, check=True, capture_output=True)
+            subprocess.run(
+                [
+                    "git",
+                    "-c",
+                    "user.name=Protocol Fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "-q",
+                    "-m",
+                    "Fixture baseline",
+                ],
+                cwd=_REPOSITORY,
+                env=git_env,
+                check=True,
+                capture_output=True,
+            )
+            (_REPOSITORY / "tracked.txt").write_text("staged\n", encoding="utf-8")
+            subprocess.run(["git", "add", "tracked.txt"], cwd=_REPOSITORY, env=git_env, check=True, capture_output=True)
+            (_REPOSITORY / "tracked.txt").write_text("worktree\n", encoding="utf-8")
+            (_REPOSITORY / "new.txt").write_text("untracked\n", encoding="utf-8")
+        except BaseException as exc:
+            _GIT_SETUP_ERROR.append(exc)
+
+    _GIT_SETUP_THREAD = Thread(target=_prepare_native_repository, name="protocol-fixture-git", daemon=True)
+    _GIT_SETUP_THREAD.start()
+
+import uvicorn  # noqa: E402
+from a13n_harness_ui import model_catalog  # noqa: E402
+from a13n_harness_ui.app import open_harness_ui_app  # noqa: E402
+from a13n_harness_ui.model_runtime import HarnessUiModelResolver  # noqa: E402
+from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings  # noqa: E402
+from a13n_harness_ui.webui import create_webui  # noqa: E402
+from pydantic_ai.exceptions import UsageLimitExceeded  # noqa: E402
+from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolReturnPart, UserPromptPart  # noqa: E402
+from pydantic_ai.models.function import DeltaToolCall, FunctionModel  # noqa: E402
 
 
 async def main() -> None:
-    with ExitStack() as stack:
-        # An explicit fixture root and port allow restart recovery tests. Ordinary
-        # protocol suites retain their isolated disposable directory and port.
-        directory = (
-            sys.argv[sys.argv.index("--root") + 1]
-            if "--root" in sys.argv
-            else stack.enter_context(TemporaryDirectory(prefix="a13n-webui-protocol-"))
-        )
-        root = Path(directory)
-        root.mkdir(parents=True, exist_ok=True)
+    with _BOOT_STACK as stack:
+        directory = _BOOT_DIRECTORY
+        root = _BOOT_ROOT
         os.environ["HOME"] = directory
         os.environ["USERPROFILE"] = directory
         os.environ["XDG_CONFIG_HOME"] = str(root / "xdg")
@@ -46,33 +94,10 @@ async def main() -> None:
             os.environ["SHELL"] = "/bin/sh"
             os.environ["ENV"] = str(root / "no-shell-init")
             os.environ["BASH_ENV"] = str(root / "no-shell-init")
-        share_computer = "--native" in sys.argv
-        native_root = root / "native"
-        if share_computer:
-            native_root.mkdir()
-            repository = native_root / "repository"
-            repository.mkdir()
-            git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-            git_env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull})
-            for args in (
-                ("init",),
-                ("config", "user.name", "Protocol Fixture"),
-                ("config", "user.email", "fixture@example.invalid"),
-            ):
-                subprocess.run(["git", *args], cwd=repository, env=git_env, check=True, capture_output=True)
-            (repository / "tracked.txt").write_text("base\n", encoding="utf-8")
-            subprocess.run(["git", "add", "tracked.txt"], cwd=repository, env=git_env, check=True, capture_output=True)
-            subprocess.run(
-                ["git", "-c", "commit.gpgsign=false", "commit", "-m", "Fixture baseline"],
-                cwd=repository,
-                env=git_env,
-                check=True,
-                capture_output=True,
-            )
-            (repository / "tracked.txt").write_text("staged\n", encoding="utf-8")
-            subprocess.run(["git", "add", "tracked.txt"], cwd=repository, env=git_env, check=True, capture_output=True)
-            (repository / "tracked.txt").write_text("worktree\n", encoding="utf-8")
-            (repository / "new.txt").write_text("untracked\n", encoding="utf-8")
+        share_computer = _SHARE_COMPUTER
+        native_root = _NATIVE_ROOT
+        git_setup_thread = _GIT_SETUP_THREAD
+        git_setup_error = _GIT_SETUP_ERROR
         configuration = root / "config" / "a13n-harness-ui.yaml"
         configuration.parent.mkdir(exist_ok=True)
         timeout = 30 if "--slow" in sys.argv else 2
@@ -85,6 +110,7 @@ async def main() -> None:
             "models/fixture.yaml": 'schema_version: "1"\nkind: model\nid: model-fixture\nname: Fixture\nroute: openai:gpt-5\nauthentication: {kind: api_key, env: FIXTURE_MODEL_KEY}\n',
             "models/alternate.yaml": 'schema_version: "1"\nkind: model\nid: model-alternate\nname: Alternate\nroute: openai:gpt-5\nauthentication: {kind: api_key, env: FIXTURE_MODEL_KEY}\n',
             "agents/fixture.yaml": 'schema_version: "1"\nkind: agent\nid: agent-fixture\nname: Fixture\nmodel: model-fixture\ncapabilities:\n  - capability: skills\n',
+            "projects/coordinator-fixture.yaml": f'schema_version: "1"\nkind: project\nid: project-coordinator-fixture\nname: Coordinator Fixture\nroots:\n  - path: {json.dumps(str(root.resolve()))}\n',
         }
         for name, content in sources.items():
             path = configuration.parent / name
@@ -230,9 +256,15 @@ async def main() -> None:
         port = int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv else 0
         sock.bind(("127.0.0.1", port))
 
+        stop_event = asyncio.Event()
+
         class ProtocolServer(uvicorn.Server):
             async def startup(self, sockets: list[socket.socket] | None = None) -> None:
                 await super().startup(sockets)
+                if git_setup_thread is not None:
+                    await asyncio.to_thread(git_setup_thread.join)
+                    if git_setup_error:
+                        raise git_setup_error[0]
                 if self.started:
                     print(
                         "A13N_WEBUI_TEST_READY "
@@ -246,19 +278,32 @@ async def main() -> None:
                         flush=True,
                     )
 
+            async def main_loop(self) -> None:
+                if not self.should_exit:
+                    await stop_event.wait()
+
         native = ProtocolServer(
             uvicorn.Config(
-                server, log_level="error", lifespan="on", ws="websockets-sansio", timeout_graceful_shutdown=2
+                server,
+                log_level="critical",
+                access_log=False,
+                lifespan="on",
+                ws="websockets-sansio",
+                timeout_graceful_shutdown=2,
             )
         )
         loop = asyncio.get_running_loop()
+
+        def trigger_stop() -> None:
+            native.should_exit = True
+            stop_event.set()
 
         def await_stop() -> None:
             # Blocking stdin is portable, but must not join this reader if the
             # listener itself exits. Read the descriptor without Python buffering.
             try:
                 os.read(sys.stdin.fileno(), 4096)
-                loop.call_soon_threadsafe(setattr, native, "should_exit", True)
+                loop.call_soon_threadsafe(trigger_stop)
             except (ValueError, OSError, RuntimeError):
                 # Stdin or the loop can already be closed on process shutdown.
                 return
@@ -271,3 +316,6 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)

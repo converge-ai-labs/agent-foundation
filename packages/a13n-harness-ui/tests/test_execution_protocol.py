@@ -33,13 +33,12 @@ pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
     ],
     ids=["paginated-output"],
 )
-@pytest.mark.parametrize("auto_mark_read", [True, False])
 async def test_child_question_competing_response_history_and_restart(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, child_output: str, auto_mark_read: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, child_output: str
 ) -> None:
     root = _write_configuration(tmp_path, allow_agent_creation=True)
     config = yaml.safe_load(root.read_text())
-    config["inbox"] = {"auto_mark_read": auto_mark_read}
+    config["inbox"] = {"auto_mark_read": False}
     config["tools"] = {"ask_user_question_mode": "sync"}
     root.write_text(yaml.safe_dump(config))
     agent_path = tmp_path / "agents/assistant.yaml"
@@ -102,7 +101,7 @@ async def test_child_question_competing_response_history_and_restart(
             inbox_posts = f"/api/inbox/threads/{thread_id}"
             await app.inbox().post_from_mcp(thread_id=thread_id, kind="result", title="Earlier", message="Ready")
             first = (await api.post(prefix + "/submit", json={"parts": ["Delegate then ask"]})).json()["receipt_id"]
-            assert ((await api.get(inbox_posts)).json()[0]["read_at"] is not None) is auto_mark_read
+            assert (await api.get(inbox_posts)).json()[0]["read_at"] is None
             assert (await settled(api, first))["status"] == "suspended"
             children = (await api.get(prefix + "/children")).json()
             assert children["total"] == 1
@@ -135,10 +134,14 @@ async def test_child_question_competing_response_history_and_restart(
             assert duplicate.status_code == 400 and duplicate.json()["error"]["code"] == "request_invalid"
             state = {post["item_id"]: post for post in (await api.get(inbox_posts)).json()}
             assert state[pending.item_id]["read_at"] is None
+            # Flip auto_mark_read=True before resuming to verify both settings on the real protocol boundary.
+            config["inbox"] = {"auto_mark_read": True}
+            root.write_text(yaml.safe_dump(config))
+            await app.reload_configuration()
             resumed = await api.post(prefix + "/decisions", json=body)
             assert resumed.status_code == 200, resumed.text
             state = {post["item_id"]: post for post in (await api.get(inbox_posts)).json()}
-            assert (state[pending.item_id]["read_at"] is not None) is auto_mark_read
+            assert state[pending.item_id]["read_at"] is not None
             second = resumed.json()["receipt_id"]
             with fail_after(10):
                 await resumed_started.wait()
@@ -355,6 +358,8 @@ async def test_child_streams_provisional_text_before_message_close_and_saved_com
 async def test_realtime_observes_all_active_roots_with_bounded_idle_capacity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from .test_app import _reconstructed
+
     release = Event()
 
     async def stream(messages, info):
@@ -362,16 +367,22 @@ async def test_realtime_observes_all_active_roots_with_bounded_idle_capacity(
         await release.wait()
         yield " done"
 
-    async def resolve(self, context, model_id):
-        return FunctionModel(stream_function=stream)
+    class _LightReconstructor:
+        def reconstruct(self, composition, *, root_capabilities=(), root_plugins=(), **kwargs):
+            return _reconstructed(stream, root_capabilities, root_plugins)
 
-    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
-    async with listener(tmp_path, configuration_path=_write_configuration(tmp_path)) as (http, ws):
+    async with listener_with_app(tmp_path, configuration_path=_write_configuration(tmp_path)) as (http, ws, app):
+        app._root_runs._executor._agents = _LightReconstructor()
         async with httpx.AsyncClient(base_url=http, headers=HEADERS, trust_env=False, timeout=30) as api:
-            roots = [(await api.post("/api/threads", json={})).json()["thread_id"] for _ in range(32)]
+            import asyncio
+
+            created = await asyncio.gather(*(api.post("/api/threads", json={}) for _ in range(25)))
+            roots = [resp.json()["thread_id"] for resp in created]
+            submitted = await asyncio.gather(
+                *(api.post(f"/api/threads/{root}/submit", json={"parts": ["Hold"]}) for root in roots[:13])
+            )
             receipts = []
-            for root in roots[:20]:
-                response = await api.post(f"/api/threads/{root}/submit", json={"parts": ["Hold"]})
+            for response in submitted:
                 assert response.status_code == 200, response.text
                 receipts.append(response.json()["receipt_id"])
             try:
@@ -379,7 +390,7 @@ async def test_realtime_observes_all_active_roots_with_bounded_idle_capacity(
                     await socket.send('{"api_key":"test-only-key"}')
 
                     async def subscribe(channel, root=None, after=None):
-                        with fail_after(5):
+                        with fail_after(15):
                             while True:
                                 await socket.send(
                                     json.dumps(
@@ -399,20 +410,21 @@ async def test_realtime_observes_all_active_roots_with_bounded_idle_capacity(
                                     return envelope
 
                     assert (await subscribe("summary"))["frame"]["kind"] == "open"
-                    for index, root in enumerate(roots[:31]):
+                    for index, root in enumerate(roots[:24]):
                         frame = (await subscribe(f"root-{index}", root))["frame"]
                         assert frame["kind"] == "snapshot", frame
-                    # Twenty admitted roots do not spend the idle allowance.
-                    rejected = (await subscribe("overflow", roots[31]))["frame"]
+                    # Thirteen admitted roots do not spend the idle allowance.
+                    rejected = (await subscribe("overflow", roots[24]))["frame"]
                     assert rejected == {"kind": "reset", "reason": "channel_limit"}
                     duplicate = (await subscribe("duplicate", roots[0]))["frame"]
                     assert duplicate["reason"] == "channel_limit"
-                    await socket.send(json.dumps({"kind": "unsubscribe", "channel": "root-30"}))
-                    assert (await subscribe("replacement", roots[31]))["frame"]["kind"] == "snapshot"
+                    await socket.send(json.dumps({"kind": "unsubscribe", "channel": "root-23"}))
+                    assert (await subscribe("replacement", roots[24]))["frame"]["kind"] == "snapshot"
             finally:
                 release.set()
-            for receipt in receipts:
-                assert (await settled(api, receipt))["status"] == "completed"
+            settled_ops = await asyncio.gather(*(app.wait_root_operation(r, timeout_seconds=30) for r in receipts))
+            for op in settled_ops:
+                assert op.status.value == "completed"
 
 
 async def test_focus_socket_releases_bootstrap_while_remaining_subscribed(tmp_path, monkeypatch):
@@ -536,10 +548,7 @@ async def test_idle_focus_resume_acknowledges_attached_cursor_without_skipping_e
                 assert observed["frame"]["event"]["payload"]["name"] == name
 
 
-@pytest.mark.parametrize("choice", ["deny", "approve", "mixed", "partial", "empty", "prompt"])
-async def test_http_decisions_only_execute_approved_tools_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, choice: str
-) -> None:
+async def test_http_decisions_only_execute_approved_tools_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _write_configuration(tmp_path)
     config = yaml.safe_load(root.read_text())
     config["tools"] = {"ask_user_question_mode": "sync", "interaction_timeout_seconds": 120}
@@ -551,7 +560,8 @@ async def test_http_decisions_only_execute_approved_tools_once(
             "capabilities:\n  - capability: dynamic_environment\n    configuration: {files_enabled: true, shell_enabled: true}\n"
         )
     marker = tmp_path / "workspace/reviewed.txt"
-    published = []
+    published: list[str] = []
+    current_choice = ["deny"]
     tools = FunctionToolset(id="hitl-fixture")
 
     @tools.tool_plain(requires_approval=True)
@@ -574,6 +584,7 @@ async def test_http_decisions_only_execute_approved_tools_once(
         )
 
     async def model(messages, info):
+        choice = current_choice[0]
         if not info.function_tools:
             yield {
                 0: DeltaToolCall(name=info.output_tools[0].name, json_args='{"risk":"high","reason":"Writes a marker"}')
@@ -626,82 +637,96 @@ async def test_http_decisions_only_execute_approved_tools_once(
     monkeypatch.setattr(AgentReconstructor, "reconstruct", with_tools)
     monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
     async with asgi_app(tmp_path, configuration_path=root) as (api, app):
-        created = await api.post("/api/threads", json={})
-        assert created.status_code == 200, created.text
-        prefix = f"/api/threads/{created.json()['thread_id']}"
-        response = await api.post(prefix + "/submit", json={"parts": ["Prepare a decision"]})
-        assert response.status_code == 200, response.text
-        first = await app.wait_root_operation(response.json()["receipt_id"], timeout_seconds=15)
-        assert first.status.value == "suspended", first
-        decision_url = prefix + "/decisions"
-        batch = (await api.get(decision_url)).json()
-        requests = {item["kind"]: item for item in batch["requests"]}
-        approval = requests["approval"]
-        assert approval["override_allowed"] is True
-        body = {"expected_continuation_id": batch["continuation_id"], "responses": []}
-        assert not marker.exists() and not published
-        if choice in {"deny", "approve"}:
-            assert set(requests) == {"approval"}
-            assert approval["metadata"]["a13n.harness.tool-review"] == {"risk": "high", "reason": "Writes a marker"}
-            body["responses"] = [
-                {"kind": "approval", "request_id": approval["request_id"], "approved": choice == "approve"}
-            ]
-        else:
-            assert set(requests) == {"approval", "external", "question"}
-            if choice == "mixed":
-                rejected = await api.post(
-                    decision_url,
-                    json={**body, "responses": [{"kind": "external", "request_id": "unknown-request", "result": None}]},
-                )
-                assert rejected.status_code == 400
-                unchanged = (await api.get(decision_url)).json()
-                assert unchanged["continuation_id"] == batch["continuation_id"]
-                assert unchanged["requests"] == batch["requests"] and not published
+        for choice in ("deny", "approve", "mixed", "partial", "empty", "prompt"):
+            current_choice[0] = choice
+            published.clear()
+            if marker.exists():
+                marker.unlink()
+            created = await api.post("/api/threads", json={})
+            assert created.status_code == 200, created.text
+            prefix = f"/api/threads/{created.json()['thread_id']}"
+            response = await api.post(prefix + "/submit", json={"parts": ["Prepare a decision"]})
+            assert response.status_code == 200, response.text
+            first = await app.wait_root_operation(response.json()["receipt_id"], timeout_seconds=30)
+            assert first.status.value == "suspended", first
+            decision_url = prefix + "/decisions"
+            batch = (await api.get(decision_url)).json()
+            requests = {item["kind"]: item for item in batch["requests"]}
+            approval = requests["approval"]
+            assert approval["override_allowed"] is True
+            body = {"expected_continuation_id": batch["continuation_id"], "responses": []}
+            assert not marker.exists() and not published
+            if choice in {"deny", "approve"}:
+                assert set(requests) == {"approval"}
+                assert approval["metadata"]["a13n.harness.tool-review"] == {"risk": "high", "reason": "Writes a marker"}
                 body["responses"] = [
-                    {
-                        "kind": "approval",
-                        "request_id": approval["request_id"],
-                        "approved": True,
-                        "override_arguments": {"value": "reviewed"},
-                    },
-                    {"kind": "external", "request_id": requests["external"]["request_id"], "result": {"found": True}},
-                    {
-                        "kind": "question",
-                        "request_id": requests["question"]["request_id"],
-                        "answers": {"Where?": "Left"},
-                    },
+                    {"kind": "approval", "request_id": approval["request_id"], "approved": choice == "approve"}
                 ]
-            elif choice == "partial":
-                body["responses"] = [
-                    {
-                        "kind": "external",
-                        "request_id": requests["external"]["request_id"],
-                        "result": {"found": "provided-result"},
-                    }
-                ]
+            else:
+                assert set(requests) == {"approval", "external", "question"}
+                if choice == "mixed":
+                    rejected = await api.post(
+                        decision_url,
+                        json={
+                            **body,
+                            "responses": [{"kind": "external", "request_id": "unknown-request", "result": None}],
+                        },
+                    )
+                    assert rejected.status_code == 400
+                    unchanged = (await api.get(decision_url)).json()
+                    assert unchanged["continuation_id"] == batch["continuation_id"]
+                    assert unchanged["requests"] == batch["requests"] and not published
+                    body["responses"] = [
+                        {
+                            "kind": "approval",
+                            "request_id": approval["request_id"],
+                            "approved": True,
+                            "override_arguments": {"value": "reviewed"},
+                        },
+                        {
+                            "kind": "external",
+                            "request_id": requests["external"]["request_id"],
+                            "result": {"found": True},
+                        },
+                        {
+                            "kind": "question",
+                            "request_id": requests["question"]["request_id"],
+                            "answers": {"Where?": "Left"},
+                        },
+                    ]
+                elif choice == "partial":
+                    body["responses"] = [
+                        {
+                            "kind": "external",
+                            "request_id": requests["external"]["request_id"],
+                            "result": {"found": "provided-result"},
+                        }
+                    ]
 
-        if choice == "prompt":
-            accepted = await api.post(prefix + "/submit", json={"parts": ["Continue with my additional instruction"]})
-        else:
-            accepted = await api.post(decision_url, json=body)
-        assert accepted.status_code == 200, accepted.text
-        second = await app.wait_root_operation(accepted.json()["receipt_id"], timeout_seconds=15)
-        assert second.status.value == "completed", second
-        assert (await api.get(decision_url)).json() is None
-        stale = await api.post(decision_url, json=body)
-        assert stale.status_code == 409, stale.text
-        assert published == (["reviewed"] if choice == "mixed" else [])
-        if choice == "approve":
-            assert marker.read_text().strip().splitlines() == ["reviewed"]
-        else:
-            assert not marker.exists()
-        history = (await api.get(prefix + "/transcript")).json()
-        display = json.dumps(history)
-        if choice == "mixed":
-            assert all(text in display for text in ("Published: reviewed", "found", "Left"))
-        elif choice in {"partial", "empty", "prompt"}:
-            assert "The user continued without responding" in display and "Published:" not in display
-            if choice == "partial":
-                assert "provided-result" in display
             if choice == "prompt":
-                assert "Continue with my additional instruction" in display
+                accepted = await api.post(
+                    prefix + "/submit", json={"parts": ["Continue with my additional instruction"]}
+                )
+            else:
+                accepted = await api.post(decision_url, json=body)
+            assert accepted.status_code == 200, accepted.text
+            second = await app.wait_root_operation(accepted.json()["receipt_id"], timeout_seconds=30)
+            assert second.status.value == "completed", second
+            assert (await api.get(decision_url)).json() is None
+            stale = await api.post(decision_url, json=body)
+            assert stale.status_code == 409, stale.text
+            assert published == (["reviewed"] if choice == "mixed" else [])
+            if choice == "approve":
+                assert marker.read_text().strip().splitlines() == ["reviewed"]
+            else:
+                assert not marker.exists()
+            history = (await api.get(prefix + "/transcript")).json()
+            display = json.dumps(history)
+            if choice == "mixed":
+                assert all(text in display for text in ("Published: reviewed", "found", "Left"))
+            elif choice in {"partial", "empty", "prompt"}:
+                assert "The user continued without responding" in display and "Published:" not in display
+                if choice == "partial":
+                    assert "provided-result" in display
+                if choice == "prompt":
+                    assert "Continue with my additional instruction" in display

@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import functools
 import json
 import os
 import shlex
@@ -10,6 +11,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,10 +29,115 @@ from e2e.service.stack import LEASE_SECONDS, Stores, unavailable, write_config
 ROOT = Path(__file__).resolve().parents[2]
 
 
+@functools.cache
+def _load_workflow(name: str) -> dict:
+    return yaml.safe_load((ROOT / ".github/workflows" / name).read_text())
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _journey_inventory_process(request: pytest.FixtureRequest, tmp_path_factory):
+    """Start journey collection immediately so earlier tests overlap with Python startup."""
+    module_path = Path(__file__).resolve()
+    needed = any(
+        Path(item.path).resolve() == module_path and "journey_inventory" in getattr(item, "fixturenames", ())
+        for item in request.session.items
+    )
+    if not needed:
+        yield None
+        return
+    inventory = tmp_path_factory.mktemp("service-e2e") / "journeys.json"
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "e2e.service",
+            "--collect-only",
+            "-qq",
+            "--require-all",
+            "--lane",
+            "docker",
+            "--inventory",
+            str(inventory),
+        ],
+        cwd=ROOT,
+        env={**os.environ, "PYTEST_ADDOPTS": "", "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        yield process, inventory
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=10)
+
+
+@pytest.fixture(scope="module")
+def _cluster_stubs(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    bin_dir = tmp_path_factory.mktemp("cluster-stubs")
+    dispatcher = bin_dir / "_dispatch"
+    dispatcher.write_text(
+        "#!/bin/sh\n"
+        'cmd="${0##*/}"\n'
+        'printf "%s %s\\n" "$cmd" "$*"\n'
+        'case "$cmd" in\n'
+        '  kind) exit "${MOCK_KIND_STATUS:-0}" ;;\n'
+        '  kubectl) exit "${MOCK_KUBECTL_STATUS:-0}" ;;\n'
+        "esac\n"
+    )
+    dispatcher.chmod(0o755)
+    (bin_dir / "kind").symlink_to(dispatcher)
+    (bin_dir / "kubectl").symlink_to(dispatcher)
+    subprocess.run([str(dispatcher)], capture_output=True, check=False)
+    return bin_dir
+
+
+@pytest.fixture(scope="module")
+def _cluster_setup_results(
+    request: pytest.FixtureRequest, _cluster_stubs: Path
+) -> dict[tuple[str, int, int], subprocess.CompletedProcess[str]]:
+    module_path = Path(__file__).resolve()
+    workflow = _load_workflow("ci-deploy.yml")
+    cases: list[tuple[str, int, int]] = []
+    for item in request.session.items:
+        if (
+            Path(item.path).resolve() == module_path
+            and item.originalname == "test_cluster_setup_waits_for_ready_nodes_and_propagates_failure"
+        ):
+            params = item.callspec.params
+            cases.append((params["job"], params["kind_status"], params["readiness_status"]))
+    if not cases:
+        return {}
+
+    def run_case(case: tuple[str, int, int]) -> subprocess.CompletedProcess[str]:
+        job, kind_status, readiness_status = case
+        steps = workflow["jobs"][job]["steps"]
+        ready = next(step for step in steps if step["name"] == "Create the pinned cluster and wait for readiness")
+        return subprocess.run(
+            ["bash", "-e", "-c", ready["run"]],
+            env={
+                **os.environ,
+                "PATH": os.pathsep.join((str(_cluster_stubs), os.environ["PATH"])),
+                "MOCK_KIND_STATUS": str(kind_status),
+                "MOCK_KUBECTL_STATUS": str(readiness_status),
+            },
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
+    with ThreadPoolExecutor(max_workers=min(6, len(cases))) as pool:
+        futures = {case: pool.submit(run_case, case) for case in cases}
+        return {case: future.result() for case, future in futures.items()}
+
+
 @pytest.mark.parametrize("job", ["helm", "journeys"])
 @pytest.mark.parametrize("kind_status, readiness_status", [(0, 0), (23, 0), (0, 24)])
-def test_cluster_setup_waits_for_ready_nodes_and_propagates_failure(tmp_path, job, kind_status, readiness_status):
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci-deploy.yml").read_text())
+def test_cluster_setup_waits_for_ready_nodes_and_propagates_failure(
+    _cluster_setup_results, job, kind_status, readiness_status
+):
+    workflow = _load_workflow("ci-deploy.yml")
     steps = workflow["jobs"][job]["steps"]
     names = [step["name"] for step in steps]
     ready = names.index("Create the pinned cluster and wait for readiness")
@@ -41,17 +148,7 @@ def test_cluster_setup_waits_for_ready_nodes_and_propagates_failure(tmp_path, jo
     else:
         assert ready < names.index("Install locked test dependencies and load the sandbox")
     assert next(step for step in steps if step.get("uses") == "helm/kind-action@v1")["with"]["install_only"]
-    for command, status in (("kind", kind_status), ("kubectl", readiness_status)):
-        binary = tmp_path / command
-        binary.write_text(f'#!/bin/sh\nprintf "%s %s\\n" {command} "$*"\nexit {status}\n')
-        binary.chmod(0o755)
-    result = subprocess.run(
-        ["bash", "-e", "-c", steps[ready]["run"]],
-        env={**os.environ, "PATH": os.pathsep.join((str(tmp_path), os.environ["PATH"]))},
-        capture_output=True,
-        text=True,
-        timeout=5,
-    )
+    result = _cluster_setup_results[(job, kind_status, readiness_status)]
     assert result.returncode == (kind_status or readiness_status)
     assert "kind create cluster" in result.stdout
     assert ("kubectl --context kind-a13n-local wait --for=condition=Ready nodes --all" in result.stdout) is (
@@ -221,98 +318,6 @@ def test_user_texts_excludes_runtime_context_without_losing_conversation_order(s
     assert user_texts({"body": {"messages": messages}}) == [contents[0], contents[4]]
 
 
-@pytest.fixture(scope="module")
-def journey_inventory(tmp_path_factory):
-    inventory = tmp_path_factory.mktemp("service-e2e") / "journeys.json"
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "e2e.service",
-            "--collect-only",
-            "-qq",
-            "--require-all",
-            "--lane",
-            "docker",
-            "--inventory",
-            str(inventory),
-        ],
-        cwd=ROOT,
-        env={**os.environ, "PYTEST_ADDOPTS": ""},
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    entries = [Journey(**entry) for entry in json.loads(inventory.read_text())]
-    # Compare the real CLI selection against the inventory from the same collection.
-    assert {line for line in result.stdout.splitlines() if "::" in line} == {
-        entry.nodeid for entry in entries if entry.ci_lane() == "docker"
-    }
-    return entries
-
-
-def test_journey_inventory_covers_each_module_and_excludes_hosted_and_kubernetes_by_default(journey_inventory):
-    default = [
-        entry for entry in journey_inventory if entry.enabled(lane=None, hosted=False, named=set(), markers=set())
-    ]
-    assert all(not entry.kubernetes and entry.hosted is None for entry in default)
-    assert len({entry.nodeid for entry in journey_inventory}) == len(journey_inventory)
-    assert {entry.nodeid.split("::")[0] for entry in journey_inventory} == {
-        path.relative_to(ROOT).as_posix() for path in (ROOT / "e2e/service").glob("test_*.py")
-    }
-    assert {entry.hosted for entry in journey_inventory if entry.hosted} >= {"e2b", "modal", "boxd"}
-    assert [
-        entry
-        for entry in journey_inventory
-        if entry.enabled(lane=None, hosted=False, named={"boxd"}, markers=set()) and entry.hosted
-    ] == [entry for entry in journey_inventory if entry.hosted == "boxd"]
-    kubernetes = [entry for entry in journey_inventory if entry.kubernetes]
-    assert len(kubernetes) == 6
-    assert all(entry.enabled(lane=None, hosted=False, named=set(), markers={"kubernetes"}) for entry in kubernetes)
-    assert all(entry.enabled(lane=None, hosted=False, named={"kubernetes"}, markers=set()) for entry in kubernetes)
-
-
-def test_workflow_lanes_partition_all_non_hosted_journeys(journey_inventory):
-    service = yaml.safe_load((ROOT / ".github/workflows/ci-a13n-service-e2e.yml").read_text())["jobs"]
-    deployment = yaml.safe_load((ROOT / ".github/workflows/ci-deploy.yml").read_text())["jobs"]
-    service_lanes = service["scenarios"]["strategy"]["matrix"]["include"]
-    cluster_lanes = deployment["journeys"]["strategy"]["matrix"]["include"]
-    lanes = [lane["name"] for lane in service_lanes] + ["docker"] + [lane["lane"] for lane in cluster_lanes]
-    assert len(set(lanes)) == len(lanes) and set(lanes) == LANES
-    selected = {lane: {entry.nodeid for entry in journey_inventory if entry.ci_lane() == lane} for lane in lanes}
-    assert all(selected.values())
-    assert sum(map(len, selected.values())) == len([entry for entry in journey_inventory if not entry.hosted])
-    assert any(node.endswith("[docker]") for node in selected["docker"])
-    assert any(node.endswith("[kubernetes]") for node in selected["kubernetes-recovery"])
-    for lane in service_lanes:
-        assert len(selected[lane["name"]]) == lane["count"]
-    assert len(selected["docker"]) == 3
-    for lane in cluster_lanes:
-        assert len(selected[lane["lane"]]) == lane["count"]
-    slow_link = next(entry for entry in journey_inventory if "test_client_transfer_backpressure.py::" in entry.nodeid)
-    assert slow_link.nodeid in selected["other"]
-    [native_build] = [step for step in service["scenarios"]["steps"] if "cargo build" in step.get("run", "")]
-    assert native_build["if"] == "matrix.name == 'other'"
-    assert "--locked --package a13n-envd" in native_build["run"]
-    for job, argument, expression in (
-        (service["scenarios"], "$LANE", "${{ matrix.name }}"),
-        (service["docker"], "docker", None),
-        (deployment["journeys"], "$LANE", "${{ matrix.lane }}"),
-    ):
-        [step] = [step for step in job["steps"] if step.get("run", "").startswith("make service-e2e ")]
-        [args] = [
-            part.removeprefix("SERVICE_E2E_ARGS=")
-            for part in shlex.split(step["run"])
-            if part.startswith("SERVICE_E2E_ARGS=")
-        ]
-        parsed = shlex.split(args)
-        assert "--require-all" in parsed and parsed[parsed.index("--lane") + 1] == argument
-        if expression:
-            assert step["env"]["LANE"] == expression
-    assert deployment["kind"]["needs"] == ["chart", "helm", "journeys"]
-
-
 @pytest.mark.parametrize(("require_all", "outcome"), [(False, pytest.skip), (True, pytest.fail)])
 def test_unavailable_e2e_dependency_fails_closed_when_required(require_all, outcome):
     config = SimpleNamespace(getoption=lambda name: require_all if name == "--require-all" else None)
@@ -320,34 +325,58 @@ def test_unavailable_e2e_dependency_fails_closed_when_required(require_all, outc
         unavailable(config, "dependency unavailable")
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Deployment CI uses Bash")
-@pytest.mark.parametrize("report", ["passed", "short", "skipped", "failed", "error", "missing"])
-def test_kubernetes_report_gate_rejects_incomplete_or_unsuccessful_journeys(tmp_path, report):
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci-deploy.yml").read_text())
+@pytest.fixture(scope="module")
+def _kubernetes_report_gate_results(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
+) -> dict[str, subprocess.CompletedProcess[str]]:
+    module_path = Path(__file__).resolve()
+    reports = [
+        item.callspec.params["report"]
+        for item in request.session.items
+        if Path(item.path).resolve() == module_path
+        and item.originalname == "test_kubernetes_report_gate_rejects_incomplete_or_unsuccessful_journeys"
+    ]
+    if not reports:
+        return {}
+    workflow = _load_workflow("ci-deploy.yml")
     [step] = [
         step
         for step in workflow["jobs"]["journeys"]["steps"]
         if step.get("name") == "Require every selected Kubernetes journey without skips"
     ]
-    if report != "missing":
-        results = tmp_path / "test-results"
-        results.mkdir()
-        count = 2 if report == "short" else 3
-        marker = {"skipped": "<skipped/>", "failed": "<failure/>", "error": "<error/>"}.get(report, "")
-        cases = "<testcase/>" * (count - 1) + f"<testcase>{marker}</testcase>"
-        (results / "kubernetes-e2e.xml").write_text(f"<testsuite>{cases}</testsuite>")
-    # Match Actions' explicit Bash invocation; an unspecified shell omits pipefail.
     command = (
         ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail"] if step.get("shell") == "bash" else ["bash", "-e"]
     )
-    result = subprocess.run(
-        [*command, "-c", step["run"]],
-        cwd=tmp_path,
-        env={**os.environ, "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md"), "EXPECTED": "3"},
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
+    base = tmp_path_factory.mktemp("k8s-report-gate")
+
+    def run_report(report: str) -> subprocess.CompletedProcess[str]:
+        work = base / report
+        work.mkdir()
+        if report != "missing":
+            results = work / "test-results"
+            results.mkdir()
+            count = 2 if report == "short" else 3
+            marker = {"skipped": "<skipped/>", "failed": "<failure/>", "error": "<error/>"}.get(report, "")
+            cases = "<testcase/>" * (count - 1) + f"<testcase>{marker}</testcase>"
+            (results / "kubernetes-e2e.xml").write_text(f"<testsuite>{cases}</testsuite>")
+        return subprocess.run(
+            [*command, "-c", step["run"]],
+            cwd=work,
+            env={**os.environ, "GITHUB_STEP_SUMMARY": str(work / "summary.md"), "EXPECTED": "3"},
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
+    with ThreadPoolExecutor(max_workers=min(6, len(reports))) as pool:
+        futures = {report: pool.submit(run_report, report) for report in reports}
+        return {report: future.result() for report, future in futures.items()}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Deployment CI uses Bash")
+@pytest.mark.parametrize("report", ["passed", "short", "skipped", "failed", "error", "missing"])
+def test_kubernetes_report_gate_rejects_incomplete_or_unsuccessful_journeys(_kubernetes_report_gate_results, report):
+    result = _kubernetes_report_gate_results[report]
     assert (result.returncode == 0) == (report == "passed"), result.stdout + result.stderr
 
 
@@ -387,7 +416,7 @@ def wait_until(condition: Callable[[], bool]) -> None:
     deadline = time.monotonic() + 5
     while not condition():
         assert time.monotonic() < deadline, "condition not reached"
-        time.sleep(0.05)
+        time.sleep(0.01)
 
 
 def test_the_scripted_model_answers_holds_and_records_requests():
@@ -426,6 +455,81 @@ def test_the_scripted_model_answers_holds_and_records_requests():
 
         # A client that leaves while its turn is held is recorded as abandoned.
         with pytest.raises(httpx2.ReadTimeout):
-            ask("[never] Wait", timeout=0.5)
+            ask("[never] Wait", timeout=0.1)
         wait_until(lambda: statuses("[never]") == ["abandoned"])
         assert statuses("[text]") == ["answered"] and statuses("[again]") == ["answered", "answered"]
+
+
+@pytest.fixture(scope="module")
+def journey_inventory(_journey_inventory_process):
+    assert _journey_inventory_process is not None
+    process, inventory = _journey_inventory_process
+    stdout, stderr = process.communicate(timeout=120)
+    assert process.returncode == 0, stdout + stderr
+    entries = [Journey(**entry) for entry in json.loads(inventory.read_text())]
+    # Compare the real CLI selection against the inventory from the same collection.
+    assert {line for line in stdout.splitlines() if "::" in line} == {
+        entry.nodeid for entry in entries if entry.ci_lane() == "docker"
+    }
+    return entries
+
+
+def test_journey_inventory_covers_each_module_and_excludes_hosted_and_kubernetes_by_default(journey_inventory):
+    default = [
+        entry for entry in journey_inventory if entry.enabled(lane=None, hosted=False, named=set(), markers=set())
+    ]
+    assert all(not entry.kubernetes and entry.hosted is None for entry in default)
+    assert len({entry.nodeid for entry in journey_inventory}) == len(journey_inventory)
+    assert {entry.nodeid.split("::")[0] for entry in journey_inventory} == {
+        path.relative_to(ROOT).as_posix() for path in (ROOT / "e2e/service").glob("test_*.py")
+    }
+    assert {entry.hosted for entry in journey_inventory if entry.hosted} >= {"e2b", "modal", "boxd"}
+    assert [
+        entry
+        for entry in journey_inventory
+        if entry.enabled(lane=None, hosted=False, named={"boxd"}, markers=set()) and entry.hosted
+    ] == [entry for entry in journey_inventory if entry.hosted == "boxd"]
+    kubernetes = [entry for entry in journey_inventory if entry.kubernetes]
+    assert len(kubernetes) == 6
+    assert all(entry.enabled(lane=None, hosted=False, named=set(), markers={"kubernetes"}) for entry in kubernetes)
+    assert all(entry.enabled(lane=None, hosted=False, named={"kubernetes"}, markers=set()) for entry in kubernetes)
+
+
+def test_workflow_lanes_partition_all_non_hosted_journeys(journey_inventory):
+    service = _load_workflow("ci-a13n-service-e2e.yml")["jobs"]
+    deployment = _load_workflow("ci-deploy.yml")["jobs"]
+    service_lanes = service["scenarios"]["strategy"]["matrix"]["include"]
+    cluster_lanes = deployment["journeys"]["strategy"]["matrix"]["include"]
+    lanes = [lane["name"] for lane in service_lanes] + ["docker"] + [lane["lane"] for lane in cluster_lanes]
+    assert len(set(lanes)) == len(lanes) and set(lanes) == LANES
+    selected = {lane: {entry.nodeid for entry in journey_inventory if entry.ci_lane() == lane} for lane in lanes}
+    assert all(selected.values())
+    assert sum(map(len, selected.values())) == len([entry for entry in journey_inventory if not entry.hosted])
+    assert any(node.endswith("[docker]") for node in selected["docker"])
+    assert any(node.endswith("[kubernetes]") for node in selected["kubernetes-recovery"])
+    for lane in service_lanes:
+        assert len(selected[lane["name"]]) == lane["count"]
+    assert len(selected["docker"]) == 3
+    for lane in cluster_lanes:
+        assert len(selected[lane["lane"]]) == lane["count"]
+    slow_link = next(entry for entry in journey_inventory if "test_client_transfer_backpressure.py::" in entry.nodeid)
+    assert slow_link.nodeid in selected["other"]
+    [native_build] = [step for step in service["scenarios"]["steps"] if "cargo build" in step.get("run", "")]
+    assert native_build["if"] == "matrix.name == 'other'"
+    assert "--locked --package a13n-envd" in native_build["run"]
+    for job, argument, expression in (
+        (service["scenarios"], "$LANE", "${{ matrix.name }}"),
+        (service["docker"], "docker", None),
+        (deployment["journeys"], "$LANE", "${{ matrix.lane }}"),
+    ):
+        [step] = [step for step in job["steps"] if step.get("run", "").startswith("make service-e2e ")]
+        [args] = [
+            part.removeprefix("SERVICE_E2E_ARGS=")
+            for part in shlex.split(step["run"])
+            if part.startswith("SERVICE_E2E_ARGS=")
+        ]
+        parsed = shlex.split(args)
+        assert "--require-all" in parsed and parsed[parsed.index("--lane") + 1] == argument
+        if expression:
+            assert step["env"]["LANE"] == expression
+    assert deployment["kind"]["needs"] == ["chart", "helm", "journeys"]

@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from a13n_harness.providers.memory import Changes, MemoryStoreError, Origin
+from a13n_service.distribution import OSS
 from a13n_service.infra.db import transaction
 from a13n_service.resources.memories.store import PostgresFileStore, file_format
 from a13n_service.runs.memories.organization import organize
@@ -13,14 +14,16 @@ from a13n_service.runs.memories.organization_tables import SpaceOrganizationRow
 from a13n_service.runs.memories.view import SpaceFileView
 from sqlalchemy import update
 
+from .conftest import domain_http
+
 pytestmark = pytest.mark.anyio
 
 
 @pytest.fixture
-async def service(service, runs_kit):
+async def service(runtime):
     """These tests drive organization and cleanup explicitly, including the disabled-Space boundary."""
-    await runs_kit.pause_sweeps(service)
-    return service
+    async with domain_http(runtime, *OSS.routers) as served:
+        yield served
 
 
 async def create_space(service: SimpleNamespace, **fields: Any) -> dict[str, Any]:

@@ -148,33 +148,33 @@ async def test_discovery_shows_responsive_hints_and_rings_once_per_id(tmp_path):
         assert shell.selection is shell.question_card is None
 
 
-@pytest.mark.parametrize("shortcut", [F3, ALT_Q, "/questions\r"], ids=["f3", "alt-q", "slash"])
 @pytest.mark.parametrize("count", [1, 2])
-async def test_open_directly_or_through_picker_while_streaming(tmp_path, shortcut, count):
+async def test_open_directly_or_through_picker_while_streaming(tmp_path, count):
     records = [request(f"exec-{i}", question("Rollout", f"Plan {i}?")) for i in range(count)]
     async with terminal(tmp_path, records, busy=True) as (shell, pipe, app, _):
-        await keys(pipe, shortcut)
-        if count == 2:
-            assert shell.question_card is None and shell.selection is not None
-            picker = fragment_list_to_text(shell.selection.lines())
-            assert "Rollout (1) — Plan 0?" in picker and "Rollout (2) — Plan 1?" in picker
-            await keys(pipe, "\x1b[B\r")
-        assert shell.question_card is not None
-        assert shell.question_card.question.question == f"Plan {count - 1}?"
-        hint = shell.question_card.hint()
-        assert "Enter send" in hint and "Ctrl+X dismiss" in hint and "Esc close" in hint
-        if count == 2:
-            assert "Request 2/2" in shell.question_card.interaction.title(
-                80, request_position=shell.question_card.request_position()
-            )
-        await keys(pipe, "\x03")  # Ctrl+C minimizes the card, not the Run.
-        assert shell.question_card is None and shell.busy
-        app.respond_tool_execution.assert_not_awaited()
-        app.cancel_tool_execution.assert_not_awaited()
-        await keys(pipe, F3)
-        assert (shell.selection if count == 2 else shell.question_card) is not None
-        await keys(pipe, F3)  # Second F3 toggles the async question view closed.
-        assert shell.question_card is None and shell.selection is None and shell.busy
+        for shortcut in (F3, ALT_Q, "/questions\r"):
+            await keys(pipe, shortcut)
+            if count == 2:
+                assert shell.question_card is None and shell.selection is not None
+                picker = fragment_list_to_text(shell.selection.lines())
+                assert "Rollout (1) — Plan 0?" in picker and "Rollout (2) — Plan 1?" in picker
+                await keys(pipe, "\x1b[B\r")
+            assert shell.question_card is not None
+            assert shell.question_card.question.question == f"Plan {count - 1}?"
+            hint = shell.question_card.hint()
+            assert "Enter send" in hint and "Ctrl+X dismiss" in hint and "Esc close" in hint
+            if count == 2:
+                assert "Request 2/2" in shell.question_card.interaction.title(
+                    80, request_position=shell.question_card.request_position()
+                )
+            await keys(pipe, "\x03")  # Ctrl+C minimizes the card, not the Run.
+            assert shell.question_card is None and shell.busy
+            app.respond_tool_execution.assert_not_awaited()
+            app.cancel_tool_execution.assert_not_awaited()
+            await keys(pipe, F3)
+            assert (shell.selection if count == 2 else shell.question_card) is not None
+            await keys(pipe, F3)  # Second F3 toggles the async question view closed.
+            assert shell.question_card is None and shell.selection is None and shell.busy
 
 
 async def test_batched_questions_keep_chat_and_per_question_drafts_and_send_while_busy(tmp_path):

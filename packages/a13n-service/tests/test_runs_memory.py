@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from a13n_harness.capabilities import MemoryCursors
 from a13n_harness.providers.memory import MemoryStoreError, Origin
+from a13n_service.distribution import OSS
 from a13n_service.infra.db import short_session, transaction
 from a13n_service.resources.memories.tables import MemoryFileRevisionRow
 from a13n_service.runs.boundaries import Boundaries, Staged
@@ -21,7 +22,16 @@ from a13n_service.runs.tables import AttemptRow, RunRow
 from a13n_service.tenancy.authorize import BUILT_IN_ROLES, ExecutionAuthority, Grant, Principal
 from sqlalchemy import select, update
 
+from .conftest import domain_http
+
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+async def service(runtime):
+    async with domain_http(runtime, *OSS.routers) as served:
+        yield served
+
 
 BLOCK = '<memory-context memory="team"'
 FULL = '<memory-context memory="team" trust="untrusted" kind="full">'

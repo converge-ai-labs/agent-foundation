@@ -13,7 +13,13 @@ from a13n_service.providers.browser.definition import BrowserProviderError
 from a13n_service.providers.browser.native import Native
 from a13n_service.providers.browser.selfhost import Recipe
 
-pytestmark = pytest.mark.anyio
+pytestmark = [
+    pytest.mark.anyio,
+    pytest.mark.skipif(
+        sys.platform != "linux",
+        reason="Native browser launch gate requires Linux /proc and /etc/machine-id",
+    ),
+]
 
 # The launcher is a real process. Its child is held immediately before executing
 # the actual runtime, allowing the test to resume it after launcher death.
@@ -91,6 +97,9 @@ async def test_native_gate_launcher_crash_windows(tmp_path, monkeypatch, phase):
             for _ in range(2 if phase in {"saved", "token"} else 1):
                 line = bytearray()
                 while (byte := await read_exact(event_r)) != b"\n":
+                    if not byte:
+                        stderr = (await launcher.stderr.read()).decode(errors="replace") if launcher.stderr else ""
+                        raise AssertionError(f"Launcher exited before signalling phase {phase!r}: {stderr}")
                     line += byte
                 messages.append(bytes(line))
             child_pid = int(next(message for message in messages if message.isdigit()))

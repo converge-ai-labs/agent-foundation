@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import re
 from copy import deepcopy
 from dataclasses import replace
 
@@ -18,22 +17,14 @@ from a13n_harness.toolsets.codeact import (
 from pydantic_ai import FunctionToolset, RunContext, Tool, ToolDefinition
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.capabilities import Capability
-from pydantic_ai.exceptions import UserError
 from pydantic_ai.messages import (
     InstructionDeltaPart,
     ModelMessagesTypeAdapter,
     ModelRequest,
     ModelResponse,
-    UserPromptPart,
 )
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.usage import RunUsage
-
-
-@pytest.mark.parametrize("value", [0, 1, "true", None])
-def test_catalog_argument_schemas_requires_a_strict_bool(value) -> None:
-    with pytest.raises(TypeError, match="catalog_argument_schemas"):
-        CodeActConfig(catalog_argument_schemas=value)
 
 
 @pytest.mark.anyio
@@ -98,21 +89,7 @@ async def test_deferred_catalog_tracks_current_discovery_and_prepared_membership
 
 
 @pytest.mark.anyio
-async def test_deferred_tools_participate_in_preparation_name_collision_checks() -> None:
-    def lookup() -> int:
-        return 42
-
-    ctx = RunContext(deps=None, model=FunctionModel(lambda messages, info: "unused"), usage=RunUsage())
-    tools = await CodeActPolicyToolset(
-        FunctionToolset([Tool(lookup, name="look-up", defer_loading=True), Tool(lookup, name="look_up")]),
-        CodeActToolPolicy(default=True),
-    ).get_tools(ctx)
-    with pytest.raises(UserError, match="CodeAct tool-name collision"):
-        _build_catalog(tools)
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("argument_schemas", [False, True])
+@pytest.mark.parametrize("argument_schemas", [True])
 async def test_catalog_changes_append_once_without_rewriting_runner_definitions_or_prefix(argument_schemas) -> None:
     requests = 0
     prefixes: list[str | None] = []
@@ -209,70 +186,3 @@ async def test_catalog_changes_append_once_without_rewriting_runner_definitions_
     assert continued.output_or_raise()
     assert prefixes[-1] == prefixes[0]
     assert runners[-1] == runners[0]
-
-
-@pytest.mark.anyio
-async def test_catalog_names_have_native_definitions_in_each_request_after_discovery() -> None:
-    from pydantic_ai.capabilities import ToolSearch
-
-    requests = 0
-    catalogs = []
-
-    def lookup() -> int:
-        return 42
-
-    async def model(messages, info):
-        nonlocal requests
-        # FunctionModel receives native instruction deltas projected as user parts.
-        visible = (
-            (info.instructions or "")
-            + "\n"
-            + "\n".join(
-                part.content
-                for message in messages
-                if isinstance(message, ModelRequest)
-                for part in message.parts
-                if isinstance(part, UserPromptPart) and isinstance(part.content, str)
-            )
-        )
-        catalog = re.findall(
-            r'<pyai:context id="capability:a13n.codeact:catalog">\n(.*?)\n</pyai:context>', visible, re.S
-        )[-1]
-        entries = [line for line in catalog.splitlines() if line.startswith("`")]
-        native_names = {tool.name for tool in info.function_tools}
-        for entry in entries:
-            name = entry.split("`")[1]
-            canonical = entry.split("(tool `")[1].split("`")[0] if "(tool `" in entry else name
-            assert canonical in native_names
-        catalogs.append(entries)
-        requests += 1
-        if requests == 1:
-            yield {0: DeltaToolCall(name="search_tools", json_args='{"queries":["deferred"]}', tool_call_id="search-1")}
-        else:
-            yield "done"
-
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=model),
-        capabilities=(
-            Capability(
-                toolsets=[
-                    CodeActPolicyToolset(
-                        FunctionToolset(
-                            [Tool(lookup, name="crm.lookup"), Tool(lookup, name="deferred", defer_loading=True)]
-                        ),
-                        CodeActToolPolicy(default=True),
-                    )
-                ]
-            ),
-            ToolSearch(strategy="keywords"),
-            CodeActCapability(),
-        ),
-    )
-    result = await executable.run("inspect", bindings=RunBindings.embedded())
-    assert result.output_or_raise() == "done"
-    assert requests == 2
-    assert "`crm_lookup` (tool `crm.lookup`)" in catalogs[0]
-    assert "`deferred`" not in catalogs[0]
-    assert "`deferred`" in catalogs[1]

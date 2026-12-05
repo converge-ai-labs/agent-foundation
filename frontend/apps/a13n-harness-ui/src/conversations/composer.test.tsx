@@ -990,28 +990,38 @@ it("does not preload skills for a new receipt while the submitted Skill text is 
 });
 
 it("automatically retries Skill completion while the Run prepares its catalog, without a preparation error banner", async () => {
-  let rejectCatalog!: (error: Error) => void;
-  const GET = vi
-    .fn()
-    .mockImplementationOnce(
-      () =>
-        new Promise<never>((_resolve, reject) => {
-          rejectCatalog = reject;
-        }),
-    )
-    .mockResolvedValueOnce({ data: reviewSkillCatalog });
-  const composer = renderSkillComposer(GET, {
-    state: "preparing",
-    receipt_id: "receipt-one",
-  });
-  composer.typeSkillTrigger();
-  await waitFor(() => expect(GET).toHaveBeenCalledOnce());
-  expect(completionStatus(composer.editor().state)).toBe("pending");
-  await act(async () => rejectCatalog(skillsPreparingError));
-
-  await screen.findByRole("option", { name: /Review/ }, { timeout: 2000 });
-  expect(GET).toHaveBeenCalledTimes(2);
-  expect(screen.queryByRole("alert")).toBeNull();
+  vi.useFakeTimers();
+  try {
+    let rejectCatalog!: (error: Error) => void;
+    const GET = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<never>((_resolve, reject) => {
+            rejectCatalog = reject;
+          }),
+      )
+      .mockResolvedValueOnce({ data: reviewSkillCatalog });
+    const composer = renderSkillComposer(GET, {
+      state: "preparing",
+      receipt_id: "receipt-one",
+    });
+    composer.typeSkillTrigger();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(150);
+    });
+    expect(GET).toHaveBeenCalledOnce();
+    expect(completionStatus(composer.editor().state)).toBe("pending");
+    await act(async () => {
+      rejectCatalog(skillsPreparingError);
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(screen.getByRole("option", { name: /Review/ })).toBeTruthy();
+    expect(GET).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it.each(["successful load", "cleared draft", "new receipt", "new thread"])(
@@ -1042,53 +1052,72 @@ it.each(["successful load", "cleared draft", "new receipt", "new thread"])(
 );
 
 it("automatically retries Skill steering while the catalog prepares", async () => {
-  const GET = vi
-    .fn()
-    .mockRejectedValueOnce(skillsPreparingError)
-    .mockResolvedValueOnce({ data: reviewSkillCatalog });
-  const POST = vi.fn().mockResolvedValue({
-    data: { receipt_id: "receipt-one", accepted: true },
-  });
-  renderSkillComposer(
-    GET,
-    {
-      state: "running",
-      receipt_id: "receipt-one",
-      available_actions: ["steer"],
-    },
-    POST,
-    "$review",
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Steer" }));
-  await waitFor(() => expect(POST).toHaveBeenCalledOnce(), { timeout: 2000 });
-  expect(GET).toHaveBeenCalledTimes(2);
-  expect(screen.queryByRole("alert")).toBeNull();
+  vi.useFakeTimers();
+  try {
+    const GET = vi
+      .fn()
+      .mockRejectedValueOnce(skillsPreparingError)
+      .mockResolvedValueOnce({ data: reviewSkillCatalog });
+    const POST = vi.fn().mockResolvedValue({
+      data: { receipt_id: "receipt-one", accepted: true },
+    });
+    renderSkillComposer(
+      GET,
+      {
+        state: "running",
+        receipt_id: "receipt-one",
+        available_actions: ["steer"],
+      },
+      POST,
+      "$review",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Steer" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(POST).toHaveBeenCalledOnce();
+    expect(GET).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("falls back cleanly when Skill preparation outlasts steering retries and recovers once ready", async () => {
-  const GET = vi.fn().mockRejectedValue(skillsPreparingError);
-  const POST = vi.fn();
-  const composer = renderSkillComposer(
-    GET,
-    {
-      state: "running",
-      receipt_id: "receipt-one",
-      available_actions: ["steer"],
-    },
-    POST,
-    "$review",
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Steer" }));
-  expect(
-    (await screen.findByRole("alert", {}, { timeout: 3000 })).textContent,
-  ).toBe("Skills are still preparing. Try again in a moment.");
-  expect(POST).not.toHaveBeenCalled();
-  expect(values(composer.draft.doc).prompt).toBe("$review");
+  vi.useFakeTimers();
+  try {
+    const GET = vi.fn().mockRejectedValue(skillsPreparingError);
+    const POST = vi.fn();
+    const composer = renderSkillComposer(
+      GET,
+      {
+        state: "running",
+        receipt_id: "receipt-one",
+        available_actions: ["steer"],
+      },
+      POST,
+      "$review",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Steer" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Skills are still preparing. Try again in a moment.",
+    );
+    expect(POST).not.toHaveBeenCalled();
+    expect(values(composer.draft.doc).prompt).toBe("$review");
 
-  GET.mockResolvedValue({ data: reviewSkillCatalog });
-  composer.typeSkillTrigger();
-  await screen.findByRole("option", { name: /Review/ });
-  expect(screen.queryByRole("alert")).toBeNull();
+    GET.mockResolvedValue({ data: reviewSkillCatalog });
+    composer.typeSkillTrigger();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(screen.getByRole("option", { name: /Review/ })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("does not submit after navigation cancels a pending skill catalog read", async () => {

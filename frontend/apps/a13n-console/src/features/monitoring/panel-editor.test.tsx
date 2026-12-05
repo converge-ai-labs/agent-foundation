@@ -180,7 +180,7 @@ it("defaults PromQL to an enabled query-capable source", async () => {
   );
   await waitFor(() => expect(state.GET).toHaveBeenCalled());
   await user.click(screen.getByRole("combobox", { name: "Query type" }));
-  await user.click(screen.getByRole("option", { name: "PromQL" }));
+  await user.click(await screen.findByRole("option", { name: "PromQL" }));
   await screen.findByLabelText("PromQL expression A", {}, { timeout: 5000 });
   expect(
     screen.getByRole("combobox", { name: "Data source" }).textContent,

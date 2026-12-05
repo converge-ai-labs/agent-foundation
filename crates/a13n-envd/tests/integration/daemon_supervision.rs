@@ -61,6 +61,9 @@ impl Fixture {
                 "A13N_ENVD_HTTP_CREDENTIAL_FILE",
                 self.root.path().join("credential"),
             )
+            .env("A13N_TEST_SUPERVISE_DELAYS_MS", "40,80,160")
+            .env("A13N_TEST_SUPERVISE_STOP_GRACE_MS", "150")
+            .env("A13N_TEST_RUNTIME_SHUTDOWN_MS", "100")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(
@@ -86,7 +89,10 @@ impl Fixture {
     #[cfg(unix)]
     fn start_installed(&self) -> (Running, std::path::PathBuf) {
         let installation = self.root.path().join("a13n-envd");
-        fs::copy(env!("CARGO_BIN_EXE_a13n-envd"), &installation).unwrap();
+        let binary = env!("CARGO_BIN_EXE_a13n-envd");
+        if fs::hard_link(binary, &installation).is_err() {
+            fs::copy(binary, &installation).unwrap();
+        }
         let template = self.command("supervise");
         let mut command = Command::new(&installation);
         command
@@ -150,7 +156,7 @@ impl Fixture {
                 "daemon not ready: {}",
                 self.log()
             );
-            sleep(Duration::from_millis(20));
+            sleep(Duration::from_millis(5));
         }
     }
 
@@ -214,7 +220,7 @@ impl Fixture {
                 Instant::now() < deadline,
                 "payload did not start: {response}"
             );
-            sleep(Duration::from_millis(20));
+            sleep(Duration::from_millis(5));
         }
     }
 
@@ -316,7 +322,7 @@ fn assert_exited(pid: u32) {
             return;
         }
         assert!(Instant::now() < deadline, "process {pid} survived");
-        sleep(Duration::from_millis(20));
+        sleep(Duration::from_millis(5));
     }
 }
 
@@ -372,7 +378,7 @@ fn startup_failures_exhaust_three_lifetime_replacements_with_backoff() {
     let started = Instant::now();
     let mut supervisor = fixture.start("supervise");
     assert!(!supervisor.wait(Duration::from_secs(15)).success());
-    assert!(started.elapsed() >= Duration::from_secs(7));
+    assert!(started.elapsed() >= Duration::from_millis(280));
     assert_eq!(fixture.daemon_pids().len(), 4, "{}", fixture.log());
     assert!(fixture.log().contains("replacement budget exhausted"));
     assert!(!fixture.log().contains("native-supervision-test-credential"));
@@ -382,7 +388,9 @@ fn startup_failures_exhaust_three_lifetime_replacements_with_backoff() {
 fn operator_stop_during_backoff_does_not_restart() {
     let fixture = Fixture::new();
     fs::remove_file(fixture.root.path().join("credential")).unwrap();
-    let mut supervisor = fixture.start("supervise");
+    let mut command = fixture.command("supervise");
+    command.env("A13N_TEST_SUPERVISE_DELAYS_MS", "5000,5000,5000");
+    let mut supervisor = Running(command.spawn().unwrap());
     fixture.wait_for_log("replacement 1/3");
     stop(supervisor.0.id());
     assert!(
@@ -452,7 +460,7 @@ fn operator_stop_escalates_within_the_desktop_launchers_deadline() {
         "{}",
         fixture.log()
     );
-    assert!(started.elapsed() >= Duration::from_secs(3));
+    assert!(started.elapsed() >= Duration::from_millis(140));
     assert_exited(payload);
     assert_exited(pid);
     assert_eq!(fixture.daemon_pids().len(), 1);
@@ -644,57 +652,66 @@ fn restart_executes_the_atomically_replaced_installation_path() {
 #[test]
 fn version_selected_restart_checks_the_actual_child_after_drain() {
     use std::os::unix::fs::PermissionsExt;
-    for replace_during_drain in [false, true] {
-        let fixture = Fixture::new();
-        let (mut supervisor, installation) = fixture.start_installed();
-        fixture.descriptor(None);
-        let daemon = fixture.daemon_pids()[0];
-        let paused = PausedProcess::new(daemon as i32);
-        let candidate = fixture.root.path().join("candidate");
-        // A successful --version probe cannot establish the identity of the
-        // later child, whether a wrapper lies or installation changes in drain.
-        fs::write(&candidate, format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'a13n-envd 9999.0.0'; exit 0; fi\nexec '{}' \"$@\"\n", env!("CARGO_BIN_EXE_a13n-envd"))).unwrap();
-        fs::set_permissions(&candidate, fs::Permissions::from_mode(0o755)).unwrap();
-        fs::rename(&candidate, &installation).unwrap();
-        let error_path = fixture.root.path().join("restart-error");
-        let mut restart = Running(
-            fixture
-                .command("restart")
-                .args(["--version", "9999.0.0"])
-                .stderr(fs::File::create(&error_path).unwrap())
-                .spawn()
-                .unwrap(),
-        );
-        fixture.wait_for_log("explicit restart accepted");
-        if replace_during_drain {
-            fs::copy(env!("CARGO_BIN_EXE_a13n-envd"), &candidate).unwrap();
-            fs::rename(&candidate, &installation).unwrap();
+    std::thread::scope(|scope| {
+        for replace_during_drain in [false, true] {
+            scope.spawn(move || {
+                let fixture = Fixture::new();
+                let (mut supervisor, installation) = fixture.start_installed();
+                fixture.descriptor(None);
+                let daemon = fixture.daemon_pids()[0];
+                let paused = PausedProcess::new(daemon as i32);
+                let candidate = fixture.root.path().join("candidate");
+                // A successful --version probe cannot establish the identity of the
+                // later child, whether a wrapper lies or installation changes in drain.
+                fs::write(&candidate, format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'a13n-envd 9999.0.0'; exit 0; fi\nexec '{}' \"$@\"\n", env!("CARGO_BIN_EXE_a13n-envd"))).unwrap();
+                fs::set_permissions(&candidate, fs::Permissions::from_mode(0o755)).unwrap();
+                fs::rename(&candidate, &installation).unwrap();
+                let error_path = fixture.root.path().join("restart-error");
+                let mut restart = Running(
+                    fixture
+                        .command("restart")
+                        .args(["--version", "9999.0.0"])
+                        .stderr(fs::File::create(&error_path).unwrap())
+                        .spawn()
+                        .unwrap(),
+                );
+                fixture.wait_for_log("explicit restart accepted");
+                if replace_during_drain {
+                    let binary = env!("CARGO_BIN_EXE_a13n-envd");
+                    if fs::hard_link(binary, &candidate).is_err() {
+                        fs::copy(binary, &candidate).unwrap();
+                    }
+                    fs::rename(&candidate, &installation).unwrap();
+                }
+                drop(paused);
+                assert!(!restart.wait(Duration::from_secs(10)).success());
+                assert!(
+                    fs::read_to_string(error_path)
+                        .unwrap()
+                        .contains("launched daemon does not match requested version")
+                );
+                assert!(
+                    !supervisor.wait(Duration::from_secs(5)).success(),
+                    "{}",
+                    fixture.log()
+                );
+                assert_eq!(fixture.daemon_pids().len(), 2);
+                assert!(std::net::TcpStream::connect(fixture.address).is_err());
+                for pid in fixture.daemon_pids() {
+                    assert_exited(pid);
+                }
+            });
         }
-        drop(paused);
-        assert!(!restart.wait(Duration::from_secs(10)).success());
-        assert!(
-            fs::read_to_string(error_path)
-                .unwrap()
-                .contains("launched daemon does not match requested version")
-        );
-        assert!(
-            !supervisor.wait(Duration::from_secs(5)).success(),
-            "{}",
-            fixture.log()
-        );
-        assert_eq!(fixture.daemon_pids().len(), 2);
-        assert!(std::net::TcpStream::connect(fixture.address).is_err());
-        for pid in fixture.daemon_pids() {
-            assert_exited(pid);
-        }
-    }
+    });
 }
 
 #[cfg(unix)]
 #[test]
 fn operator_stop_during_restart_drain_prevents_replacement() {
     let fixture = Fixture::new();
-    let mut supervisor = fixture.start("supervise");
+    let mut command = fixture.command("supervise");
+    command.env("A13N_TEST_SUPERVISE_STOP_GRACE_MS", "600");
+    let mut supervisor = Running(command.spawn().unwrap());
     fixture.descriptor(None);
     let daemon = fixture.daemon_pids()[0];
     assert_eq!(unsafe { libc::kill(daemon as i32, libc::SIGSTOP) }, 0);
@@ -702,7 +719,7 @@ fn operator_stop_during_restart_drain_prevents_replacement() {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !fixture.log().contains("explicit restart accepted") {
         assert!(Instant::now() < deadline, "{}", fixture.log());
-        sleep(Duration::from_millis(20));
+        sleep(Duration::from_millis(5));
     }
     stop(supervisor.0.id());
     assert!(

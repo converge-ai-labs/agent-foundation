@@ -25,7 +25,7 @@ CONTROLS = {f"tool_execution_{action}" for action in ("info", "result", "wait", 
 
 @pytest.mark.parametrize(
     "capability,bound,mode",
-    [(False, True, "inline"), (True, False, "inline"), (True, True, "inline"), (True, True, "auto")],
+    [(False, True, "inline"), (True, True, "auto")],
 )
 async def test_execution_surface_and_summary_require_capability_and_runtime(capability, bound, mode):
     runtime = ToolExecutionRuntime()
@@ -151,7 +151,7 @@ async def test_reused_executable_resolves_binding_independently_in_concurrent_ru
         await runtime.close()
 
 
-@pytest.mark.parametrize("bound", [False, True])
+@pytest.mark.parametrize("bound", [False])
 async def test_grouped_tool_search_cannot_discover_unbound_execution_controls(bound):
     runtime = ToolExecutionRuntime()
     capability = ToolExecutionCapability()

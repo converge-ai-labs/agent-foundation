@@ -57,13 +57,19 @@ test("starts with a requested unit and uses the keyboard to reinterpret a filled
   const picker = screen.getByRole("combobox", { name: "Delay measure" });
   expect(picker.textContent).toBe("min");
   expect(wire()).toBe("unset");
-  await user.type(amount(), "2");
+  fireEvent.input(amount(), { target: { value: "2" } });
   expect(wire()).toBe("120");
   picker.focus();
   await user.keyboard("{ArrowDown}");
-  const seconds = await screen.findByRole("option", { name: "Seconds" });
+  const seconds = await screen.findByRole(
+    "option",
+    { name: "Seconds" },
+    { interval: 5 },
+  );
   await user.keyboard("{Home}");
-  await waitFor(() => expect(document.activeElement).toBe(seconds));
+  await waitFor(() => expect(document.activeElement).toBe(seconds), {
+    interval: 5,
+  });
   await user.keyboard("{Enter}");
   expect(amount().value).toBe("2");
   expect(wire()).toBe("2");
@@ -74,7 +80,9 @@ test("changes an inherited placeholder's unit without committing a wire value", 
   render(<Duration defaultValue={120} />);
   expect(amount().placeholder).toBe("2");
   await user.click(screen.getByRole("combobox", { name: "Delay unit" }));
-  await user.click(await screen.findByRole("option", { name: "Seconds" }));
+  await user.click(
+    await screen.findByRole("option", { name: "Seconds" }, { interval: 5 }),
+  );
   expect(amount().placeholder).toBe("120");
   expect(amount().value).toBe("");
   expect(wire()).toBe("unset");

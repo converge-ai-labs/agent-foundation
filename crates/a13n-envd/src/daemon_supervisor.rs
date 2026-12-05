@@ -15,6 +15,30 @@ const RESTART_DELAYS: [Duration; 3] = [
 const STOP_GRACE: Duration = Duration::from_secs(3);
 const KILL_GRACE: Duration = Duration::from_secs(1);
 
+fn restart_delays() -> [Duration; 3] {
+    #[cfg(debug_assertions)]
+    if let Ok(raw) = std::env::var("A13N_TEST_SUPERVISE_DELAYS_MS") {
+        let parsed: Vec<Duration> = raw
+            .split(',')
+            .filter_map(|part| part.trim().parse::<u64>().ok().map(Duration::from_millis))
+            .collect();
+        if let Ok(delays) = <[Duration; 3]>::try_from(parsed) {
+            return delays;
+        }
+    }
+    RESTART_DELAYS
+}
+
+fn stop_grace() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Ok(raw) = std::env::var("A13N_TEST_SUPERVISE_STOP_GRACE_MS")
+        && let Ok(ms) = raw.trim().parse::<u64>()
+    {
+        return Duration::from_millis(ms);
+    }
+    STOP_GRACE
+}
+
 pub(crate) const HELP: &str = "\
 Run one foreground daemon:
   a13n-envd daemon [daemon options]
@@ -55,6 +79,8 @@ async fn supervise(arguments: &[OsString]) -> io::Result<()> {
     let executable = std::env::current_exe()?;
     let control = crate::daemon_control::Control::bind().await?;
     let mut replacements = 0;
+    let delays = restart_delays();
+    let grace = stop_grace();
     let mut acknowledgement: Option<(tokio::net::TcpStream, Option<String>)> = None;
     loop {
         let mut command = Command::new(&executable);
@@ -153,7 +179,7 @@ async fn supervise(arguments: &[OsString]) -> io::Result<()> {
             // including Windows processes launched without an attached console.
             drop(lifetime);
             if !crashed {
-                let _ = timeout(STOP_GRACE, child.wait()).await;
+                let _ = timeout(grace, child.wait()).await;
             }
             #[cfg(windows)]
             job.terminate_and_wait(KILL_GRACE).await?;
@@ -169,7 +195,7 @@ async fn supervise(arguments: &[OsString]) -> io::Result<()> {
             #[cfg(unix)]
             {
                 eprintln!("a13n-envd supervise: waiting for daemon descendants");
-                wait_group(pid).await?;
+                wait_group(pid, STOP_GRACE).await?;
             }
             Ok::<_, io::Error>(())
         };
@@ -192,7 +218,7 @@ async fn supervise(arguments: &[OsString]) -> io::Result<()> {
             Action::Crash => {}
             Action::Refuse(error) => return Err(error),
         }
-        let Some(delay) = RESTART_DELAYS.get(replacements) else {
+        let Some(delay) = delays.get(replacements) else {
             return Err(io::Error::other("daemon replacement budget exhausted"));
         };
         replacements += 1;
@@ -263,9 +289,9 @@ pub(crate) fn authorize_child() -> io::Result<()> {
 }
 
 #[cfg(unix)]
-async fn wait_group(pid: u32) -> io::Result<()> {
+async fn wait_group(pid: u32, grace: Duration) -> io::Result<()> {
     let group = -(pid as i32);
-    timeout(STOP_GRACE, async {
+    timeout(grace, async {
         loop {
             #[cfg(target_os = "linux")]
             // The daemon has been awaited. Only its adopted descendants remain.
@@ -278,11 +304,30 @@ async fn wait_group(pid: u32) -> io::Result<()> {
                     Err(error)
                 };
             }
-            sleep(Duration::from_millis(10)).await;
+            sleep(Duration::from_millis(5)).await;
         }
     })
     .await
     .map_err(|_| {
         io::Error::other("daemon descendants did not finish cleanup; replacement refused")
     })?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_supervision_timing_constants_match_contract() {
+        assert_eq!(
+            RESTART_DELAYS,
+            [
+                Duration::from_secs(1),
+                Duration::from_secs(2),
+                Duration::from_secs(4)
+            ]
+        );
+        assert_eq!(STOP_GRACE, Duration::from_secs(3));
+        assert_eq!(KILL_GRACE, Duration::from_secs(1));
+    }
 }

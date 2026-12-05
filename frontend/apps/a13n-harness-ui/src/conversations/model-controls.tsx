@@ -12,30 +12,18 @@ import { FastPicker } from "./fast-picker";
 import { SpeedIndicator } from "./speed-indicator";
 import { selectedSpeedState, speedLabel } from "./speed-label";
 import { isCodexRoute } from "../model-route";
+import {
+  modelControlRequest,
+  type ModelControlValues,
+} from "./model-control-request";
 import styles from "./composer-settings.module.css";
 
-export type ModelControlValues = Pick<
-  Schema<"SubmitRequest">,
-  "thinking" | "fast" | "reasoning_mode"
->;
+export { modelControlRequest, type ModelControlValues };
 
 export type ModelControlProps = {
   controls: ModelControlValues;
   onControlsChange: (value: ModelControlValues) => void;
 };
-
-/** Copy before asynchronous preparation; null means inherit, false is explicit. */
-export function modelControlRequest(
-  values: ModelControlValues,
-  route?: string,
-): ModelControlValues {
-  return Object.fromEntries(
-    Object.entries(values).filter(
-      ([key, value]) =>
-        value != null && (key !== "reasoning_mode" || !isCodexRoute(route)),
-    ),
-  );
-}
 
 /** Direct controls share the backend's capability catalog. */
 export function ModelControlPanel({

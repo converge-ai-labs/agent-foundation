@@ -99,12 +99,36 @@ def test_cleanup_is_project_scoped_on_every_exit(monkeypatch, tmp_path, case, co
     assert "only-for-child" not in json.dumps(record)
 
 
-def test_subprocess_timeout_reaps_child(tmp_path):
+def test_subprocess_timeout_reaps_child(tmp_path, monkeypatch):
+    import os
+    import time
+
     pid_path = tmp_path / "pid"
-    program = "import os, pathlib, sys, time; pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(60)"
+    if os.name == "posix":
+        command = ["/bin/sh", "-c", 'printf "%s" "$$" > "$1"; exec sleep 60', "sh", str(pid_path)]
+    else:
+        program = (
+            "import os, pathlib, sys, time; pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(60)"
+        )
+        command = [sys.executable, "-c", program, str(pid_path)]
+
+    real_popen = subprocess.Popen
+
+    def synchronized_popen(*args, **kwargs):
+        child = real_popen(*args, **kwargs)
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if pid_path.exists() and pid_path.read_text().strip().isdigit():
+                break
+            time.sleep(0.005)
+        return child
+
+    monkeypatch.setattr(runner.subprocess, "Popen", synchronized_popen)
     with pytest.raises(subprocess.TimeoutExpired):
-        runner.process([sys.executable, "-c", program, str(pid_path)], timeout=0.5)
-    assert not Path(f"/proc/{pid_path.read_text()}").exists()
+        runner.process(command, timeout=0.05)
+    pid = pid_path.read_text().strip()
+    assert pid.isdigit()
+    assert not Path(f"/proc/{pid}").exists()
 
 
 def test_image_and_source_are_mutually_exclusive():

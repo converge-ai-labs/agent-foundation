@@ -301,7 +301,14 @@ async def test_human_control_allows_real_files_shell_and_new_codeact_scripts(
                 replacement if item.type == "e2b" else item for item in service.runtime.registry.environments.values()
             ),
         )
-        service.runtime = replace(service.runtime, registry=registry)
+        fast_settings = service.runtime.settings.model_copy(
+            update={
+                "tool_executions": service.runtime.settings.tool_executions.model_copy(
+                    update={"foreground_wait_seconds": 0.1}
+                )
+            }
+        )
+        service.runtime = replace(service.runtime, registry=registry, settings=fast_settings)
         service.app.state.runtime = service.runtime
         monkeypatch.setattr(support.FakeExecution, "execution_id", property(lambda self: "desktop-local-facets"))
         monkeypatch.setattr(

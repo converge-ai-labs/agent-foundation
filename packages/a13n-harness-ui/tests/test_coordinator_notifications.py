@@ -136,16 +136,11 @@ async def test_worker_completion_runs_or_steers_lead_and_notifies_only_for_lead(
         assert len(notice_parts) == 1 and notice_parts[0].metadata.display is False
 
 
-@pytest.mark.parametrize("case", ["mode_off", "other_project", "archived"])
 async def test_terminal_notice_respects_project_and_current_host_state(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = coordinator_configuration(tmp_path)
     settings = _settings(tmp_path / "data").model_copy(update={"pricing_auto_update": False})
-    async with open_harness_ui_app(settings, configuration_path=root, host_mode="webui") as app:
-        lead = await create_coordinator(app, "project-main")
-        if case == "mode_off":
-            await app.set_auto_followup(lead.thread_id, False)
     calls = []
 
     async def resolve(self, context, model_id):
@@ -156,73 +151,54 @@ async def test_terminal_notice_respects_project_and_current_host_state(
         return FunctionModel(stream_function=model)
 
     monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
-    async with open_harness_ui_app(
-        settings, configuration_path=root, host_mode="local" if case == "terminal" else "webui", instrumentation=None
-    ) as app:
-        project_id = "project-other" if case == "other_project" else None if case == "no_project" else "project-main"
-        worker = await app.create_thread(
-            defaults=NewThreadDefaults(project_id=project_id),
-            coordinator_thread_id=lead.thread_id if project_id == "project-main" and case != "independent" else None,
-        )
-        if case == "archived":
-            await app.update_thread_metadata(
-                thread_id=lead.thread_id,
-                mutation=ThreadMetadataMutation.model_validate(
-                    {
-                        "expected_version": lead.metadata_version,
-                        "patch": {"archived": True},
-                    }
-                ),
-            )
-        settled = Event()
+    async with open_harness_ui_app(settings, configuration_path=root, host_mode="webui", instrumentation=None) as app:
         original = app._root_runs._on_settled
-        if original is not None:
-
-            async def observe(project_id, operation):
-                try:
-                    await original(project_id, operation)
-                finally:
-                    settled.set()
-
-            app._root_runs._on_settled = observe
-        with fail_after(15):
-            receipt = await app._root_runs.submit_prompt(thread_id=worker.thread_id, prompt="Work")
-            assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+        for case in ("mode_off", "other_project", "archived"):
+            calls.clear()
+            lead = await create_coordinator(app, "project-main")
+            if case == "mode_off":
+                await app.set_auto_followup(lead.thread_id, False)
+            project_id = "project-other" if case == "other_project" else "project-main"
+            worker = await app.create_thread(
+                defaults=NewThreadDefaults(project_id=project_id),
+                coordinator_thread_id=lead.thread_id if project_id == "project-main" else None,
+            )
+            if case == "archived":
+                await app.update_thread_metadata(
+                    thread_id=lead.thread_id,
+                    mutation=ThreadMetadataMutation.model_validate(
+                        {
+                            "expected_version": lead.metadata_version,
+                            "patch": {"archived": True},
+                        }
+                    ),
+                )
+            settled = Event()
             if original is not None:
-                await settled.wait()
-        if case == "owned_worker":
+
+                async def observe(project_id, operation, _settled=settled):
+                    try:
+                        await original(project_id, operation)
+                    finally:
+                        _settled.set()
+
+                app._root_runs._on_settled = observe
             with fail_after(15):
-                operation = await app._root_runs.active(lead.thread_id)
-                if operation is not None:
-                    await app.wait_root_operation(operation.receipt.receipt_id)
-            assert calls == [worker.thread_id, lead.thread_id]
-        else:
+                receipt = await app._root_runs.submit_prompt(thread_id=worker.thread_id, prompt="Work")
+                assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+                if original is not None:
+                    await settled.wait()
             assert calls == [worker.thread_id]
 
 
-@pytest.mark.parametrize(
-    "scenario", ["quiet", "steering", "second_worker", "blocker", "intermediate_text", "interrupted_text"]
-)
 async def test_coordinator_reconciles_worker_settlement_without_repeating_report(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = coordinator_configuration(tmp_path)
-    lead_id = ""
-    worker_id = ""
-    second_id = ""
-    lead_calls = 0
-    finishing, release, second_settled = Event(), Event(), Event()
     prior_reply = "I shared the passing test results."
     blocker = "Worker discovered missing credentials."
     intermediate = "I published the release notes."
     answer = "The failing test was fixed."
-    expected_text = {
-        "steering": answer,
-        "blocker": blocker,
-        "intermediate_text": intermediate,
-        "interrupted_text": intermediate,
-    }.get(scenario)
-    output_expected = expected_text if scenario in {"steering", "blocker"} else None
     notices: list[RootOperationNotice] = []
     pushed: list[RootOperationNotice] = []
     original_publish = HarnessUiSummaryHub.publish
@@ -241,14 +217,17 @@ async def test_coordinator_reconciles_worker_settlement_without_repeating_report
     def tool(name: str, call_id: str, **arguments: str):
         return {0: DeltaToolCall(name=name, json_args=json.dumps(arguments), tool_call_id=call_id)}
 
+    state: dict[str, object] = {}
+
     async def resolve(self, context, model_id):
         async def model(messages, info):
-            nonlocal lead_calls
+            scenario = state["scenario"]
             assert {item.name for item in info.output_tools} == {"finish_silently"}
-            if context.deps.thread_id != lead_id:
+            if context.deps.thread_id != state["lead_id"]:
                 yield blocker if scenario == "blocker" else "Tests passed."
                 return
-            lead_calls += 1
+            state["lead_calls"] = int(state["lead_calls"]) + 1  # type: ignore[arg-type]
+            lead_calls = state["lead_calls"]
             latest = str(messages[-1])
             if lead_calls == 1:
                 assert "Tests passed; here is my report." in latest
@@ -258,11 +237,11 @@ async def test_coordinator_reconciles_worker_settlement_without_repeating_report
                 assert "Host notification:" in latest and "call finish_silently" in latest
                 if scenario == "intermediate_text":
                     yield intermediate
-                yield tool("get_thread", "inspect-first", thread_id=worker_id)
+                yield tool("get_thread", "inspect-first", thread_id=str(state["worker_id"]))
             elif lead_calls == 3:
                 assert "get_thread" in latest
                 assert (blocker if scenario == "blocker" else "Tests passed.") in latest
-                finishing.set()
+                state["finishing"].set()  # type: ignore[attr-defined]
                 if scenario == "blocker":
                     yield blocker
                 elif scenario == "interrupted_text":
@@ -271,7 +250,7 @@ async def test_coordinator_reconciles_worker_settlement_without_repeating_report
                     raise httpx2.ReadError("recoverable provider interruption")
                 else:
                     if scenario in {"steering", "second_worker"}:
-                        await release.wait()
+                        await state["release"].wait()  # type: ignore[attr-defined]
                     yield tool("finish_silently", "finish-first")
             elif lead_calls == 4 and scenario == "interrupted_text":
                 yield tool("finish_silently", "finish-first")
@@ -281,8 +260,12 @@ async def test_coordinator_reconciles_worker_settlement_without_repeating_report
                     assert "What changed?" in latest
                     yield answer
                 else:
-                    assert scenario == "second_worker" and second_id in latest and "Host notification:" in latest
-                    yield tool("get_thread", "inspect-second", thread_id=second_id)
+                    assert (
+                        scenario == "second_worker"
+                        and str(state["second_id"]) in latest
+                        and "Host notification:" in latest
+                    )
+                    yield tool("get_thread", "inspect-second", thread_id=str(state["second_id"]))
             else:
                 assert lead_calls == 5 and scenario == "second_worker" and "Tests passed." in latest
                 yield tool("finish_silently", "finish-both")
@@ -294,79 +277,104 @@ async def test_coordinator_reconciles_worker_settlement_without_repeating_report
     monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
     settings = _settings(tmp_path / "data").model_copy(update={"pricing_auto_update": False})
     async with open_harness_ui_app(settings, configuration_path=root, host_mode="webui", instrumentation=None) as app:
-        lead_id = (await create_coordinator(app, "project-main")).thread_id
-        defaults = NewThreadDefaults(project_id="project-main")
-        worker_id = (await app.create_thread(defaults=defaults, coordinator_thread_id=lead_id)).thread_id
-        if scenario == "second_worker":
-            second_id = (await app.create_thread(defaults=defaults, coordinator_thread_id=lead_id)).thread_id
-            original_settled = app._root_runs._on_settled
-            assert original_settled is not None
+        original_settled = app._root_runs._on_settled
+        assert original_settled is not None
+        for scenario in ("quiet", "steering", "second_worker", "blocker", "intermediate_text", "interrupted_text"):
+            notices.clear()
+            pushed.clear()
+            finishing, release, second_settled = Event(), Event(), Event()
+            expected_text = {
+                "steering": answer,
+                "blocker": blocker,
+                "intermediate_text": intermediate,
+                "interrupted_text": intermediate,
+            }.get(scenario)
+            output_expected = expected_text if scenario in {"steering", "blocker"} else None
+            lead_id = (await create_coordinator(app, "project-main")).thread_id
+            defaults = NewThreadDefaults(project_id="project-main")
+            worker_id = (await app.create_thread(defaults=defaults, coordinator_thread_id=lead_id)).thread_id
+            second_id = ""
+            if scenario == "second_worker":
+                second_id = (await app.create_thread(defaults=defaults, coordinator_thread_id=lead_id)).thread_id
 
-            async def observe_settled(project_id, operation):
-                await original_settled(project_id, operation)
-                if operation.receipt.thread_id == second_id:
-                    second_settled.set()
+                async def observe_settled(project_id, operation, _second_id=second_id, _second_settled=second_settled):
+                    await original_settled(project_id, operation)
+                    if operation.receipt.thread_id == _second_id:
+                        _second_settled.set()
 
-            app._root_runs._on_settled = observe_settled
-
-        with fail_after(15):
-            report = await controller(app).send_thread_message(
-                source_thread_id=worker_id, thread_id=lead_id, message="Tests passed; here is my report."
+                app._root_runs._on_settled = observe_settled
+            else:
+                app._root_runs._on_settled = original_settled
+            state.update(
+                scenario=scenario,
+                lead_id=lead_id,
+                worker_id=worker_id,
+                second_id=second_id,
+                lead_calls=0,
+                finishing=finishing,
+                release=release,
             )
-            initial = await app.wait_root_operation(report["receipt"]["receipt_id"])
-            assert initial.status is RootOperationStatus.completed
-            before = (await app.get_thread(lead_id)).thread
-            assert before.unread and before.completion is not None
-            await app.acknowledge_threads_read(
-                ThreadReadAcknowledgement(
-                    threads=(
-                        ThreadReadReceipt(
-                            thread_id=lead_id,
-                            completion_version=before.completion.version,
-                            read_state_version=before.read_state_version,
-                        ),
+
+            with fail_after(15):
+                report = await controller(app).send_thread_message(
+                    source_thread_id=worker_id, thread_id=lead_id, message="Tests passed; here is my report."
+                )
+                initial = await app.wait_root_operation(report["receipt"]["receipt_id"])
+                assert initial.status is RootOperationStatus.completed
+                before = (await app.get_thread(lead_id)).thread
+                assert before.unread and before.completion is not None
+                await app.acknowledge_threads_read(
+                    ThreadReadAcknowledgement(
+                        threads=(
+                            ThreadReadReceipt(
+                                thread_id=lead_id,
+                                completion_version=before.completion.version,
+                                read_state_version=before.read_state_version,
+                            ),
+                        )
                     )
                 )
-            )
-            first_receipt = await app._root_runs.submit_prompt(thread_id=worker_id, prompt="Finish work")
-            assert (await app.wait_root_operation(first_receipt.receipt_id)).status is RootOperationStatus.completed
-            await finishing.wait()
-            target = await app._root_runs.active(lead_id) or await app._root_runs.latest(lead_id)
-            assert target is not None and target.receipt.receipt_id != initial.receipt.receipt_id
-            try:
-                if scenario == "steering":
-                    delivery = await app._root_runs.steer(receipt_id=target.receipt.receipt_id, message="What changed?")
-                    assert delivery.accepted
-                elif scenario == "second_worker":
-                    second_receipt = await app._root_runs.submit_prompt(
-                        thread_id=second_id, prompt="Finish concurrently"
-                    )
-                    assert (
-                        await app.wait_root_operation(second_receipt.receipt_id)
-                    ).status is RootOperationStatus.completed
-                    await second_settled.wait()
-            finally:
-                release.set()
-            settled = await app.wait_root_operation(target.receipt.receipt_id)
+                first_receipt = await app._root_runs.submit_prompt(thread_id=worker_id, prompt="Finish work")
+                assert (await app.wait_root_operation(first_receipt.receipt_id)).status is RootOperationStatus.completed
+                await finishing.wait()
+                target = await app._root_runs.active(lead_id) or await app._root_runs.latest(lead_id)
+                assert target is not None and target.receipt.receipt_id != initial.receipt.receipt_id
+                try:
+                    if scenario == "steering":
+                        delivery = await app._root_runs.steer(
+                            receipt_id=target.receipt.receipt_id, message="What changed?"
+                        )
+                        assert delivery.accepted
+                    elif scenario == "second_worker":
+                        second_receipt = await app._root_runs.submit_prompt(
+                            thread_id=second_id, prompt="Finish concurrently"
+                        )
+                        assert (
+                            await app.wait_root_operation(second_receipt.receipt_id)
+                        ).status is RootOperationStatus.completed
+                        await second_settled.wait()
+                finally:
+                    release.set()
+                settled = await app.wait_root_operation(target.receipt.receipt_id)
 
-        assert settled.status is RootOperationStatus.completed
-        assert settled.outcome is not None and settled.outcome.execution.output == output_expected
-        assert lead_calls == {"steering": 4, "second_worker": 5, "interrupted_text": 4}.get(scenario, 3)
-        after = (await app.get_thread(lead_id)).thread
-        assert after.unread == (expected_text is not None)
-        assert after.completion is not None
-        assert after.completion.version == before.completion.version + int(expected_text is not None)
-        terminal_notices = [notice for notice in notices if notice.receipt_id == settled.receipt.receipt_id]
-        assert terminal_notices == [notice for notice in pushed if notice.receipt_id == settled.receipt.receipt_id]
-        assert [notice.brief for notice in terminal_notices] == ([expected_text] if expected_text else [])
-        history = await app.get_thread_transcript(thread_id=lead_id)
-        parts = [part for entry in history.entries for part in entry.parts]
-        assert [part.text for part in parts if part.kind == "assistant"] == [prior_reply] + (
-            [expected_text] if expected_text else []
-        )
-        if scenario in {"quiet", "second_worker", "intermediate_text", "interrupted_text"}:
-            quiet_id = "finish-both" if scenario == "second_worker" else "finish-first"
-            assert [part.kind for part in parts if part.tool_call_id == quiet_id] == ["tool_call", "tool_result"]
+            assert settled.status is RootOperationStatus.completed
+            assert settled.outcome is not None and settled.outcome.execution.output == output_expected
+            assert state["lead_calls"] == {"steering": 4, "second_worker": 5, "interrupted_text": 4}.get(scenario, 3)
+            after = (await app.get_thread(lead_id)).thread
+            assert after.unread == (expected_text is not None)
+            assert after.completion is not None
+            assert after.completion.version == before.completion.version + int(expected_text is not None)
+            terminal_notices = [notice for notice in notices if notice.receipt_id == settled.receipt.receipt_id]
+            assert terminal_notices == [notice for notice in pushed if notice.receipt_id == settled.receipt.receipt_id]
+            assert [notice.brief for notice in terminal_notices] == ([expected_text] if expected_text else [])
+            history = await app.get_thread_transcript(thread_id=lead_id)
+            parts = [part for entry in history.entries for part in entry.parts]
+            assert [part.text for part in parts if part.kind == "assistant"] == [prior_reply] + (
+                [expected_text] if expected_text else []
+            )
+            if scenario in {"quiet", "second_worker", "intermediate_text", "interrupted_text"}:
+                quiet_id = "finish-both" if scenario == "second_worker" else "finish-first"
+                assert [part.kind for part in parts if part.tool_call_id == quiet_id] == ["tool_call", "tool_result"]
 
 
 async def test_restarted_worker_keeps_owner_and_rejects_configuration_move(

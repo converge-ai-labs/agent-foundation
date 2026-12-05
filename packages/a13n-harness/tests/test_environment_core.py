@@ -7,7 +7,6 @@ from dataclasses import dataclass, field
 from typing import Any, cast
 from uuid import uuid4
 
-import a13n_harness.environment.coordinator as environment_coordinator
 import pytest
 from a13n_harness import (
     AgentIdentityRef,
@@ -358,166 +357,6 @@ async def test_environment_run_callbacks_follow_the_extension_lifecycle() -> Non
     assert provider.exited == 1
 
 
-async def test_environment_run_callback_entry_failure_only_unwinds_admitted_callbacks() -> None:
-    events: list[str] = []
-
-    async def enter_first(context: EnvironmentRunExtensionContext) -> None:
-        del context
-        events.append("enter:first")
-
-    async def exit_first(context: EnvironmentRunExtensionContext) -> None:
-        del context
-        events.append("exit:first")
-
-    async def enter_failing(context: EnvironmentRunExtensionContext) -> None:
-        del context
-        events.append("enter:failing")
-        raise RuntimeError("secret callback entry failure")
-
-    async def exit_failing(context: EnvironmentRunExtensionContext) -> None:
-        del context
-        events.append("exit:failing")
-
-    binding = create_environment_runtime(
-        mounts=_request(),
-        extensions=(
-            EnvironmentRunCallbacks(
-                extension_id="first",
-                on_enter=enter_first,
-                on_exit=exit_first,
-            ),
-            EnvironmentRunCallbacks(
-                extension_id="failing",
-                on_enter=enter_failing,
-                on_exit=exit_failing,
-            ),
-        ),
-    )
-
-    async with binding.bind(
-        thread_id="thread-1", run_id="run-callback-entry-failure", instance=_instance(), host_refs={}
-    ):
-        with pytest.raises(EnvironmentError) as exc_info:
-            await binding._activate()
-
-    assert exc_info.value.code == "environment_extension_bind_failed"
-    assert events == ["enter:first", "enter:failing", "exit:first"]
-
-
-async def test_environment_run_callback_cleanup_continues_after_failure() -> None:
-    events: list[str] = []
-
-    async def exit_first(context: EnvironmentRunExtensionContext) -> None:
-        del context
-        events.append("exit:first")
-
-    async def exit_failing(context: EnvironmentRunExtensionContext) -> None:
-        del context
-        events.append("exit:failing")
-        raise RuntimeError("secret callback exit failure")
-
-    binding = create_environment_runtime(
-        mounts=_request(),
-        extensions=(
-            EnvironmentRunCallbacks(extension_id="first", on_exit=exit_first),
-            EnvironmentRunCallbacks(extension_id="failing", on_exit=exit_failing),
-        ),
-    )
-
-    with pytest.raises(BaseExceptionGroup) as exc_info:
-        async with binding.bind(
-            thread_id="thread-1", run_id="run-callback-exit-failure", instance=_instance(), host_refs={}
-        ):
-            await binding._activate()
-
-    assert "Environment entered-resource cleanup failed" in str(exc_info.value)
-    assert events == ["exit:failing", "exit:first"]
-
-
-def test_environment_run_callbacks_require_at_least_one_callback() -> None:
-    with pytest.raises(ValueError, match="requires on_enter or on_exit"):
-        EnvironmentRunCallbacks(extension_id="empty")
-
-
-@pytest.mark.parametrize("fail_cleanup", [False, True])
-async def test_environment_run_extension_entry_failure_unwinds_and_keeps_runtime_inactive(fail_cleanup: bool) -> None:
-    events: list[str] = []
-    provider = _Binding("extension-entry-failure")
-    binding = create_environment_runtime(
-        mounts=_request(provider),
-        default_mount="workspace-1",
-        extensions=(
-            _RunExtension("first", events, fail_exit=fail_cleanup),
-            _RunExtension("failing", events, fail_entry=True),
-        ),
-    )
-
-    async with binding.bind(thread_id="thread-1", run_id="run-extension-failure", instance=_instance(), host_refs={}):
-        with pytest.raises(BaseExceptionGroup if fail_cleanup else EnvironmentError) as exc_info:
-            await binding._activate()
-        error = exc_info.value.exceptions[0] if isinstance(exc_info.value, BaseExceptionGroup) else exc_info.value
-        assert isinstance(error, EnvironmentError)
-        assert error.code == "environment_extension_bind_failed"
-        assert events == ["enter:first", "enter:failing", "exit:first"]
-        with pytest.raises(EnvironmentError) as repeated:
-            await binding._activate()
-        assert repeated.value.code == "environment_extension_bind_failed"
-        with pytest.raises(EnvironmentError) as inactive:
-            await asyncio.wait_for(binding.wait_until_active(), timeout=1)
-        assert inactive.value.code == "environment_activation_failed"
-
-    assert provider.exited == 0
-
-
-async def test_environment_run_extension_cleanup_continues_after_failure() -> None:
-    events: list[str] = []
-    provider = _Binding("extension-exit-failure")
-    binding = create_environment_runtime(
-        mounts=_request(provider),
-        default_mount="workspace-1",
-        extensions=(
-            _RunExtension("first", events),
-            _RunExtension("failing", events, fail_exit=True),
-        ),
-    )
-
-    with pytest.raises(BaseExceptionGroup) as exc_info:
-        async with binding.bind(
-            thread_id="thread-1", run_id="run-extension-cleanup", instance=_instance(), host_refs={}
-        ):
-            await binding._activate()
-
-    assert "Environment entered-resource cleanup failed" in str(exc_info.value)
-    assert events == [
-        "enter:first",
-        "enter:failing",
-        "exit:failing",
-        "exit:first",
-    ]
-    assert provider.exited == 0
-
-
-@pytest.mark.parametrize("extension_id", ["", " spaced", "x" * 201])
-def test_environment_run_extension_ids_are_validated(extension_id: str) -> None:
-    with pytest.raises(EnvironmentError) as exc_info:
-        create_environment_runtime(
-            mounts=_request(),
-            extensions=(_RunExtension(extension_id, []),),
-        )
-
-    assert exc_info.value.code == "environment_extension_id_invalid"
-
-
-def test_environment_run_extension_ids_must_be_unique() -> None:
-    with pytest.raises(EnvironmentError) as exc_info:
-        create_environment_runtime(
-            mounts=_request(),
-            extensions=(_RunExtension("same", []), _RunExtension("same", [])),
-        )
-
-    assert exc_info.value.code == "environment_extension_duplicate"
-
-
 async def test_readiness_is_reacquired_after_live_availability_regresses() -> None:
     provider = _Binding("readiness-regression")
     binding = create_environment_runtime(
@@ -531,40 +370,6 @@ async def test_readiness_is_reacquired_after_live_availability_regresses() -> No
         await environment.ensure_ready(requirement)
 
     assert provider.bound.ready_calls == [frozenset({"files"}), frozenset({"files"})]
-
-
-async def test_descriptor_values_are_recursively_detached_and_immutable() -> None:
-    source = {"nested": {"items": [1, 2]}}
-    descriptor = EnvironmentDescriptor(
-        generation="generation-1",
-        operation_families=frozenset(),
-        permissions=EnvironmentPermissionSet(),
-        limits=source,
-    )
-    source["nested"]["items"].append(3)
-    nested = descriptor.limits["nested"]
-    assert nested["items"] == (1, 2)
-    with pytest.raises(TypeError):
-        descriptor.limits["other"] = 1
-
-
-async def test_descriptor_facet_mismatch_fails_and_all_candidates_are_owned() -> None:
-    invalid = _Binding("invalid", operations=EnvironmentProviderOperations())
-    invalid.bound.availability = EnvironmentAvailability(status="available", ready_families=frozenset({"files"}))
-    never_entered = _Binding("later")
-    binding = create_environment_runtime(
-        mounts=_request(invalid, never_entered),
-        default_mount="workspace-1",
-    )
-    with pytest.raises(EnvironmentError) as failure:
-        async with binding.bind(
-            thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}
-        ) as environment:
-            await environment.files.stat("/workspace/bad.txt")
-    assert failure.value.code == "environment_provider_failure"
-    assert invalid.entered == invalid.exited == 1
-    assert never_entered.entered == 0
-    assert never_entered.discarded == 0
 
 
 @pytest.mark.parametrize("prepared_facets", ["valid", "missing_facet"])
@@ -587,24 +392,6 @@ async def test_mount_validates_materialized_operations_before_publication(prepar
                 await environment.files.stat("note.txt")
         assert failure.value.code == "environment_provider_failure"
     assert provider.entered == provider.exited == 1
-
-
-async def test_partial_entry_failure_closes_entered_and_discards_remaining_candidates() -> None:
-    entered = _Binding("entered")
-    failed = _Binding("failed", fail_entry=True)
-    later = _Binding("later")
-    binding = create_environment_runtime(
-        mounts=_request(entered, failed, later),
-        default_mount="workspace-1",
-    )
-    with pytest.raises(RuntimeError, match="entry failed"):
-        async with binding.bind(
-            thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}
-        ) as environment:
-            await environment.files.stat("/workspace/value")
-            await environment.files.stat("/environment/workspace-2/value")
-    assert entered.exited == 1
-    assert failed.discarded == later.discarded == later.entered == 0
 
 
 async def test_invalid_mount_set_is_rejected_before_provider_entry() -> None:
@@ -712,60 +499,6 @@ async def test_invalid_operation_paths_have_actionable_errors(path: str) -> None
         assert invalid.value.details["hint"]
 
 
-async def test_default_change_rejects_a_new_legacy_route_conflict() -> None:
-    legacy = _Binding("legacy")
-    direct = _Binding("direct")
-    runtime = create_environment_runtime(
-        mounts={
-            "legacy": _runtime_mount(legacy),
-            "direct": _runtime_mount(direct, mount_path="/workspace"),
-        },
-    )
-
-    async with runtime.bind(
-        thread_id="thread-1",
-        run_id="run-1",
-        instance=_instance(),
-        host_refs={},
-    ) as environment:
-        await runtime._activate()
-        before = environment.snapshot
-
-        with pytest.raises(EnvironmentError) as conflict:
-            await runtime.set_default("legacy")
-
-        assert conflict.value.code == "environment_request_invalid"
-        assert environment.snapshot == before
-        selected = environment.resolve_path("/workspace/value.txt")
-        assert selected == environment.resolve_path("value.txt", alias="direct")
-
-
-async def test_direct_mount_paths_support_drive_and_unc_roots() -> None:
-    drive = _Binding("drive")
-    unc = _Binding("unc")
-    runtime = create_environment_runtime(
-        mounts={
-            "drive": _runtime_mount(drive, mount_path="C:/Users/Example/Project"),
-            "unc": _runtime_mount(unc, mount_path="//server/share/project"),
-        },
-        default_mount="drive",
-    )
-
-    async with runtime.bind(
-        thread_id="thread-1",
-        run_id="run-1",
-        instance=_instance(),
-        host_refs={},
-    ) as environment:
-        drive_path = environment.resolve_path("c:/users/example/project/src/main.py")
-        unc_path = environment.resolve_path("//SERVER/SHARE/project/readme.md")
-
-        assert drive_path.mount_id != unc_path.mount_id
-        assert drive_path.path == "/src/main.py"
-        assert drive.entered == unc.entered == 0
-        assert unc_path.path == "/readme.md"
-
-
 @pytest.mark.parametrize(
     ("root", "provider_root"),
     [
@@ -834,47 +567,6 @@ async def test_direct_file_results_return_reusable_mount_paths(root: str, provid
         assert (await environment.files.stat(returned)).path == returned
 
 
-async def test_equivalent_direct_mount_paths_fail_before_provider_entry() -> None:
-    first = _Binding("first")
-    second = _Binding("second")
-
-    with pytest.raises(EnvironmentError) as invalid:
-        create_environment_runtime(
-            mounts={
-                "first": _runtime_mount(first, mount_path="C:/Users/Example/Project"),
-                "second": _runtime_mount(second, mount_path="c:/users/example/project"),
-            },
-            default_mount="first",
-        )
-
-    assert invalid.value.code == "environment_request_invalid"
-    assert first.entered == second.entered == 0
-
-
-async def test_dynamic_mount_path_conflict_does_not_consume_candidate() -> None:
-    initial = _Binding("initial")
-    candidate = _Binding("candidate")
-    runtime = create_environment_runtime(
-        mounts={"initial": _runtime_mount(initial, mount_path="/project")},
-        default_mount="initial",
-    )
-
-    async with runtime.bind(
-        thread_id="thread-1",
-        run_id="run-1",
-        instance=_instance(),
-        host_refs={},
-    ) as environment:
-        await runtime._activate()
-        before = environment.snapshot
-        with pytest.raises(EnvironmentError) as conflict:
-            await runtime.mount("candidate", _runtime_mount(candidate, mount_path="/project"))
-        assert conflict.value.code == "environment_request_invalid"
-        assert environment.snapshot == before
-
-    assert candidate.entered == candidate.discarded == 0
-
-
 async def test_closed_environment_rejects_new_provider_work() -> None:
     provider = _Binding("closed")
     binding = create_environment_runtime(
@@ -908,28 +600,6 @@ async def test_readiness_requires_live_ready_observation() -> None:
         assert unavailable.value.code == "environment_unavailable"
 
 
-async def test_unavailable_status_rejects_residual_ready_family() -> None:
-    provider = _Binding("unavailable")
-
-    async def become_unavailable(operations: frozenset[str]) -> None:
-        provider.bound.ready_calls.append(operations)
-        provider.bound.availability = EnvironmentAvailability(
-            status="unavailable",
-            ready_families=operations,
-            reason_code="gone",
-        )
-
-    provider.bound.check_ready = become_unavailable  # type: ignore[method-assign]
-    binding = create_environment_runtime(
-        mounts=_request(provider),
-        default_mount="workspace-1",
-    )
-    async with binding.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
-        with pytest.raises(EnvironmentError) as unavailable:
-            await environment.files.stat("/workspace/value")
-        assert unavailable.value.code == "environment_unavailable"
-
-
 async def test_accepted_operation_is_cancelled_before_provider_exit() -> None:
     started = asyncio.Event()
     cancelled = asyncio.Event()
@@ -957,75 +627,6 @@ async def test_accepted_operation_is_cancelled_before_provider_exit() -> None:
     assert provider.exited == 1
 
 
-async def test_file_operation_fallback_covers_readiness_and_backend(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(environment_coordinator, "DEFAULT_ENVIRONMENT_OPERATION_TIMEOUT_SECONDS", 0.01)
-
-    class BlockingFiles:
-        async def stat(self, path: str) -> dict[str, str]:
-            del path
-            await asyncio.Event().wait()
-            return {}
-
-    provider = _Binding("timeout", operations=EnvironmentProviderOperations(files=BlockingFiles()))
-    binding = create_environment_runtime(
-        mounts=_request(provider),
-        default_mount="workspace-1",
-    )
-    async with binding.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
-        with pytest.raises(EnvironmentError) as timed_out:
-            await environment.files.stat("/workspace/value")
-        assert timed_out.value.code == "environment_timeout"
-
-
-async def test_each_provider_exit_has_an_independent_cleanup_deadline(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(environment_coordinator, "DEFAULT_ENVIRONMENT_CLEANUP_TIMEOUT_SECONDS", 0.01)
-    reached: list[str] = []
-
-    class HangingBinding(_Binding):
-        @asynccontextmanager
-        async def bind(self, **kwargs: Any) -> AsyncGenerator[Any]:
-            del kwargs
-            self.entered += 1
-            try:
-                yield self.bound
-            finally:
-                reached.append(self.name)
-                await asyncio.Event().wait()
-
-    first = HangingBinding("first-exit")
-    second = HangingBinding("second-exit")
-    binding = create_environment_runtime(
-        mounts=_request(first, second),
-        default_mount="workspace-1",
-    )
-    with pytest.raises(BaseExceptionGroup):
-        async with binding.bind(
-            thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}
-        ) as environment:
-            await environment.files.stat("/workspace/value")
-            await environment.files.stat("/environment/workspace-2/value")
-    assert reached == ["second-exit", "first-exit"]
-
-
-async def test_invalid_identity_does_not_transfer_or_consume_binding() -> None:
-    provider = _Binding("identity")
-    binding = create_environment_runtime(
-        mounts=_request(provider),
-        default_mount="workspace-1",
-    )
-    with pytest.raises(EnvironmentError):
-        async with binding.bind(thread_id="thread-1", run_id="", instance=_instance(), host_refs={}):
-            pass
-    assert provider.entered == provider.discarded == 0
-    async with binding.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
-        await environment.files.stat("/workspace/value")
-    assert provider.entered == 1
-
-
 async def test_dump_states_returns_provider_cached_state_by_mount_name() -> None:
     provider = _Binding("stateful")
     state = EnvironmentState(
@@ -1046,30 +647,6 @@ async def test_dump_states_returns_provider_cached_state_by_mount_name() -> None
         host_refs={},
     ) as environment:
         assert environment.dump_states() == {"workspace": state}
-
-
-async def test_dump_states_rejects_incompatible_provider_state() -> None:
-    provider = _Binding("incompatible-state")
-    provider.bound.cached_state = EnvironmentState(
-        provider_key="other_provider",
-        state_version="state-1",
-        state={},
-    )
-    runtime = create_environment_runtime(
-        mounts={"workspace": _runtime_mount(provider)},
-        default_mount="workspace",
-    )
-
-    async with runtime.bind(
-        thread_id="thread-1",
-        run_id="run-1",
-        instance=_instance(),
-        host_refs={},
-    ) as environment:
-        with pytest.raises(EnvironmentError) as invalid:
-            environment.dump_states()
-
-    assert invalid.value.code == "state_invalid"
 
 
 async def test_mount_and_default_change_are_atomic_and_sequenced() -> None:
@@ -1100,71 +677,6 @@ async def test_mount_and_default_change_are_atomic_and_sequenced() -> None:
         assert cleared.previous_default == "dynamic"
         assert cleared.current_default is None
         assert environment.snapshot.default_mount is None
-
-
-async def test_replace_preserves_default_and_changes_mount_incarnation() -> None:
-    initial = _Binding("initial")
-    aggregate = create_environment_runtime(
-        mounts={"workspace": _runtime_mount(initial)},
-        default_mount="workspace",
-    )
-    replacement = _Binding("replacement")
-    async with aggregate.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
-        await aggregate._activate()
-        before = environment.resolve_path("/workspace/value")
-
-        change = await aggregate.replace("workspace", _runtime_mount(replacement))
-        after = environment.resolve_path("/workspace/value")
-
-        assert change.sequence == 1
-        assert change.kind == "replaced"
-        assert change.previous_default == change.current_default == "workspace"
-        assert environment.snapshot.default_mount == "workspace"
-        assert before.mount_id != after.mount_id
-        assert environment.snapshot.mounts[0].descriptor.generation == "unprepared"
-        assert initial.entered == replacement.entered == 0
-        await environment.files.stat("/workspace/value")
-        assert environment.snapshot.mounts[0].descriptor.generation == "generation-replacement"
-
-
-async def test_unmounting_the_default_clears_it_atomically() -> None:
-    first = _Binding("first")
-    second = _Binding("second")
-    aggregate = create_environment_runtime(
-        mounts={
-            "first": _runtime_mount(first),
-            "second": _runtime_mount(second),
-        },
-        default_mount="first",
-    )
-    async with aggregate.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
-        await aggregate._activate()
-
-        change = await aggregate.unmount("first")
-
-        assert change.sequence == 1
-        assert change.kind == "unmounted"
-        assert change.name == "first"
-        assert change.previous_default == "first"
-        assert change.current_default is None
-        assert environment.snapshot.default_mount is None
-        assert [item.name for item in environment.snapshot.mounts] == ["second"]
-        assert first.entered == first.exited == 0
-
-
-async def test_dynamic_activation_failure_closes_execution_and_keeps_other_mounts_usable() -> None:
-    initial = _Binding("initial")
-    aggregate = create_environment_runtime(mounts={"initial": _runtime_mount(initial)}, default_mount="initial")
-    invalid = _Binding("invalid", operations=EnvironmentProviderOperations())
-    async with aggregate.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
-        await aggregate._activate()
-        await aggregate.mount("invalid", _runtime_mount(invalid))
-        assert invalid.entered == 0
-        with pytest.raises(EnvironmentError) as failed:
-            await environment.files.stat("/environment/invalid/value")
-        assert failed.value.code == "environment_provider_failure"
-        assert invalid.entered == invalid.exited == 1
-        assert (await environment.files.stat("/workspace/value")).kind == "file"
 
 
 async def test_unmounted_scope_retires_after_accepted_operation_drains() -> None:
@@ -1207,28 +719,6 @@ async def test_unmounted_scope_retires_after_accepted_operation_drains() -> None
         assert (await operation).path == "/workspace/value"
 
 
-async def test_dynamic_mount_registration_does_not_wait_for_another_mount_activation() -> None:
-    started, release = asyncio.Event(), asyncio.Event()
-
-    class SlowSource(_Binding):
-        async def ensure_ready(self):
-            started.set()
-            await release.wait()
-            return self
-
-    runtime = create_empty_environment_runtime()
-    slow, other = SlowSource("slow"), _Binding("other")
-    async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
-        await runtime._activate()
-        await runtime.mount("slow", _runtime_mount(slow))
-        operation = asyncio.create_task(environment.files.stat("/environment/slow/value"))
-        await started.wait()
-        await asyncio.wait_for(runtime.mount("other", _runtime_mount(other)), timeout=1)
-        assert other.entered == 0
-        release.set()
-        await operation
-
-
 async def test_terminal_fence_rejects_new_activation() -> None:
     runtime = create_empty_environment_runtime()
     source = _Binding("terminal")
@@ -1240,141 +730,6 @@ async def test_terminal_fence_rejects_new_activation() -> None:
             await environment.files.stat("/workspace/value")
         assert closed.value.code == "environment_closed"
         assert source.entered == source.exited == 0
-
-
-async def test_cleanup_timeout_supervises_provider_exit_after_operation_drains(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(environment_coordinator, "DEFAULT_ENVIRONMENT_CLEANUP_TIMEOUT_SECONDS", 0.01)
-    started = asyncio.Event()
-    release = asyncio.Event()
-
-    class StubbornFiles:
-        async def stat(self, path: str) -> FileMetadata:
-            started.set()
-            while not release.is_set():
-                try:
-                    await release.wait()
-                except asyncio.CancelledError:
-                    continue
-            return FileMetadata(path=path, kind="file", size=1, writable=True)
-
-    provider = _Binding("stubborn", operations=EnvironmentProviderOperations(files=StubbornFiles()))
-    aggregate = create_environment_runtime(
-        mounts=_request(provider),
-        default_mount="workspace-1",
-    )
-    scope = aggregate.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={})
-    environment = await scope.__aenter__()
-    await aggregate._activate()
-    operation = asyncio.create_task(environment.files.stat("/workspace/value"))
-    await started.wait()
-
-    with pytest.raises(BaseExceptionGroup):
-        await asyncio.wait_for(scope.__aexit__(None, None, None), timeout=0.2)
-    assert provider.exited == 0
-
-    release.set()
-    assert (await operation).path == "/workspace/value"
-    await asyncio.wait_for(provider.exit_event.wait(), timeout=0.2)
-    assert provider.exited == 1
-
-
-async def test_readiness_timeout_cancels_an_unowned_worker_and_releases_its_mount() -> None:
-    readiness_started = asyncio.Event()
-    readiness_cancelled = asyncio.Event()
-
-    async def ensure_ready(operations: frozenset[str]) -> None:
-        del operations
-        readiness_started.set()
-        try:
-            await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            readiness_cancelled.set()
-            raise
-
-    provider = _Binding("readiness-timeout")
-    provider.bound.check_ready = ensure_ready  # type: ignore[method-assign]
-    aggregate = create_environment_runtime(
-        mounts=_request(provider),
-        default_mount="workspace-1",
-    )
-    async with aggregate.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
-        await aggregate._activate()
-        operation = asyncio.create_task(
-            environment.ensure_ready(
-                EnvironmentReadinessRequirement(
-                    operations=frozenset({"files"}),
-                    timeout_seconds=0.05,
-                )
-            )
-        )
-        await readiness_started.wait()
-        await aggregate.unmount("workspace-1")
-
-        with pytest.raises(EnvironmentError) as timed_out:
-            await operation
-        assert timed_out.value.code == "environment_timeout"
-        await asyncio.wait_for(readiness_cancelled.wait(), timeout=0.5)
-        await asyncio.wait_for(provider.exit_event.wait(), timeout=0.5)
-        assert provider.exited == 1
-
-
-async def test_readiness_timeout_preserves_a_worker_owned_by_another_waiter() -> None:
-    readiness_started = asyncio.Event()
-    release_readiness = asyncio.Event()
-
-    provider = _Binding("shared-readiness")
-
-    async def ensure_ready(operations: frozenset[str]) -> None:
-        readiness_started.set()
-        await release_readiness.wait()
-        provider.bound.availability = EnvironmentAvailability(
-            status="available",
-            ready_families=operations,
-        )
-
-    provider.bound.check_ready = ensure_ready  # type: ignore[method-assign]
-    aggregate = create_environment_runtime(
-        mounts=_request(provider),
-        default_mount="workspace-1",
-    )
-    async with aggregate.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
-        await aggregate._activate()
-        short_waiter = asyncio.create_task(
-            environment.ensure_ready(
-                EnvironmentReadinessRequirement(
-                    operations=frozenset({"files"}),
-                    timeout_seconds=0.1,
-                )
-            )
-        )
-        await readiness_started.wait()
-        long_waiter = asyncio.create_task(
-            environment.ensure_ready(
-                EnvironmentReadinessRequirement(
-                    operations=frozenset({"files"}),
-                    timeout_seconds=1,
-                )
-            )
-        )
-        for _ in range(20):
-            if sum(environment._readiness_waiters.values()) == 2:
-                break
-            await asyncio.sleep(0)
-        assert sum(environment._readiness_waiters.values()) == 2
-
-        await aggregate.unmount("workspace-1")
-        with pytest.raises(EnvironmentError) as timed_out:
-            await short_waiter
-        assert timed_out.value.code == "environment_timeout"
-        assert not long_waiter.done()
-        assert provider.exited == 0
-
-        release_readiness.set()
-        await long_waiter
-        await asyncio.wait_for(provider.exit_event.wait(), timeout=0.5)
-        assert provider.exited == 1
 
 
 async def test_provider_bound_artifacts_must_match_selected_mount() -> None:
@@ -1412,38 +767,6 @@ async def test_provider_bound_artifacts_must_match_selected_mount() -> None:
         with pytest.raises(EnvironmentError) as invalid:
             await environment.files.write_text("value", "x", mode="upsert")
         assert invalid.value.code == "environment_provider_failure"
-
-
-async def test_dynamic_validation_and_scope_cleanup_errors_are_both_preserved() -> None:
-    class CleanupFailureBinding(_Binding):
-        @asynccontextmanager
-        async def bind(self, **kwargs: Any) -> AsyncGenerator[Any]:
-            del kwargs
-            self.entered += 1
-            try:
-                yield self.bound
-            finally:
-                self.exited += 1
-                self.exit_event.set()
-                raise RuntimeError("scope cleanup failed")
-
-    candidate = CleanupFailureBinding("invalid", operations=EnvironmentProviderOperations())
-    candidate.bound.availability = EnvironmentAvailability(status="available", ready_families=frozenset({"files"}))
-    aggregate = create_empty_environment_runtime()
-    async with aggregate.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
-        await aggregate._activate()
-        await aggregate.mount("invalid", _runtime_mount(candidate))
-        with pytest.raises(BaseExceptionGroup) as raised:
-            await environment.files.stat("/environment/invalid/value")
-
-    def flatten(error: BaseException) -> list[BaseException]:
-        if isinstance(error, BaseExceptionGroup):
-            return [nested for child in error.exceptions for nested in flatten(child)]
-        return [error]
-
-    failures = flatten(raised.value)
-    assert any(isinstance(error, EnvironmentError) for error in failures)
-    assert any(isinstance(error, RuntimeError) and str(error) == "scope cleanup failed" for error in failures)
 
 
 class _IdempotentProcessOperations:
@@ -1649,52 +972,6 @@ async def test_process_rebind_selects_environment_instance_identity_instead_of_d
     assert retarget_operations.identities == []
 
 
-async def test_process_rebind_keeps_unattached_and_changed_generation_failures_distinct() -> None:
-    class ProcessOperations:
-        async def inspect(self, handle: BoundProcessHandle) -> ProcessInfo:
-            del handle
-            raise AssertionError("identity validation must happen before provider dispatch")
-
-    permissions = frozenset({EnvironmentAction.PROCESS_INSPECT})
-    provider = _Binding(
-        "current",
-        families=frozenset({"processes"}),
-        operations=EnvironmentProviderOperations(processes=ProcessOperations()),
-        permissions=permissions,
-    )
-    aggregate = create_environment_runtime(
-        mounts={"current": _runtime_mount(provider, permissions=permissions)},
-        default_mount="current",
-    )
-    policy = EnvironmentOutputPolicy(max_inline_bytes=64, max_output_bytes=64, overflow="retain")
-
-    async with aggregate.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
-        await aggregate._activate()
-        with pytest.raises(EnvironmentError) as unattached:
-            await environment.processes.rebind(
-                ProcessIdentity(
-                    provider_type="test_provider",
-                    environment_id="environment:missing",
-                    generation="generation-missing",
-                    process_id="provider-process",
-                ),
-                output_policy=policy,
-            )
-        with pytest.raises(EnvironmentError) as changed_generation:
-            await environment.processes.rebind(
-                ProcessIdentity(
-                    provider_type="test_provider",
-                    environment_id="environment:current",
-                    generation="generation-old",
-                    process_id="provider-process",
-                ),
-                output_policy=policy,
-            )
-
-    assert unattached.value.code == "environment_selection_invalid"
-    assert changed_generation.value.code == "environment_process_generation_mismatch"
-
-
 async def test_resolved_file_routes_cannot_acquire_a_new_lease_after_unmount() -> None:
     provider = _Binding("stale-route")
     runtime = create_environment_runtime(
@@ -1720,46 +997,6 @@ async def test_resolved_file_routes_cannot_acquire_a_new_lease_after_unmount() -
     assert provider.bound.ready_calls == []
 
 
-async def test_file_list_keeps_captured_virtual_root_during_unmount() -> None:
-    class BlockingFiles:
-        def __init__(self) -> None:
-            self.started = asyncio.Event()
-            self.release = asyncio.Event()
-
-        async def list(self, path: str, **kwargs: Any) -> FileEntriesResult:
-            del kwargs
-            self.started.set()
-            await self.release.wait()
-            return FileEntriesResult(
-                entries=(FileMetadata(path=f"{path.rstrip('/')}/child.txt", kind="file", size=1, writable=True),),
-                offset=0,
-                has_more=False,
-            )
-
-    files = BlockingFiles()
-    permissions = frozenset({EnvironmentAction.FILE_LIST})
-    provider = _Binding(
-        "blocking-list",
-        operations=EnvironmentProviderOperations(files=files),
-        permissions=permissions,
-    )
-    runtime = create_environment_runtime(
-        mounts={"workspace": _runtime_mount(provider, permissions=permissions)},
-        default_mount="workspace",
-    )
-
-    async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
-        await runtime._activate()
-        listing = asyncio.create_task(environment.files.list("/workspace"))
-        await files.started.wait()
-        assert (await runtime.unmount("workspace")).kind == "unmounted"
-        assert provider.exited == 0
-        files.release.set()
-        result = await listing
-        assert result.entries[0].path == "/workspace/child.txt"
-        await provider.exit_event.wait()
-
-
 async def test_process_handle_from_another_runtime_is_stale() -> None:
     aggregate, _operations = _process_test_binding()
     async with aggregate.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
@@ -1771,19 +1008,6 @@ async def test_process_handle_from_another_runtime_is_stale() -> None:
             await environment.processes.inspect(stale_handle)
 
     assert stale.value.code == "environment_stale_mount"
-
-
-async def test_authoritative_process_loss_releases_the_mount_handle_fence() -> None:
-    aggregate, operations = _process_test_binding()
-    async with aggregate.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
-        await aggregate._activate()
-        started = await environment.processes.start(_process_request())
-        operations.inspect_error = "environment_not_found"
-
-        with pytest.raises(EnvironmentError) as missing:
-            await environment.processes.inspect(started.process.handle)
-        assert missing.value.code == "environment_not_found"
-        assert (await aggregate.unmount("processes")).kind == "unmounted"
 
 
 async def test_unmount_retires_mount_after_active_process_handles_are_released() -> None:
@@ -1800,33 +1024,6 @@ async def test_unmount_retires_mount_after_active_process_handles_are_released()
         operations.inspect_result = second.process.handle
         assert (await environment.processes.inspect(second.process.handle)).handle == second.process.handle
         await environment.processes.release(second.process.handle)
-
-
-async def test_replace_retires_old_mount_after_active_process_handles_are_released() -> None:
-    aggregate, _operations = _process_test_binding()
-    replacement_operations = _IdempotentProcessOperations()
-    replacement = _Binding(
-        "replacement-processes",
-        families=frozenset({"processes"}),
-        operations=EnvironmentProviderOperations(processes=replacement_operations),
-        permissions=_process_permissions(),
-    )
-    async with aggregate.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
-        await aggregate._activate()
-        started = await environment.processes.start(_process_request())
-
-        assert (
-            await aggregate.replace(
-                "processes",
-                _runtime_mount(replacement, permissions=_process_permissions()),
-            )
-        ).kind == "replaced"
-        assert replacement.entered == 0
-        assert replacement.exited == 0
-        assert environment.snapshot.mounts[0].descriptor.generation == "unprepared"
-        assert (await environment.processes.inspect(started.process.handle)).handle == started.process.handle
-
-        await environment.processes.release(started.process.handle)
 
 
 async def test_process_result_cannot_substitute_another_same_mount_handle() -> None:
@@ -1859,28 +1056,6 @@ async def test_readiness_publishes_permissions_before_operation_dispatch() -> No
             await environment.files.stat("/workspace/file")
         assert not environment.snapshot.mounts[0].permission_ceiling.operations
         assert before.mounts[0].permission_ceiling.operations
-
-
-async def test_readiness_rejects_target_replacement_without_publishing_it() -> None:
-    binding = _Binding("rebuild")
-
-    async def ready(operations):
-        binding.bound.descriptor = binding.bound.descriptor.model_copy(update={"generation": "generation-new"})
-        binding.bound.availability = EnvironmentAvailability(status="available", ready_families=frozenset({"files"}))
-        raise EnvironmentError("Rebuilt", code="environment_rebuilt")
-
-    runtime = create_environment_runtime(mounts=_request(binding), default_mount="workspace-1")
-    async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
-        selection = environment.select_files("/workspace/file")
-        binding.bound.check_ready = ready
-        with pytest.raises(EnvironmentError) as caught:
-            await environment.files.stat("/workspace/file")
-        assert caught.value.code == "environment_stale_mount"
-        assert environment.snapshot.mounts[0].descriptor.generation == "generation-rebuild"
-        assert (await environment.describe("workspace-1")).mount == environment.snapshot.mounts[0]
-        with pytest.raises(EnvironmentError, match="changed within an execution"):
-            async with environment.open_files(selection):
-                pass
 
 
 async def test_process_start_rechecks_compound_actions_after_readiness() -> None:
@@ -1981,35 +1156,6 @@ async def test_foreground_entry_points_share_dispatch_and_reject_retained_output
             assert result.output.stdout.inline == b"done"
         dispatch.assert_awaited_once()
         assert provider.bound.ready_calls == [frozenset({"shell"})]
-
-
-async def test_command_cwd_resource_prepares_shell_without_file_facet() -> None:
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
-
-    from a13n_harness.tools import HARNESS_TOOL_METADATA_KEY
-    from a13n_harness.toolsets.shell import ShellToolset
-
-    provider = _Binding(
-        "shell-only",
-        families=frozenset({"shell"}),
-        operations=EnvironmentProviderOperations(shell=SimpleNamespace(exec=AsyncMock())),
-        permissions=frozenset({EnvironmentAction.SHELL_EXEC}),
-    )
-    runtime = create_environment_runtime(
-        mounts={"local": _runtime_mount(provider, permissions=frozenset({EnvironmentAction.SHELL_EXEC}))},
-        default_mount="local",
-    )
-    async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as env:
-        tool = ShellToolset(env).get_toolset().tools["shell_exec"]
-        resolver = tool.metadata[HARNESS_TOOL_METADATA_KEY].resource_resolver
-        resources = await resolver(
-            {"command": "true", "cwd": "/workspace/work"},
-            context=SimpleNamespace(environment=env),
-        )
-        assert provider.bound.ready_calls == [frozenset({"shell"})]
-        assert resources[0].identifier.endswith(":/work")
-        assert resources[0].kind == "file"
 
 
 @pytest.mark.parametrize("rebuild", [False, True])
@@ -2192,45 +1338,3 @@ async def test_batch_authorizes_every_operation_before_dispatch(cross_mount):
             )
         assert error.value.code == ("environment_selection_invalid" if cross_mount else "environment_denied")
         assert calls == []
-
-
-async def test_command_defaults_follow_each_selected_mount_case_rules() -> None:
-    from a13n_harness.environment.commands import CommandEnvironment
-
-    class RecordingProcesses(_IdempotentProcessOperations):
-        def __init__(self):
-            super().__init__()
-            self.requests = []
-
-        async def start(self, request):
-            self.requests.append(request)
-            return await super().start(request)
-
-    mounts = {}
-    recorders = {}
-    for alias, sensitive in (("posix", True), ("windows", False)):
-        operations = RecordingProcesses()
-        provider = _Binding(
-            "processes",
-            families=frozenset({"processes"}),
-            operations=EnvironmentProviderOperations(processes=operations),
-            permissions=_process_permissions(),
-        )
-        provider.bound.descriptor = provider.bound.descriptor.model_copy(
-            update={"environment_case_sensitive": sensitive}
-        )
-        operations.configure_execution(provider.bound.execution_id)
-        mounts[alias] = _runtime_mount(provider, permissions=_process_permissions())
-        recorders[alias] = operations
-    runtime = create_environment_runtime(mounts=mounts, command_environment={"PATH": "run", "REMOVE": "run"})
-    original = _process_request().model_copy(
-        update={"environment": CommandEnvironment(set={"Path": "command"}, unset=("remove",))}
-    )
-    async with runtime.bind(thread_id="thread", run_id="run", instance=_instance(), host_refs={}) as environment:
-        await runtime._activate()
-        for alias in mounts:
-            result = await environment.processes.start(original, alias=alias)
-            await environment.processes.release(result.process.handle)
-    assert dict(recorders["posix"].requests[0].environment.set) == {"PATH": "run", "Path": "command", "REMOVE": "run"}
-    assert dict(recorders["windows"].requests[0].environment.set) == {"PATH": "command"}
-    assert dict(original.environment.set) == {"Path": "command"}

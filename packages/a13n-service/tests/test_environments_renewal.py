@@ -12,12 +12,22 @@ from a13n_service.distribution import OSS
 from a13n_service.infra.audit import AuditEventRow
 from a13n_service.infra.db import now, transaction
 from a13n_service.providers.registry import Registry
+from a13n_service.resources.agents.routes import router as agents_router
+from a13n_service.resources.environment_templates.routes import router as templates_router
+from a13n_service.resources.models.routes import router as models_router
+from a13n_service.resources.providers.routes import router as providers_router
 from a13n_service.runs.environments import lifecycle, mounts, renewal
+from a13n_service.runs.environments.clients.routes import router as client_environments_router
 from a13n_service.runs.environments.lifecycle import advance
 from a13n_service.runs.environments.maintenance import maintain_environments, renew_environments, renewal_sweep
+from a13n_service.runs.environments.provider_routes import router as lifecycle_router
+from a13n_service.runs.environments.routes import router as environments_router
 from a13n_service.runs.environments.tables import EnvironmentRow
+from a13n_service.runs.provider_routes import router as deletion_router
+from a13n_service.runs.routes import router as runs_router
 from sqlalchemy import func, select, text, update
 
+from .conftest import domain_http
 from .environments_support import (
     BACKEND,
     DEFAULT_SESSION,
@@ -40,8 +50,20 @@ pytestmark = pytest.mark.anyio
 
 
 @pytest.fixture
-async def env(service) -> SimpleNamespace:  # type: ignore[no-untyped-def]
-    return await with_fake_providers(service)
+async def env(runtime):  # type: ignore[no-untyped-def]
+    async with domain_http(
+        runtime,
+        providers_router,
+        lifecycle_router,
+        deletion_router,
+        models_router,
+        agents_router,
+        runs_router,
+        templates_router,
+        environments_router,
+        client_environments_router,
+    ) as served:
+        yield await with_fake_providers(served)
 
 
 async def ready_sandbox(env: SimpleNamespace, **provider: object) -> str:

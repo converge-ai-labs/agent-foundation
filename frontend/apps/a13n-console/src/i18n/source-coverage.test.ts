@@ -48,6 +48,8 @@ function localConstants(ast: ts.SourceFile): ConstantResolver {
     bindings.set(name, bindings.has(name) ? null : value);
   }
   function collect(node: ts.Node) {
+    if (ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node))
+      return;
     if (ts.isVariableDeclaration(node)) {
       const container = node.parent.parent;
       const scope = ts.isVariableStatement(container)
@@ -143,25 +145,61 @@ const preservedAttributes: Record<string, Set<string>> = {
   CodeText: new Set(["language", "text"]),
 };
 
+function nameText(node: ts.Node, ast: ts.SourceFile): string {
+  if (ts.isIdentifier(node)) return node.text;
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node))
+    return node.text;
+  return node.getText(ast);
+}
+
 function attributeOwner(node: ts.JsxAttribute, ast: ts.SourceFile): string {
   const opening = node.parent.parent;
   return ts.isJsxOpeningElement(opening) || ts.isJsxSelfClosingElement(opening)
-    ? opening.tagName.getText(ast)
+    ? nameText(opening.tagName, ast)
     : "";
+}
+
+type ParsedSurface = {
+  ast: ts.SourceFile;
+  resolveConstant: ConstantResolver;
+};
+
+const surfaceCache = new Map<string, ParsedSurface>();
+function parsedSurface(path: string): ParsedSurface {
+  let cached = surfaceCache.get(path);
+  if (!cached) {
+    const source = readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+    const ast = ts.createSourceFile(
+      path,
+      source,
+      ts.ScriptTarget.Latest,
+      true,
+      path.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+    );
+    cached = { ast, resolveConstant: localConstants(ast) };
+    surfaceCache.set(path, cached);
+  }
+  return cached;
 }
 
 function untranslatedJSX(
   path: string,
-  source: string,
+  source?: string,
   exceptions: string[] = untranslatedExceptions[path] ?? [],
 ): string[] {
-  const ast = ts.createSourceFile(
-    path,
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TSX,
-  );
+  const { ast, resolveConstant } =
+    source === undefined
+      ? parsedSurface(path)
+      : (() => {
+          const parsed = ts.createSourceFile(
+            path,
+            source,
+            ts.ScriptTarget.Latest,
+            true,
+            ts.ScriptKind.TSX,
+          );
+          return { ast: parsed, resolveConstant: localConstants(parsed) };
+        })();
   const errors: string[] = [];
   function check(value: string, node: ts.Node) {
     const text = value.trim().replace(/\s+/g, " ");
@@ -176,10 +214,6 @@ function untranslatedJSX(
       );
     }
   }
-
-  // Imported and runtime values stay opaque so user content and external
-  // diagnostics are never treated as repository-owned copy.
-  const resolveConstant = localConstants(ast);
 
   const resolving = new Set<ts.Expression>();
   function expression(node: ts.Expression) {
@@ -239,7 +273,7 @@ function untranslatedJSX(
         for (const property of option.properties) {
           if (
             ts.isPropertyAssignment(property) &&
-            property.name.getText(ast) === "label"
+            nameText(property.name, ast) === "label"
           )
             expression(property.initializer);
         }
@@ -250,7 +284,7 @@ function untranslatedJSX(
   function notificationProperties(object: ts.ObjectLiteralExpression) {
     for (const property of object.properties) {
       if (!ts.isPropertyAssignment(property)) continue;
-      const name = property.name.getText(ast).replace(/^['"]|['"]$/g, "");
+      const name = nameText(property.name, ast).replace(/^['"]|['"]$/g, "");
       if (["aria-label", "children", "description", "title"].includes(name))
         expression(property.initializer);
       if (
@@ -261,25 +295,12 @@ function untranslatedJSX(
     }
   }
 
-  function preservedCode(node: ts.Node): boolean {
-    for (let current = node.parent; current; current = current.parent) {
-      if (
-        (ts.isJsxElement(current) &&
-          ["code", "pre"].includes(
-            current.openingElement.tagName.getText(ast),
-          )) ||
-        (ts.isJsxSelfClosingElement(current) &&
-          ["code", "pre"].includes(current.tagName.getText(ast)))
-      )
-        return true;
-      if (ts.isSourceFile(current)) return false;
-    }
-    return false;
-  }
-
-  function visit(node: ts.Node) {
+  const isTsx = path.endsWith(".tsx");
+  function visit(node: ts.Node, inPreserved: boolean) {
+    if (ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node))
+      return;
     if (
-      path.endsWith(".tsx") &&
+      isTsx &&
       ts.isNewExpression(node) &&
       ts.isIdentifier(node.expression) &&
       node.expression.text === "Error" &&
@@ -290,27 +311,27 @@ function untranslatedJSX(
       ts.isCallExpression(node) &&
       ts.isPropertyAccessExpression(node.expression) &&
       node.expression.name.text === "add" &&
-      /(?:toast|manager)$/.test(node.expression.expression.getText(ast)) &&
+      /(?:toast|manager)$/.test(nameText(node.expression.expression, ast)) &&
       node.arguments[0] &&
       ts.isObjectLiteralExpression(node.arguments[0])
     )
       notificationProperties(node.arguments[0]);
     if (
       ts.isJsxAttribute(node) &&
-      node.name.getText(ast) === "options" &&
+      nameText(node.name, ast) === "options" &&
       ts.isJsxAttributes(node.parent) &&
       (ts.isJsxOpeningElement(node.parent.parent) ||
         ts.isJsxSelfClosingElement(node.parent.parent)) &&
-      node.parent.parent.tagName.getText(ast) === "ChoiceField" &&
+      nameText(node.parent.parent.tagName, ast) === "ChoiceField" &&
       node.initializer &&
       ts.isJsxExpression(node.initializer) &&
       node.initializer.expression
     )
       choiceOptions(node.initializer.expression);
-    if (!preservedCode(node)) {
+    if (!inPreserved) {
       if (ts.isJsxText(node)) check(node.text, node);
       if (ts.isJsxAttribute(node)) {
-        const name = node.name.getText(ast);
+        const name = nameText(node.name, ast);
         const owner = attributeOwner(node, ast);
         if (preservedAttributes[owner]?.has(name)) return;
         if (internallyTranslatedAttributes[owner]?.has(name)) return;
@@ -321,23 +342,34 @@ function untranslatedJSX(
         )
           check(node.initializer.text, node);
       }
-      if (
-        ts.isJsxExpression(node) &&
-        node.expression &&
-        (!ts.isJsxAttribute(node.parent) ||
-          (displayAttributes.has(node.parent.name.getText(ast)) &&
-            !internallyTranslatedAttributes[
-              attributeOwner(node.parent, ast)
-            ]?.has(node.parent.name.getText(ast)) &&
-            !preservedAttributes[attributeOwner(node.parent, ast)]?.has(
-              node.parent.name.getText(ast),
-            )))
-      )
-        expression(node.expression);
+      if (ts.isJsxExpression(node) && node.expression) {
+        if (!ts.isJsxAttribute(node.parent)) {
+          expression(node.expression);
+        } else {
+          const attrName = nameText(node.parent.name, ast);
+          const owner = attributeOwner(node.parent, ast);
+          if (
+            displayAttributes.has(attrName) &&
+            !internallyTranslatedAttributes[owner]?.has(attrName) &&
+            !preservedAttributes[owner]?.has(attrName)
+          )
+            expression(node.expression);
+        }
+      }
     }
-    ts.forEachChild(node, visit);
+    let nextPreserved = inPreserved;
+    if (!nextPreserved) {
+      if (ts.isJsxElement(node)) {
+        const tag = nameText(node.openingElement.tagName, ast);
+        if (tag === "code" || tag === "pre") nextPreserved = true;
+      } else if (ts.isJsxSelfClosingElement(node)) {
+        const tag = nameText(node.tagName, ast);
+        if (tag === "code" || tag === "pre") nextPreserved = true;
+      }
+    }
+    ts.forEachChild(node, (child) => visit(child, nextPreserved));
   }
-  visit(ast);
+  visit(ast, false);
   return errors;
 }
 
@@ -386,22 +418,29 @@ function translationKeyLiterals(
 
 function translationKeys(
   path: string,
-  source: string,
+  source?: string,
 ): [string, ts.SourceFile, ts.Node][] {
-  const ast = ts.createSourceFile(
-    path,
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    path.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-  );
-  const resolveConstant = localConstants(ast);
+  const { ast, resolveConstant } =
+    source === undefined
+      ? parsedSurface(path)
+      : (() => {
+          const parsed = ts.createSourceFile(
+            path,
+            source,
+            ts.ScriptTarget.Latest,
+            true,
+            path.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+          );
+          return { ast: parsed, resolveConstant: localConstants(parsed) };
+        })();
   const keys: [string, ts.SourceFile, ts.Node][] = [];
   function collect(expression: ts.Expression) {
     for (const key of translationKeyLiterals(expression, resolveConstant))
       keys.push([key, ast, expression]);
   }
   function visit(node: ts.Node) {
+    if (ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node))
+      return;
     if (
       ts.isCallExpression(node) &&
       ((ts.isIdentifier(node.expression) && node.expression.text === "t") ||
@@ -413,7 +452,7 @@ function translationKeys(
     if (
       ts.isJsxAttribute(node) &&
       internallyTranslatedAttributes[attributeOwner(node, ast)]?.has(
-        node.name.getText(ast),
+        nameText(node.name, ast),
       )
     ) {
       if (node.initializer && ts.isStringLiteral(node.initializer))
@@ -455,14 +494,7 @@ function propertyLiterals(path: string, names: Set<string>): string[] {
 }
 
 it("detects untranslated JSX, attributes, options, and notifications", () => {
-  expect(
-    surfaces.flatMap((path) =>
-      untranslatedJSX(
-        path,
-        readFileSync(new URL(`../${path}`, import.meta.url), "utf8"),
-      ),
-    ),
-  ).toEqual([]);
+  expect(surfaces.flatMap((path) => untranslatedJSX(path))).toEqual([]);
 }, 30_000);
 
 it("reports actionable locations for omissions and accepts translated wrappers", () => {
@@ -507,14 +539,13 @@ it("preserves user content, commands, paths, and narrow exceptions", () => {
 });
 
 it("keeps literal translation calls in the catalogs", () => {
-  const missing = surfaces.flatMap((path) => {
-    const source = readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
-    return translationKeys(path, source).flatMap(([key, ast, node]) => {
+  const missing = surfaces.flatMap((path) =>
+    translationKeys(path).flatMap(([key, ast, node]) => {
       if (key in en || `${key}_other` in en) return [];
       const position = ast.getLineAndCharacterOfPosition(node.getStart());
       return [`${path}:${position.line + 1}:${position.character + 1}: ${key}`];
-    });
-  });
+    }),
+  );
   expect(missing).toEqual([]);
 });
 

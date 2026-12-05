@@ -18,7 +18,7 @@ from sqlalchemy import Column, String, Table, select
 
 from .conftest import _skill_service
 from .test_agents import PLUGINS, _Factory
-from .test_app_database import app_database  # noqa: F401
+from .test_app_database import _fast_app_scratch, app_database  # noqa: F401
 from .test_app_plugins import APP_ID, installed_apps, toggle
 
 pytestmark = pytest.mark.anyio

@@ -29,6 +29,14 @@ Test each behavior at the cheapest layer that can expose its regression. Keep re
 
 When consolidating tests, identify the assertion that still covers each required scenario. Share expensive read-only inputs, give each test fresh mutable state, and wait for observable completion unless elapsed time is itself under test.
 
+### Runtime and Isolation Practices
+
+- **Hoist one-time infrastructure; reset only mutable state per test.** Build template databases, Alembic schemas, OpenAPI/tool schemas, loopback servers, containers, and daemons at `session` or `module` scope rather than per test. Isolate individual tests through fast data resets (for example, replica-mode table cleanup, transaction rollback, or fresh key prefixes), use low-cost password hashing outside dedicated hashing tests, and prefer in-process entry points (`main(argv)`) for CLI and script tests over per-case subprocess launches.
+- **Avoid background contention and leave CI timeout headroom.** Disable or pace unrelated background sweeps and pollers in tests that do not exercise them so concurrent workers do not fight for database connections or CPU. Use explicit events, injected clocks, or short poll intervals instead of fixed sleeps, while keeping per-operation timeouts wide enough to absorb cold Python imports and busy CI runners.
+- **Do not multiply expensive setups across equivalent branches.** Avoid `@pytest.mark.parametrize` matrices over heavy fixtures (full application lifespans, repositories, containers, daemons, or full-page UI mounts) for equivalent cases; push exhaustive enumerations to pure-logic unit tests, or verify independent assertions sequentially within one setup. Prefer observable contract assertions over tightly coupled private-helper mocks.
+- **Keep test runtime and shard weights visible during review.** Pure unit tests should stay in the tens of milliseconds, and integration files whose total runtime grows disproportionately should justify their fixture cost. Refresh sharded duration tables (`.github/*-test-durations.json` and frontend `test-durations.json`) after large runtime shifts so CI shards stay balanced.
+- **Design for parallel and cross-platform determinism.** Initialize shared container reapers on the main thread before parallel container startup, account for Windows hidden `.git` pointers and transient file-sharing `PermissionError` retries, and await settled render frames before interacting with refreshed DOM elements rather than relying on fast local hardware.
+
 Compare elapsed time for equivalent selections, including replacement tests, on the same runner class and worker count. For sharded suites, report the slowest shard and the sum of shard times. Use JUnit testcase durations to locate bottlenecks; concurrent testcase durations do not measure wall time. Report setup, build, or queue time separately when it affects the comparison.
 
 ## Frontend Tests

@@ -267,9 +267,11 @@ async def test_bom_and_unchanged_folded_draft(tmp_path, monkeypatch) -> None:
 
 async def _until_file(path: Path) -> str:
     async with asyncio.timeout(8):
-        while not path.exists():
-            await asyncio.sleep(0.01)
-    return path.read_text(encoding="utf-8")
+        while True:
+            try:
+                return path.read_text(encoding="utf-8")
+            except (FileNotFoundError, PermissionError):
+                await asyncio.sleep(0.01)
 
 
 def _is_live(pid: int) -> bool:
@@ -312,6 +314,14 @@ time.sleep(60)
 @pytest.mark.anyio
 @pytest.mark.skipif(os.name != "posix", reason="POSIX SIGTERM grace period; Windows taskkill is immediate")
 async def test_repeated_cancellation_waits_for_term_ignoring_editor(tmp_path, monkeypatch) -> None:
+    from a13n_harness_ui.interactive import external_editor
+
+    orig_wait_for = external_editor.asyncio.wait_for
+    monkeypatch.setattr(
+        external_editor.asyncio,
+        "wait_for",
+        lambda aw, timeout=None: orig_wait_for(aw, min(timeout, 0.15) if timeout is not None else timeout),
+    )
     ready, terminated = tmp_path / "ready", tmp_path / "terminated"
     _editor(
         tmp_path,

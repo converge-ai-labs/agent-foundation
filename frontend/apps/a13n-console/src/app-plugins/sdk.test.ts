@@ -1,10 +1,12 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import ts from "typescript";
 import { expect, it } from "vitest";
 
-it("type-checks the generated SDK from an App consumer", () => {
+it("type-checks the generated SDK from an App consumer", async () => {
+  const { buildAppSdk } = (await import(
+    new URL("../../build-app-sdk.mjs", import.meta.url).href
+  )) as { buildAppSdk(outFile: string): Promise<void> };
   const temp = mkdtempSync(
     join(process.cwd(), "node_modules/.console-sdk-test-"),
   );
@@ -17,7 +19,7 @@ it("type-checks the generated SDK from an App consumer", () => {
       join(temp, "node_modules"),
       "junction",
     );
-    execFileSync(process.execPath, ["build-app-sdk.mjs", declarations]);
+    await buildAppSdk(declarations);
     writeFileSync(
       consumer,
       `import {
@@ -47,6 +49,7 @@ it("type-checks the generated SDK from an App consumer", () => {
       module: ts.ModuleKind.ESNext,
       moduleResolution: ts.ModuleResolutionKind.Bundler,
       strict: true,
+      skipLibCheck: true,
       noEmit: true,
       paths: { "@a13n/console": [declarations] },
     });

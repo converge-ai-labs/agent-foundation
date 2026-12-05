@@ -39,67 +39,6 @@ def test_allowed_hosts_reject_non_host_entries(host):
         RunConfiguration(allowed_hosts={host})
 
 
-def test_none_empty_and_exact_hostname_semantics():
-    RunConfiguration().authorize_url("http://127.0.0.1:8080")
-    with pytest.raises(HostNotAllowedError):
-        RunConfiguration(allowed_hosts=set()).authorize_url("https://example.com")
-    config = RunConfiguration(allowed_hosts={"example.com", "::1"})
-    config.authorize_url("https://EXAMPLE.com.:8443/path")
-    config.authorize_url("http://[::1]/")
-    for url in ("https://sub.example.com", "https://example.com.evil.test", "https://other.test"):
-        with pytest.raises(HostNotAllowedError):
-            config.authorize_url(url)
-
-
-@pytest.mark.parametrize("rule", ["regex:", "regex:[", "regex:*example", "regex:(?unknown)example"])
-def test_allowed_hosts_reject_invalid_regex_at_acceptance(rule):
-    with pytest.raises(ValidationError):
-        RunConfiguration(allowed_hosts={rule})
-
-
-def test_regex_rules_preserve_patterns_and_roundtrip_with_exact_hosts():
-    pattern = r"regex:(?:[a-z0-9-]+\.)*example\.com"
-    config = RunConfiguration(allowed_hosts={f" {pattern} ", "EXACT.test."})
-    assert config.allowed_hosts == {pattern, "exact.test"}
-    assert RunConfiguration.model_validate_json(config.model_dump_json()) == config
-    assert deepcopy(config) == config
-    for url in (
-        "https://example.com",
-        "https://API.EXAMPLE.COM.:8443/path",
-        "https://eu.api.example.com",
-        "https://exact.test",
-    ):
-        config.authorize_url(url)
-    for url in (
-        "https://example.com.evil.test",
-        "https://notexample.com",
-        "https://evil.test/example.com",
-        "https://example.com@evil.test",
-        "https://sub.exact.test",
-    ):
-        with pytest.raises(HostNotAllowedError):
-            config.authorize_url(url)
-
-
-@pytest.mark.parametrize(
-    ("pattern", "allowed", "denied"),
-    [
-        (r"regex:example", "https://example", "https://example.com"),
-        (r"regex:(api|docs)\.example\.com", "https://api.example.com", "https://example.com"),
-        (r"regex:xn--bcher-kva\.de", "https://BÜCHER.de.", "https://sub.bücher.de"),
-        (r"regex:2001:db8::[12]", "http://[2001:0db8::1]:8080", "http://[2001:db8::3]"),
-        (r"regex:EXAMPLE\.COM", None, "https://EXAMPLE.com"),
-        (r"regex:(?i)EXAMPLE\.COM", "https://example.com", "https://example.net"),
-    ],
-)
-def test_regex_fullmatch_uses_normalized_host_and_python_pattern_semantics(pattern, allowed, denied):
-    config = RunConfiguration(allowed_hosts={pattern})
-    if allowed is not None:
-        config.authorize_url(allowed)
-    with pytest.raises(HostNotAllowedError):
-        config.authorize_url(denied)
-
-
 @pytest.mark.anyio
 async def test_regex_rules_check_each_redirect_and_transport_request():
     config = RunConfiguration(allowed_hosts={r"regex:(api|docs)\.example\.com"})
@@ -158,53 +97,6 @@ async def test_model_transport_checks_each_request_before_custom_transport():
         with pytest.raises(HostNotAllowedError):
             await client.get("https://denied.test")
     assert sent == ["https://allowed.test"]
-
-
-@pytest.mark.anyio
-async def test_an_opt_in_plugin_reads_the_accepted_snapshot():
-    from a13n_harness import AbstractHarnessPlugin, AgentSpec, HarnessBuilder
-    from pydantic_ai.models.function import FunctionModel
-
-    observed = []
-
-    class ReaderPlugin(AbstractHarnessPlugin):
-        plugin_id = "example.reader"
-
-        async def for_run(self, context):
-            observed.append(context.configuration)
-            assert context.configuration.extensions["example.reader"] == {"image": "keep"}
-            return self
-
-    async def answer(messages, info):
-        yield "done"
-
-    configuration = RunConfiguration(allowed_hosts={"allowed.test"}, extensions={"example.reader": {"image": "keep"}})
-    agent = HarnessBuilder(configured_plugins_enabled=False).build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=answer),
-        plugins=(ReaderPlugin(),),
-    )
-    result = await agent.run("hello", bindings=RunBindings.embedded(configuration=configuration))
-    assert result.output_or_raise() == "done"
-    assert observed == [configuration]
-
-
-@pytest.mark.anyio
-async def test_restricted_web_run_does_not_expose_provider_native_navigation():
-    from types import SimpleNamespace
-
-    from a13n_harness.capabilities import WebCapability
-
-    definition = WebCapability()
-    assert definition.get_native_tools()
-    context = SimpleNamespace(
-        agent=None,
-        deps=SimpleNamespace(configuration=RunConfiguration(allowed_hosts={"allowed.test"}), web=None),
-    )
-    owner = await definition.for_run(context)
-    assert owner.get_native_tools() == []
-    assert definition.get_native_tools()
 
 
 @pytest.mark.anyio

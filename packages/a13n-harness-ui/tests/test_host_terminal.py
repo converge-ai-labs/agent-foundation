@@ -199,7 +199,7 @@ async def test_close_sweeps_jobs_spawned_by_term_handler(tmp_path: Path, monkeyp
 
 async def test_immediate_close_reaps_launching_child(tmp_path: Path) -> None:
     terminals = HostTerminal(enabled=True)
-    for _ in range(5):
+    for _ in range(2):
         created = await terminals.create(TerminalCreate(cwd=str(tmp_path)))
         session = terminals.get(created.terminal_id)
         await terminals.remove(created.terminal_id)

@@ -14,6 +14,7 @@ from a13n_harness.providers.connector.composio.events import ComposioEvents
 from a13n_harness.providers.connector.contracts import ConnectorProviderError
 from a13n_harness.providers.connector.events import Event as SourceEvent
 from a13n_harness.providers.connector.events import EventType, EventWebhook
+from a13n_service.distribution import OSS
 from a13n_service.infra.db import now, short_session, transaction
 from a13n_service.infra.errors import ServiceError
 from a13n_service.resources.connections.credentials import AccountSecret, protect
@@ -28,9 +29,18 @@ from a13n_service.runs.tables import InboxEntryRow, SessionRow, ThreadRow
 from pydantic import SecretStr
 from sqlalchemy import func, select
 
+from .conftest import domain_http
 from .test_connections import composio_connection
 
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+async def service(runtime):
+    async with domain_http(runtime, *OSS.routers) as served:
+        yield served
+
+
 SECRET = "fixture-event-signing-secret"
 DEFINITION = EventType(
     key="GITHUB_ISSUE",
@@ -159,12 +169,12 @@ async def test_duplicate_signed_acceptance_and_conflict(source):
         assert await db.scalar(select(func.count()).select_from(EventRow)) == 1
 
 
-@pytest.mark.parametrize("change", [{"account_id": "ca_other"}, {"user_id": "conn_other"}, {"event_type": "OTHER"}])
-async def test_remote_identity_cannot_choose_local_authority(source, change):
+async def test_remote_identity_cannot_choose_local_authority(source):
     trigger = await create(source)
     await perform(source.service.runtime, trigger["id"])
-    with pytest.raises(ServiceError, match="event source mismatch"):
-        await receive(source, event(source, **change))
+    for change in ({"account_id": "ca_other"}, {"user_id": "conn_other"}, {"event_type": "OTHER"}):
+        with pytest.raises(ServiceError, match="event source mismatch"):
+            await receive(source, event(source, **change))
     async with short_session(source.service.runtime.storage) as db:
         assert await db.scalar(select(func.count()).select_from(EventRow)) == 0
 
@@ -733,7 +743,7 @@ async def test_cancelled_final_attempt_is_visible_and_recoverable(source, monkey
     assert blocked.status_code == 409
     async with transaction(runtime.storage) as db:
         row = await db.get_one(TriggerRow, trigger["id"])
-        row.operation_due_at = await now(db)
+        row.operation_due_at = await now(db) - timedelta(seconds=1)
     if sweep_first:
         await maintain(runtime)
     current = await source.service.client.get(path)
@@ -801,7 +811,7 @@ async def test_webhook_final_attempt_must_expire_before_manual_recovery(source, 
         )
     async with transaction(runtime.storage) as db:
         row = await db.get_one(ConnectorProviderRow, source.provider_id)
-        row.event_operation = {**row.event_operation, "deadline": (await now(db)).isoformat()}
+        row.event_operation = {**row.event_operation, "deadline": (await now(db) - timedelta(seconds=1)).isoformat()}
     await webhooks.recover(runtime)
     current = await webhooks.get(runtime, actor, workspace_id, source.provider_id)
     assert current.retryable and current.failure == "upstream_operation_unconfirmed"
@@ -1009,28 +1019,28 @@ async def test_existing_thread_delivery_rollback_and_manual_retry(source, runs_k
         assert await db.scalar(select(func.count()).select_from(InboxEntryRow)) == 2
 
 
-@pytest.mark.parametrize("mode", ["new_thread", "thread"])
-async def test_execution_targets_require_explicit_existing_destination(source, runs_kit, scripted_model, mode):
-    target = await new_thread_target(source, runs_kit, scripted_model)
-    target.pop("session_id")
-    target["mode"] = mode
-    body = {
-        "name": "Invalid target",
-        "connection_id": source.connection_id,
-        "event_type": DEFINITION.key,
-        "parameters": {"repo": "example"},
-        "target": target,
-    }
+async def test_execution_targets_require_explicit_existing_destination(source, runs_kit, scripted_model):
+    base_target = await new_thread_target(source, runs_kit, scripted_model)
+    base_target.pop("session_id")
     client, path = source.service.client, source.service.api + "/connector-triggers"
-    response = await client.post(path, headers={"Idempotency-Key": "missing-target"}, json=body)
-    assert response.status_code == 400, response.text
-    field = "session_id" if mode == "new_thread" else "thread_id"
-    target[field] = "sess_missing" if mode == "new_thread" else "thr_missing"
-    response = await client.post(path, headers={"Idempotency-Key": "missing-destination"}, json=body)
-    assert response.status_code == 404, response.text
-    target["thread_id" if mode == "new_thread" else "session_id"] = "unexpected"
-    response = await client.post(path, headers={"Idempotency-Key": "conflicting-target"}, json=body)
-    assert response.status_code == 400, response.text
+    for mode in ("new_thread", "thread"):
+        target = {**base_target, "mode": mode}
+        body = {
+            "name": "Invalid target",
+            "connection_id": source.connection_id,
+            "event_type": DEFINITION.key,
+            "parameters": {"repo": "example"},
+            "target": target,
+        }
+        response = await client.post(path, headers={"Idempotency-Key": f"missing-target-{mode}"}, json=body)
+        assert response.status_code == 400, response.text
+        field = "session_id" if mode == "new_thread" else "thread_id"
+        target[field] = "sess_missing" if mode == "new_thread" else "thr_missing"
+        response = await client.post(path, headers={"Idempotency-Key": f"missing-destination-{mode}"}, json=body)
+        assert response.status_code == 404, response.text
+        target["thread_id" if mode == "new_thread" else "session_id"] = "unexpected"
+        response = await client.post(path, headers={"Idempotency-Key": f"conflicting-target-{mode}"}, json=body)
+        assert response.status_code == 400, response.text
 
 
 async def test_archived_thread_rejected_at_save_and_delivery(source, runs_kit, scripted_model):
@@ -1134,8 +1144,7 @@ async def test_target_cannot_cross_workspace(source, runs_kit, scripted_model, m
 
 
 @pytest.mark.parametrize("mode", ["new_thread", "thread"])
-@pytest.mark.parametrize("code", ["rate_limited", "request_timeout", "internal"])
-async def test_acceptance_errors_use_shared_submission_policy(source, runs_kit, scripted_model, mode, code):
+async def test_acceptance_errors_use_shared_submission_policy(source, runs_kit, scripted_model, mode):
     service = source.service
     target = await new_thread_target(source, runs_kit, scripted_model)
     if mode == "thread":
@@ -1148,24 +1157,31 @@ async def test_acceptance_errors_use_shared_submission_policy(source, runs_kit, 
         del target["session_id"]
     trigger = await create(source, target=target)
     await perform(service.runtime, trigger["id"])
-    event_id = await receive(source)
-    admission = AsyncMock()
-    admission.accept.side_effect = ServiceError(code, "private input", {"retry_after_seconds": 600})
-    runtime = replace(service.runtime, admission=admission)
-    await dispatch.deliver(runtime, event_id)
-    async with transaction(service.runtime.storage) as db:
-        row = await db.get_one(EventRow, event_id)
-        assert row.state == ("failed" if code == "internal" else "pending")
-        assert row.failure == code and row.attempts == 1 and row.inbox_id is None
-        assert (await db.get_one(TriggerRow, trigger["id"])).state == "enabled"
-        assert await db.scalar(select(func.count()).select_from(InboxEntryRow)) == int(mode == "thread")
+    inbox_before = int(mode == "thread")
+    for code in ("internal", "rate_limited", "request_timeout"):
+        event_id = await receive(source, event(source, f"msg_{code}"))
+        admission = AsyncMock()
+        admission.accept.side_effect = ServiceError(code, "private input", {"retry_after_seconds": 600})
+        runtime = replace(service.runtime, admission=admission)
+        await dispatch.deliver(runtime, event_id)
+        async with transaction(service.runtime.storage) as db:
+            row = await db.get_one(EventRow, event_id)
+            assert row.state == ("failed" if code == "internal" else "pending")
+            assert row.failure == code and row.attempts == 1 and row.inbox_id is None
+            assert (await db.get_one(TriggerRow, trigger["id"])).state == "enabled"
+            assert await db.scalar(select(func.count()).select_from(InboxEntryRow)) == inbox_before
+            if code != "internal":
+                assert row.due_at > await now(db) + timedelta(seconds=590)
+                row.due_at = await now(db)
+        await dispatch.deliver(service.runtime, event_id)
+        async with short_session(service.runtime.storage) as db:
+            row = await db.get_one(EventRow, event_id)
+            assert row.state == ("failed" if code == "internal" else "submitted")
         if code != "internal":
-            assert row.due_at > await now(db) + timedelta(seconds=590)
-            row.due_at = await now(db)
-    await dispatch.deliver(service.runtime, event_id)
-    async with short_session(service.runtime.storage) as db:
-        row = await db.get_one(EventRow, event_id)
-        assert row.state == ("failed" if code == "internal" else "submitted")
+            inbox_before += 1
+            if mode == "thread":
+                scripted_model.say("Done")
+                await (await runs_kit.attempt(service))
 
 
 async def test_unexpected_event_failure_stops_automatic_retry(source, runs_kit, scripted_model, monkeypatch):

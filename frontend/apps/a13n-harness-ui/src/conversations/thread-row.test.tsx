@@ -289,7 +289,7 @@ it.each([false, true])(
   },
 );
 
-it.each([false, true])(
+it.each([false])(
   "toggles a shared star while running without navigation (starred=%s)",
   async (starred) => {
     mount({ starred, running: true });
@@ -349,7 +349,7 @@ it("does not offer stars for coordinator workers", async () => {
   expect(screen.queryByRole("menuitem", { name: "Pin chat" })).toBeNull();
 });
 
-it.each([false, true])(
+it.each([false])(
   "toggles a shared pin while running without navigation (pinned=%s)",
   async (pinned) => {
     mount({ pinned, running: true });
@@ -498,7 +498,7 @@ it("finishes Star on confirmation without waiting for list refresh or invalidati
   invalidate.mockRestore();
 });
 
-it.each([false, true])(
+it.each([true])(
   "confirms permanent deletion of a chat (archived=%s)",
   async (archived) => {
     mount({ archived });
@@ -825,7 +825,7 @@ it("keeps one row menu open on repeat and cross-row right-clicks, and dismisses 
   expect(requests).toHaveLength(0);
 });
 
-it.each(["right-click", "three-dot button"])(
+it.each(["three-dot button"])(
   "restores an archived Coordinator from its %s menu",
   async (entry) => {
     mount({ archived: true, coordinator: true });

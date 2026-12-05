@@ -63,25 +63,35 @@ function fixture() {
 }
 
 it("keeps accepted Stop pending through running status and confirms the exact terminal receipt without SSE", async () => {
-  const f = fixture();
-  const hook = f.mount();
-  await act(() => hook.result.current.stop());
-  await waitFor(() => expect(f.GET).toHaveBeenCalledTimes(1));
-  expect(hook.result.current.stopping).toBe(true);
-  expect(hook.result.current.canStop).toBe(false);
-  expect(hook.result.current.request?.message).toContain("cleanup");
-  expect(hook.result.current.request?.outcome).toBeUndefined();
-  f.GET.mockResolvedValue(status("cancelled"));
-  await waitFor(
-    () => expect(hook.result.current.request?.outcome).toBe("cancelled"),
-    { timeout: 2500 },
-  );
-  expect(f.GET.mock.calls[0][1].params.path.receipt_id).toBe("one");
-  expect(f.POST).toHaveBeenCalledTimes(1);
-  expect(f.reconcile).toHaveBeenCalledTimes(2);
-  hook.rerender({ receipt: undefined });
-  expect(hook.result.current.request).toBeUndefined();
-  expect(hook.result.current.stopping).toBe(false);
+  vi.useFakeTimers();
+  try {
+    const f = fixture();
+    const hook = f.mount();
+    await act(async () => {
+      await hook.result.current.stop();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(f.GET).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.stopping).toBe(true);
+    expect(hook.result.current.canStop).toBe(false);
+    expect(hook.result.current.request?.message).toContain("cleanup");
+    expect(hook.result.current.request?.outcome).toBeUndefined();
+    f.GET.mockResolvedValue(status("cancelled"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    expect(hook.result.current.request?.outcome).toBe("cancelled");
+    expect(f.GET.mock.calls[0][1].params.path.receipt_id).toBe("one");
+    expect(f.POST).toHaveBeenCalledTimes(1);
+    expect(f.reconcile).toHaveBeenCalledTimes(2);
+    hook.rerender({ receipt: undefined });
+    expect(hook.result.current.request).toBeUndefined();
+    expect(hook.result.current.stopping).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("latches concurrent clicks before React commits and retains the request across navigation", async () => {

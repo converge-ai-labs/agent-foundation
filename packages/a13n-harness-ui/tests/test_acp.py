@@ -143,14 +143,27 @@ async def test_terminal_auth_reloads_setup_before_creating_a_thread(tmp_path, mo
         assert error.value.data["code"] == "agent_model_required"
 
 
+@pytest.mark.xdist_group("harness-ui-posix-zygote")
 @pytest.mark.anyio
-async def test_acp_stdio_wire(tmp_path):
+async def test_acp_stdio_wire(tmp_path, migrated_database_template, posix_zygote):
+
     # Exercise the platform's actual inherited pipes and both Python and native
     # descriptor diagnostics while the protocol retains binary stdout.
+    data_root = tmp_path / "data"
+    data_root.mkdir(parents=True, exist_ok=True)
+    (data_root / "metadata.sqlite3").write_bytes(migrated_database_template)
     entrypoint = """
 import os
 import subprocess
 import sys
+os.fsync = lambda fd: None
+from a13n_harness_ui.storage import database as _db_mod
+class _NoopMigrator:
+    def __init__(self, path, *, busy_timeout_seconds=5.0): pass
+    def upgrade(self): pass
+    def verify_current(self): pass
+_db_mod.DatabaseMigrator = _NoopMigrator
+_db_mod._run_protected = lambda path, op: None
 from a13n_harness_ui.acp_server import AcpAgent
 from a13n_harness_ui.cli import main
 
@@ -162,26 +175,26 @@ async def initialize(self, *args, **kwargs):
     child = 'print("Child diagnostic")'
     if sys.platform == 'win32':
         child = 'import sys; assert sys.stdin.read() == ""; ' + child
-    subprocess.run([sys.executable, '-c', child], stderr=sys.stderr, check=True, timeout=15)
+    subprocess.run([sys.executable, '-S', '-c', child], stderr=sys.stderr, check=True, timeout=15)
     return await original_initialize(self, *args, **kwargs)
 
 AcpAgent.initialize = initialize
 main()
 """
     config = tmp_path / "config" / "a13n-harness-ui.yaml"
-    process = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-c",
-        entrypoint,
-        "--config",
-        str(config),
-        "--data-root",
-        str(tmp_path / "data"),
-        "acp",
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
+    cli_args = ["--config", str(config), "--data-root", str(data_root), "acp"]
+    if posix_zygote is not None:
+        process = await posix_zygote.open_async(entrypoint, argv=["-c", *cli_args])
+    else:
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            entrypoint,
+            *cli_args,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
     assert process.stdin is not None and process.stdout is not None
 
     async def request(method, id, **params):

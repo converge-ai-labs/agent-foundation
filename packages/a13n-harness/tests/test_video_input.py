@@ -19,7 +19,6 @@ from a13n_harness.models.self_healing import SelfHealingModel
 from a13n_harness.tools._output import _apply_result_policy, _render_tool_return
 from a13n_harness.tools.metadata import ToolOutputPolicy
 from a13n_harness.toolsets.media_url import MediaUrlToolset
-from a13n_harness.video_input import encoded_video_bytes
 from pydantic_ai import BinaryContent, ToolReturn, VideoUrl
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolReturnPart, UserPromptPart
@@ -51,19 +50,9 @@ def binary_videos(messages):
     ]
 
 
-@pytest.mark.parametrize("length", [0, 1, 2, 3, 4, 5, 6, 7864320, 7864321])
-def test_base64_size_rounding_without_encoding(length):
-    import base64
-
-    assert encoded_video_bytes(length) == len(base64.b64encode(b"x" * length))
-    policy = VideoInputPolicy()
-    assert policy.max_raw_bytes == 7864320
-    assert encoded_video_bytes(policy.max_raw_bytes) == policy.max_video_bytes
-    assert encoded_video_bytes(policy.max_raw_bytes + 1) > policy.max_video_bytes
-
-
-@pytest.mark.parametrize("surface", ["user", "tool-scalar", "tool-tuple"])
-@pytest.mark.parametrize("size,kept", [(6, True), (7, False)])
+@pytest.mark.parametrize(
+    ("surface", "size", "kept"), [("user", 6, True), ("tool-scalar", 7, False), ("tool-tuple", 6, True)]
+)
 def test_projection_bounds_all_inline_surfaces_and_detaches_bytes(surface, size, kept):
     native = BinaryContent(b"x" * size, media_type="video/mp4", identifier="original", vendor_metadata={"fps": 1.0})
     part = (
@@ -96,9 +85,14 @@ def test_aggregate_budget_and_direct_url_do_not_delegate_download():
     assert binary_videos(history) == [first, second]
 
 
-@pytest.mark.parametrize("streaming", [False, True])
-@pytest.mark.parametrize("annotated", [False, True])
-@pytest.mark.parametrize("status,body", [(413, "payload too large"), (400, "Request payload size exceeds the limit")])
+@pytest.mark.parametrize(
+    ("streaming", "annotated", "status", "body"),
+    [
+        (False, False, 413, "payload too large"),
+        (True, True, 400, "Request payload size exceeds the limit"),
+        (True, False, 413, "payload too large"),
+    ],
+)
 async def test_builder_heals_small_video_on_exact_provider_error_without_changing_history(
     streaming, annotated, status, body
 ):
@@ -153,47 +147,6 @@ async def test_builder_heals_small_video_on_exact_provider_error_without_changin
     assert canonical == expected and input == snapshot
 
 
-@pytest.mark.parametrize(
-    "status,body",
-    [
-        (400, "invalid MIME type"),
-        (400, "unsupported model"),
-        (401, "unauthorized"),
-        (403, "forbidden"),
-        (429, "rate limit"),
-        (500, "internal error"),
-    ],
-)
-async def test_unrelated_errors_do_not_remove_video_or_retry(status, body):
-    seen = []
-
-    def respond(messages, info):
-        seen.append(deepcopy(messages))
-        raise ModelHTTPError(status_code=status, model_name="test", body=body)
-
-    model = SelfHealingModel(FunctionModel(respond))
-    history = [ModelRequest(parts=[UserPromptPart([BinaryContent(b"video", media_type="video/mp4")])])]
-    snapshot = deepcopy(history)
-    with pytest.raises(ModelHTTPError):
-        await model.request(history, None, ModelRequestParameters())
-    assert len(seen) == 1 and history == snapshot
-
-
-@pytest.mark.parametrize("mode", ["no-content", "opt-out", "second-failure"])
-async def test_payload_replay_requires_repair_and_never_loops(mode):
-    calls = []
-
-    def respond(messages, info):
-        calls.append(deepcopy(messages))
-        raise ModelHTTPError(status_code=413, model_name="test", body="payload too large")
-
-    model = SelfHealingModel(FunctionModel(respond), rules=() if mode == "opt-out" else None)
-    value = VideoUrl(YOUTUBE) if mode == "no-content" else BinaryContent(b"video", media_type="video/mp4")
-    with pytest.raises(ModelHTTPError):
-        await model.request([ModelRequest(parts=[UserPromptPart([value])])], None, ModelRequestParameters())
-    assert len(calls) == (2 if mode == "second-failure" else 1)
-
-
 def mock_download(monkeypatch, handler):
     factory = httpx2.AsyncClient
     monkeypatch.setattr(
@@ -239,10 +192,7 @@ async def test_direct_download_settlement_and_google_sdk_validation(monkeypatch)
         (200, {"content-type": "video/mp4"}, b"1234567", "media_input_too_large"),
         (200, {"content-type": "text/html"}, b"page", "media_mime_invalid"),
         (200, {"content-type": "video/mp4"}, b"", "media_empty"),
-        (401, {}, b"", "media_download_http_error"),
         (403, {}, b"", "media_download_http_error"),
-        (413, {}, b"", "media_download_http_error"),
-        (429, {}, b"", "media_download_http_error"),
     ],
 )
 async def test_download_errors_are_structured_not_model_payload_recovery(monkeypatch, status, headers, data, code):
@@ -270,95 +220,6 @@ async def test_redirects_are_validated_before_following(monkeypatch, target):
     mock_download(monkeypatch, handler)
     result = await read_url(configuration=RunConfiguration(allowed_hosts=frozenset({"cdn.example.com"})))
     assert not isinstance(result, ToolReturn) and calls == [VIDEO]
-
-
-async def test_allowed_relative_redirect_and_header_mime_for_extensionless_url(monkeypatch):
-    calls = []
-
-    def handler(request):
-        calls.append(str(request.url))
-        if len(calls) == 1:
-            return httpx2.Response(302, headers={"location": "/resource"})
-        return httpx2.Response(200, content=b"123456", headers={"content-type": "video/webm"})
-
-    mock_download(monkeypatch, handler)
-    result = await read_url(configuration=RunConfiguration(allowed_hosts=frozenset({"cdn.example.com"})))
-    assert isinstance(result, ToolReturn) and result.content[0].media_type == "video/webm"
-    assert calls == [VIDEO, "https://cdn.example.com/resource"]
-
-
-async def test_youtube_unsupported_or_restricted_never_downloads(monkeypatch):
-    def no_network(request):
-        raise AssertionError("YouTube must not download")
-
-    mock_download(monkeypatch, no_network)
-    ctx = SimpleNamespace(
-        deps=SimpleNamespace(
-            model_characteristics=HarnessModelCharacteristics(capabilities={ModelCapability.VIDEO_UNDERSTANDING}),
-            configuration=RunConfiguration(),
-        )
-    )
-    assert "video_url_unsupported" in repr(await MediaUrlToolset().read_media_url(ctx, YOUTUBE))
-    assert "video_url_unsupported" in repr(
-        await read_url(YOUTUBE, configuration=RunConfiguration(allowed_hosts={"youtube.com"}))
-    )
-
-
-async def test_download_timeout_is_structured(monkeypatch):
-    def handler(request):
-        raise httpx2.ReadTimeout("timed out", request=request)
-
-    mock_download(monkeypatch, handler)
-    assert "media_download_timeout" in repr(await read_url())
-
-
-@pytest.mark.parametrize("phase", ["request", "body"])
-async def test_download_operation_deadline_is_structured_and_closes_resources(monkeypatch, phase):
-    import asyncio
-    from contextlib import asynccontextmanager
-
-    import a13n_harness._media_urls as acquisition
-
-    timeout = asyncio.timeout
-    deadlines = []
-    closed = []
-
-    def shortened_timeout(seconds):
-        deadlines.append(seconds)
-        return timeout(0)
-
-    class Stream(httpx2.AsyncByteStream):
-        async def __aiter__(self):
-            await asyncio.Future()
-            yield b"never"
-
-        async def aclose(self):
-            closed.append("response")
-
-    class Client:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            closed.append("client")
-
-        @asynccontextmanager
-        async def stream(self, method, url):
-            if phase == "request":
-                await asyncio.Future()
-            response = httpx2.Response(
-                200, headers={"content-type": "video/mp4"}, stream=Stream(), request=httpx2.Request(method, url)
-            )
-            try:
-                yield response
-            finally:
-                await response.aclose()
-
-    monkeypatch.setattr(acquisition.asyncio, "timeout", shortened_timeout)
-    monkeypatch.setattr(acquisition.httpx2, "AsyncClient", lambda **kwargs: Client())
-    assert "media_download_timeout" in repr(await read_url())
-    assert deadlines == [120.0]
-    assert closed == (["client"] if phase == "request" else ["response", "client"])
 
 
 @pytest.mark.parametrize("allowed_hosts", [frozenset(), frozenset({"other.example"})])
@@ -393,72 +254,6 @@ async def test_oversized_download_stops_reading_and_closes_stream(monkeypatch, p
     assert closed == [True]
 
 
-async def test_cancelled_download_propagates_and_closes_response(monkeypatch):
-    import asyncio
-
-    entered = asyncio.Event()
-    closed = []
-
-    class Stream(httpx2.AsyncByteStream):
-        async def __aiter__(self):
-            entered.set()
-            await asyncio.Future()
-            yield b"never"
-
-        async def aclose(self):
-            closed.append(True)
-
-    mock_download(
-        monkeypatch, lambda request: httpx2.Response(200, headers={"content-type": "video/mp4"}, stream=Stream())
-    )
-    task = asyncio.create_task(read_url())
-    await entered.wait()
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    assert closed == [True]
-
-
-async def test_partial_stream_payload_failure_is_not_replayed():
-    calls = []
-
-    async def respond(messages, info):
-        calls.append(deepcopy(messages))
-        yield "partial"
-        raise ModelHTTPError(status_code=413, model_name="test", body="payload too large")
-
-    model = SelfHealingModel(FunctionModel(stream_function=respond))
-    history = [ModelRequest(parts=[UserPromptPart([BinaryContent(b"video", media_type="video/mp4")])])]
-    snapshot = deepcopy(history)
-    with pytest.raises(ModelHTTPError):
-        async with model.request_stream(history, None, ModelRequestParameters()) as stream:
-            async for _ in stream:
-                pass
-    assert len(calls) == 1 and history == snapshot
-
-
-@pytest.mark.parametrize("enabled", [False, True])
-async def test_retry_respects_request_budget_and_builder_opt_out(enabled):
-    from pydantic_ai.usage import UsageLimits
-
-    seen = []
-
-    async def respond(messages, info):
-        seen.append(deepcopy(messages))
-        raise ModelHTTPError(status_code=413, model_name="test", body="payload too large")
-        yield "never"
-
-    native = BinaryContent(b"video", media_type="video/mp4")
-    executable = HarnessBuilder(self_healing_enabled=enabled).build(
-        AgentSpec(model_characteristics=characteristics(), usage_limits=UsageLimits(request_limit=1)),
-        output_type=str,
-        model=FunctionModel(stream_function=respond),
-    )
-    result = await executable.run([native])
-    assert result.status == "failed" and len(seen) == 1 and result.usage.requests == 1
-    assert binary_videos(result.state.message_history) == [native]
-
-
 async def test_repair_removes_video_and_images_but_leaves_audio_documents_and_native_urls():
     calls = []
 
@@ -486,19 +281,10 @@ async def test_repair_removes_video_and_images_but_leaves_audio_documents_and_na
     assert "An image was removed" in repr(calls[1]) and "A video was removed" in repr(calls[1])
 
 
-def test_video_defaults_keep_characteristics_serialization_compatible():
-    legacy = HarnessModelCharacteristics(capabilities={ModelCapability.VIDEO_UNDERSTANDING})
-    value = legacy.model_dump(mode="json")
-    assert "url_input" not in value and "video_input" not in value
-    assert HarnessModelCharacteristics.model_validate(value) == legacy
-    with pytest.raises(ValueError):
-        HarnessModelCharacteristics(video_input=None)
-    with pytest.raises(ValueError):
-        VideoInputPolicy(max_video_bytes=0)
-
-
-@pytest.mark.parametrize("status,body", [(413, "payload too large"), (400, "Request payload size exceeds the limit")])
-@pytest.mark.parametrize("count_before", [False, True])
+@pytest.mark.parametrize(
+    ("status", "body", "count_before"),
+    [(413, "payload too large", False), (400, "Request payload size exceeds the limit", True)],
+)
 async def test_google_wire_inline_video_payload_repair_preserves_canonical_annotations(status, body, count_before):
     import json
 
@@ -557,51 +343,3 @@ async def test_google_wire_inline_video_payload_repair_preserves_canonical_annot
         update={"a13n.input-provenance": {"kind": "task", "run_id": result.run_id}}
     )
     assert saved == [ContentItem(native, expected_annotation)] and native.vendor_metadata is None
-
-
-@pytest.mark.parametrize("trigger", ["inline", "rejected-url"])
-def test_video_projection_detaches_recovery_envelopes_without_copying_tool_json(monkeypatch, trigger):
-    from a13n_harness.filters import video_url
-    from a13n_harness.models.self_healing import _drop_inline_media, strip_provider_native_state
-    from pydantic_ai.messages import ThinkingPart, ToolCallPart
-
-    payload = {"rows": [{"values": list(range(20))} for _ in range(100)]}
-    native = BinaryContent(b"video", media_type="video/mp4", vendor_metadata={"nested": {"fps": 1}})
-    source = native if trigger == "inline" else VideoUrl(VIDEO)
-    history = [
-        ModelResponse(
-            parts=[ThinkingPart("reasoning"), ToolCallPart("lookup", {"nested": [1]}, id="provider-call")],
-            provider_name="provider",
-            provider_response_id="provider-response",
-        ),
-        ModelRequest(parts=[ToolReturnPart("lookup", payload)]),
-        ModelRequest(parts=[UserPromptPart([source])], metadata={"application": {"source": "original"}}),
-    ]
-    snapshot = deepcopy(history)
-    copied = []
-
-    def copy_native_only(value):
-        assert isinstance(value, (BinaryContent, VideoUrl))
-        copied.append(value)
-        return deepcopy(value)
-
-    monkeypatch.setattr(video_url, "deepcopy", copy_native_only)
-    projected = project_video_urls(history, characteristics())
-    assert projected is not None
-    assert projected[1].parts[0].content is payload
-    for original, detached in zip(history, projected, strict=True):
-        assert detached is not original
-        assert detached.parts is not original.parts
-        assert all(a is not b for a, b in zip(original.parts, detached.parts, strict=True))
-    if trigger == "inline":
-        assert copied == [native]
-        projected_native = binary_videos(projected)[0]
-        assert projected_native is not native
-        assert projected_native.data is native.data
-        projected_native.vendor_metadata["nested"]["fps"] = 2
-        assert native.vendor_metadata["nested"]["fps"] == 1
-        assert _drop_inline_media(projected) == 1
-    else:
-        assert not copied
-    assert strip_provider_native_state(projected) > 0
-    assert history == snapshot

@@ -279,14 +279,20 @@ EXPIRING = replace(
 )
 
 
+_FAKE_REGISTRY: Registry | None = None
+
+
 async def with_fake_providers(service: SimpleNamespace) -> SimpleNamespace:
     """`service` whose registry also offers the fake providers, with an agent whose default template is the fake one;
     tests drive maintenance and renewal themselves."""
+    global _FAKE_REGISTRY
     sweeps = [task for task in service.app.state.background if task.get_name() == "control-sweeps"]
     for task in sweeps:
         task.cancel()
     await asyncio.gather(*sweeps, return_exceptions=True)
-    service.runtime = replace(service.runtime, registry=Registry.of((*OSS.providers, FAKE, EXPIRING)))
+    if _FAKE_REGISTRY is None:
+        _FAKE_REGISTRY = Registry.of((*OSS.providers, FAKE, EXPIRING))
+    service.runtime = replace(service.runtime, registry=_FAKE_REGISTRY)
     service.app.state.runtime = service.runtime
     BACKEND.instances.clear()
     BACKEND.preparations.clear()

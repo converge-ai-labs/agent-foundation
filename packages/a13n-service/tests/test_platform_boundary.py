@@ -27,10 +27,17 @@ async def test_run_credentials_admit_only_internal_platform_transport(service, s
         assert (await external_rpc(http, "tools/list")).status_code == 401
         # Direct Service operations reject before routing, validation or effects.
         # The exact signed callback ignores Service credentials and authenticates its sender separately.
-        for template, operations in service.app.openapi()["paths"].items():
-            path = re.sub(r"\{[^}]+\}", "unavailable", template)
-            for method in operations.keys() & {"get", "post", "put", "patch", "delete", "head", "options"}:
-                response = await http.request(method, path)
+        import asyncio
+
+        checks = [
+            (method, template, re.sub(r"\{[^}]+\}", "unavailable", template))
+            for template, operations in service.app.openapi()["paths"].items()
+            for method in operations.keys() & {"get", "post", "put", "patch", "delete", "head", "options"}
+        ]
+        for start in range(0, len(checks), 24):
+            batch = checks[start : start + 24]
+            responses = await asyncio.gather(*(http.request(method, path) for method, _, path in batch))
+            for (method, template, path), response in zip(batch, responses, strict=True):
                 if (method, template) == ("post", "/api/v1/connector-webhooks/{provider_id}"):
                     assert response.status_code == 404, response.text  # Provider lookup, not Run authority.
                 else:

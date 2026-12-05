@@ -450,10 +450,7 @@ def test_native_payload_preserves_media_order_and_spill_bytes():
     assert loaded.artifacts == stored.artifacts
 
 
-@pytest.mark.parametrize(("handoff", "continuation"), [("timeout", "automatic"), ("steer", "inline")])
-async def test_service_retains_real_mcp_call_after_run_seals(
-    service, scripted_model, runs_kit, handoff, continuation, monkeypatch
-):
+async def test_service_retains_real_mcp_call_after_run_seals(service, scripted_model, runs_kit, monkeypatch):
     import a13n_service.resources.connections.runtime as connections
     from fastmcp import FastMCP
 
@@ -463,7 +460,7 @@ async def test_service_retains_real_mcp_call_after_run_seals(
     server = FastMCP("Retained call")
     entered, finish = asyncio.Event(), asyncio.Event()
     calls = 0
-    clients = []
+    clients: list[object] = []
     original = connections.mcp_client
 
     def capture(*args, **kwargs):
@@ -481,10 +478,6 @@ async def test_service_retains_real_mcp_call_after_run_seals(
         await finish.wait()
         return "retained answer"
 
-    policy = service.runtime.settings.tool_executions.model_copy(
-        update={"foreground_wait_seconds": 0.05 if handoff == "timeout" else 60}
-    )
-    runtime = replace(service.runtime, settings=service.runtime.settings.model_copy(update={"tool_executions": policy}))
     async with serve(server.http_app(path="/mcp")) as url:
         connection = await create(service, {"config": {"url": url + "/mcp"}})
         agent = await runs_kit.create_agent(
@@ -494,84 +487,96 @@ async def test_service_retains_real_mcp_call_after_run_seals(
                 {"connection_id": connection["id"], "permission": "allow"},
             ],
         )
-        started = await runs_kit.start_thread(
-            service,
-            agent,
-            "start slow work",
-            options={
-                "execution": {
-                    "tools": {
-                        "mode": "auto" if handoff == "timeout" else "inline",
-                        "foreground_wait_seconds": policy.foreground_wait_seconds,
-                    },
-                    "steering": "immediate",
-                }
-            },
-        )
-        scripted_model.call("slow", {}, call_id="call-retained")
-        scripted_model.say("Working in the background")
-        (lease,) = await claim(runtime, worker_id="worker-a", worker_build="test", limit=1)
-        running = asyncio.create_task(execute(runtime, lease, AttemptControl()))
-        try:
-            await asyncio.wait_for(entered.wait(), 10)
-            if handoff == "steer":
-                response = await runs_kit.submit(service, lease.thread_id, runs_kit.message(agent, "continue now"))
-                assert response.status_code == 201, response.text
-            await asyncio.wait_for(running, 10)
-            assert (await runs_kit.get_run(service, started["run"]["id"]))["status"] == "completed"
-            assert clients and clients[0].is_connected()
-            (record,) = await runtime.executions.summarize(lease.thread_id)
-            assert record.status == "running" and record.foreground_released
-            assert calls == 1
-            if handoff == "steer":
-                assert any(
-                    entry["status"] == "consumed" and "continue now" in str(entry["input"])
-                    for entry in await runs_kit.inbox(service, lease.thread_id)
-                )
-            finish.set()
-            await asyncio.wait_for(runtime.executions.join(), 10)
-            assert not clients[0].is_connected()
-            # A different worker has only shared state, yet retrieves the original native MCP return.
-            second = replace(runtime)
-            result = await second.executions.result(lease.thread_id, record.execution_id)
-            assert result.record.status == "succeeded"
-            assert "retained answer" in str(result.result)
-            thread = await runs_kit.get_thread(service, lease.thread_id)
-            changed = await service.client.patch(
-                f"{service.api}/threads/{lease.thread_id}",
-                json={"execution": {"tools": {"mode": "inline"}, "steering": "boundary"}},
-                headers=runs_kit.if_match(thread),
+        for handoff, continuation in (("timeout", "automatic"), ("steer", "inline")):
+            entered.clear()
+            finish.clear()
+            calls = 0
+            clients.clear()
+            policy = service.runtime.settings.tool_executions.model_copy(
+                update={"foreground_wait_seconds": 0.05 if handoff == "timeout" else 60}
             )
-            assert changed.status_code == 200, changed.text
-            if continuation == "inline":
-                submitted = await runs_kit.submit(
-                    service, lease.thread_id, runs_kit.message(agent, "read previous result")
+            runtime = replace(
+                service.runtime, settings=service.runtime.settings.model_copy(update={"tool_executions": policy})
+            )
+            started = await runs_kit.start_thread(
+                service,
+                agent,
+                "start slow work",
+                options={
+                    "execution": {
+                        "tools": {
+                            "mode": "auto" if handoff == "timeout" else "inline",
+                            "foreground_wait_seconds": policy.foreground_wait_seconds,
+                        },
+                        "steering": "immediate",
+                    }
+                },
+            )
+            scripted_model.call("slow", {}, call_id="call-retained")
+            scripted_model.say("Working in the background")
+            (lease,) = await claim(runtime, worker_id="worker-a", worker_build="test", limit=1)
+            running = asyncio.create_task(execute(runtime, lease, AttemptControl()))
+            try:
+                await asyncio.wait_for(entered.wait(), 10)
+                if handoff == "steer":
+                    response = await runs_kit.submit(service, lease.thread_id, runs_kit.message(agent, "continue now"))
+                    assert response.status_code == 201, response.text
+                await asyncio.wait_for(running, 10)
+                assert (await runs_kit.get_run(service, started["run"]["id"]))["status"] == "completed"
+                assert clients and clients[0].is_connected()
+                (record,) = await runtime.executions.summarize(lease.thread_id)
+                assert record.status == "running" and record.foreground_released
+                assert calls == 1
+                if handoff == "steer":
+                    assert any(
+                        entry["status"] == "consumed" and "continue now" in str(entry["input"])
+                        for entry in await runs_kit.inbox(service, lease.thread_id)
+                    )
+                finish.set()
+                await asyncio.wait_for(runtime.executions.join(), 10)
+                assert not clients[0].is_connected()
+                # A different worker has only shared state, yet retrieves the original native MCP return.
+                second = replace(runtime)
+                result = await second.executions.result(lease.thread_id, record.execution_id)
+                assert result.record.status == "succeeded"
+                assert "retained answer" in str(result.result)
+                thread = await runs_kit.get_thread(service, lease.thread_id)
+                changed = await service.client.patch(
+                    f"{service.api}/threads/{lease.thread_id}",
+                    json={"execution": {"tools": {"mode": "inline"}, "steering": "boundary"}},
+                    headers=runs_kit.if_match(thread),
                 )
-                assert submitted.status_code == 201, submitted.text
-            assert len(await _deliver(runtime)) == 1
-            (successor,) = await claim(second, worker_id="worker-b", worker_build="test", limit=1)
-            accepted = await runs_kit.get_run(service, successor.run_id)
-            if continuation == "automatic":
-                assert accepted["options"]["execution"] == started["run"]["options"]["execution"]
-            else:
-                assert accepted["options"]["execution"]["tools"]["mode"] == "inline"
-                assert accepted["options"]["execution"]["steering"] == "boundary"
-            scripted_model.call("tool_execution_result", {"execution_id": record.execution_id}, call_id="read-result")
-            scripted_model.say("Read the retained result")
-            await execute(second, successor, AttemptControl())
-            assert (await runs_kit.get_run(service, successor.run_id))["status"] == "completed"
-            assert calls == 1
-        finally:
-            finish.set()
-            await runtime.executions.close()
-            if not running.done():
-                running.cancel()
-            await asyncio.gather(running, return_exceptions=True)
+                assert changed.status_code == 200, changed.text
+                if continuation == "inline":
+                    submitted = await runs_kit.submit(
+                        service, lease.thread_id, runs_kit.message(agent, "read previous result")
+                    )
+                    assert submitted.status_code == 201, submitted.text
+                assert len(await _deliver(runtime)) == 1
+                (successor,) = await claim(second, worker_id="worker-b", worker_build="test", limit=1)
+                accepted = await runs_kit.get_run(service, successor.run_id)
+                if continuation == "automatic":
+                    assert accepted["options"]["execution"] == started["run"]["options"]["execution"]
+                else:
+                    assert accepted["options"]["execution"]["tools"]["mode"] == "inline"
+                    assert accepted["options"]["execution"]["steering"] == "boundary"
+                scripted_model.call(
+                    "tool_execution_result", {"execution_id": record.execution_id}, call_id="read-result"
+                )
+                scripted_model.say("Read the retained result")
+                await execute(second, successor, AttemptControl())
+                assert (await runs_kit.get_run(service, successor.run_id))["status"] == "completed"
+                assert calls == 1
+            finally:
+                finish.set()
+                await runtime.executions.close()
+                if not running.done():
+                    running.cancel()
+                await asyncio.gather(running, return_exceptions=True)
 
 
-@pytest.mark.parametrize("revoke", [False, True])
 async def test_whole_codeact_continues_nested_dispatch_after_origin_seals(
-    service, scripted_model, runs_kit, monkeypatch, listen, revoke, caplog
+    service, scripted_model, runs_kit, monkeypatch, listen, caplog
 ):
     from a13n_harness.capabilities import CodeActCapability
     from a13n_harness.toolsets import CodeActPolicyToolset, CodeActToolPolicy
@@ -636,13 +641,6 @@ async def test_whole_codeact_continues_nested_dispatch_after_origin_seals(
             connection_tools=[{"connection_id": connection["id"], "permission": "allow"}],
             toolsets={"memory": {"enabled": True}, "agents": {"enabled": True}},
         )
-        started = await runs_kit.start_thread(
-            service,
-            agent,
-            "run the program",
-            memories=[mount(memory)],
-            options={"execution": {"tools": {"foreground_wait_seconds": 0.05}}},
-        )
         code = (
             "first = await slow()\n"
             "saved = await memory_file_create(memory='team', path='late.md', content='After the Run')\n"
@@ -650,52 +648,65 @@ async def test_whole_codeact_continues_nested_dispatch_after_origin_seals(
             "await store(key='late', value={'first': first, 'saved': saved, 'agents': agents})\n"
             "'program completed' if (await load(key='late'))['first'] else 'missing result'"
         )
-        scripted_model.call("run_code", {"code": code}, call_id="whole-program")
-        scripted_model.say("Program retained")
         settings = service.runtime.settings
-        runtime = replace(
-            service.runtime,
-            settings=settings.model_copy(
-                update={
-                    "server": settings.server.model_copy(update={"control_url": control_url}),
-                    "tool_executions": settings.tool_executions.model_copy(update={"foreground_wait_seconds": 0.05}),
-                }
-            ),
-        )
-        (lease,) = await claim(runtime, worker_id="worker-codeact", worker_build="test", limit=1)
-        running = asyncio.create_task(execute(runtime, lease, AttemptControl()))
-        try:
-            await asyncio.wait_for(entered.wait(), 10)
-            await asyncio.wait_for(running, 10)
-            observed = await runs_kit.get_run(service, started["run"]["id"])
-            assert observed["status"] == "completed", (
-                observed,
-                [entry.__dict__.get("exception_details") for entry in caplog.records if entry.levelno >= 40],
+        for revoke in (False, True):
+            entered.clear()
+            finish.clear()
+            calls = 0
+            started = await runs_kit.start_thread(
+                service,
+                agent,
+                "run the program",
+                memories=[mount(memory)],
+                options={"execution": {"tools": {"foreground_wait_seconds": 0.05}}},
             )
-            (record,) = await runtime.executions.summarize(lease.thread_id)
-            assert record.tool_name == "run_code" and record.status == "running"
-            if revoke:
-                async with transaction(runtime.storage) as session:
-                    await set_role(session, service, "viewer")
-            finish.set()
-            await asyncio.wait_for(runtime.executions.join(), 10)
-            result = await runtime.executions.result(lease.thread_id, record.execution_id)
-            snapshot = await SharedCodeActState(runtime.storage, lease.thread_id).snapshot()
-            assert calls == 1
-            if revoke:
-                assert "late" not in snapshot.values
-            else:
-                assert "program completed" in str(result.result), result
-                assert snapshot.values["late"]["first"]
-                assert agent["id"] in str(snapshot.values["late"]["agents"])
-                saved = await service.client.get(f"{service.api}/memories/{memory['id']}/files/late.md")
-                assert saved.status_code == 200 and saved.json()["content"] == "After the Run"
-        finally:
-            finish.set()
-            await runtime.executions.close()
-            if not running.done():
-                running.cancel()
-            await asyncio.gather(running, return_exceptions=True)
+            scripted_model.call("run_code", {"code": code}, call_id="whole-program")
+            scripted_model.say("Program retained")
+            runtime = replace(
+                service.runtime,
+                settings=settings.model_copy(
+                    update={
+                        "server": settings.server.model_copy(update={"control_url": control_url}),
+                        "tool_executions": settings.tool_executions.model_copy(
+                            update={"foreground_wait_seconds": 0.05}
+                        ),
+                    }
+                ),
+            )
+            (lease,) = await claim(runtime, worker_id="worker-codeact", worker_build="test", limit=1)
+            running = asyncio.create_task(execute(runtime, lease, AttemptControl()))
+            try:
+                await asyncio.wait_for(entered.wait(), 10)
+                await asyncio.wait_for(running, 10)
+                observed = await runs_kit.get_run(service, started["run"]["id"])
+                assert observed["status"] == "completed", (
+                    observed,
+                    [entry.__dict__.get("exception_details") for entry in caplog.records if entry.levelno >= 40],
+                )
+                (record,) = await runtime.executions.summarize(lease.thread_id)
+                assert record.tool_name == "run_code" and record.status == "running"
+                if revoke:
+                    async with transaction(runtime.storage) as session:
+                        await set_role(session, service, "viewer")
+                finish.set()
+                await asyncio.wait_for(runtime.executions.join(), 10)
+                result = await runtime.executions.result(lease.thread_id, record.execution_id)
+                snapshot = await SharedCodeActState(runtime.storage, lease.thread_id).snapshot()
+                assert calls == 1
+                if revoke:
+                    assert "late" not in snapshot.values
+                else:
+                    assert "program completed" in str(result.result), result
+                    assert snapshot.values["late"]["first"]
+                    assert agent["id"] in str(snapshot.values["late"]["agents"])
+                    saved = await service.client.get(f"{service.api}/memories/{memory['id']}/files/late.md")
+                    assert saved.status_code == 200 and saved.json()["content"] == "After the Run"
+            finally:
+                finish.set()
+                await runtime.executions.close()
+                if not running.done():
+                    running.cancel()
+                await asyncio.gather(running, return_exceptions=True)
 
 
 @pytest.mark.parametrize(
@@ -1086,10 +1097,7 @@ async def test_mcp_task_sweep_parks_input_and_notifies_once(service, scripted_mo
     assert await mcp.poll_mcp_tasks(runtime, limit=2) == 0
 
 
-@pytest.mark.parametrize("scenario", ["answer", "scheduled", "rejected", "unconfirmed", "interrupted"])
-async def test_durable_mcp_task_hands_off_to_control_over_http(
-    service, scripted_model, runs_kit, scenario, monkeypatch
-):
+async def test_durable_mcp_task_hands_off_to_control_over_http(service, scripted_model, runs_kit, monkeypatch):
     from typing import Any
 
     from a13n_harness.mcp_task_state import McpTaskExecutionState
@@ -1105,11 +1113,12 @@ async def test_durable_mcp_task_hands_off_to_control_over_http(
 
     from .test_connections import create, serve
 
+    scenario = ""
     calls = 0
     allow_finish = False
     waiting = False
     prompt_message = "Choose"
-    updates = []
+    updates: list[Any] = []
     execution_id = None
     created_at = datetime.now(UTC).isoformat()
 
@@ -1213,116 +1222,137 @@ async def test_durable_mcp_task_hands_off_to_control_over_http(
         agent = await runs_kit.create_agent(
             service, scripted_model, connection_tools=[{"connection_id": connection["id"], "permission": "allow"}]
         )
-        started = await runs_kit.start_thread(
-            service,
-            agent,
-            "Start slow work",
-            options={
-                "execution": {"tools": {"mode": "auto", "foreground_wait_seconds": 0.10}},
-            },
-        )
-        scripted_model.call("slow", {}, call_id="call-task")
-        scripted_model.say("The task will continue")
         runtime = service.runtime
-        (lease,) = await claim(runtime, worker_id="worker-mcp", worker_build="test", limit=1)
-        await asyncio.wait_for(execute(runtime, lease, AttemptControl()), 10)
-        await asyncio.wait_for(runtime.executions.join(), 10)
-        assert (await runs_kit.get_run(service, started["run"]["id"]))["status"] == "completed"
-        (record,) = await runtime.executions.summarize(lease.thread_id)
-        saved = await Store(runtime).get(lease.thread_id, record.execution_id)
-        assert saved.record.foreground_released and saved.mcp_task.mcp_task_id == "task-original"
-        assert calls == 1
-        waiting = True
-        execution_id = record.execution_id
-        async with transaction(runtime.storage) as session:
-            await session.execute(
-                update(ToolExecutionRow)
-                .where(ToolExecutionRow.id == record.execution_id)
-                .values(mcp_poll_at=func.clock_timestamp())
+        for current in ("answer", "scheduled", "rejected", "unconfirmed", "interrupted"):
+            scenario = current
+            calls = 0
+            allow_finish = False
+            waiting = False
+            prompt_message = "Choose"
+            updates.clear()
+            execution_id = None
+            started = await runs_kit.start_thread(
+                service,
+                agent,
+                f"Start slow work {scenario}",
+                options={
+                    "execution": {"tools": {"mode": "auto", "foreground_wait_seconds": 0.10}},
+                },
             )
-        if scenario == "scheduled":
-            original_binding = mcp_runtime._binding
+            scripted_model.call("slow", {}, call_id="call-task")
+            scripted_model.say("The task will continue")
+            (lease,) = await claim(runtime, worker_id="worker-mcp", worker_build="test", limit=1)
+            await asyncio.wait_for(execute(runtime, lease, AttemptControl()), 10)
+            await asyncio.wait_for(runtime.executions.join(), 10)
+            assert (await runs_kit.get_run(service, started["run"]["id"]))["status"] == "completed"
+            (record,) = await runtime.executions.summarize(lease.thread_id)
+            saved = await Store(runtime).get(lease.thread_id, record.execution_id)
+            assert saved.record.foreground_released and saved.mcp_task.mcp_task_id == "task-original"
+            assert calls == 1
+            waiting = True
+            execution_id = record.execution_id
+            async with transaction(runtime.storage) as session:
+                await session.execute(
+                    update(ToolExecutionRow)
+                    .where(ToolExecutionRow.id == record.execution_id)
+                    .values(mcp_poll_at=func.clock_timestamp())
+                )
+            with monkeypatch.context() as scenario_patch:
+                if scenario == "scheduled":
+                    original_binding = mcp_runtime._binding
 
-            async def unattended(*args):
-                connection, headers, _ = await original_binding(*args)
-                return connection, headers, True
+                    async def unattended(*args, _orig=original_binding):
+                        conn, headers, _ = await _orig(*args)
+                        return conn, headers, True
 
-            monkeypatch.setattr(mcp_runtime, "_binding", unattended)
-        assert await poll_mcp_tasks(replace(runtime), limit=1) == 1
-        run_id = started["run"]["id"]
-        if scenario != "scheduled":
-            listing = f"{service.api}/runs/{run_id}/mcp-inputs"
-            inputs = await service.client.get(listing)
-            assert inputs.status_code == 200, inputs.text
-            (request,) = inputs.json()
-            assert request["tool_call_id"] == "call-task" and request["server_id"] == connection["id"]
-            assert request["schema"]["required"] == ["name"]
-            endpoint = f"{service.api}/runs/{run_id}/mcp-inputs/{request['request_id']}/response"
-            invalid_response = await service.client.post(endpoint, json={"action": "accept", "content": {}})
-            assert invalid_response.status_code == 422 or invalid_response.status_code == 400
-            answer = {"action": "accept", "content": {"name": "Ada"}}
-            if scenario in {"rejected", "unconfirmed"}:
-                rejected = await service.client.post(endpoint, json=answer)
-                assert rejected.status_code == 503, rejected.text
-                assert (await service.client.get(listing)).json() == []
-                stored = await Store(runtime).get(lease.thread_id, record.execution_id)
-                assert stored.mcp_task is not None and not stored.mcp_task.answered_inputs
-                assert (stored.mcp_task.unconfirmed_input is not None) == (scenario == "unconfirmed")
-                if scenario == "unconfirmed":
-                    assert await poll_mcp_tasks(replace(runtime), limit=1) == 1
-                    assert (await service.client.get(listing)).json() == []
-                    retry = await service.client.post(endpoint, json=answer)
-                    assert retry.status_code == 409, retry.text
-                    assert len(updates) == 1
-                    async with transaction(runtime.storage) as session:
-                        row = await session.get_one(ToolExecutionRow, record.execution_id)
-                        state = McpTaskExecutionState.model_validate(row.mcp_task)
-                        assert state.unconfirmed_input is not None
-                        past = datetime.now(UTC) - timedelta(seconds=1)
-                        delivery = state.unconfirmed_input.model_copy(update={"reconcile_until": past})
-                        row.mcp_task = state.model_copy(update={"unconfirmed_input": delivery}).model_dump(mode="json")
-                        row.mcp_poll_at = past
-                else:
-                    prompt_message = "Choose again"
+                    scenario_patch.setattr(mcp_runtime, "_binding", unattended)
                 assert await poll_mcp_tasks(replace(runtime), limit=1) == 1
-                (fresh,) = (await service.client.get(listing)).json()
-                if scenario == "rejected":
-                    assert fresh["message"] == prompt_message and fresh["request_id"] != request["request_id"]
-                    stale = await service.client.post(endpoint, json=answer)
-                    assert stale.status_code == 409, stale.text
-                    endpoint = f"{listing}/{fresh['request_id']}/response"
-                assert len(updates) == 1
-            if scenario == "interrupted":
+                run_id = started["run"]["id"]
+                if scenario != "scheduled":
+                    listing = f"{service.api}/runs/{run_id}/mcp-inputs"
+                    inputs = await service.client.get(listing)
+                    assert inputs.status_code == 200, inputs.text
+                    (request,) = inputs.json()
+                    assert request["tool_call_id"] == "call-task" and request["server_id"] == connection["id"]
+                    assert request["schema"]["required"] == ["name"]
+                    endpoint = f"{service.api}/runs/{run_id}/mcp-inputs/{request['request_id']}/response"
+                    invalid_response = await service.client.post(endpoint, json={"action": "accept", "content": {}})
+                    assert invalid_response.status_code == 422 or invalid_response.status_code == 400
+                    answer = {"action": "accept", "content": {"name": "Ada"}}
+                    if scenario in {"rejected", "unconfirmed"}:
+                        rejected = await service.client.post(endpoint, json=answer)
+                        assert rejected.status_code == 503, rejected.text
+                        assert (await service.client.get(listing)).json() == []
+                        stored = await Store(runtime).get(lease.thread_id, record.execution_id)
+                        assert stored.mcp_task is not None and not stored.mcp_task.answered_inputs
+                        assert (stored.mcp_task.unconfirmed_input is not None) == (scenario == "unconfirmed")
+                        if scenario == "unconfirmed":
+                            assert await poll_mcp_tasks(replace(runtime), limit=1) == 1
+                            assert (await service.client.get(listing)).json() == []
+                            retry = await service.client.post(endpoint, json=answer)
+                            assert retry.status_code == 409, retry.text
+                            assert len(updates) == 1
+                            async with transaction(runtime.storage) as session:
+                                row = await session.get_one(ToolExecutionRow, record.execution_id)
+                                state = McpTaskExecutionState.model_validate(row.mcp_task)
+                                assert state.unconfirmed_input is not None
+                                past = datetime.now(UTC) - timedelta(seconds=1)
+                                delivery = state.unconfirmed_input.model_copy(update={"reconcile_until": past})
+                                row.mcp_task = state.model_copy(update={"unconfirmed_input": delivery}).model_dump(
+                                    mode="json"
+                                )
+                                row.mcp_poll_at = past
+                        else:
+                            prompt_message = "Choose again"
+                        assert await poll_mcp_tasks(replace(runtime), limit=1) == 1
+                        (fresh,) = (await service.client.get(listing)).json()
+                        if scenario == "rejected":
+                            assert fresh["message"] == prompt_message and fresh["request_id"] != request["request_id"]
+                            stale = await service.client.post(endpoint, json=answer)
+                            assert stale.status_code == 409, stale.text
+                            endpoint = f"{listing}/{fresh['request_id']}/response"
+                        assert len(updates) == 1
+                    if scenario == "interrupted":
 
-                async def lose_publication(*args, **kwargs):
-                    raise ServiceError("unavailable", "Input owner lost before publication")
+                        async def lose_publication(*args, **kwargs):
+                            raise ServiceError("unavailable", "Input owner lost before publication")
 
-                async def lose_relinquish(*args):
-                    pass
+                        async def lose_relinquish(*args):
+                            pass
 
-                # Remote ACK arrived, but the input owner never publishes or relinquishes.
-                with monkeypatch.context() as crash:
-                    crash.setattr(Store, "save", lose_publication)
-                    crash.setattr(mcp_runtime, "relinquish_shell", lose_relinquish)
-                    interrupted = await service.client.post(endpoint, json=answer)
-                assert interrupted.status_code == 503, interrupted.text
+                        # Remote ACK arrived, but the input owner never publishes or relinquishes.
+                        with monkeypatch.context() as crash:
+                            crash.setattr(Store, "save", lose_publication)
+                            crash.setattr(mcp_runtime, "relinquish_shell", lose_relinquish)
+                            interrupted = await service.client.post(endpoint, json=answer)
+                        assert interrupted.status_code == 503, interrupted.text
+                        async with transaction(runtime.storage) as session:
+                            row = await session.get_one(ToolExecutionRow, record.execution_id)
+                            state = McpTaskExecutionState.model_validate(row.mcp_task)
+                            assert state.unconfirmed_input is not None and not state.answered_inputs
+                            row.lease_expires_at = row.created_at
+                        assert updates == [{"name": answer}]
+                    else:
+                        replies = await asyncio.gather(*(service.client.post(endpoint, json=answer) for _ in range(2)))
+                        assert sorted(reply.status_code for reply in replies) == [204, 409], [
+                            reply.text for reply in replies
+                        ]
+                        assert updates == [{"name": answer}] * (1 if scenario == "answer" else 2)
+                else:
+                    assert updates == [{"name": {"action": "decline"}}]
+                assert (await service.client.get(f"{service.api}/runs/{run_id}/mcp-inputs")).json() == []
+                assert await poll_mcp_tasks(replace(runtime), limit=1) == 1
+                completed = await Store(runtime).get(lease.thread_id, record.execution_id)
+                assert completed.record.status == "succeeded", completed.record.error
+                assert completed.result == "remote outcome" and calls == 1
+                if scenario == "interrupted":
+                    assert updates == [{"name": answer}]
+                assert len(await _deliver(runtime)) == 1
+                from a13n_service.runs.tables import RunRow
+
                 async with transaction(runtime.storage) as session:
-                    row = await session.get_one(ToolExecutionRow, record.execution_id)
-                    state = McpTaskExecutionState.model_validate(row.mcp_task)
-                    assert state.unconfirmed_input is not None and not state.answered_inputs
-                    row.lease_expires_at = row.created_at
-                assert updates == [{"name": answer}]
-            else:
-                replies = await asyncio.gather(*(service.client.post(endpoint, json=answer) for _ in range(2)))
-                assert sorted(reply.status_code for reply in replies) == [204, 409], [reply.text for reply in replies]
-                assert updates == [{"name": answer}] * (1 if scenario == "answer" else 2)
-        else:
-            assert updates == [{"name": {"action": "decline"}}]
-        assert (await service.client.get(f"{service.api}/runs/{run_id}/mcp-inputs")).json() == []
-        assert await poll_mcp_tasks(replace(runtime), limit=1) == 1
-        completed = await Store(runtime).get(lease.thread_id, record.execution_id)
-        assert completed.record.status == "succeeded", completed.record.error
-        assert completed.result == "remote outcome" and calls == 1
-        if scenario == "interrupted":
-            assert updates == [{"name": answer}]
-        assert len(await _deliver(runtime)) == 1
+                    await session.execute(
+                        update(RunRow)
+                        .where(RunRow.thread_id == lease.thread_id, RunRow.status == "accepted")
+                        .values(available_at=datetime.now(UTC) + timedelta(hours=1))
+                    )

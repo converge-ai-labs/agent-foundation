@@ -15,7 +15,6 @@ from types import SimpleNamespace
 
 import httpx2
 import pytest
-from a13n_service.app import build_app
 from a13n_service.distribution import OSS, Distribution
 from a13n_service.infra.audit import AuditEventRow
 from a13n_service.infra.crypto import Envelope, SecretLocation
@@ -384,7 +383,7 @@ async def test_organization_members(tenancy_http) -> None:  # type: ignore[no-un
         }
 
 
-async def test_custom_roles_and_grant_sources(serve, settings: Settings) -> None:  # type: ignore[no-untyped-def]
+async def test_custom_roles_and_grant_sources(serve, settings: Settings, service_app) -> None:  # type: ignore[no-untyped-def]
     with pytest.raises(ValueError, match="Duplicate role"):
         OSS.extend(Distribution(name="x", roles={"admin": frozenset({"read"})}))
     with pytest.raises(ValueError, match="Invalid role"):
@@ -410,7 +409,7 @@ async def test_custom_roles_and_grant_sources(serve, settings: Settings) -> None
         sso = await join(service, stack, "sso@x.io", "viewer")
         assert (await sso.get(service.workspace)).json()["permissions"] == ["read", "run"]
     # The same database served without that role: the stored grant naming it fails closed.
-    app = build_app(OSS, role="control", settings=settings)
+    app = service_app(OSS, role="control", settings=settings)
     async with (
         app.router.lifespan_context(app),
         httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="https://service.test") as client,

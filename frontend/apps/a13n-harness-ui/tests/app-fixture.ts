@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -166,6 +167,38 @@ export async function startApp(...args: string[]) {
   }
 }
 
+/** Reuse the protocol project's shared App when available, else start one. */
+export async function sharedOrStartApp(...args: string[]) {
+  const readyFile = process.env.A13N_WEBUI_PROTOCOL_READY_FILE;
+  if (
+    readyFile &&
+    (args.length === 0 || (args.length === 1 && args[0] === "--native"))
+  ) {
+    const deadline = Date.now() + startupTimeout;
+    while (!existsSync(readyFile)) {
+      if (Date.now() > deadline) {
+        throw new Error("Shared Test App startup timed out");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    }
+    const payload = JSON.parse(readFileSync(readyFile, "utf8")) as Partial<
+      Address & { error: string }
+    >;
+    if (payload.error) throw new Error(payload.error);
+    const lifetime = new AbortController();
+    return {
+      origin: payload.origin!,
+      native_root: payload.native_root!,
+      fixture_root: payload.fixture_root!,
+      signal: lifetime.signal,
+      close: async () => {
+        lifetime.abort();
+      },
+    };
+  }
+  return startApp(...args);
+}
+
 /** Observe already-received client state; never retry requests or submissions. */
 export function waitForState(signal: AbortSignal, predicate: () => boolean) {
   signal.throwIfAborted();
@@ -190,7 +223,7 @@ export function waitForState(signal: AbortSignal, predicate: () => boolean) {
         stop();
         reject(error);
       }
-    }, 20);
+    }, 2);
     const timeout = setTimeout(() => {
       stop();
       reject(new Error(`Client state did not arrive: ${predicate}`));

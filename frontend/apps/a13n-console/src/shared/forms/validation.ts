@@ -1,6 +1,6 @@
 import { components } from "../../../../../../proto/a13n-service/openapi.json";
 import addFormats from "ajv-formats";
-import Ajv from "ajv/dist/2020";
+import Ajv, { type ValidateFunction } from "ajv/dist/2020";
 import type { Schema } from "../api";
 
 /** Read constraints without dispatching another invalid event while revealing a field. */
@@ -10,65 +10,144 @@ export function firstInvalidInput(container: ParentNode | null) {
   );
 }
 
-const ajv = new Ajv({ strict: false, allErrors: true });
-addFormats(ajv);
-ajv.addFormat("password", true);
-ajv.addFormat("binary", true);
-ajv.addSchema({ components }, "service");
-export const validateAgentConfig = ajv.compile<Schema["AgentConfig-Input"]>({
-  $ref: "service#/components/schemas/AgentConfig-Input",
-});
-export const validateRunOverride = ajv.compile<Schema["AgentOverride-Input"]>({
-  $ref: "service#/components/schemas/AgentOverride-Input",
-});
-const validateSessionConfiguration = ajv.compile<
-  Schema["SessionConfiguration"]
->({
-  $ref: "service#/components/schemas/SessionConfiguration",
-});
+let settingsAjvInstance: Ajv | undefined;
+function getSettingsAjv(): Ajv {
+  if (!settingsAjvInstance) {
+    settingsAjvInstance = new Ajv({ strict: false, allErrors: true });
+    addFormats(settingsAjvInstance);
+    settingsAjvInstance.addFormat("password", true);
+    settingsAjvInstance.addFormat("binary", true);
+  }
+  return settingsAjvInstance;
+}
+
+let ajvInstance: Ajv | undefined;
+function getAjv(): Ajv {
+  if (!ajvInstance) {
+    ajvInstance = new Ajv({ strict: false, allErrors: true });
+    addFormats(ajvInstance);
+    ajvInstance.addFormat("password", true);
+    ajvInstance.addFormat("binary", true);
+    ajvInstance.addSchema({ components }, "service");
+  }
+  return ajvInstance;
+}
+
+let agentConfigValidator:
+  ValidateFunction<Schema["AgentConfig-Input"]> | undefined;
+function getAgentConfigValidator() {
+  return (agentConfigValidator ??= getAjv().compile<
+    Schema["AgentConfig-Input"]
+  >({
+    $ref: "service#/components/schemas/AgentConfig-Input",
+  }));
+}
+
+let runOverrideValidator:
+  ValidateFunction<Schema["AgentOverride-Input"]> | undefined;
+function getRunOverrideValidator() {
+  return (runOverrideValidator ??= getAjv().compile<
+    Schema["AgentOverride-Input"]
+  >({
+    $ref: "service#/components/schemas/AgentOverride-Input",
+  }));
+}
+
+let sessionConfigurationValidator:
+  ValidateFunction<Schema["SessionConfiguration"]> | undefined;
+function getSessionConfigurationValidator() {
+  return (sessionConfigurationValidator ??= getAjv().compile<
+    Schema["SessionConfiguration"]
+  >({
+    $ref: "service#/components/schemas/SessionConfiguration",
+  }));
+}
+
+let jsonObjectValidator:
+  ValidateFunction<Record<string, Schema["JsonValue"]>> | undefined;
+function getJsonObjectValidator() {
+  return (jsonObjectValidator ??= getAjv().compile<
+    Record<string, Schema["JsonValue"]>
+  >({
+    type: "object",
+    additionalProperties: { $ref: "service#/components/schemas/JsonValue" },
+  }));
+}
+
+let jsonValidator: ValidateFunction<Schema["JsonValue"]> | undefined;
+function getJsonValidator() {
+  return (jsonValidator ??= getAjv().compile<Schema["JsonValue"]>({
+    $ref: "service#/components/schemas/JsonValue",
+  }));
+}
+
+let scheduleInvocationValidator:
+  ValidateFunction<Schema["ScheduleInvocation-Input"]> | undefined;
+function getScheduleInvocationValidator() {
+  return (scheduleInvocationValidator ??= getAjv().compile<
+    Schema["ScheduleInvocation-Input"]
+  >({
+    $ref: "service#/components/schemas/ScheduleInvocation-Input",
+  }));
+}
+
+export function validateAgentConfig(
+  value: unknown,
+): value is Schema["AgentConfig-Input"] {
+  return getAgentConfigValidator()(value);
+}
+
+export function validateRunOverride(
+  value: unknown,
+): value is Schema["AgentOverride-Input"] {
+  return getRunOverrideValidator()(value);
+}
+
 export function sessionConfiguration(
   text: string,
 ): Schema["SessionConfiguration"] {
   const value: unknown = JSON.parse(text);
-  if (!validateSessionConfiguration(value))
+  const validate = getSessionConfigurationValidator();
+  if (!validate(value))
     throw new Error(
-      ajv.errorsText(validateSessionConfiguration.errors, {
+      getAjv().errorsText(validate.errors, {
         separator: "\n",
         dataVar: "configuration",
       }),
     );
   return value;
 }
-export function runOverride(value: unknown): Schema["AgentOverride-Input"] {
-  if (!validateRunOverride(value))
-    throw new Error(
-      ajv.errorsText(validateRunOverride.errors, {
-        separator: "\n",
-        dataVar: "configuration",
-      }),
-    );
-  return value;
-}
-export const validateJsonObject = ajv.compile<
-  Record<string, Schema["JsonValue"]>
->({
-  type: "object",
-  additionalProperties: { $ref: "service#/components/schemas/JsonValue" },
-});
-export const validateJson = ajv.compile<Schema["JsonValue"]>({
-  $ref: "service#/components/schemas/JsonValue",
-});
 
-const validateScheduleInvocation = ajv.compile<
-  Schema["ScheduleInvocation-Input"]
->({ $ref: "service#/components/schemas/ScheduleInvocation-Input" });
+export function runOverride(value: unknown): Schema["AgentOverride-Input"] {
+  const validate = getRunOverrideValidator();
+  if (!validate(value))
+    throw new Error(
+      getAjv().errorsText(validate.errors, {
+        separator: "\n",
+        dataVar: "configuration",
+      }),
+    );
+  return value;
+}
+
+export function validateJsonObject(
+  value: unknown,
+): value is Record<string, Schema["JsonValue"]> {
+  return getJsonObjectValidator()(value);
+}
+
+export function validateJson(value: unknown): value is Schema["JsonValue"] {
+  return getJsonValidator()(value);
+}
+
 export function scheduleInvocation(
   text: string,
 ): Schema["ScheduleInvocation-Input"] {
   const value: unknown = JSON.parse(text);
-  if (!validateScheduleInvocation(value))
+  const validate = getScheduleInvocationValidator();
+  if (!validate(value))
     throw new Error(
-      ajv.errorsText(validateScheduleInvocation.errors, {
+      getAjv().errorsText(validate.errors, {
         separator: "\n",
         dataVar: "invocation",
       }),
@@ -81,21 +160,25 @@ export function jsonObject(text: string): Record<string, Schema["JsonValue"]> {
   if (!validateJsonObject(value)) throw new Error("Enter a JSON object.");
   return value;
 }
+
 export function jsonValue(text: string): Schema["JsonValue"] {
   const value: unknown = JSON.parse(text);
   if (!validateJson(value)) throw new Error("Enter a valid JSON value.");
   return value;
 }
+
 export function schemaErrors() {
-  return ajv.errorsText(validateAgentConfig.errors, {
+  return getAjv().errorsText(agentConfigValidator?.errors, {
     separator: "\n",
     dataVar: "config",
   });
 }
+
 export function validateSettings(
   schema: Record<string, unknown>,
   value: Record<string, unknown>,
 ): void {
+  const ajv = getSettingsAjv();
   const validate = ajv.compile(schema);
   if (!validate(value))
     throw new Error(

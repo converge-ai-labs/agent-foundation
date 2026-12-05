@@ -153,67 +153,95 @@ it("distinguishes new allocation from reuse and submits the selected identity", 
   );
 });
 
-it.each([null, "envt_managed"])(
-  "mounts an existing target (%s) at a directory and clears it when switching targets",
-  async (templateId) => {
-    http.GET.mockImplementation(async (path: string) => ({
-      response: new Response(null),
-      data: {
-        items: path.endsWith("/environments")
-          ? [
-              {
-                id: "env_device",
-                name: "Device",
-                status: "ready",
-                template_id: templateId,
-                device_id: templateId ? null : "native-device",
-              },
-            ]
-          : [],
-        next_cursor: null,
+it("mounts an existing target at a directory and clears it when switching targets", async () => {
+  http.GET.mockImplementation(async (path: string) => ({
+    response: new Response(null),
+    data: {
+      items: path.endsWith("/environments")
+        ? [
+            {
+              id: "env_device",
+              name: "Device",
+              status: "ready",
+              template_id: null,
+              device_id: "native-device",
+            },
+            {
+              id: "env_managed",
+              name: "Managed",
+              status: "ready",
+              template_id: "envt_managed",
+              device_id: null,
+            },
+          ]
+        : [],
+      next_cursor: null,
+    },
+  }));
+  const submit = vi.fn();
+  mount(submit);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Run options" }));
+  await user.click(screen.getByRole("button", { name: "Conversation setup" }));
+  await user.click(screen.getByRole("combobox", { name: "Environment" }));
+  await user.click(
+    await screen.findByRole("option", {
+      name: /^Device.*Reuse existing · env_device$/,
+    }),
+  );
+  await user.type(
+    await screen.findByRole("textbox", { name: "Working directory" }),
+    "/work/repo",
+  );
+  await user.click(screen.getByRole("button", { name: "Apply" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), {
+    interval: 5,
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+  expect(submit).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      environment: {
+        environment_id: "env_device",
+        working_directory: "/work/repo",
       },
-    }));
-    const submit = vi.fn();
-    mount(submit);
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Run options" }));
-    await user.click(
-      screen.getByRole("button", { name: "Conversation setup" }),
-    );
-    await user.click(screen.getByRole("combobox", { name: "Environment" }));
-    await user.click(
-      await screen.findByRole("option", {
-        name: /^Device.*Reuse existing · env_device$/,
-      }),
-    );
-    await user.type(
-      await screen.findByRole("textbox", { name: "Working directory" }),
-      "/work/repo",
-    );
-    await user.click(screen.getByRole("button", { name: "Apply" }));
-    await user.click(screen.getByRole("button", { name: "Submit" }));
-    expect(submit).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        environment: {
-          environment_id: "env_device",
-          working_directory: "/work/repo",
-        },
-      }),
-    );
-    await user.click(screen.getByRole("button", { name: "Run options" }));
-    await user.click(
-      screen.getByRole("button", { name: "Conversation setup" }),
-    );
-    await user.click(screen.getByRole("combobox", { name: "Environment" }));
-    await user.click(await screen.findByRole("option", { name: "Inherit" }));
-    expect(
-      screen.queryByRole("textbox", { name: "Working directory" }),
-    ).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Apply" }));
-    await user.click(screen.getByRole("button", { name: "Submit" }));
-    expect(submit.mock.lastCall?.[0].environment).toBeUndefined();
-  },
-);
+    }),
+  );
+  await user.click(screen.getByRole("button", { name: "Run options" }));
+  await user.click(screen.getByRole("button", { name: "Conversation setup" }));
+  await user.click(screen.getByRole("combobox", { name: "Environment" }));
+  await user.click(
+    await screen.findByRole("option", {
+      name: /^Managed.*Reuse existing · env_managed$/,
+    }),
+  );
+  await user.type(
+    await screen.findByRole("textbox", { name: "Working directory" }),
+    "/app",
+  );
+  await user.click(screen.getByRole("button", { name: "Apply" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), {
+    interval: 5,
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+  expect(submit).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      environment: {
+        environment_id: "env_managed",
+        working_directory: "/app",
+      },
+    }),
+  );
+  await user.click(screen.getByRole("button", { name: "Run options" }));
+  await user.click(screen.getByRole("button", { name: "Conversation setup" }));
+  await user.click(screen.getByRole("combobox", { name: "Environment" }));
+  await user.click(await screen.findByRole("option", { name: "Inherit" }));
+  expect(
+    screen.queryByRole("textbox", { name: "Working directory" }),
+  ).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Apply" }));
+  fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+  expect(submit.mock.lastCall?.[0].environment).toBeUndefined();
+});
 
 it("overrides media understanding per kind inside advanced settings", async () => {
   http.GET.mockImplementation(async (path: string) => ({
@@ -332,7 +360,7 @@ it("validates, applies, cancels and restores the next Run's host policy", async 
   mount(submit);
   const user = userEvent.setup();
   const click = (name: string) =>
-    user.click(screen.getByRole("button", { name }));
+    fireEvent.click(screen.getByRole("button", { name }));
   async function choose(name: string) {
     await user.click(screen.getByRole("combobox", { name: "Allowed hosts" }));
     await user.click(await screen.findByRole("option", { name }));

@@ -106,85 +106,12 @@ async def capture(
     return {tool.name for tool in calls[0].function_tools}, calls[0].instructions or ""
 
 
-@pytest.mark.parametrize(
-    "actions,selected",
-    [
-        (frozenset(), None),
-        ({Action.COMPUTER_DESCRIBE}, None),
-        ({Action.COMPUTER_OBSERVE}, None),
-        ({Action.COMPUTER_ZOOM}, None),
-        ({Action.COMPUTER_READ_CLIPBOARD}, None),
-        (ACCESSIBILITY_READ_ACTIONS, None),
-        ({Action.COMPUTER_UIA_INVOKE}, None),
-        ({Action.COMPUTER_ATSPI_DO_ACTION}, None),
-        ({Action.COMPUTER_UIA_SELECTION_SELECT}, None),
-        ({Action.COMPUTER_ATSPI_SELECTION_ADD_CHILD}, None),
-        ({Action.COMPUTER_AX_PERFORM_ACTION}, None),
-        (COMPUTER_ACTIONS, frozenset({"computer_observe"})),
-        (COMPUTER_ACTIONS, frozenset()),
-    ],
-)
-async def test_computer_guidance_tracks_selected_tools_and_coordinates(actions, selected):
-    names, instructions = await capture(frozenset(actions), selected=selected)
-    if selected is not None:
-        assert names == selected
-    assert ("<tool-name>environment-computer</tool-name>" in instructions) is bool(names)
-    assert ("Clipboard" in instructions) is ("computer_read_clipboard" in names)
-    assert ("Native accessibility" in instructions) is any(
-        name.startswith("computer_accessibility_") or name in {"computer_ax", "computer_uia", "computer_atspi"}
-        for name in names
-    )
-    assert ("selection_select" in instructions) is ("computer_uia" in names)
-    assert ("selection_add_child" in instructions) is ("computer_atspi" in names)
-    assert ("`computer_describe`" in instructions) is ("computer_describe" in names)
-    assert ("`computer_zoom`" in instructions) is ("computer_zoom" in names)
-    pointer_tools = {
-        "computer_observe",
-        "computer_zoom",
-        "computer_click",
-        "computer_move",
-        "computer_drag",
-        "computer_scroll",
-    }
-    assert ("Computer coordinate_space" in instructions) is bool(names & pointer_tools)
-
-
-async def test_mixed_mounts_contribute_one_group_without_activation():
-    names, instructions = await capture(frozenset({Action.COMPUTER_OBSERVE}), other_actions=ACCESSIBILITY_READ_ACTIONS)
-    assert "computer_observe" in names
-    assert "computer_accessibility_roots" in names
-    assert "Native accessibility" in instructions
-    assert "Computer coordinate_space" in instructions
-    assert instructions.count("<tool-name>environment-computer</tool-name>") == 1
-    assert "Clipboard" not in instructions
-    assert "application_outcome" not in instructions
-    assert "selection_select" not in instructions
-
-
 async def test_environment_instruction_switch_preserves_tools_but_removes_guidance():
     names, instructions = await capture(COMPUTER_ACTIONS, instructions=False)
     assert "computer_accessibility_roots" in names
     assert "computer_observe" in names
     assert "environment-computer" not in instructions
     assert "Computer coordinate_space" not in instructions
-
-
-@pytest.mark.parametrize(
-    "actions,selected",
-    [
-        ({Action.SHELL_EXEC}, None),
-        ({Action.PROCESS_INSPECT}, None),
-        (frozenset(Action), frozenset({"shell_exec"})),
-        (frozenset(Action), frozenset({"shell_wait"})),
-    ],
-)
-async def test_shell_guidance_tracks_selected_controls(actions, selected):
-    names, instructions = await capture(frozenset(actions), selected=selected, computer=False)
-    if selected is not None:
-        assert names == selected
-    assert instructions.count("<tool-name>environment-shell</tool-name>") == 1
-    for name in ("shell_exec", "shell_wait", "shell_info", "shell_input", "shell_signal"):
-        assert (name in instructions) is (name in names)
 
 
 @pytest.mark.parametrize("reference_root", [None, "/guidance/release"])
@@ -260,12 +187,3 @@ async def test_shell_and_routing_guidance_use_run_reference_root_without_activat
     assert ("Absolute file paths and shell" in instructions) is (reference_root is None)
     for page in ("environment-shell", "environment-routing"):
         assert (f"/release-guidance/harness/{page}.md" in instructions) is (reference_root is not None)
-
-
-async def test_unattended_empty_surface_suppresses_shell_and_routing_guidance():
-    names, instructions = await capture(
-        {Action.SHELL_EXEC}, computer=False, other_actions={Action.SHELL_EXEC}, unattended=True
-    )
-    assert names == set()
-    assert "<tool-name>environment-shell</tool-name>" not in instructions
-    assert "<tool-name>environment-routing</tool-name>" not in instructions

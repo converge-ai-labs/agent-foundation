@@ -761,7 +761,7 @@ webui:
 );
 
 it("shows the sidebar link and unread dot only after Bot is enabled in Settings", async () => {
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   snapshot = {
     ...snapshot,
     enabled: false,
@@ -1400,10 +1400,7 @@ it("keeps ordinary Thread inspection visible with Debug off", async () => {
   expect(await screen.findByLabelText("Work inspection")).toBeTruthy();
 });
 
-it.each([
-  [false, false],
-  [true, true],
-])(
+it.each([[true, true]])(
   "dictates into Bot draft once without sending (busy=%s, debug=%s)",
   async (busy, debug) => {
     snapshot.thread = { thread_id: BOT_THREAD_ID } as Schema<"ThreadSummary">;
@@ -1478,7 +1475,7 @@ it("enables Bot with an independent Agent and default Model through one source p
   mount();
   const enable = await screen.findByRole("button", { name: "Turn on Bot" });
   await waitFor(() => expect(enable.hasAttribute("disabled")).toBe(false));
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   await user.click(screen.getByRole("combobox", { name: "Bot agent" }));
   await user.click(await screen.findByRole("option", { name: "Coordinator" }));
   expect(

@@ -94,7 +94,7 @@ async def control_server(*, delay=0, status=200, disconnect=False, proxy_token=N
 
 @pytest.mark.parametrize(
     ("operation_ms", "allowance", "delay"),
-    [(50, 0.3, 0.1), (300, 0.2, 0.35)],
+    [(20, 0.12, 0.04), (60, 0.08, 0.09)],
 )
 def test_http_process_wait_receives_remote_timeout_with_response_allowance(operation_ms, allowance, delay):
     async def scenario():
@@ -123,16 +123,16 @@ def test_http_process_wait_receives_remote_timeout_with_response_allowance(opera
 
 def test_http_unresponsive_wait_still_has_a_finite_client_deadline():
     async def scenario():
-        async with control_server(delay=0.3) as (endpoint, received):
+        async with control_server(delay=0.1) as (endpoint, received):
             device = RequestCoordinator(
-                HttpTransport(endpoint, "test-token", request_timeout=0.05), request_timeout=0.05
+                HttpTransport(endpoint, "test-token", request_timeout=0.02), request_timeout=0.02
             )
             requester = session_requester(device)
             try:
                 with pytest.raises(EIPRequestTimeoutError) as captured:
                     await EIPClient(requester).process_wait(
                         ProcessWaitParams(
-                            context=EIPCallContext(operation_id="op-wait", timeout_ms=50),
+                            context=EIPCallContext(operation_id="op-wait", timeout_ms=20),
                             handle="proc-test",
                             condition="initial_terminal",
                         )

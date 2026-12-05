@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import contextlib
+import functools
+import importlib.util
+import io
+import os
 import subprocess
 import sys
 import tomllib
@@ -10,16 +15,49 @@ import pytest
 from scripts.release_version import parse_release_version
 
 REPOSITORY_ROOT = Path(__file__).parents[2]
-CHECKER = REPOSITORY_ROOT / "scripts" / "check-release-version.py"
+SCRIPTS_DIR = REPOSITORY_ROOT / "scripts"
+CHECKER = SCRIPTS_DIR / "check-release-version.py"
+
+
+@functools.cache
+def _checker_module():
+    if str(SCRIPTS_DIR) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS_DIR))
+    spec = importlib.util.spec_from_file_location("_test_check_release_version_script", CHECKER)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def run_checker(component: str, version: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
+    module = _checker_module()
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    previous_cwd = os.getcwd()
+    previous_argv = sys.argv
+    returncode = 0
+    try:
+        os.chdir(REPOSITORY_ROOT)
+        sys.argv = [str(CHECKER), component, version]
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            module.main()
+    except SystemExit as exc:
+        if isinstance(exc.code, int):
+            returncode = exc.code
+        elif exc.code is None:
+            returncode = 0
+        else:
+            stderr.write(f"{exc.code}\n")
+            returncode = 1
+    finally:
+        sys.argv = previous_argv
+        os.chdir(previous_cwd)
+    return subprocess.CompletedProcess(
         [sys.executable, str(CHECKER), component, version],
-        cwd=REPOSITORY_ROOT,
-        check=False,
-        capture_output=True,
-        text=True,
+        returncode,
+        stdout.getvalue(),
+        stderr.getvalue(),
     )
 
 

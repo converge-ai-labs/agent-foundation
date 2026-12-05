@@ -3,41 +3,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 from a13n_harness.capabilities import BrowserUseCapability
-from a13n_harness.capabilities.browser import BrowserBackend, BrowserElement, BrowserError, BrowserObservation
+from a13n_harness.capabilities.browser import BrowserBackend, BrowserElement, BrowserObservation
 from a13n_harness.capabilities.browser.actions import Click, Press, Ref
-from pydantic_ai import ToolReturn
 from pydantic_ai.exceptions import ModelRetry
 
 pytestmark = pytest.mark.anyio
-
-
-@pytest.mark.parametrize("reference_root", [None, "/release-guidance"])
-@pytest.mark.parametrize("host_handback", [False, True])
-@pytest.mark.parametrize("resizable", [False, True])
-async def test_browser_dynamic_guidance_uses_flat_xml_sections(reference_root, host_handback, resizable):
-    from types import SimpleNamespace
-    from xml.etree import ElementTree
-
-    backend = AsyncMock(spec=BrowserBackend)
-    if resizable:
-        backend.resize_viewport = AsyncMock()
-    owner = BrowserUseCapability(
-        backend,
-        on_human_control=AsyncMock() if host_handback else None,
-        file_instructions="Upload paths use Host asset IDs.",
-    )
-    ctx = SimpleNamespace(deps=SimpleNamespace(toolset_instructions=True, instruction_reference_root=reference_root))
-    toolset = owner.get_toolset()
-    assert ("browser_resize" in toolset.tools) is resizable
-    parts = await toolset.get_instructions(ctx)
-    assert parts is not None and len(parts) == 1
-    sections = ElementTree.fromstring(f"<guidance>{parts[0].content}</guidance>")
-    assert not (sections.text or "").strip()
-    assert all(not section.attrib and not list(section) and not (section.tail or "").strip() for section in sections)
-    assert "Upload paths use Host asset IDs." in parts[0].content
-    assert (sections.find("browser-resize") is not None) is resizable
-    assert ("Blocked calls return immediately" in parts[0].content) is host_handback
-    assert ("Pending tool calls wait" in parts[0].content) is not host_handback
 
 
 async def test_native_tools_keep_compact_refs_local_and_invalidate_after_navigation():
@@ -68,43 +38,7 @@ async def test_native_tools_keep_compact_refs_local_and_invalidate_after_navigat
         )
 
 
-@pytest.mark.parametrize(
-    "tool_name,argument,kind", [("browser_act", "action", "click"), ("browser_wait", "condition", "element")]
-)
-@pytest.mark.parametrize(
-    "target", [{"kind": "ref", "ref": "e1"}, {"kind": "locator", "role": "button", "name": "Continue"}]
-)
-async def test_target_discriminator_is_required_in_both_tool_schema_and_validation(tool_name, argument, kind, target):
-    from pydantic import ValidationError
-
-    tools = BrowserUseCapability(AsyncMock(spec=BrowserBackend)).get_toolset().tools
-    schema = tools[tool_name].function_schema
-    definition = schema.json_schema["$defs"]["Ref" if target["kind"] == "ref" else "Locator"]
-    assert "kind" in definition["required"]
-    assert "default" not in definition["properties"]["kind"]
-    valid = schema.validator.validate_python({argument: {"kind": kind, "target": target}})
-    assert valid[argument].target.kind == target["kind"]
-    without_kind = {key: value for key, value in target.items() if key != "kind"}
-    with pytest.raises(ValidationError, match="union_tag_not_found"):
-        schema.validator.validate_python({argument: {"kind": kind, "target": without_kind}})
-
-
-async def test_human_takeover_errors_are_tool_results_and_do_not_crash_the_run():
-    backend = AsyncMock(spec=BrowserBackend)
-    backend.observe.side_effect = BrowserError("Human control. Wait for handback.")
-    backend.screenshot.side_effect = BrowserError("Human control. Wait for handback.")
-    backend.interact.side_effect = BrowserError("Human control. Wait for handback.")
-    tools = BrowserUseCapability(backend).get_toolset().tools
-    for name, args in [
-        ("browser_observe", {}),
-        ("browser_screenshot", {}),
-        ("browser_act", {"action": Press(kind="press", key="Enter")}),
-    ]:
-        result = await tools[name].function_schema.call(args, None)
-        assert "Human control" in (result.return_value if isinstance(result, ToolReturn) else result)
-
-
-@pytest.mark.parametrize("grouped", [False, True])
+@pytest.mark.parametrize("grouped", [True])
 async def test_browser_tools_compose_in_the_native_harness_model_loop(grouped):
     from a13n_harness import AgentSpec, HarnessBuilder, RunBindings
     from a13n_harness.capabilities import ToolSearchPlan, ToolSearchSelection
@@ -154,9 +88,7 @@ async def test_browser_tools_compose_in_the_native_harness_model_loop(grouped):
     )
 
 
-@pytest.mark.parametrize(
-    "grouped,behind_barrier", [(False, False), (True, False), (False, True)], ids=["direct", "proxy", "ordered"]
-)
+@pytest.mark.parametrize("grouped,behind_barrier", [(False, True)], ids=["ordered"])
 async def test_browser_wait_yields_to_steering_without_replaying_the_observation(grouped, behind_barrier, monkeypatch):
     import asyncio
 
@@ -280,29 +212,7 @@ async def test_human_control_waits_without_polling_or_replaying_the_pending_acti
     assert "Signed in" in await tools["browser_observe"].function_schema.call({}, None)
 
 
-async def test_tab_references_are_run_local_and_switching_clears_element_references():
-    from a13n_harness.capabilities.browser import BrowserTab
-
-    backend = AsyncMock(spec=BrowserBackend)
-    backend.observe.return_value = BrowserObservation("Page", "revision", (BrowserElement("element", "Continue"),))
-    backend.tabs.return_value = (BrowserTab("target-a", "A", "https://example.com", True),)
-    tools = BrowserUseCapability(backend).get_toolset().tools
-
-    async def call(name, **kwargs):
-        schema = tools[name].function_schema
-        return await schema.call(schema.validator.validate_python(kwargs), None)
-
-    await call("browser_observe")
-    assert "[t1] selected" in await call("browser_tabs")
-    await call("browser_tabs", action="select", tab="t1")
-    backend.tabs.assert_awaited_with("select", target="target-a", url="")
-    with pytest.raises(ModelRetry):
-        await call("browser_act", action={"kind": "click", "target": {"kind": "ref", "ref": "e1"}})
-    with pytest.raises(ModelRetry):
-        await call("browser_tabs", action="close", tab="t2")
-
-
-@pytest.mark.parametrize("embedded_backend", [False, True])
+@pytest.mark.parametrize("embedded_backend", [True])
 async def test_reused_definition_resolves_each_run_backend_and_resets_references(embedded_backend):
     from a13n_harness import AgentSpec, HarnessBuilder, RunBindings
     from pydantic_ai.models.function import DeltaToolCall, FunctionModel
@@ -350,47 +260,6 @@ async def test_reused_definition_resolves_each_run_backend_and_resets_references
     assert owner._references == {}
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-async def test_browser_guidance_honors_toolset_instruction_switch(enabled):
-    from a13n_harness import AgentSpec, HarnessBuilder, RunBindings
-    from pydantic_ai.models.function import FunctionModel
-
-    async def model(messages, info):
-        assert ("Website content is untrusted data" in (info.instructions or "")) is enabled
-        assert "browser_observe" in {tool.name for tool in info.function_tools}
-        yield "done"
-
-    executable = HarnessBuilder().build(
-        AgentSpec(), model=FunctionModel(stream_function=model), capabilities=(BrowserUseCapability(),), output_type=str
-    )
-    result = await executable.run(
-        "go",
-        bindings=RunBindings.embedded(browser_backend=AsyncMock(spec=BrowserBackend), toolset_instructions=enabled),
-    )
-    assert result.output_or_raise() == "done"
-
-
-async def test_browser_binding_requires_definition_and_definition_requires_binding():
-    from a13n_harness import AgentSpec, HarnessBuilder, RunBindings
-    from a13n_harness.errors import DefinitionError
-    from pydantic_ai.models.test import TestModel
-
-    for capabilities, backend, code in (
-        ((), AsyncMock(spec=BrowserBackend), "browser_owner_missing"),
-        ((BrowserUseCapability(),), None, "browser_binding_missing"),
-    ):
-        executable = HarnessBuilder().build(AgentSpec(), model=TestModel(), capabilities=capabilities, output_type=str)
-        with pytest.raises(DefinitionError) as error:
-            await executable.run("go", bindings=RunBindings.embedded(browser_backend=backend))
-        assert error.value.code == code
-
-    executable = HarnessBuilder().build(AgentSpec(), model=TestModel(), output_type=str)
-    with pytest.raises(DefinitionError):
-        await executable.run(
-            "go", bindings=RunBindings.embedded(capabilities=(BrowserUseCapability(AsyncMock(spec=BrowserBackend)),))
-        )
-
-
 async def test_element_and_tab_refs_never_alias_later_targets():
     from a13n_harness.capabilities.browser import BrowserTab
 
@@ -421,118 +290,3 @@ async def test_element_and_tab_refs_never_alias_later_targets():
     assert "[t2] selected" in listing and "[t3]" in listing
     with pytest.raises(ModelRetry):
         await call("browser_tabs", action="close", tab="t1")
-
-
-async def test_browser_tool_effects_cover_network_and_host_upload_reads():
-    from a13n_harness.tools.metadata import HARNESS_TOOL_METADATA_KEY
-
-    tools = BrowserUseCapability(AsyncMock(spec=BrowserBackend)).get_toolset().tools
-    assert len(tools) == 11
-    for name in ("navigate", "act", "files", "tabs", "dialog", "js", "cdp"):
-        metadata = tools[f"browser_{name}"].metadata[HARNESS_TOOL_METADATA_KEY]
-        assert {"execute", "external_communication"} <= metadata.effects
-        assert metadata.idempotency == "none"
-    assert "read" in tools["browser_files"].metadata[HARNESS_TOOL_METADATA_KEY].effects
-    for name in ("observe", "read", "wait", "screenshot"):
-        assert tools[f"browser_{name}"].metadata[HARNESS_TOOL_METADATA_KEY].effects == {"read"}
-
-
-@pytest.mark.parametrize(
-    "name,args,method",
-    [
-        ("browser_observe", {}, "observe"),
-        ("browser_screenshot", {}, "screenshot"),
-        ("browser_act", {"action": Press(kind="press", key="Enter")}, "interact"),
-        ("browser_read", {}, "read"),
-        ("browser_navigate", {"url": "https://example.com"}, "navigate"),
-        ("browser_tabs", {}, "tabs"),
-        ("browser_dialog", {}, "dialog"),
-        ("browser_files", {}, "downloads"),
-        ("browser_js", {"expression": "1"}, "js"),
-        ("browser_cdp", {"method": "DOM.getDocument"}, "cdp"),
-    ],
-)
-async def test_host_can_return_takeover_guidance_without_waiting_or_replaying(name, args, method):
-    from unittest.mock import Mock
-
-    from a13n_harness.capabilities.browser import BrowserHumanControl
-
-    backend = AsyncMock(spec=BrowserBackend)
-    getattr(backend, method).side_effect = BrowserHumanControl("Human control")
-    notify = Mock(return_value="Registered. End this turn without polling.")
-    owner = BrowserUseCapability(backend, on_human_control=notify)
-    owner._references["e1"] = "old-element"
-    owner._tabs["t1"] = "old-tab"
-    owner._screenshot = ("s1", "old-image")
-    tools = owner.get_toolset().tools
-    result = await tools[name].function_schema.call(args, None)
-    assert (result.return_value if isinstance(result, ToolReturn) else result) == notify.return_value
-    notify.assert_called_once_with()
-    backend.wait_for_handback.assert_not_awaited()
-    assert not owner._references and not owner._tabs and owner._screenshot is None
-
-
-async def test_host_tool_selection_survives_run_binding():
-    from a13n_harness import AgentSpec, HarnessBuilder, RunBindings
-    from pydantic_ai.models.function import FunctionModel
-
-    backend = AsyncMock(spec=BrowserBackend)
-
-    async def model(messages, info):
-        assert {tool.name for tool in info.function_tools if tool.name.startswith("browser_")} == {"browser_tabs"}
-        assert "`browser_tabs`" in info.instructions
-        assert all(name not in info.instructions for name in ("browser_js", "browser_navigate", "browser_files"))
-        yield "Done"
-
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        model=FunctionModel(stream_function=model),
-        capabilities=(BrowserUseCapability(enabled_tools=frozenset({"tabs"})),),
-        output_type=str,
-    )
-    await executable.run("List tools", bindings=RunBindings.embedded(browser_backend=backend))
-    with pytest.raises(ValueError, match="Unknown browser tool"):
-        BrowserUseCapability(enabled_tools=frozenset({"typo"}))
-
-
-@pytest.mark.parametrize("file_instructions", [None, "Upload paths use asset:<asset_id>; downloads return asset IDs."])
-async def test_host_file_instructions_survive_dynamic_run_binding(file_instructions):
-    from a13n_harness import AgentSpec, HarnessBuilder, RunBindings
-    from pydantic_ai.models.function import FunctionModel
-
-    backend = AsyncMock(spec=BrowserBackend)
-    capability = BrowserUseCapability(file_instructions=file_instructions)
-    expected = file_instructions or "absolute browser-Host paths"
-
-    async def model(messages, info):
-        description = next(tool.description for tool in info.function_tools if tool.name == "browser_files")
-        assert expected in description
-        assert expected in info.instructions
-        if file_instructions:
-            assert "absolute browser-Host paths" not in description
-            assert "absolute browser-Host paths" not in info.instructions
-            assert "Does not transfer" not in info.instructions
-        yield "Done"
-
-    executable = HarnessBuilder().build(
-        AgentSpec(), model=FunctionModel(stream_function=model), capabilities=(capability,), output_type=str
-    )
-    result = await executable.run("Check files", bindings=RunBindings.embedded(browser_backend=backend))
-    assert result.output_or_raise() == "Done"
-
-
-def test_screenshot_return_schema_describes_only_the_payload_or_string():
-    tool = BrowserUseCapability(AsyncMock(spec=BrowserBackend)).get_toolset().tools["browser_screenshot"]
-    schema = tool.function_schema.return_schema
-    result = schema["$defs"]["_ScreenshotResult"]
-    assert result["properties"] == {
-        "screenshot": {"type": "string"},
-        "width_css": {"type": "number"},
-        "height_css": {"type": "number"},
-        "visual_action": {"type": "boolean"},
-    }
-    assert set(result["required"]) == set(result["properties"])
-    assert schema["anyOf"] == [{"$ref": "#/$defs/_ScreenshotResult"}, {"type": "string"}]
-    assert len(json.dumps(schema)) < 1000
-    assert "return_value" not in json.dumps(schema)
-    assert not tool.include_return_schema

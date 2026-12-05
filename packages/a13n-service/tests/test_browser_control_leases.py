@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from a13n_harness.capabilities.browser import BrowserHumanControl
+from a13n_service.distribution import OSS
 from a13n_service.infra import outbox
 from a13n_service.infra.db import Storage, now, transaction
 from a13n_service.infra.errors import ServiceError
@@ -17,10 +18,17 @@ from a13n_service.runs.browsers.tables import BrowserBlockedRow, BrowserRow
 from a13n_service.tenancy.access import principal_for
 from sqlalchemy import select, text
 
+from .conftest import domain_http
 from .test_browser_regressions import wait_for_blocked_transaction
 from .test_browsers import bound_run, command, setup
 
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+async def service(runtime):
+    async with domain_http(runtime, *OSS.routers) as served:
+        yield served
 
 
 @pytest.fixture

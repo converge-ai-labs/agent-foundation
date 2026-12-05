@@ -869,7 +869,7 @@ async def test_slow_unsafe_tool_does_not_discard_an_unrelated_family(tmp_path, m
     from a13n_harness.codeact.state import CodeActStateOwner
 
     root = _write_configuration(tmp_path)
-    settings = _settings(tmp_path / "state", shutdown_timeout_seconds=1)
+    settings = _settings(tmp_path / "state", shutdown_timeout_seconds=0.15)
     unsafe_started, healthy_started = Event(), Event()
     effects = []
     requests = {"Unsafe": 0, "Healthy": 0}

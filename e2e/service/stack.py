@@ -131,15 +131,15 @@ require_https = false
 [worker]
 slots = {worker_slots}
 lease_seconds = {LEASE_SECONDS}
-scan_seconds = 0.2
+scan_seconds = 0.1
 # This interval also bounds the complete database heartbeat operation.
 authority_seconds = 1.0
 drain_seconds = {DRAIN_SECONDS}
 [control]
-scan_seconds = 0.2
-stream_refresh_seconds = 0.2
+scan_seconds = 0.1
+stream_refresh_seconds = 0.1
 [environments]
-scan_seconds = 0.5
+scan_seconds = 0.2
 # The operator's engine, which Docker accounts that name none use.
 docker_host = {json.dumps(docker_host())}
 [provisioning.local]
@@ -302,7 +302,7 @@ def wait_ready(processes: list[ServiceProcess], context: ssl.SSLContext) -> None
                     pass
                 if time.monotonic() > deadline:
                     raise RuntimeError(f"{process.role} did not become ready:\n{process.tail()}")
-                time.sleep(0.1)
+                time.sleep(0.025)
 
 
 def read_rows(engine: Engine, statement: str, **parameters: Any) -> list[dict[str, Any]]:

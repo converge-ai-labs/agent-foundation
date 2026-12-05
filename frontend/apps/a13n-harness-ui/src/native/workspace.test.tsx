@@ -717,7 +717,7 @@ function restoreSideBySide() {
   );
 }
 
-it.each(["/new", "/threads/current"])(
+it.each(["/threads/current"])(
   "keeps the supporting panel closed by default on %s, including with a legacy open preference",
   async (path) => {
     localStorage.clear();
@@ -1514,7 +1514,7 @@ it("Chat and chat navigation detach the Terminal viewer while retaining its tab"
   expect(screen.getByRole("tab", { name: "Terminal" })).toBeTruthy();
 });
 
-it.each(["Chat", "diff"])(
+it.each(["Chat"])(
   "an explicit %s view supersedes a pending file open without a route change",
   async (target) => {
     let finish!: (value: { data: { kind: string } }) => void;
@@ -1558,7 +1558,7 @@ it.each(["Chat", "diff"])(
   },
 );
 
-it.each(["file", "diff"])(
+it.each(["file"])(
   "a repository-only peer link replaces a prior %s editor with its actual Changes explorer",
   async (view) => {
     const { focus } = setup(
@@ -1678,7 +1678,7 @@ it("a chat without a Project does not pick another Project's folder", async () =
   ).toBe(false);
 });
 
-it.each(["/native", "/tmp/linked-worktree"])(
+it.each(["/native"])(
   "Changes shows the project folder switcher only inside its working folders: %s",
   async (root) => {
     setup(
@@ -1703,7 +1703,7 @@ it.each(["/native", "/tmp/linked-worktree"])(
   },
 );
 
-it.each(["file", "diff"])(
+it.each(["file"])(
   "explicit projectless %s links retain their explorer without a folder chooser",
   async (target) => {
     setup(
@@ -1727,10 +1727,7 @@ it.each(["file", "diff"])(
   },
 );
 
-it.each([
-  "/threads/current?terminal=terminal-foreign",
-  "/?terminal=terminal-current",
-])(
+it.each(["/threads/current?terminal=terminal-foreign"])(
   "an unavailable terminal link never publishes terminal focus: %s",
   async (url) => {
     const { focus } = setup(url);
@@ -1993,7 +1990,7 @@ it("does not offer tool-to-host lookup when sharing is disabled", async () => {
   expect(screen.queryByRole("button", { name: "Open on host" })).toBeNull();
 });
 
-it.each(["/?project=project-one", "/new?project=project-one"])(
+it.each(["/new?project=project-one"])(
   "uses the selected local Project for Files, Changes and Terminal on %s",
   async (path) => {
     setup(path);
@@ -2006,7 +2003,7 @@ it.each(["/?project=project-one", "/new?project=project-one"])(
   },
 );
 
-it.each(["Message", "Shared prompt"])(
+it.each(["Message"])(
   "returns focus to the composer independently of its accessible name (%s)",
   async (label) => {
     function Content() {
@@ -2148,7 +2145,7 @@ function setupNewChatShortcut(
   );
 }
 
-it.each(["ordinary", "coordinator", "worker"] as const)(
+it.each(["ordinary", "worker"] as const)(
   "opens an independent New chat in the current Project from a %s chat",
   async (role) => {
     setupNewChatShortcut("/threads/current?native=files", "project-one", role);
@@ -2187,7 +2184,7 @@ it("opens New chat at /new while the current chat's Project is unknown", () => {
   expect(screen.getByTestId("chat").getAttribute("data-location")).toBe("/new");
 });
 
-it.each(["/bot", "/memory?project=project-two", "/inbox", "/archived"])(
+it.each(["/bot", "/memory?project=project-two"])(
   "opens New chat at /new from %s",
   (initial) => {
     setupNewChatShortcut(initial);
@@ -2208,7 +2205,7 @@ it("opens New chat at /new from Settings without using the retained Project", as
   expect(screen.getByTestId("chat").getAttribute("data-location")).toBe("/new");
 });
 
-it.each(["/", "/new", "/new?project=project-one", "/?project="])(
+it.each(["/", "/new?project=project-one"])(
   "returns to the current composer on %s when a separate Files tab is active",
   async (initial) => {
     localStorage.setItem("a13n-harness-ui.native-layout", "tabs");

@@ -128,6 +128,7 @@ def test_configured_profile_survives_settings_rewrites(checkout_root: Path, monk
 async def test_finalizer_changes_retry_only_conflicts_with_current_uid_and_version(present, monkeypatch):
     from kubernetes_asyncio.client.exceptions import ApiException
 
+    monkeypatch.setattr(kubernetes.asyncio, "sleep", AsyncMock())
     native = runtime()
     finalizer = "e2e.a13n.dev/hold"
     current = ["other"] if present else ["other", finalizer]
@@ -149,6 +150,7 @@ async def test_finalizer_changes_retry_only_conflicts_with_current_uid_and_versi
 async def test_finalizer_does_not_retry_ambiguous_errors_or_patch_a_replacement(status, monkeypatch):
     from kubernetes_asyncio.client.exceptions import ApiException
 
+    monkeypatch.setattr(kubernetes.asyncio, "sleep", AsyncMock())
     native = runtime()
     native.api.call_api.side_effect = [
         {"metadata": {"uid": "uid", "resourceVersion": "1"}},

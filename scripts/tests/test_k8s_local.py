@@ -1,12 +1,15 @@
 """The chart must render valid Service deployments, and the kind launcher must keep credentials safe across reruns."""
 
 import base64
+import copy
 import json
 import os
 import shutil
 import stat
 import subprocess
+import threading
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
 import pytest
@@ -28,16 +31,170 @@ EXTERNAL = (
     *("--set", "objects.backend=s3", "--set", "objects.bucket=agents"),
     *("--set", "publicUrl=https://agents.example.com"),
 )
+_PREWARM_RENDER_ARGS: tuple[tuple[str, ...], ...] = (
+    LOCAL,
+    EXTERNAL,
+    (*EXTERNAL, "--set", "objects.addressingStyle=auto"),
+    (*EXTERNAL, "--set", "objects.addressingStyle=path"),
+    (*EXTERNAL, "--set", "objects.addressingStyle=virtual"),
+    (*EXTERNAL, "--set", "objects.cleanupMaxPoolConnections=2"),
+    (*EXTERNAL, "--set", "objects.cleanupMaxPoolConnections=0"),
+    (*EXTERNAL, "--set", "objects.cleanupMaxPoolConnections=1025"),
+    (*EXTERNAL, "--set", f"image.digest=sha256:{'a' * 64}", "--set", "image.tag=ignored"),
+    ("--set", "image.digest=sha256:invalid"),
+    (*LOCAL, "--namespace", "beta", "--set", "metrics.podMonitor.enabled=true"),
+    (*LOCAL, "--set", "metrics.podMonitor.enabled=true", "--set", "metrics.enabled=false"),
+    (*EXTERNAL, "--set", "roles.worker.autoscaling.enabled=true"),
+    (),
+    ("--set", "terminationGracePeriodSeconds=300"),
+    (*EXTERNAL, "--set", "serviceAccount.name=custom-runtime"),
+    (*EXTERNAL, "--set-string", "serviceAccount.name=true"),
+    (*EXTERNAL, "--set", "serviceAccount.create=false", "--set", "serviceAccount.name=existing-runtime"),
+    (
+        "--set",
+        "kubernetesEnvironments.enabled=true",
+        "--set",
+        "kubernetesEnvironments.namespace=default",
+        "--set",
+        "kubernetesEnvironments.allowPlaintextEnvd=true",
+        "--set",
+        "monitoring.vmagent.enabled=true",
+        "--set",
+        "monitoring.vmagent.prometheusUrl=http://prometheus:9090",
+    ),
+    (
+        "--set",
+        "kubernetesEnvironments.enabled=true",
+        "--set",
+        "kubernetesEnvironments.namespace=sandboxes",
+        "--set",
+        "kubernetesEnvironments.allowPlaintextEnvd=true",
+        "--set",
+        "monitoring.vmagent.enabled=true",
+        "--set",
+        "monitoring.vmagent.prometheusUrl=http://prometheus:9090",
+    ),
+    (*LOCAL, "--set-string", "service.labels.owner=platform"),
+    (
+        *EXTERNAL,
+        "--set",
+        "monitoring.vmagent.enabled=true",
+        "--set",
+        "monitoring.vmagent.prometheusUrl=http://prometheus:9090",
+        "--set",
+        "roles.control.autoscaling.enabled=true",
+        "--set",
+        "monitoring.vmagent.remoteWriteBearerTokenSecret.name=write-token",
+        "--set",
+        "monitoring.vmagent.remoteWriteCASecret.name=write-ca",
+    ),
+    (
+        *EXTERNAL,
+        "--set",
+        "monitoring.vmagent.enabled=true",
+        "--set",
+        "monitoring.vmagent.prometheusUrl=http://prometheus:9090",
+        "--set",
+        "monitoring.deploymentPreset.enabled=true",
+        "--set",
+        "monitoring.deploymentPreset.workspaceIds[0]=ws_allowed",
+        "--set",
+        "monitoring.deploymentPreset.queryEndpoint=https://query.example.com",
+        "--set",
+        "monitoring.deploymentPreset.queryBearerTokenSecret.name=query-token",
+    ),
+    (*EXTERNAL, "--set", "monitoring.vmagent.enabled=true"),
+    (
+        *EXTERNAL,
+        "--set",
+        "monitoring.vmagent.enabled=true",
+        "--set",
+        "monitoring.vmagent.prometheusUrl=http://prometheus:9090",
+        "--set",
+        "monitoring.vmagent.remoteWriteUrl=http://user:password@metrics/write",
+    ),
+    (
+        *EXTERNAL,
+        "--set",
+        "monitoring.vmagent.enabled=true",
+        "--set",
+        "monitoring.vmagent.prometheusUrl=http://prometheus:9090",
+        "--set",
+        "monitoring.vmagent.remoteWriteUrl=http://metrics/write?token=secret",
+    ),
+    (*EXTERNAL, "--set", "monitoring.deploymentPreset.enabled=true"),
+    (
+        *EXTERNAL,
+        "--set",
+        "monitoring.vmagent.enabled=true",
+        "--set",
+        "monitoring.vmagent.prometheusUrl=http://prometheus:9090",
+    ),
+    (*LOCAL, "-f", str(k8s.ROOT / "deploy/kubernetes/helm/values-environments-smoke.yaml")),
+    (
+        *LOCAL,
+        "--namespace",
+        "service",
+        "--kube-version",
+        "1.34.0",
+        "--set",
+        "kubernetesBrowsers.enabled=true,kubernetesBrowsers.namespace=browsers",
+    ),
+    (*LOCAL, "--kube-version", "1.31.0"),
+    (*LOCAL, "--kube-version", "1.31.0", "--set", "kubernetesBrowsers.enabled=true"),
+)
+_RENDER_LOCK = threading.Lock()
+_RENDER_CACHE: dict[tuple[str, tuple[str, ...]], tuple[list[dict] | None, subprocess.CalledProcessError | None]] = {}
+
+
+def _render_uncached(
+    release: str, arguments: tuple[str, ...]
+) -> tuple[list[dict] | None, subprocess.CalledProcessError | None]:
+    try:
+        output = subprocess.run(
+            ["helm", "template", release, str(CHART), *arguments],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    except subprocess.CalledProcessError as exc:
+        return None, exc
+    return [document for document in yaml.safe_load_all(output) if document], None
+
+
+def _render_cached(release: str, arguments: tuple[str, ...]) -> list[dict]:
+    key = (release, arguments)
+    with _RENDER_LOCK:
+        cached = _RENDER_CACHE.get(key)
+    if cached is None:
+        cached = _render_uncached(release, arguments)
+        with _RENDER_LOCK:
+            _RENDER_CACHE[key] = cached
+    documents, error = cached
+    if error is not None:
+        raise error
+    assert documents is not None
+    return documents
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _prewarm_helm_renders(request: pytest.FixtureRequest) -> None:
+    if shutil.which("helm") is None:
+        return
+    module_path = os.path.realpath(__file__)
+    selected = sum(1 for item in request.session.items if os.path.realpath(item.path) == module_path)
+    if selected < 4:
+        return
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futures = {args: pool.submit(_render_uncached, "a13n", args) for args in _PREWARM_RENDER_ARGS}
+        for args, future in futures.items():
+            result = future.result()
+            with _RENDER_LOCK:
+                _RENDER_CACHE[("a13n", args)] = result
 
 
 def render(*arguments: str, release: str = "a13n") -> list[dict]:
-    output = subprocess.run(
-        ["helm", "template", release, str(CHART), *arguments],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    return [document for document in yaml.safe_load_all(output) if document]
+    return copy.deepcopy(_render_cached(release, arguments))
 
 
 @helm

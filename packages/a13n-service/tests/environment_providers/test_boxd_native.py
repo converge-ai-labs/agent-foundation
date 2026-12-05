@@ -342,7 +342,7 @@ def test_boxd_command_longer_than_the_request_timeout_ends_as_timed_out(tmp_path
     async def scenario():
         definition = ProviderCatalog(BUILT_IN_ENVIRONMENT_PROVIDERS)["boxd"]
         config = definition.validate_environment(
-            {"root": str(tmp_path), "python": sys.executable, "request_timeout_seconds": 1}
+            {"root": str(tmp_path), "python": sys.executable, "request_timeout_seconds": 0.15}
         )
         provider = await definition.open_provider(configuration=ACCOUNT, credential=CREDENTIAL)
         state = await provider.create(config, environment_id="env-long", operation_id="op-create")
@@ -444,7 +444,7 @@ def test_boxd_live_check_cleans_up_when_creation_readiness_fails(tmp_path, fake,
     monkeypatch.setenv("A13N_TEST_BOXD_CREDENTIAL_JSON", json.dumps(CREDENTIAL))
     monkeypatch.setenv(
         "A13N_TEST_BOXD_RECIPE_JSON",
-        json.dumps({"root": str(tmp_path), "python": sys.executable, "request_timeout_seconds": 0.2}),
+        json.dumps({"root": str(tmp_path), "python": sys.executable, "request_timeout_seconds": 0.05}),
     )
     fake.stalled_readiness = True
     with pytest.raises(EnvironmentProviderError) as error:
@@ -478,7 +478,7 @@ def test_boxd_stalled_readiness_ends_at_the_request_timeout_and_keeps_the_machin
     async def scenario():
         definition = ProviderCatalog(BUILT_IN_ENVIRONMENT_PROVIDERS)["boxd"]
         config = definition.validate_environment(
-            {"root": str(tmp_path), "python": sys.executable, "request_timeout_seconds": 0.2}
+            {"root": str(tmp_path), "python": sys.executable, "request_timeout_seconds": 0.05}
         )
         provider = await definition.open_provider(configuration=ACCOUNT, credential=CREDENTIAL)
         fake.stalled_readiness = True

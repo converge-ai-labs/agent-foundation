@@ -125,7 +125,16 @@ async def test_semantic_idle_finishes_both_transports(settings, serve, runs_kit,
     monkeypatch.setattr(OpenAIRealtimeModel, "answer_webrtc_offer", provider.answer)
     monkeypatch.setattr(OpenAIRealtimeModel, "connect_webrtc", provider.attach)
     monkeypatch.setattr(OpenAIRealtimeModel, "hang_up", provider.hang_up)
-    worker = settings.worker.model_copy(update={"realtime_idle_seconds": 1, "scan_seconds": 0.05})
+    execution = import_module("a13n_service.runs.execute")
+    rt_transport = import_module("a13n_service.runs.realtime_transport")
+    monkeypatch.setattr(rt_transport, "_COMMIT_WAIT", 0.02)
+
+    async def fast_idle(channel, started, duration, idle):
+        assert idle == 1
+        await _watch_realtime_limits(channel, started, duration, 0.05)
+
+    monkeypatch.setattr(execution, "_watch_realtime_limits", fast_idle)
+    worker = settings.worker.model_copy(update={"realtime_idle_seconds": 1, "scan_seconds": 0.015})
     async with serve(role="all", settings=settings.model_copy(update={"worker": worker})) as service:
         voice = await create_voice_agent(service, runs_kit)
         async with _call(service, voice, transport=transport) as (socket, ticket):

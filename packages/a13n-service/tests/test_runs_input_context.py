@@ -5,6 +5,7 @@ import json
 from copy import deepcopy
 
 import pytest
+from a13n_service.distribution import OSS
 from a13n_service.infra.db import transaction
 from a13n_service.runs import checkpoints
 from a13n_service.runs import execute as execution
@@ -16,9 +17,17 @@ from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelRequest, ModelRe
 from sqlalchemy import update
 from sqlalchemy.exc import DBAPIError
 
+from .conftest import domain_http
 from .test_runs_deferred import mixed_wait, results
 
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+async def service(runtime):
+    async with domain_http(runtime, *OSS.routers) as served:
+        yield served
+
 
 HISTORY_INPUT = [
     {"kind": "request", "parts": [{"part_kind": "user-prompt", "content": "Imported question"}]},

@@ -2,6 +2,7 @@
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -45,71 +46,77 @@ function setup(
   return { change, user: userEvent.setup() };
 }
 it("keeps selection as a draft until Apply and preserves the chosen time", async () => {
-  const { user, change } = setup();
-  await user.click(screen.getByRole("button", { name: "Expiration date" }));
+  const { change } = setup();
+  fireEvent.click(screen.getByRole("button", { name: "Expiration date" }));
   const picker = within(
     screen.getByRole("dialog", { name: "Expiration date" }),
   );
-  await user.click(picker.getByRole("button", { name: /September 10/ }));
+  fireEvent.click(picker.getByRole("button", { name: /September 10/ }));
   expect(change).not.toHaveBeenCalled();
-  await user.click(picker.getByRole("button", { name: "Apply" }));
+  fireEvent.click(picker.getByRole("button", { name: "Apply" }));
   expect(change).toHaveBeenCalledExactlyOnceWith("2026-09-10T14:30");
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), {
+    interval: 5,
+  });
   expect(document.activeElement).toBe(
     screen.getByRole("button", { name: "Expiration date" }),
   );
 });
 it("discards an escaped draft and supports clearing an optional date", async () => {
   const { user, change } = setup();
-  await user.click(screen.getByRole("button", { name: "Expiration date" }));
-  await user.click(screen.getByRole("button", { name: /September 10/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Expiration date" }));
+  fireEvent.click(screen.getByRole("button", { name: /September 10/ }));
   await user.keyboard("{Escape}");
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), {
+    interval: 5,
+  });
   expect(change).not.toHaveBeenCalled();
-  await user.click(screen.getByRole("button", { name: "Expiration date" }));
-  await user.click(screen.getByRole("button", { name: "Apply" }));
+  fireEvent.click(screen.getByRole("button", { name: "Expiration date" }));
+  fireEvent.click(screen.getByRole("button", { name: "Apply" }));
   expect(change).toHaveBeenLastCalledWith("2026-09-09T14:30");
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  await user.click(screen.getByRole("button", { name: "Expiration date" }));
-  await user.click(screen.getByRole("button", { name: "Clear" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), {
+    interval: 5,
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Expiration date" }));
+  fireEvent.click(screen.getByRole("button", { name: "Clear" }));
   expect(change).toHaveBeenLastCalledWith("");
 });
 it("jumps to a future year and month without changing the selected date until confirmation", async () => {
-  const { user, change } = setup("en", "second");
-  await user.click(screen.getByRole("button", { name: "Expiration date" }));
+  const { change } = setup("en", "second");
+  fireEvent.click(screen.getByRole("button", { name: "Expiration date" }));
   const picker = within(
     screen.getByRole("dialog", { name: "Expiration date" }),
   );
   const futureYear = String(new Date().getFullYear() + 5);
-  await user.selectOptions(
-    picker.getByRole("combobox", { name: "Choose the Year" }),
-    futureYear,
-  );
-  await user.selectOptions(
-    picker.getByRole("combobox", { name: "Choose the Month" }),
-    "1",
-  );
+  fireEvent.change(picker.getByRole("combobox", { name: "Choose the Year" }), {
+    target: { value: futureYear },
+  });
+  fireEvent.change(picker.getByRole("combobox", { name: "Choose the Month" }), {
+    target: { value: "1" },
+  });
   expect(
     picker.getByRole("grid", { name: `February ${futureYear}` }),
   ).toBeTruthy();
   expect(change).not.toHaveBeenCalled();
-  await user.click(picker.getByRole("button", { name: "Apply" }));
+  fireEvent.click(picker.getByRole("button", { name: "Apply" }));
   expect(change).toHaveBeenLastCalledWith("2026-09-09T14:30:15");
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  await user.click(screen.getByRole("button", { name: "Expiration date" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), {
+    interval: 5,
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Expiration date" }));
   const reopened = within(
     screen.getByRole("dialog", { name: "Expiration date" }),
   );
-  await user.selectOptions(
+  fireEvent.change(
     reopened.getByRole("combobox", { name: "Choose the Year" }),
-    futureYear,
+    { target: { value: futureYear } },
   );
-  await user.selectOptions(
+  fireEvent.change(
     reopened.getByRole("combobox", { name: "Choose the Month" }),
-    "1",
+    { target: { value: "1" } },
   );
-  await user.click(reopened.getByRole("button", { name: /February 10/ }));
-  await user.click(reopened.getByRole("button", { name: "Apply" }));
+  fireEvent.click(reopened.getByRole("button", { name: /February 10/ }));
+  fireEvent.click(reopened.getByRole("button", { name: "Apply" }));
   expect(change).toHaveBeenLastCalledWith(`${futureYear}-02-10T14:30:15`);
 });
 it("opens from the keyboard and preserves seconds while changing the date and time", async () => {
@@ -120,18 +127,20 @@ it("opens from the keyboard and preserves seconds while changing the date and ti
   const picker = within(
     screen.getByRole("dialog", { name: "Expiration date" }),
   );
-  await user.click(picker.getByRole("button", { name: /September 10/ }));
+  fireEvent.click(picker.getByRole("button", { name: /September 10/ }));
   for (const [label, value] of [
     ["Hour", "16"],
     ["Minute", "45"],
   ]) {
     await user.click(picker.getByRole("combobox", { name: label }));
-    await user.click(await screen.findByRole("option", { name: value }));
+    await user.click(
+      await screen.findByRole("option", { name: value }, { interval: 5 }),
+    );
   }
   expect(
     picker.getByRole("combobox", { name: "Second" }).textContent,
   ).toContain("15");
-  await user.click(picker.getByRole("button", { name: "Apply" }));
+  fireEvent.click(picker.getByRole("button", { name: "Apply" }));
   expect(change).toHaveBeenCalledExactlyOnceWith("2026-09-10T16:45:15");
 });
 it("expires an open selection and blocks applying a time that has just passed", async () => {

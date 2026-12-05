@@ -19,10 +19,14 @@ from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.ids import new_object_id
 from a13n_service.providers.model_settings import check_settings, settings_schema
 from a13n_service.providers.registry import Registry
+from a13n_service.resources.agents.routes import router as agents_router
 from a13n_service.resources.agents.schemas import AgentConfig
+from a13n_service.resources.models.routes import router as models_router
 from a13n_service.resources.models.schemas import ModelConfig
 from a13n_service.resources.models.service import ResolvedModel, model_settings
+from a13n_service.resources.providers.routes import router as providers_router
 from a13n_service.runs.agent import ResolvedAgent, _settings, build, media_understanding, model_resolver
+from a13n_service.runs.routes import router as runs_router
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import Capability
 from pydantic_ai.exceptions import ModelHTTPError
@@ -30,7 +34,15 @@ from pydantic_ai.messages import ModelRequest, UserPromptPart
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
+from .conftest import domain_http
+
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+async def service(runtime):
+    async with domain_http(runtime, agents_router, models_router, providers_router, runs_router) as served:
+        yield served
 
 
 @pytest.mark.parametrize("api", list(MODEL_APIS))
@@ -429,7 +441,7 @@ async def resources(service: Any, scripted: Any, kit: Any, *, settings: dict | N
 
 
 async def test_persisted_overrides_reach_wire_and_clear_defaults(
-    executing: Any, scripted_model: Any, runs_kit: Any
+    service: Any, scripted_model: Any, runs_kit: Any
 ) -> None:
     headers: list[dict] = []
 
@@ -439,7 +451,7 @@ async def test_persisted_overrides_reach_wire_and_clear_defaults(
         return await call_next(request)
 
     _, _, agent = await resources(
-        executing,
+        service,
         scripted_model,
         runs_kit,
         settings={"temperature": 0.2, "extra_body": {"reasoning_effort": "agent"}, "extra_headers": {"x-agent": "yes"}},
@@ -457,8 +469,9 @@ async def test_persisted_overrides_reach_wire_and_clear_defaults(
     ]:
         options = {} if not overrides else {"options": {"overrides": overrides}}
         scripted_model.say("Done")
-        started = await runs_kit.start_thread(executing, agent, "hi", **options)
-        run = await runs_kit.sealed(executing, started["run"]["id"])
+        started = await runs_kit.start_thread(service, agent, "hi", **options)
+        await (await runs_kit.attempt(service))
+        run = await runs_kit.get_run(service, started["run"]["id"])
         assert run["status"] == "completed", run
         body = await scripted_model.requests.get()
         assert body.get("reasoning_effort") == effort
@@ -475,19 +488,20 @@ async def test_persisted_overrides_reach_wire_and_clear_defaults(
 
 
 async def test_live_provider_change_rechecks_old_agent_before_request(
-    executing: Any, scripted_model: Any, runs_kit: Any
+    service: Any, scripted_model: Any, runs_kit: Any
 ) -> None:
     provider, _, agent = await resources(
-        executing, scripted_model, runs_kit, settings={"extra_headers": {"X-New-Secret": "was-public"}}
+        service, scripted_model, runs_kit, settings={"extra_headers": {"X-New-Secret": "was-public"}}
     )
-    updated = await executing.client.patch(
-        f"{executing.api}/model-providers/{provider['id']}",
+    updated = await service.client.patch(
+        f"{service.api}/model-providers/{provider['id']}",
         json={"extra_headers": {"x-new-secret": "now-private"}},
         headers=runs_kit.if_match(provider),
     )
     assert updated.status_code == 200, updated.text
-    started = await runs_kit.start_thread(executing, agent, "hi")
-    run = await runs_kit.sealed(executing, started["run"]["id"])
+    started = await runs_kit.start_thread(service, agent, "hi")
+    await (await runs_kit.attempt(service))
+    run = await runs_kit.get_run(service, started["run"]["id"])
     assert run["status"] == "failed", run
     assert scripted_model.requests.empty()
 
@@ -518,7 +532,6 @@ async def test_authoring_and_run_override_reject_provider_header_collisions(
 async def test_child_and_continuation_requests_keep_thread_affinity(
     service: Any, scripted_model: Any, runs_kit: Any, mode: str
 ) -> None:
-    await runs_kit.pause_sweeps(service)
     captured: list[tuple[dict, str]] = []
 
     @scripted_model.app.middleware("http")

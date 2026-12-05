@@ -6,12 +6,22 @@ from dataclasses import replace
 
 import pytest
 from a13n_harness.recovery import INTERRUPTED_TOOL_RESULT
+from a13n_service.distribution import OSS
 from a13n_service.infra.db import short_session
 from a13n_service.runs.accept import ThreadAdvancer, advance
 from a13n_service.runs.tables import RunItemPageRow
 from sqlalchemy import select
 
+from .conftest import domain_http
+
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+async def service(runtime):
+    async with domain_http(runtime, *OSS.routers) as served:
+        yield served
+
 
 LOOKUP = {"name": "lookup", "description": "Look a value up", "parameters_json_schema": {"type": "object"}}
 ANSWER = {"approvals": {}, "calls": {"call_lookup": {"status": "returned", "value": {"value": 42}}}}

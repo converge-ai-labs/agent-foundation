@@ -508,7 +508,7 @@ fn probe(path: &Path, argument: &str) -> Result<String> {
             let _ = child.wait();
             return Err("executable version probe timed out or exceeded its output limit".into());
         }
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(2));
     };
     if !status.success() {
         return Err("executable version probe failed".into());
@@ -575,64 +575,73 @@ mod tests {
         if cfg!(target_os = "linux") {
             variants.push(Variant::Vm);
         }
-        for variant in variants {
-            let temp = tempfile::tempdir().unwrap();
-            let executable = temp.path().join("source");
-            fs::write(&executable, b"source remains intact").unwrap();
-            let destination = temp.path().join(binary_name());
-            let script = |flavor: Variant| {
-                format!(
-                    "#!/bin/sh\nif [ \"$1\" = --build-variant ]; then echo {}; else echo a13n-envd 9.8.7; fi\n",
-                    flavor.name()
-                )
-            };
-            let old = if variant == Variant::Slim {
-                Variant::Default
-            } else {
-                Variant::Slim
-            };
-            fs::write(&destination, script(old)).unwrap();
-            fs::set_permissions(&destination, fs::Permissions::from_mode(0o755)).unwrap();
-            let candidate = script(variant);
-            let archive = tar_bytes(&[
-                (binary_name(), candidate.as_bytes()),
-                ("LICENSE", b"license"),
-            ]);
-            let name =
-                archive_name_for(&Version::new(9, 8, 7), target().unwrap(), "tar.gz", variant);
-            let checksum = format!("{:x}  {name}\n", Sha256::digest(&archive));
-            let (source, task) = server(vec![
-                (format!("/{PREFIX}9.8.7/{name}"), 200, archive),
-                (
-                    format!("/{PREFIX}9.8.7/SHA256SUMS"),
-                    200,
-                    checksum.into_bytes(),
-                ),
-            ]);
-            let selected = options(&["--version", "9.8.7", "--variant", variant.name()]).unwrap();
-            update(
-                &selected,
-                &executable,
-                &destination,
-                target().unwrap(),
-                &source,
-            )
-            .unwrap();
-            assert_eq!(installed_variant(&destination).unwrap(), variant);
-            task.join().unwrap();
-            // No HTTP handler: a matching version and flavor must not download.
-            let (source, task) = server(vec![]);
-            update(
-                &selected,
-                &executable,
-                &destination,
-                target().unwrap(),
-                &source,
-            )
-            .unwrap();
-            task.join().unwrap();
-            assert_eq!(fs::read(&executable).unwrap(), b"source remains intact");
-        }
+        std::thread::scope(|scope| {
+            for variant in variants {
+                scope.spawn(move || {
+                    let temp = tempfile::tempdir().unwrap();
+                    let executable = temp.path().join("source");
+                    fs::write(&executable, b"source remains intact").unwrap();
+                    let destination = temp.path().join(binary_name());
+                    let script = |flavor: Variant| {
+                        format!(
+                            "#!/bin/sh\nif [ \"$1\" = --build-variant ]; then echo {}; else echo a13n-envd 9.8.7; fi\n",
+                            flavor.name()
+                        )
+                    };
+                    let old = if variant == Variant::Slim {
+                        Variant::Default
+                    } else {
+                        Variant::Slim
+                    };
+                    fs::write(&destination, script(old)).unwrap();
+                    fs::set_permissions(&destination, fs::Permissions::from_mode(0o755)).unwrap();
+                    let candidate = script(variant);
+                    let archive = tar_bytes(&[
+                        (binary_name(), candidate.as_bytes()),
+                        ("LICENSE", b"license"),
+                    ]);
+                    let name = archive_name_for(
+                        &Version::new(9, 8, 7),
+                        target().unwrap(),
+                        "tar.gz",
+                        variant,
+                    );
+                    let checksum = format!("{:x}  {name}\n", Sha256::digest(&archive));
+                    let (source, task) = server(vec![
+                        (format!("/{PREFIX}9.8.7/{name}"), 200, archive),
+                        (
+                            format!("/{PREFIX}9.8.7/SHA256SUMS"),
+                            200,
+                            checksum.into_bytes(),
+                        ),
+                    ]);
+                    let selected =
+                        options(&["--version", "9.8.7", "--variant", variant.name()]).unwrap();
+                    update(
+                        &selected,
+                        &executable,
+                        &destination,
+                        target().unwrap(),
+                        &source,
+                    )
+                    .unwrap();
+                    assert_eq!(installed_variant(&destination).unwrap(), variant);
+                    task.join().unwrap();
+                    // No HTTP handler: a matching version and flavor must not download.
+                    let (source, task) = server(vec![]);
+                    update(
+                        &selected,
+                        &executable,
+                        &destination,
+                        target().unwrap(),
+                        &source,
+                    )
+                    .unwrap();
+                    task.join().unwrap();
+                    assert_eq!(fs::read(&executable).unwrap(), b"source remains intact");
+                });
+            }
+        });
     }
 
     // Private transport injection keeps production release origins fixed.
@@ -649,7 +658,7 @@ mod tests {
                         Ok((stream, _)) => break stream,
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                             assert!(Instant::now() < deadline, "request not received: {path}");
-                            thread::sleep(Duration::from_millis(10));
+                            thread::sleep(Duration::from_millis(1));
                         }
                         Err(error) => panic!("{error}"),
                     }
@@ -891,84 +900,88 @@ mod tests {
     #[test]
     fn separate_install_verifies_publishes_and_preserves_source_and_failed_target() {
         use std::os::unix::fs::PermissionsExt;
-        for failure in ["", "checksum", "version", "variant", "archive"] {
-            let temp = tempfile::tempdir().unwrap();
-            let source_executable = temp.path().join("source");
-            fs::write(&source_executable, b"source installation").unwrap();
-            let destination = temp.path().join(binary_name());
-            // --force must also repair a corrupt installation.
-            fs::write(&destination, b"damaged").unwrap();
-            fs::set_permissions(&destination, fs::Permissions::from_mode(0o755)).unwrap();
-            let candidate_variant = if failure == "variant" {
-                if Variant::current() == Variant::Slim {
-                    Variant::Default
-                } else {
-                    Variant::Slim
-                }
-            } else {
-                Variant::current()
-            };
-            let valid_script = format!(
-                "#!/bin/sh\nif [ \"$1\" = --build-variant ]; then echo {}; else echo a13n-envd 9.8.7; fi\n",
-                candidate_variant.name()
-            );
-            let script = if failure == "version" {
-                b"#!/bin/sh\necho a13n-envd 1.0.0\n".as_slice()
-            } else {
-                valid_script.as_bytes()
-            };
-            let archive = if failure == "archive" {
-                b"invalid archive".to_vec()
-            } else {
-                tar_bytes(&[(binary_name(), script), ("LICENSE", b"license")])
-            };
-            let name = archive_name(&Version::new(9, 8, 7), target().unwrap(), "tar.gz");
-            let checksum = format!(
-                // release-a13n-envd.yml uses `find . ... | xargs -0 sha256sum`.
-                "{:x}  ./{name}\n",
-                Sha256::digest(if failure == "checksum" {
-                    b"wrong".as_slice()
-                } else {
-                    &archive
-                })
-            );
-            let (source, task) = server(vec![
-                (format!("/{PREFIX}9.8.7/{name}"), 200, archive),
-                (
-                    format!("/{PREFIX}9.8.7/SHA256SUMS"),
-                    200,
-                    checksum.into_bytes(),
-                ),
-            ]);
-            let selected = options(&["--version", "9.8.7", "--force"]).unwrap();
-            let result = update(
-                &selected,
-                &source_executable,
-                &destination,
-                target().unwrap(),
-                &source,
-            );
-            if failure.is_empty() {
-                result.unwrap();
-                assert_eq!(
-                    installed_version(&destination).unwrap(),
-                    Some(parse_version("9.8.7").unwrap())
-                );
-            } else {
-                assert!(result.is_err(), "{failure}");
-                assert_eq!(fs::read(&destination).unwrap(), b"damaged");
+        std::thread::scope(|scope| {
+            for failure in ["", "checksum", "version", "variant", "archive"] {
+                scope.spawn(move || {
+                    let temp = tempfile::tempdir().unwrap();
+                    let source_executable = temp.path().join("source");
+                    fs::write(&source_executable, b"source installation").unwrap();
+                    let destination = temp.path().join(binary_name());
+                    // --force must also repair a corrupt installation.
+                    fs::write(&destination, b"damaged").unwrap();
+                    fs::set_permissions(&destination, fs::Permissions::from_mode(0o755)).unwrap();
+                    let candidate_variant = if failure == "variant" {
+                        if Variant::current() == Variant::Slim {
+                            Variant::Default
+                        } else {
+                            Variant::Slim
+                        }
+                    } else {
+                        Variant::current()
+                    };
+                    let valid_script = format!(
+                        "#!/bin/sh\nif [ \"$1\" = --build-variant ]; then echo {}; else echo a13n-envd 9.8.7; fi\n",
+                        candidate_variant.name()
+                    );
+                    let script = if failure == "version" {
+                        b"#!/bin/sh\necho a13n-envd 1.0.0\n".as_slice()
+                    } else {
+                        valid_script.as_bytes()
+                    };
+                    let archive = if failure == "archive" {
+                        b"invalid archive".to_vec()
+                    } else {
+                        tar_bytes(&[(binary_name(), script), ("LICENSE", b"license")])
+                    };
+                    let name = archive_name(&Version::new(9, 8, 7), target().unwrap(), "tar.gz");
+                    let checksum = format!(
+                        // release-a13n-envd.yml uses `find . ... | xargs -0 sha256sum`.
+                        "{:x}  ./{name}\n",
+                        Sha256::digest(if failure == "checksum" {
+                            b"wrong".as_slice()
+                        } else {
+                            &archive
+                        })
+                    );
+                    let (source, task) = server(vec![
+                        (format!("/{PREFIX}9.8.7/{name}"), 200, archive),
+                        (
+                            format!("/{PREFIX}9.8.7/SHA256SUMS"),
+                            200,
+                            checksum.into_bytes(),
+                        ),
+                    ]);
+                    let selected = options(&["--version", "9.8.7", "--force"]).unwrap();
+                    let result = update(
+                        &selected,
+                        &source_executable,
+                        &destination,
+                        target().unwrap(),
+                        &source,
+                    );
+                    if failure.is_empty() {
+                        result.unwrap();
+                        assert_eq!(
+                            installed_version(&destination).unwrap(),
+                            Some(parse_version("9.8.7").unwrap())
+                        );
+                    } else {
+                        assert!(result.is_err(), "{failure}");
+                        assert_eq!(fs::read(&destination).unwrap(), b"damaged");
+                    }
+                    assert_eq!(
+                        fs::read(&source_executable).unwrap(),
+                        b"source installation"
+                    );
+                    assert_eq!(
+                        fs::read_dir(temp.path()).unwrap().count(),
+                        2,
+                        "staging must be removed"
+                    );
+                    task.join().unwrap();
+                });
             }
-            assert_eq!(
-                fs::read(&source_executable).unwrap(),
-                b"source installation"
-            );
-            assert_eq!(
-                fs::read_dir(temp.path()).unwrap().count(),
-                2,
-                "staging must be removed"
-            );
-            task.join().unwrap();
-        }
+        });
     }
 }
 
@@ -980,7 +993,15 @@ mod publication_tests {
     fn running_executable_can_replace_itself() {
         let temp = tempfile::tempdir().unwrap();
         let executable = temp.path().join(binary_name());
-        fs::copy(std::env::current_exe().unwrap(), &executable).unwrap();
+        let current = std::env::current_exe().unwrap();
+        #[cfg(unix)]
+        {
+            if fs::hard_link(&current, &executable).is_err() {
+                fs::copy(&current, &executable).unwrap();
+            }
+        }
+        #[cfg(not(unix))]
+        fs::copy(&current, &executable).unwrap();
         let candidate = temp.path().join("replacement");
         fs::write(&candidate, b"verified replacement fixture").unwrap();
         let mut command = Command::new(&executable);

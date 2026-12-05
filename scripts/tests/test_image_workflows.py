@@ -1,15 +1,313 @@
 from __future__ import annotations
 
+import functools
+import importlib.metadata
 import json
 import os
+import shlex
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 import yaml
 
 ROOT = Path(__file__).parents[2]
+
+
+@functools.cache
+def _load_yaml(relative_path: str) -> dict:
+    return yaml.safe_load((ROOT / relative_path).read_text())
+
+
+@functools.cache
+def _load_filters(workflow_rel: str) -> dict[str, list[str]]:
+    workflow = _load_yaml(workflow_rel)
+    step = next(step for step in workflow["jobs"]["changes"]["steps"] if step.get("id") == "filter")
+    return yaml.safe_load(step["with"]["filters"])
+
+
+@functools.lru_cache(maxsize=1)
+def _has_docker_compose() -> bool:
+    if shutil.which("docker") is None:
+        return False
+    version = subprocess.run(["docker", "compose", "version"], capture_output=True, text=True, check=False)
+    return version.returncode == 0
+
+
+@pytest.fixture(scope="module")
+def _shared_image_stubs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
+    """Use one dispatcher executable symlinked under each command name to avoid repeated macOS exec scans."""
+    root = tmp_path_factory.mktemp("image-workflow-stubs")
+    dispatcher = root / "_dispatch"
+    dispatcher.write_text(
+        "#!/bin/sh\n"
+        'case "${MOCK_STUB_MODE:-}" in\n'
+        "  manifest)\n"
+        '    echo "$*" > "$MOCK_DOCKER_OUT"\n'
+        '    exit "${MOCK_DOCKER_EXIT:-0}"\n'
+        "    ;;\n"
+        "  init)\n"
+        '    echo "$3" >> "$MOCK_INIT_CALLS"\n'
+        '    if [ "$3" = migrate ]; then exit "${MOCK_MIGRATION_STATUS:-0}"; fi\n'
+        "    read -r password\n"
+        '    [ "$password" = local-public-password-123 ] || exit 99\n'
+        '    exit "${MOCK_BOOTSTRAP_STATUS:-0}"\n'
+        "    ;;\n"
+        "  digest)\n"
+        '    echo "$4" >> images\n'
+        "    echo sha256:same\n"
+        "    ;;\n"
+        "  compose_check)\n"
+        '    printf "%s\\n" "$*" > "$2.args"\n'
+        "    sleep 0.01\n"
+        '    touch "$2.finished"\n'
+        '    if [ "$FAILED" = "$2" ] || [ "$FAILED" = both ]; then exit 1; fi\n'
+        "    ;;\n"
+        "  *)\n"
+        '    echo "Unknown MOCK_STUB_MODE: ${MOCK_STUB_MODE:-}" >&2\n'
+        "    exit 2\n"
+        "    ;;\n"
+        "esac\n"
+    )
+    dispatcher.chmod(0o755)
+
+    bins: dict[str, Path] = {}
+    for key, command_name in (
+        ("manifest", "docker"),
+        ("init", "a13n-service"),
+        ("digest", "docker"),
+        ("compose_check", "python3"),
+    ):
+        bin_dir = root / f"{key}-bin"
+        bin_dir.mkdir()
+        (bin_dir / command_name).symlink_to(dispatcher)
+        bins[key] = bin_dir
+
+    # Warm the single dispatcher executable once before concurrent threads invoke symlinks to it.
+    subprocess.run([str(dispatcher)], env={**os.environ, "MOCK_STUB_MODE": ""}, capture_output=True, check=False)
+    return bins
+
+
+_PARALLEL_SHELL_TESTS = frozenset(
+    {
+        "test_compose_renders_default_and_complete_docker_overrides",
+        "test_development_images_publish_only_variant_dev_tags_without_smoke_or_sha_tags",
+        "test_development_sandbox_publication_requires_both_binary_builds",
+        "test_all_release_image_tags_follow_one_channel_policy",
+        "test_service_release_requires_its_reviewed_sandbox",
+        "test_quickstart_initializer_propagates_failures",
+        "test_sandbox_release_checks_each_variant_digest",
+        "test_parallel_compose_checks_wait_for_both_and_propagate_failures",
+    }
+)
+
+
+@pytest.fixture(scope="module")
+def _shell_test_results(
+    request: pytest.FixtureRequest,
+    tmp_path_factory: pytest.TempPathFactory,
+    _shared_image_stubs: dict[str, Path],
+) -> dict[str, object]:
+    """Run all selected independent shell/docker workflow cases concurrently."""
+    module_path = Path(__file__).resolve()
+    base_dir = tmp_path_factory.mktemp("image-workflow-runs")
+    has_compose: bool | None = None
+
+    images_wf = _load_yaml(".github/workflows/images.yml")
+    images_matrix_script = next(
+        step["run"] for step in images_wf["jobs"]["changes"]["steps"] if step.get("id") == "matrix"
+    )
+    images_gate_script = next(
+        step["run"]
+        for step in images_wf["jobs"]["publish"]["steps"]
+        if step["name"] == "Require successful sandbox binaries"
+    )
+    release_tag_scripts = {
+        comp: next(
+            step["run"]
+            for step in _load_yaml(f".github/workflows/release-{comp}.yml")["jobs"]["publish-image"]["steps"]
+            if step["name"] == "Resolve image tags"
+        )
+        for comp in ("a13n-service", "a13n-envd")
+    }
+    service_release_gate = next(
+        step["run"]
+        for step in _load_yaml(".github/workflows/release-a13n-service.yml")["jobs"]["build-python"]["steps"]
+        if step["name"] == "Verify reviewed sandbox release is published"
+    )
+    quickstart_init_cmd = _load_yaml("deploy/docker/compose/a13n-service-quickstart.yaml")["services"]["init"][
+        "command"
+    ]
+    sandbox_digest_script = next(
+        step["run"]
+        for step in _load_yaml(".github/workflows/release-a13n-envd.yml")["jobs"]["publish-image"]["steps"]
+        if step["name"] == "Verify published image tags"
+    )
+    parallel_compose_script = next(
+        step["run"]
+        for step in _load_yaml(".github/workflows/ci-containers.yml")["jobs"]["containers"]["steps"]
+        if step["name"] == "Check independent Compose stacks concurrently"
+    )
+
+    def _run_task(name: str, params: dict, work: Path) -> object:
+        if name == "test_compose_renders_default_and_complete_docker_overrides":
+            legacy_image, pull_policy = params["legacy_image"], params["pull_policy"]
+            environment = {key: value for key, value in os.environ.items() if not key.startswith(("A13N_", "COMPOSE_"))}
+            if legacy_image is not None:
+                environment["A13N_DOCKER_ENVIRONMENT_IMAGE"] = legacy_image
+            env_file = work / ".env"
+            env_file.write_text("")
+            command = [
+                "docker",
+                "compose",
+                "--env-file",
+                str(env_file),
+                "-f",
+                str(ROOT / "deploy/docker/compose/a13n-service.yaml"),
+            ]
+            if pull_policy is not None:
+                expected = {"enabled": True, "image": "a13n-sandbox:local", "pull_policy": pull_policy}
+                override = work / "compose.local.yaml"
+                override.write_text(
+                    yaml.safe_dump(
+                        {
+                            "services": {
+                                "service": {"environment": {"A13N_PROVISIONING__DOCKER": json.dumps(expected)}}
+                            },
+                        }
+                    )
+                )
+                command.extend(["-f", str(override)])
+            result = subprocess.run(
+                [*command, "config", "--format", "json"],
+                cwd=work,
+                env=environment,
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=30,
+            )
+            return json.loads(result.stdout)["services"]["service"]["environment"]["A13N_PROVISIONING__DOCKER"]
+
+        if name == "test_development_images_publish_only_variant_dev_tags_without_smoke_or_sha_tags":
+            output = work / "output"
+            env = {
+                **os.environ,
+                "GITHUB_OUTPUT": str(output),
+                "GITHUB_EVENT_NAME": params["event"],
+                "A13N_SERVICE_CHANGED": params["service_changed"],
+                "BROWSER_CHANGED": params["browser_changed"],
+                "SANDBOX_CHANGED": params["sandbox_changed"],
+            }
+            subprocess.run(["bash", "-eu", "-c", images_matrix_script], env=env, check=True)
+            return json.loads(output.read_text().removeprefix("images="))
+
+        if name == "test_development_sandbox_publication_requires_both_binary_builds":
+            env = {**os.environ, "BINARY_BUILD_RESULT": params["result"]}
+            return subprocess.run(["bash", "-eu", "-c", images_gate_script], env=env, check=False)
+
+        if name == "test_all_release_image_tags_follow_one_channel_policy":
+            component = params["component"]
+            variant = params["variant"]
+            envd_variant = params["envd_variant"]
+            version = params["version"]
+            output = work / "output"
+            image_name = "a13n-browser" if variant == "browser" else component
+            image = f"ghcr.io/example/{image_name}"
+            env = {
+                **os.environ,
+                "IMAGE_NAME": image_name,
+                "IMAGE": image,
+                "VERSION": version,
+                "VARIANT": variant,
+                "ENVD_VARIANT": envd_variant,
+                "GITHUB_OUTPUT": str(output),
+            }
+            subprocess.run(["bash", "-eu", "-c", release_tag_scripts[component]], env=env, check=True)
+            return [line for line in output.read_text().splitlines() if line.startswith(image)]
+
+        if name == "test_service_release_requires_its_reviewed_sandbox":
+            output = work / "image"
+            env = {
+                **os.environ,
+                "MOCK_STUB_MODE": "manifest",
+                "MOCK_DOCKER_OUT": str(output),
+                "MOCK_DOCKER_EXIT": "0" if params["available"] else "1",
+                "PATH": f"{_shared_image_stubs['manifest']}{os.pathsep}{os.environ['PATH']}",
+            }
+            result = subprocess.run(
+                ["bash", "-eu", "-c", service_release_gate],
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            return result, output.read_text().strip()
+
+        if name == "test_quickstart_initializer_propagates_failures":
+            calls = work / "calls"
+            env = {
+                **os.environ,
+                "MOCK_STUB_MODE": "init",
+                "MOCK_INIT_CALLS": str(calls),
+                "MOCK_MIGRATION_STATUS": str(params["migration_status"]),
+                "MOCK_BOOTSTRAP_STATUS": str(params["bootstrap_status"]),
+                "PATH": f"{_shared_image_stubs['init']}:/usr/bin:/bin",
+            }
+            result = subprocess.run(
+                [*quickstart_init_cmd[:2], quickstart_init_cmd[2].replace("$$", "$")],
+                env=env,
+                check=False,
+            )
+            return result, calls.read_text().splitlines()
+
+        if name == "test_sandbox_release_checks_each_variant_digest":
+            env = {
+                **os.environ,
+                "MOCK_STUB_MODE": "digest",
+                "PATH": f"{_shared_image_stubs['digest']}{os.pathsep}{os.environ['PATH']}",
+                "IMAGE": "example/sandbox",
+                "VERSION": params["version"],
+                "VARIANT": params["variant"],
+                "ENVD_VARIANT": "default",
+            }
+            subprocess.run(["bash", "-eu", "-c", sandbox_digest_script], cwd=work, env=env, check=True)
+            return (work / "images").read_text().splitlines()
+
+        if name == "test_parallel_compose_checks_wait_for_both_and_propagate_failures":
+            env = {
+                **os.environ,
+                "MOCK_STUB_MODE": "compose_check",
+                "PATH": f"{_shared_image_stubs['compose_check']}{os.pathsep}{os.environ['PATH']}",
+                "FAILED": params["failed"],
+            }
+            result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", parallel_compose_script], cwd=work, env=env)
+            return result, work
+
+        raise AssertionError(f"Unexpected task: {name}")
+
+    tasks: list[tuple[str, str, dict, Path]] = []
+    for idx, item in enumerate(request.session.items):
+        if Path(item.path).resolve() != module_path or item.originalname not in _PARALLEL_SHELL_TESTS:
+            continue
+        if item.originalname == "test_compose_renders_default_and_complete_docker_overrides":
+            if has_compose is None:
+                has_compose = _has_docker_compose()
+            if not has_compose:
+                continue
+        callspec = getattr(item, "callspec", None)
+        params = dict(callspec.params) if callspec is not None else {}
+        work = base_dir / f"case-{idx}"
+        work.mkdir()
+        tasks.append((item.nodeid, item.originalname, params, work))
+
+    if not tasks:
+        return {}
+    with ThreadPoolExecutor(max_workers=min(12, len(tasks))) as pool:
+        futures = {nodeid: pool.submit(_run_task, name, params, work) for nodeid, name, params, work in tasks}
+        return {nodeid: future.result() for nodeid, future in futures.items()}
 
 
 @pytest.mark.parametrize(
@@ -22,47 +320,18 @@ ROOT = Path(__file__).parents[2]
         ("a13n-sandbox:ignored", "never"),
     ],
 )
-def test_compose_renders_default_and_complete_docker_overrides(tmp_path, legacy_image, pull_policy) -> None:
-    if shutil.which("docker") is None:
+def test_compose_renders_default_and_complete_docker_overrides(
+    request: pytest.FixtureRequest, _shell_test_results: dict[str, object], legacy_image, pull_policy
+) -> None:
+    if not _has_docker_compose():
         pytest.skip("Docker Compose is not installed")
-    version = subprocess.run(["docker", "compose", "version"], capture_output=True, text=True, check=False)
-    if version.returncode:
-        pytest.skip("Docker Compose is not installed")
-    environment = {key: value for key, value in os.environ.items() if not key.startswith(("A13N_", "COMPOSE_"))}
-    if legacy_image is not None:
-        environment["A13N_DOCKER_ENVIRONMENT_IMAGE"] = legacy_image
-    env_file = tmp_path / ".env"
-    env_file.write_text("")
-    command = [
-        "docker",
-        "compose",
-        "--env-file",
-        str(env_file),
-        "-f",
-        str(ROOT / "deploy/docker/compose/a13n-service.yaml"),
-    ]
-    expected = {"enabled": True}
-    if pull_policy is not None:
-        expected = {"enabled": True, "image": "a13n-sandbox:local", "pull_policy": pull_policy}
-        override = tmp_path / "compose.local.yaml"
-        override.write_text(
-            yaml.safe_dump(
-                {
-                    "services": {"service": {"environment": {"A13N_PROVISIONING__DOCKER": json.dumps(expected)}}},
-                }
-            )
-        )
-        command.extend(["-f", str(override)])
-    result = subprocess.run(
-        [*command, "config", "--format", "json"],
-        cwd=tmp_path,
-        env=environment,
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=30,
+    expected = (
+        {"enabled": True}
+        if pull_policy is None
+        else {"enabled": True, "image": "a13n-sandbox:local", "pull_policy": pull_policy}
     )
-    rendered = json.loads(result.stdout)["services"]["service"]["environment"]["A13N_PROVISIONING__DOCKER"]
+    rendered = _shell_test_results[request.node.nodeid]
+    assert isinstance(rendered, str)
     assert json.loads(rendered) == expected
 
 
@@ -78,9 +347,15 @@ def test_compose_renders_default_and_complete_docker_overrides(tmp_path, legacy_
     ],
 )
 def test_development_images_publish_only_variant_dev_tags_without_smoke_or_sha_tags(
-    tmp_path, monkeypatch, event, service_changed, browser_changed, sandbox_changed, expected
+    request: pytest.FixtureRequest,
+    _shell_test_results: dict[str, object],
+    event,
+    service_changed,
+    browser_changed,
+    sandbox_changed,
+    expected,
 ) -> None:
-    workflow = yaml.safe_load((ROOT / ".github/workflows/images.yml").read_text())
+    workflow = _load_yaml(".github/workflows/images.yml")
     assert workflow[True]["push"]["branches"] == ["main"]
     # Incremental matrices must not cancel or drop another component's publication.
     assert workflow["concurrency"]["cancel-in-progress"] is False
@@ -93,15 +368,8 @@ def test_development_images_publish_only_variant_dev_tags_without_smoke_or_sha_t
     assert build["with"]["push"] is True
     assert "BUILD_REVISION=${{ github.sha }}" in build["with"]["build-args"]
     assert "Smoke-check" not in str(steps)
-    output = tmp_path / "output"
-    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
-    monkeypatch.setenv("GITHUB_EVENT_NAME", event)
-    monkeypatch.setenv("A13N_SERVICE_CHANGED", service_changed)
-    monkeypatch.setenv("BROWSER_CHANGED", browser_changed)
-    monkeypatch.setenv("SANDBOX_CHANGED", sandbox_changed)
-    matrix = next(step for step in workflow["jobs"]["changes"]["steps"] if step.get("id") == "matrix")
-    subprocess.run(["bash", "-eu", "-c", matrix["run"]], check=True)
-    images = json.loads(output.read_text().removeprefix("images="))
+    images = _shell_test_results[request.node.nodeid]
+    assert isinstance(images, list)
     assert {image["name"] for image in images} == expected
     assert all(image["platforms"] == "linux/amd64,linux/arm64" for image in images)
     sandbox = [image for image in images if image["name"] == "a13n-sandbox"]
@@ -123,11 +391,11 @@ def test_development_images_publish_only_variant_dev_tags_without_smoke_or_sha_t
 
 
 @pytest.mark.parametrize("result", ["success", "failure", "skipped", "cancelled"])
-def test_development_sandbox_publication_requires_both_binary_builds(result, monkeypatch) -> None:
-    steps = yaml.safe_load((ROOT / ".github/workflows/images.yml").read_text())["jobs"]["publish"]["steps"]
-    gate = next(step for step in steps if step["name"] == "Require successful sandbox binaries")
-    monkeypatch.setenv("BINARY_BUILD_RESULT", result)
-    completed = subprocess.run(["bash", "-eu", "-c", gate["run"]], check=False)
+def test_development_sandbox_publication_requires_both_binary_builds(
+    request: pytest.FixtureRequest, _shell_test_results: dict[str, object], result
+) -> None:
+    completed = _shell_test_results[request.node.nodeid]
+    assert isinstance(completed, subprocess.CompletedProcess)
     assert (completed.returncode == 0) is (result == "success")
 
 
@@ -144,24 +412,11 @@ def test_development_sandbox_publication_requires_both_binary_builds(result, mon
 @pytest.mark.parametrize("envd_variant", ["default", "vm"])
 @pytest.mark.parametrize("version", ["1.2.3", "1.2.3-rc.2"])
 def test_all_release_image_tags_follow_one_channel_policy(
-    component, variant, envd_variant, version, tmp_path, monkeypatch
+    request: pytest.FixtureRequest, _shell_test_results: dict[str, object], component, variant, envd_variant, version
 ) -> None:
-    jobs = yaml.safe_load((ROOT / f".github/workflows/release-{component}.yml").read_text())["jobs"]
-    steps = jobs["publish-image"]["steps"]
-    script = next(step["run"] for step in steps if step["name"] == "Resolve image tags")
-    output = tmp_path / "output"
     image_name = "a13n-browser" if variant == "browser" else component
     image = f"ghcr.io/example/{image_name}"
-    monkeypatch.setenv("IMAGE_NAME", image_name)
-    monkeypatch.setenv("IMAGE", image)
-    monkeypatch.setenv("VERSION", version)
-
-    monkeypatch.setenv("VARIANT", variant)
-    monkeypatch.setenv("ENVD_VARIANT", "default")
-    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
-    monkeypatch.setenv("ENVD_VARIANT", envd_variant)
-    subprocess.run(["bash", "-eu", "-c", script], check=True)
-    tags = [line for line in output.read_text().splitlines() if line.startswith(image)]
+    tags = _shell_test_results[request.node.nodeid]
     suffix = f"-{variant}" if variant not in {"standard", "browser"} else ""
     stable = variant if variant != "standard" else "latest"
     if component == "a13n-envd" and envd_variant == "vm":
@@ -185,24 +440,17 @@ def test_all_release_image_tags_follow_one_channel_policy(
     ],
 )
 def test_python_image_build_checks_installed_release_identity(component, tag, installed, accepted, monkeypatch) -> None:
-    import shlex
-    import sys
-
     dockerfile = (ROOT / f"deploy/docker/images/{component}/Dockerfile").read_text()
     command = next(line.removeprefix("RUN ") for line in dockerfile.splitlines() if line.startswith("RUN python -c "))
     program = shlex.split(command)[2]
     monkeypatch.setenv("BUILD_VERSION", tag)
+    monkeypatch.setattr(importlib.metadata, "version", lambda _name: installed)
     # Execute the actual Docker build assertion with controlled distribution metadata.
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            f"import importlib.metadata; importlib.metadata.version = lambda name: {installed!r}; exec({program!r})",
-        ],
-        capture_output=True,
-        text=True,
-    )
-    assert (result.returncode == 0) is accepted, result.stderr
+    if accepted:
+        exec(program, {})
+    else:
+        with pytest.raises((AssertionError, SystemExit)):
+            exec(program, {})
 
 
 @pytest.mark.parametrize(
@@ -219,11 +467,11 @@ def test_python_image_build_checks_installed_release_identity(component, tag, in
 @pytest.mark.parametrize("suffix", ["tests/test_example.py", "tests/conftest.py", "tests/fixtures/data.json"])
 @pytest.mark.parametrize("workflow_name,event", [("images.yml", "push"), ("ci-containers.yml", "pull_request")])
 def test_package_tests_do_not_trigger_images(package: str, suffix: str, workflow_name: str, event: str) -> None:
-    workflow = yaml.safe_load((ROOT / ".github/workflows" / workflow_name).read_text())
+    rel = f".github/workflows/{workflow_name}"
+    workflow = _load_yaml(rel)
     path = Path(f"packages/{package}/{suffix}")
     assert not any(path.full_match(pattern) for pattern in workflow[True][event]["paths"])
-    step = next(step for step in workflow["jobs"]["changes"]["steps"] if step.get("id") == "filter")
-    filters = yaml.safe_load(step["with"]["filters"])
+    filters = _load_filters(rel)
     assert not any(path.full_match(pattern) for patterns in filters.values() for pattern in patterns)
 
 
@@ -267,9 +515,9 @@ def test_package_tests_do_not_trigger_images(package: str, suffix: str, workflow
     ],
 )
 def test_development_images_retain_real_build_inputs(path: str, expected: set[str]) -> None:
-    workflow = yaml.safe_load((ROOT / ".github/workflows/images.yml").read_text())
-    step = next(step for step in workflow["jobs"]["changes"]["steps"] if step.get("id") == "filter")
-    filters = yaml.safe_load(step["with"]["filters"])
+    rel = ".github/workflows/images.yml"
+    workflow = _load_yaml(rel)
+    filters = _load_filters(rel)
     assert all(not pattern.startswith("!") for patterns in filters.values() for pattern in patterns)
     actual = {name for name, patterns in filters.items() if any(Path(path).full_match(pattern) for pattern in patterns)}
     assert actual == expected
@@ -286,16 +534,16 @@ def test_development_images_retain_real_build_inputs(path: str, expected: set[st
     ],
 )
 def test_container_checks_retain_service_runtime_configuration(name: str) -> None:
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci-containers.yml").read_text())
+    rel = ".github/workflows/ci-containers.yml"
+    workflow = _load_yaml(rel)
     path = Path(name)
     assert any(path.full_match(pattern) for pattern in workflow[True]["pull_request"]["paths"])
-    step = next(step for step in workflow["jobs"]["changes"]["steps"] if step.get("id") == "filter")
-    filters = yaml.safe_load(step["with"]["filters"])
+    filters = _load_filters(rel)
     assert any(path.full_match(pattern) for pattern in filters["service"])
 
 
 def test_service_release_publishes_both_architectures_and_pins_its_compose_image(tmp_path, monkeypatch) -> None:
-    workflow = yaml.safe_load((ROOT / ".github/workflows/release-a13n-service.yml").read_text())
+    workflow = _load_yaml(".github/workflows/release-a13n-service.yml")
     jobs = workflow["jobs"]
     build = next(s for s in jobs["publish-image"]["steps"] if s.get("uses", "").startswith("docker/build-push-action"))
     assert build["with"]["platforms"] == "linux/amd64,linux/arm64"
@@ -333,24 +581,21 @@ def test_service_release_publishes_both_architectures_and_pins_its_compose_image
 
 
 @pytest.mark.parametrize("available", [True, False])
-def test_service_release_requires_its_reviewed_sandbox(available, tmp_path, monkeypatch) -> None:
-    jobs = yaml.safe_load((ROOT / ".github/workflows/release-a13n-service.yml").read_text())["jobs"]
+def test_service_release_requires_its_reviewed_sandbox(
+    request: pytest.FixtureRequest, _shell_test_results: dict[str, object], available
+) -> None:
+    jobs = _load_yaml(".github/workflows/release-a13n-service.yml")["jobs"]
     steps = jobs["build-python"]["steps"]
     gate = next(step for step in steps if step["name"] == "Verify reviewed sandbox release is published")
     assert steps.index(gate) < next(i for i, step in enumerate(steps) if step.get("id") == "version")
     assert jobs["publish-python"]["needs"] == "build-python"
-    output = tmp_path / "image"
-    docker = tmp_path / "docker"
-    docker.write_text(f'#!/bin/sh\necho "$*" > "{output}"\nexit {0 if available else 1}\n')
-    docker.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
-    result = subprocess.run(["bash", "-eu", "-c", gate["run"]], cwd=ROOT, capture_output=True, text=True)
+    result, inspected = _shell_test_results[request.node.nodeid]  # type: ignore[misc]
     assert (result.returncode == 0) is available, result.stderr
-    assert output.read_text().strip() == "manifest inspect ghcr.io/converge-ai-labs/a13n-sandbox:0.8.5"
+    assert inspected == "manifest inspect ghcr.io/converge-ai-labs/a13n-sandbox:0.8.5"
 
 
 def test_quickstart_waits_for_initialization_without_host_authority() -> None:
-    document = yaml.safe_load((ROOT / "deploy/docker/compose/a13n-service-quickstart.yaml").read_text())
+    document = _load_yaml("deploy/docker/compose/a13n-service-quickstart.yaml")
     services = document["services"]
     assert document["name"] != "a13n-service"
     assert services["service"]["depends_on"]["init"]["condition"] == "service_completed_successfully"
@@ -369,31 +614,19 @@ def test_quickstart_waits_for_initialization_without_host_authority() -> None:
     ("migration_status", "bootstrap_status", "expected"), [(0, 0, 0), (0, 3, 0), (0, 1, 1), (0, 2, 2), (1, 0, 1)]
 )
 def test_quickstart_initializer_propagates_failures(
-    tmp_path, monkeypatch, migration_status, bootstrap_status, expected
+    request: pytest.FixtureRequest, _shell_test_results: dict[str, object], migration_status, bootstrap_status, expected
 ):
-    document = yaml.safe_load((ROOT / "deploy/docker/compose/a13n-service-quickstart.yaml").read_text())
-    command = document["services"]["init"]["command"]
-    calls = tmp_path / "calls"
-    executable = tmp_path / "a13n-service"
-    executable.write_text(
-        "#!/bin/sh\n"
-        f'echo "$3" >> "{calls}"\n'
-        f'if [ "$3" = migrate ]; then exit {migration_status}; fi\n'
-        "read -r password\n"
-        '[ "$password" = local-public-password-123 ] || exit 99\n'
-        f"exit {bootstrap_status}\n"
-    )
-    executable.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
-    result = subprocess.run([*command[:2], command[2].replace("$$", "$")], check=False)
+    result, calls = _shell_test_results[request.node.nodeid]  # type: ignore[misc]
     assert result.returncode == expected
-    assert calls.read_text().splitlines() == (["migrate"] if migration_status else ["migrate", "bootstrap"])
+    assert calls == (["migrate"] if migration_status else ["migrate", "bootstrap"])
 
 
 @pytest.mark.parametrize("version", ["1.2.3", "1.2.3-rc.1"])
 @pytest.mark.parametrize("variant", ["standard", "slim", "desktop"])
-def test_sandbox_release_checks_each_variant_digest(version, variant, tmp_path, monkeypatch):
-    jobs = yaml.safe_load((ROOT / ".github/workflows/release-a13n-envd.yml").read_text())["jobs"]
+def test_sandbox_release_checks_each_variant_digest(
+    request: pytest.FixtureRequest, _shell_test_results: dict[str, object], version, variant
+):
+    jobs = _load_yaml(".github/workflows/release-a13n-envd.yml")["jobs"]
     publish = jobs["publish-image"]
     assert {(row["variant"], row["envd-variant"]) for row in publish["strategy"]["matrix"]["include"]} == {
         ("standard", "slim"),
@@ -407,25 +640,16 @@ def test_sandbox_release_checks_each_variant_digest(version, variant, tmp_path, 
     build = next(step for step in steps if step.get("uses", "").startswith("docker/build-push-action"))
     assert "SANDBOX_VARIANT=${{ matrix.variant }}" in build["with"]["build-args"]
     assert "matrix.variant" in build["with"]["cache-to"]
-    step = next(step for step in steps if step["name"] == "Verify published image tags")
-    fake_docker = tmp_path / "docker"
-    fake_docker.write_text('#!/bin/sh\necho "$4" >> images\necho sha256:same\n')
-    fake_docker.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("IMAGE", "example/sandbox")
-    monkeypatch.setenv("VERSION", version)
-    monkeypatch.setenv("VARIANT", variant)
-    monkeypatch.setenv("ENVD_VARIANT", "default")
-    subprocess.run(["bash", "-eu", "-c", step["run"]], cwd=tmp_path, check=True)
+    images = _shell_test_results[request.node.nodeid]
     suffix = f"-{variant}" if variant != "standard" else ""
     expected = [f"example/sandbox:{version}{suffix}"]
     if "-rc." not in version:
         expected.append(f"example/sandbox:{variant if variant != 'standard' else 'latest'}")
-    assert (tmp_path / "images").read_text().splitlines() == expected
+    assert images == expected
 
 
 def test_container_ci_checks_all_variants_on_both_native_architectures(tmp_path, monkeypatch):
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci-containers.yml").read_text())
+    workflow = _load_yaml(".github/workflows/ci-containers.yml")
     steps = workflow["jobs"]["changes"]["steps"]
     matrix = next(step for step in steps if step.get("id") == "matrix")
     output = tmp_path / "output"
@@ -490,29 +714,14 @@ def test_container_ci_checks_all_variants_on_both_native_architectures(tmp_path,
 
 
 @pytest.mark.parametrize("failed", ["none", "compose", "quickstart", "both"])
-def test_parallel_compose_checks_wait_for_both_and_propagate_failures(tmp_path, monkeypatch, failed):
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci-containers.yml").read_text())
-    step = next(
-        step
-        for step in workflow["jobs"]["containers"]["steps"]
-        if step["name"] == "Check independent Compose stacks concurrently"
-    )
-    executable = tmp_path / "python3"
-    executable.write_text(
-        "#!/bin/sh\n"
-        'printf "%s\\n" "$*" > "$2.args"\n'
-        "sleep 0.05\n"
-        'touch "$2.finished"\n'
-        'if [ "$FAILED" = "$2" ] || [ "$FAILED" = both ]; then exit 1; fi\n'
-    )
-    executable.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("FAILED", failed)
-    result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=tmp_path)
+def test_parallel_compose_checks_wait_for_both_and_propagate_failures(
+    request: pytest.FixtureRequest, _shell_test_results: dict[str, object], failed
+):
+    result, work = _shell_test_results[request.node.nodeid]  # type: ignore[misc]
     assert (result.returncode == 0) == (failed == "none")
     for target, port in (("compose", 18080), ("quickstart", 18081)):
-        assert (tmp_path / f"{target}.finished").exists()
-        assert (tmp_path / f"{target}.args").read_text().strip() == (f"scripts/deploy_smoke.py {target} --port {port}")
+        assert (work / f"{target}.finished").exists()
+        assert (work / f"{target}.args").read_text().strip() == (f"scripts/deploy_smoke.py {target} --port {port}")
 
 
 def test_sandbox_source_and_development_builds_select_optional_vm_backends():

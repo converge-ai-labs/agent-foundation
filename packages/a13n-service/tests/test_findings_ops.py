@@ -320,9 +320,8 @@ async def test_finder_discovers_related_trace_and_reads_omitted_feedback(
         assert (await service.client.get(path)).json()["items"][0]["read_trace_ids"] == [discovered]
 
 
-@pytest.mark.parametrize("same_agent", [True, False])
 async def test_native_submission_binds_read_trace_to_its_actual_run_and_replays_without_backend(
-    service, scripted_model, runs_kit, same_agent
+    service, scripted_model, runs_kit
 ):
     from a13n_service.infra.errors import ServiceError
     from a13n_service.runs.findings.schemas import FindingCreate
@@ -330,9 +329,12 @@ async def test_native_submission_binds_read_trace_to_its_actual_run_and_replays_
 
     await runs_kit.pause_sweeps(service)
     agent, run = await target(service, scripted_model, runs_kit)
-    other = agent if same_agent else await runs_kit.add_agent(service, "Other target", "scripted")
-    scripted_model.say("Other run completed")
-    other_run = (await runs_kit.start_thread(service, other, "another task"))["run"]
+    other_agent = await runs_kit.add_agent(service, "Other target", "scripted")
+    scripted_model.say("Same agent other run completed")
+    same_agent_other_run = (await runs_kit.start_thread(service, agent, "another task same agent"))["run"]
+    await (await runs_kit.attempt(service))
+    scripted_model.say("Other agent run completed")
+    other_agent_run = (await runs_kit.start_thread(service, other_agent, "another task other agent"))["run"]
     await (await runs_kit.attempt(service))
     runtime = replace(service.runtime, traces=Backend(service, run["id"]))
     service.app.state.runtime = runtime
@@ -340,9 +342,12 @@ async def test_native_submission_binds_read_trace_to_its_actual_run_and_replays_
         runtime, actor(service), service.tenant.workspace_id, AnalysisCreate(trace_id=TRACE), request_key="binding"
     )
     scripted_model.call("get_trace", {"trace_id": TRACE}, call_id="read")
-    forged = finding(other, other_run)
-    forged["source_key"] = "wrong-run"
-    scripted_model.call("create_finding", forged, call_id="forged")
+    forged_same = finding(agent, same_agent_other_run)
+    forged_same["source_key"] = "wrong-run-same-agent"
+    scripted_model.call("create_finding", forged_same, call_id="forged-same")
+    forged_other = finding(other_agent, other_agent_run)
+    forged_other["source_key"] = "wrong-run-other-agent"
+    scripted_model.call("create_finding", forged_other, call_id="forged-other")
     valid = finding(agent, run)
     scripted_model.call("create_finding", valid, call_id="corrected")
     scripted_model.say("The corrected evidence belongs to the original run.")
@@ -353,8 +358,9 @@ async def test_native_submission_binds_read_trace_to_its_actual_run_and_replays_
     assert len(rows) == 1 and rows[0]["evidence"][0]["run_id"] == run["id"]
     while not scripted_model.requests.empty():
         request = scripted_model.requests.get_nowait()
-    returned = next(message for message in request["messages"] if message.get("tool_call_id") == "forged")
-    assert "trace must belong to the named Run" in returned["content"]
+    for forged_id in ("forged-same", "forged-other"):
+        returned = next(message for message in request["messages"] if message.get("tool_call_id") == forged_id)
+        assert "trace must belong to the named Run" in returned["content"]
     # An identical committed submission replays without a backend, but changed content still conflicts.
     offline = replace(runtime, traces=None)
     replay = await create_finding(

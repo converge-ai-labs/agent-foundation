@@ -214,10 +214,7 @@ async def test_presets_coexist_and_finder_writes_only_findings(service, scripted
     assert again.json()["default_revision_id"] == finder.json()["default_revision_id"]
 
 
-@pytest.mark.parametrize("endpoint", ["finding-agent", "agent-composer"])
-async def test_builtin_models_are_selected_initially_and_never_silently_replaced(
-    service, scripted_model, runs_kit, endpoint
-):
+async def test_builtin_models_are_selected_initially_and_never_silently_replaced(service, scripted_model, runs_kit):
     model = await runs_kit.create_model(service, scripted_model)
     original = (await service.client.get(f"/api/v1/models/{model}")).json()
     alternative = await service.client.post(
@@ -230,37 +227,43 @@ async def test_builtin_models_are_selected_initially_and_never_silently_replaced
         },
     )
     assert alternative.status_code == 201, alternative.text
-    prepare = f"/api/v1/{endpoint}"
-    prepared = await service.client.post(prepare)
-    assert prepared.status_code == 200, prepared.text
-    head = prepared.json()
-    path = f"/api/v1/agents/{head['id']}"
-    revision = (await service.client.get(f"{path}/revisions/{head['default_revision_id']}")).json()
-    assert revision["config"]["model"] == "alternative"
-    repeated = await service.client.post(prepare)
-    assert repeated.json()["default_revision_id"] == head["default_revision_id"]
-    assert repeated.headers["etag"] == prepared.headers["etag"]
+    prepared_by_endpoint = {}
+    for endpoint in ("finding-agent", "agent-composer"):
+        prepare = f"/api/v1/{endpoint}"
+        prepared = await service.client.post(prepare)
+        assert prepared.status_code == 200, prepared.text
+        head = prepared.json()
+        path = f"/api/v1/agents/{head['id']}"
+        revision = (await service.client.get(f"{path}/revisions/{head['default_revision_id']}")).json()
+        assert revision["config"]["model"] == "alternative"
+        repeated = await service.client.post(prepare)
+        assert repeated.json()["default_revision_id"] == head["default_revision_id"]
+        assert repeated.headers["etag"] == prepared.headers["etag"]
+        prepared_by_endpoint[endpoint] = (prepare, path, revision)
     # A disabled selected model remains selected; preparation never silently replaces a user's version.
     current_model = await service.client.get("/api/v1/models/alternative")
     disabled = await service.client.patch(
         "/api/v1/models/alternative", json={"enabled": False}, headers={"If-Match": current_model.headers["etag"]}
     )
     assert disabled.status_code == 200, disabled.text
-    refreshed = await service.client.post(prepare)
-    assert refreshed.status_code == 200, refreshed.text
-    current_revision = (await service.client.get(f"{path}/revisions/{refreshed.json()['default_revision_id']}")).json()
-    assert current_revision["id"] == revision["id"]
-    assert current_revision["config"]["model"] == "alternative"
-    assert current_revision["config"]["model_settings"] == {}
-    denied = await service.client.post(f"{path}/archive", headers={"If-Match": refreshed.headers["etag"]})
-    assert denied.status_code == 409
-    changed = await service.client.post(
-        f"{path}/revisions",
-        json={"config": {**revision["config"], "model": model}},
-        headers={"If-Match": refreshed.headers["etag"]},
-    )
-    assert changed.status_code == 201, changed.text
-    assert changed.json()["config"]["model"] == model
+    for prepare, path, revision in prepared_by_endpoint.values():
+        refreshed = await service.client.post(prepare)
+        assert refreshed.status_code == 200, refreshed.text
+        current_revision = (
+            await service.client.get(f"{path}/revisions/{refreshed.json()['default_revision_id']}")
+        ).json()
+        assert current_revision["id"] == revision["id"]
+        assert current_revision["config"]["model"] == "alternative"
+        assert current_revision["config"]["model_settings"] == {}
+        denied = await service.client.post(f"{path}/archive", headers={"If-Match": refreshed.headers["etag"]})
+        assert denied.status_code == 409
+        changed = await service.client.post(
+            f"{path}/revisions",
+            json={"config": {**revision["config"], "model": model}},
+            headers={"If-Match": refreshed.headers["etag"]},
+        )
+        assert changed.status_code == 201, changed.text
+        assert changed.json()["config"]["model"] == model
 
 
 async def test_native_analysis_validates_evidence_and_derives_counts(service, scripted_model, runs_kit):
@@ -1010,10 +1013,7 @@ async def test_manual_scope_filters_before_sampling_and_represents_each_session(
     assert (await analyze({**body, "agent_id": agent["id"]}, "mixed-scope")).is_error
 
 
-@pytest.mark.parametrize("scope", ["workspace", "agent", "session"])
-async def test_analysis_filters_root_metadata_before_sampling_and_freezes_selection(
-    service, scripted_model, runs_kit, scope
-):
+async def test_analysis_filters_root_metadata_before_sampling_and_freezes_selection(service, scripted_model, runs_kit):
     agent, run = await target(service, scripted_model, runs_kit)
     selectors = ["order.id:order:123", "retry.enabled:true"]
     correlation = correlation_attributes(
@@ -1056,47 +1056,51 @@ async def test_analysis_filters_root_metadata_before_sampling_and_freezes_select
 
     backend = MetadataBackend(service, run["id"])
     service.app.state.runtime = replace(service.runtime, traces=backend)
-    body = {"attribute": selectors, "max_traces": 1}
-    if scope == "agent":
-        body["agent_id"] = agent["id"]
-    elif scope == "session":
-        body["session_ids"] = [run["session_id"]]
-    headers = {"Idempotency-Key": "metadata"}
-    result = await service.client.post("/api/v1/finding-analyses", json=body, headers=headers)
-    assert result.status_code == 201, result.text
-    accepted = result.json()
-    assert accepted["selection"]["attribute"] == selectors
-    prompt = json.loads(await analysis_input(service, accepted["run_id"]))
-    assert prompt["attribute"] == selectors
-    expected = {"trace_id": TRACE, "run_id": run["id"]}
-    if scope == "session":
-        expected["session_id"] = run["session_id"]
-    assert accepted["selected_traces"] == [expected]
-    assert accepted["selection_truncated"]
-    assert len(backend.requests) == 2
-    if scope == "agent":
-        assert all(
-            query.attributes["a13n.observation.metadata.service_run_id"] == run["id"] for query in backend.requests
+    for scope in ("workspace", "agent", "session"):
+        backend.requests.clear()
+        body: dict[str, object] = {"attribute": selectors, "max_traces": 1}
+        if scope == "agent":
+            body["agent_id"] = agent["id"]
+        elif scope == "session":
+            body["session_ids"] = [run["session_id"]]
+        headers = {"Idempotency-Key": f"metadata-{scope}"}
+        result = await service.client.post("/api/v1/finding-analyses", json=body, headers=headers)
+        assert result.status_code == 201, result.text
+        accepted = result.json()
+        assert accepted["selection"]["attribute"] == selectors
+        prompt = json.loads(await analysis_input(service, accepted["run_id"]))
+        assert prompt["attribute"] == selectors
+        expected = {"trace_id": TRACE, "run_id": run["id"]}
+        if scope == "session":
+            expected["session_id"] = run["session_id"]
+        assert accepted["selected_traces"] == [expected]
+        assert accepted["selection_truncated"]
+        assert len(backend.requests) == 2
+        if scope == "agent":
+            assert all(
+                query.attributes["a13n.observation.metadata.service_run_id"] == run["id"] for query in backend.requests
+            )
+        elif scope == "session":
+            assert all(
+                query.attributes["a13n.observation.metadata.session_id"] == run["session_id"]
+                for query in backend.requests
+            )
+        history = (await service.client.get("/api/v1/finding-analyses")).json()["items"]
+        matched = next(item for item in history if item["id"] == accepted["id"])
+        assert matched["selection"] == accepted["selection"]
+        assert matched["selected_traces"] == accepted["selected_traces"]
+        # An identical retry returns the frozen choice without querying mutable telemetry again.
+        backend.requests.clear()
+        replay = await service.client.post("/api/v1/finding-analyses", json=body, headers=headers)
+        assert replay.status_code == 200, replay.text
+        assert replay.json()["id"] == accepted["id"]
+        assert replay.json()["selected_traces"] == accepted["selected_traces"]
+        assert json.loads(await analysis_input(service, accepted["run_id"])) == prompt
+        changed = await service.client.post(
+            "/api/v1/finding-analyses", json={**body, "attribute": ["order.id:another"]}, headers=headers
         )
-    elif scope == "session":
-        assert all(
-            query.attributes["a13n.observation.metadata.session_id"] == run["session_id"] for query in backend.requests
-        )
-    history = (await service.client.get("/api/v1/finding-analyses")).json()["items"]
-    assert history[0]["selection"] == accepted["selection"]
-    assert history[0]["selected_traces"] == accepted["selected_traces"]
-    # An identical retry returns the frozen choice without querying mutable telemetry again.
-    backend.requests.clear()
-    replay = await service.client.post("/api/v1/finding-analyses", json=body, headers=headers)
-    assert replay.status_code == 200, replay.text
-    assert replay.json()["id"] == accepted["id"]
-    assert replay.json()["selected_traces"] == accepted["selected_traces"]
-    assert json.loads(await analysis_input(service, accepted["run_id"])) == prompt
-    changed = await service.client.post(
-        "/api/v1/finding-analyses", json={**body, "attribute": ["order.id:another"]}, headers=headers
-    )
-    assert changed.status_code == 409, changed.text
-    assert backend.requests == []
+        assert changed.status_code == 409, changed.text
+        assert backend.requests == []
 
 
 async def test_analysis_metadata_rejects_invalid_selectors_even_without_candidate_runs(

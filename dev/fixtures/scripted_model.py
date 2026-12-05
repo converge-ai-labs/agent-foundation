@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 
 # How long a request waits for a matching turn before the fixture answers with an error.
 TURN_WAIT_SECONDS = 30
-POLL_SECONDS = 0.05
+POLL_SECONDS = 0.015
 RUNTIME_CONTEXT = (
     "Current Environment mounts (trusted dynamic context)",
     "Tool executions requiring attention (",
@@ -91,6 +91,16 @@ async def open_gate(name: str) -> dict[str, str]:
 @app.get("/fixture/requests")
 async def requests(marker: str | None = None) -> dict[str, list[Observed]]:
     return {"items": [item for item in observed if marker is None or marker in json.dumps(item.body)]}
+
+
+@app.post("/fixture/reset")
+async def reset() -> dict[str, str]:
+    turns.clear()
+    observed.clear()
+    gates.clear()
+    app.state.default_turn = None
+    app.state.record_requests = True
+    return {"status": "ok"}
 
 
 @app.post("/v1/chat/completions")

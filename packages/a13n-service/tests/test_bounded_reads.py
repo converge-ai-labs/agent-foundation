@@ -103,18 +103,32 @@ def test_budget_cursor_stops_at_last_returned_record() -> None:
 
 
 def test_configuration_fragment_versions_are_stable_across_worker_hash_seeds() -> None:
-    code = """
-from a13n_service.infra.reads import read_value
-from a13n_service.resources.agents.schemas import AgentConfig
-config = AgentConfig(model="model", toolsets={group: {"enabled": True} for group in ("agents", "models", "execution")})
-print(read_value(config, source="config").version)
-print(read_value(config.toolsets, source="config/toolsets").version)
-"""
-    versions = [
-        subprocess.check_output([sys.executable, "-c", code], env={**os.environ, "PYTHONHASHSEED": seed}, text=True)
-        for seed in ("1", "7")
-    ]
-    assert versions[0] == versions[1]
+    from a13n_service.resources.agents.schemas import AgentConfig
+
+    config = AgentConfig(
+        model="model", toolsets={group: {"enabled": True} for group in ("agents", "models", "execution")}
+    )
+    payload = json.dumps(config.model_dump(mode="json"))
+    toolsets_payload = json.dumps({group: config.toolsets[group].model_dump(mode="json") for group in config.toolsets})
+    expected = (
+        f"{reads.read_value(config, source='config').version}\n"
+        f"{reads.read_value(config.toolsets, source='config/toolsets').version}\n"
+        f"{reads.read_value({'keys': {'a', 'b', 'c'}, 'nested': {'z': 1, 'a': 2}}, source='set').version}\n"
+    )
+    code = (
+        "import json, sys\n"
+        "from a13n_service.infra.reads import read_value\n"
+        "print(read_value(json.loads(sys.argv[1]), source='config').version)\n"
+        "print(read_value(json.loads(sys.argv[2]), source='config/toolsets').version)\n"
+        "print(read_value({'keys': {'c', 'a', 'b'}, 'nested': {'a': 2, 'z': 1}}, source='set').version)\n"
+    )
+    seed = "7" if os.environ.get("PYTHONHASHSEED") != "7" else "1"
+    other = subprocess.check_output(
+        [sys.executable, "-c", code, payload, toolsets_payload],
+        env={**os.environ, "PYTHONHASHSEED": seed},
+        text=True,
+    )
+    assert expected == other
 
 
 def test_individual_summary_shrinks_escaped_previews_without_changing_identity() -> None:

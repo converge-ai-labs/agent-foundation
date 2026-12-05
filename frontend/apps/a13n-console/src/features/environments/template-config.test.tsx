@@ -826,26 +826,27 @@ it.each(["managed", "preinstalled"])(
   async (policy) => {
     const user = userEvent.setup();
     await selectProvider(user, "Docker");
-    await user.click(screen.getByRole("button", { name: "Custom image" }));
-    await user.click(screen.getByRole("button", { name: "JSON" }));
+    fireEvent.click(screen.getByRole("button", { name: "Custom image" }));
+    fireEvent.click(screen.getByRole("button", { name: "JSON" }));
     const json = screen.getByRole("textbox", {
       name: "Template configuration (JSON)",
     });
-    await user.clear(json);
-    await user.paste(
-      JSON.stringify({
-        image: "sandbox:desktop",
-        shell: "/bin/bash",
-        desktop: false,
-        execution: "envd_http",
-        envd_management: policy,
-      }),
-    );
-    await user.click(screen.getByRole("button", { name: "Fields" }));
+    fireEvent.change(json, {
+      target: {
+        value: JSON.stringify({
+          image: "sandbox:desktop",
+          shell: "/bin/bash",
+          desktop: false,
+          execution: "envd_http",
+          envd_management: policy,
+        }),
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Fields" }));
     await user.click(
       screen.getByRole("switch", { name: "Desktop capability" }),
     );
-    await user.click(screen.getByRole("button", { name: "JSON" }));
+    fireEvent.click(screen.getByRole("button", { name: "JSON" }));
     expect(
       JSON.parse(
         (
@@ -861,15 +862,15 @@ it.each(["managed", "preinstalled"])(
       execution: "envd_http",
       envd_management: policy,
     });
-    await user.click(screen.getByRole("button", { name: "Fields" }));
-    await user.click(
+    fireEvent.click(screen.getByRole("button", { name: "Fields" }));
+    fireEvent.click(
       screen.getByRole("button", { name: "Standard environment" }),
     );
     expect(
       screen.queryByRole("textbox", { name: "Container image" }),
     ).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Custom image" }));
-    await user.click(screen.getByRole("button", { name: "JSON" }));
+    fireEvent.click(screen.getByRole("button", { name: "Custom image" }));
+    fireEvent.click(screen.getByRole("button", { name: "JSON" }));
     expect(
       JSON.parse(
         (

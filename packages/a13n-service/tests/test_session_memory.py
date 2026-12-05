@@ -3,15 +3,23 @@
 import asyncio
 
 import pytest
+from a13n_service.distribution import OSS
 from a13n_service.infra.db import transaction
 from a13n_service.runs.memories.organization import organize
 from a13n_service.runs.memories.organization_tables import SpaceOrganizationRow
 from a13n_service.runs.tables import SessionRow
 from sqlalchemy import update
 
+from .conftest import domain_http
 from .test_memory_spaces import binding, create_space, due, history, patch, save, status
 
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+async def service(runtime):
+    async with domain_http(runtime, *OSS.routers) as served:
+        yield served
 
 
 async def test_defaults_snapshot_once_under_concurrent_acceptance(service, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]

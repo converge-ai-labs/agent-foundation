@@ -542,12 +542,21 @@ async def test_cancelled_upgrade_retains_dispatched_digest_and_provider(managed_
         assert not any(key.startswith("pending_") for key in row.resources)
 
 
-async def test_cancelled_command_stops_process_group(tmp_path):
+async def test_cancelled_command_stops_process_group(tmp_path, monkeypatch):
     import sys
     from pathlib import Path
 
+    from a13n_service.runs.cloudflare import remote as remote_module
     from a13n_service.runs.cloudflare.remote import DeploymentCancelled, command
 
+    real_wait = remote_module.asyncio.wait
+
+    async def fast_wait(fs, *, timeout=None, **kwargs):
+        if timeout is not None:
+            timeout = min(timeout, 0.05)
+        return await real_wait(fs, timeout=timeout, **kwargs)
+
+    monkeypatch.setattr(remote_module.asyncio, "wait", fast_wait)
     checks = 0
 
     async def cancel():

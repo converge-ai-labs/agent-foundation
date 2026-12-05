@@ -388,14 +388,16 @@ it.each([true, false])(
     fireEvent.change(screen.getByRole("textbox", { name: "Template name" }), {
       target: { value: "Original name" },
     });
-    await user.click(
-      screen.getByRole("button", { name: "Create environment" }),
-    );
-    await waitFor(() => expect(http.POST).toHaveBeenCalledTimes(2));
-    await waitFor(() =>
-      expect(
-        cache.getQueriesData({ queryKey: ["environments"] })[0]?.[1],
-      ).toMatchObject({ items: [environment] }),
+    fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
+    await waitFor(() => expect(http.POST).toHaveBeenCalledTimes(2), {
+      interval: 5,
+    });
+    await waitFor(
+      () =>
+        expect(
+          cache.getQueriesData({ queryKey: ["environments"] })[0]?.[1],
+        ).toMatchObject({ items: [environment] }),
+      { interval: 5 },
     );
     expect(
       screen
@@ -418,30 +420,42 @@ it.each([true, false])(
         : new Error("Connection was lost"),
     );
     if (known) {
-      await screen.findByText(/You can retry saving the template/);
+      await screen.findByText(
+        /You can retry saving the template/,
+        {},
+        { interval: 5 },
+      );
       const name = screen.getByRole("textbox", { name: "Template name" });
       fireEvent.change(name, { target: { value: "Reusable copy" } });
-      await user.click(
+      fireEvent.click(
         screen.getByRole("button", { name: "Retry saving template" }),
       );
-      await waitFor(() => expect(http.POST).toHaveBeenCalledTimes(3));
+      await waitFor(() => expect(http.POST).toHaveBeenCalledTimes(3), {
+        interval: 5,
+      });
       expect(http.POST).toHaveBeenLastCalledWith(
         "/api/v1/environment-templates",
         { body: expect.objectContaining({ name: "Reusable copy" }) },
       );
     } else {
-      expect(await screen.findByText(/Check the Templates list/)).toBeTruthy();
+      expect(
+        await screen.findByText(
+          /Check the Templates list/,
+          {},
+          { interval: 5 },
+        ),
+      ).toBeTruthy();
       expect(
         screen.queryByRole("button", { name: "Retry saving template" }),
       ).toBeNull();
-      await user.click(
-        screen.getByRole("button", { name: "View environment" }),
-      );
+      fireEvent.click(screen.getByRole("button", { name: "View environment" }));
     }
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("dialog", { name: "Create environment" }),
-      ).toBeNull(),
+    await waitFor(
+      () =>
+        expect(
+          screen.queryByRole("dialog", { name: "Create environment" }),
+        ).toBeNull(),
+      { interval: 5 },
     );
     expect(
       http.POST.mock.calls.filter(([path]) => path === "/api/v1/environments"),

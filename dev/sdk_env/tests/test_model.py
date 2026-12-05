@@ -15,7 +15,11 @@ def user(text: str) -> dict:
     return {"role": "user", "content": text}
 
 
-def test_default_is_chunked_and_ignores_historical_triggers():
+def test_default_is_chunked_and_ignores_historical_triggers(monkeypatch):
+    async def no_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(fixture.asyncio, "sleep", no_sleep)
     turn = model.next_turn({"messages": [user("[fail]"), user("say hello"), user("<service-context [tool]")]})
 
     async def collect() -> list[str]:
@@ -70,6 +74,7 @@ def sdk_model_state(monkeypatch):
 @pytest.mark.usefixtures("sdk_model_state")
 def test_hold_waits_for_gate(monkeypatch):
     monkeypatch.setattr(fixture, "gates", {})
+    monkeypatch.setattr(fixture, "POLL_SECONDS", 0.001)
 
     async def hold() -> None:
         waiting = asyncio.create_task(fixture.complete(request("[hold]")))

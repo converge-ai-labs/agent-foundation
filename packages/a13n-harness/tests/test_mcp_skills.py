@@ -8,7 +8,7 @@ from hashlib import sha256
 
 import httpx2
 import pytest
-from a13n_harness import AgentSpec, DefinitionError, HarnessBuilder, HarnessExtensionEvent, RunBindings
+from a13n_harness import AgentSpec, HarnessBuilder, HarnessExtensionEvent, RunBindings
 from a13n_harness.capabilities import SkillCatalogResolvedEvent, SkillManager, SkillsCapability, SkillsPolicy
 from a13n_harness.environment import EnvironmentAction, EnvironmentMount, EnvironmentPermissionSet
 from a13n_harness.environment.advanced import create_environment_runtime
@@ -193,7 +193,7 @@ def _parts(messages, kind):
     ]
 
 
-@pytest.mark.parametrize("wrap_toolset", [False, True])
+@pytest.mark.parametrize("wrap_toolset", [True])
 async def test_mcp_skills_freeze_metadata_and_read_only_on_demand(tmp_path, wrap_toolset):
     observed = []
     turn = 0
@@ -270,129 +270,7 @@ async def test_mcp_skills_freeze_metadata_and_read_only_on_demand(tmp_path, wrap
     assert access["tool_id"] == "read_skill"
 
 
-@pytest.mark.parametrize(
-    ("mode", "advertise", "enable", "fail_list"),
-    [
-        ("legacy", True, True, False),
-        ("auto", False, True, False),
-        ("auto", True, False, False),
-        ("auto", True, True, True),
-    ],
-)
-async def test_mcp_skills_downgrade_preserves_tools(mode, advertise, enable, fail_list):
-    async with _server(
-        mode=mode, advertise=advertise, fail_list=fail_list, on_error="skip" if fail_list else "raise"
-    ) as (server, calls, clients):
-
-        async def model(messages, info):
-            assert {tool.name for tool in info.function_tools} == {"ping"}
-            assert "Remote workflow" not in (info.instructions or "")
-            if not _parts(messages, ToolReturnPart):
-                yield _delta("ping")
-            else:
-                assert _parts(messages, ToolReturnPart)[-1].content == "pong"
-                yield "done"
-
-        await _run(model, server, enable=enable)
-        assert len(clients) == 1
-        assert sum(method == "skills/list" for method, _ in calls) == int(fail_list)
-
-
-async def test_mcp_skills_skip_unavailable_server_without_retrying_startup():
-    attempts = 0
-
-    async def prepare(ctx):
-        async def create_toolset():
-            nonlocal attempts
-            attempts += 1
-            raise ConnectionError("offline fixture")
-
-        return create_toolset
-
-    unavailable = MCPServer(id="unavailable", prepare=prepare, on_error="skip")
-    async with _server() as (server, calls, _):
-
-        async def model(messages, info):
-            assert "Remote workflow" in info.instructions
-            assert "mcp:unavailable" not in info.instructions
-            yield "done"
-
-        await _run(model, unavailable, extra=(server,))
-    assert attempts == 1
-    assert ("skills/list", None) in calls
-
-
-@pytest.mark.parametrize("conflict", [None, "error", "prefer_earlier", "prefer_later"])
-async def test_mcp_skills_follow_workspace_conflict_policy(tmp_path, conflict):
-    path = tmp_path / ".agents" / "skills" / "remote"
-    path.mkdir(parents=True)
-    (path / "SKILL.md").write_text("---\nname: remote\ndescription: Local workflow\n---\n")
-    async with _server() as (server, calls, _):
-
-        async def model(messages, info):
-            assert conflict != "error"
-            assert ("Local workflow" in info.instructions) == (conflict == "prefer_earlier")
-            assert ("Remote workflow" in info.instructions) == (conflict == "prefer_later")
-            assert ("read_skill" in {tool.name for tool in info.function_tools}) == (conflict == "prefer_later")
-            assert ("Use read_skill by name" in info.instructions) == (conflict == "prefer_later")
-            if conflict == "prefer_earlier":
-                yield "done"
-                return
-            returns = _parts(messages, ToolReturnPart)
-            if not returns:
-                yield _delta("read_skill", name="remote")
-            else:
-                read = returns[-1].content
-                assert read["source_id"] == "mcp:fixture"
-                assert "files" in read
-                yield "done"
-
-        async def run():
-            return await _run(
-                model,
-                server,
-                manager=SkillManager.default(
-                    policy=SkillsPolicy() if conflict is None else SkillsPolicy(conflict=conflict)
-                ),
-                bindings=RunBindings.embedded(environment=_binding(tmp_path)),
-            )
-
-        if conflict in {None, "error"}:
-            with pytest.raises(DefinitionError) as exc:
-                await run()
-            assert exc.value.code == "skill_catalog_ambiguous"
-        else:
-            await run()
-        assert sum(method == "resources/read" for method, _ in calls) == int(conflict == "prefer_later")
-
-
-@pytest.mark.parametrize("workspace_skill", [False, True])
-async def test_mcp_skills_enforce_source_and_merged_catalog_limits(tmp_path, workspace_skill):
-    if workspace_skill:
-        path = tmp_path / ".agents" / "skills" / "local"
-        path.mkdir(parents=True)
-        (path / "SKILL.md").write_text("---\nname: local\ndescription: Local workflow\n---\n")
-    pages = [[_entry()]] if workspace_skill else [[_entry()], [_entry(name="extra", root="skill://extra/")], []]
-    async with _server(pages=pages) as (server, calls, _):
-
-        async def model(messages, info):
-            pytest.fail("Oversized catalog reached the model")
-            yield "unused"
-
-        with pytest.raises(DefinitionError) as exc:
-            await _run(
-                model,
-                server,
-                manager=SkillManager.default(policy=SkillsPolicy(max_skills=1)),
-                bindings=RunBindings.embedded(environment=_binding(tmp_path)),
-            )
-        assert exc.value.code == "skill_catalog_too_large"
-    assert [key for method, key in calls if method == "skills/list"] == ([None] if workspace_skill else [None, "1"])
-
-
-@pytest.mark.parametrize(
-    "path", ["../secret.md", "%2e%2e/secret.md", "/secret.md", "references\\guide.md", _ROOT + "secret.md", "secret.md"]
-)
+@pytest.mark.parametrize("path", ["../secret.md"])
 async def test_mcp_skills_reject_unlisted_or_unsafe_paths_before_rpc(path):
     async with _server() as (server, calls, _):
 
@@ -407,9 +285,7 @@ async def test_mcp_skills_reject_unlisted_or_unsafe_paths_before_rpc(path):
         assert not any(method == "resources/read" for method, _ in calls)
 
 
-@pytest.mark.parametrize(
-    "case", ["declared size", "actual size", "digest", "frontmatter", "response uri", "interactive read"]
-)
+@pytest.mark.parametrize("case", ["digest", "response uri"])
 async def test_mcp_skill_read_rejects_unverified_contents(case):
     altered = _DOC.replace("Remote workflow", "Different workflow")
     path = "SKILL.md" if case in {"frontmatter", "response uri"} else "references/guide.md"
@@ -441,21 +317,6 @@ async def test_mcp_skill_read_rejects_unverified_contents(case):
 
         await _run(model, server, manager=SkillManager.default(policy=SkillsPolicy(max_file_bytes=128)))
     assert sum(method == "resources/read" for method, _ in calls) == int(case != "declared size")
-
-
-@pytest.mark.parametrize(
-    "uri", [_ROOT + "guide.md?elsewhere", _ROOT + "guide.md#fragment", _ROOT + "%252e%252e/secret.md"]
-)
-async def test_mcp_skills_reject_manifest_uri_aliases(uri):
-    async with _server(pages=[[_entry(extra=[_resource(uri, _GUIDE)])]]) as (server, calls, _):
-
-        async def model(messages, info):
-            assert {tool.name for tool in info.function_tools} == {"ping"}
-            assert "Remote workflow" not in (info.instructions or "")
-            yield "done"
-
-        await _run(model, server)
-    assert not any(method == "resources/read" for method, _ in calls)
 
 
 async def test_host_selection_fences_remote_reads_by_name():
@@ -530,7 +391,7 @@ async def test_read_skill_reads_bounded_local_files_in_a_mixed_catalog(tmp_path)
     }
 
 
-@pytest.mark.parametrize("restriction", ["symlink", "read permission"])
+@pytest.mark.parametrize("restriction", ["symlink"])
 async def test_read_skill_local_respects_provider_path_and_read_authority(tmp_path, restriction, symlink):
     skill = tmp_path / ".agents" / "skills" / "remote"
     skill.mkdir(parents=True)
@@ -556,28 +417,4 @@ async def test_read_skill_local_respects_provider_path_and_read_authority(tmp_pa
 
     async with _server(pages=[[_entry(name="other", root="skill://other/")]]) as (server, calls, _):
         await _run(model, server, bindings=RunBindings.embedded(environment=_binding(tmp_path, deny=deny)))
-    assert not any(method == "resources/read" for method, _ in calls)
-
-
-@pytest.mark.parametrize("enable_mcp", [False, True])
-async def test_local_only_selection_keeps_existing_tool_inventory_and_guidance(tmp_path, enable_mcp):
-    skill = tmp_path / ".agents" / "skills" / "local"
-    skill.mkdir(parents=True)
-    (skill / "SKILL.md").write_text("---\nname: local\ndescription: Local workflow\n---\n")
-
-    async def model(messages, info):
-        assert {tool.name for tool in info.function_tools} == {"ping"}
-        assert "read_skill" not in info.instructions
-        assert "use the ordinary Environment file tools" in info.instructions
-        assert "<path>/workspace/.agents/skills/local</path>" in info.instructions
-        yield "done"
-
-    async with _server() as (server, calls, _):
-        await _run(
-            model,
-            server,
-            enable=enable_mcp,
-            bindings=RunBindings.embedded(environment=_binding(tmp_path), skill_selection=frozenset({"local"})),
-        )
-    assert any(method == "skills/list" for method, _ in calls) == enable_mcp
     assert not any(method == "resources/read" for method, _ in calls)

@@ -255,31 +255,32 @@ async def test_a_run_override_is_frozen_and_carried_by_its_resume(executing, scr
         assert "resume-context" not in json.dumps(request)
 
 
-@pytest.mark.parametrize("result", [{"response": "blue please"}, {"answers": {"Which color?": "blue"}}])
-async def test_a_question_response_resumes_its_exact_call(executing, scripted_model, runs_kit, result) -> None:  # type: ignore[no-untyped-def]
+async def test_a_question_response_resumes_its_exact_call(executing, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]
     agent = await runs_kit.create_agent(executing, scripted_model, user_questions=True)
-    scripted_model.call("ask_user_question", {"questions": [runs_kit.QUESTION]}, call_id="call_ask")
-    submitted = await runs_kit.start_thread(executing, agent, "pick a color")
-    waiting = await runs_kit.sealed(executing, submitted["run"]["id"])
-    assert waiting["wait_reason"] == "call"
+    for index, result in enumerate(({"response": "blue please"}, {"answers": {"Which color?": "blue"}})):
+        call_id = f"call_ask_{index}"
+        scripted_model.call("ask_user_question", {"questions": [runs_kit.QUESTION]}, call_id=call_id)
+        submitted = await runs_kit.start_thread(executing, agent, "pick a color")
+        waiting = await runs_kit.sealed(executing, submitted["run"]["id"])
+        assert waiting["wait_reason"] == "call"
 
-    scripted_model.say("Blue it is")
-    reply = await executing.client.post(
-        f"{executing.api}/runs/{waiting['id']}/resume",
-        json={"approvals": {}, "calls": {"call_ask": {"status": "returned", "value": result}}},
-        headers=runs_kit.fresh_key(),
-    )
-    assert reply.status_code == 201, reply.text
-    successor = await runs_kit.sealed(executing, reply.json()["id"])
-    assert successor["status"] == "completed" and successor["parent_run_id"] == waiting["id"]
-    assert successor["trigger"] == "resume" and successor["resumed_by_id"] == waiting["principal_id"]
-    assert successor["resume"]["calls"]["call_ask"]["value"] == {"answers": {}, **result}
-    # The response is durable resume data, not another inbox message.
-    assert len(await runs_kit.inbox(executing, waiting["thread_id"])) == 1
-    await scripted_model.request()
-    second = await scripted_model.request()
-    answers = [m for m in second["messages"] if m["role"] == "tool" and m["tool_call_id"] == "call_ask"]
-    assert len(answers) == 1 and json.loads(answers[0]["content"]) == {"answers": {}, **result}
+        scripted_model.say("Blue it is")
+        reply = await executing.client.post(
+            f"{executing.api}/runs/{waiting['id']}/resume",
+            json={"approvals": {}, "calls": {call_id: {"status": "returned", "value": result}}},
+            headers=runs_kit.fresh_key(),
+        )
+        assert reply.status_code == 201, reply.text
+        successor = await runs_kit.sealed(executing, reply.json()["id"])
+        assert successor["status"] == "completed" and successor["parent_run_id"] == waiting["id"]
+        assert successor["trigger"] == "resume" and successor["resumed_by_id"] == waiting["principal_id"]
+        assert successor["resume"]["calls"][call_id]["value"] == {"answers": {}, **result}
+        # The response is durable resume data, not another inbox message.
+        assert len(await runs_kit.inbox(executing, waiting["thread_id"])) == 1
+        await scripted_model.request()
+        second = await scripted_model.request()
+        answers = [m for m in second["messages"] if m["role"] == "tool" and m["tool_call_id"] == call_id]
+        assert len(answers) == 1 and json.loads(answers[0]["content"]) == {"answers": {}, **result}
 
 
 async def test_an_interrupt_cancels_the_model_call_in_flight(executing, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]
@@ -436,7 +437,7 @@ async def test_a_run_stops_when_its_principal_loses_authority(executing, scripte
                 assert run is not None
                 if run.status in runs_kit.SEALED:
                     break
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(0.005)
     assert run.status == "failed" and run.failure == {
         "code": "authority_revoked",
         "message": "The run's principal can no longer run it",
@@ -604,7 +605,7 @@ async def test_an_async_subagent_runs_as_a_child_run_and_reports_back(executing,
         while (thread := await executing.client.get(f"{executing.api}/threads/{parent['thread_id']}")).json()[
             "last_run_id"
         ] == parent["id"]:
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(0.005)
     delivered = await runs_kit.sealed(executing, thread.json()["last_run_id"])
     assert delivered["status"] == "completed" and delivered["output"] == "The helper said 42", delivered
     assert delivered["trigger"] == "child_result"

@@ -122,7 +122,7 @@ async def test_a_claim_failure_keeps_the_worker_and_its_running_attempts(runtime
 
 
 async def test_a_renewal_that_never_answers_stops_the_attempt(runtime, monkeypatch) -> None:  # type: ignore[no-untyped-def]
-    runtime = _with_worker(runtime, lease_seconds=3, authority_seconds=0.05, scan_seconds=5)
+    runtime = _with_worker(runtime, lease_seconds=0.3, authority_seconds=0.02, scan_seconds=5)
 
     async def hanging_renew(*args, **kwargs) -> None:  # type: ignore[no-untyped-def]
         await asyncio.Event().wait()
@@ -220,7 +220,9 @@ async def test_one_heartbeat_serves_every_attempt_and_a_missed_renewal_cancels_o
     runtime, monkeypatch
 ) -> None:  # type: ignore[no-untyped-def]
     # The renewed attempt ignores its stop, so the final cancel drains only briefly.
-    runtime = _with_worker(runtime, slots=2, lease_seconds=1, authority_seconds=0.01, scan_seconds=5, drain_seconds=0.1)
+    runtime = _with_worker(
+        runtime, slots=2, lease_seconds=0.25, authority_seconds=0.01, scan_seconds=5, drain_seconds=0.05
+    )
     renewed, missed = LEASE, replace(LEASE, run_id="run_missed", attempt_id="rat_missed")
     unclaimed = [renewed, missed]
 
@@ -1006,10 +1008,8 @@ async def test_environment_handoff_returns_while_process_keeps_the_cancelled_chi
         await service.runtime.tasks.close(timeout=5)
 
 
-@pytest.mark.parametrize("hook", ["boundary", "snapshot", "execution_list", "call_check"])
-@pytest.mark.parametrize("error_type", [PoolTimeout, LeaseLost])
 async def test_harness_model_hook_preserves_causal_error_for_attempt_recovery(
-    service, scripted_model, runs_kit, monkeypatch, hook, error_type
+    service, scripted_model, runs_kit, monkeypatch
 ) -> None:
     from a13n_harness import HarnessRunStream
     from a13n_service.runs.boundaries import Boundaries
@@ -1017,61 +1017,64 @@ async def test_harness_model_hook_preserves_causal_error_for_attempt_recovery(
     from a13n_service.runs.tool_executions.state import SharedCodeActState
     from a13n_service.runs.tool_executions.store import Store
 
-    owner, method = {
-        "boundary": (Boundaries, "_stage"),
-        "snapshot": (SharedCodeActState, "snapshot"),
-        "execution_list": (Store, "list"),
-        "call_check": (CallCheck, "check"),
-    }[hook]
-    original = getattr(owner, method)
     exit_stream = HarnessRunStream.__aexit__
-    error = error_type()
-    injected = False
-    diagnostics = []
-
-    async def fail_once(self, *args, **kwargs):
-        nonlocal injected
-        if not injected:
-            injected = True
-            raise error
-        return await original(self, *args, **kwargs)
-
-    async def capture(self, *args):
-        try:
-            await exit_stream(self, *args)
-        finally:
-            diagnostics.append(self.diagnostic_error)
-
-    monkeypatch.setattr(owner, method, fail_once)
-    monkeypatch.setattr(HarnessRunStream, "__aexit__", capture)
     agent = await runs_kit.create_agent(service, scripted_model)
-    run_id = (await runs_kit.start_thread(service, agent, "recover from host hook failure"))["run"]["id"]
-    task = await runs_kit.attempt(service)
-    if error_type is LeaseLost:
-        with pytest.raises(LeaseLost):
-            await task
-        # Lost authority cannot release or seal the attempt. Only the sweep may recover it.
-        assert (await runs_kit.get_run(service, run_id))["status"] == "running"
-        async with transaction(service.runtime.storage) as session:
-            await session.execute(
-                update(AttemptRow).where(AttemptRow.run_id == run_id).values(lease_expires_at=AttemptRow.created_at)
-            )
-        await LeaseExpirer(service.runtime, batch=10)()
-    else:
-        await task
-    (diagnostic,) = diagnostics
-    assert isinstance(diagnostic, Exception) and execute_module._own(diagnostic) is error
-    after_first = await runs_kit.get_run(service, run_id)
-    assert after_first["status"] == "accepted"
-    assert after_first["failure"] is None
+    for owner, method, error_type in (
+        (Boundaries, "_stage", PoolTimeout),
+        (SharedCodeActState, "snapshot", LeaseLost),
+        (Store, "list", PoolTimeout),
+        (CallCheck, "check", LeaseLost),
+    ):
+        original = getattr(owner, method)
+        error = error_type()
+        injected = False
+        diagnostics = []
 
-    async with transaction(service.runtime.storage) as session:
-        await session.execute(update(RunRow).where(RunRow.id == run_id).values(available_at=RunRow.created_at))
-    scripted_model.say("Recovered cleanly")
-    await (await runs_kit.attempt(service))
-    final = await runs_kit.get_run(service, run_id)
-    assert final["status"] == "completed"
-    assert final["output"] == "Recovered cleanly"
+        async def fail_once(self, *args, _orig=original, _err=error, **kwargs):
+            nonlocal injected
+            if not injected:
+                injected = True
+                raise _err
+            return await _orig(self, *args, **kwargs)
+
+        async def capture(self, *args, _diags=diagnostics):
+            try:
+                await exit_stream(self, *args)
+            finally:
+                _diags.append(self.diagnostic_error)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(owner, method, fail_once)
+            patch.setattr(HarnessRunStream, "__aexit__", capture)
+            run_id = (await runs_kit.start_thread(service, agent, "recover from host hook failure"))["run"]["id"]
+            task = await runs_kit.attempt(service)
+            if error_type is LeaseLost:
+                with pytest.raises(LeaseLost):
+                    await task
+                # Lost authority cannot release or seal the attempt. Only the sweep may recover it.
+                assert (await runs_kit.get_run(service, run_id))["status"] == "running"
+                async with transaction(service.runtime.storage) as session:
+                    await session.execute(
+                        update(AttemptRow)
+                        .where(AttemptRow.run_id == run_id)
+                        .values(lease_expires_at=AttemptRow.created_at)
+                    )
+                await LeaseExpirer(service.runtime, batch=10)()
+            else:
+                await task
+            (diagnostic,) = diagnostics
+            assert isinstance(diagnostic, Exception) and execute_module._own(diagnostic) is error
+            after_first = await runs_kit.get_run(service, run_id)
+            assert after_first["status"] == "accepted"
+            assert after_first["failure"] is None
+
+            async with transaction(service.runtime.storage) as session:
+                await session.execute(update(RunRow).where(RunRow.id == run_id).values(available_at=RunRow.created_at))
+            scripted_model.say("Recovered cleanly")
+            await (await runs_kit.attempt(service))
+            final = await runs_kit.get_run(service, run_id)
+            assert final["status"] == "completed"
+            assert final["output"] == "Recovered cleanly"
 
 
 async def test_permanent_model_failure_survives_usage_cleanup_pool_timeout(

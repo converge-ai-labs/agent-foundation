@@ -137,11 +137,21 @@ pub(crate) struct Runtime {
     sampling: JoinHandle<()>,
     exporter: Option<opentelemetry_sdk::metrics::SdkMeterProvider>,
 }
+fn shutdown_deadline() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Ok(raw) = std::env::var("A13N_TEST_OTLP_SHUTDOWN_MS")
+        && let Ok(ms) = raw.trim().parse::<u64>()
+    {
+        return Duration::from_millis(ms);
+    }
+    Duration::from_secs(5)
+}
+
 impl Runtime {
     pub(crate) async fn shutdown(mut self) {
         self.sampling.abort();
         if let Some(provider) = self.exporter.take() {
-            let deadline = Duration::from_secs(5);
+            let deadline = shutdown_deadline();
             let result = tokio::time::timeout(
                 deadline,
                 tokio::task::spawn_blocking(move || provider.shutdown_with_timeout(deadline)),
@@ -192,8 +202,9 @@ impl State {
                 state.options.filesystems.clone(),
                 state.options.cgroup_v2_directory.clone(),
             );
-            let mut interval =
-                tokio::time::interval(Duration::from_millis(state.options.sample_interval_ms));
+            let mut interval = tokio::time::interval(Duration::from_millis(sampling_tick_ms(
+                state.options.sample_interval_ms,
+            )));
             interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;
@@ -251,6 +262,17 @@ fn elapsed_ms(start: Instant) -> u64 {
     start.elapsed().as_millis() as u64
 }
 
+fn sampling_tick_ms(configured_ms: u64) -> u64 {
+    #[cfg(debug_assertions)]
+    if let Ok(raw) = std::env::var("A13N_TEST_MONITORING_TICK_MS")
+        && let Ok(ms) = raw.parse::<u64>()
+        && ms > 0
+    {
+        return ms;
+    }
+    configured_ms
+}
+
 pub(crate) fn system_info(config: &Config) -> SystemInfo {
     #[cfg(target_os = "linux")]
     let root = if config.managed {
@@ -289,6 +311,7 @@ mod tests {
             serde_json::from_value::<Options>(serde_json::json!({"bind":"127.0.0.1:9090"}))
                 .is_err()
         );
+        assert_eq!(shutdown_deadline(), Duration::from_secs(5));
     }
 
     #[cfg(target_os = "linux")]

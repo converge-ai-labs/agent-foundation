@@ -13,6 +13,9 @@ _BLOCKED = (
     "e2b",
     "modal",
     "a13n_service",
+    "a13n_harness_ui",
+    "sqlalchemy",
+    "psycopg",
     "pydantic_ai",
     "a13n_harness.builder",
     "a13n_harness.execution",
@@ -51,7 +54,11 @@ def test_package_import_and_provider_metadata_stay_inert(tmp_path: Path) -> None
         "from a13n_harness.providers.web.builtins import built_in_web_providers\n"
         "manifest = ProviderManifest(api_version=1, environment=BUILT_IN_ENVIRONMENT_PROVIDERS)\n"
         "assert len(manifest.environment) == 11\n"
-        "assert all(item.configuration_model.model_json_schema() for item in manifest.environment)\n"
+        "for item in manifest.environment:\n"
+        "    assert not hasattr(item, 'open_provider') and not hasattr(item, 'provider_factory')\n"
+        "    assert item.configuration_model.model_json_schema() and item.environment_model.model_json_schema()\n"
+        "    if item.credential_model:\n"
+        "        assert item.credential_model.model_json_schema()\n"
         "assert BUILT_IN_CONNECTOR_PROVIDERS and BUILT_IN_MODEL_PROVIDERS\n"
         "chatgpt = next(item for item in BUILT_IN_MODEL_PROVIDERS if item.type == 'openai_chatgpt')\n"
         "assert chatgpt.configuration_model.model_json_schema()\n"

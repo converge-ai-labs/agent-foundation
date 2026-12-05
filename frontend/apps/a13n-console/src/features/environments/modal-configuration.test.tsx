@@ -162,7 +162,7 @@ it("preserves custom managed image ownership when changing the Envd transport", 
   await user.click(
     screen.getByRole("combobox", { name: "Execution connection" }),
   );
-  await user.click(screen.getByRole("option", { name: "Envd ws" }));
+  await user.click(await screen.findByRole("option", { name: "Envd ws" }));
   expect(configuration()).toMatchObject({
     image: "im-team",
     execution: "envd_ws",

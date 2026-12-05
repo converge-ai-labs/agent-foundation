@@ -48,9 +48,10 @@ def test_migrator_configures_busy_timeout(tmp_path: Path, timeout_seconds: float
     migrator._run(check_timeout)
 
 
-async def test_database_waits_for_external_writer(tmp_path: Path) -> None:
+async def test_database_waits_for_external_writer(tmp_path: Path, migrated_database_template: bytes) -> None:
     settings = StorageSettings(data_root=tmp_path)
     path = tmp_path / "metadata.sqlite3"
+    path.write_bytes(migrated_database_template)
     async with open_database(path, settings) as database:
         # A separate interpreter exercises OS-level locking on Windows as well
         # as POSIX, without sharing the App's process-local writer queue.
@@ -106,8 +107,9 @@ async def test_database_waits_for_external_writer(tmp_path: Path) -> None:
             assert count == 1
 
 
-async def test_short_busy_timeout_does_not_leak_writer(tmp_path: Path) -> None:
+async def test_short_busy_timeout_does_not_leak_writer(tmp_path: Path, migrated_database_template: bytes) -> None:
     path = tmp_path / "metadata.sqlite3"
+    path.write_bytes(migrated_database_template)
     settings = StorageSettings(data_root=tmp_path, busy_timeout_seconds=0.05)
     async with open_database(path, settings) as database:
         # A separate SQLite connection bypasses the process-local SQLAlchemy writer queue.
@@ -120,9 +122,13 @@ async def test_short_busy_timeout_does_not_leak_writer(tmp_path: Path) -> None:
             await session.execute(text("INSERT INTO planned_restart (singleton_id, payload) VALUES (1, '{}')"))
 
 
-async def test_writer_can_commit_while_read_connections_are_saturated(tmp_path: Path) -> None:
+async def test_writer_can_commit_while_read_connections_are_saturated(
+    tmp_path: Path, migrated_database_template: bytes
+) -> None:
     settings = StorageSettings(data_root=tmp_path)
-    async with open_database(tmp_path / "metadata.sqlite3", settings) as database:
+    path = tmp_path / "metadata.sqlite3"
+    path.write_bytes(migrated_database_template)
+    async with open_database(path, settings) as database:
         release_readers = Event()
         started = [Event() for _ in range(database_module._POOL_SIZE + database_module._MAX_OVERFLOW - 1)]
 
@@ -152,9 +158,13 @@ async def test_writer_can_commit_while_read_connections_are_saturated(tmp_path: 
 
 
 @pytest.mark.parametrize("include_children", [False, True])
-async def test_thread_id_lookup_uses_primary_key(tmp_path: Path, include_children: bool) -> None:
+async def test_thread_id_lookup_uses_primary_key(
+    tmp_path: Path, include_children: bool, migrated_database_template: bytes
+) -> None:
     settings = StorageSettings(data_root=tmp_path)
-    async with open_database(tmp_path / "metadata.sqlite3", settings) as database:
+    path = tmp_path / "metadata.sqlite3"
+    path.write_bytes(migrated_database_template)
+    async with open_database(path, settings) as database:
         repository = ThreadRepository(database.sessions)
         await repository.create(thread_id="thread-0", configuration=_configuration(), initial_state=_initial())
         await repository.create(
@@ -182,9 +192,13 @@ async def test_thread_id_lookup_uses_primary_key(tmp_path: Path, include_childre
         assert any("SEARCH thread USING INDEX sqlite_autoindex_thread_1 (thread_id=?)" in plan for plan in plans), plans
 
 
-async def test_child_activity_seeks_roots_and_uses_covering_index(tmp_path: Path) -> None:
+async def test_child_activity_seeks_roots_and_uses_covering_index(
+    tmp_path: Path, migrated_database_template: bytes
+) -> None:
     settings = StorageSettings(data_root=tmp_path)
-    async with open_database(tmp_path / "metadata.sqlite3", settings) as database:
+    path = tmp_path / "metadata.sqlite3"
+    path.write_bytes(migrated_database_template)
+    async with open_database(path, settings) as database:
         threads = ThreadRepository(database.sessions)
         executions = ChildExecutionRepository(database.sessions)
         for identity, parent in (
@@ -461,7 +475,9 @@ def test_migration_verification_rejects_an_unknown_database_revision(tmp_path: P
         DatabaseMigrator(path).verify_current()
 
 
-async def test_database_startup_uses_lightweight_probe_with_twenty_second_budget(tmp_path, monkeypatch):
+async def test_database_startup_uses_lightweight_probe_with_twenty_second_budget(
+    tmp_path, monkeypatch, migrated_database_template: bytes
+):
     statements = []
     timeouts = []
 
@@ -472,10 +488,12 @@ async def test_database_startup_uses_lightweight_probe_with_twenty_second_budget
         timeouts.append(seconds)
         return fail_after(seconds)
 
+    path = tmp_path / "metadata.sqlite3"
+    path.write_bytes(migrated_database_template)
     monkeypatch.setattr(database_module, "fail_after", record_timeout)
     event.listen(Engine, "before_cursor_execute", record_statement)
     try:
-        async with open_database(tmp_path / "metadata.sqlite3", StorageSettings(data_root=tmp_path)):
+        async with open_database(path, StorageSettings(data_root=tmp_path)):
             pass
     finally:
         event.remove(Engine, "before_cursor_execute", record_statement)
@@ -485,8 +503,12 @@ async def test_database_startup_uses_lightweight_probe_with_twenty_second_budget
     assert not any("quick_check" in statement or "integrity_check" in statement for statement in statements)
 
 
-async def test_database_check_connection_wait_respects_timeout(tmp_path, monkeypatch):
-    async with open_database(tmp_path / "metadata.sqlite3", StorageSettings(data_root=tmp_path)) as database:
+async def test_database_check_connection_wait_respects_timeout(
+    tmp_path, monkeypatch, migrated_database_template: bytes
+):
+    path = tmp_path / "metadata.sqlite3"
+    path.write_bytes(migrated_database_template)
+    async with open_database(path, StorageSettings(data_root=tmp_path)) as database:
 
         @asynccontextmanager
         async def blocked_connect(self):
@@ -501,8 +523,9 @@ async def test_database_check_connection_wait_respects_timeout(tmp_path, monkeyp
         await check_database(database)
 
 
-async def test_database_startup_still_rejects_missing_required_schema(tmp_path):
+async def test_database_startup_still_rejects_missing_required_schema(tmp_path, migrated_database_template: bytes):
     path = tmp_path / "metadata.sqlite3"
+    path.write_bytes(migrated_database_template)
     settings = StorageSettings(data_root=tmp_path)
     async with open_database(path, settings) as database:
         async with database.engine.begin() as connection:
@@ -518,12 +541,15 @@ async def test_database_startup_still_rejects_missing_required_schema(tmp_path):
 
 
 @pytest.mark.parametrize("timeout_seconds", [None, 1.25])
-async def test_database_configures_sqlite_and_short_transactions(tmp_path: Path, timeout_seconds: float | None) -> None:
+async def test_database_configures_sqlite_and_short_transactions(
+    tmp_path: Path, timeout_seconds: float | None, migrated_database_template: bytes
+) -> None:
     settings = StorageSettings(data_root=tmp_path)
     if timeout_seconds is not None:
         settings = settings.model_copy(update={"busy_timeout_seconds": timeout_seconds})
     expected_timeout_ms = 30000 if timeout_seconds is None else 1250
     path = tmp_path / "metadata.sqlite3"
+    path.write_bytes(migrated_database_template)
 
     async with open_database(path, settings) as database:
         async with database.engine.connect() as connection:

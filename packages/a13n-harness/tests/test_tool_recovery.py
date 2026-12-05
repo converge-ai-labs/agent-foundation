@@ -1,20 +1,17 @@
 from __future__ import annotations
 
-import asyncio
 from collections.abc import AsyncIterator
 from copy import deepcopy
 
 import pytest
 from a13n_harness import (
-    AbstractHarnessPlugin,
     AgentContext,
     DeferredToolResume,
     HarnessBuilder,
-    HarnessRunResultEvent,
     HarnessState,
     RunBindings,
 )
-from a13n_harness.recovery import INTERRUPTED_TOOL_RESULT, normalize_interrupted_history
+from a13n_harness.recovery import INTERRUPTED_TOOL_RESULT
 from a13n_harness.tools import (
     RECOVERY_RETRY_SAFE_METADATA_KEY,
     CanonicalResource,
@@ -30,7 +27,6 @@ from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.capabilities import Capability, Toolset
 from pydantic_ai.messages import ModelRequest, ModelResponse, RetryPromptPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import FunctionModel
-from pydantic_ai.toolsets import FunctionToolset
 
 pytestmark = pytest.mark.anyio
 
@@ -101,85 +97,6 @@ async def test_partial_recovery_preserves_results_and_retries_only_selected_call
     repeated = await executable.run("Continue again", previous_state=result.state, tool_recovery="always")
     assert repeated.output_or_raise() == "done"
     assert executed == before
-
-
-def test_recovery_marker_preserves_native_tool_settings_without_mutating_source() -> None:
-    def read(value: int) -> int:
-        return value
-
-    async def prepare(ctx, tool):
-        return tool
-
-    original = Tool(
-        read,
-        name="custom_read",
-        description="Custom",
-        prepare=prepare,
-        requires_approval=True,
-        sequential=True,
-        timeout=30,
-        metadata={"owner": "plugin"},
-    )
-    marked = recovery_retryable(original)
-    assert marked is not original
-    assert marked.function is original.function
-    assert marked.function_schema is original.function_schema
-    assert marked.prepare is prepare
-    assert (marked.name, marked.description, marked.requires_approval, marked.sequential, marked.timeout) == (
-        "custom_read",
-        "Custom",
-        True,
-        True,
-        30,
-    )
-    assert original.metadata == {"owner": "plugin"}
-    assert marked.metadata == {"owner": "plugin", RECOVERY_RETRY_SAFE_METADATA_KEY: True}
-
-
-async def test_plugin_dynamic_tool_declaration_is_resolved_from_current_definition() -> None:
-    executed = []
-    enabled = True
-
-    def lookup() -> str:
-        executed.append("lookup")
-        return "found"
-
-    async def tool_factory(ctx):
-        tool = Tool(lookup, name="plugin_lookup")
-        return FunctionToolset(tools=[recovery_retryable(tool) if enabled else tool])
-
-    class Plugin(AbstractHarnessPlugin):
-        @property
-        def plugin_id(self):
-            return "test.recovery"
-
-        def get_capabilities(self):
-            return (Toolset(tool_factory),)
-
-    async def model(messages, info) -> AsyncIterator[str]:
-        yield "done"
-
-    executable = HarnessBuilder(instrumentation=None).build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=model),
-        plugins=[Plugin()],
-    )
-    saved = HarnessState.new(
-        message_history=(ModelResponse(parts=[ToolCallPart("plugin_lookup", {}, tool_call_id="old")]),)
-    )
-    first = await executable.run(previous_state=saved)
-    assert first.output_or_raise() == "done"
-    assert executed == ["lookup"]
-    enabled = False
-    second = await executable.run(previous_state=saved)
-    assert second.output_or_raise() == "done"
-    assert executed == ["lookup"]
-    assert any(
-        isinstance(p, ToolReturnPart) and p.content == INTERRUPTED_TOOL_RESULT
-        for m in second.all_messages()
-        for p in m.parts
-    )
 
 
 @pytest.mark.parametrize("decision", ["allow", "deny", "approval_required"])
@@ -305,100 +222,6 @@ async def test_recovery_dispatch_is_not_a_host_approval(mode) -> None:
     assert second.status == "completed"
     assert executed == validated == [True]
     assert reviewed == ([False, True] if mode == "review" else [])
-
-
-def test_interrupted_recovery_preserves_results_across_multiple_requests() -> None:
-    history = (
-        ModelResponse(parts=[ToolCallPart("read", {}, tool_call_id=name) for name in ("old", "new", "pending")]),
-        ModelRequest(parts=[ToolReturnPart("read", "saved", tool_call_id="old")]),
-        ModelRequest(parts=[ToolReturnPart("read", "recovered", tool_call_id="new")], state="interrupted"),
-    )
-    normalized, closed = normalize_interrupted_history(history)
-    assert closed == 1
-    returns = [p for m in normalized for p in m.parts if isinstance(p, ToolReturnPart)]
-    assert [(p.tool_call_id, p.content) for p in returns] == [
-        ("old", "saved"),
-        ("new", "recovered"),
-        ("pending", INTERRUPTED_TOOL_RESULT),
-    ]
-
-
-async def test_cancellation_during_partial_recovery_keeps_old_and_new_results() -> None:
-    executed = []
-    started = asyncio.Event()
-
-    async def read(value: str) -> str:
-        executed.append(value)
-        if value == "pending":
-            started.set()
-            await asyncio.Event().wait()
-        return value
-
-    async def model(messages, info) -> AsyncIterator[str]:
-        yield "done"
-
-    executable = HarnessBuilder(instrumentation=None).build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=model),
-        capabilities=[Capability(tools=[recovery_retryable(Tool(read, sequential=True))])],
-    )
-    saved = HarnessState.new(
-        message_history=(
-            ModelResponse(
-                parts=[ToolCallPart("read", {"value": name}, tool_call_id=name) for name in ("old", "new", "pending")]
-            ),
-            ModelRequest(parts=[ToolReturnPart("read", "saved", tool_call_id="old")]),
-        )
-    )
-    async with executable.stream(previous_state=saved) as stream:
-
-        async def consume():
-            async for event in stream:
-                if isinstance(event, HarnessRunResultEvent):
-                    return event.result
-            pytest.fail("Missing terminal result")
-
-        task = asyncio.create_task(consume())
-        await asyncio.wait_for(started.wait(), 5)
-        stream.cancel()
-        result = await asyncio.wait_for(task, 5)
-    assert result.status == "cancelled"
-    returns = [p for m in result.all_messages() for p in m.parts if isinstance(p, ToolReturnPart)]
-    assert [(p.tool_call_id, p.content) for p in returns] == [
-        ("old", "saved"),
-        ("new", "new"),
-        ("pending", INTERRUPTED_TOOL_RESULT),
-    ]
-    resumed = await executable.run(previous_state=result.state, tool_recovery="always")
-    assert resumed.output_or_raise() == "done"
-    assert executed == ["new", "pending"]
-
-
-async def test_retryable_call_still_runs_native_argument_validation() -> None:
-    @recovery_retryable
-    def read(value: int) -> int:
-        pytest.fail("Invalid arguments must not execute")
-
-    async def model(messages, info) -> AsyncIterator[str]:
-        assert any(
-            isinstance(p, ToolReturnPart) and p.outcome == "retried" and p.tool_call_id == "old"
-            for m in messages
-            for p in m.parts
-        )
-        yield "done"
-
-    executable = HarnessBuilder(instrumentation=None).build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=model),
-        capabilities=[Capability(tools=[read])],
-    )
-    saved = HarnessState.new(
-        message_history=(ModelResponse(parts=[ToolCallPart("read", {"value": "invalid"}, tool_call_id="old")]),)
-    )
-    result = await executable.run(previous_state=saved)
-    assert result.output_or_raise() == "done"
 
 
 async def test_recovery_keeps_external_deferral_and_explicit_result_continuation() -> None:

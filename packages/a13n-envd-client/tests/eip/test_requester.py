@@ -402,7 +402,7 @@ def test_independent_scopes_and_out_of_order_replies():
 def test_abandoned_request_keeps_admission_until_late_reply_without_harming_sibling(cancel: bool):
     async def scenario():
         transport = FakeTransport()
-        device = RequestCoordinator(transport, request_timeout=0.05)
+        device = RequestCoordinator(transport, request_timeout=0.015)
         a = device.session("ses-a", limits=limits(), max_in_flight=1)
         b = device.session("ses-b", limits=limits(), max_in_flight=1)
         abandoned = asyncio.create_task(a.request(ENVIRONMENT_READINESS, params()))
@@ -825,7 +825,7 @@ def test_reader_retirement_waits_for_evidence_without_blocking_siblings(completi
 def test_stalled_reset_ack_closes_affected_session_not_shared_carrier(monkeypatch):
     import a13n_envd_client.requester as runtime
 
-    monkeypatch.setattr(runtime, "_TRANSFER_TEARDOWN_TIMEOUT", 0.02)
+    monkeypatch.setattr(runtime, "_TRANSFER_TEARDOWN_TIMEOUT", 0.005)
 
     async def scenario():
         transport = FakeTransport()
@@ -861,7 +861,7 @@ def test_encoding_deadline_expiry_does_not_dispatch(monkeypatch):
 
     def delayed(model):
         encoded = original(model)
-        time.sleep(0.01)
+        time.sleep(0.003)
         return encoded
 
     monkeypatch.setattr(runtime, "encode_model", delayed)
@@ -908,7 +908,7 @@ def test_abandoned_session_open_keeps_capacity_through_exact_cleanup(abandon: st
         device = await initialized(transport)
         sibling = await opened(device, transport, "ses-sibling")
         coordinator = device._requester
-        coordinator._request_timeout = 0.05
+        coordinator._request_timeout = 0.015
         coordinator._device_admission.limit = 1
         task = asyncio.create_task(device.open_session())
         request = await transport.request()

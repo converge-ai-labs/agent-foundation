@@ -92,6 +92,7 @@ async def start_daemon(
         arguments.extend(("--config", str(config_path)))
     environment = {
         "A13N_ENVD_DEVICE_ID": device_id,
+        "A13N_TEST_RUNTIME_SHUTDOWN_MS": "100",
         "LANG": os.environ.get("LANG", "C.UTF-8"),
         "HTTP_PROXY": "http://proxy.invalid:8080",
     }
@@ -604,7 +605,7 @@ def test_configured_daemon_command_process_and_output_plane(tmp_path: Path) -> N
                         executable_spec=ExecutableName(kind="name", name=python.name),
                         arguments=(
                             "-c",
-                            "import time; time.sleep(0.2); print('ready', flush=True); time.sleep(30)",
+                            "import time; time.sleep(0.02); print('ready', flush=True); time.sleep(30)",
                         ),
                     ),
                     cwd=EIPPath(path=device_path(native)),
@@ -712,7 +713,7 @@ def test_configured_daemon_command_process_and_output_plane(tmp_path: Path) -> N
                         executable_spec=ExecutableName(kind="name", name=python.name),
                         arguments=(
                             "-c",
-                            "import os,time; os.read(0,1); os.close(0); time.sleep(0.25)",
+                            "import os,time; os.read(0,1); os.close(0); time.sleep(0.05)",
                         ),
                     ),
                     cwd=EIPPath(path=device_path(native)),
@@ -1411,7 +1412,7 @@ def test_sigterm_remains_bounded_when_stdout_is_backpressured() -> None:
                     next_id += 1
                 process.stdin.write(frames)
                 try:
-                    async with asyncio.timeout(1):
+                    async with asyncio.timeout(0.15):
                         await process.stdin.drain()
                 except TimeoutError:
                     input_backpressured = True
