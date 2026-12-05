@@ -7,6 +7,7 @@ from typing import cast
 
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
+from pydantic_ai.capabilities.model_fallback import ModelFallback
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.settings import ModelSettings
 
@@ -16,6 +17,7 @@ from a13n_harness.capabilities.context import (
     ContextRestoredEvent,
     _replace_context_history,
     _requires_exact_boundary,
+    _same_request_model,
 )
 from a13n_harness.context import AgentContext
 from a13n_harness.errors import DefinitionError
@@ -34,10 +36,13 @@ class ContextRecoveryCapability(AbstractCapability[AgentContext]):
     def __init__(self, policy: ContextRecoveryPolicy) -> None:
         self.policy = policy
         self._request: ModelRequestContext | None = None
+        self._matches_selection = False
         self._compaction_attempted = False
 
     def get_ordering(self) -> CapabilityOrdering:
-        return CapabilityOrdering(position="innermost", wrapped_by=(CompactionCapability,), wraps=(UsageCapability,))
+        return CapabilityOrdering(
+            position="innermost", wrapped_by=(CompactionCapability, ModelFallback), wraps=(UsageCapability,)
+        )
 
     async def for_run(self, ctx: RunContext[AgentContext]) -> AbstractCapability[AgentContext]:
         existing = ctx.deps._run_capability(CONTEXT_RECOVERY_CAPABILITY_ID)
@@ -66,7 +71,15 @@ class ContextRecoveryCapability(AbstractCapability[AgentContext]):
             )
             request_context = replace(request_context, model_settings=cast(ModelSettings, settings))
         if not ctx.deps._compacting and ctx.run_id == ctx.deps._model_recovery.attempt_id:
-            self._request = request_context
+            self._request = replace(request_context)
+            self._matches_selection = False
+        return request_context
+
+    async def prepare_model_request(
+        self, ctx: RunContext[AgentContext], request_context: ModelRequestContext
+    ) -> ModelRequestContext:
+        if self._request is not None and ctx.run_id == ctx.deps._model_recovery.attempt_id:
+            self._matches_selection = _same_request_model(self._request, request_context)
         return request_context
 
     def record_primary_progress(self) -> None:
@@ -75,7 +88,8 @@ class ContextRecoveryCapability(AbstractCapability[AgentContext]):
 
     async def recover_overflow(self, ctx: RunContext[AgentContext]) -> None:
         """Prepare replacement before native collaborators leave the failed attempt."""
-        if not self.policy.enabled or self._request is None or ctx.deps._compacting:
+        # Compaction's saved request concerns the original selection, not a different fallback model.
+        if not self.policy.enabled or self._request is None or not self._matches_selection or ctx.deps._compacting:
             return
         previous = await ctx.deps.state.read(CONTEXT_RECOVERY_STATE_ID, ContextRecoveryState, version="1")
         consumed = previous is not None and previous.scope_id == (ctx.deps.context_recovery_scope_id or ctx.deps.run_id)

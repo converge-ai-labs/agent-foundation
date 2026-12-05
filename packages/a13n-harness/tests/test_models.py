@@ -1052,35 +1052,25 @@ async def test_self_healing_does_not_retry_when_the_matching_repair_is_a_noop() 
     assert wrapped.calls == 1
 
 
-class StreamEstablishmentModel(FailingModel):
-    @asynccontextmanager
-    async def request_stream(
-        self,
-        messages: list[ModelMessage],
-        model_settings: ModelSettings | None,
-        model_request_parameters: ModelRequestParameters,
-        run_context=None,
-    ) -> AsyncGenerator[StreamedResponse]:
-        del messages, model_settings, model_request_parameters, run_context
-        self.calls += 1
-        if self.calls == 1 and self.error is not None:
-            raise self.error
-        yield None  # type: ignore[misc]
-
-
 async def test_self_healing_retries_stream_establishment_once() -> None:
-    wrapped = StreamEstablishmentModel(
-        ModelHTTPError(
-            status_code=404,
-            model_name="failing",
-            body={"code": 5008, "message": "Item with id 'rs_old' not found."},
-        )
-    )
-    model = SelfHealingModel(wrapped)
+    calls = 0
+
+    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise ModelHTTPError(
+                status_code=404,
+                model_name="failing",
+                body={"code": 5008, "message": "Item with id 'rs_old' not found."},
+            )
+        yield "recovered"
+
+    model = SelfHealingModel(FunctionModel(stream_function=stream))
     history = _stale_reasoning_history()
 
     async with model.request_stream(history, None, ModelRequestParameters()):
         pass
 
-    assert wrapped.calls == 2
+    assert calls == 2
     assert all(not isinstance(part, ThinkingPart) for message in history for part in message.parts)

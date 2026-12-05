@@ -24,8 +24,10 @@ from a13n_harness.compaction import (
 from a13n_harness.errors import DefinitionError
 from a13n_harness.model_calls import ModelCallCheckError
 from a13n_harness.state import encode_messages
+from a13n_harness.usage import ModelUsageRecord
 from PIL import Image
 from pydantic_ai.capabilities import Capability
+from pydantic_ai.capabilities.model_fallback import ModelFallback
 from pydantic_ai.exceptions import ModelConnectionError, ModelHTTPError
 from pydantic_ai.messages import (
     BinaryContent,
@@ -286,6 +288,58 @@ def _build(operator, stream, *, counting=True, extra=()):
             *extra,
         ),
     )
+
+
+@pytest.mark.parametrize("mode", ["none", "sync", "background"])
+async def test_model_fallback_uses_prepared_history_and_meters_each_attempt(mode):
+    operator = _Operator() if mode == "background" else None
+    requests = []
+
+    async def primary(messages, info):
+        users = _user_values(messages)
+        requests.append(("primary", users))
+        if _COMPACTION_PROMPT in users:
+            yield "sync summary"
+        else:
+            raise ModelHTTPError(503, "primary", {"error": "unavailable"})
+
+    async def secondary(messages, info):
+        requests.append(("secondary", _user_values(messages)))
+        yield "done"
+
+    capabilities = (ModelFallback(FunctionModel(stream_function=secondary, model_name="secondary")),)
+    if mode != "none":
+        capabilities += (
+            CompactionCapability(
+                CompactionPolicy(trigger_tokens=8000), background=operator is not None, operator=operator
+            ),
+        )
+    executable = HarnessBuilder().build(
+        AgentSpec(model_characteristics=HarnessModelCharacteristics(context_window_tokens=10000)),
+        output_type=str,
+        model=FunctionModel(stream_function=primary, model_name="primary"),
+        capabilities=capabilities,
+    )
+    first = await executable.run("first input", previous_state=_previous())
+    assert first.output_or_raise() == "done"
+    assert first.usage.requests == (3 if mode == "sync" else 2)
+    assert [record.model_name for record in first.usage_records if isinstance(record, ModelUsageRecord)] == [
+        *(["primary"] if mode == "sync" else []),
+        "primary",
+        "secondary",
+    ]
+    assert requests[-2][1] == requests[-1][1]
+    assert ("old history" in requests[-1][1]) is (mode != "sync")
+    if operator is not None:
+        operator.release.set()
+        assert operator.task is not None
+        await operator.task
+        second = await executable.run("second input", previous_state=first.state)
+        assert second.output_or_raise() == "done"
+        assert second.usage.requests == 2
+        assert requests[-2][1] == requests[-1][1]
+        assert "old history" not in requests[-1][1]
+        assert "background summary" in str(second.state.message_history)
 
 
 async def test_background_survives_parent_close_and_applies_once_on_next_run():

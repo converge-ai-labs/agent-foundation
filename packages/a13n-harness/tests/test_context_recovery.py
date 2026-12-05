@@ -6,11 +6,18 @@ from copy import deepcopy
 import pytest
 from a13n_harness import AgentSpec as HarnessAgentSpec
 from a13n_harness import ContextRecoveryPolicy, HarnessBuilder, HarnessModelCharacteristics, HarnessState, RunBindings
-from a13n_harness._context_recovery import DEFAULT_RECOVERY_CHARS, WARNING, mark_input, reconstruct
-from a13n_harness.capabilities.context import CompactionCapability
+from a13n_harness._context_recovery import (
+    CONTEXT_RECOVERY_STATE_ID,
+    DEFAULT_RECOVERY_CHARS,
+    WARNING,
+    mark_input,
+    reconstruct,
+)
+from a13n_harness.capabilities.context import _COMPACTION_PROMPT, CompactionCapability, CompactionPolicy
 from a13n_harness.content import content_items, input_request, merge_request_history
 from pydantic_ai.agent.spec import AgentSpec
-from pydantic_ai.exceptions import ModelContextWindowExceededError
+from pydantic_ai.capabilities.model_fallback import ModelFallback
+from pydantic_ai.exceptions import ModelContextWindowExceededError, ModelHTTPError
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -22,6 +29,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.usage import RequestUsage
 
 
 def test_reconstruction_preserves_order_roles_and_merged_provenance() -> None:
@@ -248,6 +256,59 @@ async def test_primary_then_summary_overflow_resumes_without_transient_retry(pro
     assert "Latest task-start input" in str(calls[-1])
     assert "finish the task" in str(calls[-1])
     assert result.usage.requests == 3
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("fallback_phase", ["ordinary", "summary"])
+async def test_context_recovery_does_not_pair_overflows_from_distinct_model_candidates(fallback_phase):
+    calls = []
+
+    def request_phase(messages):
+        is_summary = any(
+            isinstance(part, UserPromptPart) and part.content == _COMPACTION_PROMPT
+            for message in messages
+            for part in message.parts
+        )
+        return "summary" if is_summary else "ordinary"
+
+    async def primary(messages, info):
+        phase = request_phase(messages)
+        calls.append(("primary", phase))
+        if "Latest task-start input" in str(messages):
+            pytest.fail("overflow from two different models must not discard history")
+        if phase == fallback_phase:
+            raise ModelHTTPError(503, "shared-name", {"error": "unavailable"})
+        raise ModelContextWindowExceededError("shared-name", "too large")
+        yield  # pragma: no cover
+
+    async def secondary(messages, info):
+        calls.append(("secondary", request_phase(messages)))
+        raise ModelContextWindowExceededError("shared-name", "too large")
+        yield  # pragma: no cover
+
+    previous = HarnessState.new(
+        message_history=[
+            ModelRequest(parts=[UserPromptPart("full history")]),
+            ModelResponse(parts=[TextPart("answer")], usage=RequestUsage(input_tokens=9000)),
+        ]
+    )
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        model=FunctionModel(stream_function=primary, model_name="shared-name"),
+        capabilities=(
+            CompactionCapability(CompactionPolicy(trigger_tokens=1000)),
+            ModelFallback(
+                FunctionModel(stream_function=secondary, model_name="shared-name"), fallback_on=(ModelHTTPError,)
+            ),
+        ),
+    )
+    result = await executable.run("continue", previous_state=previous)
+    assert result.status == "failed"
+    assert ("secondary", fallback_phase) in calls
+    assert result.usage.requests == len(calls)
+    assert result.state.agent_context_state.get(CONTEXT_RECOVERY_STATE_ID) is None
+    assert "full history" in str(result.state.message_history)
 
 
 @pytest.mark.anyio

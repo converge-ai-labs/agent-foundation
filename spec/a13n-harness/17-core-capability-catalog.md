@@ -21,7 +21,7 @@ The current mandatory build contribution is deliberately narrow:
 | ------------------------- | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
 | Video inputs              | Mandatory `VideoUrlCapability`                                  | Acquire bounded direct video bytes or native YouTube URLs; project compatibility and single/aggregate Base64 budgets only in provider requests       | [Video inputs](16-input-model-and-output.md#video-inputs)  |
 | Logical model resolver    | Pydantic `ResolveModelId`                                       | Consult fresh `RunModelResolver` or use Harness `infer_model()`                                                                                      | [Input, Model, and Output](16-input-model-and-output.md)   |
-| Request affinity          | Mandatory final model-request Capability                        | Add opt-in Thread-derived `session_affinity_header` and independently default-on GPT-eligible `openai_prompt_cache_key` unless explicitly overridden | [Input, Model, and Output](16-input-model-and-output.md)   |
+| Request affinity          | Mandatory per-attempt model-request Capability                  | Add opt-in Thread-derived `session_affinity_header` and independently default-on GPT-eligible `openai_prompt_cache_key` unless explicitly overridden | [Input, Model, and Output](16-input-model-and-output.md)   |
 | Typed run dependencies    | `AgentContext`                                                  | Carry Identity, Environment, model and model-context bindings, events, usage attribution, plugins, children, metadata, and state                     | [Capability Model](04-capability-model.md)                 |
 | Usage reporting           | Mandatory `UsageCapability`                                     | Attribute mixed usage and flush pending records after every committed model request                                                                  | [Events and Usage](12-events-observability-and-usage.md)   |
 | Model-cost valuation      | One `AbstractModelCostCapability`                               | Apply default catalog pricing, one code-first replacement, or explicit no-cost behavior before native usage accumulation                             | [Events and Usage](12-events-observability-and-usage.md)   |
@@ -33,7 +33,7 @@ The current mandatory build contribution is deliberately narrow:
 | Model context coordinator | Mandatory `ModelContextCoordinatorCapability`                   | Preserve historical overlays, resolve the typed Host/Capability/terminal projection chain, and commit one validated current request overlay          | [Context and Working State](09-context-and-memory.md)      |
 | Continuation coordinator  | `AgentContextState` typed methods                               | Provide detached versioned JSON namespaces without a second Capability registry                                                                      | [Harness State and Resume](10-snapshot-and-resume.md)      |
 
-Model self-healing is installed by default, with an explicit builder opt-out. `SelfHealingModelCapability` installs the `SelfHealingModel` wrapper at the final effective request-Model boundary; the wrapper owns repair and replay behavior. Interrupted-stream semantic recovery is owned by `HarnessRunStream`, not a Capability. Plugin input/result middleware remains outside the Agent loop.
+Model self-healing is installed by default, with an explicit builder opt-out. `SelfHealingModelCapability` installs the `SelfHealingModel` wrapper at each serving request-Model boundary; the wrapper owns repair and replay behavior. Interrupted-stream semantic recovery is owned by `HarnessRunStream`, not a Capability. Plugin input/result middleware remains outside the Agent loop.
 
 ## Optional Capability Roles
 
@@ -117,7 +117,7 @@ A Host that requires a particular run Capability constructs and retains the type
 
 ## Provider Compatibility and Recovery
 
-Stable model/provider/adapter compatibility belongs to the native Model profile and adapter. Transport retries belong to the provider/client configuration. The default-on `SelfHealingModelCapability` installs `SelfHealingModel` around the final effective request Model; `SelfHealingModel` owns exact one-shot history repairs. `HarnessRunStream` owns bounded `ModelAttempt` recovery after model interruption.
+Stable model/provider/adapter compatibility belongs to the native Model profile and adapter. Transport retries belong to the provider/client configuration. The default-on `SelfHealingModelCapability` installs `SelfHealingModel` around the serving Model on each request attempt; `SelfHealingModel` owns exact one-shot history repairs. `HarnessRunStream` owns bounded `ModelAttempt` recovery after model interruption.
 
 A Capability is appropriate only for actual Agent/run behavior exposed through public Pydantic hooks. It may install focused request behavior such as self-healing, but it is not the default place for provider profile facts, stream reconstruction, or retry orchestration.
 

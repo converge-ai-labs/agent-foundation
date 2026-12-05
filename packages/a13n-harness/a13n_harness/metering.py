@@ -118,7 +118,7 @@ class ModelUsageCapability(UsageCapability):
     async def for_run(self, ctx: RunContext[Any]) -> AbstractCapability[Any]:
         return self
 
-    async def before_model_request(
+    async def prepare_model_request(
         self, ctx: RunContext[Any], request_context: ModelRequestContext
     ) -> ModelRequestContext:
         return meter_request(self.binding, ctx, request_context)
@@ -127,12 +127,27 @@ class ModelUsageCapability(UsageCapability):
 def meter_request(
     binding: ModelUsageBinding, ctx: RunContext[Any], request: ModelRequestContext
 ) -> ModelRequestContext:
-    if isinstance(request.model, SelfHealingModel):
-        selected = copy(request.model)
-        model = MeteredModel(replace(request, model=selected.wrapped), binding, ctx.run_id)
-        selected.wrapped = model
-    else:
-        selected = model = MeteredModel(request, binding, ctx.run_id)
+    wrappers: list[WrapperModel] = []
+    depth = 0
+    serving = request.model
+    while isinstance(serving, WrapperModel):
+        # A same-model RetryModelRequest can reuse the previously prepared model.
+        if isinstance(serving, MeteredModel):
+            depth = len(wrappers)
+        else:
+            wrappers.append(serving)
+            if isinstance(serving, SelfHealingModel):
+                depth = len(wrappers)
+        serving = serving.wrapped
+    # Put a fresh meter beneath existing healing wrappers so every replay is admitted.
+    target = wrappers[depth] if depth < len(wrappers) else serving
+    model = MeteredModel(replace(request, model=target), binding, ctx.run_id)
+    selected: WrapperModel = model
+    # Copy only the wrappers above the meter; the selected model may be shared across runs.
+    for wrapper in reversed(wrappers[:depth]):
+        replacement = copy(wrapper)
+        replacement.wrapped = selected
+        selected = replacement
     model.catalogs = {
         f"capability:{capability_id}": catalog
         for capability_id, capability in ctx.capabilities.items()
@@ -142,7 +157,7 @@ def meter_request(
 
 
 def enrich_metered_response(request: ModelRequestContext, response: ModelResponse) -> ModelResponse:
-    """Enrich the committed response after the final selected model has completed."""
+    """Enrich a response with the usage observed for its serving attempt."""
     model = request.model
     while isinstance(model, WrapperModel):
         if isinstance(model, MeteredModel):
