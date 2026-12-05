@@ -85,23 +85,18 @@ async def env(runtime):
         yield await with_fake_providers(served)
 
 
-@pytest.mark.parametrize(
-    ("overrides", "message"),
-    [
+async def test_volume_overrides_require_matching_template(env):
+    # Rejected requests leave the same template available for the other override shape.
+    for overrides, message in (
         ({"volume_mounts": {"/data": "project-a"}}, "Volume mounts require an E2B template"),
         ({"volumes": []}, "Volumes require a boxd, Daytona, or Modal template"),
-    ],
-)
-async def test_volume_overrides_require_matching_template(env, overrides, message):
-    response = await env.client.post(
-        f"{env.api}/environments",
-        json={
-            "template_id": env.template["id"],
-            "recipe_overrides": overrides,
-        },
-    )
-    assert response.status_code == 400, response.text
-    assert message in response.text
+    ):
+        response = await env.client.post(
+            f"{env.api}/environments",
+            json={"template_id": env.template["id"], "recipe_overrides": overrides},
+        )
+        assert response.status_code == 400, response.text
+        assert message in response.text
 
 
 async def test_boxd_disk_selection_is_frozen_per_instance(service, runs_kit):

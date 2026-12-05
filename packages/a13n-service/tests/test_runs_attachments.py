@@ -141,7 +141,7 @@ async def test_the_model_reads_what_it_understands_natively_and_text_inline(
 ) -> None:  # type: ignore[no-untyped-def]
     await runs_kit.pause_sweeps(service)
     model = await _model(service, scripted_model, "image_understanding", "document_understanding")
-    agent = await runs_kit.add_agent(service, "viewer", model)
+    agent = await runs_kit.add_agent(service, "viewer", model, default_environment_template_id=None)
     icon = await _asset(service, runs_kit, "favicon.ico", "image/x-icon", b"not native")
     refused = await service.client.post(
         f"{service.api}/threads", json=_message(agent, _attached(icon)), headers=runs_kit.fresh_key()
@@ -149,6 +149,19 @@ async def test_the_model_reads_what_it_understands_natively_and_text_inline(
     assert refused.status_code == 400 and refused.json()["error"]["details"]["media_type"] == "image/x-icon"
 
     image = await _asset(service, runs_kit, "swatch.png", "image/png", PNG)
+    register_heif_opener()
+    rasters = []
+    for format_name, extension, media_type in (
+        ("AVIF", "avif", "image/avif"),
+        ("BMP", "bmp", "image/bmp"),
+        ("TIFF", "tiff", "image/tiff"),
+        ("HEIF", "heic", "image/heic"),
+        ("HEIF", "heif", "image/heif"),
+    ):
+        output = BytesIO()
+        with Image.new("RGB", (24, 30), "blue") as source:
+            source.save(output, format=format_name)
+        rasters.append(_attached(await _asset(service, runs_kit, f"photo.{extension}", media_type, output.getvalue())))
     report = await _asset(service, runs_kit, "report.pdf", "application/pdf", PDF)
     notes = await _asset(service, runs_kit, "notes.csv", "text/csv", b"team,done\natlas,42\n")
     vector = await _asset(service, runs_kit, "logo.svg", "image/svg+xml", b"<svg/>")
@@ -162,6 +175,7 @@ async def test_the_model_reads_what_it_understands_natively_and_text_inline(
             json=_message(
                 agent,
                 _attached(image),
+                *rasters,
                 _attached(report),
                 _attached(notes),
                 _attached(vector),
@@ -176,7 +190,12 @@ async def test_the_model_reads_what_it_understands_natively_and_text_inline(
     request = await scripted_model.request()
     assert (await runs_kit.get_run(service, run_id))["status"] == "completed"
     images = [part["image_url"]["url"] for part in _user_parts(request) if part["type"] == "image_url"]
-    assert images == [f"data:image/png;base64,{base64.b64encode(PNG).decode()}"]
+    assert images[0] == f"data:image/png;base64,{base64.b64encode(PNG).decode()}"
+    for data_uri, format_name in zip(images[1:], ("JPEG", "PNG", "PNG", "JPEG", "JPEG"), strict=True):
+        header, data = data_uri.split(",", 1)
+        assert header == f"data:image/{format_name.lower()};base64"
+        with Image.open(BytesIO(base64.b64decode(data))) as prepared:
+            assert prepared.format == format_name and prepared.size == (24, 30)
     documents = [part["file"]["file_data"] for part in _user_parts(request) if part["type"] == "file"]
     assert documents == [f"data:application/pdf;base64,{base64.b64encode(PDF).decode()}"]
     texts = _user_texts(request)
@@ -501,41 +520,6 @@ async def test_slow_checkpoint_finishes_attachment_steering_before_environment_t
             assert not placed.exists()
         entries = {entry["id"]: entry for entry in await runs_kit.inbox(service, run["thread_id"])}
         assert entries[steer.json()["entry"]["id"]]["status"] != "failed"
-
-
-async def test_run_without_environment_delivers_attachments_as_native_raster(service, scripted_model, runs_kit):
-    await runs_kit.pause_sweeps(service)
-    model = await _model(service, scripted_model, "image_understanding")
-    agent = await runs_kit.add_agent(service, "viewer", model, default_environment_template_id=None)
-    register_heif_opener()
-    attachments = []
-    for format_name, extension, media_type in (
-        ("AVIF", "avif", "image/avif"),
-        ("BMP", "bmp", "image/bmp"),
-        ("TIFF", "tiff", "image/tiff"),
-        ("HEIF", "heic", "image/heic"),
-        ("HEIF", "heif", "image/heif"),
-    ):
-        output = BytesIO()
-        with Image.new("RGB", (24, 30), "blue") as source:
-            source.save(output, format=format_name)
-        asset = await _asset(service, runs_kit, f"photo.{extension}", media_type, output.getvalue())
-        attachments.append(_attached(asset))
-
-    started = await service.client.post(
-        f"{service.api}/threads", json=_message(agent, *attachments), headers=runs_kit.fresh_key()
-    )
-    assert started.status_code == 201, started.text
-    scripted_model.say("Seen")
-    await (await runs_kit.attempt(service))
-    request = await scripted_model.request()
-    assert (await runs_kit.get_run(service, started.json()["run"]["id"]))["status"] == "completed"
-    images = [part["image_url"]["url"] for part in _user_parts(request) if part["type"] == "image_url"]
-    for data_uri, format_name in zip(images, ("JPEG", "PNG", "PNG", "JPEG", "JPEG"), strict=True):
-        header, data = data_uri.split(",", 1)
-        assert header == f"data:image/{format_name.lower()};base64"
-        with Image.open(BytesIO(base64.b64decode(data))) as prepared:
-            assert prepared.format == format_name and prepared.size == (24, 30)
 
 
 @pytest.mark.parametrize("primary", [False, True])

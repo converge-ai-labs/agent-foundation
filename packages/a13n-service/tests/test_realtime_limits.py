@@ -25,7 +25,7 @@ from pydantic_ai.messages import (
     ToolCallPart,
     ToolReturnPart,
 )
-from pydantic_ai.realtime.codec import OutputTranscript, ResponseDone, SessionUsage
+from pydantic_ai.realtime.codec import BinaryAudio, OutputTranscript, ResponseDone, SessionUsage
 from pydantic_ai.realtime.openai import OpenAIRealtimeModel
 from pydantic_ai.usage import RequestUsage
 from websockets.asyncio.client import connect
@@ -126,23 +126,32 @@ async def test_semantic_idle_finishes_both_transports(settings, serve, runs_kit,
     monkeypatch.setattr(OpenAIRealtimeModel, "connect_webrtc", provider.attach)
     monkeypatch.setattr(OpenAIRealtimeModel, "hang_up", provider.hang_up)
     execution = import_module("a13n_service.runs.execute")
-    rt_transport = import_module("a13n_service.runs.realtime_transport")
-    monkeypatch.setattr(rt_transport, "_COMMIT_WAIT", 0.02)
+    watching = asyncio.get_running_loop().create_future()
+    expire = asyncio.Event()
 
-    async def fast_idle(channel, started, duration, idle):
+    async def controlled_idle(channel, started, duration, idle):
         assert idle == 1
-        await _watch_realtime_limits(channel, started, duration, 0.05)
+        watching.set_result(channel)
+        await expire.wait()
+        channel.last_activity = asyncio.get_running_loop().time() - idle
+        await _watch_realtime_limits(channel, started, duration, idle)
 
-    monkeypatch.setattr(execution, "_watch_realtime_limits", fast_idle)
+    monkeypatch.setattr(execution, "_watch_realtime_limits", controlled_idle)
     worker = settings.worker.model_copy(update={"realtime_idle_seconds": 1, "scan_seconds": 0.015})
     async with serve(role="all", settings=settings.model_copy(update={"worker": worker})) as service:
         voice = await create_voice_agent(service, runs_kit)
         async with _call(service, voice, transport=transport) as (socket, ticket):
             assert json.loads(await socket.recv())["type"] == "ready"
+            channel = await watching
             if transport == "websocket":
-                # Raw PCM transport traffic does not count as speech.
-                await socket.send(b"\x00\x00" * 480)
-                await provider.connection.outgoing.get()
+                # Verify that real PCM reaches the provider without extending semantic idle.
+                last_activity = channel.last_activity
+                pcm = bytes(960)
+                await socket.send(pcm)
+                audio = await provider.connection.outgoing.get()
+                assert isinstance(audio, BinaryAudio) and audio.data == pcm
+                assert channel.last_activity == last_activity
+            expire.set()
             assert json.loads(await socket.recv()) == {"type": "ending", "reason": "idle_timeout"}
             assert json.loads(await socket.recv()) == {
                 "type": "sealed",

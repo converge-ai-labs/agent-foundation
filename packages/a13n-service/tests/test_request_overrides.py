@@ -62,9 +62,9 @@ def test_override_schema_is_api_qualified(api: str) -> None:
 
 
 @pytest.mark.parametrize("api", ["openai.responses", "openai.chat_completions"])
-@pytest.mark.parametrize(
-    "key",
-    [
+def test_raw_body_cannot_replace_host_owned_fields(api: str) -> None:
+    schema = settings_schema(api)
+    host_owned = {
         "model",
         "messages",
         "input",
@@ -84,11 +84,13 @@ def test_override_schema_is_api_qualified(api: str) -> None:
         "moderation",
         "web_search_options",
         "n",
-    ],
-)
-def test_raw_body_cannot_replace_host_owned_fields(api: str, key: str) -> None:
+    }
+    # The same property-name constraint governs every forbidden key. Verify the inventory
+    # once per API, then exercise Service error attribution through the actual validator.
+    blocked = set(schema["properties"]["extra_body"]["propertyNames"]["not"]["enum"])
+    assert not (host_owned - blocked), host_owned - blocked
     with pytest.raises(ServiceError) as refused:
-        check_settings(settings_schema(api), {"extra_body": {key: None}}, field="model_settings")
+        check_settings(schema, {"extra_body": {"model": None}}, field="model_settings")
     assert refused.value.details["field"] == "model_settings.extra_body"
 
 

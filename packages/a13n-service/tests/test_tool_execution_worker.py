@@ -70,7 +70,9 @@ async def _admit(runtime, lease, operation, *, release=None, call_id="call-origi
 
 
 @pytest.mark.parametrize("natural", [True, False])
-async def test_shutdown_keeps_heartbeat_and_publishes_before_closing(service, scripted_model, runs_kit, natural):
+async def test_shutdown_keeps_heartbeat_and_publishes_before_closing(
+    service, scripted_model, runs_kit, monkeypatch, natural
+):
     runtime, lease, _ = await _setup(service, scripted_model, runs_kit, grace=2 if natural else 0.01)
     entered, finish = asyncio.Event(), asyncio.Event()
     cleanup_started, cleanup = asyncio.Event(), asyncio.Event()
@@ -90,15 +92,19 @@ async def test_shutdown_keeps_heartbeat_and_publishes_before_closing(service, sc
     await execute(runtime, lease, AttemptControl())
     worker = Worker(runtime, execute)
     worker.id = lease.worker_id
+    if natural:
+        stop_admission = runtime.executions.stop_admission
+
+        def finish_after_admission_closes():
+            stop_admission()
+            assert worker.stopping
+            finish.set()
+
+        # Release the invocation at the actual gate, without racing the worker's grace timer.
+        monkeypatch.setattr(runtime.executions, "stop_admission", finish_after_admission_closes)
     supervisor = asyncio.create_task(worker._supervise())
     draining = asyncio.create_task(worker._drain())
     try:
-        if natural:
-            # Observe admission closure, then allow an original invocation to settle inside its grace window.
-            async with asyncio.timeout(5):
-                while not worker.stopping:
-                    await asyncio.sleep(0)
-            finish.set()
         await asyncio.wait_for(cleanup_started.wait(), 5)
         assert runtime.executions.active and not draining.done()
         cleanup.set()

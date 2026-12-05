@@ -12,9 +12,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 from a13n_harness.usage import USAGE_CAPABILITY_ID, ModelUsageRecord
-from a13n_service.infra.db import short_session, transaction
+from a13n_service.infra.db import after_commit, short_session, transaction
 from a13n_service.infra.errors import ServiceError
-from a13n_service.infra.outbox import OutboxRow
+from a13n_service.infra.outbox import Delivery, OutboxRow
 from a13n_service.resources.agents.routes import router as agents_router
 from a13n_service.resources.models.routes import router as models_router
 from a13n_service.resources.providers.routes import router as providers_router
@@ -413,6 +413,7 @@ async def test_a_cancelled_attempt_still_records_its_usage(
 ) -> None:  # type: ignore[no-untyped-def]
     """Inline child charges persist before the parent's next checkpoint and survive cancellation."""
     service = skill_service
+    await runs_kit.pause_sweeps(service)
     charged: set[str] = set()
     both = asyncio.Event()
     ingested = UsageBuffer.ingested_records
@@ -434,12 +435,17 @@ async def test_a_cancelled_attempt_still_records_its_usage(
     scripted_model.say("42", gate=gate, to="Role: worker")
     run_id = (await runs_kit.start_thread(service, agent, "ask the helper"))["run"]["id"]
     running = await runs_kit.attempt(service)
-    async with asyncio.timeout(10):
-        await both.wait()
-    running.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await running
-    gate.set()
+    try:
+        async with asyncio.timeout(10):
+            await both.wait()
+        assert running.cancel(), "Attempt exited before the test could cancel it"
+        with pytest.raises(asyncio.CancelledError):
+            await running
+    finally:
+        gate.set()
+        if not running.done():
+            running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
     async with transaction(service.runtime.storage) as session:
         records = (
             await session.scalars(
@@ -662,35 +668,6 @@ async def test_the_lease_expiry_sweep_passes_a_run_it_cannot_recover(
     assert "cannot recover" not in json.dumps(vars(failure))
 
 
-class _UndeletableObjects:
-    """An object store whose deletions fail, as they do while the store is briefly unavailable."""
-
-    def __init__(self, objects) -> None:  # type: ignore[no-untyped-def]
-        self.objects = objects
-
-    async def put(self, key: str, data: bytes, *, content_type: str):  # type: ignore[no-untyped-def]
-        return await self.objects.put(key, data, content_type=content_type)
-
-    async def get(self, key: str) -> bytes | None:
-        return await self.objects.get(key)
-
-    async def keys(self, prefix: str, *, limit: int, after: str | None = None) -> list[str]:
-        return await self.objects.keys(prefix, limit=limit, after=after)
-
-    async def delete(self, key: str) -> None:
-        raise ServiceError("unavailable", "Object store unavailable")
-
-
-async def test_a_failed_cleanup_of_replaced_objects_costs_no_attempt(service, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]
-    agent = await runs_kit.create_agent(service, scripted_model)
-    run_id = (await runs_kit.start_thread(service, agent, "hi"))["run"]["id"]
-    scripted_model.say("Done")
-    runtime = replace(service.runtime, objects=_UndeletableObjects(service.runtime.objects))
-    await (await runs_kit.attempt(service, runtime=runtime))
-    run = await runs_kit.get_run(service, run_id)
-    assert run["status"] == "completed" and run["attempts"] == 1, run
-
-
 async def test_a_usage_record_reported_again_with_other_content_is_skipped(service, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]
     agent = await runs_kit.create_agent(service, scripted_model)
     run_id = (await runs_kit.start_thread(service, agent, "hi"))["run"]["id"]
@@ -906,65 +883,83 @@ async def test_takeover_keeps_external_answer_without_replaying_local_approval(
     assert "execution was interrupted" in local["content"]
 
 
-async def test_slow_object_deletion_does_not_block_tool_boundaries_or_successor_acceptance(
+async def test_failed_object_deletion_does_not_block_tool_boundaries_or_successor_acceptance(
     skill_service, scripted_model, runs_kit, monkeypatch
 ) -> None:  # type: ignore[no-untyped-def]
     service = skill_service
+    runtime = service.runtime
     await runs_kit.pause_sweeps(service)
     agent = await runs_kit.create_agent(service, scripted_model, **runs_kit.LOOKUP)
-    gate, deleting, finish_delete = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    gate, retired, deleting, finish_model, finish_delete = (asyncio.Event() for _ in range(5))
     runs_kit.lookup(scripted_model, call_id="call_find", gate=gate)
-    scripted_model.say("Done")
+    scripted_model.say("Done", gate=finish_model)
     submitted = await runs_kit.start_thread(service, agent, "look around")
     run_id, thread_id = submitted["run"]["id"], submitted["thread"]["id"]
-    original_delete = service.runtime.objects.delete
+    original_retire = checkpoints.retire
 
-    async def slow_delete(key: str) -> None:
+    async def committed() -> None:
+        retired.set()
+
+    def notify_retire(session, run, previous, current):
+        original_retire(session, run, previous, current)
+        if previous is not None and (previous.state.key, previous.tail.key) != (current.state.key, current.tail.key):
+            after_commit(session, committed)
+
+    async def slow_failed_delete(key: str) -> None:
         deleting.set()
         await finish_delete.wait()
-        await original_delete(key)
+        raise ServiceError("unavailable", "Object store unavailable")
 
-    monkeypatch.setattr(service.runtime.objects, "delete", slow_delete)
-
-    from a13n_service.infra.db import short_session
-    from a13n_service.infra.outbox import Delivery, OutboxRow
-    from a13n_service.runs.checkpoints import CLEANUP, clean
-
-    running = await runs_kit.attempt(service)
+    monkeypatch.setattr(checkpoints, "retire", notify_retire)
+    monkeypatch.setattr(runtime.cleanup_objects or runtime.objects, "delete", slow_failed_delete)
 
     async def reclaim() -> None:
-        # The first boundary must be committed before its reclamation intent is visible.
-        async with asyncio.timeout(4):
-            while True:
-                async with short_session(service.runtime.storage) as session:
-                    if await session.scalar(select(OutboxRow.id).where(OutboxRow.kind == CLEANUP)):
-                        break
-                await asyncio.sleep(0.01)
+        await retired.wait()
         await Delivery(
-            service.runtime.storage,
-            {CLEANUP: partial(clean, service.runtime)},
+            runtime.storage,
+            {checkpoints.CLEANUP: partial(checkpoints.clean, runtime)},
             owner="test",
-            policies=service.runtime.settings.outbox.policies,
+            policies=runtime.settings.outbox.policies,
         )()
 
+    running = await runs_kit.attempt(service)
     cleanup = asyncio.create_task(reclaim())
     try:
         await scripted_model.request()
         next_entry = await runs_kit.submit(service, thread_id, runs_kit.message(agent, "next", delivery="next_run"))
+        assert next_entry.status_code == 201, next_entry.text
         gate.set()
-        async with asyncio.timeout(4):
+        async with asyncio.timeout(10):
             await deleting.wait()
+            await scripted_model.request()
+            finish_model.set()
             await running
-        assert not finish_delete.is_set()
-        run = await runs_kit.get_run(service, run_id)
-        assert run["status"] == "completed"
         entries = {entry["id"]: entry for entry in await runs_kit.inbox(service, thread_id)}
         assert entries[next_entry.json()["entry"]["id"]]["status"] == "assigned"
+        finish_delete.set()
+        await cleanup
+        async with short_session(runtime.storage) as session:
+            assert await session.scalar(
+                select(OutboxRow.id)
+                .where(
+                    OutboxRow.kind == checkpoints.CLEANUP,
+                    OutboxRow.target["run_id"].astext == run_id,
+                    OutboxRow.status == "pending",
+                    OutboxRow.attempts == 1,
+                    OutboxRow.last_error.is_not(None),
+                )
+                .limit(1)
+            )
+        run = await runs_kit.get_run(service, run_id)
+        assert run["status"] == "completed" and run["attempts"] == 1, run
     finally:
         gate.set()
+        finish_model.set()
         finish_delete.set()
-        await asyncio.gather(running, return_exceptions=True)
-        await cleanup
+        for task in (running, cleanup):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(running, cleanup, return_exceptions=True)
 
 
 async def test_environment_handoff_returns_while_process_keeps_the_cancelled_child_owned(

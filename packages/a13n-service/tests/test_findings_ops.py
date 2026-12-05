@@ -110,6 +110,7 @@ async def test_start_upgrades_existing_finder_using_preferences_edited_during_se
 async def test_generic_finder_launch_is_routed_to_managed_analysis_and_copies_remain_independent(
     service, scripted_model, runs_kit
 ):
+    await runs_kit.pause_sweeps(service)
     await runs_kit.create_model(service, scripted_model)
     head, path, _ = await prepared(service, "finding-agent")
     rejected = await service.client.post(

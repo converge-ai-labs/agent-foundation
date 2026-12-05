@@ -355,24 +355,27 @@ async def test_owned_capture_completion_requires_result_retrieval_and_a_new_requ
         await runtime.close()
 
 
-@pytest.mark.parametrize("action", sorted(ACCESSIBILITY_READ_ACTIONS))
-def test_accessibility_reads_are_allowed_without_crediting_screenshot_freshness(action):
+def test_accessibility_reads_are_allowed_without_crediting_screenshot_freshness():
     capability = Freshness()
     source = Invocation("agent", (), capability)
-    source.require("control", 1, 1, ComputerCall(action))
-    assert capability.observations == {}
+    for action in sorted(ACCESSIBILITY_READ_ACTIONS):
+        source.require("control", 1, 1, ComputerCall(action))
+        assert capability.observations == {}, action
     with pytest.raises(EnvironmentError):
         check_input(source)
 
 
-@pytest.mark.parametrize("action", sorted(ACCESSIBILITY_MUTATION_ACTIONS))
-def test_semantic_mutations_require_post_handback_model_observation(action):
+def test_semantic_mutations_require_post_handback_model_observation():
     capability = Freshness()
     old = Invocation("agent", (), capability)
-    with pytest.raises(EnvironmentError):
-        old.require("control", 1, 1, ComputerCall(action))
     image = captured(old)
     fresh = capability.invocation("agent", [ModelRequest(parts=[UserPromptPart(content=image.content)])])
-    fresh.require("control", 1, 1, ComputerCall(action))
-    with pytest.raises(EnvironmentError):
-        fresh.require("control", 1, 2, ComputerCall(action))
+    # The invocations are immutable snapshots. Every mutation must honor the same
+    # authority, independent of how many actions share these two invocations.
+    for action in sorted(ACCESSIBILITY_MUTATION_ACTIONS):
+        call = ComputerCall(action)
+        with pytest.raises(EnvironmentError, match="Observe the desktop after handback"):
+            old.require("control", 1, 1, call)
+        fresh.require("control", 1, 1, call)
+        with pytest.raises(EnvironmentError, match="Observe the desktop after handback"):
+            fresh.require("control", 1, 2, call)
