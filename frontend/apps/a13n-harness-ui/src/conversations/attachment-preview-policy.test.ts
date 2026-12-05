@@ -3,19 +3,24 @@ import {
   classifyAttachmentPreview,
   decodeUtf8Text,
   formatAttachmentSize,
-  isRasterImageAttachment,
+  isInlineImageAttachment,
   TEXT_PREVIEW_LIMIT,
 } from "./attachment-preview-policy";
 import { documentLimit } from "../native/document-kind";
 import { MAX_MEDIA_BYTES } from "../native/media-kind";
 
-it("distinguishes raster images from SVG and non-image MIME types", () => {
-  expect(isRasterImageAttachment("image/png")).toBe(true);
-  expect(isRasterImageAttachment("image/jpeg")).toBe(true);
-  expect(isRasterImageAttachment("image/webp")).toBe(true);
-  expect(isRasterImageAttachment("image/svg+xml")).toBe(false);
-  expect(isRasterImageAttachment("text/plain")).toBe(false);
-  expect(isRasterImageAttachment(undefined)).toBe(false);
+it("inlines browser-renderable raster images, not file-only images or SVG", () => {
+  expect(isInlineImageAttachment("image/png")).toBe(true);
+  expect(isInlineImageAttachment("image/jpeg")).toBe(true);
+  expect(isInlineImageAttachment("image/webp")).toBe(true);
+  expect(isInlineImageAttachment("image/avif")).toBe(true);
+  expect(isInlineImageAttachment("image/bmp")).toBe(true);
+  expect(isInlineImageAttachment("image/heic")).toBe(false);
+  expect(isInlineImageAttachment("image/heif")).toBe(false);
+  expect(isInlineImageAttachment("image/tiff")).toBe(false);
+  expect(isInlineImageAttachment("image/svg+xml")).toBe(false);
+  expect(isInlineImageAttachment("text/plain")).toBe(false);
+  expect(isInlineImageAttachment(undefined)).toBe(false);
 });
 
 it("classifies unsupported archives before size or MIME checks", () => {

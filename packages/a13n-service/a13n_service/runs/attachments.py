@@ -1,7 +1,7 @@
 """How a file a message carries, an asset or a URL's content, reaches the model.
 
 The model reads a file as message content when it can: natively when its model declares it understands the type,
-which covers the image, audio and video types Pydantic AI maps to a provider format and PDF, and text of at most
+which covers Harness raster images, native audio and video types, and PDF, and text of at most
 `INLINE_TEXT_BYTES` inline, decoded with its declared charset. Any other file is placed in the run's primary
 environment at `/workspace/.a13n/attachments/{SHA-256 of its bytes}/{name}`, and the model reads a reference to
 it; the environment's file tools read it from there. A file already at that path with the attachment's size is
@@ -22,6 +22,7 @@ from typing import Literal, get_args
 from a13n_harness import ModelCapability
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.providers import BoundEnvironment
+from a13n_harness.image_formats import SUPPORTED_RASTER_IMAGE_MEDIA_TYPES
 from a13n_harness.media_types import is_text_media_type
 from pydantic_ai.messages import (
     AudioMediaType,
@@ -35,9 +36,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.infra.errors import ServiceError
+from a13n_service.providers.realtime import PROTOCOLS
 from a13n_service.resources.agents import stored
 from a13n_service.resources.agents.schemas import AgentOverride
 from a13n_service.resources.assets.tables import AssetRow
+from a13n_service.resources.models.schemas import ModelConfig
 from a13n_service.resources.models.service import resolve_model
 from a13n_service.runs import placement
 from a13n_service.runs.definitions import Definition
@@ -49,8 +52,9 @@ INLINE_TEXT_BYTES = 64 * 1024
 # Placed file names stay well inside the 255-byte limit of common filesystems.
 _NAME_BYTES = 200
 _ROOT = f"{placement.ROOT}/attachments"
+_PREPARED_RASTER_TYPES = SUPPORTED_RASTER_IMAGE_MEDIA_TYPES.difference(get_args(ImageMediaType))
 _NATIVE: Mapping[str, ModelCapability] = {
-    **dict.fromkeys(get_args(ImageMediaType), ModelCapability.IMAGE_UNDERSTANDING),
+    **dict.fromkeys(SUPPORTED_RASTER_IMAGE_MEDIA_TYPES, ModelCapability.IMAGE_UNDERSTANDING),
     **dict.fromkeys(get_args(AudioMediaType), ModelCapability.AUDIO_UNDERSTANDING),
     **dict.fromkeys(get_args(VideoMediaType), ModelCapability.VIDEO_UNDERSTANDING),
     # The one document type every provider that reads documents takes.
@@ -74,6 +78,13 @@ class Recipient:
 
     capabilities: frozenset[ModelCapability]
     primary: bool
+    prepares_images: bool
+
+    @classmethod
+    def for_model(cls, model: ModelConfig, *, primary: bool) -> "Recipient":
+        characteristics = model.characteristics
+        prepares_images = characteristics.image_input is not None and model.model_api not in PROTOCOLS
+        return cls(characteristics.capabilities, primary, prepares_images)
 
     def receives(
         self, media_type: str, size: int, *, field: str, truncatable: bool = False
@@ -82,7 +93,9 @@ class Recipient:
 
         A `truncatable` text too long to inline is inlined truncated when there is no environment to place it in.
         """
-        if _NATIVE.get(media_type) in self.capabilities:
+        if _NATIVE.get(media_type) in self.capabilities and (
+            self.prepares_images or media_type not in _PREPARED_RASTER_TYPES
+        ):
             return "native"
         if is_text_media_type(media_type) and (size <= INLINE_TEXT_BYTES or (truncatable and not self.primary)):
             return "text"
@@ -209,7 +222,7 @@ async def require_readable(
         return
     config = stored.require_effective(revision.config, overrides, revision_id=revision.definition_id)
     model = await resolve_model(session, principal, scope, config.model, authority=authority)
-    recipient = Recipient(model.config.characteristics.capabilities, primary)
+    recipient = Recipient.for_model(model.config, primary=primary)
     rows = await session.execute(
         select(AssetRow.id, AssetRow.content_type, AssetRow.size).where(
             AssetRow.workspace_id == scope.workspace_id, AssetRow.id.in_(set(fields.values()))

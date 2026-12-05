@@ -1028,7 +1028,7 @@ class CompactionCapability(AbstractCapability[AgentContext]):
             # A nested summary must receive its own meter, not reuse the outer
             # request's adapter and count/admit the same dispatch twice.
             wraps=(UsageCapability,) if self.background else (ModelContextCoordinatorCapability, UsageCapability),
-            wrapped_by=(InputCapability, HandoffCapability, ModelContextCoordinatorCapability, ImageFilterCapability)
+            wrapped_by=(InputCapability, HandoffCapability, ModelContextCoordinatorCapability)
             if self.background
             else (InputCapability, HandoffCapability),
         )
@@ -1124,7 +1124,7 @@ class CompactionCapability(AbstractCapability[AgentContext]):
             if marker.disposition == "applied":
                 request = _replace_messages(request, messages)
         request = await _restore_compacted_state(ctx, request)
-        return await _project_compaction_media(ctx, request)
+        return await _project_compaction_video(ctx, request)
 
     async def _background_history(
         self,
@@ -1160,7 +1160,13 @@ class CompactionCapability(AbstractCapability[AgentContext]):
             if cutoff <= 0:
                 return request
             prefix = ctx.messages[:cutoff]
-            projected = await _project_compaction_media(ctx, _replace_messages(request, prefix))
+            projected = await _project_compaction_video(ctx, _replace_messages(request, prefix))
+            summary_messages = projected.messages
+            for capability in ctx.capabilities.values():
+                if isinstance(capability, ImageFilterCapability):
+                    # Background evaluation calls the resolved model directly; it has no attempt hooks.
+                    summary_messages = await capability.project_for_model(summary_messages, request.model)
+                    break
             retained = _compaction_replay_prefix(
                 ctx.deps._steering.replay_requests(ctx.run_id, ctx.conversation_id),
                 prefix,
@@ -1170,7 +1176,7 @@ class CompactionCapability(AbstractCapability[AgentContext]):
                 thread_id=ctx.deps.thread_id,
                 run_id=ctx.deps.run_id,
                 messages=prefix,
-                summary_messages=projected.messages,
+                summary_messages=summary_messages,
                 retained_requests=retained,
                 model_id=request.model_id,
                 model_name=request.model.model_name,
@@ -1263,7 +1269,7 @@ class CompactionCapability(AbstractCapability[AgentContext]):
             for capability in ctx.capabilities.values():
                 if isinstance(capability, ModelContextCoordinatorCapability):
                     prepared = await capability.before_model_request(ctx, prepared)
-            prepared = await _project_compaction_media(ctx, prepared)
+            prepared = await _project_compaction_video(ctx, prepared)
         return prepared
 
     async def _compact_history(
@@ -1476,14 +1482,13 @@ async def _restore_compacted_state(ctx: RunContext[AgentContext], request: Model
     return replacement
 
 
-async def _project_compaction_media(ctx: RunContext[AgentContext], request: ModelRequestContext) -> ModelRequestContext:
+async def _project_compaction_video(ctx: RunContext[AgentContext], request: ModelRequestContext) -> ModelRequestContext:
     from a13n_harness.capabilities.video_url import VideoUrlCapability
 
-    # Media preparation is request-only. Reapply both built-in projections to
-    # rebuilt canonical history, preserving originals in continuation state.
+    # Reapply the before-hook projection after rebuilding history. Images are prepared per attempt.
     for capability in ctx.capabilities.values():
-        if isinstance(capability, ImageFilterCapability | VideoUrlCapability):
-            request = await capability.before_model_request(ctx, request)
+        if isinstance(capability, VideoUrlCapability):
+            return await capability.before_model_request(ctx, request)
     return request
 
 

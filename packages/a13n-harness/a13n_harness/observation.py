@@ -816,7 +816,7 @@ def observe_operation(
 
 
 @contextmanager
-def observe_phase(kind: Literal["prepare", "finalize", "skills.resolve"]) -> Generator[Span]:
+def observe_phase(kind: Literal["prepare", "finalize", "skills.resolve", "image.prepare"]) -> Generator[Span]:
     observation = _current_run_observation.get()
     configuration = observation._runtime.configuration if observation is not None else None
     if configuration is None or configuration.tracer_provider is None:

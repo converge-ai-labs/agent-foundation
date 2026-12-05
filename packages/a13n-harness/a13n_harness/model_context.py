@@ -313,7 +313,7 @@ class ModelContextCoordinatorCapability(AbstractCapability[AgentContext]):
     ) -> ModelRequestContext:
         from a13n_harness.capabilities.context import (
             CompactionCapability,
-            _project_compaction_media,
+            _project_compaction_video,
             _restore_compacted_state,
         )
         from a13n_harness.compaction import COMPACTION_CAPABILITY_ID
@@ -350,7 +350,7 @@ class ModelContextCoordinatorCapability(AbstractCapability[AgentContext]):
                 await ctx.emit(event)
             prepared = _replace_messages(request_context, committed)
         if restoring_compaction:
-            prepared = await _project_compaction_media(ctx, prepared)
+            prepared = await _project_compaction_video(ctx, prepared)
         return prepared
 
 

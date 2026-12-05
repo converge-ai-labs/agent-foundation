@@ -24,10 +24,18 @@ export type AttachmentPreviewPlan =
   | { kind: "media"; mediaKind: MediaKind }
   | { kind: "text"; markdown: boolean; svg: boolean };
 
-export function isRasterImageAttachment(
+// These input formats are retained as files. Do not mount a broken image
+// preview or download the bytes until the viewer asks for the original.
+const fileOnlyImages = new Set(["image/heic", "image/heif", "image/tiff"]);
+
+export function isInlineImageAttachment(
   mediaType: string | undefined,
 ): boolean {
-  return mediaKind(mediaType) === "image";
+  return (
+    mediaType !== undefined &&
+    !fileOnlyImages.has(mediaType) &&
+    mediaKind(mediaType) === "image"
+  );
 }
 
 export function classifyAttachmentPreview(input: {
@@ -36,7 +44,14 @@ export function classifyAttachmentPreview(input: {
   size?: number;
 }): AttachmentPreviewPlan {
   const { name, mediaType, size } = input;
-  if (unavailablePreview(name)) return { kind: "unsupported" };
+  if (
+    unavailablePreview(name) ||
+    (mediaType && fileOnlyImages.has(mediaType)) ||
+    ((!mediaType || mediaType === "application/octet-stream") &&
+      /\.(?:heic|heif|tiff?)$/i.test(name))
+  ) {
+    return { kind: "unsupported" };
+  }
   const doc = documentKind(name);
   if (doc) {
     if (size !== undefined && size > documentLimit)

@@ -56,7 +56,7 @@ import {
   attachmentTargetIdentity,
   type AttachmentPreviewTarget,
 } from "./attachment-preview";
-import { isRasterImageAttachment } from "./attachment-preview-policy";
+import { isInlineImageAttachment } from "./attachment-preview-policy";
 import { TransportContext, useTransport } from "../transport/context";
 import {
   ApiError,
@@ -1437,7 +1437,7 @@ export function Composer({
   }
   function showAttachment(id: string, attachment?: Schema<"ThreadAttachment">) {
     setError("");
-    if (attachment && isRasterImageAttachment(attachment.media_type)) {
+    if (attachment && isInlineImageAttachment(attachment.media_type)) {
       setDrawerPreview(null);
       setImagePreview({ kind: "retained", attachment });
       return;
@@ -1765,7 +1765,7 @@ export function Composer({
                 ),
                 preview: (id, attachment) => showAttachment(id, attachment),
                 previewLocal: (file) => {
-                  if (isRasterImageAttachment(file.type)) {
+                  if (isInlineImageAttachment(file.type)) {
                     setDrawerPreview(null);
                     setImagePreview({
                       kind: "local",
@@ -2055,7 +2055,7 @@ export function Composer({
           for (const { key, id } of selections) {
             if (isReadyAttachment(id)) {
               const meta = metadataById.get(id);
-              if (meta && isRasterImageAttachment(meta.media_type)) continue;
+              if (meta && isInlineImageAttachment(meta.media_type)) continue;
               const entry: AttachmentPreviewTarget = {
                 kind: "retained",
                 threadId,
@@ -2075,7 +2075,7 @@ export function Composer({
               if (
                 !upload ||
                 upload.status === "failed" ||
-                isRasterImageAttachment(upload.file.type)
+                isInlineImageAttachment(upload.file.type)
               )
                 continue;
               const entry: AttachmentPreviewTarget = {

@@ -18,6 +18,7 @@ from a13n_harness import (
 from a13n_harness.content import (
     ContentItem,
     ContentMetadata,
+    annotate_prompt,
     content_items,
     input_request,
     prompt_content,
@@ -26,12 +27,13 @@ from a13n_harness.content import (
 from a13n_harness.filters import ImageFilterCapability
 from a13n_harness.filters import image as image_module
 from a13n_harness.filters.image import _project_images
+from a13n_harness.image_formats import ALLOWED_RASTER_FORMATS, register_heif_opener
 from a13n_harness.models import SelfHealingModelCapability
 from a13n_harness.toolsets.file_media import AgentMediaUnderstandingProvider, MediaUnderstandingRequest
-from PIL import Image
+from PIL import ExifTags, Image, PngImagePlugin
 from pydantic_ai import Agent, BinaryContent, BinaryImage, ImageUrl, ToolReturn
 from pydantic_ai.agent.spec import AgentSpec as NativeAgentSpec
-from pydantic_ai.capabilities import Capability
+from pydantic_ai.capabilities import Capability, ModelFallback
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import (
     ModelMessage,
@@ -44,7 +46,9 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
+from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
+from pydantic_ai.profiles import ModelProfile
 
 pytestmark = pytest.mark.anyio
 
@@ -1039,9 +1043,9 @@ async def test_preparation_cache_preserves_complete_projection(policy, monkeypat
     original = image_module._prepare_binary_image
     calls = []
 
-    def prepare(item, configuration):
+    def prepare(item, configuration, types):
         calls.append(item.identifier)
-        return original(item, configuration)
+        return original(item, configuration, types)
 
     monkeypatch.setattr(image_module, "_prepare_binary_image", prepare)
     for _ in range(2):
@@ -1097,9 +1101,9 @@ async def test_preparation_cache_invalidates_changed_inputs(change, monkeypatch:
     original = image_module._prepare_binary_image
     calls = []
 
-    def prepare(item, configuration):
+    def prepare(item, configuration, types):
         calls.append(item)
-        return original(item, configuration)
+        return original(item, configuration, types)
 
     monkeypatch.setattr(image_module, "_prepare_binary_image", prepare)
     actual = _project_images(history, policy, cache)
@@ -1122,9 +1126,9 @@ async def test_preparation_cache_bounds_and_prunes_without_scan_thrashing(
     original = image_module._prepare_binary_image
     calls = []
 
-    def prepare(item, configuration):
+    def prepare(item, configuration, types):
         calls.append(item.identifier)
-        return original(item, configuration)
+        return original(item, configuration, types)
 
     monkeypatch.setattr(image_module, "_prepare_binary_image", prepare)
     _project_images(history, policy, cache)
@@ -1147,9 +1151,9 @@ async def test_preparation_cache_is_logical_run_local_across_tool_rounds(
     original = image_module._prepare_binary_image
     preparations = []
 
-    def prepare(item, configuration):
+    def prepare(item, configuration, types):
         preparations.append(item.data)
-        return original(item, configuration)
+        return original(item, configuration, types)
 
     monkeypatch.setattr(image_module, "_prepare_binary_image", prepare)
 
@@ -1200,9 +1204,9 @@ async def test_preparation_cache_survives_nested_compaction(monkeypatch: pytest.
     preparations = []
     requests = []
 
-    def prepare(item, configuration):
+    def prepare(item, configuration, types):
         preparations.append(item.data)
-        return original(item, configuration)
+        return original(item, configuration, types)
 
     monkeypatch.setattr(image_module, "_prepare_binary_image", prepare)
 
@@ -1247,9 +1251,9 @@ async def test_native_agent_preparation_cache_is_fresh_for_each_run(monkeypatch:
     original = image_module._prepare_binary_image
     calls = []
 
-    def prepare(item, configuration):
+    def prepare(item, configuration, types):
         calls.append(item.data)
-        return original(item, configuration)
+        return original(item, configuration, types)
 
     monkeypatch.setattr(image_module, "_prepare_binary_image", prepare)
     native = BinaryImage(_png((12, 12)), media_type="image/png")
@@ -1267,3 +1271,331 @@ async def test_native_agent_preparation_cache_is_fresh_for_each_run(monkeypatch:
     for count in (1, 2):
         assert (await agent.run([native])).output == "done"
         assert len(calls) == count
+
+
+def _raster_bytes(format_name: str, *, frames: int = 1) -> bytes:
+    register_heif_opener()
+    output = io.BytesIO()
+    with Image.new("RGB", (24, 30), "red") as image, Image.new("RGB", (24, 30), "blue") as frame:
+        options = {"save_all": True, "append_images": [frame]} if frames > 1 else {}
+        image.save(output, format=format_name, **options)
+    return output.getvalue()
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("sticky", [False, True])
+async def test_fallback_image_projection_uses_each_candidate_profile(streaming: bool, sticky: bool) -> None:
+    sources = [
+        BinaryImage(
+            _raster_bytes(format_name),
+            media_type=media_type,
+            identifier=f"asset-{format_name}",
+            vendor_metadata={"detail": "low"},
+        )
+        for format_name, media_type in (
+            ("AVIF", "image/avif"),
+            ("HEIF", "image/heic"),
+            ("BMP", "image/bmp"),
+            ("TIFF", "image/tiff"),
+        )
+    ]
+    request = annotate_prompt(
+        ModelRequest(parts=[UserPromptPart(sources)]),
+        0,
+        [ContentItem(image, ContentMetadata(source_id=image.identifier, display=False)) for image in sources],
+    )
+    history = [request, ModelResponse(parts=[TextPart("previous")])]
+    requests: list[tuple[str, list[ModelMessage]]] = []
+
+    def primary(messages, info):
+        requests.append(("primary", messages))
+        raise ModelHTTPError(503, "primary", "temporarily unavailable")
+
+    def secondary(messages, info):
+        requests.append(("secondary", messages))
+        return ModelResponse(parts=[TextPart("done")])
+
+    async def primary_stream(messages, info):
+        primary(messages, info)
+        yield "unreachable"  # pragma: no cover
+
+    async def secondary_stream(messages, info):
+        secondary(messages, info)
+        yield "done"
+
+    fallback = FunctionModel(
+        secondary,
+        stream_function=secondary_stream,
+        model_name="secondary",
+        profile=ModelProfile(supported_image_media_types=frozenset({"image/png", "image/avif"})),
+    )
+    agent = Agent(
+        FunctionModel(
+            primary,
+            stream_function=primary_stream,
+            model_name="primary",
+            profile=ModelProfile(supported_image_media_types=frozenset({"image/png", "image/jpeg"})),
+        ),
+        capabilities=[ImageFilterCapability(), ModelFallback(fallback, sticky=sticky)],
+    )
+
+    async def run(message, previous):
+        if streaming:
+            async with agent.run_stream(message, message_history=previous) as result:
+                assert await result.get_output() == "done"
+                return result.all_messages()
+        result = await agent.run(message, message_history=previous)
+        assert result.output == "done"
+        return result.all_messages()
+
+    retained = await run("inspect", history)
+    retained = await run("inspect again", retained)
+    assert [name for name, _ in requests] == (
+        ["primary", "secondary", "secondary"] if sticky else ["primary", "secondary", "primary", "secondary"]
+    )
+    for name, messages in requests:
+        expected = (
+            ["image/jpeg", "image/jpeg", "image/png", "image/png"]
+            if name == "primary"
+            else ["image/avif", "image/png", "image/png", "image/png"]
+        )
+        assert [item.media_type for item in _images(messages)] == expected
+        for source, projected, annotated in zip(
+            sources, _images(messages), prompt_content(messages[0], 0), strict=True
+        ):
+            assert isinstance(projected, BinaryImage) and projected is not source
+            assert projected.identifier == source.identifier
+            assert projected.vendor_metadata == source.vendor_metadata
+            assert annotated.metadata.source_id == source.identifier and annotated.metadata.display is False
+            with Image.open(io.BytesIO(projected.data), formats=ALLOWED_RASTER_FORMATS) as decoded:
+                assert raster_media_type_for_test(decoded.format) == projected.media_type
+        if name == "secondary":
+            assert _images(messages)[0].data == sources[0].data
+    assert _images(retained) == sources and _images(history) == sources
+    assert list(prompt_content(retained[0], 0)) == list(prompt_content(request, 0))
+
+
+def raster_media_type_for_test(format_name: str | None) -> str:
+    return {"AVIF": "image/avif", "JPEG": "image/jpeg", "PNG": "image/png"}[format_name]
+
+
+def test_only_png_compression_downscales_and_never_uses_the_jpeg_encoder(monkeypatch: pytest.MonkeyPatch) -> None:
+    with Image.effect_noise((240, 120), 55) as image:
+        output = io.BytesIO()
+        image.save(output, format="PNG")
+    item = BinaryImage(output.getvalue(), media_type="image/png")
+    original = image_module._encode_segment
+    encoders = []
+
+    def encode(image, target, quality):
+        encoders.append(target)
+        return original(image, target, quality)
+
+    monkeypatch.setattr(image_module, "_encode_segment", encode)
+    prepared = image_module._prepare_binary_image(
+        item, ImageInputPolicy(max_image_bytes=4096), frozenset({"image/png"})
+    )
+    (result,) = prepared
+    assert isinstance(result, BinaryImage)
+    assert len(result.base64) <= 4096
+    assert set(encoders) == {"image/png"}
+    assert result.identifier == BinaryImage(result.data, media_type="image/png").identifier != item.identifier
+    with Image.open(io.BytesIO(result.data)) as resized:
+        assert resized.format == "PNG" and resized.width < 240
+        assert abs(resized.width / resized.height - 2) < 0.06
+
+
+@pytest.mark.parametrize("orient", [False, True], ids=["oversized", "exif-transpose"])
+def test_jpeg_stays_jpeg_when_both_formats_are_supported(orient: bool) -> None:
+    output = io.BytesIO()
+    exif = Image.Exif()
+    if orient:
+        exif[ExifTags.Base.Orientation] = 6
+    with Image.new("RGB", (240, 120), "red") as source:
+        source.save(output, format="JPEG", exif=exif)
+    item = BinaryImage(output.getvalue(), media_type="image/jpeg")
+    policy = ImageInputPolicy(max_image_dimension=0 if orient else 120)
+    (result,) = image_module._prepare_binary_image(item, policy, frozenset({"image/jpeg", "image/png"}))
+    assert isinstance(result, BinaryImage) and result.media_type == "image/jpeg" and result.data != item.data
+    with Image.open(io.BytesIO(result.data)) as image:
+        assert image.format == "JPEG"
+        assert image.size == ((120, 240) if orient else (120, 60))
+        assert not image.getexif()
+
+
+@pytest.mark.parametrize("supports_jpeg", [False, True], ids=["png-only", "both-formats"])
+@pytest.mark.parametrize("split", [False, True], ids=["whole-image", "split-segments"])
+def test_png_byte_compression_uses_jpeg_when_available(supports_jpeg: bool, split: bool) -> None:
+    output = io.BytesIO()
+    with Image.new("L", (240, 120 if split else 60), 255) as source:
+        with Image.effect_noise((240, 60), 20) as noise:
+            source.paste(noise, (0, 0))
+        source.save(output, format="PNG")
+    item = BinaryImage(output.getvalue(), media_type="image/png", identifier="noise")
+    policy = ImageInputPolicy(image_split_max_height=60, image_split_overlap=0, max_image_bytes=8000)
+    media_types = frozenset({"image/jpeg", "image/png"} if supports_jpeg else {"image/png"})
+    images = image_module._prepare_binary_image(item, policy, media_types)
+    assert len(images) == (2 if split else 1)
+    for index, image in enumerate(images):
+        assert isinstance(image, BinaryImage) and len(image.base64) <= policy.max_image_bytes
+        expected = "JPEG" if index == 0 and supports_jpeg else "PNG"
+        assert image.media_type == f"image/{expected.lower()}"
+        assert image.identifier == (f"noise-segment-{index + 1}" if split else "noise")
+        with Image.open(io.BytesIO(image.data)) as decoded:
+            assert decoded.format == expected
+            if supports_jpeg or index > 0:
+                assert decoded.size == (240, 60)
+            else:
+                assert decoded.width < 240
+
+
+def test_png_conversion_falls_back_to_jpeg_if_png_encoding_does_not_fit() -> None:
+    output = io.BytesIO()
+    with Image.effect_noise((240, 60), 20) as image:
+        image.save(output, format="WEBP", lossless=False, quality=25)
+    item = BinaryImage(output.getvalue(), media_type="image/webp")
+    policy = ImageInputPolicy(max_image_bytes=8000)
+    assert len(item.base64) <= policy.max_image_bytes
+    (result,) = image_module._prepare_binary_image(item, policy, frozenset({"image/jpeg", "image/png"}))
+    assert isinstance(result, BinaryImage) and result.media_type == "image/jpeg"
+    assert len(result.base64) <= policy.max_image_bytes
+    with Image.open(io.BytesIO(result.data)) as prepared:
+        assert prepared.size == (240, 60)
+
+
+def test_only_jpeg_profile_splits_to_ordered_jpeg_segments() -> None:
+    image = BinaryImage(_png((18, 100), mode="RGBA", color=(255, 0, 0, 0)), media_type="image/png", identifier="tall")
+    prepared = image_module._prepare_binary_image(
+        image, ImageInputPolicy(image_split_max_height=45, image_split_overlap=5), frozenset({"image/jpeg"})
+    )
+    dimensions = []
+    for idx, item in enumerate(prepared, start=1):
+        assert isinstance(item, BinaryImage) and item.media_type == "image/jpeg"
+        assert item.identifier == f"tall-segment-{idx}"
+        with Image.open(io.BytesIO(item.data)) as segment:
+            assert segment.format == "JPEG" and segment.getpixel((0, 0)) == (255, 255, 255)
+            dimensions.append(segment.size)
+    assert dimensions == [(18, 45), (18, 45), (18, 20)]
+
+
+@pytest.mark.parametrize("format_name,media_type", [("PNG", "image/png"), ("TIFF", "image/tiff")])
+def test_reencode_normalizes_exif_orientation_and_strips_source_metadata(format_name, media_type) -> None:
+    output = io.BytesIO()
+    exif = Image.Exif()
+    exif[ExifTags.Base.Orientation] = 6
+    exif[ExifTags.Base.Artist] = "Private camera name"
+    png_info = PngImagePlugin.PngInfo()
+    png_info.add_text("Description", "Private note")
+    with Image.new("RGB", (32, 16), "red") as source:
+        source.paste("blue", (16, 0, 32, 16))
+        source.save(output, format=format_name, exif=exif, pnginfo=png_info)
+    item = BinaryImage(output.getvalue(), media_type=media_type)
+    (result,) = image_module._prepare_binary_image(item, ImageInputPolicy(), frozenset({"image/png", media_type}))
+    assert isinstance(result, BinaryImage) and result.media_type == "image/png"
+    with Image.open(io.BytesIO(result.data)) as transformed:
+        assert transformed.format == "PNG" and transformed.size == (16, 32)
+        assert transformed.getpixel((0, 0)) == (255, 0, 0) and transformed.getpixel((0, 31)) == (0, 0, 255)
+        assert not transformed.getexif() and "Description" not in transformed.info
+
+
+@pytest.mark.parametrize(
+    "format_name,media_type",
+    [
+        ("TIFF", "image/tiff"),
+        ("HEIF", "image/heif"),
+        ("GIF", "image/gif"),
+        ("WEBP", "image/webp"),
+        ("MPO", "image/jpeg"),
+    ],
+)
+def test_unsupported_multiframe_raster_is_never_flattened(format_name, media_type) -> None:
+    image = BinaryImage(_raster_bytes(format_name, frames=2), media_type=media_type)
+    configuration = ImageInputPolicy(image_split_max_height=20, image_split_overlap=5)
+    (result,) = image_module._prepare_binary_image(image, configuration, frozenset({"image/png"}))
+    assert result is image
+    with Image.open(io.BytesIO(result.data), formats=ALLOWED_RASTER_FORMATS) as decoded:
+        assert decoded.format == format_name and decoded.n_frames == 2
+    assert image_module._prepare_binary_image(
+        image, configuration.model_copy(update={"max_image_dimension": 8}), frozenset({"image/png"})
+    ) == [image_module._REMOVED_LIMIT]
+
+
+@pytest.mark.parametrize(
+    "format_name,media_type", [("TIFF", "image/tiff"), ("HEIF", "image/heic"), ("MPO", "image/jpeg")]
+)
+def test_larger_second_raster_frame_must_fit_the_image_policy(format_name, media_type, monkeypatch) -> None:
+    register_heif_opener()
+    output = io.BytesIO()
+    with Image.new("RGB", (16, 16), "red") as first, Image.new("RGB", (64, 32), "blue") as second:
+        first.save(output, format=format_name, save_all=True, append_images=[second])
+    item = BinaryImage(output.getvalue(), media_type=media_type)
+    types = frozenset({media_type})
+    configuration = ImageInputPolicy(max_image_dimension=64)
+    assert image_module._prepare_binary_image(item, configuration, types) == [item]
+    assert image_module._prepare_binary_image(
+        item, configuration.model_copy(update={"max_image_dimension": 32}), types
+    ) == [image_module._REMOVED_LIMIT]
+    monkeypatch.setattr(image_module, "_MAX_PROCESSING_PIXELS", 1024)
+    assert image_module._prepare_binary_image(item, configuration, types) == [image_module._REMOVED_LIMIT]
+
+
+def test_heif_timed_track_with_one_still_item_is_not_flattened() -> None:
+    # Generated with libheif 1.23.7: one 64x64 primary still item and two timed picture frames.
+    data = base64.b64decode(
+        "AAAAKGZ0eXBoZXZjAAAAAG1pZjFoZWljbWlhZm1zZjFpc29taGV2YwAAArltb292AAAAbG12aGQAAAAAAAAAAAAAAAAAAV+Q"
+        "AAAjKAABAAABAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        "AAAAAAAAAAAAAAACAAACRXRyYWsAAABcdGtoZAAAAAcAAAAAAAAAAAAAAAEAAAAAAAAjKAAAAAAAAAAAAAAAAAEAAAAAAQAA"
+        "AAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAQAAAAEAAAAAAAeFtZGlhAAAAIG1kaGQAAAAAAAAAAAAAAAAAAV+Q"
+        "AAAjKFXLAAAAAAAhaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAAAAAAGYbWluZgAAACRkaW5mAAAAHGRyZWYAAAAAAAAA"
+        "AQAAAAx1cmwgAAAAAQAAAVhzdGJsAAAA7HN0c2QAAAAAAAAAAQAAANxodmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAEAA"
+        "QABIAAAASAAAAAAAAAABBEhFVkMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGP//AAAAdmh2Y0MBAWAAAACQAAAAAAAe"
+        "8AD8/fj4AAAPA2AAAQAYQAEMAf//AWAAAAMAkAAAAwAAAwAeloCQYQABAClCAQEBYAAAAwCQAAADAAADAB6gIIEFllqSSmub"
+        "gIaDAgACvyAAACMoEGIAAQAHRAHBcrQiQAAAABBjY3N0AAAAAMAAAAAAAAAYc3R0cwAAAAAAAAABAAAAAgAAEZQAAAAcc3Rz"
+        "YwAAAAAAAAABAAAAAQAAAAIAAAABAAAAHHN0c3oAAAAAAAAAAAAAAAIAAAAdAAAAHwAAABRzdGNvAAAAAAAAAAEAAARPAAAA"
+        "FHZtaGQAAAABAAAAAAAAAAAAAAFCbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAAAAAAAiaWxvYwAA"
+        "AABEQAABAAEAAAAABCsAAQAAAAAAAAAcAAAAI2lpbmYAAAAAAAEAAAAVaW5mZQIAAAAAAQAAaHZjMQAAAAAOcGl0bQAAAAAA"
+        "AQAAAMJpcHJwAAAApGlwY28AAAB4aHZjQwEDcAAAAJAAAAAAAB7wAPz9+PgAAA8DYAABABhAAQwB//8DcAAAAwCQAAADAAAD"
+        "AB66AkBhAAEAK0IBAQNwAAADAJAAAAMAAAMAHqAggQWW6kkprm4CGgwIAAADAMgAAAMACEBiAAEAB0QBwXKwIkAAAAAUaXNw"
+        "ZQAAAAAAAABAAAAAQAAAABBwaXhpAAAAAAMICAgAAAAWaXBtYQAAAAAAAAABAAEDgQIDAAAAJG1kYXQAAAAYKAGvE4DlM8Cf"
+        "//B+o//bnzw+7sGtUPU+AAAARG1kYXQAAAAZKAGvH4DfpbW///NOD//ts7f/j7woERbKPAAAABsqAawEtx+A3ekUZ//+HnDy"
+        "P59/x/0vDCRVd18="
+    )
+    register_heif_opener()
+    with Image.open(io.BytesIO(data), formats=ALLOWED_RASTER_FORMATS) as decoded:
+        assert decoded.format == "HEIF" and decoded.n_frames == 1
+    item = BinaryImage(data, media_type="image/heic")
+    assert image_module._prepare_binary_image(item, ImageInputPolicy(), frozenset({"image/jpeg"})) == [item]
+
+
+def test_nonraster_never_reaches_its_decoder(monkeypatch: pytest.MonkeyPatch) -> None:
+    from PIL import EpsImagePlugin
+
+    data = _raster_bytes("EPS")
+    monkeypatch.setattr(EpsImagePlugin.EpsImageFile, "_open", lambda _: pytest.fail("EPS decoder was called"))
+    image = BinaryImage(data, media_type="image/png")
+    assert image_module._prepare_binary_image(image, ImageInputPolicy()) == [image_module._REMOVED_INVALID]
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [
+        ModelProfile(),
+        ModelProfile(supports_image_input=False, supported_image_media_types=frozenset({"image/jpeg"})),
+        None,
+    ],
+)
+async def test_unconstrained_model_keeps_original_valid_raster(profile) -> None:
+    model = FunctionModel(lambda *_: ModelResponse(parts=[TextPart("done")]), profile=profile)
+    if profile is None:
+        model = FallbackModel(model)
+    item = BinaryImage(_raster_bytes("AVIF"), media_type="image/avif")
+    history = [ModelRequest(parts=[UserPromptPart([item])])]
+    prepared = await ImageFilterCapability().project_for_model(history, model)
+    assert _images(prepared) == [item]
+    with Image.open(io.BytesIO(item.data), formats=ALLOWED_RASTER_FORMATS) as decoded:
+        assert decoded.format == "AVIF" and isinstance(decoded, Image.Image)
+
+
+def test_static_image_is_left_intact_when_no_conversion_target_is_supported() -> None:
+    item = BinaryImage(_raster_bytes("TIFF"), media_type="image/tiff")
+    assert image_module._prepare_binary_image(item, ImageInputPolicy(), frozenset({"image/webp"})) == [item]

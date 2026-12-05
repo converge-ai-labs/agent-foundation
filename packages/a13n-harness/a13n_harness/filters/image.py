@@ -3,30 +3,41 @@
 from __future__ import annotations
 
 import io
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from copy import copy, deepcopy
 from dataclasses import dataclass, replace
-from math import ceil
+from math import ceil, sqrt
 from typing import Any
 
 import anyio.to_thread
-from PIL import Image
+from PIL import ExifTags, Image, ImageOps
 from pydantic_ai import BinaryContent, BinaryImage, ImageUrl, RunContext
-from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
+from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, ModelFallback
 from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart, UserPromptPart
-from pydantic_ai.models import ModelRequestContext
+from pydantic_ai.models import Model, ModelRequestContext
 
 from a13n_harness.content import ContentItem, annotate_prompt, prompt_content
 from a13n_harness.context import AgentContext
 from a13n_harness.errors import DefinitionError
+from a13n_harness.image_formats import (
+    ALLOWED_RASTER_FORMATS,
+    SUPPORTED_RASTER_IMAGE_MEDIA_TYPES,
+    raster_frames_fit,
+    raster_is_multiframe,
+    raster_media_type,
+    register_heif_opener,
+)
 from a13n_harness.image_input import ImageInputPolicy
 from a13n_harness.model_context import ModelContextCoordinatorCapability
+from a13n_harness.observation import observe_phase
 
 IMAGE_FILTER_CAPABILITY_ID = "a13n.filter.image"
 _MAX_PROCESSING_PIXELS = 80_000_000
 _MAX_CACHE_ENTRIES = 256
 _MAX_CACHE_BYTES = 64 * 1024 * 1024
-_MEDIA_TYPES = {"PNG": "image/png", "JPEG": "image/jpeg", "GIF": "image/gif", "WEBP": "image/webp"}
+_PHOTO_FORMATS = frozenset({"image/jpeg", "image/avif", "image/heic", "image/heif"})
+_PNG_MODES = frozenset({"1", "L", "LA", "I;16", "I;16B", "I;16L", "RGB", "RGBA"})
+_EXIF_TRANSPOSE = (2, 3, 4, 5, 6, 7, 8)
 _REMOVED_INVALID = "<system-reminder>This image was removed because it is broken or corrupted.</system-reminder>"
 _REMOVED_LIMIT = (
     "<system-reminder>This image was removed because it could not be prepared within the configured image limits. "
@@ -62,24 +73,33 @@ class ImageFilterCapability(AbstractCapability[AgentContext]):
         return replacement
 
     def get_ordering(self) -> CapabilityOrdering:
-        # Run after committed context projection, but before model adapters and
-        # their exact-error recovery. Both ordinary and streaming calls use this seam.
-        return CapabilityOrdering(position="innermost", wrapped_by=(ModelContextCoordinatorCapability,))
+        return CapabilityOrdering(position="innermost", wrapped_by=(ModelContextCoordinatorCapability, ModelFallback))
 
-    async def before_model_request(
-        self,
-        ctx: RunContext[AgentContext],
-        request_context: ModelRequestContext,
+    async def prepare_model_request(
+        self, ctx: RunContext[AgentContext], request_context: ModelRequestContext
     ) -> ModelRequestContext:
-        del ctx
+        messages = await self.project_for_model(request_context.messages, request_context.model)
+        return request_context if messages is request_context.messages else replace(request_context, messages=messages)
+
+    async def project_for_model(self, messages: list[ModelMessage], model: Model) -> list[ModelMessage]:
+        """Project images for the model that will receive these messages."""
+        types = _image_format_constraint(model)
         projected = await anyio.to_thread.run_sync(
-            _project_images, request_context.messages, self.configuration, self._preparation_cache
+            _project_images, messages, self.configuration, self._preparation_cache, types
         )
-        if projected is None:
-            return request_context
-        updated = copy(request_context)
-        updated.messages = projected
-        return updated
+        return messages if projected is None else projected
+
+
+def _image_format_constraint(model: Model) -> frozenset[str] | None:
+    try:
+        profile = model.profile
+    except NotImplementedError:
+        # The legacy FallbackModel wrapper has no profile of its own.
+        return None
+    types = profile.get("supported_image_media_types")
+    if profile.get("supports_image_input") is False or types is None:
+        return None
+    return types & SUPPORTED_RASTER_IMAGE_MEDIA_TYPES
 
 
 # Metadata is reapplied from the current input, never retained in the cache.
@@ -93,7 +113,7 @@ def _image_key(item: BinaryContent) -> _ImageKey:
 class _ImagePreparationCache:
     def __init__(self, configuration: ImageInputPolicy) -> None:
         self.configuration = configuration
-        self.entries: dict[_ImageKey, tuple[list[BinaryContent | str], int]] = {}
+        self.entries: dict[tuple[_ImageKey, frozenset[str] | None], tuple[list[BinaryContent | str], int]] = {}
         self.size = 0
 
     def prune(self, messages: list[ModelMessage], configuration: ImageInputPolicy) -> None:
@@ -111,17 +131,20 @@ class _ImagePreparationCache:
             for item in (_image_content_items(part) or ())
             if isinstance(item, BinaryContent) and item.is_image
         }
-        for key in self.entries.keys() - live:
-            _, size = self.entries.pop(key)
-            self.size -= size
+        for key in list(self.entries):
+            if key[0] not in live:
+                _, size = self.entries.pop(key)
+                self.size -= size
 
-    def prepare(self, item: BinaryContent, configuration: ImageInputPolicy) -> list[BinaryContent | str]:
-        key = _image_key(item)
+    def prepare(
+        self, item: BinaryContent, configuration: ImageInputPolicy, types: frozenset[str] | None
+    ) -> list[BinaryContent | str]:
+        key = _image_key(item), types
         entry = self.entries.get(key)
         if entry is None:
             source = copy(item)
             source.vendor_metadata = None
-            prepared = _prepare_binary_image(source, configuration)
+            prepared = _prepare_binary_image(source, configuration, types)
             size = len(item.data) + sum(len(value.data) for value in prepared if isinstance(value, BinaryContent))
             # Keep live entries rather than evicting them during a forward scan:
             # histories larger than the cache must not thrash on every request.
@@ -130,6 +153,7 @@ class _ImagePreparationCache:
                 self.size += size
         else:
             prepared, _ = entry
+        _observe_conversion(item, prepared, cache_hit=entry is not None)
         result = deepcopy(prepared)
         for value in result:
             if isinstance(value, BinaryContent):
@@ -138,7 +162,10 @@ class _ImagePreparationCache:
 
 
 def _project_images(
-    messages: list[ModelMessage], configuration: ImageInputPolicy, cache: _ImagePreparationCache | None = None
+    messages: list[ModelMessage],
+    configuration: ImageInputPolicy,
+    cache: _ImagePreparationCache | None = None,
+    types: frozenset[str] | None = None,
 ) -> list[ModelMessage] | None:
     if cache is not None:
         cache.prune(messages, configuration)
@@ -166,9 +193,9 @@ def _project_images(
                     # Copy only native image envelopes/metadata; immutable bytes
                     # stay shared. Preparation and adapters cannot modify originals.
                     replacements = (
-                        cache.prepare(item, configuration)
+                        cache.prepare(item, configuration, types)
                         if cache is not None
-                        else _prepare_binary_image(deepcopy(item), configuration)
+                        else _prepare_binary_image(deepcopy(item), configuration, types)
                     )
                 else:
                     replacements = [deepcopy(item) if isinstance(item, ImageUrl) else item]
@@ -274,125 +301,213 @@ def _restore_shape(original: Any, items: list[Any]) -> Any:
     return items[0]
 
 
-def _prepare_binary_image(item: BinaryContent, configuration: ImageInputPolicy) -> list[BinaryContent | str]:
+def _prepare_binary_image(
+    item: BinaryContent, configuration: ImageInputPolicy, types: frozenset[str] | None = None
+) -> list[BinaryContent | str]:
+    register_heif_opener()
     try:
-        with Image.open(io.BytesIO(item.data)) as source:
-            source.verify()
-    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
-        return [_REMOVED_INVALID]
-    try:
-        with Image.open(io.BytesIO(item.data)) as source:
-            media_type = _MEDIA_TYPES.get(source.format or "", item.media_type)
-            animated = getattr(source, "n_frames", 1) > 1
-            split = configuration.split_large_images and source.height > configuration.image_split_max_height
-            raw_limit = (configuration.max_image_bytes // 4) * 3 if configuration.max_image_bytes else None
-            oversized = (raw_limit is not None and len(item.data) > raw_limit) or (
-                configuration.max_image_dimension > 0 and max(source.size) > configuration.max_image_dimension
-            )
-            if not animated and source.width * source.height > _MAX_PROCESSING_PIXELS:
+        with closing(Image.open(io.BytesIO(item.data), formats=ALLOWED_RASTER_FORMATS)) as source:
+            if source.width * source.height > _MAX_PROCESSING_PIXELS:
                 return [_REMOVED_LIMIT]
-            if animated:
-                if oversized:
+            source.verify()
+    except (OSError, ValueError, SyntaxError, EOFError, Image.DecompressionBombError):
+        return [_REMOVED_INVALID]
+    with ExitStack() as stack:
+        try:
+            source = stack.enter_context(closing(Image.open(io.BytesIO(item.data), formats=ALLOWED_RASTER_FORMATS)))
+            media_type = raster_media_type(source.format, item.media_type)
+            assert media_type is not None  # The decoder allowlist and media map describe the same formats.
+            animated = raster_is_multiframe(source)
+            # Pillow applies TIFF orientation while loading; HEIF may also be oriented by its decoder.
+            orientation = (
+                source.getexif().get(ExifTags.Base.Orientation)
+                if source.format == "TIFF"
+                else source.info.get("original_orientation")
+                if source.format == "HEIF"
+                else None
+            )
+            # Header verification does not check all formats' pixel data (e.g. JPEG and HEIF).
+            source.load()
+        except (OSError, ValueError, SyntaxError, EOFError, Image.DecompressionBombError):
+            return [_REMOVED_INVALID]
+        try:
+            # Some decoders can report updated dimensions after loading pixels.
+            if source.width * source.height > _MAX_PROCESSING_PIXELS:
+                return [_REMOVED_LIMIT]
+            raw_limit = (configuration.max_image_bytes // 4) * 3 if configuration.max_image_bytes else None
+            dimension = configuration.max_image_dimension
+            oversized = (raw_limit is not None and len(item.data) > raw_limit) or (0 < dimension < max(source.size))
+            if animated or (media_type == "image/gif" and not configuration.support_gif):
+                # Keep all frames. GIF exclusion is applied later, after counting.
+                if oversized or (
+                    animated
+                    and not raster_frames_fit(
+                        source, item.data, max_pixels=_MAX_PROCESSING_PIXELS, max_dimension=dimension
+                    )
+                ):
                     return [_REMOVED_LIMIT]
-                # Segmentation and JPEG encoding must not discard animation.
                 return [_replace_image(item, item.data, media_type)]
-            try:
-                # Header verification does not detect truncated JPEG pixel data.
-                # Validate static decoding before an image can consume the quota.
-                source.load()
-            except (OSError, ValueError, SyntaxError):
-                return [_REMOVED_INVALID]
+            exif = source.getexif().get(ExifTags.Base.Orientation)
+            transpose = exif in _EXIF_TRANSPOSE
+            height = source.width if exif in (5, 6, 7, 8) else source.height
+            split = configuration.split_large_images and height > configuration.image_split_max_height
+            if not (
+                split
+                or oversized
+                or transpose
+                or orientation in _EXIF_TRANSPOSE
+                or (types is not None and media_type not in types)
+            ):
+                return [_replace_image(item, item.data, media_type)]
+            target = _target_media_type(media_type, types)
+            if types is not None and target is None:
+                return [_replace_image(item, item.data, media_type)]
+
+            quality = 95 if types is None else 90
+            allow_jpeg = types is None or "image/jpeg" in types
+            if transpose:
+                ImageOps.exif_transpose(source, in_place=True)
             if split:
+                height = configuration.image_split_max_height
+                step = height - configuration.image_split_overlap
                 segments: list[BinaryContent | str] = []
-                top = 0
-                step = configuration.image_split_max_height - configuration.image_split_overlap
-                while top < source.height:
-                    bottom = min(top + configuration.image_split_max_height, source.height)
-                    with ExitStack() as stack:
-                        segment = stack.enter_context(source.crop((0, top, source.width, bottom)))
-                        if segment.mode == "CMYK":
-                            segment = stack.enter_context(segment.convert("RGB"))
-                        data = _encode_segment(segment)
-                        native = _replace_image(
-                            item, data, "image/png", identifier=f"{item.identifier}-segment-{len(segments) + 1}"
+                for top in range(0, source.height, step):
+                    bottom = min(top + height, source.height)
+                    with closing(source.crop((0, top, source.width, bottom))) as segment:
+                        kind, data = _encode_with_limits(
+                            segment, target or "image/png", allow_jpeg, raw_limit, dimension, quality
                         )
-                        segments.append(_compress_image(native, configuration, segment))
+                        identifier = f"{item.identifier}-segment-{len(segments) + 1}"
+                        segments.append(
+                            _replace_image(item, data, kind, identifier=identifier)
+                            if data is not None
+                            else _REMOVED_LIMIT
+                        )
                     if bottom == source.height:
                         break
-                    top += step
                 return segments
-            normalized = _replace_image(item, item.data, media_type)
-            if (
-                source.format in {"JPEG", "MPO"}
-                and configuration.max_image_dimension > 0
-                and max(source.size) > configuration.max_image_dimension
-            ):
-                # Pillow's JPEG thumbnail path uses decoder-level draft scaling.
-                # Reuse would change its pixels because validation already loaded them.
-                with Image.open(io.BytesIO(item.data)) as thumbnail_source:
-                    return [_compress_image(normalized, configuration, thumbnail_source)]
-            return [_compress_image(normalized, configuration, source)]
-    except (OSError, ValueError, Image.DecompressionBombError):
-        return [_REMOVED_LIMIT]
+            if oversized and allow_jpeg:
+                target = "image/jpeg"
+            elif target is None:
+                target = "image/jpeg" if media_type == "image/jpeg" else "image/png"
+            if not transpose and source.format in {"JPEG", "MPO"} and 0 < dimension < max(source.size):
+                # Keep Pillow's decoder-level thumbnail scaling for JPEG dimension limits.
+                source = stack.enter_context(closing(Image.open(io.BytesIO(item.data), formats=ALLOWED_RASTER_FORMATS)))
+                source.thumbnail((dimension, dimension), Image.Resampling.LANCZOS)
+            kind, data = _encode_with_limits(source, target, allow_jpeg, raw_limit, dimension, quality)
+            return [_replace_image(item, data, kind) if data is not None else _REMOVED_LIMIT]
+        except (OSError, ValueError, SyntaxError, EOFError, Image.DecompressionBombError):
+            return [_REMOVED_LIMIT]
 
 
-def _encode_segment(image: Image.Image) -> bytes:
-    buffer = io.BytesIO()
-    image.save(buffer, format="PNG")
-    return buffer.getvalue()
+def _target_media_type(source: str, types: frozenset[str] | None) -> str | None:
+    if types is None:
+        return None
+    if source in _PHOTO_FORMATS:
+        preferred = ("image/jpeg", "image/png")
+    else:
+        preferred = ("image/png", "image/jpeg")
+    return next((media_type for media_type in preferred if media_type in types), None)
+
+
+def _encode_with_limits(
+    source: Image.Image, target: str, allow_jpeg: bool, raw_limit: int | None, dimension: int, quality: int
+) -> tuple[str, bytes | None]:
+    if target == "image/png" and allow_jpeg:
+        # Keep a lossless conversion or segment when it fits. Try JPEG before losing resolution.
+        if not 0 < dimension < max(source.size):
+            with closing(_encoding_pixels(source, target)) as pixels:
+                data = _encode_segment(pixels, target, quality)
+            if raw_limit is None or len(data) <= raw_limit:
+                return target, data
+        target = "image/jpeg"
+    return target, _compress_image(source, target, raw_limit, dimension, quality)
 
 
 def _replace_image(
     item: BinaryContent, data: bytes, media_type: str, *, identifier: str | None = None
 ) -> BinaryContent:
-    if data == item.data and media_type == item.media_type and identifier is None:
-        return item
+    if identifier is None:
+        if data is item.data and media_type == item.media_type:
+            return item
+        # Dataclass replacement carries an explicit identifier and recomputes a derived one from the new bytes.
+        return replace(item, data=data, media_type=media_type)
     content_type = BinaryImage if isinstance(item, BinaryImage) else BinaryContent
-    return content_type(
-        data,
-        media_type=media_type,
-        identifier=identifier or item.identifier,
-        vendor_metadata=item.vendor_metadata,
-    )
+    return content_type(data, media_type=media_type, identifier=identifier, vendor_metadata=item.vendor_metadata)
 
 
-def _compress_image(item: BinaryContent, configuration: ImageInputPolicy, source: Image.Image) -> BinaryContent | str:
-    # The caller owns validated pixels. Reopening encoded bytes would decode them
-    # again whenever resizing or conversion is required.
-    raw_limit = (configuration.max_image_bytes // 4) * 3 if configuration.max_image_bytes else None
-    oversized_dimension = configuration.max_image_dimension > 0 and max(source.size) > configuration.max_image_dimension
-    oversized_bytes = raw_limit is not None and len(item.data) > raw_limit
-    if not oversized_bytes and not oversized_dimension:
-        return item
-    if source.width * source.height > _MAX_PROCESSING_PIXELS:
-        return _REMOVED_LIMIT
-    if oversized_dimension:
-        source.thumbnail(
-            (configuration.max_image_dimension, configuration.max_image_dimension), Image.Resampling.LANCZOS
-        )
-    if source.mode in ("RGBA", "LA", "PA") or (source.mode == "P" and "transparency" in source.info):
-        with source.convert("RGBA") as rgba:
-            image = Image.new("RGB", source.size, "white")
-            with rgba.getchannel("A") as alpha:
-                image.paste(rgba, mask=alpha)
+def _encoding_pixels(source: Image.Image, target: str) -> Image.Image:
+    if source.has_transparency_data:
+        if target == "image/jpeg":
+            with source.convert("RGBA") as rgba, rgba.getchannel("A") as alpha:
+                pixels = Image.new("RGB", source.size, "white")
+                pixels.paste(rgba, mask=alpha)
+        else:
+            pixels = source.convert("RGBA")
+    elif target == "image/png" and source.mode in _PNG_MODES:
+        pixels = source.copy()
     else:
-        image = source.convert("RGB")
+        pixels = source.convert("RGB")
+    pixels.info.clear()
+    return pixels
+
+
+def _encode_segment(image: Image.Image, target: str, quality: int) -> bytes:
+    buffer = io.BytesIO()
+    if target == "image/png":
+        image.save(buffer, format="PNG")
+    else:
+        image.save(buffer, format="JPEG", quality=quality, optimize=True)
+    return buffer.getvalue()
+
+
+def _compress_image(
+    source: Image.Image, target: str, raw_limit: int | None, dimension: int, quality: int
+) -> bytes | None:
+    image = _encoding_pixels(source, target)
     try:
+        if 0 < dimension < max(image.size):
+            image.thumbnail((dimension, dimension), Image.Resampling.LANCZOS)
         for resize_pass in range(6):
-            qualities = (20,) if resize_pass == 5 else (95, 85, 75, 60, 45, 30, 20)
-            for quality in qualities:
-                buffer = io.BytesIO()
-                image.save(buffer, format="JPEG", quality=quality, optimize=True)
-                data = buffer.getvalue()
+            if target == "image/png":
+                data = _encode_segment(image, target, quality)
                 if raw_limit is None or len(data) <= raw_limit:
-                    return _replace_image(item, data, "image/jpeg")
+                    return data
+                scale = min(0.85, sqrt(raw_limit / len(data)))
+            else:
+                qualities = (20,) if resize_pass == 5 else (quality, 85, 75, 60, 45, 30, 20)
+                for current_quality in qualities:
+                    data = _encode_segment(image, target, current_quality)
+                    if raw_limit is None or len(data) <= raw_limit:
+                        return data
+                scale = 0.5
+            if image.size == (1, 1):
+                return None
             if resize_pass < 5:
-                resized = image.resize((max(1, image.width // 2), max(1, image.height // 2)), Image.Resampling.LANCZOS)
+                resized = image.resize(
+                    (max(1, int(image.width * scale)), max(1, int(image.height * scale))), Image.Resampling.LANCZOS
+                )
                 image.close()
                 image = resized
-        return _REMOVED_LIMIT
+        return None
     finally:
         image.close()
+
+
+def _observe_conversion(item: BinaryContent, prepared: list[BinaryContent | str], *, cache_hit: bool) -> None:
+    images = [value for value in prepared if isinstance(value, BinaryContent)]
+    if not images or (len(images) == 1 and images[0].data is item.data and images[0].media_type == item.media_type):
+        return
+    with observe_phase("image.prepare") as span:
+        span.set_attribute("source_media_type", item.media_type)
+        target_types = sorted({image.media_type for image in images})
+        if len(target_types) == 1:
+            span.set_attribute("target_media_type", target_types[0])
+        else:
+            span.set_attribute("target_media_types", target_types)
+        span.set_attribute("source_bytes", len(item.data))
+        span.set_attribute("target_bytes", sum(len(image.data) for image in images))
+        span.set_attribute("cache_hit", cache_hit)
 
 
 __all__ = ["ImageFilterCapability", "ImageInputPolicy"]

@@ -9,6 +9,7 @@ import sys
 from io import BytesIO
 from pathlib import Path
 
+from a13n_harness.image_formats import raster_mime_for_extension
 from a13n_harness.providers.environment.direct_local.protected_files import check_local_file_read
 from PIL import Image, ImageGrab
 
@@ -33,9 +34,11 @@ def read_attachment(path: Path) -> AttachmentUpload:
         data = stream.read(MAX_IMAGE_BYTES + 1)
     if len(data) > MAX_IMAGE_BYTES:
         raise ValueError("Attachment exceeds 10 MiB.")
-    media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    media_type = (
+        raster_mime_for_extension(path.suffix) or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    )
     if media_type.startswith("image/"):
-        return image_bytes(path.name, data)
+        return image_bytes(path.name, data, media_type)
     return AttachmentUpload(path.name, data, media_type)
 
 
