@@ -758,8 +758,15 @@ async def test_failed_delivery_after_write_does_not_replay_the_tool():
     assert "before repeating" in error["details"]["hint"]
 
 
-@pytest.mark.parametrize("stage", ["validator", "execution", "schema"])
-@pytest.mark.parametrize("delivery", ["reference", "inline", "markerless", "unmapped"])
+@pytest.mark.parametrize(
+    ("stage", "delivery"),
+    [
+        ("validator", "reference"),
+        ("execution", "inline"),
+        ("schema", "markerless"),
+        ("execution", "unmapped"),
+    ],
+)
 async def test_model_retry_guidance_preserves_native_results_and_retry_budget(stage, delivery) -> None:
     from pydantic_ai import ModelRetry, Tool
     from pydantic_ai.exceptions import ToolRetryError

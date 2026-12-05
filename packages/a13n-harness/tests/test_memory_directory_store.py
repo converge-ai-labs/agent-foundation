@@ -32,19 +32,17 @@ async def _failure(call: Awaitable[object]) -> MemoryStoreError:
     return caught.value
 
 
-def test_directory_store_is_a_file_store_without_native_search(tmp_path: Path) -> None:
-    store = DirectoryFileStore(tmp_path)
+async def test_writes_are_compare_and_swap_on_content_versions(tmp_path: Path) -> None:
+    store = DirectoryFileStore(tmp_path / "memory")
     assert isinstance(store, FileStore)
     assert not isinstance(store, SearchableFileStore)
 
-
-async def test_writes_are_compare_and_swap_on_content_versions(tmp_path: Path) -> None:
-    store = DirectoryFileStore(tmp_path / "memory")
     first = await store.write("notes/tea.md", "likes tea\n", expected=None, origin=ORIGIN)
 
     assert (tmp_path / "memory/notes/tea.md").read_text() == "likes tea\n"
     assert (await store.read("notes/tea.md")).version == first
     assert await store.list() == [FileEntry(path="notes/tea.md", version=first, size=10, description="likes tea")]
+    assert await store.write("notes/tea-copy.md", "likes tea\n", expected=None, origin=ORIGIN) == first
 
     exists = await _failure(store.write("notes/tea.md", "other\n", expected=None, origin=ORIGIN))
     assert exists.code == "version_mismatch"
@@ -87,13 +85,6 @@ async def test_listing_reuses_unchanged_file_metadata_and_observes_replacement(t
     assert await store.list() == []
 
 
-async def test_identical_content_has_the_same_version(tmp_path: Path) -> None:
-    store = DirectoryFileStore(tmp_path)
-    a = await store.write("a.md", "same\n", expected=None, origin=ORIGIN)
-    b = await store.write("b.md", "same\n", expected=None, origin=ORIGIN)
-    assert a == b
-
-
 async def test_delete_checks_the_version_and_prunes_empty_directories(tmp_path: Path) -> None:
     store = DirectoryFileStore(tmp_path)
     version = await store.write("a/b/c.md", "x\n", expected=None, origin=ORIGIN)
@@ -128,22 +119,20 @@ async def test_move_is_one_rename_that_refuses_an_existing_destination(tmp_path:
     assert not (tmp_path / "inbox").exists()
 
 
-async def test_reads_of_missing_files_are_not_found(tmp_path: Path) -> None:
-    root = tmp_path / "missing-root"
-    store = DirectoryFileStore(root)
-    assert await store.list() == []
-    with pytest.raises(MemoryStoreError) as caught:
-        await store.read("absent.md")
-    assert caught.value.code == "not_found"
-    assert not root.exists()
+async def test_reads_do_not_initialize_bookkeeping_or_missing_roots(tmp_path: Path) -> None:
+    missing_root = tmp_path / "missing-root"
+    missing_store = DirectoryFileStore(missing_root)
+    assert await missing_store.list() == []
+    assert (await _failure(missing_store.read("absent.md"))).code == "not_found"
+    assert not missing_root.exists()
 
-
-async def test_reads_do_not_initialize_bookkeeping(tmp_path: Path) -> None:
-    store = DirectoryFileStore(tmp_path)
-    (tmp_path / "entry.md").write_bytes(b"entry\n")
-    assert (await store.read("entry.md")).text == "entry\n"
-    assert [entry.path for entry in await store.list()] == ["entry.md"]
-    assert not (tmp_path / ".a13n-memory").exists()
+    existing_root = tmp_path / "existing-root"
+    existing_root.mkdir()
+    (existing_root / "entry.md").write_bytes(b"entry\n")
+    existing_store = DirectoryFileStore(existing_root)
+    assert (await existing_store.read("entry.md")).text == "entry\n"
+    assert [entry.path for entry in await existing_store.list()] == ["entry.md"]
+    assert not (existing_root / ".a13n-memory").exists()
 
 
 async def test_bookkeeping_and_unreadable_files_stay_out_of_the_listing(tmp_path: Path) -> None:
@@ -338,32 +327,49 @@ async def test_purge_removes_every_file(tmp_path: Path) -> None:
     assert [entry.path for entry in await store.list()] == ["new.md"]
 
 
-@pytest.mark.parametrize("change", ["update", "delete", "move"])
-@pytest.mark.parametrize("operation", ["create", "write", "move", "delete"])
-async def test_dependency_conflicts_leave_directory_files_unchanged(
-    tmp_path: Path, change: str, operation: str
-) -> None:
-    store, other = DirectoryFileStore(tmp_path), DirectoryFileStore(tmp_path)
-    source = await store.write("source.md", "v1", expected=None, origin=ORIGIN)
-    target = await store.write("target.md", "target", expected=None, origin=ORIGIN)
-    if change == "update":
-        await other.write("source.md", "v2", expected=source, origin=ORIGIN)
-    elif change == "delete":
-        await other.delete("source.md", expected=source, origin=ORIGIN)
-    else:
-        await other.move("source.md", "renamed.md", expected=source, origin=ORIGIN)
-    before = await store.list()
-    dependencies = {"source.md": source}
-    calls = {
-        "create": lambda: store.write("derived.md", "stale", expected=None, origin=ORIGIN, dependencies=dependencies),
-        "write": lambda: store.write("target.md", "stale", expected=target, origin=ORIGIN, dependencies=dependencies),
-        "move": lambda: store.move(
-            "target.md", "derived.md", expected=target, origin=ORIGIN, dependencies=dependencies
-        ),
-        "delete": lambda: store.delete("target.md", expected=target, origin=ORIGIN, dependencies=dependencies),
-    }
-    assert (await _failure(calls[operation]())).code == "read_conflict"
-    assert await store.list() == before
+async def test_dependency_conflicts_leave_directory_files_unchanged(tmp_path: Path) -> None:
+    async def run_case(change: str) -> None:
+        root = tmp_path / change
+        store, other = DirectoryFileStore(root), DirectoryFileStore(root)
+        source = await store.write("source.md", "v1", expected=None, origin=ORIGIN)
+        target = await store.write("target.md", "target", expected=None, origin=ORIGIN)
+        if change == "update":
+            await other.write("source.md", "v2", expected=source, origin=ORIGIN)
+        elif change == "delete":
+            await other.delete("source.md", expected=source, origin=ORIGIN)
+        else:
+            await other.move("source.md", "renamed.md", expected=source, origin=ORIGIN)
+        before = await store.list()
+        dependencies = {"source.md": source}
+        calls = {
+            "create": lambda: store.write(
+                "derived.md", "stale", expected=None, origin=ORIGIN, dependencies=dependencies
+            ),
+            "write": lambda: store.write(
+                "target.md", "stale", expected=target, origin=ORIGIN, dependencies=dependencies
+            ),
+            "move": lambda: store.move(
+                "target.md", "derived.md", expected=target, origin=ORIGIN, dependencies=dependencies
+            ),
+            "delete": lambda: store.delete("target.md", expected=target, origin=ORIGIN, dependencies=dependencies),
+        }
+        for operation, invoke in calls.items():
+            assert (await _failure(invoke())).code == "read_conflict", (change, operation)
+            assert await store.list() == before, (change, operation)
+
+    for change in ("update", "delete", "move"):
+        await run_case(change)
+
+    unrelated_root = tmp_path / "unrelated"
+    store = DirectoryFileStore(unrelated_root)
+    source = await store.write("source.md", "source", expected=None, origin=ORIGIN)
+    await store.write("unrelated.md", "other", expected=None, origin=ORIGIN)
+    dependencies = {"source.md": source, "missing.md": None}
+    await store.write("derived.md", "derived", expected=None, origin=ORIGIN, dependencies=dependencies)
+    await store.write("missing.md", "created", expected=None, origin=ORIGIN)
+    assert (
+        await _failure(store.write("refused.md", "stale", expected=None, origin=ORIGIN, dependencies=dependencies))
+    ).code == "read_conflict"
 
 
 async def test_directory_dependency_checks_and_mutation_share_the_lock(tmp_path: Path) -> None:
@@ -381,19 +387,6 @@ async def test_directory_dependency_checks_and_mutation_share_the_lock(tmp_path:
     assert sum(isinstance(outcome, str) for outcome in outcomes) == 1
     errors = [outcome for outcome in outcomes if isinstance(outcome, MemoryStoreError)]
     assert len(errors) == 1 and errors[0].code == "read_conflict"
-
-
-async def test_directory_dependencies_allow_unrelated_changes_and_check_absence(tmp_path: Path) -> None:
-    store = DirectoryFileStore(tmp_path)
-    source = await store.write("source.md", "source", expected=None, origin=ORIGIN)
-    await store.write("unrelated.md", "other", expected=None, origin=ORIGIN)
-    dependencies = {"source.md": source, "missing.md": None}
-    await store.write("derived.md", "derived", expected=None, origin=ORIGIN, dependencies=dependencies)
-    await store.write("missing.md", "created", expected=None, origin=ORIGIN)
-    refused = await _failure(
-        store.write("refused.md", "stale", expected=None, origin=ORIGIN, dependencies=dependencies)
-    )
-    assert refused.code == "read_conflict"
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows NTFS junctions")
@@ -415,12 +408,12 @@ async def test_windows_junction_is_ignored_by_memory_listing_and_purge(tmp_path:
     assert payload.read_bytes() == b"preserved"
 
 
-@pytest.mark.parametrize("path", ["C:/note.md", "normal/name:stream", "NUL.txt"])
-async def test_windows_memory_rejects_drive_device_and_stream_names(tmp_path, monkeypatch, path):
+async def test_windows_memory_rejects_drive_device_and_stream_names(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
     from a13n_harness.providers.memory import directory
 
     monkeypatch.setattr(directory, "os", SimpleNamespace(name="nt"))
     store = DirectoryFileStore(tmp_path)
-    assert (await _failure(store.read(path))).code == "invalid_path"
+    for path in ("C:/note.md", "normal/name:stream", "NUL.txt"):
+        assert (await _failure(store.read(path))).code == "invalid_path"

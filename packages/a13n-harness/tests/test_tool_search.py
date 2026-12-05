@@ -1347,52 +1347,58 @@ async def test_build_plan_survives_model_recovery_without_replaying_completed_ta
     assert requests == 3
 
 
-@pytest.mark.parametrize("codeact", [False, True])
-@pytest.mark.parametrize("mode", ["deny", "ask"])
-async def test_proxy_target_permission_gate_precedes_business_dispatch(codeact: bool, mode: str) -> None:
+async def test_proxy_target_permission_gate_precedes_business_dispatch() -> None:
     from a13n_harness.tools import ToolPermissions, ToolPermissionsCapability
 
-    effects = []
+    async def run_case(codeact: bool, mode: str) -> None:
+        effects = []
 
-    def forbidden() -> str:
-        effects.append(True)
-        return "not allowed"
+        def forbidden() -> str:
+            effects.append(True)
+            return "not allowed"
 
-    capabilities = (
-        _group(forbidden),
-        ToolPermissionsCapability(ToolPermissions(default="allow", rules={"tool/native/forbidden": mode})),
-    )
-    call = ("call_tool", {"group": "crm", "tool": "forbidden", "arguments": {}})
-    if codeact:
-        capabilities += (CodeActCapability(),)
-        call = ("run_code", {"code": "await call_tool(group='crm', tool='forbidden', arguments={})"})
-    result, _ = await _run(capabilities, [call])
-    assert result.status == ("suspended" if mode == "ask" and not codeact else "completed")
-    assert not effects
+        capabilities = (
+            _group(forbidden),
+            ToolPermissionsCapability(ToolPermissions(default="allow", rules={"tool/native/forbidden": mode})),
+        )
+        call = ("call_tool", {"group": "crm", "tool": "forbidden", "arguments": {}})
+        if codeact:
+            capabilities += (CodeActCapability(),)
+            call = ("run_code", {"code": "await call_tool(group='crm', tool='forbidden', arguments={})"})
+        result, _ = await _run(capabilities, [call])
+        assert result.status == ("suspended" if mode == "ask" and not codeact else "completed")
+        assert not effects
+
+    for codeact in (False, True):
+        for mode in ("deny", "ask"):
+            await run_case(codeact, mode)
 
 
-@pytest.mark.parametrize("codeact", [False, True])
-@pytest.mark.parametrize("mode", ["allow", "inherit"])
-async def test_proxy_and_codeact_use_capability_approval_override(codeact: bool, mode: str) -> None:
+async def test_proxy_and_codeact_use_capability_approval_override() -> None:
     from a13n_harness.tools import ToolPermissions, ToolPermissionsCapability
 
-    effects = []
+    async def run_case(codeact: bool, mode: str) -> None:
+        effects = []
 
-    def change(ctx: RunContext[AgentContext]) -> str:
-        effects.append(ctx.deps.tool_approval.approved)
-        return "changed"
+        def change(ctx: RunContext[AgentContext]) -> str:
+            effects.append(ctx.deps.tool_approval.approved)
+            return "changed"
 
-    capabilities = (
-        _group(Tool(change, requires_approval=True)),
-        ToolPermissionsCapability(ToolPermissions(rules={"tool/native/change": mode})),
-    )
-    call = ("call_tool", {"group": "crm", "tool": "change", "arguments": {}})
-    if codeact:
-        capabilities += (CodeActCapability(),)
-        call = ("run_code", {"code": "await call_tool(group='crm', tool='change', arguments={})"})
-    result, _ = await _run(capabilities, [call])
-    assert result.status == ("suspended" if mode == "inherit" and not codeact else "completed")
-    assert effects == ([False] if mode == "allow" else [])
+        capabilities = (
+            _group(Tool(change, requires_approval=True)),
+            ToolPermissionsCapability(ToolPermissions(rules={"tool/native/change": mode})),
+        )
+        call = ("call_tool", {"group": "crm", "tool": "change", "arguments": {}})
+        if codeact:
+            capabilities += (CodeActCapability(),)
+            call = ("run_code", {"code": "await call_tool(group='crm', tool='change', arguments={})"})
+        result, _ = await _run(capabilities, [call])
+        assert result.status == ("suspended" if mode == "inherit" and not codeact else "completed")
+        assert effects == ([False] if mode == "allow" else [])
+
+    for codeact in (False, True):
+        for mode in ("allow", "inherit"):
+            await run_case(codeact, mode)
 
 
 @pytest.mark.parametrize("resolution", ["approve", "deny", "permission-deny"])
@@ -1444,61 +1450,62 @@ async def test_discovered_codeact_tool_preserves_permissions_and_inline_approval
     assert returns[-1].outcome == ("success" if resolution == "approve" else "failed")
 
 
-@pytest.mark.parametrize(
-    "value",
-    [
+def test_search_configuration_rejects_inapplicable_settings() -> None:
+    from a13n_harness.tools.tool_search import ToolSearchConfig
+    from pydantic import TypeAdapter, ValidationError
+
+    adapter = TypeAdapter(ToolSearchConfig)
+    for value in (
         {"mode": "native", "max_results": 5},
         {"mode": "native", "search_name": "search"},
         {"mode": "proxy", "strategy": "bm25"},
         {"mode": "native", "strategy": "keywords"},
         {"mode": "unknown"},
         {"mode": "proxy", "max_results": True},
-    ],
-)
-def test_search_configuration_rejects_inapplicable_settings(value) -> None:
-    from a13n_harness.tools.tool_search import ToolSearchConfig
-    from pydantic import TypeAdapter, ValidationError
-
-    with pytest.raises(ValidationError):
-        TypeAdapter(ToolSearchConfig).validate_python(value)
+    ):
+        with pytest.raises(ValidationError):
+            adapter.validate_python(value)
 
 
-@pytest.mark.parametrize("detail", ["summary", "full"])
-async def test_list_pages_enumerate_every_tool_without_expanding_model_schema(detail: str) -> None:
-    effects = []
+async def test_list_pages_enumerate_every_tool_without_expanding_model_schema() -> None:
+    async def run_case(detail: str) -> None:
+        effects = []
 
-    def lookup(value: int) -> int:
-        effects.append(value)
-        return value
+        def lookup(value: int) -> int:
+            effects.append(value)
+            return value
 
-    definitions = []
+        definitions = []
 
-    def inspect(step: int, info: AgentInfo) -> None:
-        # Compare model-facing definitions, excluding private dispatch bindings.
-        definitions.append([replace(tool, metadata=None) for tool in info.function_tools])
-        assert {tool.name for tool in info.function_tools} == {
-            "discover_tools",
-            "describe_tool",
-            "call_tool",
-            "list_tools",
-            "list_tool_groups",
-        }
+        def inspect(step: int, info: AgentInfo) -> None:
+            # Compare model-facing definitions, excluding private dispatch bindings.
+            definitions.append([replace(tool, metadata=None) for tool in info.function_tools])
+            assert {tool.name for tool in info.function_tools} == {
+                "discover_tools",
+                "describe_tool",
+                "call_tool",
+                "list_tools",
+                "list_tool_groups",
+            }
 
-    tools = [Tool(lookup, name=f"lookup_{index:02}") for index in range(23)]
-    result, returns = await _run(
-        (_group(*tools, config=ProxyToolSearchConfig(max_results=5)),),
-        [("list_tools", {"detail": detail, "offset": offset}) for offset in range(0, 23, 5)]
-        + [("call_tool", {"group": "crm", "tool": "lookup_22", "arguments": {"value": 42}})],
-        inspect=inspect,
-    )
-    assert result.output_or_raise() == "done"
-    assert all(page.content["total"] == 23 for page in returns[:-1])
-    assert [page.content["next_offset"] for page in returns[:-1]] == [5, 10, 15, 20, None]
-    entries = [entry for page in returns[:-1] for entry in page.content["tools"]]
-    assert [entry["tool"] for entry in entries] == [f"lookup_{index:02}" for index in range(23)]
-    assert all(("parameters_json_schema" in entry) == (detail == "full") for entry in entries)
-    assert all(current == definitions[0] for current in definitions)
-    assert effects == [42]
+        tools = [Tool(lookup, name=f"lookup_{index:02}") for index in range(23)]
+        result, returns = await _run(
+            (_group(*tools, config=ProxyToolSearchConfig(max_results=5)),),
+            [("list_tools", {"detail": detail, "offset": offset}) for offset in range(0, 23, 5)]
+            + [("call_tool", {"group": "crm", "tool": "lookup_22", "arguments": {"value": 42}})],
+            inspect=inspect,
+        )
+        assert result.output_or_raise() == "done"
+        assert all(page.content["total"] == 23 for page in returns[:-1])
+        assert [page.content["next_offset"] for page in returns[:-1]] == [5, 10, 15, 20, None]
+        entries = [entry for page in returns[:-1] for entry in page.content["tools"]]
+        assert [entry["tool"] for entry in entries] == [f"lookup_{index:02}" for index in range(23)]
+        assert all(("parameters_json_schema" in entry) == (detail == "full") for entry in entries)
+        assert all(current == definitions[0] for current in definitions)
+        assert effects == [42]
+
+    for detail in ("summary", "full"):
+        await run_case(detail)
 
 
 async def test_proxy_schemas_stay_identical_across_different_group_inventories() -> None:
@@ -1818,8 +1825,7 @@ async def test_disjoint_proxy_surfaces_keep_all_controls_and_guidance_scoped(use
     assert effects == ["crm", "github"]
 
 
-@pytest.mark.parametrize("control", ["discover_tools", "list_tools", "describe_tool", "call_tool"])
-async def test_proxy_controls_cannot_target_another_surface_group(control: str) -> None:
+async def test_proxy_controls_cannot_target_another_surface_group() -> None:
     effects = []
 
     def customer() -> str:
@@ -1829,22 +1835,21 @@ async def test_proxy_controls_cannot_target_another_surface_group(control: str) 
         effects.append("write")
         return "pull request"
 
-    arguments: dict[str, Any] = {"group": "github"}
-    if control == "discover_tools":
-        arguments["query"] = ""
-    if control in {"describe_tool", "call_tool"}:
-        arguments["tool"] = "pull_request"
-    if control == "call_tool":
-        arguments["arguments"] = {}
-    result, returns = await _run((_group(customer), _connector_surface(pull_request)), [(control, arguments)])
+    calls = [
+        ("discover_tools", {"group": "github", "query": ""}),
+        ("list_tools", {"group": "github"}),
+        ("describe_tool", {"group": "github", "tool": "pull_request"}),
+        ("call_tool", {"group": "github", "tool": "pull_request", "arguments": {}}),
+    ]
+    result, returns = await _run((_group(customer), _connector_surface(pull_request)), calls)
     assert result.output_or_raise() == "done"
     assert not effects
-    assert len(returns) == 1
-    retry = returns[0]
-    assert retry.outcome == "retried"
-    assert retry.tool_name == control
-    assert "pull_request" not in str(retry.content)
-    assert "GitHub operations" not in str(retry.content)
+    assert len(returns) == 4
+    for (control, _), retry in zip(calls, returns, strict=True):
+        assert retry.outcome == "retried"
+        assert retry.tool_name == control
+        assert "pull_request" not in str(retry.content)
+        assert "GitHub operations" not in str(retry.content)
 
 
 async def test_codeact_uses_the_selected_proxy_controls_native_forwarder() -> None:
@@ -1907,58 +1912,64 @@ async def test_overlapping_surface_groups_fail_instead_of_sharing_members() -> N
     assert returns == []
 
 
-@pytest.mark.parametrize("binding_change", ["drop", "rename"])
-async def test_scoped_proxy_surface_cannot_disappear_or_change_identity_during_run_binding(
-    monkeypatch, binding_change: str
-) -> None:
+async def test_scoped_proxy_surface_cannot_disappear_or_change_identity_during_run_binding(monkeypatch) -> None:
     from a13n_harness.capabilities.tool_search import _ToolSearchSurfaceCapability
     from a13n_harness.errors import DefinitionError
-
-    async def bind(self, ctx):
-        if self.id != "test.connector-tools":
-            return self
-        return Capability() if binding_change == "drop" else replace(self, id="test.unrecorded-surface")
-
-    monkeypatch.setattr(_ToolSearchSurfaceCapability, "for_run", bind)
 
     def pull_request() -> str:
         return "pull request"
 
-    with pytest.raises(DefinitionError) as error:
-        await _run((_connector_surface(pull_request),), [("list_connector_groups", {})])
-    assert error.value.code == "capability_scope_invalid"
+    for binding_change in ("drop", "rename"):
+
+        async def bind(self, ctx, *, binding_change=binding_change):
+            if self.id != "test.connector-tools":
+                return self
+            return Capability() if binding_change == "drop" else replace(self, id="test.unrecorded-surface")
+
+        monkeypatch.setattr(_ToolSearchSurfaceCapability, "for_run", bind)
+        with pytest.raises(DefinitionError) as error:
+            await _run((_connector_surface(pull_request),), [("list_connector_groups", {})])
+        assert error.value.code == "capability_scope_invalid"
 
 
-@pytest.mark.parametrize("stage", ["validator", "execution"])
-@pytest.mark.parametrize("page", [None, "files"])
-async def test_proxy_retry_guidance_names_target_page_exactly_once(stage, page) -> None:
+async def test_proxy_retry_guidance_names_target_page_exactly_once() -> None:
     from pydantic_ai import ModelRetry
 
-    def validate(ctx, value: int):
-        if stage == "validator":
-            raise ModelRetry("Use another value")
+    for stage in ("validator", "execution"):
+        for page in (None, "files"):
 
-    def lookup(value: int):
-        raise ModelRetry("Use another value")
+            def validate(ctx, value: int, *, stage=stage):
+                if stage == "validator":
+                    raise ModelRetry("Use another value")
 
-    result, returns = await _run(
-        (
-            _group(
-                Tool(lookup, args_validator=validate, max_retries=1, metadata={"a13n.guidance": page} if page else {})
-            ),
-        ),
-        [("call_tool", {"group": "crm", "tool": "lookup", "arguments": {"value": 1}})],
-        bindings=RunBindings.embedded(instruction_reference_root="/release-guidance"),
-    )
-    assert result.output_or_raise() == "done"
-    part = returns[0]
-    assert part.outcome == "retried"
-    assert part.tool_name == "call_tool" and part.tool_call_id == "call-0"
-    expected = "Use another value"
-    if page:
-        expected += "\nGuidance: `/release-guidance/harness/files.md`. Read with view before deciding whether to retry."
-    assert part.content == expected
-    assert part.retry.attempt == 1 and part.retry.max_retries == 1
+            def lookup(value: int):
+                raise ModelRetry("Use another value")
+
+            result, returns = await _run(
+                (
+                    _group(
+                        Tool(
+                            lookup,
+                            args_validator=validate,
+                            max_retries=1,
+                            metadata={"a13n.guidance": page} if page else {},
+                        )
+                    ),
+                ),
+                [("call_tool", {"group": "crm", "tool": "lookup", "arguments": {"value": 1}})],
+                bindings=RunBindings.embedded(instruction_reference_root="/release-guidance"),
+            )
+            assert result.output_or_raise() == "done"
+            part = returns[0]
+            assert part.outcome == "retried"
+            assert part.tool_name == "call_tool" and part.tool_call_id == "call-0"
+            expected = "Use another value"
+            if page:
+                expected += (
+                    "\nGuidance: `/release-guidance/harness/files.md`. Read with view before deciding whether to retry."
+                )
+            assert part.content == expected
+            assert part.retry.attempt == 1 and part.retry.max_retries == 1
 
 
 async def test_real_search_control_retry_points_to_its_own_guidance() -> None:
@@ -1996,9 +2007,8 @@ def test_plan_omits_known_disabled_plugins_but_rejects_unknown_in_each_definitio
         )
 
 
-@pytest.mark.parametrize("enabled", [True, False])
 @pytest.mark.parametrize("as_plugin", [False, True])
-async def test_custom_guidance_uses_same_prepared_names_in_prompt_and_describe(enabled: bool, as_plugin: bool) -> None:
+async def test_custom_guidance_uses_same_prepared_names_in_prompt_and_describe(as_plugin: bool) -> None:
     from a13n_harness.guidance import GuidanceFragment, ToolGuidance
 
     def local() -> str:
@@ -2039,44 +2049,45 @@ async def test_custom_guidance_uses_same_prepared_names_in_prompt_and_describe(e
     capability = Capability(id="customer-capability", toolsets=[source])
     # The top-level name is visible but belongs to a different Toolset.
     other = Capability(toolsets=[FunctionToolset([removed])])
-    prompts: list[str] = []
 
-    def inspect(_step: int, info: AgentInfo) -> None:
-        assert {tool.name for tool in info.function_tools} >= {"removed", "describe_tool"}
-        assert ("local" in {tool.name for tool in info.function_tools}) is not as_plugin
-        prompts.append(info.instructions or "")
+    for enabled in (True, False):
+        prompts: list[str] = []
 
-    result, returns = await _run(
-        (other,) if as_plugin else (other, capability),
-        [("describe_tool", {"group": "customers", "tool": "lookup"})],
-        inspect=inspect,
-        bindings=RunBindings.embedded(toolset_instructions=enabled),
-        plugins=(Plugin(),) if as_plugin else (),
-        tool_search=ToolSearchPlan(
-            groups={
-                "customers": ToolSearchSelection(
-                    "Customer tools",
-                    plugins=("customer-plugin",) if as_plugin else (),
-                    capabilities=() if as_plugin else (capability,),
-                    tools={} if as_plugin else {"customer-capability": frozenset({"lookup", "removed"})},
-                )
-            }
-        ),
-    )
-    assert result.output_or_raise() == "done"
-    assert len(returns) == 1
-    payload = returns[0].content
-    assert isinstance(payload, Mapping)
-    entry = payload["tool"]
-    assert isinstance(entry, Mapping)
-    expected = "<tool-name>plugin-guide</tool-name>\nUse `local` and `lookup` together.\n\nLookup details."
-    assert entry["instructions"] == ([expected] if enabled else [])
-    assert all((expected in prompt) is (enabled and not as_plugin) for prompt in prompts)
-    assert all("Use `lookup` and `removed` together." not in prompt for prompt in prompts)
+        def inspect(_step: int, info: AgentInfo, *, prompts=prompts) -> None:
+            assert {tool.name for tool in info.function_tools} >= {"removed", "describe_tool"}
+            assert ("local" in {tool.name for tool in info.function_tools}) is not as_plugin
+            prompts.append(info.instructions or "")
+
+        result, returns = await _run(
+            (other,) if as_plugin else (other, capability),
+            [("describe_tool", {"group": "customers", "tool": "lookup"})],
+            inspect=inspect,
+            bindings=RunBindings.embedded(toolset_instructions=enabled),
+            plugins=(Plugin(),) if as_plugin else (),
+            tool_search=ToolSearchPlan(
+                groups={
+                    "customers": ToolSearchSelection(
+                        "Customer tools",
+                        plugins=("customer-plugin",) if as_plugin else (),
+                        capabilities=() if as_plugin else (capability,),
+                        tools={} if as_plugin else {"customer-capability": frozenset({"lookup", "removed"})},
+                    )
+                }
+            ),
+        )
+        assert result.output_or_raise() == "done"
+        assert len(returns) == 1
+        payload = returns[0].content
+        assert isinstance(payload, Mapping)
+        entry = payload["tool"]
+        assert isinstance(entry, Mapping)
+        expected = "<tool-name>plugin-guide</tool-name>\nUse `local` and `lookup` together.\n\nLookup details."
+        assert entry["instructions"] == ([expected] if enabled else [])
+        assert all((expected in prompt) is (enabled and not as_plugin) for prompt in prompts)
+        assert all("Use `lookup` and `removed` together." not in prompt for prompt in prompts)
 
 
-@pytest.mark.parametrize("grouped", [False, True])
-async def test_guidance_uses_final_names_through_native_renaming(grouped: bool) -> None:
+async def test_guidance_uses_final_names_through_native_renaming() -> None:
     from a13n_harness.guidance import GuidanceFragment, ToolGuidance
 
     def original() -> str:
@@ -2098,18 +2109,16 @@ async def test_guidance_uses_final_names_through_native_renaming(grouped: bool) 
 
     toolset = Source([original], id="rename-source").renamed({"changed": "original"}).prefixed("prefix")
     expected = "<tool-name>renamed-guide</tool-name>\nShared instructions.\n\nCall `prefix_changed`."
-    if grouped:
-        result, returns = await _run(
-            (ToolSearchCapability(groups={"wrapped": ToolSearchGroup(toolset, "Renamed tools")}),),
-            [("describe_tool", {"group": "wrapped", "tool": "prefix_changed"})],
-        )
-        assert result.output_or_raise() == "done"
-        assert returns[0].content["tool"]["instructions"] == [expected]
-    else:
+    result, returns = await _run(
+        (ToolSearchCapability(groups={"wrapped": ToolSearchGroup(toolset, "Renamed tools")}),),
+        [("describe_tool", {"group": "wrapped", "tool": "prefix_changed"})],
+    )
+    assert result.output_or_raise() == "done"
+    assert returns[0].content["tool"]["instructions"] == [expected]
 
-        def inspect(_step: int, info: AgentInfo) -> None:
-            assert expected in (info.instructions or "")
-            assert "Call `original`." not in (info.instructions or "")
+    def inspect(_step: int, info: AgentInfo) -> None:
+        assert expected in (info.instructions or "")
+        assert "Call `original`." not in (info.instructions or "")
 
-        result, _ = await _run((Capability(toolsets=[toolset]),), [], inspect=inspect)
-        assert result.output_or_raise() == "done"
+    direct, _ = await _run((Capability(toolsets=[toolset]),), [], inspect=inspect)
+    assert direct.output_or_raise() == "done"

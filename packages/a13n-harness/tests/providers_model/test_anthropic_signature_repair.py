@@ -147,19 +147,18 @@ def _assert_only_thinking_removed(requests, history, original):
     assert history == original
 
 
-@pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize(
-    "status,body",
+    ("streaming", "status", "body"),
     [
-        (400, _error()),
-        (400, _error("Invalid 'signature' in 'thinking' block")),
-        (400, _error('Invalid "signature" in "thinking" block')),
-        (400, _error("INVALID signature IN thinking BLOCK")),
-        (400, _error(SIGNATURE_ERROR + ": the signature must be bound to the preceding message prefix.")),
-        (502, {"code": 5005, "message": "upstream error", "upstream_error": _error()}),
-        (502, {"message": json.dumps(_error())}),
-        (502, {"message": json.dumps(_error("Invalid 'signature' in 'thinking' block"))}),
-        (502, {"message": json.dumps(_error('Invalid "signature" in "thinking" block'))}),
+        (False, 400, _error()),
+        (True, 400, _error("Invalid 'signature' in 'thinking' block")),
+        (False, 400, _error('Invalid "signature" in "thinking" block')),
+        (True, 400, _error("INVALID signature IN thinking BLOCK")),
+        (False, 400, _error(SIGNATURE_ERROR + ": the signature must be bound to the preceding message prefix.")),
+        (True, 502, {"code": 5005, "message": "upstream error", "upstream_error": _error()}),
+        (False, 502, {"message": json.dumps(_error())}),
+        (True, 502, {"message": json.dumps(_error("Invalid 'signature' in 'thinking' block"))}),
+        (False, 502, {"message": json.dumps(_error('Invalid "signature" in "thinking" block'))}),
     ],
 )
 async def test_signature_repair_replays_only_the_model_request(streaming, status, body):

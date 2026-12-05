@@ -13,12 +13,10 @@ import a13n_harness.providers.memory as memory_provider
 import a13n_harness.providers.model.oauth as model_auth
 import a13n_harness.tools as tools
 import a13n_harness.toolsets as toolsets
-import pytest
 
 
-@pytest.mark.parametrize(
-    "module",
-    [
+def test_declared_public_exports_resolve() -> None:
+    for module in (
         harness,
         capabilities,
         environment,
@@ -32,8 +30,6 @@ import pytest
         model_auth,
         tools,
         toolsets,
-    ],
-)
-def test_declared_public_exports_resolve(module) -> None:
-    for name in module.__all__:
-        getattr(module, name)
+    ):
+        for name in module.__all__:
+            getattr(module, name)

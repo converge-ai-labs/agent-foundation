@@ -25,6 +25,14 @@ from .environment_helpers import DirectLocalSource
 pytestmark = [pytest.mark.anyio, pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell fixture")]
 
 
+@pytest.fixture(autouse=True)
+def _fast_shell_observation(monkeypatch: pytest.MonkeyPatch) -> None:
+    from a13n_harness.toolsets import process_manager
+
+    monkeypatch.setattr(process_manager, "_OWNED_OBSERVATION_WAIT_SECONDS", 0.02)
+    monkeypatch.setattr(process_manager, "_OBSERVATION_RETRY_BASE_SECONDS", 0.005)
+
+
 def source(root, **configuration):
     return DirectLocalSource(
         DirectLocalEnvironmentConfiguration(
@@ -841,6 +849,9 @@ async def test_shell_cancel_interrupts_observation_backoff(tmp_path, monkeypatch
 
     from a13n_harness.environment.models import EnvironmentError
     from a13n_harness.providers.environment.direct_local.processes import LocalProcessManager
+    from a13n_harness.toolsets import process_manager
+
+    monkeypatch.setattr(process_manager, "_OBSERVATION_RETRY_BASE_SECONDS", 5.0)
 
     fail, failed = asyncio.Event(), asyncio.Event()
     observations = 0

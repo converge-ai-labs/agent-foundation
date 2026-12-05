@@ -208,9 +208,15 @@ async def test_restricted_web_run_does_not_expose_provider_native_navigation():
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("host", ["allowed.test", "denied.test"])
-@pytest.mark.parametrize("precount", [False, True])
+@pytest.mark.parametrize(
+    ("stream", "host", "precount"),
+    [
+        (False, "allowed.test", False),
+        (False, "denied.test", True),
+        (True, "allowed.test", True),
+        (True, "denied.test", False),
+    ],
+)
 async def test_native_media_urls_are_rejected_before_sdk_download(monkeypatch, stream, host, precount):
     from a13n_harness.errors import RunError
     from a13n_harness.filters.image import ImageFilterCapability

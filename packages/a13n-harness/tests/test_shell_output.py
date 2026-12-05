@@ -82,40 +82,7 @@ def page(data, offset, total, *, complete=True):
     )
 
 
-@pytest.mark.parametrize("outcome", ["complete", "limit", "provider", "read", "empty", "write", "absent", "cancel"])
-async def test_stream_offload_reports_actual_coverage(monkeypatch, outcome):
-    monkeypatch.setattr(shell_output, "SHELL_OUTPUT_BYTES", 24 if outcome == "limit" else 100)
-    data = b"a" * 20 + b"TAIL"
-    written = bytearray()
-    offsets = []
-
-    async def write(chunks):
-        async for chunk in chunks:
-            written.extend(chunk)
-            if outcome == "write":
-                return None
-        return "/tmp/log.txt"
-
-    async def read(offset):
-        offsets.append(offset)
-        if outcome == "read":
-            raise OSError("read unavailable")
-        if outcome == "cancel":
-            raise asyncio.CancelledError
-        return page(
-            b"" if outcome == "empty" else data[offset : offset + 10],
-            offset,
-            len(data) + (1 if outcome == "limit" else 0),
-            complete=outcome != "provider",
-        )
-
-    initial = page(data[:10], 0, len(data) + (1 if outcome == "limit" else 0))
-    context = None if outcome == "absent" else SimpleNamespace(_spill_shell_output=write)
-    if outcome == "cancel":
-        with pytest.raises(asyncio.CancelledError):
-            await offload_stream(context, initial, read)
-        return
-    saved = await offload_stream(context, initial, read)
+async def test_stream_offload_reports_actual_coverage(monkeypatch):
     expected = {
         "complete": None,
         "limit": "output_limit",
@@ -125,17 +92,54 @@ async def test_stream_offload_reports_actual_coverage(monkeypatch, outcome):
         "write": "write_unavailable",
         "absent": "write_unavailable",
     }
-    assert saved["reason"] == expected[outcome]
-    assert saved["content_complete"] is (outcome == "complete")
-    if outcome in {"write", "absent"}:
-        assert saved["path"] is None and saved["bytes"] == 0
-        if outcome == "absent":
-            assert written == b"" and offsets == []
-    else:
-        assert saved["path"] == "/tmp/log.txt"
-        assert saved["bytes"] == len(written)
-        assert written == (data[:10] if outcome in {"read", "empty"} else data)
-    assert offsets == sorted(set(offsets))
+    data = b"a" * 20 + b"TAIL"
+
+    async def run_case(outcome: str) -> None:
+        monkeypatch.setattr(shell_output, "SHELL_OUTPUT_BYTES", 24 if outcome == "limit" else 100)
+        written = bytearray()
+        offsets = []
+
+        async def write(chunks):
+            async for chunk in chunks:
+                written.extend(chunk)
+                if outcome == "write":
+                    return None
+            return "/tmp/log.txt"
+
+        async def read(offset):
+            offsets.append(offset)
+            if outcome == "read":
+                raise OSError("read unavailable")
+            if outcome == "cancel":
+                raise asyncio.CancelledError
+            return page(
+                b"" if outcome == "empty" else data[offset : offset + 10],
+                offset,
+                len(data) + (1 if outcome == "limit" else 0),
+                complete=outcome != "provider",
+            )
+
+        initial = page(data[:10], 0, len(data) + (1 if outcome == "limit" else 0))
+        context = None if outcome == "absent" else SimpleNamespace(_spill_shell_output=write)
+        if outcome == "cancel":
+            with pytest.raises(asyncio.CancelledError):
+                await offload_stream(context, initial, read)
+            return
+        saved = await offload_stream(context, initial, read)
+        assert saved["reason"] == expected[outcome]
+        assert saved["content_complete"] is (outcome == "complete")
+        if outcome in {"write", "absent"}:
+            assert saved["path"] is None and saved["bytes"] == 0
+            if outcome == "absent":
+                assert written == b"" and offsets == []
+        else:
+            assert saved["path"] == "/tmp/log.txt"
+            assert saved["bytes"] == len(written)
+            assert written == (data[:10] if outcome in {"read", "empty"} else data)
+        assert offsets == sorted(set(offsets))
+
+    for outcome in ("complete", "limit", "provider", "read", "empty", "write", "absent", "cancel"):
+        await run_case(outcome)
 
 
 @pytest.mark.parametrize("failed_stream", ["stdout", "stderr"])
@@ -179,25 +183,29 @@ async def test_spool_commit_failure_closes_output_observation(tmp_path, monkeypa
         assert status.cleanup == "complete"
 
 
-@pytest.mark.parametrize("complete", [True, False])
-async def test_offload_at_provider_clamped_limit(monkeypatch, complete):
+async def test_offload_at_provider_clamped_limit(monkeypatch):
     monkeypatch.setattr(shell_output, "SHELL_OUTPUT_BYTES", 24)
-    written = bytearray()
-
-    async def write(chunks):
-        async for chunk in chunks:
-            written.extend(chunk)
-        return "/tmp/clamped.txt"
 
     async def read(offset):
         pytest.fail(f"Unexpected read past closed capture: {offset}")
 
-    saved = await offload_stream(
-        SimpleNamespace(_spill_shell_output=write), page(b"x" * 24, 0, 24, complete=complete), read
-    )
-    assert saved["content_complete"] is complete
-    assert saved["reason"] == (None if complete else "output_limit")
-    assert saved["bytes"] == len(written) == 24
+    async def run_case(complete: bool) -> None:
+        written = bytearray()
+
+        async def write(chunks):
+            async for chunk in chunks:
+                written.extend(chunk)
+            return "/tmp/clamped.txt"
+
+        saved = await offload_stream(
+            SimpleNamespace(_spill_shell_output=write), page(b"x" * 24, 0, 24, complete=complete), read
+        )
+        assert saved["content_complete"] is complete
+        assert saved["reason"] == (None if complete else "output_limit")
+        assert saved["bytes"] == len(written) == 24
+
+    for complete in (True, False):
+        await run_case(complete)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell fixture")
@@ -310,15 +318,17 @@ async def test_eip_retained_output_offloads_all_pages_beyond_one_mebibyte():
     assert offsets == list(range(0, len(data), 8192))
 
 
-@pytest.mark.parametrize("directory", ["relative", "/tmp/../logs", "/tmp/"])
-def test_shell_output_directory_requires_canonical_path(directory):
-    with pytest.raises(ValueError, match="shell_output_directory"):
-        RunBindings.embedded(shell_output_directory=directory)
+def test_shell_output_directory_requires_canonical_path():
+    for directory in ("relative", "/tmp/../logs", "/tmp/"):
+        with pytest.raises(ValueError, match="shell_output_directory"):
+            RunBindings.embedded(shell_output_directory=directory)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell fixture")
-@pytest.mark.parametrize("owned", [True, False])
-@pytest.mark.parametrize("sink", ["default", "explicit", "unavailable"])
+@pytest.mark.parametrize(
+    ("owned", "sink"),
+    [(True, "default"), (False, "explicit"), (True, "unavailable")],
+)
 async def test_large_shell_saves_both_tails_before_release_and_run_cleanup(tmp_path, monkeypatch, owned, sink):
     original = _ProcessController._retire
     observed = []

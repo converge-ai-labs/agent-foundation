@@ -497,25 +497,21 @@ async def test_environment_run_extension_cleanup_continues_after_failure() -> No
     assert provider.exited == 0
 
 
-@pytest.mark.parametrize("extension_id", ["", " spaced", "x" * 201])
-def test_environment_run_extension_ids_are_validated(extension_id: str) -> None:
-    with pytest.raises(EnvironmentError) as exc_info:
-        create_environment_runtime(
-            mounts=_request(),
-            extensions=(_RunExtension(extension_id, []),),
-        )
+def test_environment_run_extension_ids_are_validated_and_unique() -> None:
+    for extension_id in ("", " spaced", "x" * 201):
+        with pytest.raises(EnvironmentError) as exc_info:
+            create_environment_runtime(
+                mounts=_request(),
+                extensions=(_RunExtension(extension_id, []),),
+            )
+        assert exc_info.value.code == "environment_extension_id_invalid"
 
-    assert exc_info.value.code == "environment_extension_id_invalid"
-
-
-def test_environment_run_extension_ids_must_be_unique() -> None:
-    with pytest.raises(EnvironmentError) as exc_info:
+    with pytest.raises(EnvironmentError) as duplicate_exc:
         create_environment_runtime(
             mounts=_request(),
             extensions=(_RunExtension("same", []), _RunExtension("same", [])),
         )
-
-    assert exc_info.value.code == "environment_extension_duplicate"
+    assert duplicate_exc.value.code == "environment_extension_duplicate"
 
 
 async def test_readiness_is_reacquired_after_live_availability_regresses() -> None:
@@ -567,26 +563,28 @@ async def test_descriptor_facet_mismatch_fails_and_all_candidates_are_owned() ->
     assert never_entered.discarded == 0
 
 
-@pytest.mark.parametrize("prepared_facets", ["valid", "missing_facet"])
-async def test_mount_validates_materialized_operations_before_publication(prepared_facets: str) -> None:
-    operations = (
-        EnvironmentProviderOperations(files=_Files()) if prepared_facets == "valid" else EnvironmentProviderOperations()
-    )
-    provider = _Binding("ready", operations=operations)
-    runtime = create_environment_runtime(mounts=_request(provider), default_mount="workspace-1")
-    if prepared_facets == "valid":
-        async with runtime.bind(
-            thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}
-        ) as environment:
-            assert (await environment.files.stat("note.txt")).kind == "file"
-    else:
-        with pytest.raises(EnvironmentError) as failure:
+async def test_mount_validates_materialized_operations_before_publication() -> None:
+    for prepared_facets in ("valid", "missing_facet"):
+        operations = (
+            EnvironmentProviderOperations(files=_Files())
+            if prepared_facets == "valid"
+            else EnvironmentProviderOperations()
+        )
+        provider = _Binding("ready", operations=operations)
+        runtime = create_environment_runtime(mounts=_request(provider), default_mount="workspace-1")
+        if prepared_facets == "valid":
             async with runtime.bind(
                 thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}
             ) as environment:
-                await environment.files.stat("note.txt")
-        assert failure.value.code == "environment_provider_failure"
-    assert provider.entered == provider.exited == 1
+                assert (await environment.files.stat("note.txt")).kind == "file"
+        else:
+            with pytest.raises(EnvironmentError) as failure:
+                async with runtime.bind(
+                    thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}
+                ) as environment:
+                    await environment.files.stat("note.txt")
+            assert failure.value.code == "environment_provider_failure"
+        assert provider.entered == provider.exited == 1
 
 
 async def test_partial_entry_failure_closes_entered_and_discards_remaining_candidates() -> None:
@@ -660,56 +658,55 @@ async def test_direct_mount_paths_route_by_longest_prefix_without_legacy_aliases
 
 
 # Every root flavor, at and below its mount root, with each harmless spelling at least once.
-@pytest.mark.parametrize(
-    ("root", "suffix"),
-    [
+async def test_operation_paths_normalize_before_routing_and_scoped_io() -> None:
+    for root, suffix in (
         ("/native/project", "src/"),
         ("C:/Users/Example", "src//"),
         ("//server/share/project", "./src/./"),
         ("/", "src//./"),
         ("C:/", "./src/./"),
         ("//server/share/", "src//./"),
-    ],
-)
-async def test_operation_paths_normalize_before_routing_and_scoped_io(root: str, suffix: str) -> None:
-    received: list[str] = []
+    ):
+        received: list[str] = []
 
-    class RecordingFiles(_Files):
-        async def stat(self, path: str) -> FileMetadata:
-            received.append(path)
-            return await super().stat(path)
+        class RecordingFiles(_Files):
+            async def stat(self, path: str, *, received=received) -> FileMetadata:
+                received.append(path)
+                return await super().stat(path)
 
-    provider = _Binding("project", operations=EnvironmentProviderOperations(files=RecordingFiles()))
-    runtime = create_environment_runtime(
-        mounts={"project": _runtime_mount(provider, mount_path=root)}, default_mount="project"
-    )
-    async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
-        absolute = f"{root.rstrip('/')}/{suffix}"
-        selected = await environment.resolve_files(absolute)
-        assert selected.resolved_path.path == "/src"
-        assert environment.resolve_path(suffix) == selected.resolved_path
-        assert environment.resolve_path(f"{root.rstrip('/')}/").path == "/"
-        assert environment.resolve_path("./").path == "/"
-        assert environment.resolve_path("./C:/src").path == "/C:/src"
-        async with environment.open_files(selected) as files:
-            assert (await files.stat(absolute)).path == absolute
-            assert (await files.stat(suffix)).path == suffix
-        assert (await environment.files.stat(absolute)).path == absolute
-        assert received == ["/src", "/src", "/src"]
+        provider = _Binding("project", operations=EnvironmentProviderOperations(files=RecordingFiles()))
+        runtime = create_environment_runtime(
+            mounts={"project": _runtime_mount(provider, mount_path=root)}, default_mount="project"
+        )
+        async with runtime.bind(
+            thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}
+        ) as environment:
+            absolute = f"{root.rstrip('/')}/{suffix}"
+            selected = await environment.resolve_files(absolute)
+            assert selected.resolved_path.path == "/src"
+            assert environment.resolve_path(suffix) == selected.resolved_path
+            assert environment.resolve_path(f"{root.rstrip('/')}/").path == "/"
+            assert environment.resolve_path("./").path == "/"
+            assert environment.resolve_path("./C:/src").path == "/C:/src"
+            async with environment.open_files(selected) as files:
+                assert (await files.stat(absolute)).path == absolute
+                assert (await files.stat(suffix)).path == suffix
+            assert (await environment.files.stat(absolute)).path == absolute
+            assert received == ["/src", "/src", "/src"]
 
 
-@pytest.mark.parametrize("path", ["", "bad\x00path", "../src", "/workspace/src/../other", "/workspace/./../other"])
-async def test_invalid_operation_paths_have_actionable_errors(path: str) -> None:
+async def test_invalid_operation_paths_have_actionable_errors() -> None:
     provider = _Binding("project")
     runtime = create_environment_runtime(mounts={"project": _runtime_mount(provider)}, default_mount="project")
     async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as environment:
-        with pytest.raises(EnvironmentError) as invalid:
-            environment.resolve_path(path)
-        assert invalid.value.code == "environment_request_invalid"
-        assert invalid.value.retry_hint == "request_change"
-        assert invalid.value.details["field"] == "path"
-        assert invalid.value.details["reason"] == "invalid_path"
-        assert invalid.value.details["hint"]
+        for path in ("", "bad\x00path", "../src", "/workspace/src/../other", "/workspace/./../other"):
+            with pytest.raises(EnvironmentError) as invalid:
+                environment.resolve_path(path)
+            assert invalid.value.code == "environment_request_invalid"
+            assert invalid.value.retry_hint == "request_change"
+            assert invalid.value.details["field"] == "path"
+            assert invalid.value.details["reason"] == "invalid_path"
+            assert invalid.value.details["hint"]
 
 
 async def test_default_change_rejects_a_new_legacy_route_conflict() -> None:
@@ -766,20 +763,7 @@ async def test_direct_mount_paths_support_drive_and_unc_roots() -> None:
         assert unc_path.path == "/readme.md"
 
 
-@pytest.mark.parametrize(
-    ("root", "provider_root"),
-    [
-        ("/Users/example/project", "/"),
-        ("/Users/example/project", "/Users/example/project"),
-        ("/", "/"),
-        ("D:/project", "/D:/project"),
-        ("D:/", "/D:/"),
-        ("//server/share/project", "/UNC/server/share/project"),
-        ("//server/share/", "/UNC/server/share/"),
-    ],
-)
-@pytest.mark.parametrize("directory", ["", "src"])
-async def test_direct_file_results_return_reusable_mount_paths(root: str, provider_root: str, directory: str) -> None:
+async def test_direct_file_results_return_reusable_mount_paths() -> None:
     class ListingFiles(_Files):
         async def list(self, path: str, **kwargs: Any) -> FileEntriesResult:
             del kwargs
@@ -796,42 +780,51 @@ async def test_direct_file_results_return_reusable_mount_paths(root: str, provid
                 has_more=False,
             )
 
-    provider = _Binding(
-        "listing",
-        operations=EnvironmentProviderOperations(files=ListingFiles()),
-        permissions=frozenset({EnvironmentAction.FILE_LIST, EnvironmentAction.FILE_STAT}),
-    )
-    runtime = create_environment_runtime(
-        mounts={
-            "workspace": _runtime_mount(
-                provider,
-                mount_path=root,
-                provider_root=provider_root,
-                working_directory=provider_root,
-                permissions=frozenset({EnvironmentAction.FILE_LIST, EnvironmentAction.FILE_STAT}),
-            )
-        },
-        default_mount="workspace",
-    )
+    for root, provider_root in (
+        ("/Users/example/project", "/"),
+        ("/Users/example/project", "/Users/example/project"),
+        ("/", "/"),
+        ("D:/project", "/D:/project"),
+        ("D:/", "/D:/"),
+        ("//server/share/project", "/UNC/server/share/project"),
+        ("//server/share/", "/UNC/server/share/"),
+    ):
+        provider = _Binding(
+            "listing",
+            operations=EnvironmentProviderOperations(files=ListingFiles()),
+            permissions=frozenset({EnvironmentAction.FILE_LIST, EnvironmentAction.FILE_STAT}),
+        )
+        runtime = create_environment_runtime(
+            mounts={
+                "workspace": _runtime_mount(
+                    provider,
+                    mount_path=root,
+                    provider_root=provider_root,
+                    working_directory=provider_root,
+                    permissions=frozenset({EnvironmentAction.FILE_LIST, EnvironmentAction.FILE_STAT}),
+                )
+            },
+            default_mount="workspace",
+        )
+        async with runtime.bind(
+            thread_id="thread-1",
+            run_id="run-1",
+            instance=_instance(),
+            host_refs={},
+        ) as environment:
+            assert environment.resolve_path(root).path == provider_root
+            assert environment.resolve_path(".").path == provider_root
+            for directory in ("", "src"):
+                aggregate_directory = f"{root.rstrip('/')}/{directory}" if directory else root
+                result = await environment.files.list(aggregate_directory)
+                returned = result.entries[0].path
 
-    async with runtime.bind(
-        thread_id="thread-1",
-        run_id="run-1",
-        instance=_instance(),
-        host_refs={},
-    ) as environment:
-        assert environment.resolve_path(root).path == provider_root
-        assert environment.resolve_path(".").path == provider_root
-        aggregate_directory = f"{root.rstrip('/')}/{directory}" if directory else root
-        result = await environment.files.list(aggregate_directory)
-        returned = result.entries[0].path
-
-        assert returned == f"{aggregate_directory.rstrip('/')}/child.txt"
-        selected = environment.resolve_path(returned)
-        assert selected.mount_id == environment.resolve_path(".").mount_id
-        suffix = f"{directory}/child.txt" if directory else "child.txt"
-        assert selected.path == f"{provider_root.rstrip('/')}/{suffix}"
-        assert (await environment.files.stat(returned)).path == returned
+                assert returned == f"{aggregate_directory.rstrip('/')}/child.txt"
+                selected = environment.resolve_path(returned)
+                assert selected.mount_id == environment.resolve_path(".").mount_id
+                suffix = f"{directory}/child.txt" if directory else "child.txt"
+                assert selected.path == f"{provider_root.rstrip('/')}/{suffix}"
+                assert (await environment.files.stat(returned)).path == returned
 
 
 async def test_equivalent_direct_mount_paths_fail_before_provider_entry() -> None:

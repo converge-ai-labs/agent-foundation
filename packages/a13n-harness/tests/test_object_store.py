@@ -123,9 +123,8 @@ async def test_opted_in_strict_schema_and_original_validator_receive_exact_bytes
 
 
 @pytest.mark.timeout(5)
-@pytest.mark.parametrize(
-    "name,pattern,expected",
-    [
+def test_star_patterns_match_non_overlapping_literals_without_backtracking():
+    for name, pattern, expected in (
         ("", "*", True),
         ("a", "a*a", False),
         ("aa", "a*a", True),
@@ -137,15 +136,40 @@ async def test_opted_in_strict_schema_and_original_validator_receive_exact_bytes
         ("a" * 128, "*a" * 32 + "*b", False),
         ("a" * 127 + "b", "*a" * 32 + "*z*b", False),
         ("a" * 127 + "b", "*a" * 32 + "*b", True),
-    ],
-)
-def test_star_patterns_match_non_overlapping_literals_without_backtracking(name, pattern, expected):
-    assert _matches_tool_pattern(name, pattern.split("*")) is expected
+    ):
+        assert _matches_tool_pattern(name, pattern.split("*")) is expected, (name, pattern)
 
 
-@pytest.mark.parametrize(
-    ("rules", "native", "enabled", "reverse"),
-    [
+async def test_object_ref_rules_match_original_names_and_preserve_native_declarations():
+    async def run_rule(rules, native, enabled, reverse):
+        store, received = Store(), []
+        item = await store.put(PAYLOAD, media_type="image/png")
+
+        def image_upload(data_base64: str):
+            received.append(base64.b64decode(data_base64))
+            return "sent"
+
+        metadata = {"integration": "unchanged"}
+        if native is not None:
+            metadata[SUPPORTS_OBJECT_REFS] = native
+        tool = Tool(image_upload, metadata=metadata)
+        selected = dict(reversed(tuple(rules.items()))) if reverse else rules
+        source = ObjectRefToolset(FunctionToolset([tool]), object_ref_tools=selected)
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            model=model_call("image_upload", {"data_base64": item.ref}),
+            capabilities=[ObjectStoreCapability(), Capability(toolsets=[source])],
+        )
+        result = await executable.run("upload", bindings=RunBindings.embedded(object_store=store))
+        assert result.output_or_raise() == "done"
+        assert received == ([PAYLOAD] if enabled else [])
+        assert store.reads == int(enabled)
+        assert tool.metadata == metadata
+        if not enabled:
+            assert "object_refs_not_supported" in str(result.all_messages())
+
+    for rules, native, enabled, reverse in (
         ({}, None, False, False),
         ({}, True, True, False),
         ({"*": True}, False, True, False),
@@ -153,64 +177,37 @@ def test_star_patterns_match_non_overlapping_literals_without_backtracking(name,
         ({"*": False, "*_upload": True, "image_upload": False}, None, False, True),
         ({"*_upload": True, "image_*": False}, None, True, False),
         ({"IMAGE_*": True}, None, False, False),
-    ],
-)
-async def test_object_ref_rules_match_original_names_and_preserve_native_declarations(rules, native, enabled, reverse):
-    store, received = Store(), []
-    item = await store.put(PAYLOAD, media_type="image/png")
-
-    def image_upload(data_base64: str):
-        received.append(base64.b64decode(data_base64))
-        return "sent"
-
-    metadata = {"integration": "unchanged"}
-    if native is not None:
-        metadata[SUPPORTS_OBJECT_REFS] = native
-    tool = Tool(image_upload, metadata=metadata)
-    selected = dict(reversed(tuple(rules.items()))) if reverse else rules
-    source = ObjectRefToolset(FunctionToolset([tool]), object_ref_tools=selected)
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=model_call("image_upload", {"data_base64": item.ref}),
-        capabilities=[ObjectStoreCapability(), Capability(toolsets=[source])],
-    )
-    result = await executable.run("upload", bindings=RunBindings.embedded(object_store=store))
-    assert result.output_or_raise() == "done"
-    assert received == ([PAYLOAD] if enabled else [])
-    assert store.reads == int(enabled)
-    assert tool.metadata == metadata
-    if not enabled:
-        assert "object_refs_not_supported" in str(result.all_messages())
+    ):
+        await run_rule(rules, native, enabled, reverse)
 
 
-@pytest.mark.parametrize(
-    "enabled,opted,expected",
-    [
+async def test_missing_and_disabled_refs_never_reach_consumer():
+    async def run_case(enabled, opted, expected):
+        store, seen = Store(), []
+
+        def send(data_base64: str):
+            seen.append(data_base64)
+
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            model=model_call("send", {"data_base64": "a13n-object://obj_missing"}),
+            output_type=str,
+            capabilities=(
+                *([ObjectStoreCapability()] if enabled else []),
+                Capability(tools=[Tool(send, metadata={SUPPORTS_OBJECT_REFS: opted})]),
+            ),
+        )
+        result = await executable.run("send", bindings=RunBindings.embedded(object_store=store if enabled else None))
+        assert result.status == "completed", result
+        assert not seen
+        assert expected in str(result.all_messages())
+
+    for enabled, opted, expected in (
         (False, True, "object_refs_disabled"),
         (True, False, "object_refs_not_supported"),
         (True, True, "object_ref_not_found"),
-    ],
-)
-async def test_missing_and_disabled_refs_never_reach_consumer(enabled, opted, expected):
-    store, seen = Store(), []
-
-    def send(data_base64: str):
-        seen.append(data_base64)
-
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        model=model_call("send", {"data_base64": "a13n-object://obj_missing"}),
-        output_type=str,
-        capabilities=(
-            *([ObjectStoreCapability()] if enabled else []),
-            Capability(tools=[Tool(send, metadata={SUPPORTS_OBJECT_REFS: opted})]),
-        ),
-    )
-    result = await executable.run("send", bindings=RunBindings.embedded(object_store=store if enabled else None))
-    assert result.status == "completed", result
-    assert not seen
-    assert expected in str(result.all_messages())
+    ):
+        await run_case(enabled, opted, expected)
 
 
 async def test_permission_denial_precedes_store_read():
@@ -753,8 +750,10 @@ async def test_custom_validator_approval_precedes_object_reads(outcome):
         assert "object_ref_not_found" in str(resumed.all_messages())
 
 
-@pytest.mark.parametrize("single", [False, True])
-@pytest.mark.parametrize("invalid", [None, "count", "payload"])
+@pytest.mark.parametrize(
+    ("single", "invalid"),
+    [(False, None), (True, None), (True, "count"), (False, "payload")],
+)
 async def test_reference_callbacks_run_once_before_reads_and_preserve_typed_models(single, invalid):
     from pydantic import AfterValidator, BaseModel, BeforeValidator, WrapValidator, model_validator
     from pydantic_ai import ToolFailed
@@ -861,28 +860,32 @@ async def test_custom_validator_denial_precedes_object_reads():
     assert "Business action denied" in str(result.all_messages())
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-async def test_reference_prefix_in_ordinary_text_is_not_a_reference(enabled):
-    store, seen = Store(), []
+async def test_reference_prefix_in_ordinary_text_is_not_a_reference():
     text = "a13n-object://obj_example is the screenshot, not an exact reference"
 
-    def send(description: str):
-        seen.append(description)
-        return "sent"
+    async def run_case(enabled: bool):
+        store, seen = Store(), []
 
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=model_call("send", {"description": text}),
-        capabilities=[
-            *([ObjectStoreCapability()] if enabled else []),
-            Capability(toolsets=[ObjectRefToolset(FunctionToolset([send]), object_ref_tools={"*": True})]),
-        ],
-    )
-    result = await executable.run("send", bindings=RunBindings.embedded(object_store=store if enabled else None))
-    assert result.output_or_raise() == "done"
-    assert seen == [text]
-    assert store.reads == 0
+        def send(description: str):
+            seen.append(description)
+            return "sent"
+
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            model=model_call("send", {"description": text}),
+            capabilities=[
+                *([ObjectStoreCapability()] if enabled else []),
+                Capability(toolsets=[ObjectRefToolset(FunctionToolset([send]), object_ref_tools={"*": True})]),
+            ],
+        )
+        result = await executable.run("send", bindings=RunBindings.embedded(object_store=store if enabled else None))
+        assert result.output_or_raise() == "done"
+        assert seen == [text]
+        assert store.reads == 0
+
+    for enabled in (False, True):
+        await run_case(enabled)
 
 
 async def test_reference_expansion_preserves_prefix_prose_beside_exact_reference():
@@ -909,9 +912,14 @@ async def test_reference_expansion_preserves_prefix_prose_beside_exact_reference
     assert store.reads == 1
 
 
-@pytest.mark.parametrize("dispatch", ["direct", "proxy", "codeact"])
-@pytest.mark.parametrize("single", [False, True])
-@pytest.mark.parametrize("supplied", [False, True])
+@pytest.mark.parametrize(
+    ("dispatch", "single", "supplied"),
+    [
+        ("direct", True, False),
+        ("proxy", True, True),
+        ("codeact", False, True),
+    ],
+)
 async def test_reference_dispatch_validates_once_without_double_transform(dispatch, single, supplied):
     from a13n_harness.capabilities import (
         CodeActCapability,

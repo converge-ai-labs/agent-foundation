@@ -266,13 +266,16 @@ def test_discovery_sanitizes_metadata_enumeration_failure(monkeypatch: pytest.Mo
     assert "/private/install/path" not in "".join(traceback.format_exception(exc_info.value))
 
 
-def test_empty_selection_does_not_scan_entry_points(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_empty_and_explicit_selections_skip_metadata_scan(monkeypatch: pytest.MonkeyPatch) -> None:
     def reject_scan() -> tuple[()]:
-        raise AssertionError("empty selection must not scan installed metadata")
+        raise AssertionError("must not scan installed metadata")
 
     monkeypatch.setattr("a13n_harness.plugin_factories._entry_points", reject_scan)
 
     assert len(build_harness_plugin_factory_catalog()) == 0
+    catalog = build_harness_plugin_factory_catalog(explicit_factories=(_Factory(),))
+    assert isinstance(catalog["test.plugin"], _Factory)
+    assert catalog.registrations[0].import_target is None
 
 
 def test_catalog_loads_only_selected_target_and_records_provenance(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -296,179 +299,94 @@ def test_catalog_loads_only_selected_target_and_records_provenance(monkeypatch: 
     assert registration.import_target == selected.value
 
 
-def test_explicit_factories_need_no_metadata_scan(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        "a13n_harness.plugin_factories._entry_points",
-        lambda: (_ for _ in ()).throw(AssertionError("must not scan")),
-    )
-
-    catalog = build_harness_plugin_factory_catalog(explicit_factories=(_Factory(),))
-
-    assert isinstance(catalog["test.plugin"], _Factory)
-    assert catalog.registrations[0].import_target is None
-
-
-@pytest.mark.parametrize(
-    ("selected", "entries", "code"),
-    [
-        (("missing.plugin",), (), "plugin_factory_missing"),
+def test_catalog_rejects_missing_and_duplicate_selection_without_importing(monkeypatch: pytest.MonkeyPatch) -> None:
+    for selected, entries, explicit, code in (
+        (("missing.plugin",), (), (), "plugin_factory_missing"),
+        (("test.plugin", "missing.plugin"), (_FakeEntryPoint("test.plugin", _Factory),), (), "plugin_factory_missing"),
         (
             ("test.plugin",),
             (_FakeEntryPoint("test.plugin", _Factory), _FakeEntryPoint("test.plugin", _Factory)),
+            (),
             "plugin_factory_duplicate",
         ),
-        (("test.plugin", "test.plugin"), (), "plugin_factory_duplicate"),
-    ],
-)
-def test_catalog_rejects_missing_and_duplicate_selection(
-    monkeypatch: pytest.MonkeyPatch,
-    selected: tuple[str, ...],
-    entries: tuple[_FakeEntryPoint, ...],
-    code: str,
-) -> None:
-    monkeypatch.setattr("a13n_harness.plugin_factories._entry_points", lambda: entries)
+        (("test.plugin", "test.plugin"), (), (), "plugin_factory_duplicate"),
+        (("test.plugin",), (_FakeEntryPoint("test.plugin", _Factory),), (_Factory(),), "plugin_factory_duplicate"),
+    ):
+        monkeypatch.setattr("a13n_harness.plugin_factories._entry_points", lambda entries=entries: entries)
+        with pytest.raises(PluginError) as exc_info:
+            build_harness_plugin_factory_catalog(plugin_keys=selected, explicit_factories=explicit)
+        assert exc_info.value.code == code
+        assert all(ep.load_count == 0 for ep in entries)
 
-    with pytest.raises(PluginError) as exc_info:
-        build_harness_plugin_factory_catalog(plugin_keys=selected)
-
-    assert exc_info.value.code == code
+    catalog = build_harness_plugin_factory_catalog(explicit_factories=(_Factory(),))
+    with pytest.raises(PluginError) as missing_exc:
+        catalog.require("missing.plugin")
+    assert missing_exc.value.code == "plugin_factory_missing"
 
 
-def test_catalog_preflights_missing_selection_before_import(monkeypatch: pytest.MonkeyPatch) -> None:
-    entry_point = _FakeEntryPoint("test.plugin", _Factory)
-    monkeypatch.setattr(
-        "a13n_harness.plugin_factories._entry_points",
-        lambda: (entry_point,),
-    )
+def test_catalog_rejects_invalid_factory_targets_and_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    for target, code in (
+        (object(), "plugin_factory_target_invalid"),
+        (object, "plugin_factory_target_invalid"),
+        (_RequiresArgumentFactory, "plugin_factory_load_failed"),
+        (_MismatchedFactory, "plugin_factory_key_invalid"),
+    ):
+        entry_point = _FakeEntryPoint("test.plugin", target)
+        monkeypatch.setattr("a13n_harness.plugin_factories._entry_points", lambda ep=entry_point: (ep,))
+        with pytest.raises(PluginError) as exc_info:
+            build_harness_plugin_factory_catalog(plugin_keys=("test.plugin",))
+        assert exc_info.value.code == code
 
-    with pytest.raises(PluginError) as exc_info:
-        build_harness_plugin_factory_catalog(
-            plugin_keys=("test.plugin", "missing.plugin"),
-        )
+    with pytest.raises(PluginError) as explicit_exc:
+        build_harness_plugin_factory_catalog(explicit_factories=(object(),))  # type: ignore[arg-type]
+    assert explicit_exc.value.code == "plugin_factory_target_invalid"
 
-    assert exc_info.value.code == "plugin_factory_missing"
-    assert entry_point.load_count == 0
-
-
-def test_catalog_preflights_explicit_collision_before_import(monkeypatch: pytest.MonkeyPatch) -> None:
-    entry_point = _FakeEntryPoint("test.plugin", _Factory)
-    monkeypatch.setattr(
-        "a13n_harness.plugin_factories._entry_points",
-        lambda: (entry_point,),
-    )
-
-    with pytest.raises(PluginError) as exc_info:
-        build_harness_plugin_factory_catalog(
-            plugin_keys=("test.plugin",),
-            explicit_factories=(_Factory(),),
-        )
-
-    assert exc_info.value.code == "plugin_factory_duplicate"
-    assert entry_point.load_count == 0
+    for plugin_key in ("", " padded", "x" * 201):
+        with pytest.raises(PluginError) as key_exc:
+            build_harness_plugin_factory_catalog(plugin_keys=(plugin_key,))
+        assert key_exc.value.code == "plugin_factory_key_invalid"
 
 
-@pytest.mark.parametrize("target", [object(), object])
-def test_catalog_rejects_invalid_entry_point_target(
-    monkeypatch: pytest.MonkeyPatch,
-    target: object,
-) -> None:
-    entry_point = _FakeEntryPoint("test.plugin", target)
-    monkeypatch.setattr(
-        "a13n_harness.plugin_factories._entry_points",
-        lambda: (entry_point,),
-    )
-
-    with pytest.raises(PluginError) as exc_info:
+def test_catalog_sanitizes_metadata_load_and_factory_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+    dist_ep = _FakeEntryPoint("test.plugin", _Factory)
+    dist_ep.dist = _FailingDistribution()
+    monkeypatch.setattr("a13n_harness.plugin_factories._entry_points", lambda: (dist_ep,))
+    with pytest.raises(PluginError) as dist_exc:
         build_harness_plugin_factory_catalog(plugin_keys=("test.plugin",))
+    assert dist_exc.value.code == "plugin_factory_load_failed"
+    assert dist_exc.value.details == {"plugin_key": "test.plugin"}
+    assert "secret" not in str(dist_exc.value)
+    assert "private" not in str(dist_exc.value.details)
+    assert dist_ep.load_count == 0
+    assert dist_exc.value.__cause__ is None and dist_exc.value.__suppress_context__ is True
 
-    assert exc_info.value.code == "plugin_factory_target_invalid"
-
-
-def test_catalog_sanitizes_distribution_metadata_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    entry_point = _FakeEntryPoint("test.plugin", _Factory)
-    entry_point.dist = _FailingDistribution()
-    monkeypatch.setattr(
-        "a13n_harness.plugin_factories._entry_points",
-        lambda: (entry_point,),
-    )
-
-    with pytest.raises(PluginError) as exc_info:
-        build_harness_plugin_factory_catalog(plugin_keys=("test.plugin",))
-
-    assert exc_info.value.code == "plugin_factory_load_failed"
-    assert exc_info.value.details == {"plugin_key": "test.plugin"}
-    assert "secret" not in str(exc_info.value)
-    assert "private" not in str(exc_info.value.details)
-    assert entry_point.load_count == 0
-    assert exc_info.value.__cause__ is None
-    assert exc_info.value.__suppress_context__ is True
-
-
-def test_catalog_sanitizes_entry_point_load_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    entry_point = _FakeEntryPoint(
+    load_ep = _FakeEntryPoint(
         "test.plugin",
         RuntimeError("secret installation path"),
         value="private.module:factory",
     )
-    monkeypatch.setattr(
-        "a13n_harness.plugin_factories._entry_points",
-        lambda: (entry_point,),
-    )
-
-    with pytest.raises(PluginError) as exc_info:
+    monkeypatch.setattr("a13n_harness.plugin_factories._entry_points", lambda: (load_ep,))
+    with pytest.raises(PluginError) as load_exc:
         build_harness_plugin_factory_catalog(plugin_keys=("test.plugin",))
+    assert load_exc.value.code == "plugin_factory_load_failed"
+    assert "secret" not in str(load_exc.value)
+    assert "private.module" not in str(load_exc.value.details)
+    assert load_exc.value.__cause__ is None and load_exc.value.__suppress_context__ is True
+    load_tb = "".join(traceback.format_exception(load_exc.value))
+    assert "secret installation path" not in load_tb
+    assert "private.module" not in load_tb
 
-    assert exc_info.value.code == "plugin_factory_load_failed"
-    assert "secret" not in str(exc_info.value)
-    assert "private.module" not in str(exc_info.value.details)
-    assert exc_info.value.__cause__ is None
-    assert exc_info.value.__suppress_context__ is True
-    formatted = "".join(traceback.format_exception(exc_info.value))
-    assert "secret installation path" not in formatted
-    assert "private.module" not in formatted
-
-
-def test_catalog_rejects_factory_that_needs_constructor_arguments(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    entry_point = _FakeEntryPoint("test.plugin", _RequiresArgumentFactory)
-    monkeypatch.setattr(
-        "a13n_harness.plugin_factories._entry_points",
-        lambda: (entry_point,),
-    )
-
-    with pytest.raises(PluginError) as exc_info:
-        build_harness_plugin_factory_catalog(plugin_keys=("test.plugin",))
-
-    assert exc_info.value.code == "plugin_factory_load_failed"
-
-
-def test_catalog_rejects_mismatched_plugin_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    entry_point = _FakeEntryPoint("test.plugin", _MismatchedFactory)
-    monkeypatch.setattr(
-        "a13n_harness.plugin_factories._entry_points",
-        lambda: (entry_point,),
-    )
-
-    with pytest.raises(PluginError) as exc_info:
-        build_harness_plugin_factory_catalog(plugin_keys=("test.plugin",))
-
-    assert exc_info.value.code == "plugin_factory_key_invalid"
-
-
-def test_catalog_rejects_invalid_explicit_factory() -> None:
-    with pytest.raises(PluginError) as exc_info:
-        build_harness_plugin_factory_catalog(explicit_factories=(object(),))  # type: ignore[arg-type]
-
-    assert exc_info.value.code == "plugin_factory_target_invalid"
-
-
-@pytest.mark.parametrize("plugin_key", ["", " padded", "x" * 201])
-def test_catalog_rejects_invalid_factory_key(plugin_key: str) -> None:
-    with pytest.raises(PluginError) as exc_info:
-        build_harness_plugin_factory_catalog(plugin_keys=(plugin_key,))
-
-    assert exc_info.value.code == "plugin_factory_key_invalid"
+    catalog = build_harness_plugin_factory_catalog(explicit_factories=(_FailingFactory(),))
+    context = _build_context({"token": "do-not-render"})
+    with pytest.raises(PluginError) as factory_exc:
+        catalog.create_plugin(context)
+    assert factory_exc.value.code == "plugin_factory_failed"
+    assert "secret" not in str(factory_exc.value)
+    assert "token" not in str(factory_exc.value)
+    assert factory_exc.value.__cause__ is None and factory_exc.value.__suppress_context__ is True
+    factory_tb = "".join(traceback.format_exception(factory_exc.value))
+    assert "secret factory detail" not in factory_tb
+    assert "do-not-render" not in factory_tb
 
 
 def test_catalog_validates_factory_configuration_and_plugin() -> None:
@@ -487,66 +405,23 @@ def test_catalog_validates_factory_configuration_and_plugin() -> None:
     assert context.extensions == {"foundation": {"region": "test"}}
 
 
-@pytest.mark.parametrize(
-    "configuration",
-    [
-        {"value": object()},
-        {"value": float("nan")},
-    ],
-)
-def test_catalog_rejects_non_json_factory_configuration(configuration: dict[str, Any]) -> None:
+def test_catalog_rejects_invalid_factory_context_and_results() -> None:
     catalog = build_harness_plugin_factory_catalog(explicit_factories=(_Factory(),))
+    for configuration in ({"value": object()}, {"value": float("nan")}):
+        with pytest.raises(PluginError) as ctx_exc:
+            catalog.create_plugin(_build_context(configuration))
+        assert ctx_exc.value.code == "plugin_factory_context_invalid"
 
-    with pytest.raises(PluginError) as exc_info:
-        catalog.create_plugin(_build_context(configuration))
+    invalid_catalog = build_harness_plugin_factory_catalog(explicit_factories=(_InvalidResultFactory(),))
+    with pytest.raises(PluginError) as result_exc:
+        invalid_catalog.create_plugin(_build_context({}))
+    assert result_exc.value.code == "plugin_factory_result_invalid"
 
-    assert exc_info.value.code == "plugin_factory_context_invalid"
-
-
-def test_catalog_rejects_invalid_factory_result() -> None:
-    catalog = build_harness_plugin_factory_catalog(explicit_factories=(_InvalidResultFactory(),))
-
-    with pytest.raises(PluginError) as exc_info:
-        catalog.create_plugin(_build_context({}))
-
-    assert exc_info.value.code == "plugin_factory_result_invalid"
-
-
-def test_catalog_rejects_mismatched_factory_result_id() -> None:
-    catalog = build_harness_plugin_factory_catalog(explicit_factories=(_MismatchedResultFactory(),))
-
-    with pytest.raises(PluginError) as exc_info:
-        catalog.create_plugin(_build_context({}, plugin_id="expected-1"))
-
-    assert exc_info.value.code == "plugin_factory_result_invalid"
-    assert exc_info.value.details == {"plugin_key": "test.plugin", "plugin_id": "expected-1"}
-
-
-def test_catalog_sanitizes_factory_failure() -> None:
-    catalog = build_harness_plugin_factory_catalog(explicit_factories=(_FailingFactory(),))
-    configuration = {"token": "do-not-render"}
-    context = _build_context(configuration)
-
-    with pytest.raises(PluginError) as exc_info:
-        catalog.create_plugin(context)
-
-    assert exc_info.value.code == "plugin_factory_failed"
-    assert "secret" not in str(exc_info.value)
-    assert "token" not in str(exc_info.value)
-    assert exc_info.value.__cause__ is None
-    assert exc_info.value.__suppress_context__ is True
-    formatted = "".join(traceback.format_exception(exc_info.value))
-    assert "secret factory detail" not in formatted
-    assert "do-not-render" not in formatted
-
-
-def test_catalog_require_rejects_unselected_key() -> None:
-    catalog = build_harness_plugin_factory_catalog(explicit_factories=(_Factory(),))
-
-    with pytest.raises(PluginError) as exc_info:
-        catalog.require("missing.plugin")
-
-    assert exc_info.value.code == "plugin_factory_missing"
+    mismatch_catalog = build_harness_plugin_factory_catalog(explicit_factories=(_MismatchedResultFactory(),))
+    with pytest.raises(PluginError) as id_exc:
+        mismatch_catalog.create_plugin(_build_context({}, plugin_id="expected-1"))
+    assert id_exc.value.code == "plugin_factory_result_invalid"
+    assert id_exc.value.details == {"plugin_key": "test.plugin", "plugin_id": "expected-1"}
 
 
 class _DeclaredConfiguration(BaseModel):
@@ -574,31 +449,22 @@ class _DeclaredFactory(HarnessPluginFactory):
         return _HarnessPlugin(context.plugin_id, str(context.configuration["name"]))
 
 
-def test_declared_model_validates_and_normalizes_configuration() -> None:
-    catalog = build_harness_plugin_factory_catalog(explicit_factories=[_DeclaredFactory()])
+def test_declared_and_legacy_factory_configuration_validation() -> None:
+    catalog = build_harness_plugin_factory_catalog(explicit_factories=[_DeclaredFactory(), _Factory()])
     assert catalog.validate_configuration("test.declared", {"name": "  recorder  "}) == {
         "name": "recorder",
         "count": 1,
     }
     assert _DeclaredFactory().configuration_model.model_json_schema()["properties"]["count"]["minimum"] == 1
-
-
-@pytest.mark.parametrize(
-    "configuration", [{}, {"name": " "}, {"name": "valid", "count": 0}, {"name": "valid", "token": "secret"}]
-)
-def test_declared_model_rejections_keep_sanitized_diagnostics(configuration) -> None:
-    catalog = build_harness_plugin_factory_catalog(explicit_factories=[_DeclaredFactory()])
-    with pytest.raises(PluginError) as caught:
-        catalog.validate_configuration("test.declared", configuration)
-    assert caught.value.code == "plugin_factory_configuration_invalid"
-    assert caught.value.details == {"plugin_key": "test.declared"}
-    assert "secret" not in "".join(traceback.format_exception(caught.value))
-
-
-def test_legacy_factory_keeps_custom_validation_without_declaring_a_model() -> None:
-    catalog = build_harness_plugin_factory_catalog(explicit_factories=[_Factory()])
     assert catalog["test.plugin"].configuration_model is None
     assert catalog.validate_configuration("test.plugin", {"name": "legacy"}) == {"name": "legacy"}
+
+    for configuration in ({}, {"name": " "}, {"name": "valid", "count": 0}, {"name": "valid", "token": "secret"}):
+        with pytest.raises(PluginError) as caught:
+            catalog.validate_configuration("test.declared", configuration)
+        assert caught.value.code == "plugin_factory_configuration_invalid"
+        assert caught.value.details == {"plugin_key": "test.declared"}
+        assert "secret" not in "".join(traceback.format_exception(caught.value))
 
 
 def test_catalog_sources_create_fresh_detached_instances_only_when_selected() -> None:

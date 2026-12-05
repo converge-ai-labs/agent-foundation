@@ -149,23 +149,23 @@ def test_accessibility_protocol_inventory_is_exact():
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("method", sorted(_MUTATIONS))
-async def test_every_native_variant_uses_its_exact_generated_rpc(method):
-    backend, op = method.removeprefix("computer.").split("_", 1)
-    request = mutation_for(backend, op)
-    transport = requester()
-    adapter = EIPAccessibilityOperations(session(transport), execution_id="exec", generation="gen")
-    result = await adapter.execute(node(backend), request)
-    assert result.effect == "executed"
-    assert result.application_outcome == "unverified"
-    assert result.receipt.execution_id == "exec"
-    assert len(transport.calls) == 1
-    spec, params = transport.calls[0]
-    assert spec.name == method
-    data = params.model_dump(mode="json", exclude_none=True)
-    assert data["request"]["op"] == op
-    assert "execution_id" not in str(data)
-    assert "observed_generation" not in str(data)
+async def test_every_native_variant_uses_its_exact_generated_rpc():
+    for method in sorted(_MUTATIONS):
+        backend, op = method.removeprefix("computer.").split("_", 1)
+        request = mutation_for(backend, op)
+        transport = requester()
+        adapter = EIPAccessibilityOperations(session(transport), execution_id="exec", generation="gen")
+        result = await adapter.execute(node(backend), request)
+        assert result.effect == "executed", method
+        assert result.application_outcome == "unverified", method
+        assert result.receipt.execution_id == "exec", method
+        assert len(transport.calls) == 1, method
+        spec, params = transport.calls[0]
+        assert spec.name == method
+        data = params.model_dump(mode="json", exclude_none=True)
+        assert data["request"]["op"] == op
+        assert "execution_id" not in str(data)
+        assert "observed_generation" not in str(data)
 
 
 @pytest.mark.anyio

@@ -13,14 +13,12 @@ from a13n_harness.codeact.state import CodeActStateOwner, CodeActStoredValues
 from a13n_harness.codeact.values import JsonLimitExceeded, bounded_json_size
 
 
-@pytest.mark.parametrize(
-    "value", [None, True, -12, 1.25, "", '汉字\n"\\' * 1025, [], {}, [1, {"x": [False, None]}], (1, 2)]
-)
-def test_json_size_matches_compact_encoding_at_exact_limit(value: Any) -> None:
-    size = len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-    assert bounded_json_size(value, size) == size
-    with pytest.raises(JsonLimitExceeded):
-        bounded_json_size(value, size - 1)
+def test_json_size_matches_compact_encoding_at_exact_limit() -> None:
+    for value in (None, True, -12, 1.25, "", '汉字\n"\\' * 1025, [], {}, [1, {"x": [False, None]}], (1, 2)):
+        size = len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        assert bounded_json_size(value, size) == size
+        with pytest.raises(JsonLimitExceeded):
+            bounded_json_size(value, size - 1)
 
 
 @pytest.mark.parametrize("kind", ["list", "map", "string"])
@@ -40,10 +38,10 @@ def test_oversized_values_are_rejected_without_materializing_children(kind: str)
     assert peak < 64 * 1024
 
 
-@pytest.mark.parametrize("value", [float("nan"), float("inf"), {1: 2}, b"bytes", object(), "\ud800"])
-def test_non_json_values_fail_closed(value: Any) -> None:
-    with pytest.raises((TypeError, ValueError)):
-        bounded_json_size(value, 1024)
+def test_non_json_values_fail_closed() -> None:
+    for value in (float("nan"), float("inf"), {1: 2}, b"bytes", object(), "\ud800"):
+        with pytest.raises((TypeError, ValueError)):
+            bounded_json_size(value, 1024)
 
 
 def test_json_cycles_aliases_and_deep_values() -> None:
@@ -106,9 +104,8 @@ async def test_state_owner_rejected_and_concurrent_updates_preserve_previous_val
         await owner.load("missing")
 
 
-@pytest.mark.parametrize(
-    "source",
-    [
+def test_program_entrypoint_and_runtime_names_remain_checked() -> None:
+    for source in (
         "def main(inputs): pass",
         "async def main(other): pass",
         "async def main(inputs=None): pass",
@@ -120,11 +117,9 @@ async def test_state_owner_rejected_and_concurrent_updates_preserve_previous_val
         "match 1:\n    case __a13n_codeact_inputs__: pass\nasync def main(inputs): pass",
         "match []:\n    case [*__a13n_codeact_result__]: pass\nasync def main(inputs): pass",
         "match {}:\n    case {**__a13n_codeact_inputs__}: pass\nasync def main(inputs): pass",
-    ],
-)
-def test_program_entrypoint_and_runtime_names_remain_checked(source: str) -> None:
-    with pytest.raises(ProgramValidationError):
-        validate_program_source(source)
+    ):
+        with pytest.raises(ProgramValidationError):
+            validate_program_source(source)
 
 
 def test_program_syntax_error_retains_location_without_source() -> None:

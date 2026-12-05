@@ -427,9 +427,8 @@ def _annotated_awaitable_deferred_from_text(
     return _deferred_after_await()
 
 
-@pytest.mark.parametrize(
-    "output_spec",
-    [
+async def test_deferred_requests_cannot_be_declared_as_business_output() -> None:
+    for output_spec in (
         DeferredToolRequests,
         HarnessDeferredToolRequests,
         list[HarnessDeferredToolRequests],
@@ -446,16 +445,14 @@ def _annotated_awaitable_deferred_from_text(
         PromptedOutput(DeferredToolRequests),
         ToolOutput(DeferredToolRequests),
         TextOutput(_annotated_awaitable_deferred_from_text),
-    ],
-)
-async def test_deferred_requests_cannot_be_declared_as_business_output(output_spec: Any) -> None:
-    with pytest.raises(DefinitionError) as exc_info:
-        AgentDefinition(
-            agent=AgentSpec(),
-            output_type=output_spec,
-            model=_turn_model([]),
-        )
-    assert exc_info.value.code == "output_contract_reserved"
+    ):
+        with pytest.raises(DefinitionError) as exc_info:
+            AgentDefinition(
+                agent=AgentSpec(),
+                output_type=output_spec,
+                model=_turn_model([]),
+            )
+        assert exc_info.value.code == "output_contract_reserved", output_spec
 
 
 async def test_agent_spec_output_schema_cannot_override_business_output() -> None:

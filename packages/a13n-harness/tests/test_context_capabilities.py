@@ -835,49 +835,49 @@ async def test_compaction_after_restore_uses_native_repair_of_older_function_cal
     assert old_history not in _user_text(requests[-1])
 
 
-@pytest.mark.parametrize("older_pending", [False, True])
-@pytest.mark.parametrize("tool_retry", [False, True])
-@pytest.mark.parametrize("native", [False, True])
-def test_model_retry_retires_only_the_rejected_tool_batch(older_pending: bool, tool_retry: bool, native: bool) -> None:
-    history: list[ModelMessage] = []
-    if older_pending:
-        history.append(ModelResponse(parts=[ToolCallPart("lookup", {}, tool_call_id="older-pending")]))
-        history.append(ModelRequest(parts=[UserPromptPart("Another input")]))
-    rejected = ModelResponse(
-        parts=[
-            ToolCallPart("run_code", {"code": "1 + 1"}, tool_call_id="rejected-code"),
-            ToolCallPart("lookup", {}, tool_call_id="rejected-lookup"),
-        ]
-    )
-    history.extend(
-        [
-            rejected,
-            ModelRequest(
-                parts=[
-                    (
-                        ToolReturnPart("lookup", "Retry the response", "rejected-lookup", outcome="retried")
-                        if tool_retry
-                        else RetryFeedbackPart("Retry the response", retry=RetryInfo(cause="model_retry"))
-                    )
-                    if native
-                    else RetryPromptPart(
-                        "Retry the response",
-                        tool_name="lookup" if tool_retry else None,
-                        tool_call_id="rejected-lookup" if tool_retry else "model-retry",
-                    )
-                ]
-            ),
-            ModelResponse(parts=[ToolCallPart("lookup", {}, tool_call_id="later-call")]),
-            ModelRequest(parts=[ToolReturnPart("lookup", "done", tool_call_id="later-call")]),
-        ]
-    )
-    # This raw-history guard does not perform Pydantic AI's outgoing/start-of-run repair.
-    # Serialization alone also leaves the calls unchanged; actual Run restoration repairs older calls.
-    before = deepcopy(history)
-    assert _requires_exact_history(history) is (older_pending or tool_retry)
-    assert history == before
-    restored = ModelMessagesTypeAdapter.validate_json(ModelMessagesTypeAdapter.dump_json(history))
-    assert _requires_exact_history(restored) is (older_pending or tool_retry)
+def test_model_retry_retires_only_the_rejected_tool_batch() -> None:
+    for older_pending in (False, True):
+        for tool_retry in (False, True):
+            for native in (False, True):
+                history: list[ModelMessage] = []
+                if older_pending:
+                    history.append(ModelResponse(parts=[ToolCallPart("lookup", {}, tool_call_id="older-pending")]))
+                    history.append(ModelRequest(parts=[UserPromptPart("Another input")]))
+                rejected = ModelResponse(
+                    parts=[
+                        ToolCallPart("run_code", {"code": "1 + 1"}, tool_call_id="rejected-code"),
+                        ToolCallPart("lookup", {}, tool_call_id="rejected-lookup"),
+                    ]
+                )
+                history.extend(
+                    [
+                        rejected,
+                        ModelRequest(
+                            parts=[
+                                (
+                                    ToolReturnPart("lookup", "Retry the response", "rejected-lookup", outcome="retried")
+                                    if tool_retry
+                                    else RetryFeedbackPart("Retry the response", retry=RetryInfo(cause="model_retry"))
+                                )
+                                if native
+                                else RetryPromptPart(
+                                    "Retry the response",
+                                    tool_name="lookup" if tool_retry else None,
+                                    tool_call_id="rejected-lookup" if tool_retry else "model-retry",
+                                )
+                            ]
+                        ),
+                        ModelResponse(parts=[ToolCallPart("lookup", {}, tool_call_id="later-call")]),
+                        ModelRequest(parts=[ToolReturnPart("lookup", "done", tool_call_id="later-call")]),
+                    ]
+                )
+                # This raw-history guard does not perform Pydantic AI's outgoing/start-of-run repair.
+                # Serialization alone also leaves the calls unchanged; actual Run restoration repairs older calls.
+                before = deepcopy(history)
+                assert _requires_exact_history(history) is (older_pending or tool_retry)
+                assert history == before
+                restored = ModelMessagesTypeAdapter.validate_json(ModelMessagesTypeAdapter.dump_json(history))
+                assert _requires_exact_history(restored) is (older_pending or tool_retry)
 
 
 @pytest.mark.parametrize("native_completed", [False, True])
@@ -1526,32 +1526,33 @@ async def _consume_run(run: Any, events: list[HarnessEvent] | None = None) -> An
 
 
 # A suspended response requires exact history whatever its parts, so one suspended case suffices.
-@pytest.mark.parametrize(
-    ("native_completed", "local_pending", "suspended"),
-    [(False, False, False), (False, True, False), (True, False, False), (True, True, False), (True, False, True)],
-)
-def test_exact_history_tracks_native_results_without_clearing_other_pending_calls(
-    native_completed: bool, local_pending: bool, suspended: bool
-) -> None:
-    response = ModelResponse(
-        parts=[
-            NativeToolCallPart("web_search", {}, tool_call_id="native-1"),
-            *([NativeToolReturnPart("web_search", "result", tool_call_id="native-1")] if native_completed else []),
-            *([ToolCallPart("external", {}, tool_call_id="local-1")] if local_pending else []),
-        ],
-        state="suspended" if suspended else "complete",
-    )
-    history: list[ModelMessage] = [ModelRequest(parts=[UserPromptPart("start")]), response]
-
-    assert _requires_exact_history(history) is (suspended or local_pending or not native_completed)
-    if not suspended:
-        history.extend(
-            [ModelRequest(parts=[UserPromptPart("follow up")]), ModelResponse(parts=[TextPart("ordinary answer")])]
+def test_exact_history_tracks_native_results_without_clearing_other_pending_calls() -> None:
+    for native_completed, local_pending, suspended in (
+        (False, False, False),
+        (False, True, False),
+        (True, False, False),
+        (True, True, False),
+        (True, False, True),
+    ):
+        response = ModelResponse(
+            parts=[
+                NativeToolCallPart("web_search", {}, tool_call_id="native-1"),
+                *([NativeToolReturnPart("web_search", "result", tool_call_id="native-1")] if native_completed else []),
+                *([ToolCallPart("external", {}, tool_call_id="local-1")] if local_pending else []),
+            ],
+            state="suspended" if suspended else "complete",
         )
-        assert _requires_exact_history(history) is (local_pending or not native_completed)
-        if local_pending:
-            history.append(ModelRequest(parts=[ToolReturnPart("external", "done", tool_call_id="local-1")]))
-            assert _requires_exact_history(history) is (not native_completed)
+        history: list[ModelMessage] = [ModelRequest(parts=[UserPromptPart("start")]), response]
+
+        assert _requires_exact_history(history) is (suspended or local_pending or not native_completed)
+        if not suspended:
+            history.extend(
+                [ModelRequest(parts=[UserPromptPart("follow up")]), ModelResponse(parts=[TextPart("ordinary answer")])]
+            )
+            assert _requires_exact_history(history) is (local_pending or not native_completed)
+            if local_pending:
+                history.append(ModelRequest(parts=[ToolReturnPart("external", "done", tool_call_id="local-1")]))
+                assert _requires_exact_history(history) is (not native_completed)
 
 
 async def test_compaction_does_not_estimate_history_without_provider_usage() -> None:
@@ -1672,28 +1673,28 @@ async def test_file_context_reads_short_lines_in_one_bounded_page(
     assert reads[0]["max_bytes"] == configuration.max_bytes
 
 
-@pytest.mark.parametrize("content", ["", "tail", "中文\r\n" * 30 + "tail", "😀" * 300 + "\nnext\n"])
-async def test_file_context_byte_budget_preserves_paging_and_truncation(tmp_path: Path, content: str) -> None:
+async def test_file_context_byte_budget_preserves_paging_and_truncation(tmp_path: Path) -> None:
     from a13n_harness.capabilities.context import _read_file_context
     from a13n_harness.providers.environment.direct_local.files import LocalFileOperator
     from a13n_harness.providers.environment.direct_local.shared import _DirectLocalFilePolicy
 
-    (tmp_path / "guidance").write_bytes(content.encode())
     files = LocalFileOperator(
         root=tmp_path, policy=_DirectLocalFilePolicy(max_value_bytes=128), execution_id="workspace", generation="test"
     )
     configuration = FileContextConfiguration(max_bytes=512)
     try:
-        result = await _read_file_context(files, "/guidance", configuration, configuration.max_bytes)
+        for content in ("", "tail", "中文\r\n" * 30 + "tail", "😀" * 300 + "\nnext\n"):
+            (tmp_path / "guidance").write_bytes(content.encode())
+            result = await _read_file_context(files, "/guidance", configuration, configuration.max_bytes)
+            assert len(result.encode()) <= 512
+            if len(content.encode()) <= 512:
+                assert result == content
+            else:
+                assert "File context truncated by configured limits" in result
+                assert result.endswith("[File context truncated by configured limits]")
+                assert "next\n" in result
     finally:
         files.close()
-    assert len(result.encode()) <= 512
-    if len(content.encode()) <= 512:
-        assert result == content
-    else:
-        assert "File context truncated by configured limits" in result
-        assert result.endswith("[File context truncated by configured limits]")
-        assert "next\n" in result
 
 
 async def test_file_context_pre_read_budget_is_utf8_byte_safe(tmp_path: Path) -> None:
@@ -1895,9 +1896,8 @@ async def test_file_context_caches_live_failures_after_activation(tmp_path: Path
     assert calls == ["read", "list"]
 
 
-@pytest.mark.parametrize(
-    ("tokens", "window", "ratio", "initial_input", "configuration", "expected"),
-    [
+async def test_new_task_summary_reminder_only_precedes_the_first_request() -> None:
+    for tokens, window, ratio, initial_input, configuration, expected in (
         (64_000, 200_000, 0.65, True, None, True),
         (63_999, 200_000, 0.65, True, None, False),
         (20_800, 32_000, 0.65, True, None, True),
@@ -1909,64 +1909,59 @@ async def test_file_context_caches_live_failures_after_activation(tmp_path: Path
         (82_000, None, 0.65, True, None, False),
         (82_000, 200_000, 0.65, False, None, False),
         (0, 200_000, 0.65, True, None, False),
-    ],
-)
-async def test_new_task_summary_reminder_only_precedes_the_first_request(
-    tokens: int,
-    window: int | None,
-    ratio: float | None,
-    initial_input: bool,
-    configuration: HandoffConfiguration | None,
-    expected: bool,
-) -> None:
-    seen: list[str] = []
+    ):
+        seen: list[str] = []
 
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
-        del info
-        seen.append(_user_text([messages[-1]]))
-        if len(seen) == 1 and expected:
-            yield {
-                0: DeltaToolCall(
-                    name="summarize",
-                    json_args=json.dumps({"content": "Keep the verified result."}),
-                    tool_call_id="summary-1",
+        async def stream(
+            messages: list[ModelMessage], info: AgentInfo, *, seen=seen, expected=expected
+        ) -> AsyncIterator[str | DeltaToolCalls]:
+            del info
+            seen.append(_user_text([messages[-1]]))
+            if len(seen) == 1 and expected:
+                yield {
+                    0: DeltaToolCall(
+                        name="summarize",
+                        json_args=json.dumps({"content": "Keep the verified result."}),
+                        tool_call_id="summary-1",
+                    )
+                }
+                return
+            yield "done"
+
+        executable = HarnessBuilder().build(
+            HarnessAgentSpec(
+                model_characteristics=HarnessModelCharacteristics(
+                    context_window_tokens=window, proactive_context_management_threshold=ratio
                 )
-            }
-            return
-        yield "done"
-
-    executable = HarnessBuilder().build(
-        HarnessAgentSpec(
-            model_characteristics=HarnessModelCharacteristics(
-                context_window_tokens=window, proactive_context_management_threshold=ratio
-            )
-        ),
-        output_type=str,
-        model=FunctionModel(stream_function=stream),
-        capabilities=(HandoffCapability(configuration),),
-    )
-    previous_state = HarnessState.new(
-        message_history=(
-            ModelRequest(parts=[UserPromptPart("Earlier task")]),
-            ModelResponse(parts=[TextPart("Earlier result")], usage=RequestUsage(input_tokens=tokens)),
+            ),
+            output_type=str,
+            model=FunctionModel(stream_function=stream),
+            capabilities=(HandoffCapability(configuration),),
         )
-    )
-    result = await executable.run(
-        "New assignment",
-        previous_state=previous_state,
-        bindings=RunBindings.embedded(task_summary_reminder="initial_input" if initial_input else "inline_children"),
-    )
+        previous_state = HarnessState.new(
+            message_history=(
+                ModelRequest(parts=[UserPromptPart("Earlier task")]),
+                ModelResponse(parts=[TextPart("Earlier result")], usage=RequestUsage(input_tokens=tokens)),
+            )
+        )
+        result = await executable.run(
+            "New assignment",
+            previous_state=previous_state,
+            bindings=RunBindings.embedded(
+                task_summary_reminder="initial_input" if initial_input else "inline_children"
+            ),
+        )
 
-    assert result.output_or_raise() == "done"
-    assert ('<context-reminder source="a13n.handoff">' in seen[0]) is expected
-    if expected:
-        assert window is not None
-        assert f"Last observed context: {tokens:,} tokens." in seen[0]
-        assert f"Model context window: {window:,} tokens ({tokens / window:.0%})." in seen[0]
-        assert len(seen) == 2
-        assert "Keep the verified result." in seen[1]
-        assert "New assignment" in seen[1]
-        assert "<context-reminder" not in seen[1]
+        assert result.output_or_raise() == "done"
+        assert ('<context-reminder source="a13n.handoff">' in seen[0]) is expected
+        if expected:
+            assert window is not None
+            assert f"Last observed context: {tokens:,} tokens." in seen[0]
+            assert f"Model context window: {window:,} tokens ({tokens / window:.0%})." in seen[0]
+            assert len(seen) == 2
+            assert "Keep the verified result." in seen[1]
+            assert "New assignment" in seen[1]
+            assert "<context-reminder" not in seen[1]
 
 
 async def test_new_task_summary_reminder_is_not_duplicated_on_recovery() -> None:
@@ -2289,9 +2284,7 @@ async def test_compaction_preserves_the_effective_request_model() -> None:
     assert calls == [("selected", True), ("selected", False)]
 
 
-@pytest.mark.parametrize("kind", ["handoff", "compaction"])
-@pytest.mark.parametrize("retain_input", [False, True])
-def test_restored_summary_is_read_from_content_not_the_input_boundary(kind: str, retain_input: bool) -> None:
+def test_restored_summary_is_read_from_content_not_the_input_boundary() -> None:
     from a13n_harness.capabilities.context import (
         _build_compacted_history,
         _build_restored_history,
@@ -2300,19 +2293,21 @@ def test_restored_summary_is_read_from_content_not_the_input_boundary(kind: str,
     )
 
     original = [ModelRequest(parts=[UserPromptPart("Original input")])]
-    retained = (ModelRequest(parts=[UserPromptPart("Retained input")]),) if retain_input else ()
     summary = "Accepted history summary"
-    restored = (
-        _build_restored_history(
-            original, _HandoffState(operation_id="handoff-1", summary=summary), retained_requests=retained
-        )
-        if kind == "handoff"
-        else _build_compacted_history(original, summary, retained_requests=retained)
-    )
-    saved = HarnessState.new(message_history=restored)
-    reloaded = HarnessState.model_validate_json(saved.model_dump_json())
-    assert restored_history_summary(reloaded.message_history) == summary
-    assert restored_history_summary(original) is None
+    for kind in ("handoff", "compaction"):
+        for retain_input in (False, True):
+            retained = (ModelRequest(parts=[UserPromptPart("Retained input")]),) if retain_input else ()
+            restored = (
+                _build_restored_history(
+                    original, _HandoffState(operation_id="handoff-1", summary=summary), retained_requests=retained
+                )
+                if kind == "handoff"
+                else _build_compacted_history(original, summary, retained_requests=retained)
+            )
+            saved = HarnessState.new(message_history=restored)
+            reloaded = HarnessState.model_validate_json(saved.model_dump_json())
+            assert restored_history_summary(reloaded.message_history) == summary
+            assert restored_history_summary(original) is None
 
 
 async def test_workspace_outline_owner_reports_a_b_a_and_skips_unchanged(tmp_path: Path) -> None:

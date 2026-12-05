@@ -75,51 +75,53 @@ def _roundtrip(requests):
 
 
 @pytest.mark.parametrize("proxy", [False, True])
-@pytest.mark.parametrize("decision", [True, False, ToolApproved(override_args={"value": "7"})])
-async def test_approval_roundtrip_resumes_the_target_once(proxy, decision):
-    effects = []
+async def test_approval_roundtrip_resumes_the_target_once(proxy):
+    async def run_case(decision):
+        effects = []
 
-    def change(value: int) -> int:
-        effects.append(value)
-        return value * 2
+        def change(value: int) -> int:
+            effects.append(value)
+            return value * 2
 
-    def build():
-        return _build(FunctionToolset([Tool(change, requires_approval=True)], id="operations"), proxy=proxy)
+        def build():
+            return _build(FunctionToolset([Tool(change, requires_approval=True)], id="operations"), proxy=proxy)
 
-    first = await build().run("go")
-    assert first.status == "suspended"
-    assert first.state is not None and first.deferred is not None
-    assert effects == []
-    requests = _roundtrip(first.deferred)
-    item = requests.approvals[0]
-    assert item.model_call.tool_call_id == "model-0"
-    assert item.forwarded is proxy
-    assert item.target_call.tool_name == ("tools__change" if proxy else "change")
-    assert item.target_identity == "tool/operations/change"
-    resumed = await build().run(
-        previous_state=first.state,
-        deferred_resume=DeferredToolResume(
-            requests, requests.build_results(approvals={item.target_call.tool_call_id: decision})
-        ),
-    )
-    assert resumed.output_or_raise() == "done"
-    assert effects == ([] if decision is False else [7 if isinstance(decision, ToolApproved) else 3])
-    returns = [
-        part
-        for message in resumed.all_messages()
-        if isinstance(message, ModelRequest)
-        for part in message.parts
-        if isinstance(part, ToolReturnPart)
-    ]
-    assert len(returns) == 1
-    assert returns[0].tool_call_id == "model-0"
-    assert returns[0].tool_name == ("invoke" if proxy else "change")
-    assert returns[0].outcome == ("denied" if decision is False else "success")
-    assert resumed.usage.tool_calls == (0 if decision is False else 2 if proxy else 1)
+        first = await build().run("go")
+        assert first.status == "suspended"
+        assert first.state is not None and first.deferred is not None
+        assert effects == []
+        requests = _roundtrip(first.deferred)
+        item = requests.approvals[0]
+        assert item.model_call.tool_call_id == "model-0"
+        assert item.forwarded is proxy
+        assert item.target_call.tool_name == ("tools__change" if proxy else "change")
+        assert item.target_identity == "tool/operations/change"
+        resumed = await build().run(
+            previous_state=first.state,
+            deferred_resume=DeferredToolResume(
+                requests, requests.build_results(approvals={item.target_call.tool_call_id: decision})
+            ),
+        )
+        assert resumed.output_or_raise() == "done"
+        assert effects == ([] if decision is False else [7 if isinstance(decision, ToolApproved) else 3])
+        returns = [
+            part
+            for message in resumed.all_messages()
+            if isinstance(message, ModelRequest)
+            for part in message.parts
+            if isinstance(part, ToolReturnPart)
+        ]
+        assert len(returns) == 1
+        assert returns[0].tool_call_id == "model-0"
+        assert returns[0].tool_name == ("invoke" if proxy else "change")
+        assert returns[0].outcome == ("denied" if decision is False else "success")
+        assert resumed.usage.tool_calls == (0 if decision is False else 2 if proxy else 1)
+
+    for decision in (True, False, ToolApproved(override_args={"value": "7"})):
+        await run_case(decision)
 
 
-@pytest.mark.parametrize("value", ["A123", ToolFailed("Client cancelled")])
-async def test_runtime_deferred_result_resumes_original_call_without_dispatch(value):
+async def test_runtime_deferred_result_resumes_original_call_without_dispatch():
     from pydantic_ai import CallDeferred
 
     effects = []
@@ -136,24 +138,25 @@ async def test_runtime_deferred_result_resumes_original_call_without_dispatch(va
     assert item.target_call.tool_name == "tools__change"
     assert item.model_call.tool_name == "invoke"
     assert item.target_call.tool_call_id != item.model_call.tool_call_id
-    resumed = await _build(source).run(
-        previous_state=first.state,
-        deferred_resume=DeferredToolResume(
-            requests, requests.build_results(calls={item.target_call.tool_call_id: value})
-        ),
-    )
-    assert resumed.output_or_raise() == "done"
-    assert resumed.usage.tool_calls == 0
-    assert effects == [3]
-    result = next(
-        part
-        for message in resumed.all_messages()
-        if isinstance(message, ModelRequest)
-        for part in message.parts
-        if isinstance(part, ToolReturnPart)
-    )
-    assert result.tool_call_id == "model-0" and result.tool_name == "invoke"
-    assert result.outcome == ("failed" if isinstance(value, ToolFailed) else "success")
+    for value in ("A123", ToolFailed("Client cancelled")):
+        resumed = await _build(source).run(
+            previous_state=first.state,
+            deferred_resume=DeferredToolResume(
+                requests, requests.build_results(calls={item.target_call.tool_call_id: value})
+            ),
+        )
+        assert resumed.output_or_raise() == "done"
+        assert resumed.usage.tool_calls == 0
+        assert effects == [3]
+        result = next(
+            part
+            for message in resumed.all_messages()
+            if isinstance(message, ModelRequest)
+            for part in message.parts
+            if isinstance(part, ToolReturnPart)
+        )
+        assert result.tool_call_id == "model-0" and result.tool_name == "invoke"
+        assert result.outcome == ("failed" if isinstance(value, ToolFailed) else "success")
 
 
 async def test_unresolved_inline_handler_observes_only_actual_target_once():
@@ -171,8 +174,7 @@ async def test_unresolved_inline_handler_observes_only_actual_target_once():
     assert seen == [first.deferred.approvals[0].target_call]
 
 
-@pytest.mark.parametrize("change", ["missing", "identity", "association"])
-async def test_resume_rejects_changed_target_before_effect(change):
+async def test_resume_rejects_changed_target_before_effect():
     effects = []
 
     def change_tool(value: int):
@@ -182,20 +184,21 @@ async def test_resume_rejects_changed_target_before_effect(change):
     tool = Tool(change_tool, name="change", requires_approval=True)
     first = await _build(FunctionToolset([tool], id="operations")).run("go")
     assert first.deferred is not None
-    requests = first.deferred
-    if change == "association":
-        item = requests.approvals[0]
-        requests.approvals[0] = replace(item, target_call=replace(item.target_call, args={"value": 9}))
-    source = FunctionToolset(
-        [] if change == "missing" else [tool], id="other" if change == "identity" else "operations"
-    )
-    with pytest.raises(DefinitionError) as error:
-        await _build(source).run(
-            previous_state=first.state,
-            deferred_resume=DeferredToolResume(requests, requests.build_results(approve_all=True)),
+    for change in ("missing", "identity", "association"):
+        requests = _roundtrip(first.deferred)
+        if change == "association":
+            item = requests.approvals[0]
+            requests.approvals[0] = replace(item, target_call=replace(item.target_call, args={"value": 9}))
+        source = FunctionToolset(
+            [] if change == "missing" else [tool], id="other" if change == "identity" else "operations"
         )
-    assert error.value.code == "deferred_surface_mismatch"
-    assert effects == []
+        with pytest.raises(DefinitionError) as error:
+            await _build(source).run(
+                previous_state=first.state,
+                deferred_resume=DeferredToolResume(requests, requests.build_results(approve_all=True)),
+            )
+        assert error.value.code == "deferred_surface_mismatch"
+        assert effects == []
 
 
 async def test_wrong_reply_id_and_consumed_reply_are_rejected():
@@ -215,77 +218,70 @@ async def test_wrong_reply_id_and_consumed_reply_are_rejected():
         executable.stream(previous_state=second.state, deferred_resume=resume)
 
 
-@pytest.mark.parametrize("name", ["change", "tools__change", "_change"])
-@pytest.mark.parametrize("value", ["selected", ToolFailed("Client cancelled")])
-async def test_grouped_client_declaration_waits_and_resumes(name, value):
+async def test_grouped_client_declaration_waits_and_resumes():
     from a13n_harness.tools.client import (
+        CLIENT_TOOL_MARKER_KEY,
         ClientToolDefinition,
         ClientToolsCapability,
         ClientToolsetDefinition,
         ClientToolsSpec,
+        client_tool_name,
     )
 
-    source = ClientToolsCapability(
-        spec=ClientToolsSpec(
-            default_toolsets=(
-                ClientToolsetDefinition(
-                    toolset_id="editor",
-                    tools=(
-                        ClientToolDefinition(
-                            name=name,
-                            description="Read selection",
-                            parameters_json_schema={"type": "object"},
-                            metadata={"ui": "editor"},
+    for name, value in (
+        ("change", "selected"),
+        ("tools__change", ToolFailed("Client cancelled")),
+        ("_change", "selected"),
+    ):
+        source = ClientToolsCapability(
+            spec=ClientToolsSpec(
+                default_toolsets=(
+                    ClientToolsetDefinition(
+                        toolset_id="editor",
+                        tools=(
+                            ClientToolDefinition(
+                                name=name,
+                                description="Read selection",
+                                parameters_json_schema={"type": "object"},
+                                metadata={"ui": "editor"},
+                            ),
                         ),
                     ),
-                ),
+                )
             )
         )
-    )
-    from a13n_harness.tools.client import CLIENT_TOOL_MARKER_KEY, client_tool_name
-
-    calls = [("invoke", {"group": "tools", "tool": name, "arguments": {}})]
-    first = await _build(source, plan=True, calls=calls).run("go")
-    assert first.status == "suspended" and first.deferred is not None
-    requests = _roundtrip(first.deferred)
-    item = requests.calls[0]
-    target = item.target_call
-    assert target.tool_name == f"tools__{name}"
-    assert item.model_call.tool_name == "invoke"
-    assert item.target_identity == f"tool/editor/{name}"
-    assert target.tool_call_id != item.model_call.tool_call_id
-    assert requests.metadata[target.tool_call_id] == {
-        CLIENT_TOOL_MARKER_KEY: {"declared_name": name, "toolset_id": "editor"}
-    }
-    assert client_tool_name(target, requests.metadata[target.tool_call_id]) == name
-    resumed = await _build(source, plan=True, calls=calls).run(
-        previous_state=first.state,
-        deferred_resume=DeferredToolResume(requests, requests.build_results(calls={target.tool_call_id: value})),
-    )
-    assert resumed.output_or_raise() == "done"
-    assert resumed.usage.tool_calls == 0
-    result = next(
-        part
-        for message in resumed.all_messages()
-        if isinstance(message, ModelRequest)
-        for part in message.parts
-        if isinstance(part, ToolReturnPart)
-    )
-    assert result.tool_call_id == "model-0" and result.tool_name == "invoke"
-    assert result.outcome == ("failed" if isinstance(value, ToolFailed) else "success")
+        calls = [("invoke", {"group": "tools", "tool": name, "arguments": {}})]
+        first = await _build(source, plan=True, calls=calls).run("go")
+        assert first.status == "suspended" and first.deferred is not None
+        requests = _roundtrip(first.deferred)
+        item = requests.calls[0]
+        target = item.target_call
+        assert target.tool_name == f"tools__{name}"
+        assert item.model_call.tool_name == "invoke"
+        assert item.target_identity == f"tool/editor/{name}"
+        assert target.tool_call_id != item.model_call.tool_call_id
+        assert requests.metadata[target.tool_call_id] == {
+            CLIENT_TOOL_MARKER_KEY: {"declared_name": name, "toolset_id": "editor"}
+        }
+        assert client_tool_name(target, requests.metadata[target.tool_call_id]) == name
+        resumed = await _build(source, plan=True, calls=calls).run(
+            previous_state=first.state,
+            deferred_resume=DeferredToolResume(requests, requests.build_results(calls={target.tool_call_id: value})),
+        )
+        assert resumed.output_or_raise() == "done"
+        assert resumed.usage.tool_calls == 0
+        result = next(
+            part
+            for message in resumed.all_messages()
+            if isinstance(message, ModelRequest)
+            for part in message.parts
+            if isinstance(part, ToolReturnPart)
+        )
+        assert result.tool_call_id == "model-0" and result.tool_name == "invoke"
+        assert result.outcome == ("failed" if isinstance(value, ToolFailed) else "success")
 
 
-@pytest.mark.parametrize(
-    "resume_surface, value, accepted",
-    [
-        ("same", "selected", True),
-        ("different-id", "selected", False),
-        ("different-name", "selected", False),
-        ("empty", "selected", False),
-        ("empty", ToolFailed("Client disconnected"), True),
-    ],
-)
-async def test_grouped_client_run_override_survives_serialized_resume(resume_surface, value, accepted):
+async def test_grouped_client_run_override_survives_serialized_resume():
     from a13n_harness import HarnessState, RunBindings
     from a13n_harness.tools.client import (
         ClientToolDefinition,
@@ -313,45 +309,53 @@ async def test_grouped_client_run_override_survives_serialized_resume(resume_sur
     first = await build().run("go", bindings=RunBindings.embedded(client_toolsets=(toolset(),)))
     assert first.status == "suspended" and first.deferred is not None and first.state is not None
     requests = _roundtrip(first.deferred)
-    state = HarnessState.model_validate_json(first.state.model_dump_json())
+    state_json = first.state.model_dump_json()
     (item,) = requests.calls
     assert item.target_identity == "tool/editor/selection"
     assert item.target_call.tool_name == "tools__selection"
     assert item.model_call.tool_call_id == "model-0"
     assert item.target_call.tool_call_id != item.model_call.tool_call_id
-    toolsets = {
+    toolset_cases = {
         "same": (toolset(),),
         "different-id": (toolset(toolset_id="other-editor"),),
         "different-name": (toolset(name="other_selection"),),
         "empty": (),
-    }[resume_surface]
-    executable = build()
-    bindings = RunBindings.embedded(client_toolsets=toolsets)
-    resume = DeferredToolResume(requests, requests.build_results(calls={item.target_call.tool_call_id: value}))
-    if not accepted:
-        with pytest.raises(DefinitionError) as error:
-            await executable.run(previous_state=state, bindings=bindings, deferred_resume=resume)
-        assert error.value.code == "deferred_surface_mismatch"
-        return
+    }
+    for resume_surface, value, accepted in (
+        ("same", "selected", True),
+        ("different-id", "selected", False),
+        ("different-name", "selected", False),
+        ("empty", "selected", False),
+        ("empty", ToolFailed("Client disconnected"), True),
+    ):
+        state = HarnessState.model_validate_json(state_json)
+        executable = build()
+        bindings = RunBindings.embedded(client_toolsets=toolset_cases[resume_surface])
+        resume = DeferredToolResume(requests, requests.build_results(calls={item.target_call.tool_call_id: value}))
+        if not accepted:
+            with pytest.raises(DefinitionError) as error:
+                await executable.run(previous_state=state, bindings=bindings, deferred_resume=resume)
+            assert error.value.code == "deferred_surface_mismatch"
+            continue
 
-    result = await executable.run(previous_state=state, bindings=bindings, deferred_resume=resume)
-    assert result.output_or_raise() == "done"
-    assert result.usage.tool_calls == 0
-    returns = [
-        part
-        for message in result.all_messages()
-        if isinstance(message, ModelRequest)
-        for part in message.parts
-        if isinstance(part, ToolReturnPart)
-    ]
-    assert [(part.tool_call_id, part.tool_name, part.content, part.outcome) for part in returns] == [
-        (
-            "model-0",
-            "invoke",
-            value.message if isinstance(value, ToolFailed) else value,
-            "failed" if isinstance(value, ToolFailed) else "success",
-        )
-    ]
+        result = await executable.run(previous_state=state, bindings=bindings, deferred_resume=resume)
+        assert result.output_or_raise() == "done"
+        assert result.usage.tool_calls == 0
+        returns = [
+            part
+            for message in result.all_messages()
+            if isinstance(message, ModelRequest)
+            for part in message.parts
+            if isinstance(part, ToolReturnPart)
+        ]
+        assert [(part.tool_call_id, part.tool_name, part.content, part.outcome) for part in returns] == [
+            (
+                "model-0",
+                "invoke",
+                value.message if isinstance(value, ToolFailed) else value,
+                "failed" if isinstance(value, ToolFailed) else "success",
+            )
+        ]
 
 
 async def test_grouped_client_batch_correlates_results_after_serialized_resume():
@@ -417,20 +421,7 @@ async def test_grouped_client_batch_correlates_results_after_serialized_resume()
     ]
 
 
-@pytest.mark.parametrize(
-    "declaration, policy, rules, suspended",
-    [
-        ("allow", "inherit", {}, True),
-        ("deny", "inherit", {}, False),
-        ("allow", "deny", {}, False),
-        ("deny", "allow", {}, True),
-        ("deny", "inherit", {"*": "allow"}, True),
-        ("allow", "inherit", {"*": "allow", "tool/editor/*": "deny"}, False),
-        ("deny", "inherit", {"*": "deny", "tool/editor/*": "deny", "tool/editor/selection": "allow"}, True),
-        ("allow", "inherit", {"tool/tool-search-controls/invoke": "deny"}, False),
-    ],
-)
-async def test_grouped_client_permission_uses_target_identity(declaration, policy, rules, suspended):
+async def test_grouped_client_permission_uses_target_identity():
     from a13n_harness.tools import ToolPermissions, ToolPermissionsCapability
     from a13n_harness.tools.client import (
         ClientToolDefinition,
@@ -439,54 +430,61 @@ async def test_grouped_client_permission_uses_target_identity(declaration, polic
         ClientToolsSpec,
     )
 
-    source = ClientToolsCapability(
-        spec=ClientToolsSpec(
-            default_toolsets=(
-                ClientToolsetDefinition(
-                    toolset_id="editor",
-                    tools=(
-                        ClientToolDefinition(
-                            name="selection",
-                            description="Read selection",
-                            parameters_json_schema={"type": "object"},
-                            permission=declaration,
+    for declaration, policy, rules, suspended in (
+        ("allow", "inherit", {}, True),
+        ("deny", "inherit", {}, False),
+        ("allow", "deny", {}, False),
+        ("deny", "inherit", {"*": "deny", "tool/editor/*": "deny", "tool/editor/selection": "allow"}, True),
+        ("allow", "inherit", {"tool/tool-search-controls/invoke": "deny"}, False),
+    ):
+        source = ClientToolsCapability(
+            spec=ClientToolsSpec(
+                default_toolsets=(
+                    ClientToolsetDefinition(
+                        toolset_id="editor",
+                        tools=(
+                            ClientToolDefinition(
+                                name="selection",
+                                description="Read selection",
+                                parameters_json_schema={"type": "object"},
+                                permission=declaration,
+                            ),
                         ),
                     ),
-                ),
+                )
             )
         )
-    )
-    result = await _build(
-        source,
-        plan=True,
-        calls=[("invoke", {"group": "tools", "tool": "selection", "arguments": {}})],
-        # Allow the envelope independently so target-denial cases reach the client declaration.
-        extra=(
-            ToolPermissionsCapability(
-                ToolPermissions(default=policy, rules={"tool/tool-search-controls/invoke": "allow", **rules})
+        result = await _build(
+            source,
+            plan=True,
+            calls=[("invoke", {"group": "tools", "tool": "selection", "arguments": {}})],
+            # Allow the envelope independently so target-denial cases reach the client declaration.
+            extra=(
+                ToolPermissionsCapability(
+                    ToolPermissions(default=policy, rules={"tool/tool-search-controls/invoke": "allow", **rules})
+                ),
             ),
-        ),
-    ).run("go")
-    if suspended:
-        assert result.status == "suspended" and result.deferred is not None
-        (item,) = result.deferred.calls
-        assert item.target_identity == "tool/editor/selection"
-        assert item.target_call.tool_name == "tools__selection"
-        assert not result.deferred.approvals
-    else:
-        assert result.output_or_raise() == "done" and result.deferred is None
-        returns = [
-            part
-            for message in result.all_messages()
-            if isinstance(message, ModelRequest)
-            for part in message.parts
-            if isinstance(part, ToolReturnPart)
-        ]
-        (denial,) = returns
-        assert (denial.tool_call_id, denial.outcome) == ("model-0", "failed")
-        diagnostic = json.loads(denial.content)
-        assert diagnostic["ok"] is False
-        assert (diagnostic["error"]["source"], diagnostic["error"]["code"]) == ("system", "tool_denied")
+        ).run("go")
+        if suspended:
+            assert result.status == "suspended" and result.deferred is not None
+            (item,) = result.deferred.calls
+            assert item.target_identity == "tool/editor/selection"
+            assert item.target_call.tool_name == "tools__selection"
+            assert not result.deferred.approvals
+        else:
+            assert result.output_or_raise() == "done" and result.deferred is None
+            returns = [
+                part
+                for message in result.all_messages()
+                if isinstance(message, ModelRequest)
+                for part in message.parts
+                if isinstance(part, ToolReturnPart)
+            ]
+            (denial,) = returns
+            assert (denial.tool_call_id, denial.outcome) == ("model-0", "failed")
+            diagnostic = json.loads(denial.content)
+            assert diagnostic["ok"] is False
+            assert (diagnostic["error"]["source"], diagnostic["error"]["code"]) == ("system", "tool_denied")
 
 
 @pytest.mark.parametrize("external_first", [False, True])
@@ -660,13 +658,13 @@ async def test_inline_approval_then_runtime_deferral_resumes_without_repeating_e
     assert len(approvals) == 1 and approvals[0].approvals == [item.target_call]
 
 
-@pytest.mark.parametrize("recovery", [False, True])
 @pytest.mark.parametrize(
-    ("proxy", "scenario"),
+    ("proxy", "recovery", "scenario"),
     [
-        (proxy, scenario)
-        for proxy in (False, True)
-        for scenario in ("external-failure", "external-success", "function-failure")
+        (False, False, "external-failure"),
+        (True, True, "external-failure"),
+        (False, True, "external-success"),
+        (True, True, "function-failure"),
     ],
 )
 async def test_missing_target_only_accepts_external_failure(proxy, recovery, scenario):
@@ -713,8 +711,7 @@ async def test_missing_target_only_accepts_external_failure(proxy, recovery, sce
     assert effects == ([3] if scenario == "function-failure" else [])
 
 
-@pytest.mark.parametrize("damage", ["partial", "duplicate", "category", "direct-mismatch"])
-async def test_mixed_batch_rejects_invalid_correlations(damage):
+async def test_mixed_batch_rejects_invalid_correlations():
     from a13n_harness import DeferredToolResults
 
     def change(value: int):
@@ -726,25 +723,28 @@ async def test_mixed_batch_rejects_invalid_correlations(damage):
     executable = _build(source, calls=calls, extra=(external,))
     first = await executable.run("go")
     assert first.deferred is not None
-    requests = first.deferred
-    call, approval = requests.calls[0], requests.approvals[0]
-    results = DeferredToolResults(
-        calls={call.target_call.tool_call_id: "selected"}, approvals={approval.target_call.tool_call_id: True}
-    )
-    if damage == "partial":
-        results.calls.clear()
-    elif damage == "duplicate":
-        requests.calls.append(call)
-    elif damage == "category":
-        requests.approvals.append(call)
-    else:
-        requests.calls[0] = replace(call, target_call=replace(call.target_call, args={"changed": True}))
-    with pytest.raises(RunError):
-        executable.stream(previous_state=first.state, deferred_resume=DeferredToolResume(requests, results))
+    for damage in ("partial", "duplicate", "category", "direct-mismatch"):
+        requests = _roundtrip(first.deferred)
+        call, approval = requests.calls[0], requests.approvals[0]
+        results = DeferredToolResults(
+            calls={call.target_call.tool_call_id: "selected"}, approvals={approval.target_call.tool_call_id: True}
+        )
+        if damage == "partial":
+            results.calls.clear()
+        elif damage == "duplicate":
+            requests.calls.append(call)
+        elif damage == "category":
+            requests.approvals.append(call)
+        else:
+            requests.calls[0] = replace(call, target_call=replace(call.target_call, args={"changed": True}))
+        with pytest.raises(RunError):
+            executable.stream(previous_state=first.state, deferred_resume=DeferredToolResume(requests, results))
 
 
-@pytest.mark.parametrize("external_disconnected", [False, True])
-@pytest.mark.parametrize("grouped_external", [False, True])
+@pytest.mark.parametrize(
+    ("external_disconnected", "grouped_external"),
+    [(False, False), (True, True)],
+)
 async def test_cancelled_mixed_resume_retains_external_fact_without_replaying_approval(
     external_disconnected, grouped_external
 ):

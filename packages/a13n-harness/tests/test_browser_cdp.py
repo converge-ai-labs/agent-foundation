@@ -521,15 +521,16 @@ async def test_shift_letter_sends_uppercase_text_and_releases_keys(browser):
     assert [event["key"] for event in events[2:]] == ["A", "Shift"]
 
 
-@pytest.mark.parametrize("key,expected", list(zip("1234567890-=[]\\;',./`", '!@#$%^&*()_+{}|:"<>?~', strict=True)))
-async def test_shift_punctuation_chords(browser, key, expected):
+async def test_shift_punctuation_chords(browser):
     from a13n_harness.capabilities.browser.interaction import press
 
-    browser.dispatch_input = AsyncMock()
-    await press(browser, Page("owned", "session"), "Shift+" + key)
-    events = [call.args[2] for call in browser.dispatch_input.await_args_list]
-    assert events[1]["text"] == events[1]["key"] == expected
-    assert [event["key"] for event in events[2:]] == [expected, "Shift"]
+    page = Page("owned", "session")
+    for key, expected in zip("1234567890-=[]\\;',./`", '!@#$%^&*()_+{}|:"<>?~', strict=True):
+        browser.dispatch_input = AsyncMock()
+        await press(browser, page, "Shift+" + key)
+        events = [call.args[2] for call in browser.dispatch_input.await_args_list]
+        assert events[1]["text"] == events[1]["key"] == expected, key
+        assert [event["key"] for event in events[2:]] == [expected, "Shift"], key
 
 
 @pytest.mark.parametrize("whole_page", [False, True])

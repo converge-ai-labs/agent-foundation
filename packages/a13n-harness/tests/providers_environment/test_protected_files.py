@@ -88,12 +88,8 @@ def test_unavailable_inode_is_not_an_alias(tmp_path: Path, monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("alias_kind", ["name", "symlink", "hardlink"])
-@pytest.mark.parametrize(
-    "operation",
-    ["text", "bytes", "stream", "search", "patch", "append", "copy"],
-)
 async def test_direct_file_reads_denied_before_open(
-    tmp_path: Path, prevent_protected_open, alias_kind, operation, symlink
+    tmp_path: Path, prevent_protected_open, alias_kind, symlink
 ) -> None:
     protected = tmp_path / "metadata.sqlite3"
     protected.write_text("private storage\n")
@@ -108,25 +104,26 @@ async def test_direct_file_reads_denied_before_open(
     files = _files(tmp_path)
     selected = "/" + alias.name
     try:
-        with pytest.raises(EnvironmentError) as failure:
-            if operation == "text":
-                await files.read_text(selected)
-            elif operation == "bytes":
-                await files.read_bytes(selected)
-            elif operation == "stream":
-                async for _ in files.read_bytes_stream(selected):
-                    pytest.fail("protected bytes were streamed")
-            elif operation == "search":
-                await files.search_text(FileTextSearchRequest(root=selected, pattern="private", max_matches=10))
-            elif operation == "patch":
-                await files.patch_text(selected, "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-private storage\n+new\n")
-            elif operation == "append":
-                await files.write_text(selected, "extra", mode="append")
-            elif operation == "copy":
-                await files.copy(selected, "/copy.txt")
-        assert failure.value.code == "environment_denied"
-        assert not (tmp_path / "copy.txt").exists()
-        assert not list(tmp_path.glob(".a13n-write-*"))
+        for operation in ("text", "bytes", "stream", "search", "patch", "append", "copy"):
+            with pytest.raises(EnvironmentError) as failure:
+                if operation == "text":
+                    await files.read_text(selected)
+                elif operation == "bytes":
+                    await files.read_bytes(selected)
+                elif operation == "stream":
+                    async for _ in files.read_bytes_stream(selected):
+                        pytest.fail("protected bytes were streamed")
+                elif operation == "search":
+                    await files.search_text(FileTextSearchRequest(root=selected, pattern="private", max_matches=10))
+                elif operation == "patch":
+                    await files.patch_text(selected, "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-private storage\n+new\n")
+                elif operation == "append":
+                    await files.write_text(selected, "extra", mode="append")
+                elif operation == "copy":
+                    await files.copy(selected, "/copy.txt")
+            assert failure.value.code == "environment_denied", operation
+            assert not (tmp_path / "copy.txt").exists()
+            assert not list(tmp_path.glob(".a13n-write-*"))
     finally:
         files.close()
         lease.close()

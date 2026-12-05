@@ -372,9 +372,11 @@ def test_missing_guidance_page_raises_instead_of_disabling_hints() -> None:
         guidance_has_reference("missing-guidance-page")
 
 
-@pytest.mark.parametrize(
-    "page,sentence",
-    [
+def test_normal_operation_rules_remain_inline_without_duplicate_reference_text() -> None:
+    from a13n_harness.guidance import REFERENCE_MARKER, load_guidance
+
+    pages = {name: load_guidance(name).partition(REFERENCE_MARKER) for name in ("environment-shell", "tool_search")}
+    for page, sentence in (
         ("environment-shell", "Prefer file tools for ordinary file reading, listing, searching and content editing."),
         ("environment-shell", "Use the `cwd` argument instead of embedding `cd` in a command."),
         ("environment-shell", "Treat `exec-*` and `process-*` references as opaque."),
@@ -396,14 +398,10 @@ def test_missing_guidance_page_raises_instead_of_disabling_hints() -> None:
         ("tool_search", "When CodeAct is present, await these same functions with keyword arguments."),
         ("tool_search", "Only business targets marked `codeact_eligible=true` may execute inside CodeAct."),
         ("tool_search", "Do not call a discovered business name as a Python function."),
-    ],
-)
-def test_normal_operation_rules_remain_inline_without_duplicate_reference_text(page, sentence) -> None:
-    from a13n_harness.guidance import REFERENCE_MARKER, load_guidance
-
-    essentials, _, reference = load_guidance(page).partition(REFERENCE_MARKER)
-    assert essentials.count(sentence) == 1
-    assert sentence not in reference
+    ):
+        essentials, _, reference = pages[page]
+        assert essentials.count(sentence) == 1, (page, sentence)
+        assert sentence not in reference, (page, sentence)
 
 
 async def test_guidance_cache_projects_to_relevant_tools_and_gates_reference() -> None:

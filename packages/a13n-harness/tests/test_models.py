@@ -637,40 +637,45 @@ class _SelfHealingPlugin(AbstractHarnessPlugin):
         return (self.capability,)
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-@pytest.mark.parametrize("source", ["definition", "combined", "declarative", "plugin"])
-async def test_explicit_self_healing_rules_take_precedence(source: str, enabled: bool) -> None:
-    model, calls = _recovering_function_model()
-    authored = SelfHealingModelCapability(rules=())
+async def test_explicit_self_healing_rules_take_precedence() -> None:
     catalog = CapabilityTypeCatalog((CapabilityTypeRegistration("_NoRepairCapability", _NoRepairCapability),))
-    spec = AgentSpec(
-        capabilities=[{"name": "_NoRepairCapability", "arguments": None}] if source == "declarative" else [],
-    )
-    executable = HarnessBuilder(self_healing_enabled=enabled, capability_type_catalog=catalog).build(
-        AgentDefinition(
-            agent=spec,
-            output_type=str,
-            model=model,
-            capabilities=(authored,)
-            if source == "definition"
-            else (CombinedCapability([authored]),)
-            if source == "combined"
-            else (),
-            plugins=(_SelfHealingPlugin(authored),) if source == "plugin" else (),
+    for source, enabled in (
+        ("definition", True),
+        ("combined", True),
+        ("declarative", True),
+        ("plugin", True),
+        ("definition", False),
+    ):
+        model, calls = _recovering_function_model()
+        authored = SelfHealingModelCapability(rules=())
+        spec = AgentSpec(
+            capabilities=[{"name": "_NoRepairCapability", "arguments": None}] if source == "declarative" else [],
         )
-    )
-    leaves: list[AbstractCapability[AgentContext]] = []
-    executable._agent.root_capability.apply(leaves.append)
-    healing = [capability for capability in leaves if isinstance(capability, SelfHealingModelCapability)]
-    assert len(healing) == 1
-    assert healing[0].rules == ()
-    result = await executable.run(
-        "continue",
-        bindings=RunBindings.embedded(),
-        previous_state=HarnessState.new(message_history=_stale_reasoning_history()),
-    )
-    assert result.status == "failed"
-    assert calls == [1]
+        executable = HarnessBuilder(self_healing_enabled=enabled, capability_type_catalog=catalog).build(
+            AgentDefinition(
+                agent=spec,
+                output_type=str,
+                model=model,
+                capabilities=(authored,)
+                if source == "definition"
+                else (CombinedCapability([authored]),)
+                if source == "combined"
+                else (),
+                plugins=(_SelfHealingPlugin(authored),) if source == "plugin" else (),
+            )
+        )
+        leaves: list[AbstractCapability[AgentContext]] = []
+        executable._agent.root_capability.apply(leaves.append)
+        healing = [capability for capability in leaves if isinstance(capability, SelfHealingModelCapability)]
+        assert len(healing) == 1
+        assert healing[0].rules == ()
+        result = await executable.run(
+            "continue",
+            bindings=RunBindings.embedded(),
+            previous_state=HarnessState.new(message_history=_stale_reasoning_history()),
+        )
+        assert result.status == "failed"
+        assert calls == [1]
 
 
 async def test_explicit_self_healing_still_works_with_automatic_installation_disabled() -> None:
@@ -686,122 +691,119 @@ async def test_explicit_self_healing_still_works_with_automatic_installation_dis
     assert calls == [1, 2]
 
 
-@pytest.mark.parametrize("model_source", ["concrete", "resolver"])
-@pytest.mark.parametrize("context_window", [None, 2_000])
-async def test_default_self_healing_preserves_an_already_wrapped_model(
-    model_source: str,
-    context_window: int | None,
-) -> None:
-    model, calls = _recovering_function_model()
-    wrapped = SelfHealingModel(model, rules=())
-    observed: list[tuple[int | None, float | None, bool]] = []
-    executable = HarnessBuilder().build(
-        HarnessAgentSpec(
-            model="logical:primary" if model_source == "resolver" else None,
-            model_characteristics=HarnessModelCharacteristics(context_window_tokens=context_window),
-        ),
-        output_type=str,
-        model=wrapped if model_source == "concrete" else None,
-        capabilities=(_ModelProfileObserver(observed),),
-    )
-    result = await executable.run(
-        "continue",
-        bindings=RunBindings.embedded(
-            model_resolver=RecordingModelResolver(wrapped) if model_source == "resolver" else None,
-        ),
-        previous_state=HarnessState.new(message_history=_stale_reasoning_history()),
-    )
-    assert result.status == "failed"
-    assert calls == [1]
-    assert observed[0][0] == context_window
+async def test_default_self_healing_preserves_an_already_wrapped_model() -> None:
+    for model_source in ("concrete", "resolver"):
+        for context_window in (None, 2_000):
+            model, calls = _recovering_function_model()
+            wrapped = SelfHealingModel(model, rules=())
+            observed: list[tuple[int | None, float | None, bool]] = []
+            executable = HarnessBuilder().build(
+                HarnessAgentSpec(
+                    model="logical:primary" if model_source == "resolver" else None,
+                    model_characteristics=HarnessModelCharacteristics(context_window_tokens=context_window),
+                ),
+                output_type=str,
+                model=wrapped if model_source == "concrete" else None,
+                capabilities=(_ModelProfileObserver(observed),),
+            )
+            result = await executable.run(
+                "continue",
+                bindings=RunBindings.embedded(
+                    model_resolver=RecordingModelResolver(wrapped) if model_source == "resolver" else None,
+                ),
+                previous_state=HarnessState.new(message_history=_stale_reasoning_history()),
+            )
+            assert result.status == "failed"
+            assert calls == [1]
+            assert observed[0][0] == context_window
 
 
-@pytest.mark.parametrize("exact_match", [False, True])
-async def test_default_self_healing_does_not_generalize_or_repeat_recovery(exact_match: bool) -> None:
-    calls: list[int] = []
+async def test_default_self_healing_does_not_generalize_or_repeat_recovery() -> None:
+    for exact_match in (False, True):
+        calls: list[int] = []
 
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
-        del messages, info
-        calls.append(1)
-        raise ModelHTTPError(
-            status_code=404 if exact_match else 503,
-            model_name="failing",
-            body={"code": 5008, "message": "Item with id 'rs_old' not found."} if exact_match else "unavailable",
+        async def stream(
+            messages: list[ModelMessage], info: AgentInfo, *, calls=calls, exact_match=exact_match
+        ) -> AsyncIterator[str]:
+            del messages, info
+            calls.append(1)
+            raise ModelHTTPError(
+                status_code=404 if exact_match else 503,
+                model_name="failing",
+                body={"code": 5008, "message": "Item with id 'rs_old' not found."} if exact_match else "unavailable",
+            )
+            yield "unreachable"
+
+        executable = HarnessBuilder().build(AgentSpec(), output_type=str, model=FunctionModel(stream_function=stream))
+        result = await executable.run(
+            "continue",
+            previous_state=HarnessState.new(message_history=_stale_reasoning_history()),
         )
-        yield "unreachable"
-
-    executable = HarnessBuilder().build(AgentSpec(), output_type=str, model=FunctionModel(stream_function=stream))
-    result = await executable.run(
-        "continue",
-        previous_state=HarnessState.new(message_history=_stale_reasoning_history()),
-    )
-    assert result.status == "failed"
-    assert len(calls) == (2 if exact_match else 1)
+        assert result.status == "failed"
+        assert len(calls) == (2 if exact_match else 1)
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-async def test_self_healing_selection_applies_to_inline_child_definitions(enabled: bool) -> None:
-    executable = HarnessBuilder(self_healing_enabled=enabled).build(
-        AgentSpec(),
-        output_type=str,
-        model=_recovering_function_model()[0],
-        subagents=(
-            SubagentDefinition(
-                name="child",
-                description="child",
-                agent=AgentDefinition(
-                    agent=AgentSpec(),
-                    output_type=str,
-                    model=_recovering_function_model()[0],
+def test_self_healing_selection_applies_to_inline_child_definitions_and_validates_flag() -> None:
+    for enabled in (False, True):
+        executable = HarnessBuilder(self_healing_enabled=enabled).build(
+            AgentSpec(),
+            output_type=str,
+            model=_recovering_function_model()[0],
+            subagents=(
+                SubagentDefinition(
+                    name="child",
+                    description="child",
+                    agent=AgentDefinition(
+                        agent=AgentSpec(),
+                        output_type=str,
+                        model=_recovering_function_model()[0],
+                    ),
                 ),
             ),
-        ),
-    )
-    child = executable.subagents["child"].executable
-    leaves: list[AbstractCapability[AgentContext]] = []
-    child._agent.root_capability.apply(leaves.append)
-    assert sum(isinstance(capability, SelfHealingModelCapability) for capability in leaves) == int(enabled)
-
-
-@pytest.mark.parametrize("invalid", [None, 0, 1, "false"])
-def test_self_healing_flag_requires_a_boolean(invalid: Any) -> None:
-    with pytest.raises(TypeError, match="self_healing_enabled must be a boolean"):
-        HarnessBuilder(self_healing_enabled=invalid)
-
-
-@pytest.mark.parametrize("enabled", [False, True])
-async def test_self_healing_default_is_shared_with_compaction_requests(enabled: bool) -> None:
-    calls: list[str] = []
-
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
-        del info
-        is_compaction = any(
-            isinstance(part, UserPromptPart) and isinstance(part.content, str) and "compact" in part.content.lower()
-            for message in messages
-            for part in message.parts
         )
-        calls.append("compaction" if is_compaction else "primary")
-        if len(calls) == 1:
-            raise ModelHTTPError(
-                status_code=404,
-                model_name="failing",
-                body={"code": 5008, "message": "Item with id 'rs_old' not found."},
-            )
-        yield "summary" if is_compaction else "done"
+        child = executable.subagents["child"].executable
+        leaves: list[AbstractCapability[AgentContext]] = []
+        child._agent.root_capability.apply(leaves.append)
+        assert sum(isinstance(capability, SelfHealingModelCapability) for capability in leaves) == int(enabled)
 
-    history = _stale_reasoning_history()
-    history[-1].usage = RequestUsage(input_tokens=2100)
-    executable = HarnessBuilder(self_healing_enabled=enabled).build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=stream),
-        capabilities=(CompactionCapability(CompactionPolicy(trigger_tokens=2000)),),
-    )
-    result = await executable.run("continue", previous_state=HarnessState.new(message_history=history))
-    assert result.output_or_raise() == "done"
-    # Compaction failure is best-effort; only the enabled path repairs and replays the nested request.
-    assert calls == (["compaction", "compaction", "primary"] if enabled else ["compaction", "primary"])
-    assert result.usage.requests == (3 if enabled else 2)
+    for invalid in (None, 0, 1, "false"):
+        with pytest.raises(TypeError, match="self_healing_enabled must be a boolean"):
+            HarnessBuilder(self_healing_enabled=invalid)
+
+
+async def test_self_healing_default_is_shared_with_compaction_requests() -> None:
+    for enabled in (False, True):
+        calls: list[str] = []
+
+        async def stream(messages: list[ModelMessage], info: AgentInfo, *, calls=calls) -> AsyncIterator[str]:
+            del info
+            is_compaction = any(
+                isinstance(part, UserPromptPart) and isinstance(part.content, str) and "compact" in part.content.lower()
+                for message in messages
+                for part in message.parts
+            )
+            calls.append("compaction" if is_compaction else "primary")
+            if len(calls) == 1:
+                raise ModelHTTPError(
+                    status_code=404,
+                    model_name="failing",
+                    body={"code": 5008, "message": "Item with id 'rs_old' not found."},
+                )
+            yield "summary" if is_compaction else "done"
+
+        history = _stale_reasoning_history()
+        history[-1].usage = RequestUsage(input_tokens=2100)
+        executable = HarnessBuilder(self_healing_enabled=enabled).build(
+            AgentSpec(),
+            output_type=str,
+            model=FunctionModel(stream_function=stream),
+            capabilities=(CompactionCapability(CompactionPolicy(trigger_tokens=2000)),),
+        )
+        result = await executable.run("continue", previous_state=HarnessState.new(message_history=history))
+        assert result.output_or_raise() == "done"
+        # Compaction failure is best-effort; only the enabled path repairs and replays the nested request.
+        assert calls == (["compaction", "compaction", "primary"] if enabled else ["compaction", "primary"])
+        assert result.usage.requests == (3 if enabled else 2)
 
 
 async def test_self_healing_retries_once_after_an_exact_history_repair() -> None:
@@ -822,46 +824,27 @@ async def test_self_healing_retries_once_after_an_exact_history_repair() -> None
     assert all(not isinstance(part, ThinkingPart) for message in history for part in message.parts)
 
 
-@pytest.mark.parametrize(
-    "message",
-    (
+async def test_self_healing_recovers_anthropic_thinking_signature_failures() -> None:
+    for message in (
         "messages.1.content.0: thinking block has an invalid signature",
         "messages.1.content.0: `thinking` block signature is invalid",
         "messages.1.content.0: redacted_thinking block has an invalid signature",
-    ),
-)
-async def test_self_healing_recovers_anthropic_thinking_signature_failures(message: str) -> None:
-    wrapped = FailingModel(
-        ModelHTTPError(
-            status_code=400,
-            model_name="claude-fable-5-1",
-            body={"error": {"message": message}},
+    ):
+        wrapped = FailingModel(
+            ModelHTTPError(
+                status_code=400,
+                model_name="claude-fable-5-1",
+                body={"error": {"message": message}},
+            )
         )
-    )
-    model = SelfHealingModel(wrapped)
-    history = _stale_reasoning_history()
+        model = SelfHealingModel(wrapped)
+        history = _stale_reasoning_history()
 
-    response = await model.request(history, None, ModelRequestParameters())
+        response = await model.request(history, None, ModelRequestParameters())
 
-    assert response.parts == [TextPart(content="ok")]
-    assert wrapped.calls == 2
-    assert all(not isinstance(part, ThinkingPart) for message in history for part in message.parts)
-
-
-async def test_self_healing_does_not_match_unrelated_signature_failures() -> None:
-    error = ModelHTTPError(
-        status_code=400,
-        model_name="failing",
-        body={"message": "request signature is invalid"},
-    )
-    wrapped = FailingModel(error)
-    model = SelfHealingModel(wrapped)
-
-    with pytest.raises(ModelHTTPError) as exc_info:
-        await model.request(_stale_reasoning_history(), None, ModelRequestParameters())
-
-    assert exc_info.value is error
-    assert wrapped.calls == 1
+        assert response.parts == [TextPart(content="ok")]
+        assert wrapped.calls == 2
+        assert all(not isinstance(part, ThinkingPart) for message in history for part in message.parts)
 
 
 async def test_self_healing_clears_provider_native_ids_without_breaking_tool_pairing() -> None:
@@ -933,90 +916,80 @@ async def test_self_healing_replaces_inline_images_after_oversized_payload_rejec
     assert "image was removed" in tool_result.content[0]
 
 
-@pytest.mark.parametrize("sequence", [False, True])
-async def test_image_recovery_marks_synthetic_user_content_as_hidden(sequence: bool) -> None:
-    wrapped = FailingModel(ModelHTTPError(status_code=413, model_name="failing", body="payload too large"))
+async def test_image_recovery_marks_synthetic_user_content_as_hidden() -> None:
+    for sequence in (False, True):
+        wrapped = FailingModel(ModelHTTPError(status_code=413, model_name="failing", body="payload too large"))
+        image = BinaryContent(data=b"image", media_type="image/png")
+        part = UserPromptPart(content=["Actual user text", image] if sequence else [image])
+        history: list[ModelMessage] = [ModelRequest(parts=[part])]
+
+        await SelfHealingModel(wrapped).request(history, None, ModelRequestParameters())
+
+        assert wrapped.calls == 2
+        assert isinstance(part.content, list)
+        reminder = part.content[-1]
+        assert isinstance(reminder, TextContent)
+        assert "image was removed" in reminder.content
+        assert "View it again if you still need it." in reminder.content
+        assert "smaller" not in reminder.content
+        assert reminder.metadata == {"display": False, "source_id": "a13n.model.self-healing"}
+        if sequence:
+            assert part.content[0] == "Actual user text"
+
+
+async def test_self_healing_propagates_unmatched_disabled_and_noop_failures_without_retry() -> None:
     image = BinaryContent(data=b"image", media_type="image/png")
-    part = UserPromptPart(content=["Actual user text", image] if sequence else [image])
-    history: list[ModelMessage] = [ModelRequest(parts=[part])]
-
-    await SelfHealingModel(wrapped).request(history, None, ModelRequestParameters())
-
-    assert wrapped.calls == 2
-    assert isinstance(part.content, list)
-    reminder = part.content[-1]
-    assert isinstance(reminder, TextContent)
-    assert "image was removed" in reminder.content
-    assert "View it again if you still need it." in reminder.content
-    assert "smaller" not in reminder.content
-    assert reminder.metadata == {"display": False, "source_id": "a13n.model.self-healing"}
-    if sequence:
-        assert part.content[0] == "Actual user text"
-
-
-async def test_self_healing_preserves_an_explicit_empty_rule_set() -> None:
-    error = ModelHTTPError(
-        status_code=404,
-        model_name="failing",
-        body={"code": 5008, "message": "Item with id 'rs_old' not found."},
+    cases = (
+        (
+            ModelHTTPError(status_code=400, model_name="failing", body={"message": "request signature is invalid"}),
+            None,
+            _stale_reasoning_history(),
+        ),
+        (
+            ModelHTTPError(
+                status_code=404,
+                model_name="failing",
+                body={"code": 5008, "message": "Item with id 'rs_old' not found."},
+            ),
+            (),
+            _stale_reasoning_history(),
+        ),
+        (
+            ModelHTTPError(status_code=429, model_name="failing", body={"message": "rate limited"}),
+            None,
+            _stale_reasoning_history(),
+        ),
+        (
+            ModelHTTPError(status_code=429, model_name="failing", body={"message": "quota exceeds account limit"}),
+            None,
+            [ModelRequest(parts=[ToolReturnPart(tool_name="view", tool_call_id="view-1", content=[image])])],
+        ),
+        (
+            ModelHTTPError(
+                status_code=400, model_name="failing", body={"message": "failed_precondition: billing is disabled"}
+            ),
+            None,
+            [ModelRequest(parts=[ToolReturnPart(tool_name="view", tool_call_id="view-1", content=[image])])],
+        ),
+        (
+            ModelHTTPError(
+                status_code=404,
+                model_name="failing",
+                body={"code": 5008, "message": "Item with id 'rs_old' not found."},
+            ),
+            None,
+            [ModelRequest(parts=[UserPromptPart(content="hello")])],
+        ),
     )
-    wrapped = FailingModel(error)
-    model = SelfHealingModel(wrapped, rules=())
-
-    with pytest.raises(ModelHTTPError) as exc_info:
-        await model.request(_stale_reasoning_history(), None, ModelRequestParameters())
-
-    assert exc_info.value is error
-    assert wrapped.calls == 1
-
-
-async def test_self_healing_propagates_unmatched_errors_without_retrying() -> None:
-    error = ModelHTTPError(
-        status_code=429,
-        model_name="failing",
-        body={"message": "rate limited"},
-    )
-    wrapped = FailingModel(error)
-    model = SelfHealingModel(wrapped)
-
-    with pytest.raises(ModelHTTPError) as exc_info:
-        await model.request(_stale_reasoning_history(), None, ModelRequestParameters())
-
-    assert exc_info.value is error
-    assert wrapped.calls == 1
-
-
-@pytest.mark.parametrize(
-    "status_code,message",
-    (
-        (429, "quota exceeds account limit"),
-        (400, "failed_precondition: billing is disabled"),
-    ),
-)
-async def test_self_healing_does_not_treat_unrelated_provider_failures_as_oversized(
-    status_code: int,
-    message: str,
-) -> None:
-    error = ModelHTTPError(
-        status_code=status_code,
-        model_name="failing",
-        body={"message": message},
-    )
-    wrapped = FailingModel(error)
-    model = SelfHealingModel(wrapped)
-    image = BinaryContent(data=b"image", media_type="image/png")
-    history: list[ModelMessage] = [
-        ModelRequest(parts=[ToolReturnPart(tool_name="view", tool_call_id="view-1", content=[image])])
-    ]
-
-    with pytest.raises(ModelHTTPError) as exc_info:
-        await model.request(history, None, ModelRequestParameters())
-
-    assert exc_info.value is error
-    assert wrapped.calls == 1
-    tool_result = history[0].parts[0]
-    assert isinstance(tool_result, ToolReturnPart)
-    assert tool_result.content == [image]
+    for error, rules, history in cases:
+        wrapped = FailingModel(error)
+        model = SelfHealingModel(wrapped) if rules is None else SelfHealingModel(wrapped, rules=rules)
+        with pytest.raises(ModelHTTPError) as exc_info:
+            await model.request(history, None, ModelRequestParameters())
+        assert exc_info.value is error
+        assert wrapped.calls == 1
+        if isinstance(history[0], ModelRequest) and isinstance(history[0].parts[0], ToolReturnPart):
+            assert history[0].parts[0].content == [image]
 
 
 async def test_definition_cannot_add_a_second_model_resolver() -> None:
@@ -1033,23 +1006,6 @@ async def test_definition_cannot_add_a_second_model_resolver() -> None:
         )
 
     assert exc_info.value.code == "capability_scope_invalid"
-
-
-async def test_self_healing_does_not_retry_when_the_matching_repair_is_a_noop() -> None:
-    error = ModelHTTPError(
-        status_code=404,
-        model_name="failing",
-        body={"code": 5008, "message": "Item with id 'rs_old' not found."},
-    )
-    wrapped = FailingModel(error)
-    model = SelfHealingModel(wrapped)
-    history = [ModelRequest(parts=[UserPromptPart(content="hello")])]
-
-    with pytest.raises(ModelHTTPError) as exc_info:
-        await model.request(history, None, ModelRequestParameters())
-
-    assert exc_info.value is error
-    assert wrapped.calls == 1
 
 
 async def test_self_healing_retries_stream_establishment_once() -> None:

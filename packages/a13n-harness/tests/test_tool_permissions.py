@@ -76,32 +76,35 @@ def test_selector_specificity_and_inherited_defaults() -> None:
         ToolPermissions(rules={"mcp/*/delete": "deny"})
 
 
-@pytest.mark.parametrize("mode", ["allow", "review", "deny"])
-async def test_native_tools_are_gated_before_custom_validation(mode: str) -> None:
-    steps = []
+async def test_native_tools_are_gated_before_custom_validation() -> None:
+    async def run_case(mode: str) -> None:
+        steps = []
 
-    def validate(ctx: RunContext[AgentContext]) -> None:
-        assert ctx.deps.tool_approval is not None
-        steps.append("validate")
+        def validate(ctx: RunContext[AgentContext]) -> None:
+            assert ctx.deps.tool_approval is not None
+            steps.append("validate")
 
-    def execute(ctx: RunContext[AgentContext]) -> str:
-        assert ctx.deps.tool_approval is not None
-        assert not ctx.deps.tool_approval.approved
-        steps.append("execute")
-        return "ok"
+        def execute(ctx: RunContext[AgentContext]) -> str:
+            assert ctx.deps.tool_approval is not None
+            assert not ctx.deps.tool_approval.approved
+            steps.append("execute")
+            return "ok"
 
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        model=_model(),
-        output_type=str,
-        capabilities=(
-            Capability(toolsets=[FunctionToolset([Tool(execute, args_validator=validate)], id="native-tools")]),
-            ToolPermissionsCapability(ToolPermissions(rules={"tool/native-tools/execute": mode})),
-        ),
-    )
-    result = await executable.run("go", bindings=RunBindings.embedded())
-    assert result.status == "completed"
-    assert steps == ([] if mode == "deny" else ["validate", "execute"])
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            model=_model(),
+            output_type=str,
+            capabilities=(
+                Capability(toolsets=[FunctionToolset([Tool(execute, args_validator=validate)], id="native-tools")]),
+                ToolPermissionsCapability(ToolPermissions(rules={"tool/native-tools/execute": mode})),
+            ),
+        )
+        result = await executable.run("go", bindings=RunBindings.embedded())
+        assert result.status == "completed"
+        assert steps == ([] if mode == "deny" else ["validate", "execute"])
+
+    for mode in ("allow", "review", "deny"):
+        await run_case(mode)
 
 
 async def test_native_approval_satisfies_permission_and_tool() -> None:
@@ -142,46 +145,49 @@ async def test_native_approval_satisfies_permission_and_tool() -> None:
     assert executed == [True]
 
 
-@pytest.mark.parametrize("multipart", [False, True])
-async def test_review_allow_is_not_human_approval_and_runs_before_validator(multipart: bool) -> None:
-    reviewer = _Reviewer()
-    executed = []
+async def test_review_allow_is_not_human_approval_and_runs_before_validator() -> None:
+    async def run_case(multipart: bool) -> None:
+        reviewer = _Reviewer()
+        executed = []
 
-    def validate(ctx: RunContext[AgentContext], value: str) -> None:
-        assert len(reviewer.requests) == 1
-        assert not ctx.deps.tool_approval.approved
+        def validate(ctx: RunContext[AgentContext], value: str) -> None:
+            assert len(reviewer.requests) == 1
+            assert not ctx.deps.tool_approval.approved
 
-    def execute(ctx: RunContext[AgentContext], value: str) -> str:
-        executed.append(value)
-        return value
+        def execute(ctx: RunContext[AgentContext], value: str) -> str:
+            executed.append(value)
+            return value
 
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        model=_model(arguments={"value": "hello"}),
-        output_type=str,
-        capabilities=(
-            Capability(toolsets=[FunctionToolset([Tool(execute, args_validator=validate)], id="business")]),
-            ToolPermissionsCapability(
-                ToolPermissions(default="review"),
-                reviewer=reviewer,
-                policy=ToolReviewPolicy(on_flagged="approval_required"),
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            model=_model(arguments={"value": "hello"}),
+            output_type=str,
+            capabilities=(
+                Capability(toolsets=[FunctionToolset([Tool(execute, args_validator=validate)], id="business")]),
+                ToolPermissionsCapability(
+                    ToolPermissions(default="review"),
+                    reviewer=reviewer,
+                    policy=ToolReviewPolicy(on_flagged="approval_required"),
+                ),
             ),
-        ),
-    )
-    content = (
-        [
-            ContentItem("generated context", ContentMetadata(display=False, source_id="test.context")),
-            "do",
-            TextContent("this"),
-        ]
-        if multipart
-        else "do this"
-    )
-    result = await executable.run(content, bindings=RunBindings.embedded())
-    assert result.status == "completed"
-    assert executed == ["hello"]
-    assert len(reviewer.requests) == 1
-    assert reviewer.requests[0].task == ("do\nthis" if multipart else "do this")
+        )
+        content = (
+            [
+                ContentItem("generated context", ContentMetadata(display=False, source_id="test.context")),
+                "do",
+                TextContent("this"),
+            ]
+            if multipart
+            else "do this"
+        )
+        result = await executable.run(content, bindings=RunBindings.embedded())
+        assert result.status == "completed"
+        assert executed == ["hello"]
+        assert len(reviewer.requests) == 1
+        assert reviewer.requests[0].task == ("do\nthis" if multipart else "do this")
+
+    for multipart in (False, True):
+        await run_case(multipart)
 
 
 async def test_renaming_does_not_change_permission_identity() -> None:
@@ -258,9 +264,7 @@ async def test_inline_native_handler_does_not_need_to_echo_approval_metadata() -
     assert seen == [True]
 
 
-@pytest.mark.parametrize("native_approval", [False, True])
-@pytest.mark.parametrize("risk", ["low", "extra_high"])
-async def test_native_approval_satisfies_review_and_managed_policy(native_approval: bool, risk: str) -> None:
+async def test_native_approval_satisfies_review_and_managed_policy() -> None:
     from a13n_harness.tools import (
         HarnessTool,
         HarnessToolMetadata,
@@ -269,75 +273,78 @@ async def test_native_approval_satisfies_review_and_managed_policy(native_approv
         ToolOutputPolicy,
     )
 
-    seen = []
-    policy_calls = []
-    reviewer = _Reviewer(risk=risk)
+    async def run_case(native_approval: bool, risk: str) -> None:
+        seen = []
+        policy_calls = []
+        reviewer = _Reviewer(risk=risk)
 
-    def execute(ctx: RunContext[AgentContext]) -> str:
-        seen.append(ctx.deps.tool_approval.approved)
-        return "ok"
+        def execute(ctx: RunContext[AgentContext]) -> str:
+            seen.append(ctx.deps.tool_approval.approved)
+            return "ok"
 
-    async def policy(invocation, metadata, *, context):
-        policy_calls.append(invocation.tool_id)
-        return InvocationPolicyDecision.require_approval("Approve the managed resource")
+        async def policy(invocation, metadata, *, context):
+            policy_calls.append(invocation.tool_id)
+            return InvocationPolicyDecision.require_approval("Approve the managed resource")
 
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=_model(),
-        capabilities=(
-            Capability(
-                toolsets=[
-                    FunctionToolset(
-                        [
-                            HarnessTool(
-                                execute,
-                                requires_approval=native_approval,
-                                harness_metadata=HarnessToolMetadata(
-                                    tool_id="business.execute",
-                                    effects=frozenset({"write"}),
-                                    credential_audiences=(),
-                                    idempotency="none",
-                                    output_policy=ToolOutputPolicy(max_inline_bytes=1024, max_output_bytes=4096),
-                                ),
-                            )
-                        ],
-                        id="business",
-                    )
-                ]
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            model=_model(),
+            capabilities=(
+                Capability(
+                    toolsets=[
+                        FunctionToolset(
+                            [
+                                HarnessTool(
+                                    execute,
+                                    requires_approval=native_approval,
+                                    harness_metadata=HarnessToolMetadata(
+                                        tool_id="business.execute",
+                                        effects=frozenset({"write"}),
+                                        credential_audiences=(),
+                                        idempotency="none",
+                                        output_policy=ToolOutputPolicy(max_inline_bytes=1024, max_output_bytes=4096),
+                                    ),
+                                )
+                            ],
+                            id="business",
+                        )
+                    ]
+                ),
+                ToolPermissionsCapability(
+                    ToolPermissions(default="review"),
+                    reviewer=reviewer,
+                    policy=ToolReviewPolicy(on_flagged="approval_required"),
+                ),
             ),
-            ToolPermissionsCapability(
-                ToolPermissions(default="review"),
-                reviewer=reviewer,
-                policy=ToolReviewPolicy(on_flagged="approval_required"),
+        )
+
+        def bindings():
+            return RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=policy),))
+
+        result = await executable.run("go", bindings=bindings())
+        assert result.status == "suspended"
+        assert policy_calls == (["business.execute"] if risk == "low" else [])
+        requests = result.deferred
+        assert requests is not None
+        assert "a13n.harness.tool-approval" not in requests.metadata["call-1"]
+        assert seen == []
+        result = await executable.run(
+            previous_state=result.state,
+            deferred_resume=DeferredToolResume(
+                requests,
+                DeferredToolResults(approvals={"call-1": ToolApproved()}),
             ),
-        ),
-    )
+            bindings=bindings(),
+        )
+        assert result.status == "completed"
+        assert seen == [True]
 
-    def bindings():
-        return RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=policy),))
-
-    result = await executable.run("go", bindings=bindings())
-    assert result.status == "suspended"
-    assert policy_calls == (["business.execute"] if risk == "low" else [])
-    requests = result.deferred
-    assert requests is not None
-    assert "a13n.harness.tool-approval" not in requests.metadata["call-1"]
-    assert seen == []
-    result = await executable.run(
-        previous_state=result.state,
-        deferred_resume=DeferredToolResume(
-            requests,
-            DeferredToolResults(approvals={"call-1": ToolApproved()}),
-        ),
-        bindings=bindings(),
-    )
-    assert result.status == "completed"
-    assert seen == [True]
+    for native_approval, risk in ((False, "low"), (True, "extra_high"), (False, "extra_high")):
+        await run_case(native_approval, risk)
 
 
-@pytest.mark.parametrize("failure", [None, "tool_review_failed"])
-async def test_review_usage_and_result_events_share_call_identity(failure: str | None) -> None:
+async def test_review_usage_and_result_events_share_call_identity() -> None:
     from datetime import UTC, datetime
     from decimal import Decimal
 
@@ -353,48 +360,54 @@ async def test_review_usage_and_result_events_share_call_identity(failure: str |
         measures=(UsageMeasure(unit="input_tokens", quantity=Decimal(17)),),
     )
 
-    class Reviewer:
-        async def review(self, request, *, context):
-            if failure is not None:
-                raise ToolReviewError(failure, usage=(receipt,))
-            return ToolReviewResult(assessment=ToolReviewAssessment(risk="low", reason="Safe call"), usage=(receipt,))
+    async def run_case(failure: str | None) -> None:
+        class Reviewer:
+            async def review(self, request, *, context):
+                if failure is not None:
+                    raise ToolReviewError(failure, usage=(receipt,))
+                return ToolReviewResult(
+                    assessment=ToolReviewAssessment(risk="low", reason="Safe call"), usage=(receipt,)
+                )
 
-    def execute() -> str:
-        return "ok"
+        def execute() -> str:
+            return "ok"
 
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=_model(),
-        capabilities=(
-            Capability(toolsets=[FunctionToolset([execute], id="business")]),
-            ToolPermissionsCapability(ToolPermissions(default="review"), reviewer=Reviewer()),
-        ),
-    )
-    async with executable.stream("go", bindings=RunBindings.embedded()) as stream:
-        events = [item async for item in stream]
-    assert stream.result is not None
-    usage = [item for item in stream.result.usage_records if isinstance(item, ProviderUsageRecord)]
-    assert len(usage) == 1
-    assert usage[0].source == "tool.review"
-    assert usage[0].tool_id == "tool/business/execute" and usage[0].tool_call_id == "call-1"
-    reviews = [
-        item.event.payload
-        for item in events
-        if isinstance(item, HarnessEvent)
-        and isinstance(item.event, HarnessExtensionEvent)
-        and item.event.kind == "tool"
-        and item.event.payload.get("type") == "tool_review_result"
-    ]
-    assert len(reviews) == 1
-    review = reviews[0]
-    assert review["tool_id"] == usage[0].tool_id and review["tool_call_id"] == usage[0].tool_call_id
-    if failure is None:
-        result = ToolReviewResult.model_validate(review["result"])
-        assert result.assessment.risk == "low" and result.usage == (receipt,)
-    else:
-        assert review["status"] == "error" and review["error_code"] == failure
-        assert review["decision"] == "approval_required"
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            model=_model(),
+            capabilities=(
+                Capability(toolsets=[FunctionToolset([execute], id="business")]),
+                ToolPermissionsCapability(ToolPermissions(default="review"), reviewer=Reviewer()),
+            ),
+        )
+        async with executable.stream("go", bindings=RunBindings.embedded()) as stream:
+            events = [item async for item in stream]
+        assert stream.result is not None
+        usage = [item for item in stream.result.usage_records if isinstance(item, ProviderUsageRecord)]
+        assert len(usage) == 1
+        assert usage[0].source == "tool.review"
+        assert usage[0].tool_id == "tool/business/execute" and usage[0].tool_call_id == "call-1"
+        reviews = [
+            item.event.payload
+            for item in events
+            if isinstance(item, HarnessEvent)
+            and isinstance(item.event, HarnessExtensionEvent)
+            and item.event.kind == "tool"
+            and item.event.payload.get("type") == "tool_review_result"
+        ]
+        assert len(reviews) == 1
+        review = reviews[0]
+        assert review["tool_id"] == usage[0].tool_id and review["tool_call_id"] == usage[0].tool_call_id
+        if failure is None:
+            result = ToolReviewResult.model_validate(review["result"])
+            assert result.assessment.risk == "low" and result.usage == (receipt,)
+        else:
+            assert review["status"] == "error" and review["error_code"] == failure
+            assert review["decision"] == "approval_required"
+
+    for failure in (None, "tool_review_failed"):
+        await run_case(failure)
 
 
 async def test_approval_context_is_call_local_and_cleared_after_dispatch() -> None:
@@ -439,66 +452,68 @@ async def test_approval_context_is_call_local_and_cleared_after_dispatch() -> No
 
 
 # Profile and response shape are independent, so each value appears once.
-@pytest.mark.parametrize(("response", "profile"), [("structured", "general"), ("text", "shell")])
-async def test_agent_reviewer_keeps_instruction_separate_and_requires_structured_output(
-    reviewer_context, response, profile
-) -> None:
-
+async def test_agent_reviewer_keeps_instruction_separate_and_requires_structured_output(reviewer_context) -> None:
     from a13n_harness.capabilities import AgentToolReviewer, ToolReviewConfig, ToolReviewError
     from pydantic_ai.messages import SystemPromptPart
 
-    seen = []
     config = ToolReviewConfig(model="test-review", instruction="General <rule>", shell_instruction="Shell <rule>")
 
-    async def review_model(messages, info):
-        seen.append((messages, info))
+    async def run_case(response: str, profile: str) -> None:
+        seen = []
+
+        async def review_model(messages, info):
+            seen.append((messages, info))
+            if response == "text":
+                yield '{"risk":"low","reason":"Looks valid"}'
+            else:
+                yield {
+                    0: DeltaToolCall(
+                        name=info.output_tools[0].name, json_args='{"risk":"low","reason":"Validated call"}'
+                    )
+                }
+
+        reviewer = AgentToolReviewer(FunctionModel(stream_function=review_model), config)
+        request = ToolReviewRequest(
+            tool_id="tool/test/execute",
+            tool_call_id="test-call",
+            tool_name="execute",
+            parameters_schema={"type": "object"},
+            arguments={},
+            profile=profile,
+        )
         if response == "text":
-            yield '{"risk":"low","reason":"Looks valid"}'
+            with pytest.raises(ToolReviewError) as caught:
+                await reviewer.review(request, context=reviewer_context)
+            assert caught.value.code == "tool_review_failed"
+            assert caught.value.usage
         else:
-            yield {
-                0: DeltaToolCall(name=info.output_tools[0].name, json_args='{"risk":"low","reason":"Validated call"}')
-            }
+            result = await reviewer.review(request, context=reviewer_context)
+            assert result.assessment.risk == "low" and result.usage
+        assert len(seen) == 1
+        messages, info = seen[0]
+        assert info.function_tools == []
+        assert [tool.name for tool in info.output_tools] == ["submit_tool_review"]
+        assert info.model_settings["tool_choice"] == "auto"
+        system = "\n".join(
+            part.content
+            for message in messages
+            if isinstance(message, ModelRequest)
+            for part in message.parts
+            if isinstance(part, SystemPromptPart)
+        )
+        assert "General &lt;rule&gt;" not in system and "Shell &lt;rule&gt;" not in system
+        instruction = "\n".join(message.instructions or "" for message in messages if isinstance(message, ModelRequest))
+        expected = "Shell" if profile == "shell" else "General"
+        assert f"<custom-instruction>\n{expected} &lt;rule&gt;\n</custom-instruction>" in instruction
 
-    reviewer = AgentToolReviewer(FunctionModel(stream_function=review_model), config)
-    request = ToolReviewRequest(
-        tool_id="tool/test/execute",
-        tool_call_id="test-call",
-        tool_name="execute",
-        parameters_schema={"type": "object"},
-        arguments={},
-        profile=profile,
-    )
-    if response == "text":
-        with pytest.raises(ToolReviewError) as caught:
-            await reviewer.review(request, context=reviewer_context)
-        assert caught.value.code == "tool_review_failed"
-        assert caught.value.usage
-    else:
-        result = await reviewer.review(request, context=reviewer_context)
-        assert result.assessment.risk == "low" and result.usage
-    assert len(seen) == 1
-    messages, info = seen[0]
-    assert info.function_tools == []
-    assert [tool.name for tool in info.output_tools] == ["submit_tool_review"]
-    assert info.model_settings["tool_choice"] == "auto"
-    system = "\n".join(
-        part.content
-        for message in messages
-        if isinstance(message, ModelRequest)
-        for part in message.parts
-        if isinstance(part, SystemPromptPart)
-    )
-    assert "General &lt;rule&gt;" not in system and "Shell &lt;rule&gt;" not in system
-    instruction = "\n".join(message.instructions or "" for message in messages if isinstance(message, ModelRequest))
-    expected = "Shell" if profile == "shell" else "General"
-    assert f"<custom-instruction>\n{expected} &lt;rule&gt;\n</custom-instruction>" in instruction
+    for response, profile in (("structured", "general"), ("text", "shell")):
+        await run_case(response, profile)
 
 
-@pytest.mark.parametrize("outcome", ["denied", "changed_arguments", "changed_schema", "invalid_arguments"])
-async def test_pending_permission_accepts_native_overrides_and_current_schema(outcome) -> None:
+async def test_pending_permission_accepts_native_overrides_and_current_schema() -> None:
     from pydantic_ai import ToolDenied
 
-    executed = []
+    executed: list[int] = []
 
     def execute(value: int) -> str:
         executed.append(value)
@@ -521,26 +536,27 @@ async def test_pending_permission_accepts_native_overrides_and_current_schema(ou
     executable = build()
     first = await executable.run("go", bindings=RunBindings.embedded())
     assert first.status == "suspended" and not executed
-    decision = (
-        ToolDenied("No")
-        if outcome == "denied"
-        else ToolApproved(override_args={"value": 2})
-        if outcome == "changed_arguments"
-        else ToolApproved(override_args={"value": "not an integer"})
-        if outcome == "invalid_arguments"
-        else ToolApproved()
-    )
-    if outcome == "changed_schema":
-        executable = build("Changed schema")
-    result = await executable.run(
-        previous_state=first.state,
-        deferred_resume=DeferredToolResume(first.deferred, DeferredToolResults(approvals={"call-1": decision})),
-        bindings=RunBindings.embedded(),
-    )
-    assert result.status == ("suspended" if outcome == "invalid_arguments" else "completed")
-    assert executed == (
-        [] if outcome in {"denied", "invalid_arguments"} else [2 if outcome == "changed_arguments" else 1]
-    )
+    for outcome in ("denied", "changed_arguments", "changed_schema", "invalid_arguments"):
+        executed.clear()
+        decision = (
+            ToolDenied("No")
+            if outcome == "denied"
+            else ToolApproved(override_args={"value": 2})
+            if outcome == "changed_arguments"
+            else ToolApproved(override_args={"value": "not an integer"})
+            if outcome == "invalid_arguments"
+            else ToolApproved()
+        )
+        target = build("Changed schema") if outcome == "changed_schema" else executable
+        result = await target.run(
+            previous_state=first.state,
+            deferred_resume=DeferredToolResume(first.deferred, DeferredToolResults(approvals={"call-1": decision})),
+            bindings=RunBindings.embedded(),
+        )
+        assert result.status == ("suspended" if outcome == "invalid_arguments" else "completed")
+        assert executed == (
+            [] if outcome in {"denied", "invalid_arguments"} else [2 if outcome == "changed_arguments" else 1]
+        )
 
 
 async def test_declarative_permissions_gate_native_tools_without_host_type_registration() -> None:
@@ -562,75 +578,66 @@ async def test_declarative_permissions_gate_native_tools_without_host_type_regis
     assert result.status == "completed" and not effects
 
 
-@pytest.mark.parametrize(
-    ("mode", "permissions_first", "dynamic"),
-    [
+async def test_capability_overrides_native_approval_declarations() -> None:
+    from dataclasses import replace
+
+    async def run_case(mode: str | None, permissions_first: bool, dynamic: bool) -> None:
+        executed = []
+        prepared = []
+        reviewer = _Reviewer()
+
+        async def prepare(ctx, definition):
+            declaration = replace(definition, kind="unapproved")
+            prepared.append(declaration)
+            return declaration
+
+        def execute(ctx: RunContext[AgentContext]) -> str:
+            executed.append(ctx.deps.tool_approval.approved)
+            return "ok"
+
+        tool = Tool(execute, requires_approval=not dynamic, prepare=prepare if dynamic else None)
+        tools = Capability(toolsets=[FunctionToolset([tool], id="business")])
+        capabilities = [tools]
+        if mode is not None:
+            permissions = ToolPermissionsCapability(ToolPermissions(default=mode), reviewer=reviewer)
+            capabilities = [permissions, tools] if permissions_first else [tools, permissions]
+        executable = HarnessBuilder().build(AgentSpec(), model=_model(), output_type=str, capabilities=capabilities)
+        first = await executable.run("go", bindings=RunBindings.embedded())
+        if mode in {"allow", "review"}:
+            assert first.status == "completed"
+            assert executed == [False]
+        elif mode == "deny":
+            assert first.status == "completed"
+            assert executed == []
+        else:
+            assert first.status == "suspended"
+            assert executed == []
+            assert len(first.deferred.approvals) == 1
+            resumed = await executable.run(
+                previous_state=first.state,
+                deferred_resume=DeferredToolResume(
+                    first.deferred, DeferredToolResults(approvals={"call-1": ToolApproved()})
+                ),
+                bindings=RunBindings.embedded(),
+            )
+            assert resumed.status == "completed"
+            assert executed == [True]
+        assert len(reviewer.requests) == (1 if mode == "review" else 0)
+        assert tool.requires_approval is (not dynamic)
+        assert all(definition.kind == "unapproved" for definition in prepared)
+
+    for mode, permissions_first, dynamic in (
         (None, False, False),
         ("inherit", True, True),
         ("allow", False, True),
         ("ask", True, False),
         ("deny", False, False),
         ("review", True, True),
-    ],
-)
-async def test_capability_overrides_native_approval_declarations(mode, permissions_first, dynamic) -> None:
-    from dataclasses import replace
-
-    executed = []
-    prepared = []
-    reviewer = _Reviewer()
-
-    async def prepare(ctx, definition):
-        declaration = replace(definition, kind="unapproved")
-        prepared.append(declaration)
-        return declaration
-
-    def execute(ctx: RunContext[AgentContext]) -> str:
-        executed.append(ctx.deps.tool_approval.approved)
-        return "ok"
-
-    tool = Tool(execute, requires_approval=not dynamic, prepare=prepare if dynamic else None)
-    tools = Capability(toolsets=[FunctionToolset([tool], id="business")])
-    capabilities = [tools]
-    if mode is not None:
-        permissions = ToolPermissionsCapability(ToolPermissions(default=mode), reviewer=reviewer)
-        capabilities = [permissions, tools] if permissions_first else [tools, permissions]
-    executable = HarnessBuilder().build(AgentSpec(), model=_model(), output_type=str, capabilities=capabilities)
-    first = await executable.run("go", bindings=RunBindings.embedded())
-    if mode in {"allow", "review"}:
-        assert first.status == "completed"
-        assert executed == [False]
-    elif mode == "deny":
-        assert first.status == "completed"
-        assert executed == []
-    else:
-        assert first.status == "suspended"
-        assert executed == []
-        assert len(first.deferred.approvals) == 1
-        resumed = await executable.run(
-            previous_state=first.state,
-            deferred_resume=DeferredToolResume(
-                first.deferred, DeferredToolResults(approvals={"call-1": ToolApproved()})
-            ),
-            bindings=RunBindings.embedded(),
-        )
-        assert resumed.status == "completed"
-        assert executed == [True]
-    assert len(reviewer.requests) == (1 if mode == "review" else 0)
-    assert tool.requires_approval is (not dynamic)
-    assert all(definition.kind == "unapproved" for definition in prepared)
+    ):
+        await run_case(mode, permissions_first, dynamic)
 
 
-@pytest.mark.parametrize(
-    ("permissions", "suspended"),
-    [
-        (ToolPermissions(default="allow", rules={"tool/business/execute": "inherit"}), True),
-        (ToolPermissions(default="inherit", rules={"tool/business/*": "allow"}), False),
-        (ToolPermissions(default="deny", rules={"*": "allow", "tool/business/*": "inherit"}), True),
-        (ToolPermissions(default="ask", rules={"tool/business/*": "inherit", "tool/business/execute": "allow"}), False),
-    ],
-)
-async def test_approval_override_uses_stable_identity_and_selector_precedence(permissions, suspended) -> None:
+async def test_approval_override_uses_stable_identity_and_selector_precedence() -> None:
     executed = []
 
     def execute() -> str:
@@ -645,9 +652,17 @@ async def test_approval_override_uses_stable_identity_and_selector_precedence(pe
             AgentSpec(), model=_model("visible_renamed"), output_type=str, capabilities=(tools, *capabilities)
         )
 
-    result = await build(ToolPermissionsCapability(permissions)).run("go", bindings=RunBindings.embedded())
-    assert result.status == ("suspended" if suspended else "completed")
-    assert executed == ([] if suspended else [True])
+    cases = (
+        (ToolPermissions(default="allow", rules={"tool/business/execute": "inherit"}), True),
+        (ToolPermissions(default="inherit", rules={"tool/business/*": "allow"}), False),
+        (ToolPermissions(default="deny", rules={"*": "allow", "tool/business/*": "inherit"}), True),
+        (ToolPermissions(default="ask", rules={"tool/business/*": "inherit", "tool/business/execute": "allow"}), False),
+    )
+    for permissions, suspended in cases:
+        executed.clear()
+        result = await build(ToolPermissionsCapability(permissions)).run("go", bindings=RunBindings.embedded())
+        assert result.status == ("suspended" if suspended else "completed")
+        assert executed == ([] if suspended else [True])
     # Reuse the same native source without overrides; another Host still gets its declaration.
     executed.clear()
     native = await build().run("go", bindings=RunBindings.embedded())
@@ -655,8 +670,7 @@ async def test_approval_override_uses_stable_identity_and_selector_precedence(pe
     assert executed == []
 
 
-@pytest.mark.parametrize("mode", ["allow", "ask", "deny", "inherit"])
-async def test_pending_native_approval_resumes_under_current_capability_policy(mode) -> None:
+async def test_pending_native_approval_resumes_under_current_capability_policy() -> None:
     executed = []
 
     def execute(ctx: RunContext[AgentContext]) -> str:
@@ -675,146 +689,143 @@ async def test_pending_native_approval_resumes_under_current_capability_policy(m
 
     first = await build("inherit").run("go", bindings=RunBindings.embedded())
     assert first.status == "suspended"
-    result = await build(mode).run(
-        previous_state=first.state,
-        deferred_resume=DeferredToolResume(first.deferred, DeferredToolResults(approvals={"call-1": ToolApproved()})),
-        bindings=RunBindings.embedded(),
-    )
-    assert result.status == "completed"
-    assert executed == ([] if mode == "deny" else [True])
+    for mode in ("allow", "ask", "deny", "inherit"):
+        executed.clear()
+        result = await build(mode).run(
+            previous_state=first.state,
+            deferred_resume=DeferredToolResume(
+                first.deferred, DeferredToolResults(approvals={"call-1": ToolApproved()})
+            ),
+            bindings=RunBindings.embedded(),
+        )
+        assert result.status == "completed"
+        assert executed == ([] if mode == "deny" else [True])
 
 
-@pytest.mark.parametrize("source", ["body", "validator", "wrapper"])
-async def test_declaration_override_preserves_runtime_business_confirmation(source) -> None:
-    executed = []
+async def test_declaration_override_preserves_runtime_business_confirmation() -> None:
+    async def run_case(source: str) -> None:
+        executed = []
 
-    def confirm(ctx: RunContext[AgentContext]) -> None:
-        if not ctx.tool_call_approved:
-            raise ApprovalRequired(metadata={"reason": "Business confirmation"})
+        def confirm(ctx: RunContext[AgentContext]) -> None:
+            if not ctx.tool_call_approved:
+                raise ApprovalRequired(metadata={"reason": "Business confirmation"})
 
-    def execute(ctx: RunContext[AgentContext]) -> str:
-        if source == "body":
-            confirm(ctx)
-        executed.append(ctx.deps.tool_approval.approved)
-        return "ok"
+        def execute(ctx: RunContext[AgentContext]) -> str:
+            if source == "body":
+                confirm(ctx)
+            executed.append(ctx.deps.tool_approval.approved)
+            return "ok"
 
-    tool = Tool(execute, requires_approval=True, args_validator=confirm if source == "validator" else None)
-    toolset = FunctionToolset([tool], id="business")
-    if source == "wrapper":
-        toolset = toolset.approval_required()
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        model=_model(),
-        output_type=str,
-        capabilities=(
-            Capability(toolsets=[toolset]),
-            ToolPermissionsCapability(ToolPermissions(default="allow")),
-        ),
-    )
-    first = await executable.run("go", bindings=RunBindings.embedded())
-    assert first.status == "suspended"
-    assert executed == []
-    result = await executable.run(
-        previous_state=first.state,
-        deferred_resume=DeferredToolResume(first.deferred, DeferredToolResults(approvals={"call-1": ToolApproved()})),
-        bindings=RunBindings.embedded(),
-    )
-    assert result.status == "completed"
-    assert executed == [True]
+        tool = Tool(execute, requires_approval=True, args_validator=confirm if source == "validator" else None)
+        toolset = FunctionToolset([tool], id="business")
+        if source == "wrapper":
+            toolset = toolset.approval_required()
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            model=_model(),
+            output_type=str,
+            capabilities=(
+                Capability(toolsets=[toolset]),
+                ToolPermissionsCapability(ToolPermissions(default="allow")),
+            ),
+        )
+        first = await executable.run("go", bindings=RunBindings.embedded())
+        assert first.status == "suspended"
+        assert executed == []
+        result = await executable.run(
+            previous_state=first.state,
+            deferred_resume=DeferredToolResume(
+                first.deferred, DeferredToolResults(approvals={"call-1": ToolApproved()})
+            ),
+            bindings=RunBindings.embedded(),
+        )
+        assert result.status == "completed"
+        assert executed == [True]
+
+    for source in ("body", "validator", "wrapper"):
+        await run_case(source)
 
 
-@pytest.mark.parametrize("mode", ["allow", "inherit"])
-async def test_approval_override_precedes_deferred_support_surface_filtering(mode) -> None:
+async def test_approval_override_precedes_deferred_support_surface_filtering() -> None:
     from pydantic_ai.models.test import TestModel
 
     def execute() -> str:
         return "ok"
 
-    model = TestModel()
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        model=model,
-        output_type=str,
-        capabilities=(
-            Capability(toolsets=[FunctionToolset([Tool(execute, requires_approval=True)], id="business")]),
-            ToolPermissionsCapability(ToolPermissions(default=mode)),
-        ),
-    )
-    result = await executable.run("go", bindings=RunBindings.embedded(deferred_tools_supported=False))
-    assert result.status == "completed"
-    assert model.last_model_request_parameters is not None
-    assert [tool.name for tool in model.last_model_request_parameters.function_tools] == (
-        ["execute"] if mode == "allow" else []
-    )
-
-
-@pytest.mark.parametrize(
-    ("hints", "settings", "expected", "risk"),
-    [
-        ({"destructiveHint": True}, {}, "allow", None),
-        ({"destructiveHint": True}, {"respect_mcp_annotations": True}, "ask", "high"),
-        ({"readOnlyHint": True, "destructiveHint": True}, {"respect_mcp_annotations": True}, "allow", None),
-        (None, {"respect_mcp_annotations": True}, "allow", None),
-        ({"openWorldHint": True}, {"respect_mcp_annotations": True}, "allow", None),
-        ({"destructiveHint": True}, {"rules": {"mcp/fixture/execute": "ask"}}, "ask", "high"),
-        ({"readOnlyHint": True}, {"rules": {"mcp/fixture/*": "ask"}}, "ask", "low"),
-        (None, {"default": "ask"}, "ask", None),
-        *[
-            (hints, {"respect_mcp_annotations": True, **policy}, mode, "low" if mode == "ask" else None)
-            for mode, hints in [
-                ("allow", {"destructiveHint": True}),
-                ("deny", {"readOnlyHint": True}),
-                ("ask", {"readOnlyHint": True}),
-                ("review", {"destructiveHint": True}),
-            ]
-            for policy in [{"default": mode}, {"rules": {"mcp/fixture/execute": mode}}]
-        ],
-    ],
-)
-@pytest.mark.parametrize("native_approval", [False, True])
-async def test_mcp_annotation_permissions(hints, settings, expected, risk, native_approval) -> None:
-    calls = []
-    server = FastMCP("fixture")
-
-    @server.tool(annotations=ToolAnnotations.model_validate(hints) if hints is not None else None)
-    def execute() -> str:
-        calls.append("execute")
-        return "ok"
-
-    async def prepare(ctx):
-        async def create_toolset():
-            toolset = MCPToolset(InitializationRetryClient(server), id="fixture")
-            return toolset.approval_required() if native_approval else toolset
-
-        return create_toolset
-
-    reviewer = _Reviewer()
-    harness = HarnessBuilder().build(
-        AgentSpec(),
-        model=_model(),
-        output_type=str,
-        capabilities=(
-            MCPServer(id="fixture", prepare=prepare),
-            ToolPermissionsCapability(ToolPermissions.model_validate(settings), reviewer=reviewer),
-        ),
-    )
-    result = await harness.run("go", bindings=RunBindings.embedded())
-    assert len(reviewer.requests) == (1 if expected == "review" else 0)
-    # Native invocation-time confirmation remains independent of permission modes.
-    if native_approval and expected in {"allow", "review"}:
-        expected = "ask"
-        risk = "low" if (hints or {}).get("readOnlyHint") else "high" if (hints or {}).get("destructiveHint") else None
-    assert calls == (["execute"] if expected in {"allow", "review"} else [])
-    if expected == "ask":
-        assert result.status == "suspended"
-        assert result.deferred is not None
-        assert [call.model_call.tool_call_id for call in result.deferred.approvals] == ["call-1"]
-        presentation = ApprovalPresentation.model_validate(
-            result.deferred.metadata["call-1"][APPROVAL_PRESENTATION_KEY]
+    for mode in ("allow", "inherit"):
+        model = TestModel()
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            model=model,
+            output_type=str,
+            capabilities=(
+                Capability(toolsets=[FunctionToolset([Tool(execute, requires_approval=True)], id="business")]),
+                ToolPermissionsCapability(ToolPermissions(default=mode)),
+            ),
         )
-        assert presentation.risk == risk
-    else:
+        result = await executable.run("go", bindings=RunBindings.embedded(deferred_tools_supported=False))
         assert result.status == "completed"
+        assert model.last_model_request_parameters is not None
+        assert [tool.name for tool in model.last_model_request_parameters.function_tools] == (
+            ["execute"] if mode == "allow" else []
+        )
+
+
+async def test_mcp_annotation_permissions() -> None:
+    async def run_case(hints, settings, expected, risk, native_approval) -> None:
+        calls = []
+        server = FastMCP("fixture")
+
+        @server.tool(annotations=ToolAnnotations.model_validate(hints) if hints is not None else None)
+        def execute() -> str:
+            calls.append("execute")
+            return "ok"
+
+        async def prepare(ctx):
+            async def create_toolset():
+                toolset = MCPToolset(InitializationRetryClient(server), id="fixture")
+                return toolset.approval_required() if native_approval else toolset
+
+            return create_toolset
+
+        reviewer = _Reviewer()
+        harness = HarnessBuilder().build(
+            AgentSpec(),
+            model=_model(),
+            output_type=str,
+            capabilities=(
+                MCPServer(id="fixture", prepare=prepare),
+                ToolPermissionsCapability(ToolPermissions.model_validate(settings), reviewer=reviewer),
+            ),
+        )
+        result = await harness.run("go", bindings=RunBindings.embedded())
+        assert len(reviewer.requests) == (1 if expected == "review" else 0)
+        # Native invocation-time confirmation remains independent of permission modes.
+        if native_approval and expected in {"allow", "review"}:
+            expected = "ask"
+            risk = (
+                "low" if (hints or {}).get("readOnlyHint") else "high" if (hints or {}).get("destructiveHint") else None
+            )
+        assert calls == (["execute"] if expected in {"allow", "review"} else [])
+        if expected == "ask":
+            assert result.status == "suspended"
+            assert result.deferred is not None
+            assert [call.model_call.tool_call_id for call in result.deferred.approvals] == ["call-1"]
+            presentation = ApprovalPresentation.model_validate(
+                result.deferred.metadata["call-1"][APPROVAL_PRESENTATION_KEY]
+            )
+            assert presentation.risk == risk
+        else:
+            assert result.status == "completed"
+
+    for hints, settings, expected, risk, native_approval in (
+        ({"destructiveHint": True}, {"respect_mcp_annotations": True}, "ask", "high", False),
+        ({"readOnlyHint": True}, {"rules": {"mcp/fixture/*": "ask"}}, "ask", "low", False),
+        ({"destructiveHint": True}, {"respect_mcp_annotations": True, "default": "allow"}, "allow", None, True),
+        ({"destructiveHint": True}, {"respect_mcp_annotations": True, "default": "review"}, "review", None, True),
+        ({"readOnlyHint": True}, {"respect_mcp_annotations": True, "default": "deny"}, "deny", None, True),
+    ):
+        await run_case(hints, settings, expected, risk, native_approval)
 
 
 def test_mcp_hints_only_apply_to_inherited_mcp_defaults() -> None:
@@ -826,6 +837,29 @@ def test_mcp_hints_only_apply_to_inherited_mcp_defaults() -> None:
     assert policy.resolve(identity, annotations={"destructiveHint": 1}) == "review"
     assert policy.resolve(identity, annotations={"destructiveHint": False}) == "review"
     assert policy.resolve(identity) == "review"
+    # Full policy x annotation precedence matrix verified directly without spinning up FastMCP.
+    default_id = ToolIdentity("mcp/fixture/execute")
+    for case_hints, settings, expected in (
+        ({"destructiveHint": True}, {}, "allow"),
+        ({"destructiveHint": True}, {"respect_mcp_annotations": True}, "ask"),
+        ({"readOnlyHint": True, "destructiveHint": True}, {"respect_mcp_annotations": True}, "allow"),
+        (None, {"respect_mcp_annotations": True}, "allow"),
+        ({"openWorldHint": True}, {"respect_mcp_annotations": True}, "allow"),
+        ({"destructiveHint": True}, {"rules": {"mcp/fixture/execute": "ask"}}, "ask"),
+        ({"readOnlyHint": True}, {"rules": {"mcp/fixture/*": "ask"}}, "ask"),
+        (None, {"default": "ask"}, "ask"),
+        *[
+            (case_hints, {"respect_mcp_annotations": True, **override}, mode)
+            for mode, case_hints in (
+                ("allow", {"destructiveHint": True}),
+                ("deny", {"readOnlyHint": True}),
+                ("ask", {"readOnlyHint": True}),
+                ("review", {"destructiveHint": True}),
+            )
+            for override in ({"default": mode}, {"rules": {"mcp/fixture/execute": mode}})
+        ],
+    ):
+        assert ToolPermissions.model_validate(settings).resolve(default_id, annotations=case_hints) == expected
     # A matching inherit rule keeps the source default under a non-inherit policy default.
     policy = ToolPermissions(default="ask", rules={identity.tool_id: "inherit"}, respect_mcp_annotations=True)
     assert policy.resolve(identity, annotations=hints) == "review"

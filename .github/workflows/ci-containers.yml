@@ -23,7 +23,13 @@ on:
       - "packages/a13n-service/tests/environment_providers/desktop_access_rfb.py"
       - "LICENSE"
       - "Makefile"
-      - "crates/a13n-envd/**"
+      - "crates/a13n-envd/Cargo.toml"
+      - "crates/a13n-envd/README.md"
+      - "crates/a13n-envd/LICENSE"
+      - "crates/a13n-envd/build.rs"
+      - "crates/a13n-envd/build_support/**"
+      - "crates/a13n-envd/src/**"
+      - "crates/a13n-envd/protocol/**"
       - "packages/a13n-envd-client/pyproject.toml"
       - "packages/a13n-harness/pyproject.toml"
       - "packages/a13n-stream-protocol/pyproject.toml"
@@ -120,7 +126,13 @@ jobs:
               - '.github/workflows/ci-containers.yml'
               - 'Cargo.lock'
               - 'Cargo.toml'
-              - 'crates/a13n-envd/**'
+              - 'crates/a13n-envd/Cargo.toml'
+              - 'crates/a13n-envd/README.md'
+              - 'crates/a13n-envd/LICENSE'
+              - 'crates/a13n-envd/build.rs'
+              - 'crates/a13n-envd/build_support/**'
+              - 'crates/a13n-envd/src/**'
+              - 'crates/a13n-envd/protocol/**'
               - 'scripts/sandbox_smoke.py'
               - 'deploy/docker/images/sandbox/**'
               - 'packages/a13n-service/a13n_service/providers/environment/desktop_guest.py'

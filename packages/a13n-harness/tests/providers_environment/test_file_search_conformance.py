@@ -21,26 +21,26 @@ from a13n_harness.providers.environment.e2b.configuration import E2BEnvironmentC
 CASES = json.loads((Path(__file__).resolve().parents[4] / "crates/a13n-envd/tests/file-patterns.json").read_text())
 
 
-@pytest.mark.parametrize("case", CASES["glob"], ids=lambda case: case["pattern"])
-def test_path_pattern_conformance(case):
-    matcher = PathPattern(case["pattern"])
-    assert all(matcher.matches(path) for path in case["matches"])
-    assert not any(matcher.matches(path) for path in case["misses"])
+def test_path_pattern_conformance():
+    for case in CASES["glob"]:
+        matcher = PathPattern(case["pattern"])
+        assert all(matcher.matches(path) for path in case["matches"]), case["pattern"]
+        assert not any(matcher.matches(path) for path in case["misses"]), case["pattern"]
 
 
-@pytest.mark.parametrize("pattern", CASES["invalid_glob"] + ["a" * 16385])
-def test_path_pattern_diagnostics(pattern):
-    with pytest.raises(PatternError) as error:
-        PathPattern(pattern, "include")
-    assert error.value.details["field"] == "include"
-    assert error.value.details["reason"] == "invalid_glob"
-    assert "{a,b}" in error.value.details["hint"]
+def test_path_pattern_diagnostics():
+    for pattern in (*CASES["invalid_glob"], "a" * 16385):
+        with pytest.raises(PatternError) as error:
+            PathPattern(pattern, "include")
+        assert error.value.details["field"] == "include", pattern
+        assert error.value.details["reason"] == "invalid_glob", pattern
+        assert "{a,b}" in error.value.details["hint"], pattern
 
 
-@pytest.mark.parametrize("case", CASES["content"])
-def test_content_pattern_conformance(case):
-    pattern = content_pattern(case["pattern"], case["regex"], case["case_sensitive"])
-    assert bool(pattern.search(case["text"])) == case["matches"]
+def test_content_pattern_conformance():
+    for case in CASES["content"]:
+        pattern = content_pattern(case["pattern"], case["regex"], case["case_sensitive"])
+        assert bool(pattern.search(case["text"])) == case["matches"], case
 
 
 @pytest.fixture(params=["local", "guest"])
@@ -216,20 +216,17 @@ async def test_search_literal_zero_binary_symlink_and_file_ceiling(tmp_path, sea
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    "arguments,field,reason",
-    [
+async def test_provider_diagnostics(search_files):
+    for arguments, field, reason in (
         ({"pattern": "(", "regex": True}, "pattern", "invalid_regex"),
         ({"pattern": ""}, "pattern", "empty_pattern"),
         ({"pattern": "ok", "include": "{broken}"}, "include", "invalid_glob"),
-    ],
-)
-async def test_provider_diagnostics(search_files, arguments, field, reason):
-    with pytest.raises((PatternError, EnvironmentError)) as error:
-        await search_files("search", **arguments)
-    assert error.value.details["field"] == field
-    assert error.value.details["reason"] == reason
-    assert error.value.details["hint"]
+    ):
+        with pytest.raises((PatternError, EnvironmentError)) as error:
+            await search_files("search", **arguments)
+        assert error.value.details["field"] == field, arguments
+        assert error.value.details["reason"] == reason, arguments
+        assert error.value.details["hint"], arguments
 
 
 @pytest.mark.anyio
@@ -250,20 +247,20 @@ async def test_hidden_nested_ignore_and_unignore(tmp_path, search_files, reposit
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("action", ["query", "search"])
-@pytest.mark.parametrize("root", ["/", "/src"])
-async def test_invalid_gitignore_lines_preserve_valid_rules(tmp_path, search_files, action, root):
+async def test_invalid_gitignore_lines_preserve_valid_rules(tmp_path, search_files):
     (tmp_path / ".gitignore").write_text("ignored/\n!\n*.tmp\ntrailing\\\n")
     for path in ["ignored/a.py", "src/a.py", "src/b.tmp", "src/keep.tmp", "src/skip.log", "src/z.py"]:
         file = tmp_path / path
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text("needle\n")
     (tmp_path / "src/.gitignore").write_text("*.log\n!\n!keep.tmp\ntrailing\\\n")
-    arguments = {"pattern": "**/*", "kinds": ["file"]} if action == "query" else {"pattern": "needle"}
-    result = await search_files(action, root=root, ignore_mode="git", **arguments)
-    entries = result["entries"] if action == "query" else result["matches"]
-    assert [item["path"] for item in entries] == ["/src/a.py", "/src/keep.tmp", "/src/z.py"]
-    assert not result["has_more"]
+    for action in ("query", "search"):
+        arguments = {"pattern": "**/*", "kinds": ["file"]} if action == "query" else {"pattern": "needle"}
+        for root in ("/", "/src"):
+            result = await search_files(action, root=root, ignore_mode="git", **arguments)
+            entries = result["entries"] if action == "query" else result["matches"]
+            assert [item["path"] for item in entries] == ["/src/a.py", "/src/keep.tmp", "/src/z.py"], (action, root)
+            assert not result["has_more"], (action, root)
 
 
 def test_guest_embedded_source_compiles_with_posix_configuration():

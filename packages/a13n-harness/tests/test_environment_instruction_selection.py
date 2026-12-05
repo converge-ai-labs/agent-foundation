@@ -106,9 +106,16 @@ async def capture(
     return {tool.name for tool in calls[0].function_tools}, calls[0].instructions or ""
 
 
-@pytest.mark.parametrize(
-    "actions,selected",
-    [
+async def test_computer_guidance_tracks_selected_tools_and_coordinates():
+    pointer_tools = {
+        "computer_observe",
+        "computer_zoom",
+        "computer_click",
+        "computer_move",
+        "computer_drag",
+        "computer_scroll",
+    }
+    for actions, selected in (
         (frozenset(), None),
         ({Action.COMPUTER_DESCRIBE}, None),
         ({Action.COMPUTER_OBSERVE}, None),
@@ -122,31 +129,21 @@ async def capture(
         ({Action.COMPUTER_AX_PERFORM_ACTION}, None),
         (COMPUTER_ACTIONS, frozenset({"computer_observe"})),
         (COMPUTER_ACTIONS, frozenset()),
-    ],
-)
-async def test_computer_guidance_tracks_selected_tools_and_coordinates(actions, selected):
-    names, instructions = await capture(frozenset(actions), selected=selected)
-    if selected is not None:
-        assert names == selected
-    assert ("<tool-name>environment-computer</tool-name>" in instructions) is bool(names)
-    assert ("Clipboard" in instructions) is ("computer_read_clipboard" in names)
-    assert ("Native accessibility" in instructions) is any(
-        name.startswith("computer_accessibility_") or name in {"computer_ax", "computer_uia", "computer_atspi"}
-        for name in names
-    )
-    assert ("selection_select" in instructions) is ("computer_uia" in names)
-    assert ("selection_add_child" in instructions) is ("computer_atspi" in names)
-    assert ("`computer_describe`" in instructions) is ("computer_describe" in names)
-    assert ("`computer_zoom`" in instructions) is ("computer_zoom" in names)
-    pointer_tools = {
-        "computer_observe",
-        "computer_zoom",
-        "computer_click",
-        "computer_move",
-        "computer_drag",
-        "computer_scroll",
-    }
-    assert ("Computer coordinate_space" in instructions) is bool(names & pointer_tools)
+    ):
+        names, instructions = await capture(frozenset(actions), selected=selected)
+        if selected is not None:
+            assert names == selected
+        assert ("<tool-name>environment-computer</tool-name>" in instructions) is bool(names)
+        assert ("Clipboard" in instructions) is ("computer_read_clipboard" in names)
+        assert ("Native accessibility" in instructions) is any(
+            name.startswith("computer_accessibility_") or name in {"computer_ax", "computer_uia", "computer_atspi"}
+            for name in names
+        )
+        assert ("selection_select" in instructions) is ("computer_uia" in names)
+        assert ("selection_add_child" in instructions) is ("computer_atspi" in names)
+        assert ("`computer_describe`" in instructions) is ("computer_describe" in names)
+        assert ("`computer_zoom`" in instructions) is ("computer_zoom" in names)
+        assert ("Computer coordinate_space" in instructions) is bool(names & pointer_tools)
 
 
 async def test_mixed_mounts_contribute_one_group_without_activation():

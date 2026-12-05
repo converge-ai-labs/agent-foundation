@@ -609,6 +609,18 @@ def test_container_checks_retain_service_runtime_configuration(name: str) -> Non
     assert any(path.full_match(pattern) for pattern in filters["service"])
 
 
+def test_container_checks_exclude_envd_tests_but_retain_envd_sources() -> None:
+    rel = ".github/workflows/ci-containers.yml"
+    workflow = _load_yaml(rel)
+    filters = _load_filters(rel)
+    test_path = Path("crates/a13n-envd/tests/integration/health.rs")
+    src_path = Path("crates/a13n-envd/src/main.rs")
+    assert not any(test_path.full_match(pattern) for pattern in workflow[True]["pull_request"]["paths"])
+    assert not any(test_path.full_match(pattern) for pattern in filters["sandbox"])
+    assert any(src_path.full_match(pattern) for pattern in workflow[True]["pull_request"]["paths"])
+    assert any(src_path.full_match(pattern) for pattern in filters["sandbox"])
+
+
 def test_service_release_publishes_both_architectures_and_pins_its_compose_image(tmp_path, monkeypatch) -> None:
     workflow = _load_yaml(".github/workflows/release-a13n-service.yml")
     jobs = workflow["jobs"]

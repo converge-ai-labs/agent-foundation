@@ -35,9 +35,8 @@ def transport(handler) -> WebProviderTransport:
     )
 
 
-@pytest.mark.parametrize(
-    "domain",
-    [
+def test_rejects_non_dns_filters() -> None:
+    for domain in (
         "https://example.com",
         "example.com/path",
         "example.com:443",
@@ -48,11 +47,9 @@ def transport(handler) -> WebProviderTransport:
         "",
         " example.com",
         "example..com",
-    ],
-)
-def test_rejects_non_dns_filters(domain: str) -> None:
-    with pytest.raises(ValidationError):
-        SearchOptions(allow_domains=(domain,))
+    ):
+        with pytest.raises(ValidationError):
+            SearchOptions(allow_domains=(domain,))
 
 
 def test_domain_and_credential_normalization_boundaries(providers) -> None:

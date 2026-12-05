@@ -147,9 +147,7 @@ def mount(actions, *, guard=None, computer_guard=None):
     return runtime, computer
 
 
-@pytest.mark.parametrize("effect", ["not_executed", "executed", "partial", "unknown"])
-@pytest.mark.parametrize("cleanup", [False, True])
-async def test_computer_guard_receives_typed_result_before_admission_exits(effect, cleanup, monkeypatch):
+async def test_computer_guard_receives_typed_result_before_admission_exits(monkeypatch):
     calls = []
 
     @asynccontextmanager
@@ -162,6 +160,7 @@ async def test_computer_guard_receives_typed_result_before_admission_exits(effec
 
     runtime, computer = mount(COMPUTER_ACTIONS, computer_guard=guard)
     original = computer.execute
+    effect, cleanup = "executed", True
 
     async def execute(request):
         return replace(await original(request), effect=effect, input_cleanup_complete=cleanup)
@@ -171,13 +170,15 @@ async def test_computer_guard_receives_typed_result_before_admission_exits(effec
         thread_id="thread-one", run_id="run-one", instance=_instance(), host_refs={}
     ) as environment:
         screenshot = await environment.computer.observe()
-        result = await environment.computer.execute(
-            ComputerClick(observation=screenshot.observation, point=ComputerPoint(x=0, y=0))
-        )
         assert calls[0].result is screenshot
-        assert calls[1].observation is screenshot.observation
-        assert calls[1].result is result
-        assert result.effect == effect and result.input_cleanup_complete is cleanup
+        for effect in ("not_executed", "executed", "partial", "unknown"):
+            for cleanup in (False, True):
+                result = await environment.computer.execute(
+                    ComputerClick(observation=screenshot.observation, point=ComputerPoint(x=0, y=0))
+                )
+                assert calls[-1].observation is screenshot.observation
+                assert calls[-1].result is result
+                assert result.effect == effect and result.input_cleanup_complete is cleanup
 
 
 async def test_computer_guard_exposes_results_and_propagates_cancellation(monkeypatch):
@@ -212,33 +213,35 @@ async def test_computer_guard_exposes_results_and_propagates_cancellation(monkey
         assert calls[-1].result is None
 
 
-@pytest.mark.parametrize("stage", ["pre_dispatch", "dispatched"])
-async def test_computer_guard_propagates_provider_error(stage, monkeypatch):
-    calls = []
-    failure = EnvironmentError("Input failed", code="environment_operation_failed", details={"dispatch_stage": stage})
+async def test_computer_guard_propagates_provider_error(monkeypatch):
+    for stage in ("pre_dispatch", "dispatched"):
+        calls = []
+        failure = EnvironmentError(
+            "Input failed", code="environment_operation_failed", details={"dispatch_stage": stage}
+        )
 
-    @asynccontextmanager
-    async def guard(call: ComputerCall):
-        try:
-            yield
-        except EnvironmentError as error:
-            assert error is failure
-            calls.append(call)
-            raise
+        @asynccontextmanager
+        async def guard(call: ComputerCall, *, failure=failure, calls=calls):
+            try:
+                yield
+            except EnvironmentError as error:
+                assert error is failure
+                calls.append(call)
+                raise
 
-    runtime, computer = mount(COMPUTER_ACTIONS, computer_guard=guard)
+        runtime, computer = mount(COMPUTER_ACTIONS, computer_guard=guard)
 
-    async def fail(request):
-        raise failure
+        async def fail(request, *, failure=failure):
+            raise failure
 
-    monkeypatch.setattr(computer, "execute", fail)
-    async with runtime.bind(
-        thread_id="thread-one", run_id="run-one", instance=_instance(), host_refs={}
-    ) as environment:
-        with pytest.raises(EnvironmentError) as raised:
-            await environment.computer.execute(ComputerTypeText(text="text"))
-        assert raised.value is failure
-        assert calls[-1].result is None
+        monkeypatch.setattr(computer, "execute", fail)
+        async with runtime.bind(
+            thread_id="thread-one", run_id="run-one", instance=_instance(), host_refs={}
+        ) as environment:
+            with pytest.raises(EnvironmentError) as raised:
+                await environment.computer.execute(ComputerTypeText(text="text"))
+            assert raised.value is failure
+            assert calls[-1].result is None
 
 
 async def test_computer_guard_rejection_never_dispatches():
@@ -368,56 +371,58 @@ async def test_eip_scroll_preserves_legacy_pixels_and_requires_step_advertisemen
     assert sent[-1]["unit"] == "steps"
 
 
-@pytest.mark.parametrize("alias", [None, "linux-desktop"])
-@pytest.mark.parametrize("provider_supports_text", [False, True])
-async def test_text_input_denial_explains_selected_alias_without_switching_desktops(alias, provider_supports_text):
+async def test_text_input_denial_explains_selected_alias_without_switching_desktops():
     text_action = EnvironmentAction.COMPUTER_TYPE_TEXT
     no_text = COMPUTER_ACTIONS - {text_action}
-    computers = {}
-    mounts = {}
-    for name, permissions, ceiling in (
-        (
-            "linux-desktop",
-            COMPUTER_ACTIONS if provider_supports_text else no_text,
-            no_text if provider_supports_text else COMPUTER_ACTIONS,
-        ),
-        ("mac-desktop", COMPUTER_ACTIONS, COMPUTER_ACTIONS),
-    ):
-        computer = Computer()
-        binding = _Binding(
-            name,
-            families=frozenset({"computer"}),
-            operations=EnvironmentOperations(computer=computer),
-            permissions=permissions,
-        )
-        computer.binding = binding
-        computers[name] = computer
-        mounts[name] = EnvironmentMount(source=binding, permission_ceiling=EnvironmentPermissionSet(operations=ceiling))
-    runtime = create_environment_runtime(mounts=mounts, default_mount="linux-desktop")
-    async with runtime.bind(
-        thread_id="thread-one", run_id="run-one", instance=_instance(), host_refs={}
-    ) as environment:
-        tools = ComputerToolset(environment)
-        assert "computer_type_text" in tools.get_toolset().tools
-        assert (await tools.computer_type_text("allowed", alias="mac-desktop"))["ok"]
+    for provider_supports_text in (False, True):
+        computers = {}
+        mounts = {}
+        for name, permissions, ceiling in (
+            (
+                "linux-desktop",
+                COMPUTER_ACTIONS if provider_supports_text else no_text,
+                no_text if provider_supports_text else COMPUTER_ACTIONS,
+            ),
+            ("mac-desktop", COMPUTER_ACTIONS, COMPUTER_ACTIONS),
+        ):
+            computer = Computer()
+            binding = _Binding(
+                name,
+                families=frozenset({"computer"}),
+                operations=EnvironmentOperations(computer=computer),
+                permissions=permissions,
+            )
+            computer.binding = binding
+            computers[name] = computer
+            mounts[name] = EnvironmentMount(
+                source=binding, permission_ceiling=EnvironmentPermissionSet(operations=ceiling)
+            )
+        runtime = create_environment_runtime(mounts=mounts, default_mount="linux-desktop")
+        async with runtime.bind(
+            thread_id="thread-one", run_id="run-one", instance=_instance(), host_refs={}
+        ) as environment:
+            tools = ComputerToolset(environment)
+            assert "computer_type_text" in tools.get_toolset().tools
+            assert (await tools.computer_type_text("allowed", alias="mac-desktop"))["ok"]
 
-        # An omitted alias uses the default, not the last successful desktop.
-        rejected = await tools.computer_type_text("private text must not appear in errors", alias=alias)
-        assert rejected["ok"] is False
-        error = rejected["error"]
-        assert error["code"] == "environment_denied"
-        assert error["details"]["reason"] == "mount_action_denied"
-        assert error["details"]["field"] == "alias"
-        assert error["details"]["dispatch_stage"] == "pre_dispatch"
-        hint = error["details"]["hint"]
-        assert "Mount 'linux-desktop'" in hint
-        assert "No text input was dispatched" in hint
-        assert "Do not retry unchanged or automatically switch desktops" in hint
-        assert "physical key chords, not literal text" in hint
-        assert "do not change tools or mounts to bypass a denial" in hint
-        assert "private text" not in str(rejected)
-        assert not computers["linux-desktop"].inputs
-        assert [request.text for request in computers["mac-desktop"].inputs] == ["allowed"]
+            # An omitted alias uses the default, not the last successful desktop.
+            for alias in (None, "linux-desktop"):
+                rejected = await tools.computer_type_text("private text must not appear in errors", alias=alias)
+                assert rejected["ok"] is False
+                error = rejected["error"]
+                assert error["code"] == "environment_denied"
+                assert error["details"]["reason"] == "mount_action_denied"
+                assert error["details"]["field"] == "alias"
+                assert error["details"]["dispatch_stage"] == "pre_dispatch"
+                hint = error["details"]["hint"]
+                assert "Mount 'linux-desktop'" in hint
+                assert "No text input was dispatched" in hint
+                assert "Do not retry unchanged or automatically switch desktops" in hint
+                assert "physical key chords, not literal text" in hint
+                assert "do not change tools or mounts to bypass a denial" in hint
+                assert "private text" not in str(rejected)
+                assert not computers["linux-desktop"].inputs
+                assert [request.text for request in computers["mac-desktop"].inputs] == ["allowed"]
 
 
 async def test_text_input_provider_failure_does_not_claim_pre_dispatch_or_replace_evidence(monkeypatch):
@@ -445,10 +450,10 @@ async def test_text_input_provider_failure_does_not_claim_pre_dispatch_or_replac
         assert len(computer.inputs) == 1
 
 
-@pytest.mark.parametrize("effect,cleanup", [("partial", True), ("unknown", True), ("executed", False)])
-async def test_incomplete_input_explains_reconciliation_and_never_replays(monkeypatch, effect, cleanup):
+async def test_incomplete_input_explains_reconciliation_and_never_replays(monkeypatch):
     runtime, computer = mount(COMPUTER_ACTIONS)
     original = computer.execute
+    effect, cleanup = "partial", True
 
     async def incomplete(request):
         result = await original(request)
@@ -458,43 +463,46 @@ async def test_incomplete_input_explains_reconciliation_and_never_replays(monkey
     async with runtime.bind(
         thread_id="thread-one", run_id="run-one", instance=_instance(), host_refs={}
     ) as environment:
-        result = await ComputerToolset(environment).computer_type_text("private text")
-        assert not result["ok"]
-        assert result["effect"] == effect
-        assert result["input_cleanup_complete"] == cleanup
-        assert "do not automatically replay" in result["hint"]
-        assert ("may remain held" in result["hint"]) == (not cleanup)
-        assert len(computer.inputs) == 1
-        assert "private text" not in str(result)
+        tools = ComputerToolset(environment)
+        for effect, cleanup in (("partial", True), ("unknown", True), ("executed", False)):
+            computer.inputs.clear()
+            result = await tools.computer_type_text("private text")
+            assert not result["ok"]
+            assert result["effect"] == effect
+            assert result["input_cleanup_complete"] == cleanup
+            assert "do not automatically replay" in result["hint"]
+            assert ("may remain held" in result["hint"]) == (not cleanup)
+            assert len(computer.inputs) == 1
+            assert "private text" not in str(result)
 
 
-@pytest.mark.parametrize("clipboard", [False, True])
-async def test_eip_computer_transport_loss_requires_inspection_not_new_run_replay(monkeypatch, clipboard):
+async def test_eip_computer_transport_loss_requires_inspection_not_new_run_replay(monkeypatch):
     from a13n_envd_client import EIPTransportClosedError
     from a13n_harness.providers.environment.eip import computer as adapter
 
-    sent = []
+    for clipboard in (False, True):
+        sent = []
 
-    class Client:
-        async def computer_type_text(self, request):
-            sent.append(request)
-            raise EIPTransportClosedError("private connection detail")
+        class Client:
+            async def computer_type_text(self, request, *, sent=sent):
+                sent.append(request)
+                raise EIPTransportClosedError("private connection detail")
 
-        computer_write_clipboard = computer_type_text
+            computer_write_clipboard = computer_type_text
 
-    monkeypatch.setattr(adapter, "session_client", lambda _: Client())
-    provider = adapter.EIPComputerOperations(None, execution_id="desktop", generation="one")
-    with pytest.raises(EnvironmentError) as caught:
-        if clipboard:
-            await provider.write_clipboard("private text")
-        else:
-            await provider.execute(ComputerTypeText(text="private text"))
-    projection = caught.value.safe_projection()
-    assert projection["retry_hint"] == "reconcile_first"
-    assert projection["details"]["dispatch_stage"] == "unknown"
-    assert "do not automatically replay" in projection["details"]["hint"].lower()
-    assert "private" not in str(projection)
-    assert len(sent) == 1
+        monkeypatch.setattr(adapter, "session_client", lambda _, cls=Client: cls())
+        provider = adapter.EIPComputerOperations(None, execution_id="desktop", generation="one")
+        with pytest.raises(EnvironmentError) as caught:
+            if clipboard:
+                await provider.write_clipboard("private text")
+            else:
+                await provider.execute(ComputerTypeText(text="private text"))
+        projection = caught.value.safe_projection()
+        assert projection["retry_hint"] == "reconcile_first"
+        assert projection["details"]["dispatch_stage"] == "unknown"
+        assert "do not automatically replay" in projection["details"]["hint"].lower()
+        assert "private" not in str(projection)
+        assert len(sent) == 1
 
 
 async def test_host_admission_spans_dispatch_and_cannot_broaden_permissions():
@@ -533,10 +541,10 @@ async def test_host_admission_spans_dispatch_and_cannot_broaden_permissions():
         assert not events
 
 
-@pytest.mark.parametrize("width,height,x,y", [(1280, 800, 747, 528), (800, 1280, 467, 844), (1, 1, 0, 0)])
-async def test_relative_coordinates_use_observation_geometry_for_all_pointer_actions(width, height, x, y):
+async def test_relative_coordinates_use_observation_geometry_for_all_pointer_actions():
     runtime, computer = mount(COMPUTER_ACTIONS)
     original = computer.observe
+    width, height = 1280, 800
 
     async def observe(**kwargs):
         screenshot = await original(**kwargs)
@@ -549,22 +557,23 @@ async def test_relative_coordinates_use_observation_geometry_for_all_pointer_act
         thread_id="thread-one", run_id="run-one", instance=_instance(), host_refs={}
     ) as environment:
         tools = ComputerToolset(environment, coordinate_space="normalized_1000")
-        image = await tools.computer_observe()
-        assert image.return_value["coordinate_space"] == "normalized_1000"
         assert (await tools.computer_describe())["coordinate_space"] == "normalized_1000"
-        reference = image.return_value["observation_id"]
-        point = ComputerPoint(x=584, y=660)
-        expected = ComputerPoint(x=x, y=y)
-        assert (await tools.computer_click(reference, point))["ok"]
-        assert computer.inputs[-1].point == expected
-        assert (await tools.computer_move(reference, point))["ok"]
-        assert computer.inputs[-1].point == expected
-        assert (await tools.computer_drag(reference, ComputerPoint(x=0, y=0), ComputerPoint(x=1000, y=1000)))["ok"]
-        assert computer.inputs[-1].start == ComputerPoint(x=0, y=0)
-        assert computer.inputs[-1].end == ComputerPoint(x=width - 1, y=height - 1)
-        assert (await tools.computer_scroll(reference, point, delta_y=7, unit="steps"))["ok"]
-        assert computer.inputs[-1].point == expected
-        assert computer.inputs[-1].delta_y == 7 and computer.inputs[-1].unit == "steps"
+        for width, height, x, y in ((1280, 800, 747, 528), (800, 1280, 467, 844), (1, 1, 0, 0)):
+            image = await tools.computer_observe()
+            assert image.return_value["coordinate_space"] == "normalized_1000"
+            reference = image.return_value["observation_id"]
+            point = ComputerPoint(x=584, y=660)
+            expected = ComputerPoint(x=x, y=y)
+            assert (await tools.computer_click(reference, point))["ok"]
+            assert computer.inputs[-1].point == expected
+            assert (await tools.computer_move(reference, point))["ok"]
+            assert computer.inputs[-1].point == expected
+            assert (await tools.computer_drag(reference, ComputerPoint(x=0, y=0), ComputerPoint(x=1000, y=1000)))["ok"]
+            assert computer.inputs[-1].start == ComputerPoint(x=0, y=0)
+            assert computer.inputs[-1].end == ComputerPoint(x=width - 1, y=height - 1)
+            assert (await tools.computer_scroll(reference, point, delta_y=7, unit="steps"))["ok"]
+            assert computer.inputs[-1].point == expected
+            assert computer.inputs[-1].delta_y == 7 and computer.inputs[-1].unit == "steps"
 
 
 async def test_relative_coordinate_rejection_and_reference_recovery_never_dispatch():
@@ -595,38 +604,35 @@ async def test_relative_coordinate_rejection_and_reference_recovery_never_dispat
         assert computer.inputs[-1].point == ComputerPoint(x=500, y=400)
 
 
-@pytest.mark.parametrize(
-    "mode,region,expected",
-    [
-        ("pixels", (320, 120, 640, 480), (320, 120, 640, 480)),
-        ("normalized_1000", (501, 251, 1000, 1000), (320, 120, 640, 480)),
-        ("normalized_1000", (0, 0, 1, 1), (0, 0, 1, 1)),
-    ],
-)
-async def test_zoom_keeps_full_frame_reference_and_converts_exclusive_edges(mode, region, expected):
+async def test_zoom_keeps_full_frame_reference_and_converts_exclusive_edges():
     runtime, computer = mount(COMPUTER_ACTIONS)
     async with runtime.bind(thread_id="t", run_id="r", instance=_instance(), host_refs={}) as environment:
-        tools = ComputerToolset(environment, coordinate_space=mode)
-        reference = (await tools.computer_observe()).return_value["observation_id"]
-        box = ComputerRegion(**dict(zip(("left", "top", "right", "bottom"), region, strict=True)))
-        for _ in range(20):
-            result = await tools.computer_zoom(reference, box)
-            assert isinstance(result, ToolReturn)
-            assert result.return_value["source_observation_id"] == reference
-            assert "observation_id" not in result.return_value
-            assert result.return_value["coordinate_space"] == mode
-            assert tuple(result.return_value["region_pixels"].values()) == expected
-            assert result.metadata == {"a13n.computer.screenshot": True}
-            assert result.content[0].data == b"detail-image"
-        assert len(tools._observations) == 1
-        assert tuple(computer.zooms[-1][1].model_dump().values()) == expected
-        clicked = await tools.computer_click(reference, ComputerPoint(x=100, y=100))
-        assert clicked["ok"]
-        assert computer.inputs[-1].point == (
-            ComputerPoint(x=64, y=48) if mode == "normalized_1000" else ComputerPoint(x=100, y=100)
-        )
-        assert computer.inputs[-1].observation.width == 640
-        assert computer.inputs[-1].observation.height == 480
+        for mode, region, expected in (
+            ("pixels", (320, 120, 640, 480), (320, 120, 640, 480)),
+            ("normalized_1000", (501, 251, 1000, 1000), (320, 120, 640, 480)),
+            ("normalized_1000", (0, 0, 1, 1), (0, 0, 1, 1)),
+        ):
+            tools = ComputerToolset(environment, coordinate_space=mode)
+            reference = (await tools.computer_observe()).return_value["observation_id"]
+            box = ComputerRegion(**dict(zip(("left", "top", "right", "bottom"), region, strict=True)))
+            for _ in range(20):
+                result = await tools.computer_zoom(reference, box)
+                assert isinstance(result, ToolReturn)
+                assert result.return_value["source_observation_id"] == reference
+                assert "observation_id" not in result.return_value
+                assert result.return_value["coordinate_space"] == mode
+                assert tuple(result.return_value["region_pixels"].values()) == expected
+                assert result.metadata == {"a13n.computer.screenshot": True}
+                assert result.content[0].data == b"detail-image"
+            assert len(tools._observations) == 1
+            assert tuple(computer.zooms[-1][1].model_dump().values()) == expected
+            clicked = await tools.computer_click(reference, ComputerPoint(x=100, y=100))
+            assert clicked["ok"]
+            assert computer.inputs[-1].point == (
+                ComputerPoint(x=64, y=48) if mode == "normalized_1000" else ComputerPoint(x=100, y=100)
+            )
+            assert computer.inputs[-1].observation.width == 640
+            assert computer.inputs[-1].observation.height == 480
 
 
 async def test_zoom_permission_binding_and_invalid_regions_reject_before_provider():
@@ -654,9 +660,13 @@ async def test_zoom_permission_binding_and_invalid_regions_reject_before_provide
         assert not (await ComputerToolset(environment).computer_zoom(reference, region))["ok"]
 
 
-@pytest.mark.parametrize(
-    ("methods", "expected"),
-    [
+def test_eip_zoom_advertisement_requires_exact_method_and_reader_cleanup():
+    from types import SimpleNamespace
+
+    from a13n_envd_client.eip import v1 as eip
+    from a13n_harness.providers.environment.eip.binding import EIPEnvironmentSession, _convert_descriptor
+
+    for methods, expected in (
         (("computer.observe", "computer.close_observation"), {EnvironmentAction.COMPUTER_OBSERVE}),
         (("computer.zoom",), set()),
         (("computer.read_clipboard",), {EnvironmentAction.COMPUTER_READ_CLIPBOARD}),
@@ -666,65 +676,58 @@ async def test_zoom_permission_binding_and_invalid_regions_reject_before_provide
             ("computer.observe", "computer.zoom", "computer.close_observation"),
             {EnvironmentAction.COMPUTER_OBSERVE, EnvironmentAction.COMPUTER_ZOOM},
         ),
-    ],
-)
-@pytest.mark.parametrize("path_style", ["posix", "windows"])
-def test_eip_zoom_advertisement_requires_exact_method_and_reader_cleanup(methods, expected, path_style):
-    from types import SimpleNamespace
-
-    from a13n_envd_client.eip import v1 as eip
-    from a13n_harness.providers.environment.eip.binding import EIPEnvironmentSession, _convert_descriptor
-
-    descriptor = eip.SessionDescriptor(
-        boundary=eip.ExecutionBoundary.model_validate(
-            {
-                "sandbox": {"mode": "disabled"},
-                "egress": "inherit",
-                "privilege_gain_blocked": False,
-                "backend": "native",
-                "policy_digest": "a" * 64,
-            }
-        ),
-        device_id="device-zoom",
-        session_id="ses-zoom",
-        path_style=eip.PathStyle(path_style),
-        system_info=eip.SystemInfo(
-            os=eip.OperatingSystem.WINDOWS if path_style == "windows" else eip.OperatingSystem.LINUX
-        ),
-        owner_epoch=1,
-        generation=1,
-        working_directory="/",
-        lifecycle=eip.SessionLifecyclePolicy(idle_timeout_ms=30000),
-        available_methods=methods,
-        limits=eip.EIPLimits(
-            max_request_bytes=1024,
-            max_response_bytes=1024,
-            max_concurrent_operations=4,
-            max_processes=1,
-            max_operation_duration_ms=1000,
-            max_output_preview_bytes=1,
-            max_output_bytes_per_stream=1,
-            max_transfer_frame_bytes=128,
-            max_concurrent_file_transfers=2,
-            max_file_transfer_bytes=1024,
-            max_file_bytes=1024,
-        ),
-        execution_features=eip.ExecutionFeatures(
-            process_count_limit=False,
-            memory_bytes_limit=False,
-            cpu_time_limit=False,
-            signal_interrupt=False,
-            signal_terminate=False,
-        ),
-    )
-    assert _convert_descriptor(descriptor).permissions.operations == expected
-    adapter = EIPEnvironmentSession(
-        session=SimpleNamespace(descriptor=descriptor),
-        provider_key="http_envd",
-        environment_id="env-test",
-        execution_id="exec-test",
-    )
-    assert adapter.descriptor.environment_case_sensitive == (path_style == "posix")
+    ):
+        for path_style in ("posix", "windows"):
+            descriptor = eip.SessionDescriptor(
+                boundary=eip.ExecutionBoundary.model_validate(
+                    {
+                        "sandbox": {"mode": "disabled"},
+                        "egress": "inherit",
+                        "privilege_gain_blocked": False,
+                        "backend": "native",
+                        "policy_digest": "a" * 64,
+                    }
+                ),
+                device_id="device-zoom",
+                session_id="ses-zoom",
+                path_style=eip.PathStyle(path_style),
+                system_info=eip.SystemInfo(
+                    os=eip.OperatingSystem.WINDOWS if path_style == "windows" else eip.OperatingSystem.LINUX
+                ),
+                owner_epoch=1,
+                generation=1,
+                working_directory="/",
+                lifecycle=eip.SessionLifecyclePolicy(idle_timeout_ms=30000),
+                available_methods=methods,
+                limits=eip.EIPLimits(
+                    max_request_bytes=1024,
+                    max_response_bytes=1024,
+                    max_concurrent_operations=4,
+                    max_processes=1,
+                    max_operation_duration_ms=1000,
+                    max_output_preview_bytes=1,
+                    max_output_bytes_per_stream=1,
+                    max_transfer_frame_bytes=128,
+                    max_concurrent_file_transfers=2,
+                    max_file_transfer_bytes=1024,
+                    max_file_bytes=1024,
+                ),
+                execution_features=eip.ExecutionFeatures(
+                    process_count_limit=False,
+                    memory_bytes_limit=False,
+                    cpu_time_limit=False,
+                    signal_interrupt=False,
+                    signal_terminate=False,
+                ),
+            )
+            assert _convert_descriptor(descriptor).permissions.operations == expected
+            adapter = EIPEnvironmentSession(
+                session=SimpleNamespace(descriptor=descriptor),
+                provider_key="http_envd",
+                environment_id="env-test",
+                execution_id="exec-test",
+            )
+            assert adapter.descriptor.environment_case_sensitive == (path_style == "posix")
 
 
 async def test_clipboard_permissions_are_independent_and_empty_text_is_content():
@@ -745,18 +748,18 @@ async def test_clipboard_permissions_are_independent_and_empty_text_is_content()
         assert (await tools.computer_write_clipboard("blocked"))["error"]["code"] == "environment_denied"
 
 
-@pytest.mark.parametrize("text", ["é" * 8193, "bad\0text", "\ud800"], ids=["over-utf8-limit", "nul", "surrogate"])
-async def test_clipboard_invalid_text_is_rejected_before_provider(text):
+async def test_clipboard_invalid_text_is_rejected_before_provider():
     runtime, computer = mount(COMPUTER_ACTIONS)
     async with runtime.bind(thread_id="t", run_id="r", instance=_instance(), host_refs={}) as environment:
-        result = await ComputerToolset(environment).computer_write_clipboard(text)
-        assert result["error"]["code"] == "environment_request_invalid"
-        assert result["error"]["details"]["dispatch_stage"] == "pre_dispatch"
-        assert computer.clipboard is None
+        tools = ComputerToolset(environment)
+        for text in ("é" * 8193, "bad\0text", "\ud800"):
+            result = await tools.computer_write_clipboard(text)
+            assert result["error"]["code"] == "environment_request_invalid"
+            assert result["error"]["details"]["dispatch_stage"] == "pre_dispatch"
+            assert computer.clipboard is None
 
 
-@pytest.mark.parametrize("effect,cleanup", [("partial", True), ("unknown", True), ("executed", False)])
-async def test_clipboard_uncertainty_reaches_operation_guard(effect, cleanup):
+async def test_clipboard_uncertainty_reaches_operation_guard():
     from contextlib import asynccontextmanager
 
     failures = []
@@ -770,14 +773,16 @@ async def test_clipboard_uncertainty_reaches_operation_guard(effect, cleanup):
             raise
 
     runtime, computer = mount(COMPUTER_ACTIONS, guard=guard)
-    computer.clipboard_effect = effect
-    computer.clipboard_cleanup = cleanup
     async with runtime.bind(thread_id="t", run_id="r", instance=_instance(), host_refs={}) as environment:
-        result = await ComputerToolset(environment).computer_write_clipboard("new text")
-        assert not result["ok"]
-        assert failures[-1].details["dispatch_stage"] == "dispatched"
-        assert failures[-1].details["effect"] == effect
-        assert failures[-1].details["cleanup_complete"] == cleanup
+        tools = ComputerToolset(environment)
+        for effect, cleanup in (("partial", True), ("unknown", True), ("executed", False)):
+            computer.clipboard_effect = effect
+            computer.clipboard_cleanup = cleanup
+            result = await tools.computer_write_clipboard("new text")
+            assert not result["ok"]
+            assert failures[-1].details["dispatch_stage"] == "dispatched"
+            assert failures[-1].details["effect"] == effect
+            assert failures[-1].details["cleanup_complete"] == cleanup
 
 
 @pytest.mark.parametrize("mode", ["pixels", "normalized_1000"])

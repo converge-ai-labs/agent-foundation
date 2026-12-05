@@ -21,10 +21,7 @@ def _provider_settings(**values: Any) -> ModelSettings:
     return cast(ModelSettings, values)
 
 
-@pytest.mark.parametrize("image_input", [None, ImageInputPolicy(), ImageInputPolicy(max_images=3)])
-def test_explicit_image_policy_overrides_alias_even_when_default_is_not_serialized(
-    image_input: ImageInputPolicy | None,
-) -> None:
+def test_explicit_image_policy_overrides_alias_even_when_default_is_not_serialized() -> None:
     alias_policy = ImageInputPolicy(support_gif=False, max_images=1)
     catalog = ModelCharacteristicsAliasCatalog(
         {
@@ -42,13 +39,14 @@ def test_explicit_image_policy_overrides_alias_even_when_default_is_not_serializ
         catalog=catalog,
     )
     assert retained is not None and retained.image_input == alias_policy
-    selected = resolve_model_characteristics(
-        "anthropic:claude-sonnet-5",
-        aliases=("anthropic:limited-images",),
-        overrides=HarnessModelCharacteristics(image_input=image_input),
-        catalog=catalog,
-    )
-    assert selected is not None and selected.image_input == image_input
+    for image_input in (None, ImageInputPolicy(), ImageInputPolicy(max_images=3)):
+        selected = resolve_model_characteristics(
+            "anthropic:claude-sonnet-5",
+            aliases=("anthropic:limited-images",),
+            overrides=HarnessModelCharacteristics(image_input=image_input),
+            catalog=catalog,
+        )
+        assert selected is not None and selected.image_input == image_input
 
 
 def test_builtin_alias_catalogs_contain_only_anthropic_choices() -> None:
@@ -97,11 +95,20 @@ def test_context_alias_does_not_change_provider_request_settings() -> None:
     assert settings == {}
 
 
-def test_characteristics_resolution_preserves_unknown_and_accepts_concrete_input() -> None:
-    overrides = HarnessModelCharacteristics(context_window_tokens=123_456)
-
+def test_concrete_overrides_work_without_provider_qualification_and_stay_detached() -> None:
+    char_overrides = HarnessModelCharacteristics(context_window_tokens=123_456)
     assert resolve_model_characteristics("logical:primary") is None
-    assert resolve_model_characteristics("logical:primary", overrides=overrides) == overrides
+    assert resolve_model_characteristics("logical:primary", overrides=char_overrides) == char_overrides
+
+    assert resolve_model_settings("logical:primary", overrides=ModelSettings(temperature=0.25)) == ModelSettings(
+        temperature=0.25
+    )
+
+    nested_overrides = _provider_settings(extra_body={"feature": {"enabled": True}})
+    settings = resolve_model_settings("logical:primary", overrides=nested_overrides)
+    extra_body = cast(dict[str, dict[str, bool]], settings["extra_body"])
+    extra_body["feature"]["enabled"] = False
+    assert nested_overrides == {"extra_body": {"feature": {"enabled": True}}}
 
 
 def test_custom_characteristics_alias_catalog_is_immutable_and_composable() -> None:
@@ -216,9 +223,8 @@ def test_concrete_overrides_apply_after_aliases() -> None:
     }
 
 
-@pytest.mark.parametrize(
-    "model",
-    [
+def test_alias_resolution_rejects_invalid_models_aliases_and_bare_strings() -> None:
+    for model in (
         "logical-model",
         "@anthropic:claude-sonnet-5",
         "gateway@@anthropic:claude-sonnet-5",
@@ -227,138 +233,65 @@ def test_concrete_overrides_apply_after_aliases() -> None:
         "anthropic :claude-sonnet-5",
         "anthropic: claude-sonnet-5",
         "gateway @anthropic:claude-sonnet-5",
-    ],
-)
-def test_alias_resolution_requires_a_valid_provider_qualified_model(model: str) -> None:
-    with pytest.raises(ValueError):
-        resolve_model_settings(
-            model,
-            aliases=("anthropic:interleaved-thinking",),
-        )
+    ):
+        with pytest.raises(ValueError):
+            resolve_model_settings(model, aliases=("anthropic:interleaved-thinking",))
+        with pytest.raises(ValueError):
+            resolve_model_characteristics(model, aliases=("anthropic:context-200k",))
 
-    with pytest.raises(ValueError):
-        resolve_model_characteristics(
-            model,
-            aliases=("anthropic:context-200k",),
-        )
-
-
-def test_alias_resolution_rejects_unknown_or_incompatible_aliases() -> None:
     with pytest.raises(ValueError, match="unknown model settings alias"):
-        resolve_model_settings(
-            "anthropic:claude-sonnet-5",
-            aliases=("anthropic:missing",),
-        )
-
+        resolve_model_settings("anthropic:claude-sonnet-5", aliases=("anthropic:missing",))
     with pytest.raises(ValueError, match="unknown model settings alias"):
         resolve_model_settings(
             "anthropic:claude-sonnet-5",
             aliases=("anthropic:interleaved-thinking",),
             catalog=ModelSettingsAliasCatalog({}),
         )
-
     with pytest.raises(ValueError, match="requires provider 'anthropic'"):
-        resolve_model_settings(
-            "openai:gpt-5.5",
-            aliases=("anthropic:interleaved-thinking",),
-        )
+        resolve_model_settings("openai:gpt-5.5", aliases=("anthropic:interleaved-thinking",))
 
-
-def test_characteristics_alias_resolution_rejects_unknown_or_incompatible_aliases() -> None:
     with pytest.raises(ValueError, match="unknown model characteristics alias"):
-        resolve_model_characteristics(
-            "anthropic:claude-sonnet-5",
-            aliases=("anthropic:missing",),
-        )
-
+        resolve_model_characteristics("anthropic:claude-sonnet-5", aliases=("anthropic:missing",))
     with pytest.raises(ValueError, match="unknown model characteristics alias"):
         resolve_model_characteristics(
             "anthropic:claude-sonnet-5",
             aliases=("anthropic:context-200k",),
             catalog=ModelCharacteristicsAliasCatalog({}),
         )
-
     with pytest.raises(ValueError, match="requires provider 'anthropic'"):
-        resolve_model_characteristics(
-            "openai:gpt-5.5",
-            aliases=("anthropic:context-200k",),
-        )
+        resolve_model_characteristics("openai:gpt-5.5", aliases=("anthropic:context-200k",))
+
+    with pytest.raises(TypeError, match="sequence of strings"):
+        resolve_model_settings("anthropic:claude-sonnet-5", aliases=cast(Any, "anthropic:interleaved-thinking"))
+    with pytest.raises(TypeError, match="sequence of strings"):
+        resolve_model_characteristics("anthropic:claude-sonnet-5", aliases=cast(Any, "anthropic:context-200k"))
 
 
 def test_alias_resolution_rejects_invalid_transform_results() -> None:
-    def invalid(settings: ModelSettings) -> ModelSettings:
-        del settings
-        return cast(ModelSettings, object())
-
-    catalog = ModelSettingsAliasCatalog(
+    settings_catalog = ModelSettingsAliasCatalog(
         {
             "anthropic:invalid": ModelSettingsAlias(
                 key="anthropic:invalid",
                 provider="anthropic",
-                transform=invalid,
+                transform=lambda _settings: cast(ModelSettings, object()),
             )
         }
     )
-
     with pytest.raises(TypeError, match="must return ModelSettings"):
-        resolve_model_settings(
-            "anthropic:claude-sonnet-5",
-            aliases=("anthropic:invalid",),
-            catalog=catalog,
-        )
+        resolve_model_settings("anthropic:claude-sonnet-5", aliases=("anthropic:invalid",), catalog=settings_catalog)
 
-
-def test_characteristics_alias_resolution_rejects_invalid_transform_results() -> None:
-    def invalid(characteristics: HarnessModelCharacteristics) -> HarnessModelCharacteristics:
-        del characteristics
-        return cast(HarnessModelCharacteristics, object())
-
-    catalog = ModelCharacteristicsAliasCatalog(
+    characteristics_catalog = ModelCharacteristicsAliasCatalog(
         {
             "anthropic:invalid": ModelCharacteristicsAlias(
                 key="anthropic:invalid",
                 provider="anthropic",
-                transform=invalid,
+                transform=lambda _traits: cast(HarnessModelCharacteristics, object()),
             )
         }
     )
-
     with pytest.raises(TypeError, match="must return HarnessModelCharacteristics"):
         resolve_model_characteristics(
             "anthropic:claude-sonnet-5",
             aliases=("anthropic:invalid",),
-            catalog=catalog,
+            catalog=characteristics_catalog,
         )
-
-
-def test_concrete_settings_need_no_provider_qualified_model() -> None:
-    settings = resolve_model_settings(
-        "logical:primary",
-        overrides=ModelSettings(temperature=0.25),
-    )
-
-    assert settings == ModelSettings(temperature=0.25)
-
-
-def test_alias_sequence_rejects_a_bare_string() -> None:
-    with pytest.raises(TypeError, match="sequence of strings"):
-        resolve_model_settings(
-            "anthropic:claude-sonnet-5",
-            aliases=cast(Any, "anthropic:interleaved-thinking"),
-        )
-
-    with pytest.raises(TypeError, match="sequence of strings"):
-        resolve_model_characteristics(
-            "anthropic:claude-sonnet-5",
-            aliases=cast(Any, "anthropic:context-200k"),
-        )
-
-
-def test_resolved_settings_are_deeply_detached_from_overrides() -> None:
-    overrides = _provider_settings(extra_body={"feature": {"enabled": True}})
-
-    settings = resolve_model_settings("logical:primary", overrides=overrides)
-    extra_body = cast(dict[str, dict[str, bool]], settings["extra_body"])
-    extra_body["feature"]["enabled"] = False
-
-    assert overrides == {"extra_body": {"feature": {"enabled": True}}}

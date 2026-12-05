@@ -90,20 +90,17 @@ async def test_view_lists_a_directory_level_and_reads_files() -> None:
     }
 
 
-@pytest.mark.parametrize(
-    ("path", "code"), [("absent.md", "not_found"), ("absent/", "not_found"), ("../x", "invalid_path")]
-)
-async def test_view_reports_missing_and_invalid_paths(path: str, code: str) -> None:
-    failure = await _fails(_user(FakeFileStore({"a.md": "a\n"})).view(_ctx(), "user", path))
-    assert failure["error"] == code
-    assert "current" not in failure
+async def test_view_enforces_paths_and_file_size_limit() -> None:
+    tools = _user(FakeFileStore({"a.md": "a\n"}))
+    for path, code in (("absent.md", "not_found"), ("absent/", "not_found"), ("../x", "invalid_path")):
+        failure = await _fails(tools.view(_ctx(), "user", path))
+        assert failure["error"] == code
+        assert "current" not in failure
 
-
-async def test_view_cuts_a_file_larger_than_the_current_limit() -> None:
-    tools = _tools(
+    limited = _tools(
         FileMount("user", FakeFileStore({"big.md": "abcdefgh"}), "read"), format=FileFormat(max_file_bytes=4)
     )
-    viewed = await tools.view(_ctx(), "user", "big.md")
+    viewed = await limited.view(_ctx(), "user", "big.md")
     assert viewed["content"] == "abcd"
     assert viewed["size"] == 8
     assert viewed["truncated"] is True
@@ -130,17 +127,10 @@ async def test_grep_is_literal_and_case_insensitive_by_default() -> None:
     limited = await tools.grep(_ctx(), "user", "f", limit=2)
     assert len(limited["matches"]) == 2
     assert limited["truncated"] is True
-
-
-async def test_grep_without_a_match_suggests_the_next_step() -> None:
-    result = await _user(FakeFileStore({"a.md": "tea\n"})).grep(_ctx(), "user", "coffee")
-    assert result["matches"] == []
-    assert "memory_file_view" in result["hint"]
-
-
-async def test_grep_rejects_an_invalid_regular_expression() -> None:
-    failure = await _fails(_user(FakeFileStore({"a.md": "tea\n"})).grep(_ctx(), "user", "(", regex=True))
-    assert failure["error"] == "invalid_pattern"
+    empty = await tools.grep(_ctx(), "user", "coffee")
+    assert empty["matches"] == []
+    assert "memory_file_view" in empty["hint"]
+    assert (await _fails(tools.grep(_ctx(), "user", "(", regex=True)))["error"] == "invalid_pattern"
 
 
 async def test_grep_uses_the_store_search_when_the_store_has_one() -> None:
@@ -155,9 +145,10 @@ async def test_grep_uses_the_store_search_when_the_store_has_one() -> None:
     assert "read" not in store.calls
 
 
-async def test_create_writes_a_new_file_attributed_to_the_tool_call() -> None:
+async def test_create_writes_attributed_file_and_rejects_conflicts_or_invalid_files() -> None:
     store = FakeFileStore()
-    assert await _user(store).create(_ctx("call-7"), "user", "prefs/tea.md", "likes tea\n") == {
+    tools = _user(store)
+    assert await tools.create(_ctx("call-7"), "user", "prefs/tea.md", "likes tea\n") == {
         "memory": "user",
         "path": "prefs/tea.md",
         "version": "v1",
@@ -165,23 +156,15 @@ async def test_create_writes_a_new_file_attributed_to_the_tool_call() -> None:
     }
     assert store.origins == [Origin(run_id="run-1", principal_id="user-1", tool_call_id="call-7")]
 
+    existing = await _fails(tools.create(_ctx(), "user", "prefs/tea.md", "x"))
+    assert existing["error"] == "already_exists"
+    assert existing["current"] == {"path": "prefs/tea.md", "version": "v1", "size": 10, "content": "likes tea\n"}
 
-async def test_create_refuses_an_existing_path_and_returns_it() -> None:
-    failure = await _fails(_user(FakeFileStore({"tea.md": "likes tea\n"})).create(_ctx(), "user", "tea.md", "x"))
-    assert failure["error"] == "already_exists"
-    assert failure["current"] == {"path": "tea.md", "version": "v1", "size": 10, "content": "likes tea\n"}
-
-
-@pytest.mark.parametrize(
-    ("content", "code"),
-    [("---\ndescription: [unclosed\n---\n", "invalid_file"), ("x" * 65537, "too_large")],
-    ids=["invalid-frontmatter", "over-byte-limit"],
-)
-async def test_create_refuses_invalid_files(content: str, code: str) -> None:
-    store = FakeFileStore()
-    failure = await _fails(_user(store).create(_ctx(), "user", "a.md", content))
-    assert failure["error"] == code
-    assert store.files == {}
+    for content, code in (("---\ndescription: [unclosed\n---\n", "invalid_file"), ("x" * 65537, "too_large")):
+        fresh = FakeFileStore()
+        failure = await _fails(_user(fresh).create(_ctx(), "user", "a.md", content))
+        assert failure["error"] == code
+        assert fresh.files == {}
 
 
 async def test_an_observed_target_conflicts_even_when_the_anchor_still_matches() -> None:
@@ -217,14 +200,11 @@ async def test_edit_needs_exactly_one_occurrence_of_an_existing_file() -> None:
     assert missing == {"error": "not_found", "message": missing["message"], "current": None}
 
 
-@pytest.mark.parametrize(("text", "appended"), [("a", "a\nb\n"), ("a\n", "a\nb\n"), ("", "b\n")])
-async def test_append_starts_on_a_new_line(text: str, appended: str) -> None:
-    store = FakeFileStore({"log.md": text})
-    await _user(store).append(_ctx(), "user", "log.md", "b\n")
-    assert store.files["log.md"].text == appended
-
-
-async def test_append_needs_an_existing_file() -> None:
+async def test_append_starts_on_a_new_line_for_existing_files() -> None:
+    for text, appended in (("a", "a\nb\n"), ("a\n", "a\nb\n"), ("", "b\n")):
+        store = FakeFileStore({"log.md": text})
+        await _user(store).append(_ctx(), "user", "log.md", "b\n")
+        assert store.files["log.md"].text == appended
     failure = await _fails(_user(FakeFileStore()).append(_ctx(), "user", "log.md", "b\n"))
     assert failure["error"] == "not_found"
     assert failure["current"] is None
@@ -272,35 +252,35 @@ async def test_a_lost_compare_and_swap_rechecks_against_the_new_content() -> Non
     assert store.calls.count("write") == 2
 
 
-@pytest.mark.parametrize("key", ["edit", "move"])
-async def test_writes_give_up_after_the_configured_retries(key: str) -> None:
-    store = FakeFileStore({"a.md": "tea\n"})
-    operation = "move" if key == "move" else "write"
+async def test_writes_give_up_after_the_configured_retries() -> None:
+    async def run_case(key: str) -> None:
+        store = FakeFileStore({"a.md": "tea\n"})
+        operation = "move" if key == "move" else "write"
 
-    def other_writer(called: str) -> None:
-        if called == operation:
-            store.put("a.md", store.files["a.md"].text)
+        def other_writer(called: str) -> None:
+            if called == operation:
+                store.put("a.md", store.files["a.md"].text)
 
-    store.before = other_writer
-    tools = _tools(FileMount("user", store, "write"), retries=2)
-    call = (
-        tools.move(_ctx(), "user", "a.md", "b.md")
-        if key == "move"
-        else tools.edit(_ctx(), "user", "a.md", "tea", "coffee")
-    )
-    failure = await _fails(call)
-    assert failure["error"] == "conflict_retries_exhausted"
-    assert failure["current"]["version"] == store.files["a.md"].version
-    assert store.calls.count(operation) == 3
+        store.before = other_writer
+        tools = _tools(FileMount("user", store, "write"), retries=2)
+        call = (
+            tools.move(_ctx(), "user", "a.md", "b.md")
+            if key == "move"
+            else tools.edit(_ctx(), "user", "a.md", "tea", "coffee")
+        )
+        failure = await _fails(call)
+        assert failure["error"] == "conflict_retries_exhausted"
+        assert failure["current"]["version"] == store.files["a.md"].version
+        assert store.calls.count(operation) == 3
 
-
-async def test_store_refusals_reach_the_model_as_failures(tmp_path: Path) -> None:
-    tools = _user(DirectoryFileStore(tmp_path))
-    failure = await _fails(tools.create(_ctx(), "user", ".a13n-memory/x.md", "x"))
-    assert failure["error"] == "invalid_path"
+    for key in ("edit", "move"):
+        await run_case(key)
 
 
-async def test_mount_names_and_access_are_checked_at_the_call() -> None:
+async def test_mount_access_and_store_refusals_reach_the_model_as_failures(tmp_path: Path) -> None:
+    assert (await _fails(_user(DirectoryFileStore(tmp_path)).create(_ctx(), "user", ".a13n-memory/x.md", "x")))[
+        "error"
+    ] == "invalid_path"
     tools = _tools(FileMount("team", FakeFileStore({"a.md": "a\n"}), "read"))
     assert (await _fails(tools.view(_ctx(), "user", "")))["error"] == "unknown_memory"
     assert (await _fails(tools.create(_ctx(), "team", "b.md", "b")))["error"] == "forbidden"
@@ -387,50 +367,48 @@ async def test_capability_tool_reuse_keeps_bindings_preparation_and_origins_isol
     ] == "unknown_memory"
 
 
-@pytest.mark.parametrize("changed", ["mounts", "limits", "origin", "tools"])
-async def test_changed_source_bindings_rebuild_tools_without_changing_a_captured_run(
-    changed: str, reviewer_context
-) -> None:
+async def test_changed_source_bindings_rebuild_tools_without_changing_a_captured_run(reviewer_context) -> None:
     from a13n_harness.capabilities import FileMemoryCapability, FileMemoryLimits
     from a13n_harness.capabilities.memory import _FileMemoryRun
     from pydantic_ai.toolsets import FunctionToolset
 
-    store = FakeFileStore({"a.md": "abcdef"})
-    source = FileMemoryCapability([FileMount("user", store, "write")], origin=ORIGIN)
-    captured = _FileMemoryRun(source, reviewer_context)
-    original = captured.get_toolset()
-    assert isinstance(original, FunctionToolset)
-    assert source.get_toolset() is original
-    if changed == "mounts":
-        source.mounts = (FileMount("user", store, "read"),)
-    elif changed == "limits":
-        source.limits = FileMemoryLimits(format=FileFormat(max_file_bytes=3))
-    elif changed == "origin":
-        source.origin = Origin(run_id="new-run")
-    else:
-        source.tools = frozenset({"view"})
-    current = source.get_toolset()
-    assert isinstance(current, FunctionToolset)
-    assert current is not original
-    assert source.get_toolset() is current
-    assert _FileMemoryRun(source, reviewer_context).get_toolset() is current
-    assert captured.get_toolset() is original
-    await original.tools["memory_file_create"].function_schema.call(
-        {"memory": "user", "path": "old.md", "content": "original"}, _ctx(deps=reviewer_context)
-    )
-    assert store.origins == [Origin(run_id="run-1", principal_id="user-1", tool_call_id="call-1")]
-    if changed in {"mounts", "tools"}:
-        assert "memory_file_create" not in current.tools
-    elif changed == "limits":
-        viewed = await current.tools["memory_file_view"].function_schema.call(
-            {"memory": "user", "path": "a.md"}, _ctx(deps=reviewer_context)
+    for changed in ("mounts", "limits", "origin", "tools"):
+        store = FakeFileStore({"a.md": "abcdef"})
+        source = FileMemoryCapability([FileMount("user", store, "write")], origin=ORIGIN)
+        captured = _FileMemoryRun(source, reviewer_context)
+        original = captured.get_toolset()
+        assert isinstance(original, FunctionToolset)
+        assert source.get_toolset() is original
+        if changed == "mounts":
+            source.mounts = (FileMount("user", store, "read"),)
+        elif changed == "limits":
+            source.limits = FileMemoryLimits(format=FileFormat(max_file_bytes=3))
+        elif changed == "origin":
+            source.origin = Origin(run_id="new-run")
+        else:
+            source.tools = frozenset({"view"})
+        current = source.get_toolset()
+        assert isinstance(current, FunctionToolset)
+        assert current is not original
+        assert source.get_toolset() is current
+        assert _FileMemoryRun(source, reviewer_context).get_toolset() is current
+        assert captured.get_toolset() is original
+        await original.tools["memory_file_create"].function_schema.call(
+            {"memory": "user", "path": "old.md", "content": "original"}, _ctx(deps=reviewer_context)
         )
-        assert viewed["content"] == "abc" and viewed["truncated"] is True
-    else:
-        await current.tools["memory_file_create"].function_schema.call(
-            {"memory": "user", "path": "new.md", "content": "new"}, _ctx(deps=reviewer_context)
-        )
-        assert store.origins[-1] == Origin(run_id="new-run", tool_call_id="call-1")
+        assert store.origins == [Origin(run_id="run-1", principal_id="user-1", tool_call_id="call-1")]
+        if changed in {"mounts", "tools"}:
+            assert "memory_file_create" not in current.tools
+        elif changed == "limits":
+            viewed = await current.tools["memory_file_view"].function_schema.call(
+                {"memory": "user", "path": "a.md"}, _ctx(deps=reviewer_context)
+            )
+            assert viewed["content"] == "abc" and viewed["truncated"] is True
+        else:
+            await current.tools["memory_file_create"].function_schema.call(
+                {"memory": "user", "path": "new.md", "content": "new"}, _ctx(deps=reviewer_context)
+            )
+            assert store.origins[-1] == Origin(run_id="new-run", tool_call_id="call-1")
 
 
 async def test_empty_memory_tool_surface_is_reused(monkeypatch: pytest.MonkeyPatch, reviewer_context) -> None:
@@ -477,30 +455,33 @@ async def test_tool_metadata_declares_effects_and_recovery() -> None:
         assert (tool.metadata or {}).get(RECOVERY_RETRY_SAFE_METADATA_KEY, False) is reads
 
 
-@pytest.mark.parametrize("change", ["update", "delete", "move"])
-@pytest.mark.parametrize("operation", ["create", "edit", "append", "move", "delete"])
-async def test_source_conflicts_refuse_every_derived_mutation(change: str, operation: str) -> None:
-    store = FakeFileStore({"source.md": "source v1", "target.md": "target"})
-    tools = _user(store)
-    await tools.view(_ctx(), "user", "source.md")
-    if change == "update":
-        store.put("source.md", "source v2")
-    elif change == "delete":
-        store.remove("source.md")
-    else:
-        await store.move("source.md", "moved.md", expected="v1", origin=ORIGIN)
-    before = dict(store.files)
-    calls = {
-        "create": lambda: tools.create(_ctx(), "user", "derived.md", "derived from v1"),
-        "edit": lambda: tools.edit(_ctx(), "user", "target.md", "target", "derived from v1"),
-        "append": lambda: tools.append(_ctx(), "user", "target.md", "derived from v1"),
-        "move": lambda: tools.move(_ctx(), "user", "target.md", "derived.md"),
-        "delete": lambda: tools.delete(_ctx(), "user", "target.md", "v2"),
-    }
-    refused = await _fails(calls[operation]())
-    assert refused["error"] == "read_conflict"
-    assert "source.md" in refused["message"]
-    assert store.files == before
+async def test_source_conflicts_refuse_every_derived_mutation() -> None:
+    async def run_case(change: str) -> None:
+        store = FakeFileStore({"source.md": "source v1", "target.md": "target"})
+        tools = _user(store)
+        await tools.view(_ctx(), "user", "source.md")
+        if change == "update":
+            store.put("source.md", "source v2")
+        elif change == "delete":
+            store.remove("source.md")
+        else:
+            await store.move("source.md", "moved.md", expected="v1", origin=ORIGIN)
+        before = dict(store.files)
+        calls = {
+            "create": lambda: tools.create(_ctx(), "user", "derived.md", "derived from v1"),
+            "edit": lambda: tools.edit(_ctx(), "user", "target.md", "target", "derived from v1"),
+            "append": lambda: tools.append(_ctx(), "user", "target.md", "derived from v1"),
+            "move": lambda: tools.move(_ctx(), "user", "target.md", "derived.md"),
+            "delete": lambda: tools.delete(_ctx(), "user", "target.md", "v2"),
+        }
+        for operation, invoke in calls.items():
+            refused = await _fails(invoke())
+            assert refused["error"] == "read_conflict", (change, operation)
+            assert "source.md" in refused["message"], (change, operation)
+            assert store.files == before, (change, operation)
+
+    for change in ("update", "delete", "move"):
+        await run_case(change)
 
 
 async def test_re_read_must_reach_a_model_request_before_it_can_refresh_a_write() -> None:
@@ -519,24 +500,24 @@ async def test_re_read_must_reach_a_model_request_before_it_can_refresh_a_write(
     assert store.files["derived.md"].text == "reconsidered from v2"
 
 
-@pytest.mark.parametrize("read", ["view", "grep", "list", "missing"])
-async def test_model_visible_file_observations_are_dependencies(read: str) -> None:
-    store = FakeFileStore({"source.md": "source", "nested/unseen.md": "unseen"})
-    tools = _user(store)
-    if read == "view":
-        await tools.view(_ctx(), "user", "source.md")
-    elif read == "grep":
-        await tools.grep(_ctx(), "user", "source")
-    elif read == "list":
-        await tools.view(_ctx(), "user")
-    else:
-        await _fails(tools.view(_ctx(), "user", "missing.md"))
-    store.put("nested/unseen.md", "an unrelated change")
-    await tools.create(_ctx(), "user", "allowed.md", "allowed")
-    store.put("missing.md" if read == "missing" else "source.md", "changed")
-    refused = await _fails(tools.create(_ctx(), "user", "refused.md", "stale"))
-    assert refused["error"] == "read_conflict"
-    assert "refused.md" not in store.files
+async def test_model_visible_file_observations_are_dependencies() -> None:
+    for read in ("view", "grep", "list", "missing"):
+        store = FakeFileStore({"source.md": "source", "nested/unseen.md": "unseen"})
+        tools = _user(store)
+        if read == "view":
+            await tools.view(_ctx(), "user", "source.md")
+        elif read == "grep":
+            await tools.grep(_ctx(), "user", "source")
+        elif read == "list":
+            await tools.view(_ctx(), "user")
+        else:
+            await _fails(tools.view(_ctx(), "user", "missing.md"))
+        store.put("nested/unseen.md", "an unrelated change")
+        await tools.create(_ctx(), "user", "allowed.md", "allowed")
+        store.put("missing.md" if read == "missing" else "source.md", "changed")
+        refused = await _fails(tools.create(_ctx(), "user", "refused.md", "stale"))
+        assert refused["error"] == "read_conflict"
+        assert "refused.md" not in store.files
 
 
 async def test_own_writes_advance_dependencies_without_hiding_external_changes() -> None:
@@ -552,31 +533,19 @@ async def test_own_writes_advance_dependencies_without_hiding_external_changes()
     assert refused["error"] == "read_conflict"
 
 
-@pytest.mark.parametrize("change", ["update", "delete"])
-async def test_own_move_keeps_the_observed_source_guard_at_its_destination(change: str) -> None:
-    store = FakeFileStore({"source.md": "old fact"})
-    tools = _user(store)
-    await tools.view(_ctx(), "user", "source.md")
-    await tools.move(_ctx(), "user", "source.md", "moved.md")
-    if change == "update":
-        store.put("moved.md", "corrected fact")
-    else:
-        await store.delete("moved.md", expected=store.files["moved.md"].version, origin=Origin())
-    refused = await _fails(tools.create(_ctx(), "user", "derived.md", "old fact"))
-    assert refused["error"] == "read_conflict"
-    assert "derived.md" not in store.files
-
-
-async def test_move_refuses_before_storage_when_tracking_has_no_capacity(monkeypatch) -> None:
-    from a13n_harness import _memory_reads
-
-    monkeypatch.setattr(_memory_reads, "_MAX_FILES", 1)
-    store = FakeFileStore({"source.md": "source"})
-    tools = _user(store)
-    await tools.view(_ctx(), "user", "source.md")
-    refused = await _fails(tools.move(_ctx(), "user", "source.md", "moved.md"))
-    assert refused["error"] == "read_set_full"
-    assert set(store.files) == {"source.md"}
+async def test_own_move_keeps_the_observed_source_guard_at_its_destination() -> None:
+    for change in ("update", "delete"):
+        store = FakeFileStore({"source.md": "old fact"})
+        tools = _user(store)
+        await tools.view(_ctx(), "user", "source.md")
+        await tools.move(_ctx(), "user", "source.md", "moved.md")
+        if change == "update":
+            store.put("moved.md", "corrected fact")
+        else:
+            await store.delete("moved.md", expected=store.files["moved.md"].version, origin=Origin())
+        refused = await _fails(tools.create(_ctx(), "user", "derived.md", "old fact"))
+        assert refused["error"] == "read_conflict"
+        assert "derived.md" not in store.files
 
 
 async def test_checkpoint_restoration_keeps_observed_and_pending_versions() -> None:
@@ -596,11 +565,13 @@ async def test_checkpoint_restoration_keeps_observed_and_pending_versions() -> N
     await tools.create(_ctx(), "user", "derived.md", "from v2")
 
 
-async def test_read_tracking_is_bounded_without_evicting_write_guards() -> None:
+async def test_read_tracking_is_bounded_without_evicting_write_guards(monkeypatch) -> None:
+    from a13n_harness import _memory_reads
+    from a13n_harness.providers.memory import MemoryStoreError
+
     reads = FileMemoryReads(AgentContextState())
     await reads.observe("user", {f"{number}.md": "v1" for number in range(2048)})
     await reads.deliver()
-    from a13n_harness.providers.memory import MemoryStoreError
 
     with pytest.raises(MemoryStoreError, match="tracking is full"):
         await reads.observe("user", {"one-more.md": "v1"})
@@ -609,3 +580,11 @@ async def test_read_tracking_is_bounded_without_evicting_write_guards() -> None:
     await reads.observe("user", {"one-more.md": "v1"})
     await reads.deliver()
     assert await reads.dependencies("user") == {"one-more.md": "v1"}
+
+    monkeypatch.setattr(_memory_reads, "_MAX_FILES", 1)
+    store = FakeFileStore({"source.md": "source"})
+    tools = _user(store)
+    await tools.view(_ctx(), "user", "source.md")
+    refused = await _fails(tools.move(_ctx(), "user", "source.md", "moved.md"))
+    assert refused["error"] == "read_set_full"
+    assert set(store.files) == {"source.md"}

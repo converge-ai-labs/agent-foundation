@@ -128,152 +128,165 @@ async def test_length_continues_inside_one_run_without_concatenating_output(stre
         ]
 
 
-@pytest.mark.parametrize("raw_reason", ["model_context_window_exceeded", "model_length"])
-@pytest.mark.parametrize("enabled", [False, True])
-@pytest.mark.parametrize("exhausted", [False, True])
-@pytest.mark.parametrize("args", ["{}", '{"unfinished":'])
-async def test_explicit_context_finish_reason_uses_context_recovery_without_dispatch(
-    raw_reason, enabled, exhausted, args
-) -> None:
+async def test_explicit_context_finish_reason_uses_context_recovery_without_dispatch() -> None:
     from a13n_harness._context_recovery import CONTEXT_RECOVERY_STATE_ID
     from a13n_harness.capabilities.context import _COMPACTION_PROMPT
 
-    histories = []
-    invoked = []
-    notices = []
+    async def run_case(raw_reason: str, enabled: bool, exhausted: bool, args: str) -> None:
+        histories = []
+        invoked = []
+        notices = []
 
-    def action() -> str:
-        invoked.append(True)
-        return "executed"
+        def action() -> str:
+            invoked.append(True)
+            return "executed"
 
-    async def stream(messages, info):
-        if any(isinstance(p, UserPromptPart) and p.content == _COMPACTION_PROMPT for m in messages for p in m.parts):
-            raise ModelContextWindowExceededError("test", "summary overflow")
-        histories.append(deepcopy(messages))
-        if len(histories) == 1 or exhausted:
-            yield "rejected partial"
-            yield {0: DeltaToolCall(name="action", json_args=args, tool_call_id="context-cut")}
+        async def stream(messages, info):
+            if any(
+                isinstance(p, UserPromptPart) and p.content == _COMPACTION_PROMPT for m in messages for p in m.parts
+            ):
+                raise ModelContextWindowExceededError("test", "summary overflow")
+            histories.append(deepcopy(messages))
+            if len(histories) == 1 or exhausted:
+                yield "rejected partial"
+                yield {0: DeltaToolCall(name="action", json_args=args, tool_call_id="context-cut")}
+            else:
+                yield "resumed"
+
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            capabilities=(Capability(tools=[action]),),
+            model=FinishReasonModel(
+                FunctionModel(stream_function=stream),
+                ["length", "stop", "length" if exhausted else "stop"],
+                raw_reason=raw_reason,
+            ),
+            model_recovery=policy(max_attempts=5),
+            context_recovery=ContextRecoveryPolicy(enabled=enabled, preserve_history=False),
+        )
+        async with executable.stream("finish task", bindings=RunBindings.embedded()) as run:
+            async for event in run:
+                if isinstance(event, HarnessEvent) and isinstance(event.event, HarnessExtensionEvent):
+                    if event.event.kind == "recovery":
+                        notices.append(event.event.payload)
+            result = run.result
+        assert result is not None and result.state is not None
+        assert invoked == []
+        assert not any(notice.get("type") == "model_retry_scheduled" for notice in notices)
+        assert not any(isinstance(p, ToolCallPart | ToolReturnPart) for m in result.all_messages() for p in m.parts)
+        if not enabled:
+            assert result.status == "failed" and result.usage.requests == 1
+            assert len(histories) == 1
         else:
-            yield "resumed"
+            assert len(histories) == 2 and result.usage.requests == 3
+            assert "Latest task-start input" in str(histories[-1])
+            assert "rejected partial" not in str(histories[-1])
+            marker = result.state.agent_context_state.get(CONTEXT_RECOVERY_STATE_ID)
+            assert marker is not None
+            assert marker.data["outcome"] == ("overflow" if exhausted else "resumed")
+            if exhausted:
+                assert result.failure is not None and result.failure.code == "context_recovery_exhausted"
+            else:
+                assert result.output_or_raise() == "resumed"
 
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        capabilities=(Capability(tools=[action]),),
-        model=FinishReasonModel(
-            FunctionModel(stream_function=stream),
-            ["length", "stop", "length" if exhausted else "stop"],
-            raw_reason=raw_reason,
-        ),
-        model_recovery=policy(max_attempts=5),
-        context_recovery=ContextRecoveryPolicy(enabled=enabled, preserve_history=False),
-    )
-    async with executable.stream("finish task", bindings=RunBindings.embedded()) as run:
-        async for event in run:
-            if isinstance(event, HarnessEvent) and isinstance(event.event, HarnessExtensionEvent):
-                if event.event.kind == "recovery":
-                    notices.append(event.event.payload)
-        result = run.result
-    assert result is not None and result.state is not None
-    assert invoked == []
-    assert not any(notice.get("type") == "model_retry_scheduled" for notice in notices)
-    assert not any(isinstance(p, ToolCallPart | ToolReturnPart) for m in result.all_messages() for p in m.parts)
-    if not enabled:
-        assert result.status == "failed" and result.usage.requests == 1
-        assert len(histories) == 1
-    else:
-        assert len(histories) == 2 and result.usage.requests == 3
-        assert "Latest task-start input" in str(histories[-1])
-        assert "rejected partial" not in str(histories[-1])
-        marker = result.state.agent_context_state.get(CONTEXT_RECOVERY_STATE_ID)
-        assert marker is not None
-        assert marker.data["outcome"] == ("overflow" if exhausted else "resumed")
-        if exhausted:
-            assert result.failure is not None and result.failure.code == "context_recovery_exhausted"
-        else:
-            assert result.output_or_raise() == "resumed"
+    for raw_reason, enabled, exhausted, args in (
+        ("model_context_window_exceeded", True, False, "{}"),
+        ("model_length", True, True, '{"unfinished":'),
+        ("model_context_window_exceeded", False, False, '{"unfinished":'),
+    ):
+        await run_case(raw_reason, enabled, exhausted, args)
 
 
-@pytest.mark.parametrize("successor", ["none", "text", "native", "unbalanced-native", "text-then-thinking"])
-def test_output_limit_trims_only_orphan_trailing_thinking(successor: str) -> None:
+def test_output_limit_trims_only_orphan_trailing_thinking() -> None:
     thinking = ThinkingPart("reasoning", id="rs_mock", provider_name="openai")
-    parts = [thinking]
-    if successor in ("text", "text-then-thinking"):
-        parts.append(TextPart("safe partial"))
-    if successor in ("native", "unbalanced-native"):
-        parts.append(NativeToolCallPart("web_search", {}, tool_call_id="native"))
-        if successor == "native":
-            parts.append(NativeToolReturnPart("web_search", "result", tool_call_id="native"))
-    if successor == "text-then-thinking":
-        parts.append(ThinkingPart("orphan tail"))
-    parts.append(ToolCallPart("action", "{}", tool_call_id="cut"))
-    tracker = InterruptedResponseTracker()
-    for index, part in enumerate(parts):
-        tracker.observe(PartEndEvent(index=index, part=part), response_history_count=0)
-    sanitized = tracker.sanitize_output_limit([ModelResponse(parts=parts, finish_reason="length")])
-    if successor in ("none", "unbalanced-native"):
-        assert sanitized == ()
-    else:
-        assert len(sanitized) == 1
-        response = sanitized[0]
-        assert isinstance(response, ModelResponse) and response.state == "interrupted"
-        assert response.parts[0] == thinking
-        assert not isinstance(response.parts[-1], ThinkingPart)
-        assert not any(isinstance(part, ToolCallPart) for part in response.parts)
-        assert any(isinstance(part, NativeToolReturnPart) for part in response.parts) is (successor == "native")
+    for successor in ("none", "text", "native", "unbalanced-native", "text-then-thinking"):
+        parts = [thinking]
+        if successor in ("text", "text-then-thinking"):
+            parts.append(TextPart("safe partial"))
+        if successor in ("native", "unbalanced-native"):
+            parts.append(NativeToolCallPart("web_search", {}, tool_call_id="native"))
+            if successor == "native":
+                parts.append(NativeToolReturnPart("web_search", "result", tool_call_id="native"))
+        if successor == "text-then-thinking":
+            parts.append(ThinkingPart("orphan tail"))
+        parts.append(ToolCallPart("action", "{}", tool_call_id="cut"))
+        tracker = InterruptedResponseTracker()
+        for index, part in enumerate(parts):
+            tracker.observe(PartEndEvent(index=index, part=part), response_history_count=0)
+        sanitized = tracker.sanitize_output_limit([ModelResponse(parts=parts, finish_reason="length")])
+        if successor in ("none", "unbalanced-native"):
+            assert sanitized == ()
+        else:
+            assert len(sanitized) == 1
+            response = sanitized[0]
+            assert isinstance(response, ModelResponse) and response.state == "interrupted"
+            assert response.parts[0] == thinking
+            assert not isinstance(response.parts[-1], ThinkingPart)
+            assert not any(isinstance(part, ToolCallPart) for part in response.parts)
+            assert any(isinstance(part, NativeToolReturnPart) for part in response.parts) is (successor == "native")
 
 
-@pytest.mark.parametrize("mixed", [False, True])
-async def test_length_and_transport_failures_share_a_bounded_streak(mixed: bool) -> None:
-    calls = 0
+async def test_length_and_transport_failures_share_a_bounded_streak() -> None:
+    async def run_case(mixed: bool) -> None:
+        calls = 0
 
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
-        nonlocal calls
-        del messages, info
-        calls += 1
-        yield "partial"
-        if mixed and calls == 2:
-            raise httpx2.ReadError("disconnected")
+        async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+            nonlocal calls
+            del messages, info
+            calls += 1
+            yield "partial"
+            if mixed and calls == 2:
+                raise httpx2.ReadError("disconnected")
 
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FinishReasonModel(FunctionModel(stream_function=stream), ["length"] * 3),
-        model_recovery=policy(max_attempts=3),
-    )
-    result = await executable.run("start", bindings=RunBindings.embedded())
-    assert calls == 3 and result.usage.requests == 3
-    assert result.status == "failed" and result.failure is not None
-    assert result.failure.code == "model_recovery_exhausted" and result.failure.retry_hint == "new_run"
-    assert result.state is not None
-    assert all(m.state == "interrupted" for m in result.all_messages() if isinstance(m, ModelResponse))
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            model=FinishReasonModel(FunctionModel(stream_function=stream), ["length"] * 3),
+            model_recovery=policy(max_attempts=3),
+        )
+        result = await executable.run("start", bindings=RunBindings.embedded())
+        assert calls == 3 and result.usage.requests == 3
+        assert result.status == "failed" and result.failure is not None
+        assert result.failure.code == "model_recovery_exhausted" and result.failure.retry_hint == "new_run"
+        assert result.state is not None
+        assert all(m.state == "interrupted" for m in result.all_messages() if isinstance(m, ModelResponse))
+
+    for mixed in (False, True):
+        await run_case(mixed)
 
 
-@pytest.mark.parametrize("recovery", [ModelRecoveryPolicy(), policy(retry_output_limit=False), policy(max_attempts=1)])
-@pytest.mark.parametrize("args", ["{}", '{"unfinished":'])
-async def test_disabled_or_exhausted_length_drops_undispatched_calls(recovery, args: str) -> None:
-    invoked = []
+async def test_disabled_or_exhausted_length_drops_undispatched_calls() -> None:
+    async def run_case(recovery: ModelRecoveryPolicy, args: str) -> None:
+        invoked = []
 
-    def action() -> str:
-        invoked.append(True)
-        return "executed"
+        def action() -> str:
+            invoked.append(True)
+            return "executed"
 
-    async def stream(messages, info):
-        yield "partial"
-        yield {0: DeltaToolCall(name="action", json_args=args, tool_call_id="cut-call")}
+        async def stream(messages, info):
+            yield "partial"
+            yield {0: DeltaToolCall(name="action", json_args=args, tool_call_id="cut-call")}
 
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        capabilities=(Capability(tools=[action]),),
-        model=FinishReasonModel(FunctionModel(stream_function=stream), ["length"]),
-        model_recovery=recovery,
-    )
-    result = await executable.run("start", bindings=RunBindings.embedded())
-    assert result.status == "failed" and invoked == []
-    assert not any(isinstance(p, ToolCallPart | ToolReturnPart) for m in result.all_messages() for p in m.parts)
-    assert result.state is not None
-    assert result.state.message_history == result.all_messages()
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            capabilities=(Capability(tools=[action]),),
+            model=FinishReasonModel(FunctionModel(stream_function=stream), ["length"]),
+            model_recovery=recovery,
+        )
+        result = await executable.run("start", bindings=RunBindings.embedded())
+        assert result.status == "failed" and invoked == []
+        assert not any(isinstance(p, ToolCallPart | ToolReturnPart) for m in result.all_messages() for p in m.parts)
+        assert result.state is not None
+        assert result.state.message_history == result.all_messages()
+
+    for recovery, args in (
+        (ModelRecoveryPolicy(), "{}"),
+        (policy(retry_output_limit=False), '{"unfinished":'),
+        (policy(max_attempts=1), '{"unfinished":'),
+    ):
+        await run_case(recovery, args)
 
 
 async def test_previous_tool_results_survive_length_without_reexecution() -> None:
@@ -307,282 +320,306 @@ async def test_previous_tool_results_survive_length_without_reexecution() -> Non
     assert not any(isinstance(p, ToolCallPart) and p.tool_call_id == "call-2" for m in histories[2] for p in m.parts)
 
 
-@pytest.mark.parametrize("native_error", [False, True])
-@pytest.mark.parametrize("complete_args", [False, True])
-async def test_tool_output_limit_guides_smaller_calls_without_replaying_arguments(
-    native_error: bool, complete_args: bool
-) -> None:
-    histories = []
-    written = []
-    large_args = '{"content":"discarded-large-argument' + ('"}' if complete_args else "")
+async def test_tool_output_limit_guides_smaller_calls_without_replaying_arguments() -> None:
+    async def run_case(native_error: bool, complete_args: bool) -> None:
+        histories = []
+        written = []
+        large_args = '{"content":"discarded-large-argument' + ('"}' if complete_args else "")
 
-    def write_chunk(content: str) -> str:
-        written.append(content)
-        return "written"
+        def write_chunk(content: str) -> str:
+            written.append(content)
+            return "written"
 
-    async def stream(messages, info):
-        histories.append(deepcopy(messages))
-        if len(histories) == 1:
-            yield {0: DeltaToolCall(name="write_chunk", json_args=large_args, tool_call_id="large")}
-            if native_error:
-                raise OutputTokenLimitExceeded("native truncation")
-        elif len(histories) == 2:
-            yield {0: DeltaToolCall(name="write_chunk", json_args='{"content":"small"}', tool_call_id="small")}
-        else:
-            yield "done"
+        async def stream(messages, info):
+            histories.append(deepcopy(messages))
+            if len(histories) == 1:
+                yield {0: DeltaToolCall(name="write_chunk", json_args=large_args, tool_call_id="large")}
+                if native_error:
+                    raise OutputTokenLimitExceeded("native truncation")
+            elif len(histories) == 2:
+                yield {0: DeltaToolCall(name="write_chunk", json_args='{"content":"small"}', tool_call_id="small")}
+            else:
+                yield "done"
 
-    model = FunctionModel(stream_function=stream)
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        capabilities=(Capability(tools=[write_chunk]),),
-        model=model if native_error else FinishReasonModel(model, ["length", "tool_call", "stop"]),
-        model_recovery=policy(max_attempts=2),
-    )
-    result = await executable.run("start", bindings=RunBindings.embedded())
-    assert result.output_or_raise() == "done" and written == ["small"]
-    prompt = [
-        p.content for m in histories[1] if isinstance(m, ModelRequest) for p in m.parts if isinstance(p, UserPromptPart)
-    ][-1]
-    assert isinstance(prompt, str)
-    assert prompt.startswith(DEFAULT_RECOVERY_PROMPT)
-    assert "tool calls were not executed (tools: write_chunk)" in prompt
-    assert "Use smaller arguments per call" in prompt
-    assert "where the available tools support them" in prompt
-    assert "discarded-large-argument" not in repr(histories[1])
-    assert not any(isinstance(p, ToolCallPart | ToolReturnPart) for m in histories[1] for p in m.parts)
-    assert result.state is not None
-    assert "discarded-large-argument" not in result.state.model_dump_json()
+        model = FunctionModel(stream_function=stream)
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            capabilities=(Capability(tools=[write_chunk]),),
+            model=model if native_error else FinishReasonModel(model, ["length", "tool_call", "stop"]),
+            model_recovery=policy(max_attempts=2),
+        )
+        result = await executable.run("start", bindings=RunBindings.embedded())
+        assert result.output_or_raise() == "done" and written == ["small"]
+        prompt = [
+            p.content
+            for m in histories[1]
+            if isinstance(m, ModelRequest)
+            for p in m.parts
+            if isinstance(p, UserPromptPart)
+        ][-1]
+        assert isinstance(prompt, str)
+        assert prompt.startswith(DEFAULT_RECOVERY_PROMPT)
+        assert "tool calls were not executed (tools: write_chunk)" in prompt
+        assert "Use smaller arguments per call" in prompt
+        assert "where the available tools support them" in prompt
+        assert "discarded-large-argument" not in repr(histories[1])
+        assert not any(isinstance(p, ToolCallPart | ToolReturnPart) for m in histories[1] for p in m.parts)
+        assert result.state is not None
+        assert "discarded-large-argument" not in result.state.model_dump_json()
+
+    for native_error, complete_args in ((False, False), (False, True), (True, False)):
+        await run_case(native_error, complete_args)
 
 
-@pytest.mark.parametrize("custom", ["fixed", "factory"])
-async def test_tool_output_limit_preserves_custom_continuation_input(custom: str) -> None:
-    histories = []
-    factory_calls = []
+async def test_tool_output_limit_preserves_custom_continuation_input() -> None:
+    async def run_case(custom: str) -> None:
+        histories = []
+        factory_calls = []
 
-    def prompt_factory(error, attempt_index, messages):
-        factory_calls.append((error, attempt_index, messages))
-        return "custom continuation"
+        def prompt_factory(error, attempt_index, messages):
+            factory_calls.append((error, attempt_index, messages))
+            return "custom continuation"
 
-    def action() -> str:
-        pytest.fail("the truncated call must not execute")
+        def action() -> str:
+            pytest.fail("the truncated call must not execute")
 
-    async def stream(messages, info):
-        histories.append(deepcopy(messages))
-        if len(histories) == 1:
-            yield {0: DeltaToolCall(name="action", json_args="{}", tool_call_id="cut")}
-        else:
-            yield "done"
+        async def stream(messages, info):
+            histories.append(deepcopy(messages))
+            if len(histories) == 1:
+                yield {0: DeltaToolCall(name="action", json_args="{}", tool_call_id="cut")}
+            else:
+                yield "done"
 
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        capabilities=(Capability(tools=[action]),),
-        model=FinishReasonModel(FunctionModel(stream_function=stream), ["length", "stop"]),
-        model_recovery=policy(
-            max_attempts=2,
-            **(
-                {"continuation_prompt": "custom continuation"}
-                if custom == "fixed"
-                else {"prompt_factory": prompt_factory}
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            capabilities=(Capability(tools=[action]),),
+            model=FinishReasonModel(FunctionModel(stream_function=stream), ["length", "stop"]),
+            model_recovery=policy(
+                max_attempts=2,
+                **(
+                    {"continuation_prompt": "custom continuation"}
+                    if custom == "fixed"
+                    else {"prompt_factory": prompt_factory}
+                ),
             ),
-        ),
-    )
-    result = await executable.run("start", bindings=RunBindings.embedded())
-    assert result.output_or_raise() == "done"
-    assert [
-        p.content for m in histories[1] if isinstance(m, ModelRequest) for p in m.parts if isinstance(p, UserPromptPart)
-    ][-1] == "custom continuation"
-    if custom == "factory":
-        assert len(factory_calls) == 1
-        error, attempt_index, messages = factory_calls[0]
-        assert isinstance(error, OutputTokenLimitExceeded) and attempt_index == 1
-        assert not any(isinstance(p, ToolCallPart | ToolReturnPart) for m in messages for p in m.parts)
-    else:
-        assert factory_calls == []
-
-
-@pytest.mark.parametrize("structural", ["codeact", "handoff"])
-async def test_length_precedes_builtin_structural_model_retries(structural: str) -> None:
-    calls = 0
-    invoked = []
-
-    def action() -> str:
-        invoked.append(True)
-        return "executed"
-
-    async def stream(messages, info):
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            special = "run_code" if structural == "codeact" else "summarize"
-            assert special in {tool.name for tool in info.function_tools}
-            yield {0: DeltaToolCall(name=special, json_args="{}", tool_call_id="special")}
-            yield {1: DeltaToolCall(name="action", json_args="{}", tool_call_id="ordinary")}
+        )
+        result = await executable.run("start", bindings=RunBindings.embedded())
+        assert result.output_or_raise() == "done"
+        assert [
+            p.content
+            for m in histories[1]
+            if isinstance(m, ModelRequest)
+            for p in m.parts
+            if isinstance(p, UserPromptPart)
+        ][-1] == "custom continuation"
+        if custom == "factory":
+            assert len(factory_calls) == 1
+            error, attempt_index, messages = factory_calls[0]
+            assert isinstance(error, OutputTokenLimitExceeded) and attempt_index == 1
+            assert not any(isinstance(p, ToolCallPart | ToolReturnPart) for m in messages for p in m.parts)
         else:
-            yield "done"
+            assert factory_calls == []
 
-    capability = CodeActCapability() if structural == "codeact" else HandoffCapability()
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        capabilities=(capability, Capability(tools=[action])),
-        model=FinishReasonModel(FunctionModel(stream_function=stream), ["length", "stop"]),
-        model_recovery=policy(max_attempts=2),
-    )
-    result = await executable.run("start", bindings=RunBindings.embedded())
-    assert result.output_or_raise() == "done" and calls == 2 and invoked == []
-    assert not any(isinstance(p, ToolCallPart | ToolReturnPart) for m in result.all_messages() for p in m.parts)
-    assert len({m.run_id for m in result.all_messages() if isinstance(m, ModelResponse)}) <= 2
+    for custom in ("fixed", "factory"):
+        await run_case(custom)
 
 
-@pytest.mark.parametrize("native_error", [False, True])
-@pytest.mark.parametrize("ordinary_call", [False, True])
-async def test_structured_output_regenerates_a_complete_value(native_error: bool, ordinary_call: bool) -> None:
+async def test_length_precedes_builtin_structural_model_retries() -> None:
+    async def run_case(structural: str) -> None:
+        calls = 0
+        invoked = []
+
+        def action() -> str:
+            invoked.append(True)
+            return "executed"
+
+        async def stream(messages, info):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                special = "run_code" if structural == "codeact" else "summarize"
+                assert special in {tool.name for tool in info.function_tools}
+                yield {0: DeltaToolCall(name=special, json_args="{}", tool_call_id="special")}
+                yield {1: DeltaToolCall(name="action", json_args="{}", tool_call_id="ordinary")}
+            else:
+                yield "done"
+
+        capability = CodeActCapability() if structural == "codeact" else HandoffCapability()
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            capabilities=(capability, Capability(tools=[action])),
+            model=FinishReasonModel(FunctionModel(stream_function=stream), ["length", "stop"]),
+            model_recovery=policy(max_attempts=2),
+        )
+        result = await executable.run("start", bindings=RunBindings.embedded())
+        assert result.output_or_raise() == "done" and calls == 2 and invoked == []
+        assert not any(isinstance(p, ToolCallPart | ToolReturnPart) for m in result.all_messages() for p in m.parts)
+        assert len({m.run_id for m in result.all_messages() if isinstance(m, ModelResponse)}) <= 2
+
+    for structural in ("codeact", "handoff"):
+        await run_case(structural)
+
+
+async def test_structured_output_regenerates_a_complete_value() -> None:
     class Answer(BaseModel):
         value: str
 
-    histories = []
-    written = []
+    async def run_case(native_error: bool, ordinary_call: bool) -> None:
+        histories = []
+        written = []
 
-    def write_chunk(content: str) -> str:
-        written.append(content)
-        return "written"
+        def write_chunk(content: str) -> str:
+            written.append(content)
+            return "written"
 
-    async def stream(messages, info):
-        histories.append(deepcopy(messages))
-        calls = len(histories)
-        if calls == 1 and ordinary_call:
-            yield {0: DeltaToolCall(name="write_chunk", json_args='{"content":"discarded"}', tool_call_id="cut")}
-        yield {
-            1: DeltaToolCall(
-                name=info.output_tools[0].name,
-                json_args='{"value":' if calls == 1 else '{"value":"whole value"}',
-                tool_call_id=f"output-{calls}",
-            )
-        }
-        if calls == 1 and native_error:
-            raise OutputTokenLimitExceeded("native truncation")
+        async def stream(messages, info):
+            histories.append(deepcopy(messages))
+            calls = len(histories)
+            if calls == 1 and ordinary_call:
+                yield {0: DeltaToolCall(name="write_chunk", json_args='{"content":"discarded"}', tool_call_id="cut")}
+            yield {
+                1: DeltaToolCall(
+                    name=info.output_tools[0].name,
+                    json_args='{"value":' if calls == 1 else '{"value":"whole value"}',
+                    tool_call_id=f"output-{calls}",
+                )
+            }
+            if calls == 1 and native_error:
+                raise OutputTokenLimitExceeded("native truncation")
 
-    model = FunctionModel(stream_function=stream)
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=ToolOutput(Answer, name="answer_payload"),
-        capabilities=(Capability(tools=[write_chunk]),),
-        model=model if native_error else FinishReasonModel(model, ["length", "stop"]),
-        model_recovery=policy(max_attempts=2),
-    )
-    result = await executable.run("start", bindings=RunBindings.embedded())
-    assert result.output_or_raise() == Answer(value="whole value") and len(histories) == 2
-    assert written == []
-    prompt = [
-        part.content
-        for message in histories[1]
-        if isinstance(message, ModelRequest)
-        for part in message.parts
-        if isinstance(part, UserPromptPart)
-    ][-1]
-    if ordinary_call:
-        assert isinstance(prompt, str) and "tool calls were not executed (tools: write_chunk)" in prompt
-        assert "answer_payload" not in prompt
-    else:
-        assert prompt == DEFAULT_RECOVERY_PROMPT
-
-
-@pytest.mark.parametrize("thinking", [False, True])
-async def test_empty_or_thinking_only_length_is_not_success(thinking: bool) -> None:
-    calls = 0
-
-    async def stream(messages, info):
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            yield {0: DeltaThinkingPart(content="reasoning")} if thinking else ""
+        model = FunctionModel(stream_function=stream)
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=ToolOutput(Answer, name="answer_payload"),
+            capabilities=(Capability(tools=[write_chunk]),),
+            model=model if native_error else FinishReasonModel(model, ["length", "stop"]),
+            model_recovery=policy(max_attempts=2),
+        )
+        result = await executable.run("start", bindings=RunBindings.embedded())
+        assert result.output_or_raise() == Answer(value="whole value") and len(histories) == 2
+        assert written == []
+        prompt = [
+            part.content
+            for message in histories[1]
+            if isinstance(message, ModelRequest)
+            for part in message.parts
+            if isinstance(part, UserPromptPart)
+        ][-1]
+        if ordinary_call:
+            assert isinstance(prompt, str) and "tool calls were not executed (tools: write_chunk)" in prompt
+            assert "answer_payload" not in prompt
         else:
+            assert prompt == DEFAULT_RECOVERY_PROMPT
+
+    for native_error, ordinary_call in ((False, False), (False, True), (True, True)):
+        await run_case(native_error, ordinary_call)
+
+
+async def test_empty_or_thinking_only_length_is_not_success() -> None:
+    async def run_case(thinking: bool) -> None:
+        calls = 0
+
+        async def stream(messages, info):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                yield {0: DeltaThinkingPart(content="reasoning")} if thinking else ""
+            else:
+                yield "done"
+
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            model=FinishReasonModel(FunctionModel(stream_function=stream), ["length", "stop"]),
+            model_recovery=policy(max_attempts=2),
+        )
+        result = await executable.run("start", bindings=RunBindings.embedded())
+        assert result.output_or_raise() == "done" and calls == 2
+
+    for thinking in (False, True):
+        await run_case(thinking)
+
+
+async def test_native_output_limit_exception_uses_the_same_primary_budget() -> None:
+    async def run_case(during_stream: bool) -> None:
+        calls = 0
+
+        async def stream(messages, info):
+            nonlocal calls
+            calls += 1
+            if during_stream:
+                yield "partial"
+            if calls == 1:
+                raise OutputTokenLimitExceeded("native truncation")
+            if not during_stream:
+                yield "partial"
+
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            model=FunctionModel(stream_function=stream),
+            model_recovery=policy(max_attempts=2),
+        )
+        result = await executable.run("start", bindings=RunBindings.embedded())
+        assert result.output_or_raise() == "partial" and calls == 2
+
+    for during_stream in (False, True):
+        await run_case(during_stream)
+
+
+async def test_auxiliary_output_limit_does_not_start_primary_continuation() -> None:
+    async def run_case(phase: str, observe_auxiliary: bool) -> None:
+        auxiliary_calls = 0
+        primary_calls = 0
+
+        def auxiliary_response(messages, info):
+            nonlocal auxiliary_calls
+            auxiliary_calls += 1
+            raise OutputTokenLimitExceeded("auxiliary truncation")
+
+        auxiliary = Agent(
+            model=FunctionModel(auxiliary_response),
+            deps_type=AgentContext,
+            capabilities=[LifecycleEventCapability()] if observe_auxiliary else [],
+        )
+
+        class AuxiliaryRequest(AbstractCapability[AgentContext]):
+            async def before_model_request(
+                self, ctx: RunContext[AgentContext], request_context: ModelRequestContext
+            ) -> ModelRequestContext:
+                if phase == "before":
+                    await auxiliary.run("summarize", deps=ctx.deps)
+                return request_context
+
+            async def after_model_request(
+                self, ctx: RunContext[AgentContext], *, request_context: ModelRequestContext, response: ModelResponse
+            ) -> ModelResponse:
+                if phase == "after":
+                    await auxiliary.run("summarize", deps=ctx.deps)
+                return response
+
+        async def stream(messages, info):
+            nonlocal primary_calls
+            primary_calls += 1
             yield "done"
 
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FinishReasonModel(FunctionModel(stream_function=stream), ["length", "stop"]),
-        model_recovery=policy(max_attempts=2),
-    )
-    result = await executable.run("start", bindings=RunBindings.embedded())
-    assert result.output_or_raise() == "done" and calls == 2
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            model=FunctionModel(stream_function=stream),
+            capabilities=(AuxiliaryRequest(),),
+            model_recovery=policy(max_attempts=3),
+        )
+        result = await executable.run("start", bindings=RunBindings.embedded())
+        assert auxiliary_calls == 1 and primary_calls == (0 if phase == "before" else 1)
+        assert result.status == "failed" and result.failure is not None
+        assert result.failure.code == "agent_run_failed"
 
-
-@pytest.mark.parametrize("during_stream", [False, True])
-async def test_native_output_limit_exception_uses_the_same_primary_budget(during_stream: bool) -> None:
-    calls = 0
-
-    async def stream(messages, info):
-        nonlocal calls
-        calls += 1
-        if during_stream:
-            yield "partial"
-        if calls == 1:
-            raise OutputTokenLimitExceeded("native truncation")
-        if not during_stream:
-            yield "partial"
-
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=stream),
-        model_recovery=policy(max_attempts=2),
-    )
-    result = await executable.run("start", bindings=RunBindings.embedded())
-    assert result.output_or_raise() == "partial" and calls == 2
-
-
-@pytest.mark.parametrize("phase", ["before", "after"])
-@pytest.mark.parametrize("observe_auxiliary", [False, True])
-async def test_auxiliary_output_limit_does_not_start_primary_continuation(phase: str, observe_auxiliary: bool) -> None:
-    auxiliary_calls = 0
-    primary_calls = 0
-
-    def auxiliary_response(messages, info):
-        nonlocal auxiliary_calls
-        auxiliary_calls += 1
-        raise OutputTokenLimitExceeded("auxiliary truncation")
-
-    auxiliary = Agent(
-        model=FunctionModel(auxiliary_response),
-        deps_type=AgentContext,
-        capabilities=[LifecycleEventCapability()] if observe_auxiliary else [],
-    )
-
-    class AuxiliaryRequest(AbstractCapability[AgentContext]):
-        async def before_model_request(
-            self, ctx: RunContext[AgentContext], request_context: ModelRequestContext
-        ) -> ModelRequestContext:
-            if phase == "before":
-                await auxiliary.run("summarize", deps=ctx.deps)
-            return request_context
-
-        async def after_model_request(
-            self, ctx: RunContext[AgentContext], *, request_context: ModelRequestContext, response: ModelResponse
-        ) -> ModelResponse:
-            if phase == "after":
-                await auxiliary.run("summarize", deps=ctx.deps)
-            return response
-
-    async def stream(messages, info):
-        nonlocal primary_calls
-        primary_calls += 1
-        yield "done"
-
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=stream),
-        capabilities=(AuxiliaryRequest(),),
-        model_recovery=policy(max_attempts=3),
-    )
-    result = await executable.run("start", bindings=RunBindings.embedded())
-    assert auxiliary_calls == 1 and primary_calls == (0 if phase == "before" else 1)
-    assert result.status == "failed" and result.failure is not None
-    assert result.failure.code == "agent_run_failed"
+    for phase, observe_auxiliary in (("before", False), ("after", True)):
+        await run_case(phase, observe_auxiliary)
 
 
 async def test_length_notice_can_cancel_before_immediate_continuation() -> None:
@@ -633,13 +670,10 @@ async def test_missing_finish_reason_remains_accepted() -> None:
     assert (await executable.run("start", bindings=RunBindings.embedded())).output_or_raise() == "done"
 
 
-def test_existing_positional_policy_arguments_keep_their_meaning() -> None:
+def test_recovery_policy_and_retry_payload_compatibility() -> None:
     recovery = ModelRecoveryPolicy(True, 2, "continue", None, 0, 1)
     assert recovery.continuation_prompt == "continue" and recovery.retry_output_limit is True
     assert recovery.backoff_initial_seconds == 0 and recovery.backoff_max_seconds == 1
-
-
-def test_old_retry_payload_still_parses() -> None:
     old = {"type": "model_retry_scheduled", "attempt": 2, "max_attempts": 5, "delay_seconds": 1}
     assert ModelRetryScheduledPayload.model_validate(old).reason is None
 

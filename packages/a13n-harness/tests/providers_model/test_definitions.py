@@ -101,21 +101,16 @@ class Configuration(BaseModel):
     enabled: bool = True
 
 
-@pytest.mark.parametrize(
-    ("mode", "configured", "accepted"),
-    [
-        (mode, present, mode == CredentialMode.optional or (mode == CredentialMode.required) == present)
-        for mode in CredentialMode
-        for present in (False, True)
-    ],
-)
-def test_authentication_presence(mode, configured, accepted):
-    authentication = Authentication(mode=mode)
-    if accepted:
-        authentication.validate_presence(Configuration(), configured)
-    else:
-        with pytest.raises(ValueError):
-            authentication.validate_presence(Configuration(), configured)
+def test_authentication_presence():
+    for mode in CredentialMode:
+        for configured in (False, True):
+            accepted = mode == CredentialMode.optional or (mode == CredentialMode.required) == configured
+            authentication = Authentication(mode=mode)
+            if accepted:
+                authentication.validate_presence(Configuration(), configured)
+            else:
+                with pytest.raises(ValueError):
+                    authentication.validate_presence(Configuration(), configured)
 
 
 def test_authentication_conditions_use_defaults_and_exact_json_types():
@@ -150,43 +145,39 @@ def test_authentication_condition_uses_public_configuration_alias():
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("value,expected", [(None, None), ("true", None), ("false", False)])
-async def test_owned_bedrock_client_respects_operator_tls_without_overriding_default_ca_selection(
-    monkeypatch, value, expected
-):
+async def test_owned_bedrock_client_respects_operator_tls_without_overriding_default_ca_selection(monkeypatch):
     from botocore.session import Session
 
-    monkeypatch.delenv("A13N_OUTBOUND_TLS_VERIFY", raising=False)
-    if value is not None:
-        monkeypatch.setenv("A13N_OUTBOUND_TLS_VERIFY", value)
     definition = next(item for item in BUILT_IN_MODEL_PROVIDERS if item.type == "aws_bedrock")
     original = Session.create_client
-    captured = []
+    for value, expected in ((None, None), ("true", None), ("false", False)):
+        monkeypatch.delenv("A13N_OUTBOUND_TLS_VERIFY", raising=False)
+        if value is not None:
+            monkeypatch.setenv("A13N_OUTBOUND_TLS_VERIFY", value)
+        captured = []
 
-    def create(session, *args, **kwargs):
-        captured.append(kwargs["verify"])
-        return original(session, *args, **kwargs)
+        def create(session, *args, captured=captured, **kwargs):
+            captured.append(kwargs["verify"])
+            return original(session, *args, **kwargs)
 
-    monkeypatch.setattr(Session, "create_client", create)
-    async with httpx2.AsyncClient() as client:
-        model = await definition.build(
-            "fixture-model",
-            configuration={"region": "us-east-1"},
-            credential={"aws_access_key_id": "fixture", "aws_secret_access_key": "fixture"},
-            model_api="bedrock.converse",
-            http_client=client,
-            endpoint_policy=AllowEndpoints(),
-        )
-        async with model:
-            assert isinstance(model, BedrockConverseModel)
-    assert captured == [expected]
+        monkeypatch.setattr(Session, "create_client", create)
+        async with httpx2.AsyncClient() as client:
+            model = await definition.build(
+                "fixture-model",
+                configuration={"region": "us-east-1"},
+                credential={"aws_access_key_id": "fixture", "aws_secret_access_key": "fixture"},
+                model_api="bedrock.converse",
+                http_client=client,
+                endpoint_policy=AllowEndpoints(),
+            )
+            async with model:
+                assert isinstance(model, BedrockConverseModel)
+        assert captured == [expected]
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("base_url", [None, "https://gateway.example/custom/v1"])
-@pytest.mark.parametrize(
-    ("provider_type", "native_type", "model_name", "default_endpoint"),
-    [
+async def test_hosted_open_models_preserve_native_profiles_and_request_wiring():
+    for provider_type, native_type, model_name, default_endpoint in (
         ("cerebras", CerebrasProvider, "gpt-oss-120b", "https://api.cerebras.ai/v1"),
         ("sambanova", SambaNovaProvider, "DeepSeek-R1", "https://api.sambanova.ai/v1"),
         ("vercel", VercelProvider, "anthropic/claude-sonnet-4.6", "https://ai-gateway.vercel.sh/v1"),
@@ -202,95 +193,89 @@ async def test_owned_bedrock_client_respects_operator_tls_without_overriding_def
             "deepseek-ai/DeepSeek-R1",
             "https://api.together.xyz/v1",
         ),
-    ],
-)
-async def test_hosted_open_models_preserve_native_profiles_and_request_wiring(
-    provider_type, native_type, model_name, default_endpoint, base_url
-):
-    definition = next(item for item in BUILT_IN_MODEL_PROVIDERS if item.type == provider_type)
-    endpoint = base_url or default_endpoint
-    requests = []
+    ):
+        definition = next(item for item in BUILT_IN_MODEL_PROVIDERS if item.type == provider_type)
+        for base_url in (None, "https://gateway.example/custom/v1"):
+            endpoint = base_url or default_endpoint
+            requests = []
 
-    async def handler(request):
-        requests.append(request)
-        assert str(request.url) == f"{endpoint}/chat/completions"
-        assert request.headers["authorization"] == "Bearer fixture-key"
-        assert request.headers["x-routing-key"] == "team-1"
-        assert json.loads(request.content)["model"] == model_name
-        return httpx2.Response(
-            200,
-            json={
-                "id": "chatcmpl-test",
-                "object": "chat.completion",
-                "created": 0,
-                "model": model_name,
-                "choices": [
-                    {"index": 0, "message": {"role": "assistant", "content": "Hello"}, "finish_reason": "stop"}
-                ],
-                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
-            },
-        )
+            async def handler(request, *, endpoint=endpoint, model_name=model_name, requests=requests):
+                requests.append(request)
+                assert str(request.url) == f"{endpoint}/chat/completions"
+                assert request.headers["authorization"] == "Bearer fixture-key"
+                assert request.headers["x-routing-key"] == "team-1"
+                assert json.loads(request.content)["model"] == model_name
+                return httpx2.Response(
+                    200,
+                    json={
+                        "id": "chatcmpl-test",
+                        "object": "chat.completion",
+                        "created": 0,
+                        "model": model_name,
+                        "choices": [
+                            {"index": 0, "message": {"role": "assistant", "content": "Hello"}, "finish_reason": "stop"}
+                        ],
+                        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                    },
+                )
 
-    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
-        model = await definition.build(
-            model_name,
-            configuration={"base_url": base_url} if base_url else {},
-            credential={"api_key": "fixture-key"},
-            http_client=client,
-            extra_headers={"x-routing-key": "team-1"},
-        )
-        assert isinstance(model, OpenAIChatModel)
-        assert isinstance(model.provider, native_type)
-        assert model.system == provider_type
-        assert str(model.provider.base_url).rstrip("/") == endpoint
-        native_profile = native_type.model_profile(model_name)
-        assert native_profile
-        assert model.profile == OpenAIChatModel(model_name, provider=native_type(openai_client=model.client)).profile
-        assert model.client.max_retries == 0
-        async with model:
-            response = await model.request([ModelRequest(parts=[UserPromptPart("Hi")])], None, ModelRequestParameters())
-        assert response.parts[0].content == "Hello"
-        assert not client.is_closed
-    assert len(requests) == 1
+            async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+                model = await definition.build(
+                    model_name,
+                    configuration={"base_url": base_url} if base_url else {},
+                    credential={"api_key": "fixture-key"},
+                    http_client=client,
+                    extra_headers={"x-routing-key": "team-1"},
+                )
+                assert isinstance(model, OpenAIChatModel)
+                assert isinstance(model.provider, native_type)
+                assert model.system == provider_type
+                assert str(model.provider.base_url).rstrip("/") == endpoint
+                native_profile = native_type.model_profile(model_name)
+                assert native_profile
+                assert (
+                    model.profile
+                    == OpenAIChatModel(model_name, provider=native_type(openai_client=model.client)).profile
+                )
+                assert model.client.max_retries == 0
+                async with model:
+                    response = await model.request(
+                        [ModelRequest(parts=[UserPromptPart("Hi")])], None, ModelRequestParameters()
+                    )
+                assert response.parts[0].content == "Hello"
+                assert not client.is_closed
+            assert len(requests) == 1
 
 
-@pytest.mark.parametrize("value,expected", [(None, True), ("true", True), ("false", False), (" FALSE ", False)])
-def test_context_forwarding_default_is_resolved_at_configuration_time(monkeypatch, value, expected):
+def test_context_forwarding_configuration_and_validation(monkeypatch):
     from a13n_harness.http import FORWARD_CONTEXT_HEADERS_ENV
     from a13n_harness.providers.model.types import ProviderConfiguration
 
-    monkeypatch.delenv(FORWARD_CONTEXT_HEADERS_ENV, raising=False)
-    original = ProviderConfiguration()
-    if value is not None:
-        monkeypatch.setenv(FORWARD_CONTEXT_HEADERS_ENV, value)
-    assert ProviderConfiguration().forward_context_headers is expected
-    assert original.forward_context_headers is True
-    assert ProviderConfiguration(forward_context_headers=not expected).forward_context_headers is not expected
-
-
-@pytest.mark.parametrize("enabled", [False, True])
-def test_explicit_forwarding_survives_normalization_and_environment_changes(monkeypatch, enabled):
-    from a13n_harness.http import FORWARD_CONTEXT_HEADERS_ENV
+    for value, expected in ((None, True), ("true", True), ("false", False), (" FALSE ", False)):
+        monkeypatch.delenv(FORWARD_CONTEXT_HEADERS_ENV, raising=False)
+        original = ProviderConfiguration()
+        if value is not None:
+            monkeypatch.setenv(FORWARD_CONTEXT_HEADERS_ENV, value)
+        assert ProviderConfiguration().forward_context_headers is expected
+        assert original.forward_context_headers is True
+        assert ProviderConfiguration(forward_context_headers=not expected).forward_context_headers is not expected
 
     definition = next(item for item in BUILT_IN_MODEL_PROVIDERS if item.type == "openai")
-    monkeypatch.setenv(FORWARD_CONTEXT_HEADERS_ENV, str(enabled).lower())
-    validated = definition.validate_configuration({"forward_context_headers": enabled}, credential_configured=True)
-    assert validated.configuration["forward_context_headers"] is enabled
-    monkeypatch.setenv(FORWARD_CONTEXT_HEADERS_ENV, str(not enabled).lower())
-    assert (
-        definition.bind(validated.configuration, {"api_key": "test"}).configuration.forward_context_headers is enabled
-    )
+    for enabled in (False, True):
+        monkeypatch.setenv(FORWARD_CONTEXT_HEADERS_ENV, str(enabled).lower())
+        validated = definition.validate_configuration({"forward_context_headers": enabled}, credential_configured=True)
+        assert validated.configuration["forward_context_headers"] is enabled
+        monkeypatch.setenv(FORWARD_CONTEXT_HEADERS_ENV, str(not enabled).lower())
+        assert (
+            definition.bind(validated.configuration, {"api_key": "test"}).configuration.forward_context_headers
+            is enabled
+        )
 
-
-@pytest.mark.parametrize("value", ["", "0", "off", "invalid"])
-def test_invalid_context_forwarding_default_is_rejected(monkeypatch, value):
-    from a13n_harness.http import FORWARD_CONTEXT_HEADERS_ENV
-    from a13n_harness.providers.model.types import ProviderConfiguration
-
-    monkeypatch.setenv(FORWARD_CONTEXT_HEADERS_ENV, value)
-    with pytest.raises(ValueError, match="A13N_HARNESS_FORWARD_CONTEXT_HEADERS must be true or false"):
-        ProviderConfiguration()
-    assert ProviderConfiguration(forward_context_headers=True).forward_context_headers is True
+    for value in ("", "0", "off", "invalid"):
+        monkeypatch.setenv(FORWARD_CONTEXT_HEADERS_ENV, value)
+        with pytest.raises(ValueError, match="A13N_HARNESS_FORWARD_CONTEXT_HEADERS must be true or false"):
+            ProviderConfiguration()
+        assert ProviderConfiguration(forward_context_headers=True).forward_context_headers is True
 
 
 @pytest.mark.anyio
@@ -319,22 +304,22 @@ async def test_legacy_plugin_constructor_rejects_requested_media_profile():
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(("name", "native_schema_output"), [("qwen3.5-cloud", False), ("qwen3.5", True)])
-async def test_ollama_media_profile_preserves_its_native_schema_output_limit(name, native_schema_output):
+async def test_ollama_media_profile_preserves_its_native_schema_output_limit():
     from a13n_harness import MediaProfileOverride
     from a13n_harness.providers.model.ollama import DEFINITION
 
     async with httpx2.AsyncClient() as client:
-        native = await DEFINITION.build(
-            name,
-            configuration={"base_url": "http://127.0.0.1:9/v1"},
-            http_client=client,
-            endpoint_policy=AllowEndpoints(),
-            media_profile=MediaProfileOverride(supported_image_media_types=frozenset()),
-        )
-        async with native:
-            assert native.profile["supports_json_schema_output"] is native_schema_output
-            assert native.profile["supported_image_media_types"] == frozenset()
+        for name, native_schema_output in (("qwen3.5-cloud", False), ("qwen3.5", True)):
+            native = await DEFINITION.build(
+                name,
+                configuration={"base_url": "http://127.0.0.1:9/v1"},
+                http_client=client,
+                endpoint_policy=AllowEndpoints(),
+                media_profile=MediaProfileOverride(supported_image_media_types=frozenset()),
+            )
+            async with native:
+                assert native.profile["supports_json_schema_output"] is native_schema_output
+                assert native.profile["supported_image_media_types"] == frozenset()
 
 
 @pytest.mark.anyio

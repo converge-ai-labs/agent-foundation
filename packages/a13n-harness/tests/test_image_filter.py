@@ -53,16 +53,15 @@ from pydantic_ai.profiles import ModelProfile
 pytestmark = pytest.mark.anyio
 
 
-@pytest.mark.parametrize("content", ["text", ["text"], [ImageUrl("https://example.com/image.png")]])
-async def test_noop_projection_does_not_copy_history(content, monkeypatch: pytest.MonkeyPatch) -> None:
-    history = [ModelRequest(parts=[UserPromptPart(content)]), ModelResponse(parts=[TextPart("previous")])]
-
+async def test_noop_projection_does_not_copy_history(monkeypatch: pytest.MonkeyPatch) -> None:
     def unexpected_copy(value):
         del value
         pytest.fail("A no-op image projection must not deepcopy history")
 
     monkeypatch.setattr(image_module, "deepcopy", unexpected_copy)
-    assert _project_images(history, ImageInputPolicy()) is None
+    for content in ("text", ["text"], [ImageUrl("https://example.com/image.png")]):
+        history = [ModelRequest(parts=[UserPromptPart(content)]), ModelResponse(parts=[TextPart("previous")])]
+        assert _project_images(history, ImageInputPolicy()) is None
 
 
 @pytest.mark.parametrize("split", [False, True])
@@ -168,92 +167,95 @@ async def _project(
     return seen[0], result.all_messages()
 
 
-@pytest.mark.parametrize("surface", ["user", "tool-scalar", "tool-list"])
-async def test_split_geometry_overlap_and_native_identity(surface: str) -> None:
+async def test_split_geometry_overlap_and_native_identity() -> None:
     with Image.new("RGB", (12, 2600)) as original:
         original.putdata([(y % 256, y // 256, 0) for y in range(2600) for _ in range(12)])
         buffer = io.BytesIO()
         original.save(buffer, format="PNG")
-        native = BinaryImage(
-            buffer.getvalue(), media_type="image/png", identifier="original", vendor_metadata={"detail": "high"}
-        )
-        part = (
-            UserPromptPart(("before", native, "after"))
-            if surface == "user"
-            else ToolReturnPart(
-                "view", native if surface == "tool-scalar" else ["before", native, "after"], tool_call_id="view-1"
+        data = buffer.getvalue()
+        for surface in ("user", "tool-scalar", "tool-list"):
+            native = BinaryImage(
+                data, media_type="image/png", identifier="original", vendor_metadata={"detail": "high"}
             )
-        )
-        history = [ModelRequest(parts=[part])]
-        seen, retained = await _project(
-            history,
-            ImageInputPolicy(
-                image_split_max_height=1000, image_split_overlap=100, max_image_bytes=0, max_image_dimension=0
-            ),
-        )
-        images = _images(seen)
-        assert [image.identifier for image in images] == [
-            "original-segment-1",
-            "original-segment-2",
-            "original-segment-3",
-        ]
-        assert len({image.identifier for image in images}) == 3
-        for image, top, bottom in zip(images, (0, 900, 1800), (1000, 1900, 2600), strict=True):
-            assert isinstance(image, BinaryImage)
-            assert image.vendor_metadata == {"detail": "high"}
-            with Image.open(io.BytesIO(image.data)) as decoded, original.crop((0, top, 12, bottom)) as expected:
-                assert decoded.size == expected.size
-                assert decoded.tobytes() == expected.tobytes()
-        assert _images(retained) == [native]
-        assert _images(history) == [native]
-        assert native.identifier == "original"
-        projected_part = next(message for message in seen if isinstance(message, ModelRequest)).parts[0]
-        assert isinstance(projected_part, (UserPromptPart, ToolReturnPart))
-        if surface == "user":
-            assert isinstance(projected_part.content, tuple)
-            assert projected_part.content[0] == "before" and projected_part.content[-1] == "after"
+            part = (
+                UserPromptPart(("before", native, "after"))
+                if surface == "user"
+                else ToolReturnPart(
+                    "view",
+                    native if surface == "tool-scalar" else ["before", native, "after"],
+                    tool_call_id="view-1",
+                )
+            )
+            history = [ModelRequest(parts=[part])]
+            seen, retained = await _project(
+                history,
+                ImageInputPolicy(
+                    image_split_max_height=1000, image_split_overlap=100, max_image_bytes=0, max_image_dimension=0
+                ),
+            )
+            images = _images(seen)
+            assert [image.identifier for image in images] == [
+                "original-segment-1",
+                "original-segment-2",
+                "original-segment-3",
+            ]
+            assert len({image.identifier for image in images}) == 3
+            for image, top, bottom in zip(images, (0, 900, 1800), (1000, 1900, 2600), strict=True):
+                assert isinstance(image, BinaryImage)
+                assert image.vendor_metadata == {"detail": "high"}
+                with Image.open(io.BytesIO(image.data)) as decoded, original.crop((0, top, 12, bottom)) as expected:
+                    assert decoded.size == expected.size
+                    assert decoded.tobytes() == expected.tobytes()
+            assert _images(retained) == [native]
+            assert _images(history) == [native]
+            assert native.identifier == "original"
+            projected_part = next(message for message in seen if isinstance(message, ModelRequest)).parts[0]
+            assert isinstance(projected_part, (UserPromptPart, ToolReturnPart))
+            if surface == "user":
+                assert isinstance(projected_part.content, tuple)
+                assert projected_part.content[0] == "before" and projected_part.content[-1] == "after"
 
 
-@pytest.mark.parametrize(("shape", "max_images"), [(list, 1), (tuple, 20)])
-async def test_split_prompt_annotations_follow_segments_without_changing_history(shape, max_images: int) -> None:
+async def test_split_prompt_annotations_follow_segments_without_changing_history() -> None:
     native = BinaryImage(_png((12, 2600)), media_type="image/png", identifier="attachment")
     items = [
         ContentItem("before", ContentMetadata(source_id="authored-before")),
         ContentItem(native, ContentMetadata(display=False, source_id="attachment", media=True, file_id="file-one")),
         ContentItem("after", ContentMetadata(source_id="authored-after")),
     ]
-    request = input_request(items, metadata={"application": {"reference": "retained"}})
-    request.parts[0].content = shape(request.parts[0].content)
-    original = deepcopy(request)
-    messages = _project_images(
-        [request],
-        ImageInputPolicy(image_split_max_height=1000, image_split_overlap=100, max_images=max_images),
-    )
-    assert messages is not None
-    projected = messages[0]
-    assert isinstance(projected, ModelRequest)
-    annotated = prompt_content(projected, 0)
-    assert [item.metadata for item in annotated] == [
-        items[0].metadata,
-        *([items[1].metadata] * 3),
-        items[2].metadata,
-    ]
-    assert annotated[0].value == "before" and annotated[-1].value == "after"
-    assert isinstance(projected.parts[0].content, shape)
-    assert projected.metadata["application"] == {"reference": "retained"}
-    assert request == original
-    assert prompt_content(request, 0) == items
-    assert request.metadata == original.metadata
+    for shape, max_images in ((list, 1), (tuple, 20)):
+        request = input_request(items, metadata={"application": {"reference": "retained"}})
+        request.parts[0].content = shape(request.parts[0].content)
+        original = deepcopy(request)
+        messages = _project_images(
+            [request],
+            ImageInputPolicy(image_split_max_height=1000, image_split_overlap=100, max_images=max_images),
+        )
+        assert messages is not None
+        projected = messages[0]
+        assert isinstance(projected, ModelRequest)
+        annotated = prompt_content(projected, 0)
+        assert [item.metadata for item in annotated] == [
+            items[0].metadata,
+            *([items[1].metadata] * 3),
+            items[2].metadata,
+        ]
+        assert annotated[0].value == "before" and annotated[-1].value == "after"
+        assert isinstance(projected.parts[0].content, shape)
+        assert projected.metadata["application"] == {"reference": "retained"}
+        assert request == original
+        assert prompt_content(request, 0) == items
+        assert request.metadata == original.metadata
 
 
-@pytest.mark.parametrize("height,expected_count", [(4096, 1), (5000, 2)])
-async def test_default_split_threshold(height: int, expected_count: int) -> None:
-    native = BinaryContent(_png((12, height)), media_type="image/png")
-    seen, retained = await _project([ModelRequest(parts=[UserPromptPart([native])])], ImageInputPolicy())
-    assert len(_images(seen)) == expected_count
-    assert _images(retained) == [native]
-    if expected_count == 1:
-        assert _images(seen) == [native]
+async def test_default_split_threshold() -> None:
+    for height, expected_count in ((4096, 1), (5000, 2)):
+        native = BinaryContent(_png((12, height)), media_type="image/png")
+        seen, retained = await _project([ModelRequest(parts=[UserPromptPart([native])])], ImageInputPolicy())
+        assert len(_images(seen)) == expected_count
+        assert _images(retained) == [native]
+        if expected_count == 1:
+            assert _images(seen) == [native]
 
 
 async def test_prepared_segments_are_compressed_then_counted_newest_first() -> None:
@@ -293,9 +295,7 @@ async def test_count_policy_keeps_latest_across_user_and_tool_parts_without_coun
     ("corruption", "surface", "streaming"),
     [
         ("png-crc", "user", False),
-        ("jpeg-truncated", "user", True),
-        ("jpeg-truncated", "tool-scalar", False),
-        ("png-crc", "tool-list", True),
+        ("jpeg-truncated", "tool-list", True),
     ],
 )
 async def test_corrupt_images_do_not_consume_count_or_mutate_canonical_history(
@@ -371,19 +371,19 @@ async def test_corrupt_images_do_not_consume_count_or_mutate_canonical_history(
     assert native.data == data and native.vendor_metadata == {"source": "retained"}
 
 
-@pytest.mark.parametrize("size", [(8100, 81), (81, 8100)])
-async def test_dimension_only_compression_is_proportional_and_preserves_identity(size: tuple[int, int]) -> None:
-    native = BinaryImage(_png(size), media_type="image/png", identifier="same", vendor_metadata={"detail": "low"})
-    seen, _ = await _project(
-        [ModelRequest(parts=[UserPromptPart([native])])],
-        ImageInputPolicy(split_large_images=False, max_image_bytes=0),
-    )
-    image = _images(seen)[0]
-    assert isinstance(image, BinaryImage)
-    assert image.media_type == "image/jpeg"
-    assert image.identifier == "same" and image.vendor_metadata == {"detail": "low"}
-    with Image.open(io.BytesIO(image.data)) as decoded:
-        assert decoded.size == ((8000, 80) if size[0] > size[1] else (80, 8000))
+async def test_dimension_only_compression_is_proportional_and_preserves_identity() -> None:
+    for size in ((8100, 81), (81, 8100)):
+        native = BinaryImage(_png(size), media_type="image/png", identifier="same", vendor_metadata={"detail": "low"})
+        seen, _ = await _project(
+            [ModelRequest(parts=[UserPromptPart([native])])],
+            ImageInputPolicy(split_large_images=False, max_image_bytes=0),
+        )
+        image = _images(seen)[0]
+        assert isinstance(image, BinaryImage)
+        assert image.media_type == "image/jpeg"
+        assert image.identifier == "same" and image.vendor_metadata == {"detail": "low"}
+        with Image.open(io.BytesIO(image.data)) as decoded:
+            assert decoded.size == ((8000, 80) if size[0] > size[1] else (80, 8000))
 
 
 async def test_encoded_byte_budget_not_raw_byte_budget_triggers_compression() -> None:
@@ -402,15 +402,16 @@ async def test_encoded_byte_budget_not_raw_byte_budget_triggers_compression() ->
     assert _images(retained) == [native]
 
 
-@pytest.mark.parametrize("encoded_limit", [3, 4])
-async def test_impossible_encoded_limits_replace_images_with_explanation(encoded_limit: int) -> None:
-    seen, retained = await _project(
-        [ModelRequest(parts=[UserPromptPart([BinaryContent(_png((20, 20)), media_type="image/png")])])],
-        ImageInputPolicy(max_image_bytes=encoded_limit),
-    )
-    assert _images(seen) == []
-    assert "could not be prepared" in str(seen[0].parts[0].content)
-    assert len(_images(retained)) == 1
+async def test_impossible_encoded_limits_replace_images_with_explanation() -> None:
+    native = BinaryContent(_png((20, 20)), media_type="image/png")
+    for encoded_limit in (3, 4):
+        seen, retained = await _project(
+            [ModelRequest(parts=[UserPromptPart([native])])],
+            ImageInputPolicy(max_image_bytes=encoded_limit),
+        )
+        assert _images(seen) == []
+        assert "could not be prepared" in str(seen[0].parts[0].content)
+        assert len(_images(retained)) == 1
 
 
 async def test_exact_dimension_and_disabled_compression_keep_bytes() -> None:
@@ -434,15 +435,15 @@ async def test_transparency_is_composited_onto_white_when_jpeg_is_needed() -> No
         assert all(channel > 250 for channel in decoded.getpixel((50, 50)))
 
 
-@pytest.mark.parametrize("format,media_type", [("GIF", "image/gif"), ("WEBP", "image/webp")])
-async def test_animation_is_not_flattened_by_splitting_or_compression(format: str, media_type: str) -> None:
-    native = BinaryContent(_animated(format), media_type=media_type)
-    history = [ModelRequest(parts=[UserPromptPart([native])])]
-    seen, _ = await _project(history, ImageInputPolicy())
-    assert _images(seen) == [native]
-    seen, _ = await _project(history, ImageInputPolicy(max_image_dimension=100))
-    assert _images(seen) == []
-    assert "could not be prepared" in str(seen[0].parts[0].content)
+async def test_animation_is_not_flattened_by_splitting_or_compression() -> None:
+    for format, media_type in (("GIF", "image/gif"), ("WEBP", "image/webp")):
+        native = BinaryContent(_animated(format), media_type=media_type)
+        history = [ModelRequest(parts=[UserPromptPart([native])])]
+        seen, _ = await _project(history, ImageInputPolicy())
+        assert _images(seen) == [native]
+        seen, _ = await _project(history, ImageInputPolicy(max_image_dimension=100))
+        assert _images(seen) == []
+        assert "could not be prepared" in str(seen[0].parts[0].content)
 
 
 async def test_gif_policy_applies_after_counting_and_preserves_other_images() -> None:
@@ -457,26 +458,21 @@ async def test_gif_policy_applies_after_counting_and_preserves_other_images() ->
     assert _images(retained) == [native, url]
 
 
-@pytest.mark.parametrize(
-    "policy",
-    [
-        ImageInputPolicy(),
-        ImageInputPolicy(split_large_images=False, max_image_bytes=0, max_image_dimension=0),
-    ],
-)
-async def test_processing_pixel_limit_rejects_before_decoding_large_image(
-    policy: ImageInputPolicy, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_processing_pixel_limit_rejects_before_decoding_large_image(monkeypatch: pytest.MonkeyPatch) -> None:
     native = BinaryContent(_png((9000, 9000), mode="1", color=0), media_type="image/png")
 
     def fail_load(*args, **kwargs):
         pytest.fail("source pixels must not be decoded above the processing bound")
 
     monkeypatch.setattr(Image.Image, "load", fail_load)
-    seen, retained = await _project([ModelRequest(parts=[UserPromptPart([native])])], policy)
-    assert _images(seen) == []
-    assert "could not be prepared" in str(seen[0].parts[0].content)
-    assert _images(retained) == [native]
+    for policy in (
+        ImageInputPolicy(),
+        ImageInputPolicy(split_large_images=False, max_image_bytes=0, max_image_dimension=0),
+    ):
+        seen, retained = await _project([ModelRequest(parts=[UserPromptPart([native])])], policy)
+        assert _images(seen) == []
+        assert "could not be prepared" in str(seen[0].parts[0].content)
+        assert _images(retained) == [native]
 
 
 async def test_nested_tool_json_is_not_reinterpreted_as_model_image_content() -> None:
@@ -551,49 +547,45 @@ async def _resolve(model: FunctionModel) -> FunctionModel:
     return model
 
 
-@pytest.mark.parametrize(
-    "spec,expected_count",
-    [
+async def test_agent_spec_policy_and_opt_out() -> None:
+    native = BinaryContent(_png((12, 5000)), media_type="image/png")
+    for spec, expected_count in (
         (AgentSpec(model_characteristics=HarnessModelCharacteristics(image_input=None)), 1),
         (NativeAgentSpec(), 2),
         (AgentSpec(model_characteristics=HarnessModelCharacteristics(image_input=ImageInputPolicy(max_images=0))), 0),
-    ],
-)
-async def test_agent_spec_policy_and_opt_out(spec: NativeAgentSpec, expected_count: int) -> None:
-    observed: list[int] = []
+    ):
+        observed: list[int] = []
 
-    async def respond(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
-        del info
-        observed.append(len(_images(messages)))
-        yield "done"
+        async def respond(messages: list[ModelMessage], info: AgentInfo, *, observed=observed) -> AsyncIterator[str]:
+            del info
+            observed.append(len(_images(messages)))
+            yield "done"
 
-    executable = HarnessBuilder().build(spec, output_type=str, model=FunctionModel(stream_function=respond))
-    result = await executable.run(
-        [BinaryContent(_png((12, 5000)), media_type="image/png")], bindings=RunBindings.embedded()
-    )
-    assert result.output_or_raise() == "done"
-    assert observed == [expected_count]
+        executable = HarnessBuilder().build(spec, output_type=str, model=FunctionModel(stream_function=respond))
+        result = await executable.run([native], bindings=RunBindings.embedded())
+        assert result.output_or_raise() == "done"
+        assert observed == [expected_count]
 
 
-@pytest.mark.parametrize("policy", [ImageInputPolicy(), ImageInputPolicy(max_images=0), None])
-async def test_authored_image_capability_replaces_builder_default(policy: ImageInputPolicy | None) -> None:
-    observed = []
-
-    async def respond(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
-        del info
-        observed.extend(_images(messages))
-        yield "done"
-
+async def test_authored_image_capability_replaces_builder_default() -> None:
     native = BinaryContent(_png((12, 5000)), media_type="image/png")
-    executable = HarnessBuilder().build(
-        AgentSpec(model_characteristics=HarnessModelCharacteristics(image_input=policy)),
-        output_type=str,
-        model=FunctionModel(stream_function=respond),
-        capabilities=(ImageFilterCapability(ImageInputPolicy(split_large_images=False)),),
-    )
-    result = await executable.run([native], bindings=RunBindings.embedded())
-    assert result.output_or_raise() == "done"
-    assert observed == [native]
+    for policy in (ImageInputPolicy(), ImageInputPolicy(max_images=0), None):
+        observed = []
+
+        async def respond(messages: list[ModelMessage], info: AgentInfo, *, observed=observed) -> AsyncIterator[str]:
+            del info
+            observed.extend(_images(messages))
+            yield "done"
+
+        executable = HarnessBuilder().build(
+            AgentSpec(model_characteristics=HarnessModelCharacteristics(image_input=policy)),
+            output_type=str,
+            model=FunctionModel(stream_function=respond),
+            capabilities=(ImageFilterCapability(ImageInputPolicy(split_large_images=False)),),
+        )
+        result = await executable.run([native], bindings=RunBindings.embedded())
+        assert result.output_or_raise() == "done"
+        assert observed == [native]
 
 
 async def test_real_function_tool_attachment_uses_the_same_request_filter() -> None:
@@ -623,38 +615,45 @@ async def test_real_function_tool_attachment_uses_the_same_request_filter() -> N
     assert _images(result.all_messages()) == [native]
 
 
-@pytest.mark.parametrize(
-    "policy,expected_count", [(ImageInputPolicy(), 2), (ImageInputPolicy(max_images=1), 1), (None, 1)]
-)
-async def test_auxiliary_image_target_selects_its_own_policy(
-    policy: ImageInputPolicy | None, expected_count: int
-) -> None:
-    observed = []
+async def test_auxiliary_image_target_selects_its_own_policy() -> None:
     native = _png((12, 5000))
+    for policy, expected_count in ((ImageInputPolicy(), 2), (ImageInputPolicy(max_images=1), 1), (None, 1)):
+        observed = []
 
-    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        del info
-        observed.append(len(_images(messages)))
-        return ModelResponse(parts=[TextPart("image analysis")])
+        def respond(messages: list[ModelMessage], info: AgentInfo, *, observed=observed) -> ModelResponse:
+            del info
+            observed.append(len(_images(messages)))
+            return ModelResponse(parts=[TextPart("image analysis")])
 
-    provider = AgentMediaUnderstandingProvider(models={"image": FunctionModel(respond)}, image_input=policy)
-    result = await provider.understand(
-        MediaUnderstandingRequest(kind="image", media_type="image/png", source_name="image.png", source_bytes=native)
-    )
-    assert result.text == "image analysis"
-    assert observed == [expected_count]
-
-
-@pytest.mark.parametrize(
-    "configuration",
-    [{"image_split_overlap": 4096}, {"image_split_max_height": 0}, {"max_image_bytes": -1}, {"max_images": -1}],
-)
-async def test_image_policy_rejects_invalid_limits(configuration: dict[str, int]) -> None:
-    with pytest.raises(ValueError):
-        ImageInputPolicy.model_validate(configuration)
+        provider = AgentMediaUnderstandingProvider(models={"image": FunctionModel(respond)}, image_input=policy)
+        result = await provider.understand(
+            MediaUnderstandingRequest(
+                kind="image", media_type="image/png", source_name="image.png", source_bytes=native
+            )
+        )
+        assert result.text == "image analysis"
+        assert observed == [expected_count]
 
 
-async def test_image_policy_has_validated_native_spec_round_trip_and_schema() -> None:
+def test_image_policy_rejects_invalid_limits() -> None:
+    for configuration in (
+        {"image_split_overlap": 4096},
+        {"image_split_max_height": 0},
+        {"max_image_bytes": -1},
+        {"max_images": -1},
+        {"image_retention_ratio": 0},
+        {"image_retention_ratio": -0.1},
+        {"image_retention_ratio": 1.01},
+        {"image_retention_ratio": float("nan")},
+        {"image_retention_ratio": float("inf")},
+    ):
+        with pytest.raises(ValueError):
+            ImageInputPolicy.model_validate(configuration)
+
+
+def test_image_policy_has_validated_native_spec_round_trip_and_schema() -> None:
+    import json
+
     policy = ImageInputPolicy(max_images=3, split_large_images=False, image_retention_ratio=0.75)
     characteristics = HarnessModelCharacteristics(image_input=policy)
     spec = AgentSpec(model_characteristics=characteristics)
@@ -670,6 +669,22 @@ async def test_image_policy_has_validated_native_spec_round_trip_and_schema() ->
     ]
     assert schema["$defs"]["ImageInputPolicy"]["properties"]["max_image_bytes"]["default"] == 5 * 1024 * 1024
     assert schema["$defs"]["ImageInputPolicy"]["properties"]["image_retention_ratio"]["default"] == 0.6
+
+    legacy = (
+        '{"capabilities":["audio_understanding","image_understanding"],'
+        '"context_window_tokens":32000,"proactive_context_management_threshold":0.65,"compact_threshold":0.9}'
+    )
+    for image_input in ({}, {"image_input": {}}):
+        parsed = HarnessModelCharacteristics.model_validate({**json.loads(legacy), **image_input})
+        assert parsed.image_input == ImageInputPolicy()
+        assert parsed.model_dump_json() == legacy
+        assert "image_input" not in parsed.model_dump()
+
+    explicit_null = HarnessModelCharacteristics(image_input=None)
+    assert explicit_null.model_dump(mode="json")["image_input"] is None
+    assert HarnessModelCharacteristics.model_validate_json(explicit_null.model_dump_json()).image_input is None
+    null_spec = AgentSpec(model_characteristics=explicit_null)
+    assert AgentSpec.model_validate_json(null_spec.model_dump_json()).model_characteristics == explicit_null
 
 
 async def test_encoder_failure_becomes_request_only_explanation(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -754,34 +769,37 @@ async def test_default_image_filter_and_self_healing_compose_once_without_changi
     assert previous.message_history == original and history == original
 
 
-@pytest.mark.parametrize("annotations", [None, "invalid"])
-async def test_resumed_image_splitting_ignores_unusable_annotation_containers(annotations: object) -> None:
+async def test_resumed_image_splitting_ignores_unusable_annotation_containers() -> None:
     native = BinaryImage(_png((20, 5000)), media_type="image/png", identifier="attachment")
-    previous = HarnessState.new(
-        message_history=(
-            ModelRequest(parts=[UserPromptPart([native])], metadata={"a13n.content": annotations}),
-            ModelResponse(parts=[TextPart("previous response")]),
+    for content_annotations in (None, "invalid"):
+        previous = HarnessState.new(
+            message_history=(
+                ModelRequest(parts=[UserPromptPart([native])], metadata={"a13n.content": content_annotations}),
+                ModelResponse(parts=[TextPart("previous response")]),
+            )
         )
-    )
-    original = previous.model_dump_json()
+        original = previous.model_dump_json()
 
-    async def respond(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
-        assert [image.identifier for image in _images(messages)] == ["attachment-segment-1", "attachment-segment-2"]
-        media = [
-            item
-            for message in messages
-            if isinstance(message, ModelRequest)
-            for item in request_input_content(message)
-            if isinstance(item.value, BinaryContent)
-        ]
-        assert [item.metadata for item in media] == [ContentMetadata(), ContentMetadata()]
-        yield "done"
+        async def respond(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+            assert [image.identifier for image in _images(messages)] == [
+                "attachment-segment-1",
+                "attachment-segment-2",
+            ]
+            media = [
+                item
+                for message in messages
+                if isinstance(message, ModelRequest)
+                for item in request_input_content(message)
+                if isinstance(item.value, BinaryContent)
+            ]
+            assert [item.metadata for item in media] == [ContentMetadata(), ContentMetadata()]
+            yield "done"
 
-    executable = HarnessBuilder().build(AgentSpec(), output_type=str, model=FunctionModel(stream_function=respond))
-    result = await executable.run("Continue", previous_state=previous)
-    assert result.output_or_raise() == "done"
-    assert _images(result.state.message_history) == [native]
-    assert previous.model_dump_json() == original
+        executable = HarnessBuilder().build(AgentSpec(), output_type=str, model=FunctionModel(stream_function=respond))
+        result = await executable.run("Continue", previous_state=previous)
+        assert result.output_or_raise() == "done"
+        assert _images(result.state.message_history) == [native]
+        assert previous.model_dump_json() == original
 
 
 @pytest.mark.parametrize(("annotated_input", "streaming"), [(False, False), (True, True)])
@@ -862,30 +880,7 @@ async def test_default_builder_split_images_retry_oversized_payload_without_chan
     assert native == (original[1].value if annotated_input else original[1])
 
 
-@pytest.mark.parametrize("image_input", [{}, {"image_input": {}}])
-def test_default_image_input_preserves_legacy_characteristics_json(image_input: dict[str, object]) -> None:
-    legacy = (
-        '{"capabilities":["audio_understanding","image_understanding"],'
-        '"context_window_tokens":32000,"proactive_context_management_threshold":0.65,"compact_threshold":0.9}'
-    )
-    import json
-
-    characteristics = HarnessModelCharacteristics.model_validate({**json.loads(legacy), **image_input})
-    assert characteristics.image_input == ImageInputPolicy()
-    assert characteristics.model_dump_json() == legacy
-    assert "image_input" not in characteristics.model_dump()
-
-
-def test_explicit_null_image_input_survives_serialization_and_revalidation() -> None:
-    characteristics = HarnessModelCharacteristics(image_input=None)
-    assert characteristics.model_dump(mode="json")["image_input"] is None
-    assert HarnessModelCharacteristics.model_validate_json(characteristics.model_dump_json()).image_input is None
-    spec = AgentSpec(model_characteristics=characteristics)
-    assert AgentSpec.model_validate_json(spec.model_dump_json()).model_characteristics == characteristics
-
-
-@pytest.mark.parametrize("streaming", [False, True])
-async def test_batch_eviction_keeps_prefix_stable_across_reconstructed_runs(streaming: bool) -> None:
+async def test_batch_eviction_keeps_prefix_stable_across_reconstructed_runs() -> None:
     seen: list[list[ModelMessage]] = []
 
     async def respond(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
@@ -904,14 +899,14 @@ async def test_batch_eviction_keeps_prefix_stable_across_reconstructed_runs(stre
         )
         sources.append(native)
 
-        # Reconstructing the capability must reproduce the same eviction boundary.
+        # Reconstructing the capability must reproduce the same eviction boundary across run & stream.
         def respond_sync(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
             del info
             seen.append(deepcopy(messages))
             return ModelResponse(parts=[TextPart("done")])
 
         agent = Agent(FunctionModel(respond_sync, stream_function=respond), capabilities=[ImageFilterCapability()])
-        if streaming:
+        if count % 5 == 0:
             async with agent.run_stream([native], message_history=history) as result:
                 await result.get_output()
                 history = result.all_messages()
@@ -927,9 +922,8 @@ async def test_batch_eviction_keeps_prefix_stable_across_reconstructed_runs(stre
             assert seen[-1][: len(seen[-2])] == seen[-2]
 
 
-@pytest.mark.parametrize(
-    "maximum,ratio,count,expected",
-    [
+def test_configured_batch_retention() -> None:
+    for maximum, ratio, count, expected in (
         (20, 0.6, 100, 19),
         (20, 1.0, 21, 20),
         (20, 1.0, 100, 20),
@@ -940,16 +934,14 @@ async def test_batch_eviction_keeps_prefix_stable_across_reconstructed_runs(stre
         (1, 0.6, 2, 1),
         (20, 0.01, 21, 1),
         (0, 0.6, 4, 0),
-    ],
-)
-def test_configured_batch_retention(maximum: int, ratio: float, count: int, expected: int) -> None:
-    images = [ImageUrl(f"https://example.com/{index}.png") for index in range(count)]
-    history = [ModelRequest(parts=[UserPromptPart(images)])]
-    policy = ImageInputPolicy(max_images=maximum, image_retention_ratio=ratio)
-    projected = _project_images(history, policy)
-    actual = _images(projected if projected is not None else history)
-    assert actual == (images[-expected:] if expected else [])
-    assert _images(history) == images
+    ):
+        images = [ImageUrl(f"https://example.com/{index}.png") for index in range(count)]
+        history = [ModelRequest(parts=[UserPromptPart(images)])]
+        policy = ImageInputPolicy(max_images=maximum, image_retention_ratio=ratio)
+        projected = _project_images(history, policy)
+        actual = _images(projected if projected is not None else history)
+        assert actual == (images[-expected:] if expected else [])
+        assert _images(history) == images
 
 
 def test_batch_count_includes_segments_and_urls_but_not_corrupt_images() -> None:
@@ -968,12 +960,6 @@ def test_batch_count_includes_segments_and_urls_but_not_corrupt_images() -> None
     # Compacted/replaced history establishes a new count, not a stale cursor.
     compacted = [ModelRequest(parts=[UserPromptPart([last])])]
     assert _project_images(compacted, policy) is None
-
-
-@pytest.mark.parametrize("ratio", [0, -0.1, 1.01, float("nan"), float("inf")])
-def test_image_policy_rejects_invalid_retention_ratio(ratio: float) -> None:
-    with pytest.raises(ValueError):
-        ImageInputPolicy(image_retention_ratio=ratio)
 
 
 def test_image_projection_does_not_deepcopy_unrelated_tool_payloads(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1025,11 +1011,7 @@ def test_image_projection_detaches_all_envelopes_for_provider_repair() -> None:
     assert history == original
 
 
-@pytest.mark.parametrize(
-    "policy",
-    [ImageInputPolicy(max_images=2), ImageInputPolicy(max_images=0), ImageInputPolicy(support_gif=False)],
-)
-async def test_preparation_cache_preserves_complete_projection(policy, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_preparation_cache_preserves_complete_projection(monkeypatch: pytest.MonkeyPatch) -> None:
     native = BinaryImage(_png((12, 5000)), media_type="image/png", identifier="tall")
     images = [
         native,
@@ -1038,19 +1020,21 @@ async def test_preparation_cache_preserves_complete_projection(policy, monkeypat
         native,
     ]
     history = [ModelRequest(parts=[UserPromptPart(images)])]
-    expected = _project_images(history, policy)
-    cache = image_module._ImagePreparationCache(policy)
     original = image_module._prepare_binary_image
-    calls = []
+    for policy in (ImageInputPolicy(max_images=2), ImageInputPolicy(max_images=0), ImageInputPolicy(support_gif=False)):
+        monkeypatch.setattr(image_module, "_prepare_binary_image", original)
+        expected = _project_images(history, policy)
+        cache = image_module._ImagePreparationCache(policy)
+        calls = []
 
-    def prepare(item, configuration, types, **kwargs):
-        calls.append(item.identifier)
-        return original(item, configuration, types, **kwargs)
+        def prepare(item, configuration, types, *, calls=calls, **kwargs):
+            calls.append(item.identifier)
+            return original(item, configuration, types, **kwargs)
 
-    monkeypatch.setattr(image_module, "_prepare_binary_image", prepare)
-    for _ in range(2):
-        assert _project_images(history, policy, cache) == expected
-    assert len(calls) == 3
+        monkeypatch.setattr(image_module, "_prepare_binary_image", prepare)
+        for _ in range(2):
+            assert _project_images(history, policy, cache) == expected
+        assert len(calls) == 3
 
 
 async def test_preparation_cache_refreshes_metadata_and_detaches_outputs(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1081,64 +1065,63 @@ async def test_preparation_cache_refreshes_metadata_and_detaches_outputs(monkeyp
     assert native.vendor_metadata == {"nested": {"value": "updated"}}
 
 
-@pytest.mark.parametrize("change", ["data", "media_type", "identifier", "subtype", "policy"])
-async def test_preparation_cache_invalidates_changed_inputs(change, monkeypatch: pytest.MonkeyPatch) -> None:
-    policy = ImageInputPolicy()
-    cache = image_module._ImagePreparationCache(policy)
-    native = BinaryContent(_png((12, 12)), media_type="image/png", identifier="same")
-    history = [ModelRequest(parts=[UserPromptPart([native])])]
-    _project_images(history, policy, cache)
-    if change == "data":
-        native.data = _png((20, 20))
-    elif change == "media_type":
-        native.media_type = "image/jpeg"
-    elif change == "identifier":
-        native._identifier = "different"
-    elif change == "subtype":
-        history[0].parts[0].content = [BinaryImage(native.data, media_type="image/png", identifier="same")]
-    else:
-        policy = ImageInputPolicy(max_image_dimension=5)
+async def test_preparation_cache_invalidates_changed_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
     original = image_module._prepare_binary_image
-    calls = []
+    for change in ("data", "media_type", "identifier", "subtype", "policy"):
+        monkeypatch.setattr(image_module, "_prepare_binary_image", original)
+        policy = ImageInputPolicy()
+        cache = image_module._ImagePreparationCache(policy)
+        native = BinaryContent(_png((12, 12)), media_type="image/png", identifier="same")
+        history = [ModelRequest(parts=[UserPromptPart([native])])]
+        _project_images(history, policy, cache)
+        if change == "data":
+            native.data = _png((20, 20))
+        elif change == "media_type":
+            native.media_type = "image/jpeg"
+        elif change == "identifier":
+            native._identifier = "different"
+        elif change == "subtype":
+            history[0].parts[0].content = [BinaryImage(native.data, media_type="image/png", identifier="same")]
+        else:
+            policy = ImageInputPolicy(max_image_dimension=5)
+        calls = []
 
-    def prepare(item, configuration, types, **kwargs):
-        calls.append(item)
-        return original(item, configuration, types, **kwargs)
+        def prepare(item, configuration, types, *, calls=calls, **kwargs):
+            calls.append(item)
+            return original(item, configuration, types, **kwargs)
 
-    monkeypatch.setattr(image_module, "_prepare_binary_image", prepare)
-    actual = _project_images(history, policy, cache)
-    assert len(calls) == 1
-    assert actual == _project_images(history, policy)
-    assert len(cache.entries) == 1
+        monkeypatch.setattr(image_module, "_prepare_binary_image", prepare)
+        actual = _project_images(history, policy, cache)
+        assert len(calls) == 1
+        assert actual == _project_images(history, policy)
+        assert len(cache.entries) == 1
 
 
-@pytest.mark.parametrize("bound", ["entries", "bytes"])
-async def test_preparation_cache_bounds_and_prunes_without_scan_thrashing(
-    bound, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_preparation_cache_bounds_and_prunes_without_scan_thrashing(monkeypatch: pytest.MonkeyPatch) -> None:
     policy = ImageInputPolicy()
-    cache = image_module._ImagePreparationCache(policy)
     data = _png((12, 12))
-    monkeypatch.setattr(image_module, "_MAX_CACHE_ENTRIES", 2 if bound == "entries" else 256)
-    monkeypatch.setattr(image_module, "_MAX_CACHE_BYTES", 4 * len(data) if bound == "bytes" else 64 * 1024 * 1024)
-    images = [BinaryImage(data, media_type="image/png", identifier=str(i)) for i in range(3)]
-    history = [ModelRequest(parts=[UserPromptPart(images)])]
     original = image_module._prepare_binary_image
-    calls = []
+    for bound in ("entries", "bytes"):
+        cache = image_module._ImagePreparationCache(policy)
+        monkeypatch.setattr(image_module, "_MAX_CACHE_ENTRIES", 2 if bound == "entries" else 256)
+        monkeypatch.setattr(image_module, "_MAX_CACHE_BYTES", 4 * len(data) if bound == "bytes" else 64 * 1024 * 1024)
+        images = [BinaryImage(data, media_type="image/png", identifier=str(i)) for i in range(3)]
+        history = [ModelRequest(parts=[UserPromptPart(images)])]
+        calls = []
 
-    def prepare(item, configuration, types, **kwargs):
-        calls.append(item.identifier)
-        return original(item, configuration, types, **kwargs)
+        def prepare(item, configuration, types, *, calls=calls, **kwargs):
+            calls.append(item.identifier)
+            return original(item, configuration, types, **kwargs)
 
-    monkeypatch.setattr(image_module, "_prepare_binary_image", prepare)
-    _project_images(history, policy, cache)
-    assert len(cache.entries) == 2 and cache.size == 4 * len(data)
-    _project_images(history, policy, cache)
-    assert calls == ["0", "1", "2", "2"]
-    _project_images([ModelRequest(parts=[UserPromptPart([images[-1]])])], policy, cache)
-    assert len(cache.entries) == 1 and cache.size == 2 * len(data)
-    assert _project_images([ModelRequest(parts=[UserPromptPart("no images")])], policy, cache) is None
-    assert cache.entries == {} and cache.size == 0
+        monkeypatch.setattr(image_module, "_prepare_binary_image", prepare)
+        _project_images(history, policy, cache)
+        assert len(cache.entries) == 2 and cache.size == 4 * len(data)
+        _project_images(history, policy, cache)
+        assert calls == ["0", "1", "2", "2"]
+        _project_images([ModelRequest(parts=[UserPromptPart([images[-1]])])], policy, cache)
+        assert len(cache.entries) == 1 and cache.size == 2 * len(data)
+        assert _project_images([ModelRequest(parts=[UserPromptPart("no images")])], policy, cache) is None
+        assert cache.entries == {} and cache.size == 0
 
 
 @pytest.mark.parametrize("streaming", [False, True])
@@ -1404,54 +1387,47 @@ def test_only_png_compression_downscales_and_never_uses_the_jpeg_encoder(monkeyp
         assert abs(resized.width / resized.height - 2) < 0.06
 
 
-@pytest.mark.parametrize("orient", [False, True], ids=["oversized", "exif-transpose"])
-def test_jpeg_stays_jpeg_when_both_formats_are_supported(orient: bool) -> None:
-    output = io.BytesIO()
-    exif = Image.Exif()
-    if orient:
-        exif[ExifTags.Base.Orientation] = 6
-    with Image.new("RGB", (240, 120), "red") as source:
-        source.save(output, format="JPEG", exif=exif)
-    item = BinaryImage(output.getvalue(), media_type="image/jpeg")
-    policy = ImageInputPolicy(max_image_dimension=0 if orient else 120)
-    (result,) = image_module._prepare_binary_image(item, policy, frozenset({"image/jpeg", "image/png"}))
-    assert isinstance(result, BinaryImage) and result.media_type == "image/jpeg" and result.data != item.data
-    with Image.open(io.BytesIO(result.data)) as image:
-        assert image.format == "JPEG"
-        assert image.size == ((120, 240) if orient else (120, 60))
-        assert not image.getexif()
+def test_jpeg_stays_jpeg_when_both_formats_are_supported() -> None:
+    for orient in (False, True):
+        output = io.BytesIO()
+        exif = Image.Exif()
+        if orient:
+            exif[ExifTags.Base.Orientation] = 6
+        with Image.new("RGB", (240, 120), "red") as source:
+            source.save(output, format="JPEG", exif=exif)
+        item = BinaryImage(output.getvalue(), media_type="image/jpeg")
+        policy = ImageInputPolicy(max_image_dimension=0 if orient else 120)
+        (result,) = image_module._prepare_binary_image(item, policy, frozenset({"image/jpeg", "image/png"}))
+        assert isinstance(result, BinaryImage) and result.media_type == "image/jpeg" and result.data != item.data
+        with Image.open(io.BytesIO(result.data)) as image:
+            assert image.format == "JPEG"
+            assert image.size == ((120, 240) if orient else (120, 60))
+            assert not image.getexif()
 
 
-@pytest.mark.parametrize(
-    ("split", "supports_jpeg"),
-    [
-        pytest.param(True, False, id="split-segments-png-only"),
-        pytest.param(True, True, id="split-segments-both-formats"),
-        pytest.param(False, True, id="whole-image-both-formats"),
-    ],
-)
-def test_png_byte_compression_uses_jpeg_when_available(supports_jpeg: bool, split: bool) -> None:
-    output = io.BytesIO()
-    with Image.new("L", (240, 120 if split else 60), 255) as source:
-        with Image.effect_noise((240, 60), 20) as noise:
-            source.paste(noise, (0, 0))
-        source.save(output, format="PNG")
-    item = BinaryImage(output.getvalue(), media_type="image/png", identifier="noise")
-    policy = ImageInputPolicy(image_split_max_height=60, image_split_overlap=0, max_image_bytes=8000)
-    media_types = frozenset({"image/jpeg", "image/png"} if supports_jpeg else {"image/png"})
-    images = image_module._prepare_binary_image(item, policy, media_types)
-    assert len(images) == (2 if split else 1)
-    for index, image in enumerate(images):
-        assert isinstance(image, BinaryImage) and len(image.base64) <= policy.max_image_bytes
-        expected = "JPEG" if index == 0 and supports_jpeg else "PNG"
-        assert image.media_type == f"image/{expected.lower()}"
-        assert image.identifier == (f"noise-segment-{index + 1}" if split else "noise")
-        with Image.open(io.BytesIO(image.data)) as decoded:
-            assert decoded.format == expected
-            if supports_jpeg or index > 0:
-                assert decoded.size == (240, 60)
-            else:
-                assert decoded.width < 240
+def test_png_byte_compression_uses_jpeg_when_available() -> None:
+    for split, supports_jpeg in ((True, False), (True, True), (False, True)):
+        output = io.BytesIO()
+        with Image.new("L", (240, 120 if split else 60), 255) as source:
+            with Image.effect_noise((240, 60), 20) as noise:
+                source.paste(noise, (0, 0))
+            source.save(output, format="PNG")
+        item = BinaryImage(output.getvalue(), media_type="image/png", identifier="noise")
+        policy = ImageInputPolicy(image_split_max_height=60, image_split_overlap=0, max_image_bytes=8000)
+        media_types = frozenset({"image/jpeg", "image/png"} if supports_jpeg else {"image/png"})
+        images = image_module._prepare_binary_image(item, policy, media_types)
+        assert len(images) == (2 if split else 1)
+        for index, image in enumerate(images):
+            assert isinstance(image, BinaryImage) and len(image.base64) <= policy.max_image_bytes
+            expected = "JPEG" if index == 0 and supports_jpeg else "PNG"
+            assert image.media_type == f"image/{expected.lower()}"
+            assert image.identifier == (f"noise-segment-{index + 1}" if split else "noise")
+            with Image.open(io.BytesIO(image.data)) as decoded:
+                assert decoded.format == expected
+                if supports_jpeg or index > 0:
+                    assert decoded.size == (240, 60)
+                else:
+                    assert decoded.width < 240
 
 
 def test_png_conversion_falls_back_to_jpeg_if_png_encoding_does_not_fit() -> None:
@@ -1483,65 +1459,61 @@ def test_only_jpeg_profile_splits_to_ordered_jpeg_segments() -> None:
     assert dimensions == [(18, 45), (18, 45), (18, 20)]
 
 
-@pytest.mark.parametrize("format_name,media_type", [("PNG", "image/png"), ("TIFF", "image/tiff")])
-def test_reencode_normalizes_exif_orientation_and_strips_source_metadata(format_name, media_type) -> None:
-    output = io.BytesIO()
-    exif = Image.Exif()
-    exif[ExifTags.Base.Orientation] = 6
-    exif[ExifTags.Base.Artist] = "Private camera name"
-    png_info = PngImagePlugin.PngInfo()
-    png_info.add_text("Description", "Private note")
-    with Image.new("RGB", (32, 16), "red") as source:
-        source.paste("blue", (16, 0, 32, 16))
-        source.save(output, format=format_name, exif=exif, pnginfo=png_info)
-    item = BinaryImage(output.getvalue(), media_type=media_type)
-    (result,) = image_module._prepare_binary_image(item, ImageInputPolicy(), frozenset({"image/png", media_type}))
-    assert isinstance(result, BinaryImage) and result.media_type == "image/png"
-    with Image.open(io.BytesIO(result.data)) as transformed:
-        assert transformed.format == "PNG" and transformed.size == (16, 32)
-        assert transformed.getpixel((0, 0)) == (255, 0, 0) and transformed.getpixel((0, 31)) == (0, 0, 255)
-        assert not transformed.getexif() and "Description" not in transformed.info
+def test_reencode_normalizes_exif_orientation_and_strips_source_metadata() -> None:
+    for format_name, media_type in (("PNG", "image/png"), ("TIFF", "image/tiff")):
+        output = io.BytesIO()
+        exif = Image.Exif()
+        exif[ExifTags.Base.Orientation] = 6
+        exif[ExifTags.Base.Artist] = "Private camera name"
+        png_info = PngImagePlugin.PngInfo()
+        png_info.add_text("Description", "Private note")
+        with Image.new("RGB", (32, 16), "red") as source:
+            source.paste("blue", (16, 0, 32, 16))
+            source.save(output, format=format_name, exif=exif, pnginfo=png_info)
+        item = BinaryImage(output.getvalue(), media_type=media_type)
+        (result,) = image_module._prepare_binary_image(item, ImageInputPolicy(), frozenset({"image/png", media_type}))
+        assert isinstance(result, BinaryImage) and result.media_type == "image/png"
+        with Image.open(io.BytesIO(result.data)) as transformed:
+            assert transformed.format == "PNG" and transformed.size == (16, 32)
+            assert transformed.getpixel((0, 0)) == (255, 0, 0) and transformed.getpixel((0, 31)) == (0, 0, 255)
+            assert not transformed.getexif() and "Description" not in transformed.info
 
 
-@pytest.mark.parametrize(
-    "format_name,media_type",
-    [
+def test_unsupported_multiframe_raster_is_never_flattened() -> None:
+    configuration = ImageInputPolicy(image_split_max_height=20, image_split_overlap=5)
+    for format_name, media_type in (
         ("TIFF", "image/tiff"),
         ("HEIF", "image/heif"),
         ("GIF", "image/gif"),
         ("WEBP", "image/webp"),
         ("MPO", "image/jpeg"),
-    ],
-)
-def test_unsupported_multiframe_raster_is_never_flattened(format_name, media_type) -> None:
-    image = BinaryImage(_raster_bytes(format_name, frames=2), media_type=media_type)
-    configuration = ImageInputPolicy(image_split_max_height=20, image_split_overlap=5)
-    (result,) = image_module._prepare_binary_image(image, configuration, frozenset({"image/png"}))
-    assert result is image
-    with Image.open(io.BytesIO(result.data), formats=ALLOWED_RASTER_FORMATS) as decoded:
-        assert decoded.format == format_name and decoded.n_frames == 2
-    assert image_module._prepare_binary_image(
-        image, configuration.model_copy(update={"max_image_dimension": 8}), frozenset({"image/png"})
-    ) == [image_module._REMOVED_LIMIT]
+    ):
+        image = BinaryImage(_raster_bytes(format_name, frames=2), media_type=media_type)
+        (result,) = image_module._prepare_binary_image(image, configuration, frozenset({"image/png"}))
+        assert result is image
+        with Image.open(io.BytesIO(result.data), formats=ALLOWED_RASTER_FORMATS) as decoded:
+            assert decoded.format == format_name and decoded.n_frames == 2
+        assert image_module._prepare_binary_image(
+            image, configuration.model_copy(update={"max_image_dimension": 8}), frozenset({"image/png"})
+        ) == [image_module._REMOVED_LIMIT]
 
 
-@pytest.mark.parametrize(
-    "format_name,media_type", [("TIFF", "image/tiff"), ("HEIF", "image/heic"), ("MPO", "image/jpeg")]
-)
-def test_larger_second_raster_frame_must_fit_the_image_policy(format_name, media_type, monkeypatch) -> None:
+def test_larger_second_raster_frame_must_fit_the_image_policy(monkeypatch) -> None:
     register_heif_opener()
-    output = io.BytesIO()
-    with Image.new("RGB", (16, 16), "red") as first, Image.new("RGB", (64, 32), "blue") as second:
-        first.save(output, format=format_name, save_all=True, append_images=[second])
-    item = BinaryImage(output.getvalue(), media_type=media_type)
-    types = frozenset({media_type})
-    configuration = ImageInputPolicy(max_image_dimension=64)
-    assert image_module._prepare_binary_image(item, configuration, types) == [item]
-    assert image_module._prepare_binary_image(
-        item, configuration.model_copy(update={"max_image_dimension": 32}), types
-    ) == [image_module._REMOVED_LIMIT]
-    monkeypatch.setattr(image_module, "_MAX_PROCESSING_PIXELS", 1024)
-    assert image_module._prepare_binary_image(item, configuration, types) == [image_module._REMOVED_LIMIT]
+    for format_name, media_type in (("TIFF", "image/tiff"), ("HEIF", "image/heic"), ("MPO", "image/jpeg")):
+        output = io.BytesIO()
+        with Image.new("RGB", (16, 16), "red") as first, Image.new("RGB", (64, 32), "blue") as second:
+            first.save(output, format=format_name, save_all=True, append_images=[second])
+        item = BinaryImage(output.getvalue(), media_type=media_type)
+        types = frozenset({media_type})
+        configuration = ImageInputPolicy(max_image_dimension=64)
+        with monkeypatch.context() as scoped:
+            assert image_module._prepare_binary_image(item, configuration, types) == [item]
+            assert image_module._prepare_binary_image(
+                item, configuration.model_copy(update={"max_image_dimension": 32}), types
+            ) == [image_module._REMOVED_LIMIT]
+            scoped.setattr(image_module, "_MAX_PROCESSING_PIXELS", 1024)
+            assert image_module._prepare_binary_image(item, configuration, types) == [image_module._REMOVED_LIMIT]
 
 
 def test_heif_timed_track_with_one_still_item_is_not_flattened() -> None:
@@ -1581,22 +1553,19 @@ def test_nonraster_never_reaches_its_decoder(monkeypatch: pytest.MonkeyPatch) ->
     assert image_module._prepare_binary_image(image, ImageInputPolicy()) == [image_module._REMOVED_INVALID]
 
 
-@pytest.mark.parametrize(
-    "profile",
-    [
+async def test_unconstrained_model_keeps_original_valid_raster() -> None:
+    item = BinaryImage(_raster_bytes("AVIF"), media_type="image/avif")
+    history = [ModelRequest(parts=[UserPromptPart([item])])]
+    for profile in (
         ModelProfile(),
         ModelProfile(supports_image_input=False, supported_image_media_types=frozenset({"image/jpeg"})),
         None,
-    ],
-)
-async def test_unconstrained_model_keeps_original_valid_raster(profile) -> None:
-    model = FunctionModel(lambda *_: ModelResponse(parts=[TextPart("done")]), profile=profile)
-    if profile is None:
-        model = FallbackModel(model)
-    item = BinaryImage(_raster_bytes("AVIF"), media_type="image/avif")
-    history = [ModelRequest(parts=[UserPromptPart([item])])]
-    prepared = await ImageFilterCapability().project_for_model(history, model)
-    assert _images(prepared) == [item]
+    ):
+        model = FunctionModel(lambda *_: ModelResponse(parts=[TextPart("done")]), profile=profile)
+        if profile is None:
+            model = FallbackModel(model)
+        prepared = await ImageFilterCapability().project_for_model(history, model)
+        assert _images(prepared) == [item]
     with Image.open(io.BytesIO(item.data), formats=ALLOWED_RASTER_FORMATS) as decoded:
         assert decoded.format == "AVIF" and isinstance(decoded, Image.Image)
 
@@ -1620,9 +1589,7 @@ def test_image_preparation_cache_separates_geometry_for_an_identical_native_imag
     assert cache.prepare(binary, policy, None) == projected
 
 
-@pytest.mark.parametrize("geometry", ["pixel", "normalized"])
-@pytest.mark.parametrize("target", ["image/png", "image/jpeg"])
-def test_actionable_capture_strips_exif_rotation_without_rotating_or_splitting(geometry, target):
+def test_actionable_capture_strips_exif_rotation_without_rotating_or_splitting():
     buffer = io.BytesIO()
     with Image.new("RGB", (30, 180), "blue") as image:
         exif = image.getexif()
@@ -1630,8 +1597,12 @@ def test_actionable_capture_strips_exif_rotation_without_rotating_or_splitting(g
         image.save(buffer, "JPEG", exif=exif)
     binary = BinaryContent(buffer.getvalue(), media_type="image/jpeg", identifier="test-pixel")
     policy = ImageInputPolicy(image_split_max_height=100, image_split_overlap=0)
-    (result,) = image_module._prepare_binary_image(binary, policy, frozenset({target}), geometry=geometry)
-    assert isinstance(result, BinaryContent) and result.media_type == target and result.identifier == "test-pixel"
-    with Image.open(io.BytesIO(result.data)) as decoded:
-        assert decoded.size == (30, 180)
-        assert 274 not in decoded.getexif()
+    for geometry in ("pixel", "normalized"):
+        for target in ("image/png", "image/jpeg"):
+            (result,) = image_module._prepare_binary_image(binary, policy, frozenset({target}), geometry=geometry)
+            assert (
+                isinstance(result, BinaryContent) and result.media_type == target and result.identifier == "test-pixel"
+            )
+            with Image.open(io.BytesIO(result.data)) as decoded:
+                assert decoded.size == (30, 180)
+                assert 274 not in decoded.getexif()

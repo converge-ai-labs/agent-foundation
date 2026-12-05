@@ -161,24 +161,24 @@ async def test_input_roundtrip_detaches_native_values_and_result_preserves_delta
     assert encode_messages(latest) == before
 
 
-@pytest.mark.parametrize("mismatch", ["thread", "digest", "prefix", "pending"])
-async def test_application_rejects_incompatible_result_without_mutation(mismatch):
-    input = _input()
-    result = CompactionResult.from_summary(input.basis, "summary")
-    messages = input.request_messages[:-1]
-    thread_id = input.basis.thread_id
-    if mismatch == "thread":
-        thread_id = "thread-other"
-    elif mismatch == "digest":
-        result = result.model_copy(update={"basis": result.basis.model_copy(update={"prefix_digest": "other"})})
-    elif mismatch == "prefix":
-        messages[0].parts = [UserPromptPart("cleared or handoff history")]
-    else:
-        messages.append(ModelResponse(parts=[ToolCallPart("read", {}, "pending")]))
-    before = encode_messages(messages)
-    with pytest.raises(DefinitionError):
-        apply_compaction(result, thread_id=thread_id, messages=messages)
-    assert encode_messages(messages) == before
+async def test_application_rejects_incompatible_result_without_mutation():
+    for mismatch in ("thread", "digest", "prefix", "pending"):
+        input = _input()
+        result = CompactionResult.from_summary(input.basis, "summary")
+        messages = input.request_messages[:-1]
+        thread_id = input.basis.thread_id
+        if mismatch == "thread":
+            thread_id = "thread-other"
+        elif mismatch == "digest":
+            result = result.model_copy(update={"basis": result.basis.model_copy(update={"prefix_digest": "other"})})
+        elif mismatch == "prefix":
+            messages[0].parts = [UserPromptPart("cleared or handoff history")]
+        else:
+            messages.append(ModelResponse(parts=[ToolCallPart("read", {}, "pending")]))
+        before = encode_messages(messages)
+        with pytest.raises(DefinitionError):
+            apply_compaction(result, thread_id=thread_id, messages=messages)
+        assert encode_messages(messages) == before
 
 
 async def test_generator_retries_same_snapshot_with_no_mutable_aliases():
@@ -208,27 +208,28 @@ async def test_generator_retries_same_snapshot_with_no_mutable_aliases():
     assert len(delays) == 2
 
 
-@pytest.mark.parametrize("error", [ModelCallCheckError(), ModelHTTPError(400, "test"), asyncio.CancelledError()])
-async def test_generator_does_not_retry_refusal_permanent_failure_or_cancellation(error):
-    calls = 0
+async def test_generator_does_not_retry_refusal_permanent_failure_or_cancellation():
+    for error in (ModelCallCheckError(), ModelHTTPError(400, "test"), asyncio.CancelledError()):
+        calls = 0
 
-    async def request(*args):
-        nonlocal calls
-        calls += 1
-        raise error
+        async def request(*args, error=error):
+            nonlocal calls
+            calls += 1
+            raise error
 
-    with pytest.raises(type(error)):
-        await generate_compaction(_input(), request)
-    assert calls == 1
+        with pytest.raises(type(error)):
+            await generate_compaction(_input(), request)
+        assert calls == 1
 
 
-@pytest.mark.parametrize("parts", [[TextPart("  ")], [ToolCallPart("dangerous", {}, "call")]])
-async def test_generator_rejects_invalid_summary_without_dispatching_tools(parts):
-    async def request(*args):
-        return ModelResponse(parts=parts)
+async def test_generator_rejects_invalid_summary_without_dispatching_tools():
+    for parts in ([TextPart("  ")], [ToolCallPart("dangerous", {}, "call")]):
 
-    with pytest.raises(DefinitionError, match="Compaction returned"):
-        await generate_compaction(_input(), request)
+        async def request(*args, parts=parts):
+            return ModelResponse(parts=parts)
+
+        with pytest.raises(DefinitionError, match="Compaction returned"):
+            await generate_compaction(_input(), request)
 
 
 class _Operator(CompactionOperator):
@@ -968,17 +969,17 @@ async def test_state_restoration_dispatches_current_projection_and_media_without
     assert len(requests) == 1
 
 
-@pytest.mark.parametrize(
-    "field,value",
-    [("operation_id", "other"), ("thread_id", "other"), ("prefix_digest", "other"), ("replay_json", "[]")],
-)
-async def test_operation_rejects_a_result_with_a_different_basis(field, value):
+async def test_operation_rejects_a_result_with_a_different_basis():
     input = _input()
-    if field == "replay_json":
-        value = encode_messages([ModelRequest(parts=[UserPromptPart("different replay")])]).decode()
-    basis = input.basis.model_copy(update={field: value})
-    with pytest.raises(ValueError, match="submitted basis"):
-        CompactionOperation(input=input, status="ready", result=CompactionResult.from_summary(basis, "summary"))
+    for field, value in (
+        ("operation_id", "other"),
+        ("thread_id", "other"),
+        ("prefix_digest", "other"),
+        ("replay_json", encode_messages([ModelRequest(parts=[UserPromptPart("different replay")])]).decode()),
+    ):
+        basis = input.basis.model_copy(update={field: value})
+        with pytest.raises(ValueError, match="submitted basis"):
+            CompactionOperation(input=input, status="ready", result=CompactionResult.from_summary(basis, "summary"))
 
 
 async def test_serialized_result_applies_without_generation_input_and_uses_canonical_prefix():
@@ -1596,19 +1597,7 @@ async def test_failed_operation_below_trigger_continues_without_fallback():
     assert await compaction_disposition(result.state, basis=operator.operation.input.basis) is None
 
 
-@pytest.mark.parametrize(
-    ("running", "tokens", "reserve", "threshold", "blocked"),
-    [
-        (False, 9499, 100, 0.95, False),
-        (False, 9500, 100, 0.95, True),
-        (True, 9200, 100, 0.92, True),
-        (True, 9400, 1000, 0.95, False),
-        (False, 9400, None, 0.95, False),
-    ],
-)
-async def test_background_blocking_uses_response_usage_not_output_reserve(running, tokens, reserve, threshold, blocked):
-    previous = _previous(tokens=tokens)
-
+async def test_background_blocking_uses_response_usage_not_output_reserve():
     class Operator(_Operator):
         async def wait(self, thread_id, operation_id):
             self.waiting.set()
@@ -1618,38 +1607,46 @@ async def test_background_blocking_uses_response_usage_not_output_reserve(runnin
                 result=CompactionResult.from_summary(self.operation.input.basis, "background summary"),
             )
 
-    operator = Operator()
-    if running:
-        operator.operation = CompactionOperation(input=_input(previous), status="running")
-    requests = []
+    for running, tokens, reserve, threshold, blocked in (
+        (False, 9499, 100, 0.95, False),
+        (False, 9500, 100, 0.95, True),
+        (True, 9200, 100, 0.92, True),
+        (True, 9400, 1000, 0.95, False),
+        (False, 9400, None, 0.95, False),
+    ):
+        previous = _previous(tokens=tokens)
+        operator = Operator()
+        if running:
+            operator.operation = CompactionOperation(input=_input(previous), status="running")
+        requests = []
 
-    async def stream(messages, info):
-        requests.append(deepcopy(messages))
-        yield "foreground summary" if _COMPACTION_PROMPT in _user_values(messages) else "done"
+        async def stream(messages, info, *, requests=requests):
+            requests.append(deepcopy(messages))
+            yield "foreground summary" if _COMPACTION_PROMPT in _user_values(messages) else "done"
 
-    executable = HarnessBuilder().build(
-        AgentSpec(
-            model_settings={} if reserve is None else {"max_tokens": reserve},
-            model_characteristics=HarnessModelCharacteristics(context_window_tokens=10000),
-        ),
-        model=_CountingModel(stream_function=stream),
-        output_type=str,
-        capabilities=(
-            CompactionCapability(
-                CompactionPolicy(trigger_tokens=8000),
-                background=BackgroundCompactionPolicy(enabled=True, blocking_threshold=threshold),
-                operator=operator,
+        executable = HarnessBuilder().build(
+            AgentSpec(
+                model_settings={} if reserve is None else {"max_tokens": reserve},
+                model_characteristics=HarnessModelCharacteristics(context_window_tokens=10000),
             ),
-        ),
-    )
-    result = await executable.run("current input", previous_state=previous)
-    assert result.output_or_raise() == "done"
-    assert operator.waiting.is_set() is (running and blocked)
-    assert operator.submissions == int(not running and not blocked)
-    assert len(requests) == (2 if blocked and not running else 1)
-    if operator.task is not None:
-        operator.release.set()
-        await operator.task
+            model=_CountingModel(stream_function=stream),
+            output_type=str,
+            capabilities=(
+                CompactionCapability(
+                    CompactionPolicy(trigger_tokens=8000),
+                    background=BackgroundCompactionPolicy(enabled=True, blocking_threshold=threshold),
+                    operator=operator,
+                ),
+            ),
+        )
+        result = await executable.run("current input", previous_state=previous)
+        assert result.output_or_raise() == "done"
+        assert operator.waiting.is_set() is (running and blocked)
+        assert operator.submissions == int(not running and not blocked)
+        assert len(requests) == (2 if blocked and not running else 1)
+        if operator.task is not None:
+            operator.release.set()
+            await operator.task
 
 
 async def test_disabled_background_policy_uses_common_trigger():
@@ -1678,161 +1675,164 @@ async def test_disabled_background_policy_uses_common_trigger():
     assert len(requests) == 2
 
 
-@pytest.mark.parametrize("threshold", [0, -0.1, 1.01, float("nan"), float("inf")])
-async def test_background_policy_rejects_invalid_threshold(threshold):
+def test_background_policy_rejects_invalid_threshold():
     from pydantic import ValidationError
 
-    with pytest.raises(ValidationError):
-        BackgroundCompactionPolicy(blocking_threshold=threshold)
+    for threshold in (0, -0.1, 1.01, float("nan"), float("inf")):
+        with pytest.raises(ValidationError):
+            BackgroundCompactionPolicy(blocking_threshold=threshold)
 
 
-@pytest.mark.parametrize("mismatch", [None, "model", "history", "error", "tools"])
-async def test_context_recovery_reuses_only_applicable_background_native_overflow(mismatch):
+async def test_context_recovery_reuses_only_applicable_background_native_overflow():
     from a13n_harness._context_recovery import CONTEXT_RECOVERY_STATE_ID
     from pydantic_ai.exceptions import ModelContextWindowExceededError
     from pydantic_ai.tools import ToolDefinition
 
-    previous = _previous()
-    operator = _Operator()
-    calls = []
+    for mismatch in (None, "model", "history", "error", "tools"):
+        previous = _previous()
+        operator = _Operator()
+        calls = []
 
-    async def stream(messages, info):
-        summary = _COMPACTION_PROMPT in _user_values(messages)
-        calls.append("summary" if summary else "primary")
-        if summary or calls.count("primary") == 1:
-            raise ModelContextWindowExceededError("test", "too large")
-        yield "done"
+        async def stream(messages, info, *, calls=calls):
+            summary = _COMPACTION_PROMPT in _user_values(messages)
+            calls.append("summary" if summary else "primary")
+            if summary or calls.count("primary") == 1:
+                raise ModelContextWindowExceededError("test", "too large")
+            yield "done"
 
-    model = FunctionModel(stream_function=stream)
-    input = CompactionInput.create(
-        operation_id="failed-summary",
-        thread_id=previous.thread_id,
-        run_id="prior",
-        model_name="different" if mismatch == "model" else model.model_name,
-        provider_name=model.system,
-        messages=previous.message_history,
-        parameters=ModelRequestParameters(
-            function_tools=[ToolDefinition(name="old_tool")] if mismatch == "tools" else []
-        ),
-        settings={},
-    )
-    operator.operation = CompactionOperation(
-        input=input,
-        status="failed",
-        error_code="provider_unavailable" if mismatch == "error" else "model_context_window_exceeded",
-    )
-    if mismatch == "history":
-        previous = previous.model_copy(
-            update={
-                "message_history_json": encode_messages(
-                    [ModelRequest(parts=[UserPromptPart("replacement")]), ModelResponse(parts=[TextPart("new")])]
-                )
-            }
+        model = FunctionModel(stream_function=stream)
+        input = CompactionInput.create(
+            operation_id="failed-summary",
+            thread_id=previous.thread_id,
+            run_id="prior",
+            model_name="different" if mismatch == "model" else model.model_name,
+            provider_name=model.system,
+            messages=previous.message_history,
+            parameters=ModelRequestParameters(
+                function_tools=[ToolDefinition(name="old_tool")] if mismatch == "tools" else []
+            ),
+            settings={},
         )
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=model,
-        capabilities=[CompactionCapability(CompactionPolicy(trigger_tokens=8000), background=True, operator=operator)],
-    )
-    result = await executable.run("continue", previous_state=previous)
-    assert result.output_or_raise() == "done"
-    assert calls == (
-        ["primary", "primary"]
-        if mismatch is None
-        else ["primary", "summary", "primary"]
-        if mismatch == "history"
-        else ["summary", "primary", "primary"]
-    )
-    assert result.state.agent_context_state.get(CONTEXT_RECOVERY_STATE_ID) is not None
-    assert await compaction_disposition(result.state, basis=input.basis) == "skipped"
-    assert operator.submissions == 0
+        operator.operation = CompactionOperation(
+            input=input,
+            status="failed",
+            error_code="provider_unavailable" if mismatch == "error" else "model_context_window_exceeded",
+        )
+        if mismatch == "history":
+            previous = previous.model_copy(
+                update={
+                    "message_history_json": encode_messages(
+                        [ModelRequest(parts=[UserPromptPart("replacement")]), ModelResponse(parts=[TextPart("new")])]
+                    )
+                }
+            )
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            output_type=str,
+            model=model,
+            capabilities=[
+                CompactionCapability(CompactionPolicy(trigger_tokens=8000), background=True, operator=operator)
+            ],
+        )
+        result = await executable.run("continue", previous_state=previous)
+        assert result.output_or_raise() == "done"
+        assert calls == (
+            ["primary", "primary"]
+            if mismatch is None
+            else ["primary", "summary", "primary"]
+            if mismatch == "history"
+            else ["summary", "primary", "primary"]
+        )
+        assert result.state.agent_context_state.get(CONTEXT_RECOVERY_STATE_ID) is not None
+        assert await compaction_disposition(result.state, basis=input.basis) == "skipped"
+        assert operator.submissions == 0
 
 
-@pytest.mark.parametrize(
-    ("absolute", "trigger", "tokens", "mode"),
-    [
+async def test_trigger_gates_new_work_even_at_or_above_blocking_line():
+    for absolute, trigger, tokens, mode in (
         (False, 0.90, 8999, "continue"),
         (False, 0.90, 9000, "background"),
         (True, 0.90, 9500, "sync"),
         (True, 0.98, 9500, "continue"),
         (False, 0.98, 9800, "sync"),
-    ],
-)
-async def test_trigger_gates_new_work_even_at_or_above_blocking_line(absolute, trigger, tokens, mode):
-    operator = _Operator()
-    requests = []
+    ):
+        operator = _Operator()
+        requests = []
 
-    async def stream(messages, info):
-        requests.append(deepcopy(messages))
-        yield "summary" if _COMPACTION_PROMPT in _user_values(messages) else "done"
+        async def stream(messages, info, *, requests=requests):
+            requests.append(deepcopy(messages))
+            yield "summary" if _COMPACTION_PROMPT in _user_values(messages) else "done"
 
-    executable = HarnessBuilder().build(
-        AgentSpec(
-            model_characteristics=HarnessModelCharacteristics(context_window_tokens=10000, compact_threshold=trigger)
-        ),
-        model=_CountingModel(stream_function=stream),
-        output_type=str,
-        capabilities=(
-            CompactionCapability(
-                CompactionPolicy(trigger_tokens=int(trigger * 10000)) if absolute else None,
-                background=True,
-                operator=operator,
+        executable = HarnessBuilder().build(
+            AgentSpec(
+                model_characteristics=HarnessModelCharacteristics(
+                    context_window_tokens=10000, compact_threshold=trigger
+                )
             ),
-        ),
-    )
-    result = await executable.run("continue", previous_state=_previous(tokens=tokens))
-    assert result.output_or_raise() == "done"
-    assert operator.submissions == int(mode == "background")
-    assert len(requests) == (2 if mode == "sync" else 1)
-    assert not operator.waiting.is_set()
-    if operator.task is not None:
-        operator.release.set()
-        await operator.task
-
-
-@pytest.mark.parametrize("status", [None, "running", "failed", "ready"])
-async def test_missing_latest_usage_neither_starts_nor_blocks_but_ready_still_applies(status):
-    previous = _previous(tokens=0)
-    operator = _Operator()
-    if status is not None:
-        input = _input(previous)
-        operator.operation = CompactionOperation(
-            input=input,
-            status=status,
-            result=CompactionResult.from_summary(input.basis, "ready summary") if status == "ready" else None,
-            error_code="interrupted" if status == "failed" else None,
+            model=_CountingModel(stream_function=stream),
+            output_type=str,
+            capabilities=(
+                CompactionCapability(
+                    CompactionPolicy(trigger_tokens=int(trigger * 10000)) if absolute else None,
+                    background=True,
+                    operator=operator,
+                ),
+            ),
         )
+        result = await executable.run("continue", previous_state=_previous(tokens=tokens))
+        assert result.output_or_raise() == "done"
+        assert operator.submissions == int(mode == "background")
+        assert len(requests) == (2 if mode == "sync" else 1)
+        assert not operator.waiting.is_set()
+        if operator.task is not None:
+            operator.release.set()
+            await operator.task
 
-    async def stream(messages, info):
-        assert _COMPACTION_PROMPT not in _user_values(messages)
-        assert ("ready summary" in str(messages)) is (status == "ready")
-        yield "done"
 
-    result = await _build(operator, stream).run("continue", previous_state=previous)
-    assert result.output_or_raise() == "done"
-    assert not operator.waiting.is_set() and operator.submissions == 0
+async def test_missing_latest_usage_neither_starts_nor_blocks_but_ready_still_applies():
+    for status in (None, "running", "failed", "ready"):
+        previous = _previous(tokens=0)
+        operator = _Operator()
+        if status is not None:
+            input = _input(previous)
+            operator.operation = CompactionOperation(
+                input=input,
+                status=status,
+                result=CompactionResult.from_summary(input.basis, "ready summary") if status == "ready" else None,
+                error_code="interrupted" if status == "failed" else None,
+            )
+
+        async def stream(messages, info, *, status=status):
+            assert _COMPACTION_PROMPT not in _user_values(messages)
+            assert ("ready summary" in str(messages)) is (status == "ready")
+            yield "done"
+
+        result = await _build(operator, stream).run("continue", previous_state=previous)
+        assert result.output_or_raise() == "done"
+        assert not operator.waiting.is_set() and operator.submissions == 0
 
 
-@pytest.mark.parametrize("tokens", [7999, 8000])
-async def test_absolute_trigger_without_window_selects_synchronous_compaction(tokens):
-    operator = _Operator()
-    requests = []
+async def test_absolute_trigger_without_window_selects_synchronous_compaction():
+    for tokens in (7999, 8000):
+        operator = _Operator()
+        requests = []
 
-    async def stream(messages, info):
-        requests.append(messages)
-        yield "summary" if _COMPACTION_PROMPT in _user_values(messages) else "done"
+        async def stream(messages, info, *, requests=requests):
+            requests.append(messages)
+            yield "summary" if _COMPACTION_PROMPT in _user_values(messages) else "done"
 
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        model=_CountingModel(stream_function=stream),
-        output_type=str,
-        capabilities=(CompactionCapability(CompactionPolicy(trigger_tokens=8000), background=True, operator=operator),),
-    )
-    result = await executable.run("continue", previous_state=_previous(tokens=tokens))
-    assert result.output_or_raise() == "done"
-    assert len(requests) == (2 if tokens == 8000 else 1)
-    assert operator.submissions == 0
+        executable = HarnessBuilder().build(
+            AgentSpec(),
+            model=_CountingModel(stream_function=stream),
+            output_type=str,
+            capabilities=(
+                CompactionCapability(CompactionPolicy(trigger_tokens=8000), background=True, operator=operator),
+            ),
+        )
+        result = await executable.run("continue", previous_state=_previous(tokens=tokens))
+        assert result.output_or_raise() == "done"
+        assert len(requests) == (2 if tokens == 8000 else 1)
+        assert operator.submissions == 0
 
 
 async def test_restoration_ignores_precompaction_suffix_usage_until_fresh_response():
