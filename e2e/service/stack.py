@@ -233,7 +233,8 @@ class ServiceProcess:
         assert not self.running
         with socket.socket() as listener, self.log.open("ab") as output:
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            listener.bind((self.host, self.port))
+            # Only the Control URL is shared across the stack. Workers can take a fresh port on every start.
+            listener.bind((self.host, 0 if self.role == "worker" else self.port))
             self.port = listener.getsockname()[1]
             self.process = subprocess.Popen(
                 [

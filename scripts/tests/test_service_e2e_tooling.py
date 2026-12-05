@@ -6,6 +6,7 @@ import functools
 import json
 import os
 import shlex
+import socket
 import subprocess
 import sys
 import threading
@@ -24,7 +25,7 @@ from a13n_service.settings import load_settings
 from dev.fixtures.process import fixture_process
 from e2e.service.scripted import user_texts
 from e2e.service.selection import LANES, Journey
-from e2e.service.stack import LEASE_SECONDS, Stores, unavailable, write_config
+from e2e.service.stack import LEASE_SECONDS, ServiceProcess, Stores, unavailable, write_config
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -458,6 +459,26 @@ def test_the_scripted_model_answers_holds_and_records_requests():
             ask("[never] Wait", timeout=0.1)
         wait_until(lambda: statuses("[never]") == ["abandoned"])
         assert statuses("[text]") == ["answered"] and statuses("[again]") == ["answered", "answered"]
+
+
+def test_worker_restart_uses_a_fresh_port_when_the_previous_port_is_occupied(tmp_path, monkeypatch):
+    ports = []
+
+    def start_child(*args, env, **kwargs):
+        ports.append(int(env["A13N_SERVER__PORT"]))
+        return SimpleNamespace(poll=lambda: 0)
+
+    monkeypatch.setattr(subprocess, "Popen", start_child)
+    worker = ServiceProcess("worker", tmp_path / "service.toml", tmp_path / "worker.log", host="127.0.0.1")
+    worker.start()
+    old_port = worker.port
+    with socket.socket() as occupied:
+        occupied.bind((worker.host, old_port))
+        occupied.listen()
+        worker.start()
+
+    assert worker.port != old_port
+    assert ports == [old_port, worker.port]
 
 
 def test_store_startup_failure_joins_parallel_start_before_cleanup(monkeypatch):

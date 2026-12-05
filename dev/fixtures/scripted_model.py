@@ -64,8 +64,6 @@ class Observed(BaseModel):
 app = FastAPI()
 app.state.default_turn = None
 app.state.record_requests = True
-app.state.generation = 0
-app.state.reset_event = asyncio.Event()
 turns: dict[int, Turn] = {}
 observed: list[Observed] = []
 gates: dict[str, asyncio.Event] = {}
@@ -95,11 +93,20 @@ async def requests(marker: str | None = None) -> dict[str, list[Observed]]:
     return {"items": [item for item in observed if marker is None or marker in json.dumps(item.body)]}
 
 
+def _current_generation() -> tuple[int, asyncio.Event]:
+    state = app.state
+    generation = getattr(state, "generation", None)
+    if generation is None:
+        # The SDK test fixture can supply a fresh app state with just its model settings.
+        generation = state.generation = (0, asyncio.Event())
+    return generation
+
+
 @app.post("/fixture/reset")
 async def reset() -> dict[str, str]:
-    app.state.generation += 1
-    app.state.reset_event.set()
-    app.state.reset_event = asyncio.Event()
+    generation, reset_event = _current_generation()
+    app.state.generation = (generation + 1, asyncio.Event())
+    reset_event.set()
     for gate in gates.values():
         gate.set()
     turns.clear()
@@ -116,9 +123,9 @@ def _reset_response() -> JSONResponse:
 
 @app.post("/v1/chat/completions")
 async def complete(request: Request):
-    generation, reset_event = app.state.generation, app.state.reset_event
+    generation, reset_event = _current_generation()
     body = await request.json()
-    if generation != app.state.generation:
+    if generation != _current_generation()[0]:
         return _reset_response()
     record = Observed(index=len(observed), body=body)
     if app.state.record_requests:
@@ -128,7 +135,7 @@ async def complete(request: Request):
     else:
         text, (_, latest) = json.dumps(body), latest_user_input(body)
         turn_id = await _wait(request, lambda: _match(text, latest), reset_event, timeout=TURN_WAIT_SECONDS)
-        if generation != app.state.generation:
+        if generation != _current_generation()[0]:
             return _reset_response()
         if turn_id is None:
             record.status = "abandoned" if await request.is_disconnected() else "unscripted"
@@ -139,7 +146,7 @@ async def complete(request: Request):
         record.status = "held"
         gate = gates.setdefault(turn.hold, asyncio.Event())
         opened = await _wait(request, gate.is_set, reset_event, timeout=None)
-        if generation != app.state.generation:
+        if generation != _current_generation()[0]:
             return _reset_response()
         if not opened:
             record.status = "abandoned"
@@ -153,13 +160,8 @@ async def complete(request: Request):
     if not body.get("stream"):
         return _message(turn)
     usage = bool(body.get("stream_options", {}).get("include_usage"))
-    stream_gate = (
-        gates.setdefault(turn.pause_after_first_chunk, asyncio.Event())
-        if turn.pause_after_first_chunk is not None
-        else None
-    )
     return StreamingResponse(
-        _stream(turn, include_usage=usage, reset_event=reset_event, gate=stream_gate), media_type="text/event-stream"
+        _stream(turn, include_usage=usage, reset_event=reset_event), media_type="text/event-stream"
     )
 
 
@@ -233,15 +235,24 @@ def _calls(turn: Turn) -> list[dict[str, Any]]:
     ]
 
 
-async def _stream(turn: Turn, *, include_usage: bool, reset_event: asyncio.Event, gate: asyncio.Event | None):
-    if reset_event.is_set():
+async def _stream(turn: Turn, *, include_usage: bool, reset_event: asyncio.Event | None = None):
+    def was_reset() -> bool:
+        return reset_event is not None and reset_event.is_set()
+
+    if was_reset():
         return
+    # Capture the gate before yielding so a reset can wake this stream rather than a new one.
+    gate = (
+        gates.setdefault(turn.pause_after_first_chunk, asyncio.Event())
+        if turn.pause_after_first_chunk is not None
+        else None
+    )
     yield _chunk({"role": "assistant", "content": ""})
-    if reset_event.is_set():
+    if was_reset():
         return
     if turn.tool_calls:
         yield _chunk({"tool_calls": [{"index": index, **call} for index, call in enumerate(_calls(turn))]})
-        if reset_event.is_set():
+        if was_reset():
             return
         yield _chunk({}, "tool_calls")
     else:
@@ -249,18 +260,21 @@ async def _stream(turn: Turn, *, include_usage: bool, reset_event: asyncio.Event
         size = -(-len(text) // turn.chunks) or 1
         for offset in range(0, len(text), size):
             if offset and turn.delay:
-                await _wait_for_reset(reset_event, turn.delay)
-            if reset_event.is_set():
+                if reset_event is None:
+                    await asyncio.sleep(turn.delay)
+                else:
+                    await _wait_for_reset(reset_event, turn.delay)
+            if was_reset():
                 return
             yield _chunk({"content": text[offset : offset + size]})
             if offset == 0 and gate is not None:
                 await gate.wait()
-        if reset_event.is_set():
+        if was_reset():
             return
         yield _chunk({}, "stop")
-    if include_usage and not reset_event.is_set():
+    if include_usage and not was_reset():
         yield _chunk(None, usage=True)
-    if not reset_event.is_set():
+    if not was_reset():
         yield "data: [DONE]\n\n"
 
 
