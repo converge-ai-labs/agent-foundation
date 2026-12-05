@@ -291,3 +291,81 @@ def test_invalid_context_forwarding_default_is_rejected(monkeypatch, value):
     with pytest.raises(ValueError, match="A13N_HARNESS_FORWARD_CONTEXT_HEADERS must be true or false"):
         ProviderConfiguration()
     assert ProviderConfiguration(forward_context_headers=True).forward_context_headers is True
+
+
+@pytest.mark.anyio
+async def test_legacy_plugin_constructor_rejects_requested_media_profile():
+    from dataclasses import replace
+
+    from a13n_harness import MediaProfileOverride
+    from a13n_harness.errors import DefinitionError
+
+    def legacy_constructor(_name, _provider):
+        pytest.fail("unsupported constructor must not be called with a media profile")
+
+    openai = next(item for item in BUILT_IN_MODEL_PROVIDERS if item.type == "openai")
+    plugin = replace(openai, build_model=legacy_constructor)
+    async with httpx2.AsyncClient() as client:
+        with pytest.raises(DefinitionError) as error:
+            await plugin.build(
+                "gateway-model",
+                configuration={},
+                credential={"api_key": "synthetic"},
+                http_client=client,
+                endpoint_policy=AllowEndpoints(),
+                media_profile=MediaProfileOverride(),
+            )
+    assert error.value.code == "media_profile_unsupported"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("name", "native_schema_output"), [("qwen3.5-cloud", False), ("qwen3.5", True)])
+async def test_ollama_media_profile_preserves_its_native_schema_output_limit(name, native_schema_output):
+    from a13n_harness import MediaProfileOverride
+    from a13n_harness.providers.model.ollama import DEFINITION
+
+    async with httpx2.AsyncClient() as client:
+        native = await DEFINITION.build(
+            name,
+            configuration={"base_url": "http://127.0.0.1:9/v1"},
+            http_client=client,
+            endpoint_policy=AllowEndpoints(),
+            media_profile=MediaProfileOverride(supported_image_media_types=frozenset()),
+        )
+        async with native:
+            assert native.profile["supports_json_schema_output"] is native_schema_output
+            assert native.profile["supported_image_media_types"] == frozenset()
+
+
+@pytest.mark.anyio
+async def test_media_profile_preserves_azure_client_document_limit():
+    from dataclasses import replace
+
+    from a13n_harness import MediaProfileOverride
+    from openai import AsyncAzureOpenAI
+    from pydantic_ai.providers.openai import OpenAIProvider
+
+    def azure_provider(_connection, client, _api):
+        return OpenAIProvider(
+            openai_client=AsyncAzureOpenAI(
+                azure_endpoint="https://gateway.example",
+                api_key="synthetic",
+                api_version="2024-10-21",
+                http_client=client,
+            )
+        )
+
+    openai = next(item for item in BUILT_IN_MODEL_PROVIDERS if item.type == "openai")
+    gateway = replace(openai, build_provider=azure_provider)
+    async with httpx2.AsyncClient() as client:
+        native = await gateway.build(
+            "gpt-4.1",
+            configuration={},
+            credential={"api_key": "synthetic"},
+            model_api="openai.chat_completions",
+            http_client=client,
+            endpoint_policy=AllowEndpoints(),
+            media_profile=MediaProfileOverride(supports_document_input=True),
+        )
+        async with native:
+            assert "application/pdf" not in native.profile["supported_document_media_types"]

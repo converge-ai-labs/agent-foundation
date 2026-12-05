@@ -178,6 +178,13 @@ class ComputerToolset:
             self._accessibility.register_observation(screenshot.observation, selected_alias)
             while len(self._observations) > 16:
                 self._observations.popitem(last=False)
+            metadata = {"a13n.computer.screenshot": True}
+            if self._coordinate_space == "pixels":
+                metadata = {
+                    **metadata,
+                    "a13n.image.geometry": "pixel",
+                    "a13n.image.identifier": screenshot.image_identifier,
+                }
             return ToolReturn(
                 return_value={
                     "ok": True,
@@ -193,7 +200,7 @@ class ComputerToolset:
                         identifier=screenshot.image_identifier,
                     )
                 ],
-                metadata={"a13n.computer.screenshot": True},
+                metadata=metadata,
             )
         except EnvironmentError as error:
             return environment_failure(error)

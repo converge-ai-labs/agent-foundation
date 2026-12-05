@@ -58,6 +58,7 @@ if TYPE_CHECKING:
         RunPreparationContext,
         SemanticRunInput,
     )
+    from a13n_harness.media_profile import MediaProfileOverride
     from a13n_harness.models import RunModelResolver, infer_model
     from a13n_harness.observation import (
         HarnessInstrumentation,
@@ -201,6 +202,7 @@ _EXPORTS = {
         "HarnessRunResult",
         "SafeFailure",
     ),
+    "a13n_harness.media_profile": ("MediaProfileOverride",),
     "a13n_harness.spec": (
         "AgentSpec",
         "HarnessModelCharacteristics",

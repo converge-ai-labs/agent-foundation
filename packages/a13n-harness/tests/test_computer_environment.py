@@ -778,3 +778,59 @@ async def test_clipboard_uncertainty_reaches_operation_guard(effect, cleanup):
         assert failures[-1].details["dispatch_stage"] == "dispatched"
         assert failures[-1].details["effect"] == effect
         assert failures[-1].details["cleanup_complete"] == cleanup
+
+
+@pytest.mark.parametrize("mode", ["pixels", "normalized_1000"])
+async def test_computer_capture_preserves_pixel_geometry_only_in_pixel_mode(monkeypatch, mode):
+    from io import BytesIO
+
+    from a13n_harness.filters.image import ImageFilterCapability
+    from a13n_harness.image_input import ImageInputPolicy
+    from PIL import Image
+    from pydantic_ai import BinaryContent
+    from pydantic_ai.messages import ModelRequest, ToolReturnPart, UserPromptPart
+    from pydantic_ai.models.test import TestModel
+
+    runtime, computer = mount(COMPUTER_ACTIONS)
+    original = computer.observe
+    data = BytesIO()
+    with Image.new("RGB", (100, 280), "red") as image:
+        image.save(data, "PNG")
+
+    async def capture(**kwargs):
+        result = await original(**kwargs)
+        return replace(
+            result,
+            data=data.getvalue(),
+            observation=result.observation.model_copy(
+                update={"width": 100, "height": 280},
+            ),
+        )
+
+    monkeypatch.setattr(computer, "observe", capture)
+    async with runtime.bind(thread_id="t", run_id="r", instance=_instance(), host_refs={}) as environment:
+        result = await ComputerToolset(environment, coordinate_space=mode).computer_observe()
+    assert isinstance(result, ToolReturn)
+    assert result.metadata["a13n.computer.screenshot"] is True
+    assert result.metadata.get("a13n.image.geometry") == ("pixel" if mode == "pixels" else None)
+    history = [
+        ModelRequest(
+            parts=[
+                ToolReturnPart("computer_observe", result.return_value, metadata=result.metadata),
+                UserPromptPart(result.content),
+            ]
+        )
+    ]
+    filter = ImageFilterCapability(ImageInputPolicy(image_split_max_height=100, image_split_overlap=0))
+    projected = await filter.project_for_model(history, TestModel())
+    images = projected[0].parts[-1].content
+    assert all(isinstance(item, BinaryContent) for item in images)
+    if mode == "pixels":
+        assert images == result.content
+        for policy in [ImageInputPolicy(max_image_dimension=140), ImageInputPolicy(max_image_bytes=64)]:
+            projected = await ImageFilterCapability(policy).project_for_model(history, TestModel())
+            (reminder,) = projected[0].parts[-1].content
+            assert reminder.startswith("<system-reminder>") and "smaller max_dimension" in reminder
+            assert history[0].parts[-1].content == result.content
+    else:
+        assert len(images) == 3

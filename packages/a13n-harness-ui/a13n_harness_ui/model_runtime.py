@@ -13,7 +13,8 @@ from typing import TYPE_CHECKING, Self
 
 from a13n_harness import AgentContext
 from a13n_harness.configuration import RunConfiguration
-from a13n_harness.errors import ModelResolutionError
+from a13n_harness.errors import DefinitionError, ModelResolutionError
+from a13n_harness.media_profile import apply_media_profile
 from a13n_harness.model_affinity import derive_model_affinity_id
 from a13n_harness.models.inference import RequestHeadersModel
 from a13n_harness.pricing import PricingCatalog, get_current_pricing_catalog
@@ -236,6 +237,13 @@ class HarnessUiModelResolver:
             if isinstance(header, str):
                 return RequestHeadersModel(model, common_headers={header: derive_model_affinity_id(thread_id)})
             return model
+        characteristics = recipe.model_characteristics
+        media_profile = characteristics.media_profile if characteristics is not None else None
+        if media_profile is not None and not isinstance(authentication, ChatGPTSubscriptionAuthentication):
+            raise DefinitionError(
+                "This subscription Model constructor does not accept a native media profile.",
+                code="media_profile_unsupported",
+            )
         if isinstance(authentication, PluginSubscriptionAuthentication):
             plugin_source = self._subscription_sources.get(f"plugin_subscription:{authentication.provider}")
             if (
@@ -276,7 +284,11 @@ class HarnessUiModelResolver:
             source = self._required_subscription_source("chatgpt_subscription", ChatGPTSubscriptionSource)
             provider = OpenAIChatGPTProvider(credential_source=source.create_source())
             provider.client.max_retries = 0
-            return OpenAIResponsesModel(_model_name(recipe), provider=provider)
+            if media_profile is None:
+                return OpenAIResponsesModel(_model_name(recipe), provider=provider)
+            return OpenAIResponsesModel(
+                _model_name(recipe), provider=provider, profile=apply_media_profile({}, media_profile)
+            )
         if isinstance(authentication, CodexSubscriptionAuthentication):
             from a13n_harness_ui.model_accounts.codex import BoundCodexCredentialSource
             from a13n_harness_ui.model_accounts.codex_transport import SubscriptionCodexModel
@@ -402,15 +414,28 @@ class HarnessUiModelResolver:
         base_url = recipe.model_configuration.get("base_url")
         if base_url is not None and not isinstance(base_url, str):
             raise ModelResolutionError("Invalid Model base URL.", code="model_reconstruction_failed")
+        characteristics = recipe.model_characteristics
+        media_profile = characteristics.media_profile if characteristics is not None else None
         try:
             credential = ApiKeyCredential.model_validate({"api_key": api_key})
             if retry_http:
                 return await build_api_key_model(
-                    recipe.route, credential, base_url=base_url, configuration=self.configuration
+                    recipe.route,
+                    credential,
+                    base_url=base_url,
+                    configuration=self.configuration,
+                    media_profile=media_profile,
                 )
             return await build_api_key_model(
-                recipe.route, credential, base_url=base_url, configuration=self.configuration, http_retry=None
+                recipe.route,
+                credential,
+                base_url=base_url,
+                configuration=self.configuration,
+                http_retry=None,
+                media_profile=media_profile,
             )
+        except DefinitionError:
+            raise
         except Exception as exc:
             raise ModelResolutionError(
                 "The resolved Harness UI Model recipe could not be reconstructed.",

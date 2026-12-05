@@ -312,5 +312,7 @@ def model_settings(
 
 
 def _check_api(definition: ModelProviderDefinition, config: ModelConfig) -> None:
+    if config.model_api in PROTOCOLS and config.characteristics.media_profile is not None:
+        raise invalid("config.characteristics.media_profile", "Realtime APIs do not accept a native media profile")
     if config.model_api not in definition.supported_model_apis:
         raise invalid("config.model_api", f"{definition.type} supports {', '.join(definition.supported_model_apis)}")

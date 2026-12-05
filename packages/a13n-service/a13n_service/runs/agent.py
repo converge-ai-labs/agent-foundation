@@ -545,6 +545,7 @@ def _characteristics(agent: ResolvedAgent) -> HarnessModelCharacteristics:
     return HarnessModelCharacteristics(
         capabilities=declared.capabilities,
         image_input=declared.image_input,
+        media_profile=declared.media_profile,
         context_window_tokens=policy.context_window_tokens or declared.context_window_tokens,
         proactive_context_management_threshold=policy.proactive_context_management_threshold,
         compact_threshold=policy.compact_threshold,

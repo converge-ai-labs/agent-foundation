@@ -13,7 +13,7 @@ from uuid import uuid4
 from pydantic import JsonValue, TypeAdapter
 from pydantic_ai import Agent, AgentRetries
 from pydantic_ai.agent.abstract import AbstractAgent
-from pydantic_ai.agent.spec import AgentSpec
+from pydantic_ai.agent.spec import AgentSpec, ModelSpec
 from pydantic_ai.capabilities import (
     AbstractCapability,
     CombinedCapability,
@@ -664,6 +664,13 @@ class HarnessBuilder:
         default_model_costs = () if selected_model_costs else (model_cost,)
         definition_reserved_ids = _validate_capability_source(authored_capabilities, source="definition")
 
+        media_profile = model_characteristics.media_profile if model_characteristics is not None else None
+        primary_model = definition.agent.model
+        if media_profile is not None and definition.model is None and isinstance(primary_model, ModelSpec):
+            raise DefinitionError(
+                "Native Model inference does not accept a media profile.", code="media_profile_unsupported"
+            )
+
         async def resolve_model(
             context: ModelResolutionContext[AgentContext],
             model_id: str,
@@ -677,6 +684,10 @@ class HarnessBuilder:
                         details={"model_id": model_id},
                     )
                 return project_context_window(resolved, profile_context_window)
+            if media_profile is not None and model_id == primary_model:
+                raise DefinitionError(
+                    "Native Model inference does not accept a media profile.", code="media_profile_unsupported"
+                )
             inferred = infer_model(
                 model_id,
                 gateway_provider_factory=self._gateway_provider_factory,

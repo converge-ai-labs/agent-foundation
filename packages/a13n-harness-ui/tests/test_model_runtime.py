@@ -179,7 +179,9 @@ async def test_jev_is_resolved_as_a_normal_api_key_model(monkeypatch, base_url):
         assert fresh is not model and fresh.provider is not model.provider
 
 
-async def test_chatgpt_resolution_uses_native_provider_without_loading_credentials(monkeypatch) -> None:
+@pytest.mark.parametrize("override", [True, False])
+async def test_chatgpt_resolution_uses_native_provider_without_loading_credentials(monkeypatch, override) -> None:
+    from a13n_harness import HarnessModelCharacteristics, MediaProfileOverride
     from a13n_harness_ui.configuration import ChatGPTSubscriptionAuthentication
     from a13n_harness_ui.model_runtime import ChatGPTSubscriptionSource
 
@@ -187,6 +189,11 @@ async def test_chatgpt_resolution_uses_native_provider_without_loading_credentia
         model_id="model-chatgpt",
         route="openai-chatgpt:gpt-test",
         authentication=ChatGPTSubscriptionAuthentication(kind="chatgpt_subscription"),
+        model_characteristics=HarnessModelCharacteristics(
+            media_profile=MediaProfileOverride(supports_video_input=False)
+        )
+        if override
+        else None,
     )
     source = Mock()
     provider = Mock()
@@ -201,7 +208,12 @@ async def test_chatgpt_resolution_uses_native_provider_without_loading_credentia
     )
     assert await resolver.resolve(recipe.model_id, thread_id="thread-test") is native
     build_provider.assert_called_once_with(credential_source=source)
-    build_model.assert_called_once_with("gpt-test", provider=provider)
+    if override:
+        (name,) = build_model.call_args.args
+        assert name == "gpt-test" and build_model.call_args.kwargs["provider"] is provider
+        assert build_model.call_args.kwargs["profile"] == {"supports_video_input": False}
+    else:
+        build_model.assert_called_once_with("gpt-test", provider=provider)
     assert provider.client.max_retries == 0
     source.load.assert_not_called()
     # Each Model owns its load/save baseline, including within the same Run.
@@ -293,3 +305,38 @@ async def test_prediction_never_falls_back_to_another_subscription_account(previ
         accounts.get.assert_not_awaited()
         usage.tier.assert_not_awaited()
     accounts.store.assert_not_called()
+
+
+@pytest.mark.parametrize("prediction", [True, False])
+async def test_api_key_recipe_uses_native_media_profile(monkeypatch, prediction):
+    from pydantic_ai.models.openai import OpenAIResponsesModel
+
+    monkeypatch.setenv("FIXTURE_MODEL_KEY", "synthetic")
+    recipe = ResolvedModelRecipe.model_validate(
+        {
+            "model_id": "model-primary",
+            "route": "openai-responses:gpt-4o",
+            "authentication": {"kind": "api_key", "env": "FIXTURE_MODEL_KEY"},
+            "model_configuration": {"base_url": "http://127.0.0.1:9/v1"},
+            "model_characteristics": {"media_profile": {"supported_image_media_types": []}},
+        }
+    )
+    resolver = HarnessUiModelResolver({recipe.model_id: recipe})
+    native = await resolver.resolve(recipe.model_id, thread_id="fixture", prediction=prediction)
+    async with native:
+        assert isinstance(native, OpenAIResponsesModel)
+        assert native.profile["supported_image_media_types"] == frozenset()
+
+
+async def test_unsupported_ui_subscription_reports_definition_error():
+    from a13n_harness import HarnessModelCharacteristics, MediaProfileOverride
+    from a13n_harness.errors import DefinitionError
+
+    recipe = _recipe(CodexSubscriptionAuthentication(kind="codex_subscription")).model_copy(
+        update={
+            "model_characteristics": HarnessModelCharacteristics(media_profile=MediaProfileOverride()),
+        }
+    )
+    with pytest.raises(DefinitionError) as info:
+        await HarnessUiModelResolver({recipe.model_id: recipe}).resolve(recipe.model_id, thread_id="fixture")
+    assert info.value.code == "media_profile_unsupported"

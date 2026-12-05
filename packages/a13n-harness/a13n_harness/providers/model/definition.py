@@ -4,13 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
+from inspect import signature
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 
 import httpx2
 from anyio import fail_after, move_on_after, to_thread
 from pydantic import BaseModel, TypeAdapter
 
+from ...errors import DefinitionError
 from ...http import EndpointValidator, ProviderHttpError, bounded_response_body
+from ...media_profile import MediaProfileOverride, apply_media_profile
 from ..definition import ProviderDefinition
 from ..endpoint_policy import EndpointPolicy
 from .apis import MODEL_APIS
@@ -199,6 +203,7 @@ class ModelProviderDefinition[C: ProviderConfiguration, K: BaseModel](ProviderDe
         extra_headers: Mapping[str, str] | None = None,
         endpoint_policy: EndpointValidator | None = None,
         max_response_bytes: int | None = None,
+        media_profile: MediaProfileOverride | None = None,
     ) -> Model[Any]:
         """Return a native Model. The caller owns the supplied HTTP client and enters the Model."""
         from ...models.configuration import configured_model
@@ -207,6 +212,17 @@ class ModelProviderDefinition[C: ProviderConfiguration, K: BaseModel](ProviderDe
         api = model_api or self.supported_model_apis[0]
         if api not in self.supported_model_apis:
             raise ValueError("the Model API is not supported by this Provider")
+        constructor = self.build_model or MODEL_APIS[api].build
+        if media_profile is not None:
+            profile = apply_media_profile({}, media_profile)
+            try:
+                signature(constructor).bind(model_name, None, profile=profile)
+            except (TypeError, ValueError):
+                raise DefinitionError(
+                    f"The {self.type} Model constructor does not accept a native media profile.",
+                    code="media_profile_unsupported",
+                ) from None
+            constructor = partial(constructor, profile=profile)
         connection = self.bind(configuration, credential, extra_headers=extra_headers)
         policy = endpoint_policy or EndpointPolicy()
         if (
@@ -232,11 +248,7 @@ class ModelProviderDefinition[C: ProviderConfiguration, K: BaseModel](ProviderDe
             native = await to_thread.run_sync(self.build_provider, connection, http_client, api)
         try:
             await policy.validate(str(native.base_url))
-            model = (
-                self.build_model(model_name, native)
-                if self.build_model is not None
-                else MODEL_APIS[api].build(model_name, native)
-            )
+            model = constructor(model_name, native)
             if isinstance(model, ResponsesModel):
                 model.endpoint_policy = policy
                 model.max_response_bytes = max_response_bytes

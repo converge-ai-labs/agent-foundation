@@ -50,6 +50,15 @@ def _build_provider(
     )
 
 
+def _model(name: str, provider: Provider[AsyncOpenAI], *, profile: ModelProfile | None = None) -> OllamaModel:
+    from pydantic_ai.models.ollama import OllamaModel
+
+    # Ollama applies its Cloud structured-output guard only to the default profile.
+    if profile is not None and OllamaModel(name, provider=provider).profile.get("supports_json_schema_output") is False:
+        profile = {**profile, "supports_json_schema_output": False}
+    return OllamaModel(name, provider=provider, profile=profile)
+
+
 def _request(provider: ModelConnection[Config, EmptyCredential]) -> ConnectionProbeRequest:
     endpoint = require_endpoint(provider).removesuffix("/v1")
     return ConnectionProbeRequest(url=join_url(endpoint, "api/tags"), headers={})
@@ -66,10 +75,15 @@ DEFINITION = ModelProviderDefinition(
     credential_model=EmptyCredential,
     supported_model_apis=("ollama.chat_completions",),
     build_provider=_build_provider,
+    build_model=_model,
     authentication=Authentication(mode=CredentialMode.forbidden),
     endpoint=_endpoint,
     connection_probe=_request,
 )
 
 if TYPE_CHECKING:
+    from openai import AsyncOpenAI
+    from pydantic_ai.models.ollama import OllamaModel
+    from pydantic_ai.profiles import ModelProfile
+    from pydantic_ai.providers import Provider
     from pydantic_ai.providers.ollama import OllamaProvider

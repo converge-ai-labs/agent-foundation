@@ -67,6 +67,7 @@ async def open_model(
             credential=credential,
             credential_source=source,
             model_api=model.config.model_api,
+            media_profile=model.config.characteristics.media_profile,
             http_client=client,
             extra_headers=model.provider.reveal_headers(keys),
             endpoint_policy=policy,

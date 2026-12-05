@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING, Any, cast
 from anyio import move_on_after
 
 from ...configuration import RunConfiguration
+from ...errors import DefinitionError
+from ...media_profile import MediaProfileOverride, apply_media_profile
 from ...models.configuration import configured_model
 from ...models.inference import ROUTE_ALIASES as ROUTE_ALIASES
 from ...models.transport import DEFAULT_MODEL_HTTP_RETRY_CONFIG, create_model_http_client
@@ -19,16 +21,17 @@ from .credentials import ApiKeyCredential
 
 if TYPE_CHECKING:
     from pydantic_ai.models import Model
+    from pydantic_ai.profiles import ModelProfileSpec
     from pydantic_ai.providers import Provider
 
     from ...models.transport import ModelHttpRetryConfig
 
 
-def _zai_model(model_name: str, model: Model) -> Model:
+def _zai_model(model_name: str, model: Model, profile: ModelProfileSpec | None) -> Model:
     from pydantic_ai.models.zai import ZaiModel
 
     assert model.provider is not None
-    return ZaiModel(model_name, provider=model.provider)
+    return ZaiModel(model_name, provider=model.provider, profile=profile)
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,7 +41,7 @@ class RouteSpec:
     provider_type: str
     model_api: str
     default_base_url: str | None = None
-    post_construct: Callable[[str, Model], Model] | None = None
+    post_construct: Callable[[str, Model, ModelProfileSpec | None], Model] | None = None
 
 
 # Native route names select a calling API, never a hosted account or Model identity.
@@ -69,6 +72,7 @@ async def build_api_key_model(
     base_url: str | None = None,
     configuration: RunConfiguration | None = None,
     http_retry: ModelHttpRetryConfig | None = DEFAULT_MODEL_HTTP_RETRY_CONFIG,
+    media_profile: MediaProfileOverride | None = None,
 ) -> Model:
     """Build a native route with explicit credentials and host-selected endpoint access.
 
@@ -84,11 +88,21 @@ async def build_api_key_model(
     provider_name = ROUTE_ALIASES.get(provider_name, provider_name)
     selected = ROUTES.get(provider_name)
     if selected is None:
+        if media_profile is not None:
+            raise DefinitionError(
+                "Native Model inference does not accept a media profile.", code="media_profile_unsupported"
+            )
         if configuration.allowed_hosts is not None:
             raise ValueError("This native Model route cannot enforce Run allowed hosts")
         return await build_inferred_route(f"{provider_name}:{model_name}", credential, base_url=base_url)
     return await _build_declared_route(
-        selected, model_name, credential, base_url or selected.default_base_url, configuration, http_retry
+        selected,
+        model_name,
+        credential,
+        base_url or selected.default_base_url,
+        configuration,
+        http_retry,
+        media_profile,
     )
 
 
@@ -99,6 +113,7 @@ async def _build_declared_route(
     base_url: str | None,
     configuration: RunConfiguration,
     http_retry: ModelHttpRetryConfig | None,
+    media_profile: MediaProfileOverride | None,
 ) -> Model:
     definition = next(item for item in BUILT_IN_MODEL_PROVIDERS if item.type == route.provider_type)
     policy = EndpointPolicy(configuration=configuration)
@@ -112,13 +127,15 @@ async def _build_declared_route(
             model_api=route.model_api,
             http_client=client,
             endpoint_policy=policy,
+            media_profile=media_profile if route.post_construct is None else None,
         )
         # Native Provider context management also supports later re-entry.
         assert model.provider is not None
         model.provider._own_http_client = client
         model.provider._http_client_factory = client_factory
         if route.post_construct is not None:
-            model = route.post_construct(model_name, model)
+            profile = apply_media_profile({}, media_profile) if media_profile is not None else None
+            model = route.post_construct(model_name, model, profile)
         return configured_model(model, configuration)
     except BaseException:
         with move_on_after(5, shield=True):

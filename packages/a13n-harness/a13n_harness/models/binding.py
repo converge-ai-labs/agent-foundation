@@ -9,7 +9,7 @@ from pydantic_ai.capabilities import AbstractCapability, ResolveModelId
 from pydantic_ai.models import Model, ModelResolutionContext
 from pydantic_ai.models.instrumented import InstrumentedModel
 
-from a13n_harness.errors import ModelResolutionError
+from a13n_harness.errors import DefinitionError, ModelResolutionError
 
 if TYPE_CHECKING:
     from a13n_harness.context import AgentContext
@@ -37,7 +37,7 @@ async def resolve_run_model(
         return None
     try:
         model = await resolver(context, model_id)
-    except ModelResolutionError:
+    except (DefinitionError, ModelResolutionError):
         raise
     except Exception as error:
         raise ModelResolutionError(

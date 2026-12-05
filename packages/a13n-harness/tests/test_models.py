@@ -1074,3 +1074,15 @@ async def test_self_healing_retries_stream_establishment_once() -> None:
 
     assert calls == 2
     assert all(not isinstance(part, ThinkingPart) for message in history for part in message.parts)
+
+
+async def test_run_model_resolver_retains_definition_error():
+    from a13n_harness.errors import DefinitionError
+
+    async def resolver(_context, _model_id):
+        raise DefinitionError("The selected route cannot accept a media profile.", code="media_profile_unsupported")
+
+    executable = HarnessBuilder().build(AgentSpec(model="logical:primary"), output_type=str)
+    with pytest.raises(DefinitionError) as caught:
+        await executable.run("hello", bindings=RunBindings.embedded(model_resolver=resolver))
+    assert caught.value.code == "media_profile_unsupported"
