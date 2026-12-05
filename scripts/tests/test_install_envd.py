@@ -205,8 +205,10 @@ def _execute_scenario(name: str, params: dict[str, Any], base: Path, shared_comm
         (fixtures / "stable.txt").write_text("0.0.6\n")
         minimal = shared_commands[downloader]
         args = ("--version", "0.0.6") if pinned else ()
-        result = run(*args, "--variant", variant, PATH=str(minimal))
-        return result, destination, minimal
+        flags = () if variant == "vm" else ("--variant", variant)
+        configured_variant = "vm" if variant == "vm" else "default"
+        result = run(*args, *flags, PATH=str(minimal), A13N_ENVD_VARIANT=configured_variant)
+        return result, fixtures, destination, minimal
 
     if name == "test_wrong_binary_version_preserves_existing_install":
         archive = release(fixtures, version="0.0.5")
@@ -235,13 +237,6 @@ def _execute_scenario(name: str, params: dict[str, Any], base: Path, shared_comm
             )
         return results, fixtures, home
 
-    if name == "test_variant_selects_separate_asset":
-        variant, use_flag = params["variant"], params["use_flag"]
-        release(fixtures, variant=variant)
-        args = ("--variant", variant) if use_flag else ()
-        result = run("--version", "0.0.6", *args, A13N_ENVD_VARIANT="default" if use_flag else variant)
-        return result, fixtures, destination
-
     if name == "test_invalid_variant_fails_before_download":
         variant, system = params["variant"], params["system"]
         return run("--version", "0.0.6", "--variant", variant, MOCK_OS=system), fixtures, destination
@@ -251,13 +246,11 @@ def _execute_scenario(name: str, params: dict[str, Any], base: Path, shared_comm
         (fixtures / "stable.txt").write_text(params["response"])
         return run(), fixtures, destination
 
-    if name == "test_invalid_stable_pointer_preserves_existing_binary_without_api_fallback":
-        (fixtures / "stable.txt").write_bytes(params["response"].encode())
-        destination.mkdir()
-        (destination / "a13n-envd").write_bytes(b"previous")
-        return run(), fixtures, destination
-
-    if name == "test_missing_stable_pointer_does_not_fall_back_to_the_api":
+    if name == "test_unusable_stable_pointer_never_falls_back_to_the_api":
+        if params["response"] is not None:
+            (fixtures / "stable.txt").write_bytes(params["response"].encode())
+            destination.mkdir()
+            (destination / "a13n-envd").write_bytes(b"previous")
         return run(), fixtures, destination
 
     if name == "test_explicit_rc_and_flags_override_environment":
@@ -283,12 +276,6 @@ def _execute_scenario(name: str, params: dict[str, Any], base: Path, shared_comm
 
     if name == "test_invalid_arguments":
         return run(*params["args"]), fixtures, destination
-
-    if name == "test_checksum_filename_markers":
-        archive = release(fixtures)
-        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-        (fixtures / "SHA256SUMS").write_text(f"{digest}  {params['prefix']}{archive.name}\n")
-        return run("--version", "0.0.6"), destination
 
     if name == "test_checksum_filename_requires_exact_asset":
         archive = release(fixtures)
@@ -430,11 +417,13 @@ def assert_failed(result, destination: Path):
     ],
 )
 def test_install_without_python_jq_or_other_downloader(scenario, downloader, variant, pinned):
-    result, destination, minimal = scenario
+    result, fixtures, destination, minimal = scenario
     assert result.returncode == 0, result.stderr
     assert (destination / "a13n-envd").read_bytes() == BINARY
     assert not (minimal / "python3").exists()
     assert not (minimal / "jq").exists()
+    suffix = f"-{variant}" if variant != "default" else ""
+    assert f"x86_64-unknown-linux-gnu{suffix}.tar.gz" in (fixtures / "requests").read_text()
 
 
 def test_wrong_binary_version_preserves_existing_install(scenario):
@@ -462,14 +451,6 @@ def test_install_and_replace_without_path_mutation(scenario, system, machine, ta
     assert "release/a13n-envd-v0.0.6/" in (fixtures / "requests").read_text()
 
 
-@pytest.mark.parametrize(("variant", "use_flag"), [("slim", True), ("vm", False)])
-def test_variant_selects_separate_asset(scenario, use_flag, variant):
-    result, fixtures, destination = scenario
-    assert result.returncode == 0, result.stderr
-    assert (destination / "a13n-envd").read_bytes() == BINARY
-    assert f"x86_64-unknown-linux-gnu-{variant}.tar.gz" in (fixtures / "requests").read_text()
-
-
 @pytest.mark.parametrize("variant,system", [("unknown", "Linux"), ("vm", "Darwin")])
 def test_invalid_variant_fails_before_download(scenario, variant, system):
     result, fixtures, destination = scenario
@@ -490,18 +471,15 @@ def test_default_version_reads_only_the_component_stable_pointer(scenario, respo
     assert "api.github.com" not in "\n".join(requests)
 
 
-@pytest.mark.parametrize("response", ["", "1.2.3-rc.1", "1.2.3\n2.0.0"])
-def test_invalid_stable_pointer_preserves_existing_binary_without_api_fallback(scenario, response):
+@pytest.mark.parametrize("response", [None, "", "1.2.3-rc.1", "1.2.3\n2.0.0"])
+def test_unusable_stable_pointer_never_falls_back_to_the_api(scenario, response):
     result, fixtures, destination = scenario
     assert_failed(result, destination)
-    assert (destination / "a13n-envd").read_bytes() == b"previous"
-    assert len((fixtures / "requests").read_text().splitlines()) == 1
-
-
-def test_missing_stable_pointer_does_not_fall_back_to_the_api(scenario):
-    result, fixtures, destination = scenario
-    assert_failed(result, destination)
-    assert not (destination / "a13n-envd").exists()
+    binary = destination / "a13n-envd"
+    if response is None:
+        assert not binary.exists()
+    else:
+        assert binary.read_bytes() == b"previous"
     assert len((fixtures / "requests").read_text().splitlines()) == 1
 
 
@@ -534,18 +512,16 @@ def test_invalid_arguments(scenario, args):
     assert not (fixtures / "requests").exists()
 
 
-@pytest.mark.parametrize("prefix", ["", "*./"])
-def test_checksum_filename_markers(scenario, prefix):
+@pytest.mark.parametrize("prefix,accepted", [("", True), ("*./", True), ("../", False), ("nested/", False)])
+def test_checksum_filename_requires_exact_asset(scenario, prefix, accepted):
     result, destination = scenario
-    assert result.returncode == 0, result.stderr
-    assert (destination / "a13n-envd").read_bytes() == BINARY
-
-
-@pytest.mark.parametrize("prefix", ["../", "nested/"])
-def test_checksum_filename_requires_exact_asset(scenario, prefix):
-    result, destination = scenario
-    assert_failed(result, destination)
-    assert not (destination / "a13n-envd").exists()
+    binary = destination / "a13n-envd"
+    if accepted:
+        assert result.returncode == 0, result.stderr
+        assert binary.read_bytes() == BINARY
+    else:
+        assert_failed(result, destination)
+        assert not binary.exists()
 
 
 @pytest.mark.parametrize(

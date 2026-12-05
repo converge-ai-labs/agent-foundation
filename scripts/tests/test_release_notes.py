@@ -9,7 +9,6 @@ import os
 import shutil
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -561,107 +560,6 @@ _IGNORED_PATH_CASES = [
 
 
 @pytest.fixture(scope="module")
-def _component_path_repo(tmp_path_factory: pytest.TempPathFactory):
-    root = tmp_path_factory.mktemp("release-notes-paths")
-    _git(root, "init", "--quiet", "--bare")
-
-    def _data(text: str) -> str:
-        encoded = text.encode("utf-8")
-        return f"data {len(encoded)}\n{text}\n"
-
-    stream: list[str] = [
-        "commit refs/heads/base\n",
-        "mark :1\n",
-        "committer Release Test <release-test@example.com> 1700000000 +0000\n",
-        _data("initial repository"),
-        "M 100644 inline README.md\n",
-        _data("initial repository\n"),
-    ]
-    mark = 2
-    for idx, (_component, path) in enumerate(_COMPONENT_PATH_CASES):
-        ref = f"refs/heads/pos-{idx}"
-        for parent, file_path, subject in (
-            (1, path, "fix(unrelated-scope): relevant implementation (#7)"),
-            (mark, "unrelated/file.txt", "feat: unrelated implementation (#8)"),
-            (mark + 1, path, "feat: not released yet (#9)"),
-        ):
-            stream.extend(
-                [
-                    f"commit {ref}\n",
-                    f"mark :{mark}\n",
-                    f"committer Release Test <release-test@example.com> {1700000000 + mark} +0000\n",
-                    _data(subject),
-                    f"from :{parent}\n",
-                    f"M 100644 inline {file_path}\n",
-                    _data(subject + "\n"),
-                ]
-            )
-            mark += 1
-    for idx, (_component, path) in enumerate(_IGNORED_PATH_CASES):
-        ref = f"refs/heads/ign-{idx}"
-        subject = "feat!: ignored path"
-        stream.extend(
-            [
-                f"commit {ref}\n",
-                f"mark :{mark}\n",
-                f"committer Release Test <release-test@example.com> {1700000000 + mark} +0000\n",
-                _data(subject),
-                "from :1\n",
-                f"M 100644 inline {path}\n",
-                _data(subject + "\n"),
-            ]
-        )
-        mark += 1
-
-    subprocess.run(["git", "fast-import", "--quiet"], cwd=root, input="".join(stream), text=True, check=True)
-    refs_to_resolve = ["refs/heads/base"]
-    for idx in range(len(_COMPONENT_PATH_CASES)):
-        refs_to_resolve.extend([f"refs/heads/pos-{idx}~2", f"refs/heads/pos-{idx}~1"])
-    for idx in range(len(_IGNORED_PATH_CASES)):
-        refs_to_resolve.append(f"refs/heads/ign-{idx}")
-    shas = _git(root, "rev-parse", *refs_to_resolve).splitlines()
-    base = shas[0]
-    pos_map: dict[tuple[str, str], tuple[str, str]] = {}
-    offset = 1
-    for case in _COMPONENT_PATH_CASES:
-        pos_map[case] = (shas[offset], shas[offset + 1])
-        offset += 2
-    ign_map: dict[tuple[str, str], str] = {}
-    for case in _IGNORED_PATH_CASES:
-        ign_map[case] = shas[offset]
-        offset += 1
-    return root, base, pos_map, ign_map
-
-
-@pytest.fixture(scope="module")
-def _component_path_results(request: pytest.FixtureRequest, _component_path_repo) -> dict[str, list[ReleaseChange]]:
-    root, base, pos_map, ign_map = _component_path_repo
-    module_path = Path(__file__).resolve()
-    tasks: list[tuple[str, str, str]] = []
-    for item in request.session.items:
-        if Path(item.path).resolve() != module_path:
-            continue
-        if item.originalname == "test_collects_actual_component_paths_not_title_scopes":
-            component = item.callspec.params["component"]
-            path = item.callspec.params["path"]
-            _, current = pos_map[(component, path)]
-            tasks.append((item.nodeid, component, current))
-        elif item.originalname == "test_ignores_non_product_paths_even_with_breaking_title":
-            component = item.callspec.params["component"]
-            path = item.callspec.params["path"]
-            head = ign_map[(component, path)]
-            tasks.append((item.nodeid, component, head))
-    if not tasks:
-        return {}
-    with ThreadPoolExecutor(max_workers=min(8, len(tasks))) as pool:
-        futures = {
-            nodeid: pool.submit(collect_release_changes, root, component, base, head)
-            for nodeid, component, head in tasks
-        }
-        return {nodeid: future.result() for nodeid, future in futures.items()}
-
-
-@pytest.fixture(scope="module")
 def _history_repo(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict[str, str]]:
     """Build all read-only history & dependency-delta topologies in one git fast-import."""
     root = tmp_path_factory.mktemp("release-notes-history")
@@ -860,14 +758,39 @@ def _history_repo(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict[
     return root, dict(zip(ref_names, shas, strict=True))
 
 
-@pytest.mark.parametrize(("component", "path"), _COMPONENT_PATH_CASES)
-def test_collects_actual_component_paths_not_title_scopes(
-    request: pytest.FixtureRequest, _component_path_repo, _component_path_results, component, path
-):
-    _, _, pos_map, _ = _component_path_repo
-    selected, _ = pos_map[(component, path)]
-    changes = _component_path_results[request.node.nodeid]
-    assert [change.commit for change in changes] == [selected]
+@pytest.mark.parametrize("component", COMPONENT_PATHS)
+def test_collects_actual_component_paths_not_title_scopes(tmp_path: Path, component: str):
+    included = [path for owner, path in _COMPONENT_PATH_CASES if owner == component]
+    excluded = [path for owner, path in _IGNORED_PATH_CASES if owner == component]
+    assert included
+    ref = "refs/heads/main"
+    changes = [
+        ("README.md", "initial repository"),
+        *((path, f"fix(unrelated-scope): change {path} (#7)") for path in included),
+        *((path, f"feat!: ignored path {path}") for path in excluded),
+        ("unrelated/file.txt", "feat: unrelated implementation (#8)"),
+        (included[0], "feat: not released yet (#9)"),
+    ]
+    stream = []
+    for mark, (path, subject) in enumerate(changes, start=1):
+        stream.extend(
+            (
+                f"commit {ref}\n",
+                f"mark :{mark}\n",
+                f"committer Release Test <release-test@example.com> {1700000000 + mark} +0000\n",
+                _fi_data(subject),
+            )
+        )
+        if mark > 1:
+            stream.append(f"from :{mark - 1}\n")
+        stream.extend((f"M 100644 inline {path}\n", _fi_data(subject + "\n")))
+        if mark == 1:
+            stream.append("reset refs/tags/base\nfrom :1\n")
+        elif mark == len(changes) - 1:
+            stream.append(f"reset refs/tags/current\nfrom :{mark}\n")
+    root = _fast_import_repo(tmp_path, "".join(stream), bare=True)
+    expected = _git(root, "rev-list", f"base..current~{len(excluded) + 1}").splitlines()
+    assert [change.commit for change in collect_release_changes(root, component, "base", "current")] == expected
 
 
 def test_all_release_channels_have_scopes():
@@ -1430,13 +1353,6 @@ def test_service_exports_do_not_enter_envd_release_notes(_history_repo):
     change = refs["refs/heads/service-export"]
     assert collect_release_changes(root, "a13n-envd", base, change) == []
     assert [item.commit for item in collect_release_changes(root, "a13n-service", base, change)] == [change]
-
-
-@pytest.mark.parametrize(("component", "path"), _IGNORED_PATH_CASES)
-def test_ignores_non_product_paths_even_with_breaking_title(
-    request: pytest.FixtureRequest, _component_path_results, component, path
-):
-    assert _component_path_results[request.node.nodeid] == []
 
 
 def test_shared_only_is_channel_local_and_ignores_primary_test_files(_history_repo):

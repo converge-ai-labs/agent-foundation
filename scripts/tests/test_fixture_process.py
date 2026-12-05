@@ -18,10 +18,16 @@ from dev.fixtures import process as fixtures
 _FIXTURE_MODULES = ("model", "scripted_model", "mem0", "mcp", "oauth", "composio")
 
 
-@pytest.fixture(autouse=True)
-def _fast_readiness_polling(monkeypatch):
-    real_sleep = time.sleep
-    monkeypatch.setattr(fixtures.time, "sleep", lambda seconds: real_sleep(min(seconds, 0.01)))
+@pytest.fixture(scope="module", autouse=True)
+def _fast_readiness_polling():
+    # Override only the fixture module's clock, not time.sleep in every thread.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            fixtures,
+            "time",
+            SimpleNamespace(monotonic=time.monotonic, sleep=lambda seconds: time.sleep(min(seconds, 0.01))),
+        )
+        yield
 
 
 @pytest.fixture
@@ -96,27 +102,21 @@ def _verify_early_exit() -> str:
 
 @pytest.fixture(scope="module")
 def _fixture_lifecycle_results(
-    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory, _fast_readiness_polling
 ) -> dict[str, object]:
     module_path = Path(__file__).resolve()
     selected = {item.originalname for item in request.session.items if Path(item.path).resolve() == module_path}
     base_dir = tmp_path_factory.mktemp("fixture-lifecycle")
-    real_sleep = time.sleep
-    original_sleep = fixtures.time.sleep
-    fixtures.time.sleep = lambda seconds: real_sleep(min(seconds, 0.01))
-    try:
-        tasks: dict[str, object] = {}
-        with ThreadPoolExecutor(max_workers=len(_FIXTURE_MODULES) + 2) as pool:
-            if "test_fixture_serves_owned_listener_and_exits" in selected:
-                for mod in _FIXTURE_MODULES:
-                    tasks[mod] = pool.submit(_verify_fixture_module, mod, base_dir)
-            if "test_fixture_exits_when_context_body_fails" in selected:
-                tasks["body_fails"] = pool.submit(_verify_body_failure)
-            if "test_fixture_reports_early_exit_and_reaps_child" in selected:
-                tasks["early_exit"] = pool.submit(_verify_early_exit)
-            return {key: future.result() for key, future in tasks.items()}
-    finally:
-        fixtures.time.sleep = original_sleep
+    tasks: dict[str, object] = {}
+    with ThreadPoolExecutor(max_workers=len(_FIXTURE_MODULES) + 2) as pool:
+        if "test_fixture_serves_owned_listener_and_exits" in selected:
+            for mod in _FIXTURE_MODULES:
+                tasks[mod] = pool.submit(_verify_fixture_module, mod, base_dir)
+        if "test_fixture_exits_when_context_body_fails" in selected:
+            tasks["body_fails"] = pool.submit(_verify_body_failure)
+        if "test_fixture_reports_early_exit_and_reaps_child" in selected:
+            tasks["early_exit"] = pool.submit(_verify_early_exit)
+        return {key: future.result() for key, future in tasks.items()}
 
 
 @pytest.mark.parametrize("module", _FIXTURE_MODULES)

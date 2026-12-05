@@ -92,9 +92,18 @@ def test_linux_ci_builds_real_embedded_vm_backends_on_both_architectures():
 
 
 def test_production_size_builds_run_parallel_to_behavior_checks():
-    jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+    workflow = yaml.safe_load(WORKFLOW.read_text())
+    jobs = workflow["jobs"]
     native, size = jobs["daemon"], jobs["size"]
     assert native["needs"] == size["needs"] == "changes"
+    assert jobs["changes"]["outputs"]["size"] == "${{ steps.filter.outputs.size }}"
+    assert jobs["size"]["if"] == "github.event_name == 'workflow_dispatch' || needs.changes.outputs.size == 'true'"
+    validation_env = jobs["validation"]["steps"][0]["env"]
+    assert (
+        validation_env["SIZE_SELECTED"]
+        == "${{ github.event_name == 'workflow_dispatch' || needs.changes.outputs.size == 'true' }}"
+    )
+
     assert size["strategy"]["fail-fast"] is False
     builds = list(size["strategy"]["matrix"]["include"])
     required = {"size"}
@@ -116,7 +125,12 @@ def test_production_size_builds_run_parallel_to_behavior_checks():
     assert sorted(tuple(row[k] for k in fields) for row in builds) == sorted(
         tuple(row[k] for k in fields) for row in native["strategy"]["matrix"]["include"]
     )
-    assert len({row["cache-key"] for row in builds}) == len(builds) == 9
+    assert (
+        len({row["cache-key"] for row in builds})
+        == len({(row["target"], row["envd-variant"]) for row in builds})
+        == len(builds)
+        == 9
+    )
     assert required <= set(jobs["validation"]["needs"])
 
     reusable = yaml.safe_load(SIZE_WORKFLOW.read_text())
@@ -145,6 +159,8 @@ def test_production_size_builds_run_parallel_to_behavior_checks():
         and "target/debug" not in str(build_job)
     )
     assert "continue-on-error" not in measure and report["if"] == "always()"
+    assert report["uses"].startswith("actions/upload-artifact@")
+    assert report["with"]["path"] == "test-results/size/report.json"
     assert report["with"]["name"] == "envd-size-${{ inputs.cache_key }}-attempt-${{ github.run_attempt }}"
 
 

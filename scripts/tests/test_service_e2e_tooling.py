@@ -9,7 +9,6 @@ import shlex
 import socket
 import subprocess
 import sys
-import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -104,8 +103,19 @@ def _cluster_stubs(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return bin_dir
 
 
-@pytest.mark.parametrize("job", ["helm", "journeys"])
-@pytest.mark.parametrize("failed, status", [("", 0), ("KIND", 23), ("KUBECTL", 24), ("DOCKER", 25), ("MAKE", 26)])
+# Both wrappers run the shared preparation script. Exercise success in each
+# mode and cover each failure once, including Helm's mode-specific image pull.
+@pytest.mark.parametrize(
+    "job,failed,status",
+    [
+        ("helm", "", 0),
+        ("journeys", "", 0),
+        ("journeys", "KIND", 23),
+        ("journeys", "KUBECTL", 24),
+        ("helm", "DOCKER", 25),
+        ("helm", "MAKE", 26),
+    ],
+)
 def test_cluster_setup_waits_for_ready_nodes_and_propagates_failure(_cluster_stubs, tmp_path, job, failed, status):
     workflow = _load_workflow("ci-deploy-helm.yml" if job == "helm" else "ci-deploy.yml")
     steps = workflow["jobs"][job]["steps"]
@@ -410,7 +420,11 @@ def wait_until(condition: Callable[[], bool]) -> None:
 
 
 def test_the_scripted_model_answers_holds_and_records_requests():
-    with fixture_process("dev.fixtures.scripted_model") as url, httpx2.Client(base_url=url, trust_env=False) as client:
+    with (
+        fixture_process("dev.fixtures.scripted_model") as url,
+        httpx2.Client(base_url=url, trust_env=False, timeout=5) as client,
+        ThreadPoolExecutor(max_workers=1) as pool,
+    ):
 
         def script(**turn: object) -> None:
             client.post("/fixture/turns", json=turn).raise_for_status()
@@ -435,13 +449,11 @@ def test_the_scripted_model_answers_holds_and_records_requests():
         assert [delta["content"] for delta in ask("[again] One") + ask("[again] Two")] == ["Again", "Again"]
 
         # A held turn answers once its gate opens.
-        answers: list[list[dict]] = []
-        waiting = threading.Thread(target=lambda: answers.append(ask("[tool] Look")))
-        waiting.start()
+        answer = pool.submit(ask, "[tool] Look")
         wait_until(lambda: statuses("[tool]") == ["held"])
         client.post("/fixture/gates/tool").raise_for_status()
-        waiting.join(5)
-        assert answers[0][0]["tool_calls"][0]["id"] == "call_1" and statuses("[tool]") == ["answered"]
+        assert answer.result(timeout=5)[0]["tool_calls"][0]["id"] == "call_1"
+        assert statuses("[tool]") == ["answered"]
 
         # A client that leaves while its turn is held is recorded as abandoned.
         with pytest.raises(httpx2.ReadTimeout):
@@ -459,15 +471,17 @@ def test_worker_restart_uses_a_fresh_port_when_the_previous_port_is_occupied(tmp
 
     monkeypatch.setattr(subprocess, "Popen", start_child)
     worker = ServiceProcess("worker", tmp_path / "service.toml", tmp_path / "worker.log", host="127.0.0.1")
-    worker.start()
-    old_port = worker.port
     with socket.socket() as occupied:
-        occupied.bind((worker.host, old_port))
+        occupied.bind((worker.host, 0))
         occupied.listen()
+        # Model an exited worker whose remembered port is now owned by another listener.
+        old_port = occupied.getsockname()[1]
+        worker.port = old_port
+        worker.process = SimpleNamespace(poll=lambda: 0)
         worker.start()
 
     assert worker.port != old_port
-    assert ports == [old_port, worker.port]
+    assert ports == [worker.port]
 
 
 def test_store_startup_failure_joins_parallel_start_before_cleanup(monkeypatch):
