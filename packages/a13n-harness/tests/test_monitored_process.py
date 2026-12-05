@@ -181,9 +181,11 @@ async def test_shell_wait_repeats_output_for_repeated_explicit_offsets(tmp_path:
         ctx = _ctx()
         started = await toolset.shell_exec(
             ctx,
-            "printf first; sleep 0.1; printf second",
+            "printf first; read release; printf second",
         )
         process_id = cast(str, started["process_id"])
+        written = await toolset.shell_input(ctx, process_id, "go\n", close_stdin=True)
+        assert written["ok"]
 
         first, repeated = await asyncio.gather(
             toolset.shell_wait(
@@ -252,12 +254,13 @@ async def test_live_completion_notifies_once_but_quick_completion_does_not(tmp_p
 
         async def run_commands() -> tuple[dict[str, Any], dict[str, Any]]:
             quick = await toolset.shell_exec(_ctx(2), "printf quick")
-            live = await toolset.shell_exec(ctx, "sleep 0.05; printf done")
+            live = await toolset.shell_exec(ctx, "read release; printf done")
+            written = await toolset.shell_input(ctx, live["process_id"], "go\n", close_stdin=True)
+            assert written["ok"]
             await asyncio.wait_for(ctx.deps._steering.notified.wait(), timeout=2)
             return cast(dict[str, Any], quick), cast(dict[str, Any], live)
 
         quick, live = await toolset.wrap_run(ctx, handler=run_commands)
-        await asyncio.sleep(0)
 
         assert "process_id" not in quick
         process_id = cast(str, live["process_id"])
@@ -502,23 +505,36 @@ async def test_withdrawal_preserves_other_inputs_across_attempt_rebind(discard_b
 
 
 async def test_cancellation_after_publication_releases_observation_without_killing_process(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async with _bound_process_environment(tmp_path) as environment:
         controller = _ProcessController(environment)
         request = ShellToolset._command_request(
-            "sleep 30",
+            "read release",
             cwd=None,
             environment=None,
             execution_timeout_seconds=None,
             keep_stdin_open=True,
         )
-        start_task = asyncio.create_task(controller.start(request, alias=None, yield_time_seconds=30))
-        while not controller._entries:
-            await asyncio.sleep(0)
+        observe = controller._observe
+        observing = asyncio.Event()
 
-        start_task.cancel()
-        result = await start_task
+        async def gated_observe(entry, *, stdout_offset, stderr_offset, wait_seconds):
+            if wait_seconds > 0:
+                observing.set()
+                await asyncio.Future()
+            return await observe(
+                entry, stdout_offset=stdout_offset, stderr_offset=stderr_offset, wait_seconds=wait_seconds
+            )
+
+        monkeypatch.setattr(controller, "_observe", gated_observe)
+        async with asyncio.timeout(5):
+            start_task = asyncio.create_task(controller.start(request, alias=None, yield_time_seconds=30))
+            try:
+                await observing.wait()
+            finally:
+                start_task.cancel()
+                result = await start_task
         assert result["process_id"] in controller._entries
         assert controller._entries[result["process_id"]].model_visible.is_set()
 
@@ -845,9 +861,10 @@ async def test_observation_does_not_require_stdin_signals_or_standalone_outputs(
     async with _bound_process_environment(tmp_path, operations) as environment:
         toolset = ShellToolset(environment)
         assert set(toolset.get_toolset().tools) == {"shell_exec", "shell_info", "shell_wait"}
-        result = await toolset.shell_exec(_ctx(), "sleep 0.05; printf observed")
+        result = await toolset.shell_exec(_ctx(), "while [ ! -f release ]; do sleep 0.01; done; printf observed")
         assert result["ok"]
         ref = result["process_id"]
+        (tmp_path / "release").touch()
         final = await toolset.shell_wait(_ctx(), ref, timeout_seconds=2)
         assert final["ok"]
         assert final["stdout"]["text"] == "observed"

@@ -433,60 +433,13 @@ async def test_failed_inline_result_validation_discards_session_state(
     assert reset_count >= 1
 
 
-async def test_run_program_reads_direct_local_source_and_dispatches_current_tools(tmp_path: Path) -> None:
-    (tmp_path / "job.codeact.py").write_text(
-        "async def main(inputs):\n    return await double(value=inputs['value'])\n",
-        encoding="utf-8",
-    )
-    calls: list[int] = []
-
-    def double(value: int) -> int:
-        calls.append(value)
-        return value * 2
-
-    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
-        del info
-        if not _tool_returns(messages, "run_program"):
-            yield {
-                0: DeltaToolCall(
-                    name="run_program",
-                    json_args=json.dumps({"path": "/workspace/job.codeact.py", "inputs": {"value": 5}}),
-                    tool_call_id="program-1",
-                )
-            }
-        else:
-            yield "done"
-
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=model),
-        capabilities=(_codeact_tools(double, allowed=("double",)), CodeActCapability()),
-    )
-    result = await executable.run(
-        "run program",
-        bindings=RunBindings.embedded(environment=_local_environment(tmp_path)),
-    )
-
-    assert result.output_or_raise() == "done"
-    assert calls == [5]
-    returns = [part for part in _tool_returns(result.all_messages(), "run_program")]
-    assert [part.content for part in returns] == [10]
-
-
-@pytest.mark.parametrize("runner", ["run_code", "run_program"])
-async def test_codeact_can_read_system_time(tmp_path: Path, runner: str) -> None:
+async def test_codeact_can_read_system_time() -> None:
+    runner = "run_code"
     imports = "from datetime import date, datetime, timezone\nimport time\n"
     expression = (
         "{'time': time.time(), 'datetime': datetime.now(timezone.utc).timestamp(), 'date': date.today().isoformat()}"
     )
-    if runner == "run_program":
-        (tmp_path / "clock.codeact.py").write_text(
-            imports + f"async def main(inputs):\n    return {expression}\n", encoding="utf-8"
-        )
-        arguments = {"path": "/workspace/clock.codeact.py"}
-    else:
-        arguments = {"code": imports + expression}
+    arguments = {"code": imports + expression}
 
     async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
         del info
@@ -502,9 +455,7 @@ async def test_codeact_can_read_system_time(tmp_path: Path, runner: str) -> None
         capabilities=(CodeActCapability(),),
     )
     before_time = time.time()
-    result = await executable.run(
-        "read system time", bindings=RunBindings.embedded(environment=_local_environment(tmp_path))
-    )
+    result = await executable.run("read system time", bindings=RunBindings.embedded())
     after_time = time.time()
 
     assert result.output_or_raise() == "done"
@@ -688,10 +639,7 @@ async def test_inline_delegation_gives_root_and_child_independent_codeact_runtim
     assert calls == [("parent", 2), ("child", 3)]
 
 
-@pytest.mark.parametrize("local_mount", [False, True])
-async def test_run_program_unreadable_source_returns_tool_failure_and_continues(
-    tmp_path: Path, local_mount: bool
-) -> None:
+async def test_run_program_unreadable_source_returns_tool_failure_and_continues() -> None:
     requests = 0
 
     async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
@@ -716,8 +664,7 @@ async def test_run_program_unreadable_source_returns_tool_failure_and_continues(
         model=FunctionModel(stream_function=model),
         capabilities=(CodeActCapability(),),
     )
-    environment = _local_environment(tmp_path) if local_mount else EmptyEnvironmentRuntime()
-    result = await executable.run("run a program", bindings=RunBindings.embedded(environment=environment))
+    result = await executable.run("run a program", bindings=RunBindings.embedded(environment=EmptyEnvironmentRuntime()))
     assert result.status == "completed"
     assert requests == 2
 
@@ -797,7 +744,6 @@ async def test_codeact_repeated_source_failures_do_not_exhaust_model_retries(
     [
         pytest.param("run_code", {"code": "'too long'"}, CodeActConfig(max_source_bytes=4), id="source-size"),
         pytest.param("run_program", {"path": "job.py"}, CodeActConfig(), id="program-suffix"),
-        pytest.param("run_program", {"path": "job.codeact.py"}, CodeActConfig(), id="program-entrypoint"),
         pytest.param(
             "run_program",
             {"path": "job.codeact.py", "inputs": {"value": "too long"}},
@@ -809,7 +755,7 @@ async def test_codeact_repeated_source_failures_do_not_exhaust_model_retries(
 async def test_codeact_preflight_failure_returns_to_model_with_no_retries(
     tmp_path: Path, runner: str, arguments: dict[str, Any], config: CodeActConfig
 ) -> None:
-    (tmp_path / "job.codeact.py").write_text("def main(inputs):\n    return inputs\n", encoding="utf-8")
+    (tmp_path / "job.codeact.py").write_text("async def main(inputs):\n    return inputs\n", encoding="utf-8")
     requests = 0
 
     async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:

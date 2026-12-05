@@ -329,14 +329,35 @@ async def test_remote_without_advertised_bridge_fails_early(tmp_path):
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process-group probe")
 async def test_abandoned_agent_descendant_stops(tmp_path):
-    code = "import subprocess,sys,time; subprocess.Popen([sys.executable,'-c',sys.argv[1]]); print('{}',flush=True); time.sleep(30)"
-    marker = tmp_path / "survived"
-    child = f"import time; from pathlib import Path; time.sleep(1); Path({str(marker)!r}).touch()"
-    transport = LocalStdioTransport(sys.executable, str(tmp_path), ("-c", code, child))
-    async with asyncio.timeout(6), transport.open() as channel:
-        assert await channel.receive() == {}
-    await asyncio.sleep(1.1)
-    assert not marker.exists()
+    import fcntl
+
+    code = (
+        "import signal,subprocess,sys; "
+        "child = subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]], "
+        "stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL); "
+        "sys.stdout.buffer.write(child.stdout.readline()); sys.stdout.buffer.flush(); signal.pause()"
+    )
+    child = (
+        "import fcntl,signal,sys; lock = open(sys.argv[1], 'rb'); "
+        "fcntl.flock(lock, fcntl.LOCK_EX); signal.alarm(20); print('{}', flush=True); signal.pause()"
+    )
+    lock_path = tmp_path / "descendant.lock"
+    lock_path.touch()
+    transport = LocalStdioTransport(sys.executable, str(tmp_path), ("-c", code, child, str(lock_path)))
+    with lock_path.open("rb") as lock:
+        async with asyncio.timeout(6), transport.open() as channel:
+            assert await channel.receive() == {}
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Signal delivery and the descendant releasing its descriptors are separate steps.
+        async with asyncio.timeout(5):
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    await asyncio.sleep(0.01)
+                else:
+                    break
 
 
 async def test_native_stdio_reads_past_command_observation_limit(tmp_path):

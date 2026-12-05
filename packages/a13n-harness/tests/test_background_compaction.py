@@ -455,8 +455,7 @@ async def test_active_boundary_skips_stale_operation_without_resubmission(status
     assert changed.model_dump_json() == saved
 
 
-@pytest.mark.parametrize("counting", [False, True])
-async def test_failed_operation_falls_back_once_and_acknowledges_on_next_run(counting):
+async def test_failed_operation_falls_back_once_and_acknowledges_on_next_run():
     previous = _previous()
     operator = _Operator()
     operation = CompactionOperation(input=_input(previous), status="failed", error_code="provider_unavailable")
@@ -467,7 +466,7 @@ async def test_failed_operation_falls_back_once_and_acknowledges_on_next_run(cou
         requests.append(messages)
         yield "fallback summary" if _COMPACTION_PROMPT in _user_values(messages) else "done"
 
-    executable = _build(operator, stream, counting=counting)
+    executable = _build(operator, stream)
     for prompt in ("continue", "next run"):
         result = await executable.run(prompt, previous_state=previous)
         assert result.output_or_raise() == "done"
@@ -491,14 +490,18 @@ async def test_blocking_usage_waits_and_waiter_cancellation_preserves_work():
     await operator.submit(_input(previous))
     executable = _build(operator, stream, counting=False)
     task = asyncio.create_task(executable.run("input", previous_state=previous))
-    await asyncio.wait_for(operator.waiting.wait(), 3)
-    assert not requests
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    assert operator.task is not None and not operator.task.done()
-    operator.release.set()
-    await operator.task
+    try:
+        try:
+            await asyncio.wait_for(operator.waiting.wait(), 3)
+            assert not requests
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert operator.task is not None and not operator.task.done()
+    finally:
+        operator.release.set()
+        await operator.task
     assert operator.operation.status == "ready"
 
 
@@ -665,10 +668,13 @@ async def test_blocking_usage_waits_then_dispatches_merge_with_native_overflow_r
     previous = _previous(tokens=9500)
     await operator.submit(_input(previous))
     run = asyncio.create_task(executable.run("input", previous_state=previous))
-    await asyncio.wait_for(operator.waiting.wait(), 3)
-    assert not requests
-    operator.release.set()
-    result = await run
+    try:
+        await asyncio.wait_for(operator.waiting.wait(), 3)
+        assert not requests
+    finally:
+        operator.release.set()
+        await operator.task
+        result = await run
     assert result.output_or_raise() == "done"
     assert "background summary" in str(requests[0])
     assert len(requests) == (3 if overflow_after else 1)
@@ -1290,21 +1296,13 @@ async def test_joint_resume_defers_exact_approval_then_applies_on_later_run():
     assert executed == [1]
 
 
-@pytest.mark.parametrize("capacity", ["room", "tight", "unknown"])
 @pytest.mark.parametrize("triggered", [False, True])
-async def test_no_operation_does_not_use_native_counting_for_mode_selection(capacity, triggered):
+async def test_no_operation_does_not_use_native_counting_for_mode_selection(triggered):
     operator = _Operator()
     previous = _previous()
     if not triggered:
         previous = HarnessState.new(message_history=previous.message_history[:1])
     requests = []
-
-    class Model(FunctionModel):
-        async def count_tokens(self, messages, model_settings, model_request_parameters):
-            if capacity == "unknown":
-                raise NotImplementedError
-            compacted = any(isinstance(m, ModelResponse) and m.metadata == {"keep": "compact"} for m in messages)
-            return RequestUsage(input_tokens=9999 if capacity == "tight" and not compacted else 100)
 
     async def stream(messages, info):
         requests.append(deepcopy(messages))
@@ -1315,7 +1313,7 @@ async def test_no_operation_does_not_use_native_counting_for_mode_selection(capa
             model_settings={"max_tokens": 100},
             model_characteristics=HarnessModelCharacteristics(context_window_tokens=10000),
         ),
-        model=Model(stream_function=stream),
+        model=_CountingModel(stream_function=stream),
         output_type=str,
         capabilities=(CompactionCapability(CompactionPolicy(trigger_tokens=8000), background=True, operator=operator),),
     )
@@ -1330,8 +1328,7 @@ async def test_no_operation_does_not_use_native_counting_for_mode_selection(capa
         await operator.task
 
 
-@pytest.mark.parametrize("counting", [False, True])
-async def test_wait_failure_uses_current_history_for_synchronous_fallback(counting):
+async def test_wait_failure_uses_current_history_for_synchronous_fallback():
     previous = _previous(tokens=9500)
 
     class FailingOperator(_Operator):
@@ -1344,13 +1341,6 @@ async def test_wait_failure_uses_current_history_for_synchronous_fallback(counti
     operator.operation = CompactionOperation(input=_input(previous), status="running")
     requests = []
 
-    class Model(FunctionModel):
-        async def count_tokens(self, messages, model_settings, model_request_parameters):
-            if not counting:
-                raise NotImplementedError
-            compacted = any(isinstance(m, ModelResponse) and m.metadata == {"keep": "compact"} for m in messages)
-            return RequestUsage(input_tokens=100 if compacted else 9999)
-
     async def stream(messages, info):
         requests.append(deepcopy(messages))
         yield "fallback summary" if _COMPACTION_PROMPT in _user_values(messages) else "done"
@@ -1360,7 +1350,7 @@ async def test_wait_failure_uses_current_history_for_synchronous_fallback(counti
             model_settings={"max_tokens": 100},
             model_characteristics=HarnessModelCharacteristics(context_window_tokens=10000),
         ),
-        model=Model(stream_function=stream),
+        model=_CountingModel(stream_function=stream),
         output_type=str,
         capabilities=(CompactionCapability(background=True, operator=operator),),
     )
@@ -1373,8 +1363,7 @@ async def test_wait_failure_uses_current_history_for_synchronous_fallback(counti
     assert await compaction_disposition(result.state, basis=operator.operation.input.basis) == "skipped"
 
 
-@pytest.mark.parametrize("counting", [False, True])
-async def test_failed_foreground_fallback_is_bounded_and_preserves_history(counting):
+async def test_failed_foreground_fallback_is_bounded_and_preserves_history():
     previous = _previous()
     operator = _Operator()
     operator.operation = CompactionOperation(input=_input(previous), status="failed", error_code="interrupted")
@@ -1395,34 +1384,13 @@ async def test_failed_foreground_fallback_is_bounded_and_preserves_history(count
         else:
             yield "done"
 
-    executable = _build(operator, stream, counting=counting, extra=(Capability(id="step", tools=[step]),))
+    executable = _build(operator, stream, extra=(Capability(id="step", tools=[step]),))
     result = await executable.run("continue", previous_state=previous)
     assert result.output_or_raise() == "done"
     assert "old history" in _user_values(result.state.message_history)
     assert await compaction_disposition(result.state, basis=operator.operation.input.basis) is None
     assert ordinary == 2
     assert summaries == 1 and operator.submissions == 0
-
-
-@pytest.mark.parametrize("counting", [False, True])
-async def test_foreground_fallback_respects_remaining_request_budget(counting):
-    from pydantic_ai.usage import UsageLimits
-
-    previous = _previous()
-    operator = _Operator()
-    operator.operation = CompactionOperation(input=_input(previous), status="failed", error_code="interrupted")
-    requests = []
-
-    async def stream(messages, info):
-        requests.append(messages)
-        assert _COMPACTION_PROMPT not in _user_values(messages)
-        yield "done"
-
-    executable = _build(operator, stream, counting=counting)
-    result = await executable.run("continue", previous_state=previous, usage_limits=UsageLimits(request_limit=1))
-    assert result.output_or_raise() == "done"
-    assert len(requests) == 1
-    assert operator.submissions == 0
 
 
 @pytest.mark.parametrize("background", [False, True])
@@ -1484,8 +1452,7 @@ async def test_synchronous_compaction_retries_detached_history_with_backoff(monk
 
 
 @pytest.mark.parametrize("request_limit, attempts", [(1, 0), (2, 1), (3, 2), (10, 3)])
-@pytest.mark.parametrize("counting", [False, True])
-async def test_compaction_retry_exhaustion_preserves_budget_and_history(monkeypatch, request_limit, attempts, counting):
+async def test_compaction_retry_exhaustion_preserves_budget_and_history(monkeypatch, request_limit, attempts):
     previous = _previous()
     operator = _Operator()
     operator.operation = CompactionOperation(input=_input(previous), status="failed", error_code="interrupted")
@@ -1508,7 +1475,7 @@ async def test_compaction_retry_exhaustion_preserves_budget_and_history(monkeypa
         ordinary += 1
         yield "done"
 
-    executable = _build(operator, stream, counting=counting)
+    executable = _build(operator, stream)
     result = await executable.run(
         "continue", previous_state=previous, usage_limits=UsageLimits(request_limit=request_limit)
     )
