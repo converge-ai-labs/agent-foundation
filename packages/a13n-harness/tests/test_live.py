@@ -742,12 +742,23 @@ class _PauseAtStart(AbstractCapability[AgentContext]):
             await self.resume.wait()
 
 
-async def test_live_active_export_does_not_consume_usage_limit_failure() -> None:
+async def test_live_active_export_does_not_consume_usage_limit_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     pause = _PauseAtStart()
     executable = HarnessBuilder().build(
         AgentDefinition(output_type=str, agent=AgentSpec(), capabilities=(_FixedCostCapability(), pause))
     )
     model = _Model()
+    response_handled = asyncio.Event()
+    events = model.connection._events
+
+    async def observe_events():
+        async for event in events():
+            yield event
+            # The frame pump has finished this event when it asks for the next one.
+            if isinstance(event, ResponseDone):
+                response_handled.set()
+
+    monkeypatch.setattr(model.connection, "_events", observe_events)
     async with (
         asyncio.timeout(5),
         executable.live(model=model, usage_limits=UsageLimits(cost_limit=Decimal("0.1"))) as live,
@@ -757,9 +768,9 @@ async def test_live_active_export_does_not_consume_usage_limit_failure() -> None
         await model.connection.events.put(SessionUsage(RequestUsage(input_tokens=3, output_tokens=2)))
         await model.connection.events.put(ResponseDone())
         await pause.waiting.wait()
-        while live.native_usage.requests < 1:
-            await asyncio.sleep(0)
+        await response_handled.wait()
         try:
+            assert live.native_usage.requests == 1
             assert live.usage.requests == 0
             first = await live.export_state()
             second = await live.export_state()
@@ -1127,16 +1138,21 @@ async def test_multimodal_turn_recalls_joined_text_before_sending_images() -> No
         await collector
 
 
-async def test_late_spoken_recall_is_silent_at_the_next_turn_boundary() -> None:
+async def test_late_spoken_recall_is_silent_at_the_next_turn_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
+    from a13n_harness.live import _LiveCapability
+
     store = FakeRecordStore(["winter juniper"])
-    started, release = asyncio.Event(), asyncio.Event()
+    started, release, retrieved = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    retrieve = _LiveCapability.retrieve
 
-    async def delay(operation: str) -> None:
-        if operation == "search":
-            started.set()
-            await release.wait()
+    async def gated_retrieve(self, text):
+        started.set()
+        await release.wait()
+        projection = await retrieve(self, text)
+        retrieved.set()
+        return projection
 
-    store.before = delay
+    monkeypatch.setattr(_LiveCapability, "retrieve", gated_retrieve)
     agent = HarnessBuilder().build(
         AgentDefinition(
             output_type=str,
@@ -1165,8 +1181,7 @@ async def test_late_spoken_recall_is_silent_at_the_next_turn_boundary() -> None:
         await started.wait()
         await turns.get()
         release.set()
-        while not store.searches:
-            await asyncio.sleep(0)
+        await retrieved.wait()
         assert model.connection.sent.empty()
         await model.connection.events.put(OutputTranscript("Second reply", is_final=True))
         await model.connection.events.put(ResponseDone())

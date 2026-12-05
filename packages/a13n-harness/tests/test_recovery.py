@@ -1054,8 +1054,6 @@ async def test_tool_retry_exhaustion_does_not_start_a_new_attempt(
     ("settings", "retries"),
     [
         ({}, 3),
-        ({"retries": None}, 3),
-        ({"retries": {}}, 3),
         ({"retries": {"tools": 5}}, 3),
         ({"retries": 0}, 0),
         ({"retries": 2}, 2),

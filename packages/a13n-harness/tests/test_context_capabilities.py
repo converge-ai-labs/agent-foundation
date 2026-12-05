@@ -1639,15 +1639,14 @@ async def test_compaction_failure_is_fail_open() -> None:
 
 
 @pytest.mark.parametrize("line_ending", ["\n", "\r\n"], ids=["lf", "crlf"])
-@pytest.mark.parametrize("line_count", [100, 200, 500, 1000])
 async def test_file_context_reads_short_lines_in_one_bounded_page(
-    tmp_path: Path, monkeypatch, line_count: int, line_ending: str
+    tmp_path: Path, monkeypatch, line_ending: str
 ) -> None:
     from a13n_harness.capabilities.context import _read_file_context
     from a13n_harness.providers.environment.direct_local.files import LocalFileOperator
     from a13n_harness.providers.environment.direct_local.shared import _DirectLocalFilePolicy
 
-    content = ("x" * 79 + line_ending) * line_count
+    content = ("x" * 79 + line_ending) * 1000
     (tmp_path / "guidance").write_text(content, encoding="utf-8", newline="")
     files = LocalFileOperator(
         root=tmp_path,

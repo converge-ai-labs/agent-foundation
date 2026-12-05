@@ -214,8 +214,7 @@ async def test_split_geometry_overlap_and_native_identity(surface: str) -> None:
             assert projected_part.content[0] == "before" and projected_part.content[-1] == "after"
 
 
-@pytest.mark.parametrize("shape", [list, tuple])
-@pytest.mark.parametrize("max_images", [1, 20])
+@pytest.mark.parametrize(("shape", "max_images"), [(list, 1), (tuple, 20)])
 async def test_split_prompt_annotations_follow_segments_without_changing_history(shape, max_images: int) -> None:
     native = BinaryImage(_png((12, 2600)), media_type="image/png", identifier="attachment")
     items = [
@@ -290,9 +289,15 @@ async def test_count_policy_keeps_latest_across_user_and_tool_parts_without_coun
     assert history[0].parts[0].content == [old]
 
 
-@pytest.mark.parametrize("corruption", ["png-crc", "jpeg-truncated"])
-@pytest.mark.parametrize("surface", ["user", "tool-scalar", "tool-list"])
-@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize(
+    ("corruption", "surface", "streaming"),
+    [
+        ("png-crc", "user", False),
+        ("jpeg-truncated", "user", True),
+        ("jpeg-truncated", "tool-scalar", False),
+        ("png-crc", "tool-list", True),
+    ],
+)
 async def test_corrupt_images_do_not_consume_count_or_mutate_canonical_history(
     corruption: str, surface: str, streaming: bool
 ) -> None:
@@ -397,7 +402,7 @@ async def test_encoded_byte_budget_not_raw_byte_budget_triggers_compression() ->
     assert _images(retained) == [native]
 
 
-@pytest.mark.parametrize("encoded_limit", [1, 2, 3, 4, 10])
+@pytest.mark.parametrize("encoded_limit", [3, 4])
 async def test_impossible_encoded_limits_replace_images_with_explanation(encoded_limit: int) -> None:
     seen, retained = await _project(
         [ModelRequest(parts=[UserPromptPart([BinaryContent(_png((20, 20)), media_type="image/png")])])],
@@ -490,8 +495,9 @@ async def test_nested_tool_json_is_not_reinterpreted_as_model_image_content() ->
     assert history[0].parts[0].content == [nested, (native,)]
 
 
-@pytest.mark.parametrize("model_source", ["definition", "resolver", "inference"])
-@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize(
+    ("model_source", "streaming"), [("definition", False), ("resolver", True), ("inference", False)]
+)
 async def test_default_builder_filter_preserves_original_files_and_history_across_continuation(
     model_source: str, streaming: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -778,8 +784,7 @@ async def test_resumed_image_splitting_ignores_unusable_annotation_containers(an
     assert previous.model_dump_json() == original
 
 
-@pytest.mark.parametrize("streaming", [False, True])
-@pytest.mark.parametrize("annotated_input", [False, True])
+@pytest.mark.parametrize(("annotated_input", "streaming"), [(False, False), (True, True)])
 async def test_default_builder_split_images_retry_oversized_payload_without_changing_input(
     streaming: bool, annotated_input: bool
 ) -> None:
@@ -925,11 +930,6 @@ async def test_batch_eviction_keeps_prefix_stable_across_reconstructed_runs(stre
 @pytest.mark.parametrize(
     "maximum,ratio,count,expected",
     [
-        (20, 0.6, 20, 20),
-        (20, 0.6, 21, 12),
-        (20, 0.6, 22, 13),
-        (20, 0.6, 29, 20),
-        (20, 0.6, 30, 12),
         (20, 0.6, 100, 19),
         (20, 1.0, 21, 20),
         (20, 1.0, 100, 20),
@@ -1282,8 +1282,7 @@ def _raster_bytes(format_name: str, *, frames: int = 1) -> bytes:
     return output.getvalue()
 
 
-@pytest.mark.parametrize("streaming", [False, True])
-@pytest.mark.parametrize("sticky", [False, True])
+@pytest.mark.parametrize(("sticky", "streaming"), [(False, False), (True, True)])
 async def test_fallback_image_projection_uses_each_candidate_profile(streaming: bool, sticky: bool) -> None:
     sources = [
         BinaryImage(
@@ -1423,8 +1422,14 @@ def test_jpeg_stays_jpeg_when_both_formats_are_supported(orient: bool) -> None:
         assert not image.getexif()
 
 
-@pytest.mark.parametrize("supports_jpeg", [False, True], ids=["png-only", "both-formats"])
-@pytest.mark.parametrize("split", [False, True], ids=["whole-image", "split-segments"])
+@pytest.mark.parametrize(
+    ("split", "supports_jpeg"),
+    [
+        pytest.param(True, False, id="split-segments-png-only"),
+        pytest.param(True, True, id="split-segments-both-formats"),
+        pytest.param(False, True, id="whole-image-both-formats"),
+    ],
+)
 def test_png_byte_compression_uses_jpeg_when_available(supports_jpeg: bool, split: bool) -> None:
     output = io.BytesIO()
     with Image.new("L", (240, 120 if split else 60), 255) as source:

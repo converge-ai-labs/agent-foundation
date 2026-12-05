@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from copy import deepcopy
 from decimal import Decimal
 from importlib.resources import files
 
@@ -131,14 +130,27 @@ async def test_upstream_standard_prices_win_but_official_tiers_refresh_and_host_
     [("network", False), ("schema", True), ("pricing", True), ("duplicate", False), ("size", True)],
 )
 async def test_fail_open_keeps_whole_snapshot(failure, published):
+    value = {
+        "schema_version": 2,
+        "models": {
+            "test:catalog": {
+                "characteristics": {"capabilities": [], "context_window_tokens": 8192},
+                "source_url": "https://example.com/model",
+                "pricing": {
+                    "source": "harness_overlay",
+                    "source_revision": "fixture",
+                    "rules": [{"rule_id": "standard", "prices": [{"price_key": "input_mtok", "price": 1}]}],
+                },
+            }
+        },
+    }
     if published:
-        _official_data.publish_official_data(_official_data.parse_official_data(payload()))
+        _official_data.publish_official_data(_official_data.parse_official_data(payload(value)))
     before = _official_data.current_official_data()
-    value = deepcopy(document())
     if failure == "schema":
         value["schema_version"] = 1
     elif failure == "pricing":
-        value["models"]["openai:gpt-5.5"]["pricing"]["rules"] = []
+        value["models"]["test:catalog"]["pricing"]["rules"] = []
     calls = 0
 
     async def fetch():

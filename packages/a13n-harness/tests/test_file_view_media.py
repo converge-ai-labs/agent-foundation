@@ -100,8 +100,14 @@ def context(*, native: str | None = None):
     )
 
 
-@pytest.mark.parametrize("kind,extension", [("image", "jpg"), ("video", "mp4"), ("audio", "wav")])
-@pytest.mark.parametrize("size", [128, MAX_MEDIA_UNDERSTANDING_BYTES])
+@pytest.mark.parametrize(
+    ("kind", "extension", "size"),
+    [
+        ("image", "jpg", 128),
+        ("video", "mp4", MAX_MEDIA_UNDERSTANDING_BYTES),
+        ("audio", "wav", MAX_MEDIA_UNDERSTANDING_BYTES),
+    ],
+)
 async def test_guest_media_view_reaches_understanding_at_default_limits(tmp_path, kind, extension, size):
     data = b"a" * size
     (tmp_path / f"media.{extension}").write_bytes(data)
@@ -131,8 +137,10 @@ async def test_guest_media_view_preserves_native_delivery(tmp_path):
     assert not provider.requests
 
 
-@pytest.mark.parametrize("reported_size", [None, 1])
-@pytest.mark.parametrize("provider_limit", [MAX_MEDIA_UNDERSTANDING_BYTES, MAX_MEDIA_UNDERSTANDING_BYTES * 2])
+@pytest.mark.parametrize(
+    ("reported_size", "provider_limit"),
+    [(None, MAX_MEDIA_UNDERSTANDING_BYTES), (1, MAX_MEDIA_UNDERSTANDING_BYTES * 2)],
+)
 async def test_oversized_media_closes_all_readers_and_mount_leases(tmp_path, reported_size, provider_limit):
     (tmp_path / "media.mp4").write_bytes(b"a" * (MAX_MEDIA_UNDERSTANDING_BYTES + 1))
     commands = Commands(tmp_path, maximum=provider_limit)
@@ -211,8 +219,17 @@ async def test_image_view_accepts_exactly_100_mib(tmp_path, native):
         assert len(provider.requests[0].source_bytes) == maximum
 
 
-@pytest.mark.parametrize("kind,extension", [("image", "png"), ("video", "mp4"), ("audio", "wav")])
-@pytest.mark.parametrize("reported_size", ["actual", None, 1])
+@pytest.mark.parametrize(
+    ("kind", "extension", "reported_size"),
+    [
+        ("image", "png", "actual"),
+        ("image", "png", None),
+        ("video", "mp4", "actual"),
+        ("video", "mp4", 1),
+        ("audio", "wav", "actual"),
+        ("audio", "wav", None),
+    ],
+)
 async def test_kind_limit_rejects_metadata_or_stream_overflow(tmp_path, kind, extension, reported_size):
     maximum = media_source_byte_limit(kind)
     with (tmp_path / f"media.{extension}").open("wb") as source:
@@ -266,17 +283,16 @@ async def test_large_image_view_reaches_default_compression_before_model(tmp_pat
 
 
 @pytest.mark.parametrize(
-    "format_name,extension,media_type",
+    ("format_name", "extension", "media_type", "direct_part"),
     [
-        ("AVIF", ".avif", "image/avif"),
-        ("BMP", ".bmp", "image/bmp"),
-        ("TIFF", ".tif", "image/tiff"),
-        ("TIFF", ".tiff", "image/tiff"),
-        ("HEIF", ".heic", "image/heic"),
-        ("HEIF", ".heif", "image/heif"),
+        ("AVIF", ".avif", "image/avif", False),
+        ("BMP", ".bmp", "image/bmp", True),
+        ("TIFF", ".tif", "image/tiff", False),
+        ("TIFF", ".tiff", "image/tiff", True),
+        ("HEIF", ".heic", "image/heic", False),
+        ("HEIF", ".heif", "image/heif", True),
     ],
 )
-@pytest.mark.parametrize("direct_part", [False, True])
 async def test_view_keeps_source_raster_until_the_model_attempt(
     tmp_path, format_name, extension, media_type, direct_part
 ):

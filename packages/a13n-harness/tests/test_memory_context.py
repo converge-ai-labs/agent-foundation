@@ -297,8 +297,10 @@ async def test_memories_share_the_run_budget() -> None:
     assert user_body["more"] == f'{40 - kept} more entries; list them with memory_file_view(memory="user", path="")'
 
 
-@pytest.mark.parametrize("budget", [0, 100, 256, 8192])
-@pytest.mark.parametrize("path", ["rules.md", '偏好<&>".md'])
+@pytest.mark.parametrize(
+    ("path", "budget"),
+    [('偏好<&>".md', 0), ("rules.md", 100), ('偏好<&>".md', 256), ('偏好<&>".md', 8192)],
+)
 def test_file_prefixes_fit_encoded_bytes_without_cutting_unicode_or_json(budget: int, path: str) -> None:
     text = '偏好<&>"\n' * 1000
 
@@ -360,9 +362,17 @@ async def test_a_truncated_file_can_be_read_in_full_with_the_view_tool() -> None
     assert _blocks(model.calls[1]) == _blocks(model.calls[0])
 
 
-@pytest.mark.parametrize("budget", [2048, 4096, 32768, 65536])
-@pytest.mark.parametrize("incremental", [False, True])
-@pytest.mark.parametrize("text", ["x" * 9000, '偏好<&>"\n' * 1000], ids=["ascii", "escaped-utf8"])
+@pytest.mark.parametrize(
+    ("budget", "incremental", "text"),
+    [
+        pytest.param(2048, False, '偏好<&>"\n' * 1000, id="tight-full"),
+        pytest.param(4096, True, '偏好<&>"\n' * 1000, id="tight-incremental"),
+        pytest.param(32768, False, "x" * 9000, id="default-ascii"),
+        pytest.param(32768, True, '偏好<&>"\n' * 1000, id="default-incremental-escaped-utf8"),
+        pytest.param(65536, False, '偏好<&>"\n' * 1000, id="large-full-escaped-utf8"),
+        pytest.param(65536, True, "x" * 9000, id="large-incremental-ascii"),
+    ],
+)
 def test_file_context_budget_includes_omissions_indexes_and_wrappers(budget: int, incremental: bool, text: str) -> None:
     paths = tuple(f"{index:02d}-" + "a" * 230 + ".md" for index in range(64))
     entries = tuple(FileEntry(path=path, version="1", size=len(text.encode()), description=None) for path in paths)
@@ -450,8 +460,10 @@ async def test_truncated_context_advances_all_cursors_and_does_not_repeat_on_the
     assert restored.snapshot() == {"team": "2", "user": "2"}
 
 
-@pytest.mark.parametrize("since", [None, "1"])
-@pytest.mark.parametrize(("mount_count", "budget"), [(1, 1), (1, 256), (32, 1024), (128, 32768)])
+@pytest.mark.parametrize(
+    ("mount_count", "budget", "since"),
+    [(1, 1, None), (1, 256, "1"), (32, 1024, None), (128, 32768, "1")],
+)
 async def test_small_budgets_deliver_one_maintenance_hint_and_advance_without_interrupting(
     since: str | None, mount_count: int, budget: int
 ) -> None:

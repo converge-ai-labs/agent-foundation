@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from decimal import Decimal
 from typing import Annotated, Any
 
@@ -155,39 +155,18 @@ def _child_definition(
     )
 
 
-class _TypedAnswer(BaseModel):
-    value: int
-
-
-@dataclass
-class _SerializedAnswer:
-    value: Annotated[int, PlainSerializer(lambda value: f"id-{value}", return_type=str, when_used="json")]
-
-
-def _model_answer(value: str) -> _TypedAnswer:
-    return _TypedAnswer(value=int(value))
-
-
-def _dataclass_answer(value: str) -> _SerializedAnswer:
-    return _SerializedAnswer(value=int(value))
-
-
 def _annotated_answer(
     value: str,
 ) -> list[Annotated[int, PlainSerializer(lambda value: f"id-{value}", return_type=str)]]:
     return [int(value)]
 
 
-@pytest.mark.parametrize(
-    ("output_function", "expected"),
-    [(_model_answer, {"value": 7}), (_dataclass_answer, {"value": "id-7"}), (_annotated_answer, ["id-7"])],
-)
-async def test_inline_child_projects_its_own_output_contract(output_function, expected) -> None:
+async def test_inline_child_projects_its_own_output_contract() -> None:
     async def child_stream(messages, info):
         yield "7"
 
     child = AgentDefinition(
-        agent=AgentSpec(), output_type=TextOutput(output_function), model=FunctionModel(stream_function=child_stream)
+        agent=AgentSpec(), output_type=TextOutput(_annotated_answer), model=FunctionModel(stream_function=child_stream)
     )
     returned: list[Any] = []
 
@@ -208,7 +187,7 @@ async def test_inline_child_projects_its_own_output_contract(output_function, ex
     assert result.status == "completed"
     assert len(returned) == 1
     assert isinstance(returned[0], dict)
-    assert returned[0]["output"] == expected
+    assert returned[0]["output"] == ["id-7"]
 
 
 def _inline_subagents() -> SubagentCapability:

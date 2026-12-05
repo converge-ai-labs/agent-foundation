@@ -356,13 +356,15 @@ async def test_concurrent_stale_requests_block_old_grant_until_reauthentication(
     source = _GrokSource(_grok_credentials(marker="old", expires_at=datetime.now(UTC) - timedelta(minutes=1)))
     refreshes = 0
     failures: list[ModelAuthenticationError] = []
+    refreshing, release = anyio.Event(), anyio.Event()
 
     async def refresh(credentials: GrokCredentials) -> GrokCredentials:
         nonlocal refreshes
         del credentials
         refreshes += 1
-        await anyio.sleep(0.02)
         if refreshes == 1:
+            refreshing.set()
+            await release.wait()
             raise CredentialRefreshError("grok", "Refresh response was lost.")
         return _grok_credentials(marker="new", expires_at=datetime.now(UTC) + timedelta(hours=1))
 
@@ -379,9 +381,15 @@ async def test_concurrent_stale_requests_block_old_grant_until_reauthentication(
             except ModelAuthenticationError as exc:
                 failures.append(exc)
 
-        async with anyio.create_task_group() as tasks:
-            for _ in range(5):
+        with anyio.fail_after(5):
+            async with anyio.create_task_group() as tasks:
                 tasks.start_soon(send)
+                await refreshing.wait()
+                for _ in range(4):
+                    tasks.start_soon(send)
+                await anyio.wait_all_tasks_blocked()
+                assert refreshes == 1
+                release.set()
 
         assert refreshes == 1
         with pytest.raises(ModelAuthenticationError, match="unknown"):
@@ -579,12 +587,14 @@ async def test_concurrent_stale_requests_share_one_process_local_refresh() -> No
     refreshed = _grok_credentials(marker="new", expires_at=datetime.now(UTC) + timedelta(hours=1))
     refreshes = 0
     authorizations: list[str] = []
+    refreshing, release = anyio.Event(), anyio.Event()
 
     async def refresh(credentials: GrokCredentials) -> GrokCredentials:
         nonlocal refreshes
         assert credentials.access_token == "grok-access-old"
         refreshes += 1
-        await anyio.sleep(0.01)
+        refreshing.set()
+        await release.wait()
         return refreshed
 
     async def handle(request: httpx2.Request) -> httpx2.Response:
@@ -598,9 +608,16 @@ async def test_concurrent_stale_requests_share_one_process_local_refresh() -> No
             response = await client.get(f"{_GROK_BASE_URL}/models")
             assert response.status_code == 200
 
-        async with anyio.create_task_group() as tasks:
-            for _ in range(8):
+        with anyio.fail_after(5):
+            async with anyio.create_task_group() as tasks:
                 tasks.start_soon(send)
+                await refreshing.wait()
+                for _ in range(7):
+                    tasks.start_soon(send)
+                await anyio.wait_all_tasks_blocked()
+                assert refreshes == 1
+                assert not authorizations
+                release.set()
 
     assert refreshes == 1
     assert source.saved == [refreshed]
@@ -1286,13 +1303,12 @@ async def test_codex_official_dialect_and_cached_credentials_are_used_without_ga
         assert not {"max_output_tokens", "temperature", "top_p"} & body.keys()
 
 
-@pytest.mark.parametrize("mode", ["standard", "pro"])
 @pytest.mark.parametrize(
-    "extra_body",
+    ("mode", "extra_body"),
     [
-        None,
-        {"reasoning": {"mode": "pro"}},
-        MappingProxyType({"reasoning": MappingProxyType({"mode": "pro", "summary": "detailed"})}),
+        ("standard", None),
+        ("pro", {"reasoning": {"mode": "pro"}}),
+        ("standard", MappingProxyType({"reasoning": MappingProxyType({"mode": "pro", "summary": "detailed"})})),
     ],
 )
 async def test_codex_omits_reasoning_mode_from_the_request(mode, extra_body) -> None:

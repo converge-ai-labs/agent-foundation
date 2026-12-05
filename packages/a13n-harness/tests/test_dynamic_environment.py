@@ -82,7 +82,7 @@ from a13n_harness.toolsets._scoped_files import ScopedFileAccess
 from a13n_harness.toolsets.files import FileToolset
 from a13n_harness.toolsets.process_manager import _fit_stream_prefixes
 from a13n_harness.toolsets.shell import ShellToolset
-from a13n_harness.usage import ModelUsageRecord, ProviderUsageRecord
+from a13n_harness.usage import ModelUsageRecord, ProviderUsageRecord, RunUsageLedger
 from pydantic_ai import BinaryContent, TextContent
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.capabilities import Capability
@@ -213,6 +213,7 @@ def _local_mount(
                     else ()
                 ),
                 allowed_executables=(frozenset({_PROCESS_EXECUTABLE}) if process_output else frozenset()),
+                terminate_grace_seconds=0.2,
             ),
             environment_id=environment_id,
         ),
@@ -702,18 +703,29 @@ async def test_immediate_shell_steer_keeps_runtime_owned_execution(tmp_path: Pat
 
 @requires_posix_process_groups
 async def test_process_shell_waits_for_detached_sequential_execution(tmp_path: Path, monkeypatch):
-    import asyncio
-
     from a13n_harness._tool_execution import TOOL_EXECUTION_METADATA_KEY
     from a13n_harness.capabilities.tool_execution import ToolExecutionCapability
-    from a13n_harness.tool_execution import ToolExecutionConfig, ToolExecutionRuntime
+    from a13n_harness.tool_execution import ToolExecutionConfig, ToolExecutionRuntime, _ExecutionSlot, current_execution
     from a13n_harness.toolsets.process_manager import _ProcessController
     from pydantic_ai import Tool
     from pydantic_ai.capabilities import Capability
+    from pydantic_ai.tool_manager import ToolManager
 
-    entered, finish, shell_requested = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    entered, finish, shell_waiting = asyncio.Event(), asyncio.Event(), asyncio.Event()
     starts = []
+    slots = {}
+    original_wait = _ExecutionSlot.wait
     original = _ProcessController._admit
+
+    async def observe_wait(self):
+        execution = current_execution()
+        if execution is not None:
+            slots[execution.tool_name] = self
+            if execution.tool_name == "shell_exec":
+                shell_waiting.set()
+        await original_wait(self)
+
+    monkeypatch.setattr(_ExecutionSlot, "wait", observe_wait)
 
     async def observe(self, *args, **kwargs):
         starts.append("shell")
@@ -732,7 +744,6 @@ async def test_process_shell_waits_for_detached_sequential_execution(tmp_path: P
         if not returned:
             yield {0: DeltaToolCall(name="serial", json_args="{}", tool_call_id="serial")}
         elif len(returned) == 1:
-            shell_requested.set()
             yield {
                 0: DeltaToolCall(
                     name="shell_exec", json_args=json.dumps({"command": "printf done"}), tool_call_id="shell"
@@ -749,33 +760,37 @@ async def test_process_shell_waits_for_detached_sequential_execution(tmp_path: P
         capabilities=(
             DynamicEnvironmentCapability(_configuration()),
             ToolExecutionCapability(ToolExecutionConfig(mode="auto", foreground_wait_seconds=0)),
-            Capability(tools=[Tool(serial, sequential=True, metadata={TOOL_EXECUTION_METADATA_KEY: "owned"})]),
+            Capability(tools=[Tool(serial, metadata={TOOL_EXECUTION_METADATA_KEY: "owned"})]),
         ),
     )
-    async with executable.stream(
-        "start",
-        bindings=RunBindings.embedded(
-            environment=_local_binding(tmp_path, process_output=True), tool_execution=runtime
-        ),
-    ) as stream:
+    with ToolManager.parallel_execution_mode("sequential"):
+        async with executable.stream(
+            "start",
+            bindings=RunBindings.embedded(
+                environment=_local_binding(tmp_path, process_output=True), tool_execution=runtime
+            ),
+        ) as stream:
 
-        async def consume():
-            return [event async for event in stream]
+            async def consume():
+                return [event async for event in stream]
 
-        consumer = asyncio.create_task(consume())
-        await entered.wait()
-        await shell_requested.wait()
-        # Let native dispatch reach the actual execution barrier before releasing it.
-        for _ in range(10):
-            await asyncio.sleep(0)
-        assert starts == []
-        finish.set()
-        await consumer
-        assert stream.result.output_or_raise() == "done"
-        records = await runtime.summarize(stream.thread_id)
-        assert {record.tool_name for record in records} == {"serial", "shell_exec"}
-        shell_record = next(record for record in records if record.tool_name == "shell_exec")
-        await runtime.wait(stream.thread_id, shell_record.execution_id)
+            consumer = asyncio.create_task(consume())
+            try:
+                async with asyncio.timeout(10):
+                    await entered.wait()
+                    await shell_waiting.wait()
+                serial_slot, shell_slot = slots["serial"], slots["shell_exec"]
+                assert shell_slot.predecessors == (serial_slot.done,)
+                assert not serial_slot.done.done()
+                assert starts == []
+            finally:
+                finish.set()
+                await consumer
+            assert stream.result.output_or_raise() == "done"
+            records = await runtime.summarize(stream.thread_id)
+            assert {record.tool_name for record in records} == {"serial", "shell_exec"}
+            shell_record = next(record for record in records if record.tool_name == "shell_exec")
+            await runtime.wait(stream.thread_id, shell_record.execution_id)
     assert starts == ["serial-finished", "shell"]
     await runtime.close()
 
@@ -1843,8 +1858,17 @@ async def test_explicit_file_offsets_survive_inner_model_recovery_attempts(tmp_p
     assert result.usage.requests == 4
 
 
-@pytest.mark.parametrize("change", ["same_root", "replacement", "default", "denied"])
-@pytest.mark.parametrize("tool", ["view", pytest.param("shell_exec", marks=requires_posix_process_groups)])
+@pytest.mark.parametrize(
+    ("tool", "change"),
+    [
+        ("view", "same_root"),
+        ("view", "replacement"),
+        ("view", "default"),
+        ("view", "denied"),
+        pytest.param("shell_exec", "default", marks=requires_posix_process_groups),
+        pytest.param("shell_exec", "denied", marks=requires_posix_process_groups),
+    ],
+)
 async def test_managed_dispatch_selects_current_route_after_policy_wait(tmp_path: Path, change: str, tool: str) -> None:
     (tmp_path / "value.txt").write_text("value")
     aggregate = _local_binding(tmp_path, process_output=True)
@@ -2630,8 +2654,16 @@ async def test_terminal_waits_for_delayed_environment_change_adapter_drain(
 ) -> None:
     adapter_started = asyncio.Event()
     release_adapter = asyncio.Event()
-    mount_applied = asyncio.Event()
+    terminal_flushed = asyncio.Event()
     original_adapter = run_stream_module._emit_environment_change_events
+    original_flush = RunUsageLedger._flush
+
+    async def observe_flush(self, *, reason, trigger_record_id=None):
+        await original_flush(self, reason=reason, trigger_record_id=trigger_record_id)
+        if reason == "terminal":
+            terminal_flushed.set()
+
+    monkeypatch.setattr(RunUsageLedger, "_flush", observe_flush)
 
     async def delayed_adapter(context: Any, drain: Any) -> None:
         adapter_started.set()
@@ -2644,7 +2676,6 @@ async def test_terminal_waits_for_delayed_environment_change_adapter_drain(
     async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
         del messages, info
         await aggregate.mount("local", _local_mount(tmp_path), make_default=True)
-        mount_applied.set()
         yield "done"
 
     executable = HarnessBuilder().build(
@@ -2653,17 +2684,20 @@ async def test_terminal_waits_for_delayed_environment_change_adapter_drain(
         model=FunctionModel(stream_function=stream),
     )
 
-    async def collect() -> list[Any]:
-        async with executable.stream("start", bindings=RunBindings.embedded(environment=aggregate)) as run:
+    async with executable.stream("start", bindings=RunBindings.embedded(environment=aggregate)) as run:
+
+        async def collect() -> list[Any]:
             return [item async for item in run]
 
-    collect_task = asyncio.create_task(collect())
-    await adapter_started.wait()
-    await mount_applied.wait()
-    await asyncio.sleep(0)
-    assert not collect_task.done()
-    release_adapter.set()
-    items = await collect_task
+        collect_task = asyncio.create_task(collect())
+        try:
+            async with asyncio.timeout(5):
+                await adapter_started.wait()
+                await terminal_flushed.wait()
+            assert run._execution_task is not None and not run._execution_task.done()
+        finally:
+            release_adapter.set()
+            items = await collect_task
 
     change_events = _environment_change_events(items)
     assert len(change_events) == 1

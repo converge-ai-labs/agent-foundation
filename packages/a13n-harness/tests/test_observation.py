@@ -1014,6 +1014,8 @@ async def test_enriched_tracer_preserves_otel_scope_semantics_and_child_identity
 async def test_enrichment_is_task_local_and_child_metadata_wins_at_the_bound() -> None:
     provider, exporter, _, _ = _providers()
     tracer = HarnessInstrumentation(tracer_provider=provider).get_tracer("test-host")
+    parents = {1: asyncio.Event(), 2: asyncio.Event()}
+    children = {1: asyncio.Event(), 2: asyncio.Event()}
 
     async def branch(index):
         with tracer.start_as_current_span(
@@ -1023,14 +1025,18 @@ async def test_enrichment_is_task_local_and_child_metadata_wins_at_the_bound() -
                 **{f"a13n.observation.metadata.key_{key}": key for key in range(16)},
             },
         ):
-            await asyncio.sleep(0)
+            other = 3 - index
+            parents[index].set()
+            await parents[other].wait()
             with tracer.start_as_current_span(
                 f"child-{index}",
                 attributes={"a13n.observation.metadata.child": index},
             ):
-                await asyncio.sleep(0)
+                children[index].set()
+                await children[other].wait()
 
-    await asyncio.gather(branch(1), branch(2))
+    async with asyncio.timeout(5):
+        await asyncio.gather(branch(1), branch(2))
     for span in exporter.get_finished_spans():
         index = int(span.name[-1])
         assert span.attributes["langfuse.session.id"] == f"session-{index}"

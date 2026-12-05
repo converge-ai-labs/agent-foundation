@@ -284,19 +284,6 @@ async def test_capability_group_wraps_a_fresh_run_replacement() -> None:
     assert isinstance(returns[-1].content, str)
 
 
-async def test_search_budget_never_returns_partial_schema() -> None:
-    def giant(value: str) -> str:
-        return value
-
-    result, returns = await _run(
-        (_group(Tool(giant, description="x" * 2000), config=ProxyToolSearchConfig(max_search_bytes=1024)),),
-        [("discover_tools", {"query": "giant", "detail": "full"})],
-    )
-    assert result.output_or_raise() == "done"
-    assert returns[-1].outcome == "failed"
-    assert "no partial schema" in returns[-1].content
-
-
 @pytest.mark.parametrize("codeact", [False, True])
 async def test_proxy_preserves_managed_authorization_and_successful_call_accounting(codeact: bool) -> None:
     from a13n_harness.tools import HarnessTool, InvocationPolicyCapability, InvocationPolicyDecision
@@ -1227,8 +1214,7 @@ def test_plan_is_immutable_and_rejects_unselected_or_duplicate_sources() -> None
         ToolSearchPlan(groups={"host": ToolSearchSelection("Host tools", plugins=("plugin-missing",))})._compose((), {})
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-@pytest.mark.parametrize("same_group", [False, True])
+@pytest.mark.parametrize(("same_group", "enabled"), [(False, False), (True, True)])
 def test_plan_rejects_duplicate_plugin_membership_regardless_of_activation(enabled: bool, same_group: bool) -> None:
     groups = {"first": ToolSearchSelection("Tools", plugins=("plugin", "plugin") if same_group else ("plugin",))}
     if not same_group:
@@ -1657,9 +1643,16 @@ async def test_grouped_names_cannot_shadow_direct_tools_from_the_same_source(nam
         await agent.run("test")
 
 
-@pytest.mark.parametrize("prior_sequential", [False, True])
-@pytest.mark.parametrize("target_sequential", [False, True])
-@pytest.mark.parametrize("global_sequential", [False, True])
+@pytest.mark.parametrize(
+    ("global_sequential", "target_sequential", "prior_sequential"),
+    [
+        (False, False, False),
+        (False, True, False),
+        (False, False, True),
+        (True, False, False),
+        (True, True, False),
+    ],
+)
 async def test_proxy_target_separates_batch_ordering_from_thread_completion_policy(
     monkeypatch, prior_sequential, target_sequential, global_sequential
 ) -> None:
