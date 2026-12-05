@@ -16,6 +16,7 @@ from a13n_logging import get_logger
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
+from pydantic_ai.capabilities.model_fallback import ModelFallback
 from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.messages import ModelResponse
 from pydantic_ai.models import ModelRequestContext
@@ -799,7 +800,7 @@ class RunUsageLedger:
 
 @dataclass(init=False)
 class UsageCapability(AbstractCapability[AgentContext]):
-    """Install one run-local meter around the public Model boundary."""
+    """Install a run-local meter at each serving Model boundary."""
 
     id = USAGE_CAPABILITY_ID
 
@@ -814,7 +815,7 @@ class UsageCapability(AbstractCapability[AgentContext]):
     def get_ordering(self) -> CapabilityOrdering:
         from a13n_harness.models.capability import SelfHealingModelCapability
 
-        return CapabilityOrdering(position="innermost", wrapped_by=[SelfHealingModelCapability])
+        return CapabilityOrdering(position="innermost", wrapped_by=(ModelFallback, SelfHealingModelCapability))
 
     async def after_model_request(
         self, ctx: RunContext[Any], *, request_context: ModelRequestContext, response: ModelResponse
@@ -849,7 +850,7 @@ class _RunUsageCapability(UsageCapability):
             raise DefinitionError("Usage owner cannot cross runs.", code="capability_scope_invalid")
         return self
 
-    async def before_model_request(
+    async def prepare_model_request(
         self, ctx: RunContext[AgentContext], request_context: ModelRequestContext
     ) -> ModelRequestContext:
         from a13n_harness.metering import ModelUsageBinding, meter_request

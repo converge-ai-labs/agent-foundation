@@ -177,7 +177,7 @@ The adapter validates the actual Responses WebSocket endpoint through any suppli
 
 ### Automatic Request Affinity
 
-Every built Agent includes one mandatory final model-request Capability. Immediately before each upstream request, after effective settings and every earlier request hook have been applied, it copy-on-write adds eligible, enabled defaults from the active Thread:
+Every built Agent includes one mandatory final model-request Capability. It adds eligible, enabled defaults from the active Thread after model selection and settings preparation for each attempt, including fallback and sticky routing. Each attempt starts with its own settings; a default derived for one candidate does not carry over to another:
 
 ```text
 affinity_id = derive_model_affinity_id(AgentContext.thread_id)
@@ -431,7 +431,7 @@ Malformed current tool arguments, ordinary provider reasoning projection, and tr
 
 The default also applies to compaction's nested request through the same Agent. Independent native auxiliary Agents for tool review and media understanding inherit Run observation and usage accounting, not the primary Agent's Capability tree; this builder option does not install self-healing on those Agents.
 
-The Capability runs late in the native before-model-request chain, after ordinary model-selection hooks. After logical resolution and native model inference have selected the effective request Model, it copies the request context and wraps that Model exactly once in `SelfHealingModel`. This preserves the native resolver chain, covers concrete, run-resolved, and natively inferred Models uniformly, and leaves the original request context unchanged. An existing `SelfHealingModel` anywhere in the native `WrapperModel.wrapped` chain is reused without replacing its rules or removing outer profile and usage wrappers.
+After native selection, including `ModelFallback` routing, the Capability wraps each serving Model exactly once in `SelfHealingModel` for that attempt. This covers concrete, run-resolved, and natively inferred Models through the native resolver chain. An existing `SelfHealingModel` anywhere in the native `WrapperModel.wrapped` chain is reused without replacing its rules or removing outer profile and usage wrappers.
 
 `SelfHealingModelCapability` accepts an optional sequence of `ModelRecoveryRule` values. `None` selects the built-in rules; an explicit empty sequence selects no rules. `SelfHealingModel` has the same rule semantics and preserves the native Model interface and profile.
 

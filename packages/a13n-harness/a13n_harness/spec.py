@@ -9,7 +9,9 @@ from typing import Any, Self
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_serializer
 from pydantic_ai.agent.spec import AgentSpec as PydanticAgentSpec
+from pydantic_ai.agent.spec import CapabilityNamespace
 from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.providers import Provider
 from pydantic_ai.usage import UsageLimits
 
 from a13n_harness.capability_types import first_party_declarative_capability_types
@@ -122,10 +124,14 @@ class AgentSpec(PydanticAgentSpec):
     def model_json_schema_with_capabilities(
         cls,
         custom_capability_types: Sequence[type[AbstractCapability[Any]]] = (),
+        capability_namespace: CapabilityNamespace | None = None,
+        custom_provider_types: Sequence[type[Provider[Any]]] = (),
     ) -> dict[str, Any]:
         """Include Harness model characteristics in the native strict AgentSpec schema."""
         schema = super().model_json_schema_with_capabilities(
-            (*first_party_declarative_capability_types(), *custom_capability_types)
+            (*first_party_declarative_capability_types(), *custom_capability_types),
+            capability_namespace=capability_namespace,
+            custom_provider_types=custom_provider_types,
         )
         definitions = schema.setdefault("$defs", {})
         model_characteristics_schema = HarnessModelCharacteristics.model_json_schema()

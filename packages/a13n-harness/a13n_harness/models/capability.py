@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
+from pydantic_ai.capabilities.model_fallback import ModelFallback
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.models.wrapper import WrapperModel
 
@@ -23,7 +24,7 @@ SELF_HEALING_MODEL_CAPABILITY_ID = "a13n.model.self-healing"
 
 @dataclass(init=False)
 class SelfHealingModelCapability(AbstractCapability[AgentContext]):
-    """Install self-healing around the final effective request Model."""
+    """Install self-healing around the model serving each request attempt."""
 
     id = SELF_HEALING_MODEL_CAPABILITY_ID
 
@@ -31,9 +32,9 @@ class SelfHealingModelCapability(AbstractCapability[AgentContext]):
         self.rules = DEFAULT_MODEL_RECOVERY_RULES if rules is None else tuple(rules)
 
     def get_ordering(self) -> CapabilityOrdering:
-        return CapabilityOrdering(position="innermost")
+        return CapabilityOrdering(position="innermost", wrapped_by=(ModelFallback,))
 
-    async def before_model_request(
+    async def prepare_model_request(
         self,
         ctx: RunContext[AgentContext],
         request_context: ModelRequestContext,

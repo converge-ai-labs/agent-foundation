@@ -265,7 +265,7 @@ async def test_google_adapter_projects_actual_tool_content_as_a_file_reference(m
     async def no_download(*args, **kwargs):
         raise AssertionError("native YouTube URL must not download")
 
-    monkeypatch.setattr("pydantic_ai.models.google.download_item", no_download)
+    monkeypatch.setattr("pydantic_ai.models.google._download_item", no_download)
     model = GoogleModel("gemini-2.5-pro", provider=GoogleProvider(api_key="test-only-not-a-real-key"))
     result = await MediaUrlToolset().read_media_url(
         SimpleNamespace(

@@ -12,7 +12,7 @@ from typing import Any, cast
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
 from pydantic_ai.models import ModelRequestContext
-from pydantic_ai.settings import ModelSettings
+from pydantic_ai.settings import ModelSettings, merge_model_settings
 
 from a13n_harness.context import AgentContext
 from a13n_harness.errors import DefinitionError
@@ -118,7 +118,7 @@ class ModelRequestHeadersCapability(AbstractCapability[AgentContext]):
     def get_ordering(self) -> CapabilityOrdering:
         return CapabilityOrdering(position="innermost", wrapped_by=(AbstractCapability,))
 
-    async def before_model_request(
+    async def prepare_model_request(
         self,
         ctx: RunContext[AgentContext],
         request_context: ModelRequestContext,
@@ -129,15 +129,17 @@ class ModelRequestHeadersCapability(AbstractCapability[AgentContext]):
 
         affinity_id = derive_model_affinity_id(ctx.deps.thread_id)
         settings: dict[str, Any] = dict(request_context.model_settings or {})
+        # A fallback's model defaults may not be merged until the adapter prepares the request.
+        effective = merge_model_settings(request_context.model.settings, request_context.model_settings) or {}
         if configuration.session_affinity_header is not None:
             settings["extra_headers"] = _merge_headers(
                 {configuration.session_affinity_header: affinity_id},
-                cast(Mapping[str, str] | None, settings.get("extra_headers")),
+                cast(Mapping[str, str] | None, effective.get("extra_headers")),
             )
         # This is a conservative naming policy, not endpoint capability detection.
         if (
             configuration.openai_prompt_cache_key_enabled
-            and "openai_prompt_cache_key" not in settings
+            and "openai_prompt_cache_key" not in effective
             and re.match(r"(?:openai/)?gpt-[0-9]", request_context.model.model_name) is not None
         ):
             settings["openai_prompt_cache_key"] = affinity_id

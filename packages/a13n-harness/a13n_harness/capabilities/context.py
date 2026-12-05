@@ -14,6 +14,7 @@ from xml.etree.ElementTree import Element, SubElement, tostring
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 from pydantic_ai import ModelRetry, ModelSettings, RunContext
 from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
+from pydantic_ai.capabilities.model_fallback import ModelFallback
 from pydantic_ai.exceptions import ModelContextWindowExceededError, ToolFailed
 from pydantic_ai.messages import (
     BaseToolReturnPart,
@@ -26,7 +27,8 @@ from pydantic_ai.messages import (
     ToolCallPart,
     UserPromptPart,
 )
-from pydantic_ai.models import ModelRequestContext
+from pydantic_ai.models import Model, ModelRequestContext
+from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import AbstractToolset, DynamicToolset
 from pydantic_ai.usage import UsageLimits
@@ -1079,7 +1081,11 @@ class CompactionCapability(AbstractCapability[AgentContext]):
             prepared = await self._background_history(ctx, request_context)
         else:
             prepared = await self._compact_history(ctx, request_context)
-        self._primary_request = prepared
+        # Pydantic AI updates the request context in place for each attempt.
+        # Overflow compaction needs the pre-attempt model, without request-local meters.
+        self._primary_request = replace(prepared)
+        if self._summary_request is prepared:
+            self._summary_request = self._primary_request
         return prepared
 
     async def compact_overflow(
@@ -1304,6 +1310,7 @@ class CompactionCapability(AbstractCapability[AgentContext]):
                 operation_id=operation_id,
             ),
         )
+        summary_model = _SummaryModelAttempt()
         self._depth += 1
         try:
             with observe_operation(
@@ -1316,7 +1323,7 @@ class CompactionCapability(AbstractCapability[AgentContext]):
 
                 for attempt in range(_COMPACTION_MAX_ATTEMPTS):
                     try:
-                        summary = await _compact_with_same_agent(ctx, request_context)
+                        summary = await _compact_with_same_agent(ctx, request_context, summary_model)
                         break
                     except Exception as exc:
                         if (
@@ -1359,7 +1366,8 @@ class CompactionCapability(AbstractCapability[AgentContext]):
         except ModelCallCheckError:
             raise
         except Exception as exc:
-            self._summary_failure = exc
+            if summary_model.matches_selection:
+                self._summary_failure = exc
             await emit_harness_event(
                 ctx.deps.events,
                 kind="context",
@@ -1500,9 +1508,43 @@ def _compaction_has_request_budget(ctx: RunContext[AgentContext]) -> bool:
     return limits is None or limits.request_limit is None or limits.request_limit - used >= 2
 
 
+def _same_request_model(left: ModelRequestContext, right: ModelRequestContext) -> bool:
+    def unwrap(model: Model) -> Model:
+        while isinstance(model, WrapperModel):
+            model = model.wrapped
+        return model
+
+    return left.model_id == right.model_id and unwrap(left.model) is unwrap(right.model)
+
+
+class _SummaryModelAttempt(AbstractCapability[AgentContext]):
+    """Distinguish overflow on the summary's selected model from a fallback overflow."""
+
+    def __init__(self) -> None:
+        self._selection: ModelRequestContext | None = None
+        self.matches_selection = False
+
+    def get_ordering(self) -> CapabilityOrdering:
+        return CapabilityOrdering(position="innermost", wrapped_by=(ModelFallback,))
+
+    async def before_model_request(
+        self, ctx: RunContext[AgentContext], request_context: ModelRequestContext
+    ) -> ModelRequestContext:
+        self._selection = replace(request_context)
+        self.matches_selection = False
+        return request_context
+
+    async def prepare_model_request(
+        self, ctx: RunContext[AgentContext], request_context: ModelRequestContext
+    ) -> ModelRequestContext:
+        self.matches_selection = self._selection is not None and _same_request_model(self._selection, request_context)
+        return request_context
+
+
 async def _compact_with_same_agent(
     ctx: RunContext[AgentContext],
     request_context: ModelRequestContext,
+    summary_model: _SummaryModelAttempt,
 ) -> str:
     if ctx.agent is None:
         raise DefinitionError(
@@ -1536,9 +1578,12 @@ async def _compact_with_same_agent(
             # This is another model request in the same logical Harness Run,
             # not a new Host execution. Keep its already-bound collaborators.
             capabilities=[
-                capability
-                for capability_id, capability in ctx.capabilities.items()
-                if capability_id in ctx.deps._capability_provenance.run_ids
+                summary_model,
+                *(
+                    capability
+                    for capability_id, capability in ctx.capabilities.items()
+                    if capability_id in ctx.deps._capability_provenance.run_ids
+                ),
             ],
             model_settings=cast(ModelSettings, settings),
             output_type=str,
