@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import BinaryIO
 from uuid import uuid4
 
-from a13n_harness.image_formats import raster_mime_for_extension
 from anyio import CancelScope, Lock, to_thread
 from filelock import FileLock, Timeout
 from pydantic import BaseModel, ConfigDict, Field
@@ -309,6 +308,8 @@ class ThreadFiles:
             raise ValueError("An attachment needs a file name.")
         media_type = upload.media_type
         if media_type is None or not media_type.startswith("image/"):
+            from a13n_harness.image_formats import raster_mime_for_extension
+
             media_type = (
                 raster_mime_for_extension(Path(name).suffix)
                 or media_type
