@@ -107,6 +107,7 @@ import { panelResize } from "./panel-resize";
 import { workspaceDocumentTitle } from "./workspace-title";
 import {
   emptyTabs,
+  reanchorWorkspaceTabs,
   workspaceTabs,
   appTabSearch,
   readAppTab,
@@ -538,12 +539,16 @@ export function NativeWorkspace({
         directory: string;
         path: string;
         tabs: WorkspaceTabs;
+        roots: string[];
         terminalId: string;
       }
     >(),
   );
   const openingRequest = useRef<AbortController | null>(null);
   const [appliedProject, setAppliedProject] = useState<string | null>(null);
+  const workspaceContext = botMode ? "bot" : `project:${projectId ?? ""}`;
+  const rootsKey = JSON.stringify(localRoots);
+  const appliedRoots = useRef(localRoots);
   const fileRoot =
     localRoots.includes(root) && withinRoot(directory, root)
       ? root
@@ -568,34 +573,59 @@ export function NativeWorkspace({
   }, [directory, pane, view]);
   useEffect(() => {
     if (projectLoading) return;
-    const context = botMode ? "bot" : `${projectId ?? ""}:${projectRoot}`;
-    if (appliedProject === context) return;
+    if (appliedProject === workspaceContext) {
+      const previous = appliedRoots.current;
+      if (JSON.stringify(previous) === rootsKey) return;
+      appliedRoots.current = localRoots;
+      if (botMode) return;
+      const reconciled = reanchorWorkspaceTabs(tabs, previous, localRoots);
+      if (previous.includes(root) && !localRoots.includes(root)) {
+        setRoot(projectRoot);
+        setDirectory(projectRoot);
+        setPath("");
+      }
+      if (reconciled !== tabs) {
+        const selected = reconciled.items.find(
+          (tab) => tab.id === reconciled.active,
+        )!;
+        dispatchTabs({ type: "restore", state: reconciled });
+        if (selected !== activeTab) applyTab(selected);
+      }
+      return;
+    }
     if (appliedProject) {
       projectViews.current.set(appliedProject, {
         root,
         directory,
         path,
         tabs,
+        roots: appliedRoots.current,
         terminalId,
       });
       if (projectViews.current.size > 16)
         projectViews.current.delete(projectViews.current.keys().next().value!);
     }
-    const saved = projectViews.current.get(context);
-    setAppliedProject(context);
+    const saved = projectViews.current.get(workspaceContext);
+    const sameRoots = saved && JSON.stringify(saved.roots) === rootsKey;
+    appliedRoots.current = localRoots;
+    setAppliedProject(workspaceContext);
     openingRequest.current?.abort();
     setOpening(false);
     setError(null);
-    setRoot(saved?.root ?? projectRoot);
-    setDirectory(saved?.directory ?? projectRoot);
-    setPath(saved?.path ?? "");
-    const restored = saved?.tabs ?? emptyTabs(nextTabId());
+    setRoot(sameRoots ? saved.root : projectRoot);
+    setDirectory(sameRoots ? saved.directory : projectRoot);
+    setPath(sameRoots ? saved.path : "");
+    const restored = saved
+      ? sameRoots || botMode
+        ? saved.tabs
+        : reanchorWorkspaceTabs(saved.tabs, saved.roots, localRoots)
+      : emptyTabs(nextTabId());
     dispatchTabs({ type: "restore", state: restored });
     applyTab(restored.items.find((tab) => tab.id === restored.active)!);
     setFileJump(undefined);
     setTerminalRequest(undefined);
     setTerminalId(saved?.terminalId ?? "");
-  }, [projectId, projectRoot, projectLoading, botMode]);
+  }, [workspaceContext, rootsKey, projectLoading, botMode]);
   const urlTarget = nativeLink(location.search, location.hash);
   useEffect(() => {
     setOpening(false);
@@ -831,7 +861,7 @@ export function NativeWorkspace({
       appLink ||
       !isWorkspace ||
       projectLoading ||
-      appliedProject !== `${projectId ?? ""}:${projectRoot}`
+      appliedProject !== workspaceContext
     )
       return;
     const link = urlTarget;
@@ -881,7 +911,7 @@ export function NativeWorkspace({
     isWorkspace,
     projectLoading,
     appliedProject,
-    projectId,
+    workspaceContext,
     projectRoot,
     location.pathname,
     location.search,

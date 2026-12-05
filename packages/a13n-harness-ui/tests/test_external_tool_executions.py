@@ -827,8 +827,11 @@ async def test_questions_do_not_mount_outside_interactive_roots(tmp_path, monkey
                 assert (await consumed(app, input_id)).state == "completed"
             elif role == "subagent":
                 thread = await app.create_thread()
-                selection = ThreadCompositionSelection.from_thread(await app._threads.get(thread.thread_id))
-                composition = app._mcp_app_owners.resolver.resolve_run(await app.current_configuration(), selection)
+                stored = await app._threads.get(thread.thread_id)
+                source = await app.current_configuration()
+                configuration = await app._threads.effective_configuration(stored, generation=source)
+                selection = ThreadCompositionSelection.from_thread(stored, configuration=configuration)
+                composition = app._mcp_app_owners.resolver.resolve_run(source, selection)
                 reconstructed = AgentReconstructor(configuration_root=tmp_path).reconstruct(
                     composition, subagent_operator=None, subagent=True
                 )

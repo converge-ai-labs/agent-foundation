@@ -222,6 +222,7 @@ async def test_deletion_blocks_retained_work_and_collects_only_deleted_family(tm
     from a13n_harness_ui.app import open_harness_ui_app
     from a13n_harness_ui.errors import StoreConflictError
 
+    from .app_test_support import child_configuration
     from .test_app import _settings, _write_configuration
 
     path = _write_configuration(tmp_path)
@@ -232,7 +233,7 @@ async def test_deletion_blocks_retained_work_and_collects_only_deleted_family(tm
         child = await app._store.threads.create(
             thread_id="thread-child",
             parent_thread_id=root.thread_id,
-            configuration=saved.configuration,
+            configuration=await child_configuration(app, saved),
             initial_state=saved.initial_state,
         )
         repo = app._store.tool_executions

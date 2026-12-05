@@ -10,9 +10,11 @@ from a13n_harness_ui.composition.auxiliary import capability_configuration
 from a13n_harness_ui.composition.models import ResolvedAgentNode, ResolvedMcpRecipe, ResolvedRunComposition
 from a13n_harness_ui.composition.resolver import AgentCompositionResolver, ThreadCompositionSelection
 from a13n_harness_ui.composition.service import CompositionAcceptanceService
+from a13n_harness_ui.configuration.models import LoadedHarnessUiConfiguration
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.mcp_runtime.connections import Connections
-from a13n_harness_ui.storage import LocalStore
+from a13n_harness_ui.storage import LocalStore, Thread
+from a13n_harness_ui.working_directories import resolve_thread_working_directories
 
 
 @dataclass(frozen=True)
@@ -44,6 +46,12 @@ class CurrentOwners:
         self.configurations = configurations
         self.resolver = resolver
 
+    async def _resolve_agent(self, source: LoadedHarnessUiConfiguration, thread: Thread) -> ResolvedAgentNode:
+        configuration = await resolve_thread_working_directories(self.store.threads, thread, source)
+        return self.resolver.resolve_agent(
+            source, ThreadCompositionSelection.from_thread(thread, configuration=configuration)
+        )
+
     async def resolve(self, thread_id: str, *, require_apps: bool = True) -> AppOwner:
         """Saved child compositions identify a route; they never supply today's policy."""
         source = await self.configurations.current()
@@ -68,7 +76,7 @@ class CurrentOwners:
             thread = await self.store.threads.get(thread.parent_thread_id)
         if thread is None:
             raise HarnessUiError("The App's owning Thread is unavailable.", code="mcp_app_owner_unavailable")
-        node = self.resolver.resolve_agent(source, ThreadCompositionSelection.from_thread(thread))
+        node = await self._resolve_agent(source, thread)
         for name in reversed(route):
             edge = next((item for item in node.children if item.name == name), None)
             if edge is None:
@@ -84,7 +92,7 @@ class CurrentOwners:
             thread = await self.store.threads.get(thread_id)
             if source is not None and thread is not None and not thread.archived and thread.memory_scope is None:
                 try:
-                    node = self.resolver.resolve_agent(source, ThreadCompositionSelection.from_thread(thread))
+                    node = await self._resolve_agent(source, thread)
                 except HarnessUiError:
                     pass
                 else:

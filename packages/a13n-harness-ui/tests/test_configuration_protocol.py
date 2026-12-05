@@ -109,9 +109,9 @@ async def test_captured_configuration_never_uses_current_source_or_previous_run(
         before = (await api.get(prefix + "/configuration")).json()
         assert before["captured"] is None and before["capture_source"] == "none"
         assert before["next_run"]["provenance"]["default_model_id"] == "agent"
-        assert set(before["next_run"]["provenance"].values()) == {"thread", "agent"}
-        assert before["next_run"]["provenance"]["environment_bindings"] == "thread"
-        assert before["next_run"]["provenance"]["default_environment"] == "thread"
+        assert set(before["next_run"]["provenance"].values()) == {"thread", "agent", "project"}
+        for field in ("local_roots", "environment_bindings", "default_environment"):
+            assert before["next_run"]["provenance"][field] == "project"
         static = await api.get("/api/agents/agent-assistant/tool-search")
         assert static.status_code == 200, static.text
         assert static.json()["sources"][0]["presentation"] == "dormant"
@@ -128,6 +128,15 @@ async def test_captured_configuration_never_uses_current_source_or_previous_run(
             "/api/configuration/sources/agents/assistant.yaml", json={"content": yaml.safe_dump(agent)}
         )
         assert saved.status_code == 200, saved.text
+        next_root = tmp_path / "next-root"
+        next_root.mkdir()
+        project_path = root.parent / "projects/main.yaml"
+        project = yaml.safe_load(project_path.read_text())
+        project["roots"] = [{"path": str(next_root)}]
+        saved_project = await api.put(
+            "/api/configuration/sources/projects/main.yaml", json={"content": yaml.safe_dump(project)}
+        )
+        assert saved_project.status_code == 200, saved_project.text
         mutation = {"expected_version": 1, "patch": {"mcp_server_ids": []}}
         updated = await api.patch(prefix + "/configuration", json=mutation)
         assert updated.status_code == 200, updated.text
@@ -135,6 +144,7 @@ async def test_captured_configuration_never_uses_current_source_or_previous_run(
         during = (await api.get(prefix + "/configuration")).json()
         assert during["capture_source"] == "active_operation" and during["receipt_id"] == first
         assert during["captured"] == captured
+        assert during["next_run"]["configuration"]["local_roots"] == [str(next_root)]
         assert during["next_model_id"] == "model-second" and during["next_run"]["configuration"]["version"] == 2
         assert during["next_generation_digest"] != captured["generation_digest"]
         # Invalid candidate source never replaces the last accepted generation.
@@ -163,6 +173,7 @@ async def test_captured_configuration_never_uses_current_source_or_previous_run(
         final = (await api.get(prefix + "/configuration")).json()
         assert final["captured"]["agent"]["model_id"] == "model-second"
         assert final["captured"]["thread_configuration_version"] == 2
+        assert final["captured"]["project_roots"] == [str(next_root)]
         assert final["captured"]["composition_id"] != captured["composition_id"]
         # Historical receipts remain independently inspectable through the Python App API.
         first_capture = await app.inspect_operation_configuration(first)

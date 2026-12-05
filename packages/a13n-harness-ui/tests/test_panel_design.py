@@ -147,7 +147,8 @@ async def test_status_is_one_structured_panel_without_duplicate_usage() -> None:
         block = next(iter(shell.renderer.transcript.blocks.values()))
         assert block.kind == "info"
         text = _text(shell.renderer.transcript)
-        assert "Status ·" in text and "Reasoning" in text and "Workspace" in text
+        assert "Status ·" in text and "Reasoning" in text
+        assert "Working dirs not selected" in text and "Invoked from" in text
         assert "Root Run usage" not in text and "unknown / unknown" in text
         assert "Context =" not in text and "cumulative usage" not in text
         assert "recorded totals" not in text

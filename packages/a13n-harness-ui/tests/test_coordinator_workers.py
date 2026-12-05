@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 from a13n_harness_ui.app import open_harness_ui_app
-from a13n_harness_ui.errors import StoreConflictError, StoreIntegrityError, ThreadError
+from a13n_harness_ui.errors import StoreConflictError, ThreadError
 from a13n_harness_ui.storage import ThreadConfigurationMutation
 from a13n_harness_ui.surfaces import NewThreadDefaults, RootOperationStatus, ThreadMetadataMutation, ThreadMetadataPatch
 from a13n_harness_ui.thread_capability import ThreadCollaborationCapability
@@ -261,7 +261,7 @@ async def test_worker_identity_is_captured_each_run_without_inheriting_lead_role
                 ),
             )
         before = (await app.list_threads()).total
-        with pytest.raises(StoreIntegrityError, match="Coordinator's Project"):
+        with pytest.raises(ThreadError, match="Coordinator's Project"):
             await app.create_thread(
                 defaults=NewThreadDefaults(project_id="project-other"), coordinator_thread_id=lead.thread_id
             )

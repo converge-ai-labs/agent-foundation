@@ -22,7 +22,7 @@ async def test_chatgpt_subscription_status_is_nonmodal_and_does_not_query_accoun
     )
     with create_pipe_input(), create_app_session(output=DummyOutput()):
         shell = CliShell(CliRequest())
-        shell.backend = SimpleNamespace(app=app)
+        shell.backend = SimpleNamespace(app=app, working_directories_status=AsyncMock(return_value="not selected"))
         shell.status.model = "openai-chatgpt:fixture"
         shell.composer.text = "keep this draft"
         await shell.command(shell.registry.parse(command))
@@ -55,7 +55,7 @@ async def test_reset_selects_codex_account_independently_of_current_chatgpt_mode
     )
     with create_pipe_input(), create_app_session(output=DummyOutput()):
         shell = CliShell(CliRequest())
-        shell.backend = SimpleNamespace(app=app)
+        shell.backend = SimpleNamespace(app=app, working_directories_status=AsyncMock(return_value="not selected"))
         shell.status.model = "openai-chatgpt:fixture"
         try:
             await shell.command(shell.registry.parse("/usage reset"))

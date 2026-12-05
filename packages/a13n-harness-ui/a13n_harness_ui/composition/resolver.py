@@ -64,7 +64,7 @@ from a13n_harness_ui.model_controls import apply_model_controls
 from a13n_harness_ui.model_prompt_cache import apply_prompt_cache_defaults
 from a13n_harness_ui.model_reasoning_mode import apply_reasoning_mode
 from a13n_harness_ui.prompts import BOT_INSTRUCTIONS, DEFAULT_SYSTEM_PROMPT
-from a13n_harness_ui.storage.contracts import Thread, ThreadConfiguration
+from a13n_harness_ui.storage.contracts import ResolvedThreadConfiguration, Thread
 from a13n_harness_ui.surfaces import RunModelOverrides
 
 from .models import (
@@ -123,12 +123,20 @@ class ThreadCompositionSelection:
     coordinator_thread_id: str | None = None
     app_key: str | None = None
 
-    @classmethod
-    def from_thread(cls, thread: Thread) -> ThreadCompositionSelection:
-        return replace(cls.from_configuration(thread.thread_id, thread.configuration), app_key=thread.app_key)
+    coordinator_configuration_version: int | None = None
 
     @classmethod
-    def from_configuration(cls, thread_id: str, configuration: ThreadConfiguration) -> ThreadCompositionSelection:
+    def from_thread(
+        cls, thread: Thread, *, configuration: ResolvedThreadConfiguration | None = None
+    ) -> ThreadCompositionSelection:
+        """Use an effective configuration for followers unless the Run will restore captured directories."""
+        selected = thread.configuration if configuration is None else configuration
+        return replace(cls.from_configuration(thread.thread_id, selected), app_key=thread.app_key)
+
+    @classmethod
+    def from_configuration(
+        cls, thread_id: str, configuration: ResolvedThreadConfiguration
+    ) -> ThreadCompositionSelection:
         source = configuration.agent_source
         if source.kind == "memory":
             raise CompositionError("Memory Threads have no interactive Agent selection.", code="thread_scope_invalid")
@@ -406,6 +414,7 @@ class AgentCompositionResolver:
                 generation_digest=source.source_digest,
                 thread_id=selection.thread_id,
                 thread_configuration_version=selection.version,
+                coordinator_configuration_version=selection.coordinator_configuration_version,
                 project_roots=selection.local_roots,
                 memory_enabled=source.document.memory.enabled,
                 can_create_threads=can_create_threads,
@@ -481,6 +490,7 @@ class AgentCompositionResolver:
             web_providers=tuple(item.model_copy(deep=True) for item in source.web_providers.values()),
             thread_id=selection.thread_id,
             thread_configuration_version=selection.version,
+            coordinator_configuration_version=selection.coordinator_configuration_version,
             project_id=selection.project_id,
             owner_app_id=app_root.source_id if app_root is not None else None,
             app_key=selection.app_key,

@@ -20,7 +20,6 @@ from a13n_harness_ui.configuration.models import DeviceResource
 from a13n_harness_ui.configuration.mutation import ResourceMutationRequest
 from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection, EnvironmentSelectionPatch
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
-from a13n_harness_ui.root_execution import _selection
 from a13n_harness_ui.surfaces import NewThreadDefaults, RootOperationStatus
 from a13n_harness_ui.webui import create_webui
 from pydantic_ai.messages import ToolReturnPart
@@ -250,8 +249,10 @@ async def test_device_browsing_and_independent_sessions_share_carrier(tmp_path, 
                     )
                 )
                 executor = app._root_runs._executor
+                source = await app.current_configuration()
+                assert source is not None
                 captured = await executor._compositions.publish(
-                    await app.current_configuration(), _selection(await app._threads.get(thread.thread_id))
+                    source, await executor._selection(await app._threads.get(thread.thread_id), source)
                 )
                 service = executor._environments
                 admitted = await service.admit(captured.value)

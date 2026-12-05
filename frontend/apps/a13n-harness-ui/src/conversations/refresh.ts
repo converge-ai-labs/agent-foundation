@@ -162,6 +162,7 @@ export function threadRefresh(
       "detail",
       "decisions",
       "configuration",
+      "skills",
       "usage",
       "context-usage",
       "mcp-inputs",

@@ -16,6 +16,7 @@ from anyio import Event, fail_after, sleep
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from sqlalchemy import select
 
+from .app_test_support import child_configuration
 from .test_app import _settings, _write_configuration
 from .test_builtin_subagents import _source
 from .test_sharing_webui import create_link, shared_server
@@ -79,7 +80,7 @@ async def test_delete_family_handles_resumed_segments_and_checks_active_descenda
             await store.threads.create(
                 thread_id=child,
                 parent_thread_id=parent,
-                configuration=saved.configuration,
+                configuration=await child_configuration(app, saved),
                 initial_state=saved.initial_state,
             )
             async with transaction(store.database.sessions) as session:
@@ -202,7 +203,7 @@ async def test_coordinator_deletion_previews_archived_active_items_and_guards_ra
         worker_child = await app._store.threads.create(
             thread_id="thread-worker-child",
             parent_thread_id=worker_one.thread_id,
-            configuration=saved_worker.configuration,
+            configuration=await child_configuration(app, saved_worker),
             initial_state=saved_worker.initial_state,
         )
         await app._thread_files.stage(worker_one.thread_id, AttachmentUpload("worker.txt", b"worker file"))
@@ -705,7 +706,7 @@ async def test_delete_rejects_reserved_threads_and_independent_child(tmp_path):
         child = await app._store.threads.create(
             thread_id="thread-child",
             parent_thread_id=root.thread_id,
-            configuration=saved.configuration,
+            configuration=await child_configuration(app, saved),
             initial_state=saved.initial_state,
         )
         live = await app._threads.live_thread(configuration_root=path.parent)

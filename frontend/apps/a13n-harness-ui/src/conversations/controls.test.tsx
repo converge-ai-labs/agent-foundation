@@ -33,7 +33,7 @@ function harness(client: object) {
     );
   };
 }
-const configuration: Schema<"ThreadConfiguration"> = {
+const configuration: Schema<"ResolvedThreadConfiguration"> = {
   version: 1,
   agent_source: { kind: "agent", id: "agent-one" },
   environment_profile_id: "local",
@@ -538,7 +538,7 @@ it("unmounting a timed form never sends a response and a restored untimed batch 
   }
 });
 
-it("edits Run-only local and remote selections without changing the Thread", async () => {
+it("edits Run-only roots without freezing the remote selections and default", async () => {
   const { RunEnvironments } = await import("./thread-run-choices");
   const onChange = vi.fn();
   const wrapper = harness({ GET: vi.fn(async () => ({ data: [] })) });
@@ -574,20 +574,59 @@ it("edits Run-only local and remote selections without changing the Thread", asy
   await user.type(path, "/selected{Enter}");
   expect(onChange).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "Use for next run" }));
-  expect(onChange).toHaveBeenCalledWith({
-    local_roots: ["/selected"],
-    environment_bindings: [
-      {
-        device_id: "device-build",
-        alias: "build",
-        working_directory: "/remote",
-      },
-    ],
-    default_environment: "build",
-  });
+  expect(onChange).toHaveBeenCalledWith({ local_roots: ["/selected"] });
   await user.click(screen.getByRole("button", { name: "Environments" }));
   await user.click(screen.getByRole("button", { name: "Use chat defaults" }));
   expect(onChange).toHaveBeenLastCalledWith(undefined);
+});
+
+it("saves a Run-only local mode without snapshotting followed directories", async () => {
+  const { RunEnvironments } = await import("./thread-run-choices");
+  const onChange = vi.fn();
+  const user = userEvent.setup();
+  render(
+    <RunEnvironments
+      configuration={{
+        ...configuration,
+        working_directory_mode: "project",
+        local_roots: ["/shared"],
+      }}
+      catalog={{
+        agents: [],
+        models: [],
+        harness_plugins: [],
+        environment_run_extensions: [],
+        mcp_servers: [],
+        environments: [
+          {
+            profile_id: "environment-sandbox",
+            name: "Sandbox",
+            mode: "sandbox",
+            description: "Restricted",
+            provider_key: "envd",
+            release_owned: true,
+            canonical_host_paths: true,
+          },
+        ],
+      }}
+      onChange={onChange}
+      disabled={false}
+    />,
+    { wrapper: harness({ GET: vi.fn(async () => ({ data: [] })) }) },
+  );
+  await user.click(screen.getByRole("button", { name: "Environments" }));
+  for (const path of ["/other", "/shared"]) {
+    await user.click(screen.getByRole("button", { name: "Edit directory 1" }));
+    const directory = screen.getByRole("textbox", { name: "Server directory" });
+    await user.clear(directory);
+    await user.type(directory, `${path}{Enter}`);
+  }
+  await user.click(screen.getByRole("combobox", { name: "Local mode" }));
+  await user.click(screen.getByRole("option", { name: "Sandbox" }));
+  await user.click(screen.getByRole("button", { name: "Use for next run" }));
+  expect(onChange).toHaveBeenCalledExactlyOnceWith({
+    environment_profile_id: "environment-sandbox",
+  });
 });
 
 it("extends on question activity at a bounded rate and on demand without clearing drafts", async () => {

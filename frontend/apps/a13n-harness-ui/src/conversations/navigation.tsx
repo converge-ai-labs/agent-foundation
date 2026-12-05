@@ -309,7 +309,9 @@ export function ConversationNavigation({
           params: { path: { thread_id: thread.thread_id } },
           body: {
             expected_version: thread.configuration.version,
-            patch: { project_id: projectId },
+            patch: projectId
+              ? { project_id: projectId, working_directory_mode: "project" }
+              : { project_id: null },
           },
         }),
       ),

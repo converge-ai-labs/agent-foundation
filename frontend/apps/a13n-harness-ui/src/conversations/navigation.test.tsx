@@ -2658,7 +2658,10 @@ it("version-checks cross-project drops and leaves the original chat in place on 
     await screen.findByText("Chat changed. Try moving it again."),
   ).toBeTruthy();
   expect(requests).toEqual([
-    { expected_version: 1, patch: { project_id: "project-two" } },
+    {
+      expected_version: 1,
+      patch: { project_id: "project-two", working_directory_mode: "project" },
+    },
   ]);
   expect(
     within(screen.getByRole("region", { name: "One" })).getByRole("link", {

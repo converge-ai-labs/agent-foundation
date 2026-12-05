@@ -32,7 +32,7 @@ from a13n_harness_ui.media_understanding import environment_media_kinds
 from a13n_harness_ui.model_controls import describe_model_controls
 from a13n_harness_ui.root_run import RootRunCoordinator
 from a13n_harness_ui.storage import LocalStore
-from a13n_harness_ui.storage.contracts import Thread, ThreadConfigurationMutation
+from a13n_harness_ui.storage.contracts import DIRECTORY_FIELDS, Thread, ThreadConfigurationMutation
 from a13n_harness_ui.subagent_operator import HarnessUiSubagentOperator
 from a13n_harness_ui.surfaces import (
     ActivitySummary,
@@ -72,8 +72,7 @@ from a13n_harness_ui.surfaces import (
 from a13n_harness_ui.thread_projection import ThreadProjectionService
 from a13n_harness_ui.thread_service import (
     RootThreadDefaults,
-    apply_configuration_mutation,
-    resolve_thread_configuration,
+    ThreadService,
 )
 
 _MAX_PATH_SCAN = 10_000
@@ -88,6 +87,7 @@ class TerminalProjectionService:
         *,
         store: LocalStore,
         configurations: CompositionAcceptanceService,
+        thread_service: ThreadService,
         threads: ThreadProjectionService,
         root_runs: RootRunCoordinator,
         children: HarnessUiSubagentOperator,
@@ -97,6 +97,7 @@ class TerminalProjectionService:
     ) -> None:
         self._store = store
         self._configurations = configurations
+        self._thread_service = thread_service
         self._threads = threads
         self._root_runs = root_runs
         self._children = children
@@ -611,6 +612,7 @@ class TerminalProjectionService:
         environment: EnvironmentSelectionPatch | None = None,
         mutation: ThreadConfigurationMutation | None = None,
         coordinator: bool = False,
+        coordinator_thread_id: str | None = None,
     ) -> SkillCatalogView:
         receipt_id: str | None = None
         context_kind: Literal["draft", "idle", "active"] = "draft"
@@ -634,16 +636,24 @@ class TerminalProjectionService:
         source = await self._required_configuration()
         if thread is None:
             selected = defaults or NewThreadDefaults()
-            resolved = resolve_thread_configuration(
-                source, RootThreadDefaults(**selected.model_dump(exclude_unset=True))
-            )
-            owner = None
+            resolved = (
+                await self._thread_service.resolve_creation(
+                    source, RootThreadDefaults(**selected.model_dump(exclude_unset=True)), coordinator_thread_id
+                )
+            ).configuration
+            owner = coordinator_thread_id
             role: Literal["ordinary", "coordinator", "worker"] = (
-                "coordinator" if coordinator and resolved.project_id is not None else "ordinary"
+                "worker"
+                if owner is not None
+                else "coordinator"
+                if coordinator and resolved.project_id is not None
+                else "ordinary"
             )
         else:
             resolved = (
-                apply_configuration_mutation(source, thread, mutation) if mutation is not None else thread.configuration
+                await self._thread_service.preview_mutation(source, thread, mutation)
+                if mutation is not None
+                else await self._thread_service.effective_configuration(thread, generation=source)
             )
             owner = (await self._store.threads.worker_owners((thread.thread_id,))).get(thread.thread_id)
             is_coordinator = owner is None and await self._store.threads.is_coordinator(thread.thread_id)
@@ -664,10 +674,13 @@ class TerminalProjectionService:
             continuation = await self._store.read_continuation(thread.thread_id, thread.continuation)
             if continuation.deferred_requests is not None:
                 captured = await self._store.objects.read_model(continuation.run_composition, ResolvedRunComposition)
+        patched = frozenset() if mutation is None else frozenset(mutation.patch.model_fields_set)
+        if patched & DIRECTORY_FIELDS or "working_directory_mode" in patched:
+            patched |= DIRECTORY_FIELDS
         selection = selection.with_environment(
             environment,
             captured=captured,
-            patched=frozenset() if mutation is None else frozenset(mutation.patch.model_fields_set),
+            patched=patched,
         )
         composition = self._resolver.resolve_run(source, selection)
         recipe = next((item for item in composition.root.capabilities if item.capability == "skills"), None)

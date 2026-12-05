@@ -566,6 +566,10 @@ class ThreadConfigurationRecord(Base):
     __table_args__ = (
         CheckConstraint("version >= 1", name="version"),
         CheckConstraint(
+            "working_directory_mode IN ('custom', 'project', 'coordinator', 'legacy')",
+            name="working_directory_mode",
+        ),
+        CheckConstraint(
             "agent_source_kind IN ('agent', 'markdown', 'memory', 'live', 'bot', 'dynamic', 'acp_agent', 'app')",
             name="agent_source_kind",
         ),
@@ -580,6 +584,7 @@ class ThreadConfigurationRecord(Base):
     agent_source_id: Mapped[str] = mapped_column(String(_ID), nullable=False)
     default_model_id: Mapped[str | None] = mapped_column(String(_ID), nullable=True)
     environment_profile_id: Mapped[str] = mapped_column(String(_ID), nullable=False)
+    working_directory_mode: Mapped[str] = mapped_column(String(16), nullable=False, server_default="custom")
     local_roots_json: Mapped[str] = mapped_column(Text, nullable=False, server_default="[]")
     environment_bindings_json: Mapped[str] = mapped_column(Text, nullable=False, server_default="[]")
     default_environment: Mapped[str | None] = mapped_column(String(63), nullable=True)

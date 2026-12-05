@@ -1,6 +1,7 @@
 import type { AppTabTarget } from "../app-plugins/contract";
 import type { BackgroundTarget } from "../conversations/background-work";
 import type { DiffSelection } from "./changes";
+import { withinRoot } from "./buffer";
 
 export type FileListPosition = {
   directory: string;
@@ -46,6 +47,42 @@ export type TabAction =
 
 export function emptyTabs(id: string): WorkspaceTabs {
   return { items: [{ id, kind: "new" }], active: id };
+}
+
+export function reanchorWorkspaceTabs(
+  state: WorkspaceTabs,
+  previous: readonly string[],
+  roots: readonly string[],
+): WorkspaceTabs {
+  const items = state.items.map((tab): WorkspaceTab => {
+    // Explicit linked worktrees can live outside the directory selection.
+    if (!("root" in tab) || !previous.includes(tab.root)) return tab;
+    if (tab.kind === "changes") {
+      return roots.includes(tab.root)
+        ? tab
+        : {
+            id: tab.id,
+            kind: "changes",
+            root: roots[0] ?? "",
+            selection: null,
+            choices: [],
+          };
+    }
+    if (tab.kind !== "file" && tab.kind !== "files") return tab;
+    const target = tab.kind === "file" ? tab.path : tab.directory;
+    if (roots.includes(tab.root) && withinRoot(target, tab.root)) return tab;
+    const root = roots.find((folder) => withinRoot(target, folder));
+    if (root) return { ...tab, root, position: undefined };
+    return {
+      id: tab.id,
+      kind: "files",
+      root: roots[0] ?? "",
+      directory: roots[0] ?? "",
+    };
+  });
+  return items.every((tab, index) => tab === state.items[index])
+    ? state
+    : { ...state, items };
 }
 
 function sameTarget(a: WorkspaceTab, b: WorkspaceTab) {

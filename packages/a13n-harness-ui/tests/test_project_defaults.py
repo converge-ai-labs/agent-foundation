@@ -196,7 +196,7 @@ async def test_project_preview_apply_exactness_conflicts_and_restart(tmp_path):
         preview = await app.preview_thread_configuration()
         assert set(await app._store.objects.references()) == before
         thread = await app.create_thread()
-        assert thread.configuration.model_dump() == preview.model_dump()
+        assert thread.configuration.model_dump(exclude={"working_directories_available"}) == preview.model_dump()
         content = _project(tmp_path / "workspace", {"environment_profile": "environment-sandbox", "mcp_servers": []})
         await app.mutate_configuration(
             relative_path="projects/main.yaml", request=ResourceMutationRequest(content=content)
@@ -419,26 +419,28 @@ async def test_creation_provenance_tracks_the_winning_axis_even_for_empty_lists(
     assert projectless.configuration.project_id is None and projectless.provenance.project_id == "explicit"
 
 
-async def test_thread_local_roots_are_independent_path_references(tmp_path):
-    from a13n_harness_ui.root_execution import _selection
-
+async def test_project_directories_follow_until_customized_and_runs_stay_captured(tmp_path):
     root = _write_configuration(tmp_path)
     settings = _settings(tmp_path / "state")
     original = str(tmp_path / "workspace")
     replacement = str(tmp_path / "not-created")
     async with open_harness_ui_app(settings, configuration_path=root) as app:
         thread = await app.create_thread()
+        assert thread.configuration.working_directory_mode == "project"
         assert thread.configuration.local_roots == (original,)
+        stored = await app._threads.get(thread.thread_id)
+        assert stored.configuration.local_roots == ()
+        executor = app._root_runs._executor
+        source = await app.current_configuration()
+        assert source is not None
+        captured = await executor._compositions.publish(source, await executor._selection(stored, source))
+        custom = await app.create_thread(defaults=NewThreadDefaults(local_roots=(original,)))
         await app.mutate_configuration(
             relative_path="projects/main.yaml",
             request=ResourceMutationRequest(content=_project(tmp_path / "not-created", {})),
         )
-        assert (await app.create_thread()).configuration.local_roots == (replacement,)
-        stored = await app._threads.get(thread.thread_id)
-        assert stored.configuration.local_roots == (original,)
-        captured = await app._root_runs._executor._compositions.publish(
-            await app.current_configuration(), _selection(stored)
-        )
+        assert (await app.get_thread(thread.thread_id)).thread.configuration.local_roots == (replacement,)
+        assert (await app.get_thread(custom.thread_id)).thread.configuration.local_roots == (original,)
         assert captured.value.project_roots == (original,)
         cleared_project = await app.patch_thread_configuration(
             thread_id=thread.thread_id,
@@ -446,22 +448,15 @@ async def test_thread_local_roots_are_independent_path_references(tmp_path):
                 expected_version=1, patch=ThreadConfigurationPatch(project_id=None)
             ),
         )
-        assert cleared_project.configuration.local_roots == (original,)
+        assert cleared_project.configuration.working_directory_mode == "custom"
+        assert cleared_project.configuration.local_roots == ()
         explicit = await app.create_thread(defaults=NewThreadDefaults(project_id=None, local_roots=(replacement,)))
         assert explicit.configuration.local_roots == (replacement,)
-        empty = await app.create_thread(defaults=NewThreadDefaults(local_roots=()))
-        assert empty.configuration.local_roots == ()
         assert not (tmp_path / "not-created").exists()
     async with open_harness_ui_app(settings, configuration_path=root) as app:
         restored = (await app.get_thread(thread.thread_id)).thread.configuration
-        assert restored.local_roots == (original,) and restored.project_id is None
-        cleared = await app.patch_thread_configuration(
-            thread_id=thread.thread_id,
-            mutation=ThreadConfigurationMutationInput(
-                expected_version=2, patch=ThreadConfigurationPatch(local_roots=())
-            ),
-        )
-        assert cleared.configuration.local_roots == ()
+        assert restored.local_roots == () and restored.project_id is None
+        assert restored.version == 2 and restored.working_directory_mode == "custom"
 
 
 async def test_apply_project_environments_replaces_only_environment_axes(tmp_path):
@@ -492,10 +487,8 @@ async def test_apply_project_environments_replaces_only_environment_axes(tmp_pat
         )
         preview = await app.preview_project_defaults(thread_id=thread.thread_id, environments_only=True)
         assert preview.patch.model_fields_set == {
-            "local_roots",
+            "working_directory_mode",
             "environment_profile_id",
-            "environment_bindings",
-            "default_environment",
         }
         assert preview.replacement.environment_bindings == ()
         assert preview.replacement.default_environment is None
@@ -569,4 +562,6 @@ async def test_cross_directory_resume_uses_saved_agent_without_creation_default(
         selected = (await app.get_thread(thread.thread_id)).thread.configuration
         assert selected.agent_source == thread.configuration.agent_source
         assert selected.local_roots == (str(directory),)
-        assert selected.default_environment == "workspace"
+        assert selected.default_environment is None
+        assert selected.working_directory_mode == "project"
+        assert await backend.working_directories_status() == f"{directory} (following project)"

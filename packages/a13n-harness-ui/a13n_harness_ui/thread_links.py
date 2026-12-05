@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from html import escape
 from pathlib import Path
 from typing import Literal
@@ -20,7 +20,7 @@ from a13n_harness_ui.environment_bindings import default_local_root
 from a13n_harness_ui.errors import HarnessUiError, ThreadError
 from a13n_harness_ui.github_link_status import GitHubLinkStatus
 from a13n_harness_ui.host_git import GitRepository, HostGit
-from a13n_harness_ui.storage.contracts import Thread
+from a13n_harness_ui.storage.contracts import ResolvedThreadConfiguration, Thread
 from a13n_harness_ui.storage.repositories import ThreadRepository
 from a13n_harness_ui.thread_link_models import (
     ThreadLink,
@@ -90,10 +90,18 @@ def _target(kind: ThreadLinkKind, value: str) -> str:
 
 
 class ThreadLinks:
-    def __init__(self, threads: ThreadRepository, host_git: HostGit, *, changed: Callable[[str], None]) -> None:
+    def __init__(
+        self,
+        threads: ThreadRepository,
+        host_git: HostGit,
+        *,
+        changed: Callable[[str], None],
+        resolve_configuration: Callable[[Thread], Awaitable[ResolvedThreadConfiguration]] | None = None,
+    ) -> None:
         self._threads = threads
         self._git = host_git
         self._changed = changed
+        self._resolve_configuration = resolve_configuration
         self._git_slots = CapacityLimiter(4)
         self._github = GitHubLinkStatus(share_computer=host_git.enabled)
         self._tasks: TaskGroup | None = None
@@ -215,7 +223,7 @@ class ThreadLinks:
         if (
             self._tasks is not None
             and thread_id not in self._refreshes
-            and (links or (self._native_git(thread) and thread.configuration.local_roots))
+            and (links or (self._native_git(thread) and (await self._configuration(thread)).local_roots))
         ):
             if self._refresh_count >= _MAX_REFRESHES:
                 return initial.model_copy(update={"refresh_deferred": True})
@@ -260,15 +268,20 @@ class ThreadLinks:
             ),
         )
 
+    async def _configuration(self, thread: Thread) -> ResolvedThreadConfiguration:
+        if self._resolve_configuration is not None:
+            try:
+                return await self._resolve_configuration(thread)
+            except ThreadError:
+                pass
+        return thread.configuration
+
     async def _worktrees(
         self, thread: Thread, links: list[WorktreeLink], *, mode: Literal["sync", "background", "cached"]
     ) -> tuple[tuple[WorktreeLinkView, ...], bool]:
         native = self._native_git(thread)
-        root = (
-            default_local_root(thread.configuration.local_roots, thread.configuration.default_environment)
-            if native
-            else None
-        )
+        configuration = await self._configuration(thread) if native else thread.configuration
+        root = default_local_root(configuration.local_roots, configuration.default_environment) if native else None
         paths = dict.fromkeys(link.path for link in links) if native else {}
         if root is not None:
             paths[_path(root)] = None

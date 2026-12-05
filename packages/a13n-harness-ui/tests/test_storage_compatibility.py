@@ -65,6 +65,12 @@ def older_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path
             )
             connection.execute(text("ALTER TABLE thread_configuration ADD COLUMN default_environment VARCHAR(63)"))
             connection.execute(
+                text(
+                    "ALTER TABLE thread_configuration ADD COLUMN working_directory_mode VARCHAR(16) NOT NULL DEFAULT 'custom' "
+                    "CHECK (working_directory_mode IN ('custom', 'project', 'coordinator', 'legacy'))"
+                )
+            )
+            connection.execute(
                 text("ALTER TABLE environment_binding ADD COLUMN device_id VARCHAR(128) NOT NULL DEFAULT ''")
             )
             connection.execute(text("ALTER TABLE environment_binding ADD COLUMN alias VARCHAR(63) NOT NULL DEFAULT ''"))
@@ -325,7 +331,10 @@ async def test_memory_migration_preserves_existing_threads_and_enforces_scope_id
                 "app_key": None,
                 "hidden": 0,
             }
-            assert connection.execute(text("SELECT * FROM thread_configuration")).mappings().one() == before_config
+            assert dict(connection.execute(text("SELECT * FROM thread_configuration")).mappings().one()) == {
+                **before_config,
+                "working_directory_mode": "legacy",
+            }
         async with open_harness_ui_app(settings, configuration_path=configuration) as app:
             memory = await app._threads.memory_thread(scope="global", project_id=None, model_id="model-primary")
             assert (

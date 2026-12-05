@@ -18,6 +18,7 @@ from anyio import Event, fail_after
 from pydantic_ai.messages import ModelMessagesTypeAdapter
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
+from .app_test_support import child_configuration
 from .test_app import _settings, _write_configuration
 from .test_sharing_webui import create_link, shared_server
 
@@ -338,7 +339,7 @@ async def test_edit_rejects_archived_and_nonordinary_threads(tmp_path):
         child = await app._store.threads.create(
             thread_id="thread_child",
             parent_thread_id=worker.thread_id,
-            configuration=source.configuration,
+            configuration=await child_configuration(app, source),
             initial_state=source.initial_state,
         )
         archived = await app.create_thread()

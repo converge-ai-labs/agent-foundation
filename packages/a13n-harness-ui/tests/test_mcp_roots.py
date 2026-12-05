@@ -10,11 +10,10 @@ from types import SimpleNamespace
 
 import pytest
 from a13n_harness.configuration import RunConfiguration
-from a13n_harness_ui.app import open_harness_ui_app
+from a13n_harness_ui.app import HarnessUiApp, open_harness_ui_app
 from a13n_harness_ui.configuration.mutation import ResourceMutationRequest
 from a13n_harness_ui.mcp_adapters import HarnessUiMCP
 from a13n_harness_ui.storage.contracts import ThreadConfigurationMutation, ThreadConfigurationPatch
-from a13n_harness_ui.surfaces import ProjectDefaultsApply
 from a13n_harness_ui.thread_service import RootThreadDefaults
 
 from .test_app import _settings, _write_configuration
@@ -82,7 +81,13 @@ async def test_stdio_roots_follow_saved_thread_and_notify_live_client(tmp_path, 
         None,
         retained=retained,
     )
-    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root) as app:
+
+    async def observe_manually(self):
+        pass
+
+    monkeypatch.setattr(HarnessUiApp, "_observe_configuration", observe_manually)
+    settings = _settings(tmp_path / "data")
+    async with open_harness_ui_app(settings, configuration_path=root) as app:
         assert (status := await app.status()).accepted_generation_digest, status.candidate_error_message
         thread = await app.create_thread()
         toolset, cleanup = await _toolset(app, thread.thread_id)
@@ -102,17 +107,17 @@ async def test_stdio_roots_follow_saved_thread_and_notify_live_client(tmp_path, 
                 assert (await toolset.direct_call_tool("inspect", {}))["changes"] == 0
 
                 project["roots"] = [{"path": str(tmp_path / "new root")}]
-                (tmp_path / "projects/main.yaml").write_text(json.dumps(project))
-                await app.reload_configuration()
-                assert await toolset.direct_call_tool("inspect", {}) == first
-                preview = await app.preview_project_defaults(thread_id=thread.thread_id, environments_only=True)
-                await app.apply_project_defaults(
-                    thread_id=thread.thread_id,
-                    request=ProjectDefaultsApply(
-                        expected_version=preview.expected_version, defaults_digest=preview.defaults_digest
-                    ),
-                    environments_only=True,
-                )
+                async with (
+                    app.summary_events() as events,
+                    open_harness_ui_app(settings, configuration_path=root) as writer,
+                ):
+                    await writer.mutate_configuration(
+                        relative_path="projects/main.yaml", request=ResourceMutationRequest(content=json.dumps(project))
+                    )
+                    # The shared head is already accepted by the writer; the observing App still notifies its clients.
+                    await app.reload_configuration()
+                    async with asyncio.timeout(5):
+                        assert [(await events.receive()).kind for _ in range(2)] == ["configuration", "project"]
                 async with asyncio.timeout(5):
                     while (current := await toolset.direct_call_tool("inspect", {}))["changes"] == 0:
                         await asyncio.sleep(0.01)
@@ -126,7 +131,7 @@ async def test_stdio_roots_follow_saved_thread_and_notify_live_client(tmp_path, 
                 await app.update_thread_configuration(
                     thread_id=thread.thread_id,
                     mutation=ThreadConfigurationMutation(
-                        expected_version=preview.expected_version + 1, patch=ThreadConfigurationPatch(local_roots=())
+                        expected_version=thread.configuration.version, patch=ThreadConfigurationPatch(local_roots=())
                     ),
                 )
                 assert (await toolset.direct_call_tool("inspect", {}))["roots"] == []

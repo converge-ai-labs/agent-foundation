@@ -5677,56 +5677,56 @@ export interface components {
              * Project Id
              * @enum {string}
              */
-            project_id: "explicit" | "project" | "agent" | "global" | "builtin" | "thread";
+            project_id: "explicit" | "project" | "coordinator" | "agent" | "global" | "builtin" | "thread";
             /**
              * Agent Source
              * @enum {string}
              */
-            agent_source: "explicit" | "project" | "agent" | "global" | "builtin" | "thread";
+            agent_source: "explicit" | "project" | "coordinator" | "agent" | "global" | "builtin" | "thread";
             /**
              * Default Model Id
              * @default agent
              * @enum {string}
              */
-            default_model_id?: "explicit" | "project" | "agent" | "global" | "builtin" | "thread";
+            default_model_id?: "explicit" | "project" | "coordinator" | "agent" | "global" | "builtin" | "thread";
             /**
              * Local Roots
              * @default builtin
              * @enum {string}
              */
-            local_roots?: "explicit" | "project" | "agent" | "global" | "builtin" | "thread";
+            local_roots?: "explicit" | "project" | "coordinator" | "agent" | "global" | "builtin" | "thread";
             /**
              * Environment Profile Id
              * @enum {string}
              */
-            environment_profile_id: "explicit" | "project" | "agent" | "global" | "builtin" | "thread";
+            environment_profile_id: "explicit" | "project" | "coordinator" | "agent" | "global" | "builtin" | "thread";
             /**
              * Environment Bindings
              * @default builtin
              * @enum {string}
              */
-            environment_bindings?: "explicit" | "project" | "agent" | "global" | "builtin" | "thread";
+            environment_bindings?: "explicit" | "project" | "coordinator" | "agent" | "global" | "builtin" | "thread";
             /**
              * Default Environment
              * @default builtin
              * @enum {string}
              */
-            default_environment?: "explicit" | "project" | "agent" | "global" | "builtin" | "thread";
+            default_environment?: "explicit" | "project" | "coordinator" | "agent" | "global" | "builtin" | "thread";
             /**
              * Harness Plugin Ids
              * @enum {string}
              */
-            harness_plugin_ids: "explicit" | "project" | "agent" | "global" | "builtin" | "thread";
+            harness_plugin_ids: "explicit" | "project" | "coordinator" | "agent" | "global" | "builtin" | "thread";
             /**
              * Environment Run Extension Ids
              * @enum {string}
              */
-            environment_run_extension_ids: "explicit" | "project" | "agent" | "global" | "builtin" | "thread";
+            environment_run_extension_ids: "explicit" | "project" | "coordinator" | "agent" | "global" | "builtin" | "thread";
             /**
              * Mcp Server Ids
              * @enum {string}
              */
-            mcp_server_ids: "explicit" | "project" | "agent" | "global" | "builtin" | "thread";
+            mcp_server_ids: "explicit" | "project" | "coordinator" | "agent" | "global" | "builtin" | "thread";
         };
         /** ConfigurationPublication */
         ConfigurationPublication: {
@@ -8630,6 +8630,8 @@ export interface components {
             /** Project Id */
             project_id?: string | null;
             agent_source?: components["schemas"]["AgentSource"] | null;
+            /** Working Directory Mode */
+            working_directory_mode?: ("custom" | "project" | "coordinator") | null;
             /** Default Model Id */
             default_model_id?: string | null;
             local_roots?: components["schemas"]["LocalRoots"] | null;
@@ -8657,8 +8659,8 @@ export interface components {
             /** Expected Version */
             expected_version: number;
             patch: components["schemas"]["ProjectDefaultsPatch"];
-            current: components["schemas"]["ThreadConfiguration"];
-            replacement: components["schemas"]["ThreadConfiguration"];
+            current: components["schemas"]["ResolvedThreadConfiguration"];
+            replacement: components["schemas"]["ResolvedThreadConfiguration"];
         };
         /** ProjectPage */
         ProjectPage: {
@@ -8796,6 +8798,48 @@ export interface components {
              * @default 0
              */
             windows_reset?: number;
+        };
+        /** ResolvedThreadConfiguration */
+        ResolvedThreadConfiguration: {
+            /** @default [] */
+            local_roots?: components["schemas"]["LocalRoots"];
+            /**
+             * Environment Bindings
+             * @default []
+             */
+            environment_bindings?: components["schemas"]["EnvironmentBindingSelection"][];
+            /** Default Environment */
+            default_environment?: string | null;
+            /**
+             * Working Directory Mode
+             * @default custom
+             * @enum {string}
+             */
+            working_directory_mode?: "custom" | "project" | "coordinator";
+            /** Version */
+            version: number;
+            /** Project Id */
+            project_id?: string | null;
+            agent_source: components["schemas"]["AgentSource"];
+            /** Default Model Id */
+            default_model_id?: string | null;
+            /** Environment Profile Id */
+            environment_profile_id: string;
+            /**
+             * Harness Plugin Ids
+             * @default []
+             */
+            harness_plugin_ids?: string[];
+            /**
+             * Environment Run Extension Ids
+             * @default []
+             */
+            environment_run_extension_ids?: string[];
+            /**
+             * Mcp Server Ids
+             * @default []
+             */
+            mcp_server_ids?: string[];
         };
         /** ResourceHistory */
         ResourceHistory: {
@@ -10050,46 +10094,17 @@ export interface components {
              */
             completed_at: string;
         };
-        /** ThreadConfiguration */
-        ThreadConfiguration: {
-            /** Version */
-            version: number;
-            /** Project Id */
-            project_id?: string | null;
-            agent_source: components["schemas"]["AgentSource"];
-            /** Default Model Id */
-            default_model_id?: string | null;
-            /** @default [] */
-            local_roots?: components["schemas"]["LocalRoots"];
-            /** Environment Profile Id */
-            environment_profile_id: string;
-            /**
-             * Environment Bindings
-             * @default []
-             */
-            environment_bindings?: components["schemas"]["EnvironmentBindingSelection"][];
-            /** Default Environment */
-            default_environment?: string | null;
-            /**
-             * Harness Plugin Ids
-             * @default []
-             */
-            harness_plugin_ids?: string[];
-            /**
-             * Environment Run Extension Ids
-             * @default []
-             */
-            environment_run_extension_ids?: string[];
-            /**
-             * Mcp Server Ids
-             * @default []
-             */
-            mcp_server_ids?: string[];
-        };
         /** ThreadConfigurationInspection */
         ThreadConfigurationInspection: {
             /** Thread Id */
             thread_id: string;
+            /** Coordinator Thread Id */
+            coordinator_thread_id?: string | null;
+            /**
+             * Working Directories Available
+             * @default true
+             */
+            working_directories_available?: boolean;
             next_run: components["schemas"]["ThreadConfigurationResolution"];
             /** Next Generation Digest */
             next_generation_digest: string | null;
@@ -10113,7 +10128,7 @@ export interface components {
         };
         /** ThreadConfigurationResolution */
         ThreadConfigurationResolution: {
-            configuration: components["schemas"]["ThreadConfiguration"];
+            configuration: components["schemas"]["ResolvedThreadConfiguration"];
             provenance: components["schemas"]["ConfigurationProvenance"];
         };
         /** ThreadConfigurationView */
@@ -10131,6 +10146,17 @@ export interface components {
              * @default null
              */
             default_model_id?: string | null;
+            /**
+             * Working Directory Mode
+             * @default custom
+             * @enum {string}
+             */
+            working_directory_mode?: "custom" | "project" | "coordinator";
+            /**
+             * Working Directories Available
+             * @default true
+             */
+            working_directories_available?: boolean;
             /** @default [] */
             local_roots?: components["schemas"]["LocalRoots"];
             /** Environment Profile Id */
@@ -12927,6 +12953,8 @@ export interface components {
             agent_id?: string | null;
             /** Default Model Id */
             default_model_id?: string | null;
+            /** Working Directory Mode */
+            working_directory_mode?: ("custom" | "project" | "coordinator") | null;
             local_roots?: components["schemas"]["LocalRoots"] | null;
             /** Environment Profile Id */
             environment_profile_id?: string | null;
@@ -17845,6 +17873,7 @@ export interface operations {
         parameters: {
             query?: {
                 project_id?: string | null;
+                coordinator_thread_id?: string | null;
             };
             header?: never;
             path: {
@@ -17878,6 +17907,7 @@ export interface operations {
         parameters: {
             query?: {
                 project_id?: string | null;
+                coordinator_thread_id?: string | null;
             };
             header?: never;
             path: {
@@ -18167,7 +18197,9 @@ export interface operations {
     };
     explain_creation_api_threads_configuration_preview_post: {
         parameters: {
-            query?: never;
+            query?: {
+                coordinator_thread_id?: string | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -18187,12 +18219,22 @@ export interface operations {
                     "application/json": components["schemas"]["ThreadConfigurationResolution"];
                 };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
         };
     };
     preview_skills_api_threads_skills_preview_post: {
         parameters: {
             query?: {
                 coordinator?: boolean;
+                coordinator_thread_id?: string | null;
             };
             header?: never;
             path?: never;

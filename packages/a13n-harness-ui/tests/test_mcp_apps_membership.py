@@ -16,6 +16,7 @@ from a13n_harness_ui.storage.contracts import ThreadReadModel
 from ag_ui.core import CustomEvent
 from pydantic_ai.messages import ModelRequest, PartStartEvent, TextPart, ToolReturnPart, UserPromptPart
 
+from .app_test_support import child_configuration
 from .test_app import _settings, _write_configuration
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
@@ -204,7 +205,7 @@ async def test_child_membership_pages_resumed_displays_and_reopens_selected_chec
             await app._store.threads.create(
                 thread_id=child_id,
                 parent_thread_id=parent.thread_id,
-                configuration=parent_value.configuration,
+                configuration=await child_configuration(app, parent_value),
                 initial_state=parent_value.initial_state,
             )
         composition = ObjectRef(

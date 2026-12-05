@@ -11,6 +11,7 @@ from a13n_harness_ui.subagent_operator import HarnessUiSubagentOperator
 from a13n_harness_ui.surfaces import ReviewView, TranscriptEntry, TranscriptPart
 from a13n_harness_ui.terminal_projection import TerminalProjectionService
 from a13n_harness_ui.thread_projection import ThreadProjectionService, _request_parts
+from a13n_harness_ui.thread_service import ThreadService
 from pydantic_ai.messages import RetryFeedbackPart, RetryInfo, RetryPromptPart, ToolReturnPart
 
 
@@ -70,6 +71,7 @@ async def test_retained_review_accepts_transcript_text_and_preserves_truncation(
         store=Mock(spec=LocalStore),
         configurations=Mock(spec=CompositionAcceptanceService),
         threads=threads,
+        thread_service=Mock(spec=ThreadService),
         root_runs=Mock(spec=RootRunCoordinator),
         children=Mock(spec=HarnessUiSubagentOperator),
         configuration_path=None,

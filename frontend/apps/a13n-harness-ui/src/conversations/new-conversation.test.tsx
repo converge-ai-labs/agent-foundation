@@ -3286,10 +3286,12 @@ it("blocks unavailable owners rather than silently creating an independent threa
   fireEvent.click(
     screen.getByRole("button", { name: "Remove Coordinator assignment" }),
   );
-  expect(
-    (screen.getByRole("button", { name: "Send" }) as HTMLButtonElement)
-      .disabled,
-  ).toBe(false);
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Send" })).toHaveProperty(
+      "disabled",
+      false,
+    ),
+  );
 });
 
 it("shares cached ACP defaults across drafts, separately from overrides, and respects invalidation", async () => {

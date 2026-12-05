@@ -372,14 +372,13 @@ from a13n_harness_ui.storage import (
     LocalStore,
     ObjectRef,
     Thread,
-    ThreadConfiguration,
     ThreadConfigurationMutation,
     open_local_store,
 )
 from a13n_harness_ui.storage import (
     ThreadConfigurationPatch as StoredThreadConfigurationPatch,
 )
-from a13n_harness_ui.storage.contracts import AcpAgentSource, ThreadExecution
+from a13n_harness_ui.storage.contracts import AcpAgentSource, ResolvedThreadConfiguration, ThreadExecution
 from a13n_harness_ui.storage.shares import ShareRepository
 from a13n_harness_ui.storage.usage import ThreadUsageView
 from a13n_harness_ui.storage.usage_analytics import UsageAnalyticsView, UsageQuery
@@ -467,6 +466,7 @@ from a13n_harness_ui.thread_work import ThreadWorkService
 from a13n_harness_ui.tool_executions import ToolExecutions, execution_view
 from a13n_harness_ui.voice import VoiceController
 from a13n_harness_ui.web_push import WebPush
+from a13n_harness_ui.working_directories import project_working_directories
 
 _DICTATION_REFERENCE_SECONDS = 0.1
 
@@ -666,6 +666,7 @@ class HarnessUiApp:
         self._thread_links = ThreadLinks(
             store.threads,
             self._host_git,
+            resolve_configuration=threads.effective_configuration,
             changed=lambda thread_id: summary_hub.publish_nowait(kind="thread_links", thread_id=thread_id),
         )
         self._host_terminal = HostTerminal(enabled=share_computer)
@@ -706,6 +707,7 @@ class HarnessUiApp:
         self._codex_login = codex_login
         self._grok_login = grok_login
         self._candidate_error = candidate_error
+        self._applied_configuration: LoadedHarnessUiConfiguration | None = None
         self._configuration_seen = configuration_path is not None and configuration_path.exists()
         self._configuration_fingerprint: tuple[tuple[str, tuple[int, int, int, int]], ...] | None = None
         self._state = AppState.starting
@@ -801,7 +803,7 @@ class HarnessUiApp:
                 if request.thread_id is not None:
                     thread = await self._dictation_thread(request.thread_id)
                     if thread is not None:
-                        configuration = thread.configuration
+                        configuration = await self._threads.effective_configuration(thread, generation=source)
                         selected_project = source.projects.get(configuration.project_id or "")
                         project = selected_project.name if selected_project else ""
                         roots = configuration.local_roots
@@ -1247,19 +1249,13 @@ class HarnessUiApp:
             )
             if published:
                 candidate = await load_harness_ui_configuration(path, content_plugin_root=self._content_plugin_root)
-            previous = await self._configurations.current()
             current = await self._store.configurations.current_digest()
             if candidate.source_digest != current:
                 await self._configurations.accept(
                     candidate,
                     expected_current_digest=current,
                 )
-                generation_changed = True
-                await self._acp_sessions.clear_previews()
-                if previous is None or previous.acp_agents != candidate.acp_agents:
-                    await self._summary_hub.publish(kind="acp_options")
-                self._memory_organizer.configuration_changed(candidate)
-                await self._refresh_mcp_configuration(candidate)
+            generation_changed = await self._apply_configuration_generation(candidate)
             self._devices.update_monitoring_sources(candidate.devices.values())
             await self._devices.synchronize_registrations(candidate.devices.values())
             candidate_error: HarnessUiError | None = None
@@ -1792,6 +1788,7 @@ class HarnessUiApp:
         defaults: NewThreadDefaults | None = None,
         environment: EnvironmentSelectionPatch | None = None,
         coordinator: bool = False,
+        coordinator_thread_id: str | None = None,
     ) -> SkillCatalogView:
         async with self._operation():
             return await self._terminal_projections.skill_catalog(
@@ -1799,6 +1796,7 @@ class HarnessUiApp:
                 defaults=defaults,
                 environment=environment,
                 coordinator=coordinator,
+                coordinator_thread_id=coordinator_thread_id,
             )
 
     async def validate_skill_references(
@@ -2013,7 +2011,7 @@ class HarnessUiApp:
 
     async def preview_thread_configuration(
         self, *, defaults: NewThreadDefaults | RootThreadDefaults | None = None
-    ) -> ThreadConfiguration:
+    ) -> ResolvedThreadConfiguration:
         """Resolve creation without allocating a Thread or publishing its initial state."""
         async with self._operation():
             selected = (
@@ -2024,7 +2022,10 @@ class HarnessUiApp:
             return await self._threads.preview_creation(selected)
 
     async def explain_thread_configuration(
-        self, *, defaults: NewThreadDefaults | RootThreadDefaults | None = None
+        self,
+        *,
+        defaults: NewThreadDefaults | RootThreadDefaults | None = None,
+        coordinator_thread_id: str | None = None,
     ) -> ThreadConfigurationResolution:
         async with self._operation():
             selected = (
@@ -2032,7 +2033,7 @@ class HarnessUiApp:
                 if isinstance(defaults, NewThreadDefaults)
                 else defaults
             )
-            return await self._threads.explain_creation(selected)
+            return await self._threads.explain_creation(selected, coordinator_thread_id=coordinator_thread_id)
 
     async def inspect_agent_tool_search(self, agent_id: str) -> AgentToolSearchView:
         async with self._operation():
@@ -2060,7 +2061,17 @@ class HarnessUiApp:
         async with self._operation():
             thread = await self._threads.get(thread_id)
             source = await self._configurations.current()
-            selected = thread.configuration
+            directories_available = True
+            try:
+                selected = await self._threads.effective_configuration(thread, generation=source)
+            except ThreadError as exc:
+                if exc.code not in {"coordinator_directories_unavailable", "thread_project_missing"}:
+                    raise
+                selected = thread.configuration
+                directories_available = False
+            directory_origin = (
+                "thread" if selected.working_directory_mode == "custom" else selected.working_directory_mode
+            )
             agent = (
                 source.agents.get(selected.agent_source.id)
                 if source is not None and selected.agent_source.kind == "agent"
@@ -2091,16 +2102,18 @@ class HarnessUiApp:
                 captured = captured_configuration(saved.run_composition.logical_digest, value)
             return ThreadConfigurationInspection(
                 thread_id=thread_id,
+                coordinator_thread_id=(await self._store.threads.worker_owners((thread_id,))).get(thread_id),
+                working_directories_available=directories_available,
                 next_run=ThreadConfigurationResolution(
                     configuration=selected,
                     provenance=ConfigurationProvenance(
                         project_id="thread",
                         agent_source="thread",
                         default_model_id="thread" if selected.default_model_id is not None else "agent",
-                        local_roots="thread",
+                        local_roots=directory_origin,
                         environment_profile_id="thread",
-                        environment_bindings="thread",
-                        default_environment="thread",
+                        environment_bindings=directory_origin,
+                        default_environment=directory_origin,
                         harness_plugin_ids="thread",
                         environment_run_extension_ids="thread",
                         mcp_server_ids="thread",
@@ -2213,15 +2226,25 @@ class HarnessUiApp:
             return AcpSessionState.model_validate_json(saved).commands if saved is not None else ()
 
     async def acp_agent_options(
-        self, agent_id: str, project_id: str | None, request: AcpOptionPreviewChange | None = None
+        self,
+        agent_id: str,
+        project_id: str | None,
+        request: AcpOptionPreviewChange | None = None,
+        *,
+        coordinator_thread_id: str | None = None,
     ) -> AcpOptionsPreview:
         async with self._operation():
             source = await self._configurations.current()
             if source is None or (resource := source.acp_agents.get(agent_id)) is None:
                 raise HarnessUiError("The external Agent is not configured.", code="acp_agent_missing")
-            configuration = resolve_thread_configuration(
-                source, RootThreadDefaults(agent_id=agent_id, project_id=project_id)
+            defaults = (
+                RootThreadDefaults(agent_id=agent_id)
+                if coordinator_thread_id is not None and project_id is None
+                else RootThreadDefaults(agent_id=agent_id, project_id=project_id)
             )
+            configuration = (
+                await self._threads.resolve_creation(source, defaults, coordinator_thread_id)
+            ).configuration
             cwd = self._threads.acp_workspace(configuration)
             return await self._acp_sessions.preview_options(resource, cwd, request)
 
@@ -3510,16 +3533,17 @@ class HarnessUiApp:
             if mode == "worktree":
                 if input_surface != "webui":
                     raise ValueError("Worktree mode is a WebUI submission mode.")
+                configuration = await self._threads.effective_configuration(thread)
                 selection = environment or EnvironmentSelectionPatch()
                 default_environment = (
                     selection.default_environment
                     if "default_environment" in selection.model_fields_set
-                    else thread.configuration.default_environment
+                    else configuration.default_environment
                 )
                 await self._thread_links.require_worktree_mode(
                     thread,
-                    selection.environment_profile_id or thread.configuration.environment_profile_id,
-                    selection.local_roots if selection.local_roots is not None else thread.configuration.local_roots,
+                    selection.environment_profile_id or configuration.environment_profile_id,
+                    selection.local_roots if selection.local_roots is not None else configuration.local_roots,
                     default_environment,
                 )
             draft_clear = await self._prepare_draft_clear(thread_id, draft, reset_mode=True)
@@ -4756,7 +4780,6 @@ class HarnessUiApp:
                 configuration=await load_harness_ui_configuration(path, content_plugin_root=self._content_plugin_root),
             )
         await self._devices.synchronize_registrations(result.configuration.devices.values())
-        previous = await self._configurations.current()
         expected = await self._store.configurations.current_digest()
         try:
             await self._configurations.accept(
@@ -4769,13 +4792,8 @@ class HarnessUiApp:
                 await self._summary_hub.publish(kind="configuration")
             raise
         self._replace_candidate_error(None)
-        if result.configuration.source_digest != expected:
-            await self._acp_sessions.clear_previews()
-            if previous is None or previous.acp_agents != result.configuration.acp_agents:
-                await self._summary_hub.publish(kind="acp_options")
         self._devices.update_monitoring_sources(result.configuration.devices.values())
-        self._memory_organizer.configuration_changed(result.configuration)
-        await self._refresh_mcp_configuration(result.configuration)
+        await self._apply_configuration_generation(result.configuration)
         if self._bot is not None:
             await self._bot.reconcile_policy()
             self._bot.signal_inputs()
@@ -4848,6 +4866,40 @@ class HarnessUiApp:
             if source is not None:
                 await self._retire_mcp_bindings(source)
         await self._summary_hub.publish(kind="configuration")
+
+    async def _apply_configuration_generation(self, source: LoadedHarnessUiConfiguration) -> bool:
+        previous = self._applied_configuration
+        if previous is not None and previous.source_digest == source.source_digest:
+            return False
+        await self._acp_sessions.clear_previews()
+        if previous is None or previous.acp_agents != source.acp_agents:
+            await self._summary_hub.publish(kind="acp_options")
+        self._memory_organizer.configuration_changed(source)
+        await self._refresh_mcp_configuration(source)
+        await self._notify_project_roots_changed(previous, source)
+        self._applied_configuration = source
+        return True
+
+    async def _notify_project_roots_changed(
+        self, previous: LoadedHarnessUiConfiguration | None, current: LoadedHarnessUiConfiguration
+    ) -> None:
+        if self._mcp_connections is None:
+            return
+        for thread_id in self._mcp_connections.root_thread_ids():
+            thread = await self._store.threads.get(thread_id)
+            if thread is None or thread.configuration.working_directory_mode == "custom":
+                continue
+
+            async def roots(source: LoadedHarnessUiConfiguration | None, selected: Thread = thread) -> tuple[str, ...]:
+                if source is not None:
+                    try:
+                        return (await self._threads.effective_configuration(selected, generation=source)).local_roots
+                    except ThreadError:
+                        pass
+                return ()
+
+            if await roots(previous) != await roots(current):
+                await self._mcp_connections.notify_thread_roots_changed(thread_id)
 
     async def _refresh_mcp_configuration(self, source: LoadedHarnessUiConfiguration) -> None:
         if self._mcp_connections is not None:
@@ -5256,6 +5308,18 @@ async def open_harness_ui_app(
                     configuration_path, content_plugin_root=store.layout.content_plugins
                 )
             _raise_startup_model_error(candidate_error)
+            while await store.threads.has_legacy_working_directories():
+                accepted = await configurations.current()
+                if await store.threads.backfill_working_directories(
+                    generation_digest=accepted.source_digest if accepted is not None else None,
+                    projects={}
+                    if accepted is None
+                    else {
+                        project_id: project_working_directories(project)
+                        for project_id, project in accepted.projects.items()
+                    },
+                ):
+                    break
             current_digest = await store.configurations.current_digest()
             if candidate is not None:
                 try:
@@ -5342,7 +5406,12 @@ async def open_harness_ui_app(
 
             async def mcp_local_roots_for_thread(thread_id: str) -> tuple[str, ...]:
                 thread = await store.threads.get(thread_id)
-                return thread.configuration.local_roots if thread is not None else ()
+                if thread is not None:
+                    try:
+                        return (await threads.effective_configuration(thread)).local_roots
+                    except ThreadError:
+                        pass
+                return ()
 
             connection_registry = Connections if host_mode == "webui" else HostConnections
             mcp_connections = connection_registry(
@@ -5448,10 +5517,22 @@ async def open_harness_ui_app(
                 summary_hub=summary_hub,
                 cleanup_timeout_seconds=cleanup_timeout,
             )
+
+            async def thread_directories_changed(thread_id: str, roots_changed: bool) -> None:
+                if roots_changed:
+                    await mcp_connections.notify_thread_roots_changed(thread_id)
+                for worker_id in await store.threads.directory_followers(thread_id):
+                    if roots_changed:
+                        await mcp_connections.notify_thread_roots_changed(worker_id)
+                    await summary_hub.publish(kind="thread", thread_id=worker_id)
+                    await summary_hub.publish(kind="thread_links", thread_id=worker_id)
+                    await summary_hub.publish(kind="acp_options", thread_id=worker_id)
+                await summary_hub.publish(kind="thread_links", thread_id=thread_id)
+
             threads = ThreadService(
                 store=store,
                 configurations=configurations,
-                local_roots_changed=mcp_connections.notify_thread_roots_changed,
+                directories_changed=thread_directories_changed,
                 configuration_root=configuration_path.expanduser().resolve().parent if configuration_path else None,
             )
 
@@ -5583,6 +5664,7 @@ async def open_harness_ui_app(
                 active_thread_ids=root_runs.active_thread_ids,
             )
             terminal_projections = TerminalProjectionService(
+                thread_service=threads,
                 store=store,
                 configurations=configurations,
                 threads=projections,
@@ -5672,6 +5754,7 @@ async def open_harness_ui_app(
                 restart_coordinator=restart_coordinator,
             )
             accepted_source = await configurations.current()
+            app._applied_configuration = accepted_source
             if accepted_source is not None:
                 await mcp_oauth.reconcile(accepted_source)
             if host_mode == "webui":

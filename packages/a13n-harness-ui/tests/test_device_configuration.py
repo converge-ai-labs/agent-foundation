@@ -113,8 +113,11 @@ async def test_thread_binding_roundtrip_patch_and_capture(tmp_path):
         await accepted.accept(loaded, expected_current_digest=None)
         service = ThreadService(store=store, configurations=accepted)
         thread = await service.create(defaults=RootThreadDefaults(project_id="project-remote"))
-        assert thread.configuration.environment_bindings == (binding(),)
-        assert thread.configuration.default_environment == "build"
+        assert thread.configuration.working_directory_mode == "project"
+        assert thread.configuration.environment_bindings == ()
+        effective = await service.effective_configuration(thread)
+        assert effective.environment_bindings == (binding(),)
+        assert effective.default_environment == "build"
         assert (await service.get(thread.thread_id)).configuration == thread.configuration
         selected = ThreadCompositionSelection(
             thread_id=thread.thread_id,
@@ -126,8 +129,8 @@ async def test_thread_binding_roundtrip_patch_and_capture(tmp_path):
             harness_plugin_ids=(),
             environment_run_extension_ids=(),
             mcp_server_ids=(),
-            environment_bindings=thread.configuration.environment_bindings,
-            default_environment="build",
+            environment_bindings=effective.environment_bindings,
+            default_environment=effective.default_environment,
         )
         capture = resolver.resolve_run(loaded, selected)
         assert capture.project_roots == ()
