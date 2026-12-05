@@ -4,6 +4,7 @@ import { useTransport } from "../transport/context";
 import styles from "./conversation.module.css";
 
 import { loadRetainedAttachment } from "./attachment-cache";
+import { isInlineImageAttachment } from "./attachment-preview-policy";
 
 // Both editor widgets and transcript thumbnails use the authenticated retained
 // bytes endpoint. Never load media URLs or current server filesystem paths.
@@ -26,7 +27,7 @@ export function retainedImage(
     image.dataset.failed = "";
     image.hidden = true;
   };
-  if (attachment.media_type.startsWith("image/"))
+  if (isInlineImageAttachment(attachment.media_type))
     void loadRetainedAttachment(transport, threadId, attachment.attachment_id, {
       signal: controller.signal,
     })
@@ -67,7 +68,7 @@ export function AttachmentThumbnail({
     attachment.media_type,
     attachment.name,
   ]);
-  if (!attachment.media_type.startsWith("image/")) return null;
+  if (!isInlineImageAttachment(attachment.media_type)) return null;
   return (
     <img
       ref={setImage}

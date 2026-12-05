@@ -39,7 +39,7 @@ import {
   prefetchRetainedAttachment,
 } from "./attachment-cache";
 import {
-  isRasterImageAttachment,
+  isInlineImageAttachment,
   TEXT_PREVIEW_LIMIT,
 } from "./attachment-preview-policy";
 import {
@@ -136,7 +136,7 @@ function Attachment({
 }) {
   const { t, i18n } = useTranslation();
   const transport = useTransport();
-  const image = isRasterImageAttachment(attachment.media_type);
+  const image = isInlineImageAttachment(attachment.media_type);
   const [preview, setPreview] = useState(false);
   const download = useRef<AbortController | null>(null);
   useEffect(
@@ -408,7 +408,7 @@ export function InputContent({
   if (threadId) {
     for (const part of visible) {
       const attachment = inputAttachment(part.metadata);
-      if (!attachment || isRasterImageAttachment(attachment.media_type))
+      if (!attachment || isInlineImageAttachment(attachment.media_type))
         continue;
       const identity = composerIdentity(part) ?? attachment.attachment_id;
       const targetKey = `retained:${threadId}:${attachment.attachment_id}`;

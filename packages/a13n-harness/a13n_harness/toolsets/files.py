@@ -31,6 +31,7 @@ from a13n_harness.environment.mounts import EnvironmentPath
 from a13n_harness.environment.providers import BoundEnvironment, FileScopeProvider
 from a13n_harness.events import FileChangeProjection, FilesystemChangedValue, emit_tool_event
 from a13n_harness.filters.cold_start import COLD_START_RETENTION_METADATA_KEY
+from a13n_harness.image_formats import raster_mime_for_extension
 from a13n_harness.tools.metadata import (
     CanonicalResource,
     HarnessTool,
@@ -159,12 +160,7 @@ class _FileEditOutcome:
         return self.before != self.after
 
 
-_MEDIA_TYPES = {
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".webp": "image/webp",
-    ".gif": "image/gif",
+_AUDIO_VIDEO_MEDIA_TYPES = {
     ".mp4": "video/mp4",
     ".webm": "video/webm",
     ".mov": "video/quicktime",
@@ -462,7 +458,7 @@ class FileToolset:
             )
         profile = _file_view_profile(ctx.deps, file_path)
         retention_metadata = {COLD_START_RETENTION_METADATA_KEY: "preserve"} if profile.preserve_on_cold_start else None
-        media_type = _MEDIA_TYPES.get(extension)
+        media_type = raster_mime_for_extension(extension) or _AUDIO_VIDEO_MEDIA_TYPES.get(extension)
         if media_type is not None:
             kind = cast(NativeInputMediaKind, media_type.split("/", maxsplit=1)[0])
             maximum = media_source_byte_limit(kind)

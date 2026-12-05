@@ -688,8 +688,8 @@ class _Attempt:
         self.app_captures = Captures(lease.run_id)
         self.offer_lock = asyncio.Lock()
         self.incoming: asyncio.Task[None] | None = None
-        self.recipient = Recipient(
-            plan.agent.model.config.characteristics.capabilities,
+        self.recipient = Recipient.for_model(
+            plan.agent.model.config,
             primary=any(mount.name == PRIMARY for mount in plan.mounts),
         )
         # The memory cursors the run's history holds context as of; recovery starts from the committed ones.

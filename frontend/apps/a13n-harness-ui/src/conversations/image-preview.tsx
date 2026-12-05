@@ -14,7 +14,7 @@ import { useReadRecovery } from "../shell/connection";
 import { ImagePreview } from "../shell/image-preview";
 import styles from "../shell/image-preview.module.css";
 import { loadRetainedAttachment } from "./attachment-cache";
-import { isRasterImageAttachment } from "./attachment-preview-policy";
+import { isInlineImageAttachment } from "./attachment-preview-policy";
 import { imageClipboardPng } from "./clipboard-image";
 
 export function RetainedImagePreview({
@@ -118,7 +118,7 @@ export function AttachmentImagePreview({
           <span className="sr-only" role="status">
             {copy === "copied" ? t("Copied to clipboard") : ""}
           </span>
-          {blob && isRasterImageAttachment(mediaType) && (
+          {blob && isInlineImageAttachment(mediaType) && (
             <Button
               variant="ghost"
               size="sm"

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import BinaryIO
 from uuid import uuid4
 
+from a13n_harness.image_formats import raster_mime_for_extension
 from anyio import CancelScope, Lock, to_thread
 from filelock import FileLock, Timeout
 from pydantic import BaseModel, ConfigDict, Field
@@ -306,12 +307,19 @@ class ThreadFiles:
         name = "".join(c for c in name if c.isprintable())[:160]
         if name in {"", ".", ".."}:
             raise ValueError("An attachment needs a file name.")
-        media_type = upload.media_type or mimetypes.guess_type(name)[0] or "application/octet-stream"
+        media_type = upload.media_type
+        if media_type is None or not media_type.startswith("image/"):
+            media_type = (
+                raster_mime_for_extension(Path(name).suffix)
+                or media_type
+                or mimetypes.guess_type(name)[0]
+                or "application/octet-stream"
+            )
         if media_type.startswith("image/"):
             # Shared validation also applies to non-terminal callers.
             from a13n_harness_ui.input_images import image_bytes
 
-            image = await to_thread.run_sync(image_bytes, name, upload.data)
+            image = await to_thread.run_sync(image_bytes, name, upload.data, media_type)
             assert image.media_type is not None
             media_type = image.media_type
         attachment = ThreadAttachment(

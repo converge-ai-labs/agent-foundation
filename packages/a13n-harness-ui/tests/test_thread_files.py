@@ -8,8 +8,10 @@ from io import BytesIO
 from pathlib import Path
 
 import pytest
+from a13n_harness.image_formats import register_heif_opener
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.cli import CliRequest
+from a13n_harness_ui.input_images import image_bytes
 from a13n_harness_ui.interactive.attachments import read_attachment
 from a13n_harness_ui.interactive.backend import SessionBackend
 from a13n_harness_ui.interactive.pastes import PendingPastes
@@ -692,3 +694,54 @@ async def test_scratch_prune_skips_busy_thread_gate_and_collects_other_scratch(t
             assert await files.prune() == ("thread-idle",)
         assert (files.directory("thread-busy") / "tmp").is_dir()
     assert await files.prune() == ("thread-busy",)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "format_name,name,expected_mime",
+    [
+        ("AVIF", "photo.avif", "image/avif"),
+        ("BMP", "drawing.bmp", "image/bmp"),
+        ("TIFF", "scan.tiff", "image/tiff"),
+        ("HEIF", "phone.heic", "image/heic"),
+        ("HEIF", "phone.heif", "image/heif"),
+    ],
+)
+async def test_raster_ingress_validates_and_keeps_originals(tmp_path, format_name, name, expected_mime):
+    register_heif_opener()
+    path = tmp_path / name
+    with Image.new("RGB", (24, 30), "red") as image:
+        image.save(path, format=format_name)
+    original = path.read_bytes()
+    terminal = read_attachment(path)
+    assert terminal == image_bytes(name, original) == AttachmentUpload(name, original, expected_mime)
+
+    files = ThreadFiles(tmp_path / "data")
+    try:
+        # Browser/OS file pickers can have no registered MIME for the original format.
+        attachment = await files.stage("thread-one", AttachmentUpload(name, original, "application/octet-stream"))
+        assert attachment.media_type == expected_mime
+        assert (await files.read("thread-one", attachment.attachment_id))[1] == original
+    finally:
+        await files.close()
+
+
+def test_image_input_rejects_nonraster_and_keeps_pixel_limit():
+    output = BytesIO()
+    with Image.new("RGB", (8, 8)) as image:
+        image.save(output, format="EPS")
+    with pytest.raises(ValueError, match="not a valid supported image"):
+        image_bytes("image.tiff", output.getvalue())
+    output = BytesIO()
+    with Image.new("1", (6000, 5400)) as image:
+        image.save(output, format="PNG")
+    with pytest.raises(ValueError, match="exceeds 32 megapixels"):
+        image_bytes("large.png", output.getvalue())
+
+
+def test_image_input_checks_later_pages_without_reencoding():
+    output = BytesIO()
+    with Image.new("1", (8, 8)) as first, Image.new("1", (6000, 5400)) as second:
+        first.save(output, format="TIFF", save_all=True, append_images=[second], compression="tiff_lzw")
+    with pytest.raises(ValueError, match="exceeds 32 megapixels"):
+        image_bytes("scan.tiff", output.getvalue())

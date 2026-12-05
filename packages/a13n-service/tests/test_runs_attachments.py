@@ -4,10 +4,12 @@ environment, and the refusal of a file a run could not read."""
 import asyncio
 import base64
 import hashlib
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
 import pytest
+from a13n_harness.image_formats import register_heif_opener
 from a13n_service.distribution import OSS
 from a13n_service.infra.db import short_session
 from a13n_service.runs.attachments import INLINE_TEXT_BYTES
@@ -16,6 +18,7 @@ from a13n_service.runs.tables import RunRow
 from a13n_service.settings import LocalProvisioning, Provisioning, Settings
 from fastapi import FastAPI
 from fastapi.responses import Response
+from PIL import Image
 
 from .conftest import domain_http
 
@@ -36,7 +39,7 @@ PDF = b"%PDF-1.7 a fictional document"
 BLOCKED = b"PK\x03\x04 a fictional archive the environment refuses"
 
 
-async def _model(service, scripted_model, *capabilities: str) -> str:  # type: ignore[no-untyped-def]
+async def _model(service, scripted_model, *capabilities: str, prepare_images: bool = True) -> str:  # type: ignore[no-untyped-def]
     provider = await service.client.post(
         f"{service.api}/model-providers",
         json={
@@ -47,10 +50,13 @@ async def _model(service, scripted_model, *capabilities: str) -> str:  # type: i
         },
     )
     assert provider.status_code == 201, provider.text
+    characteristics: dict[str, Any] = {"capabilities": list(capabilities)}
+    if not prepare_images:
+        characteristics["image_input"] = None
     config = {
         "model_name": "scripted",
         "model_api": "openai.chat_completions",
-        "characteristics": {"capabilities": list(capabilities)},
+        "characteristics": characteristics,
     }
     model = await service.client.post(
         f"{service.api}/models",
@@ -131,12 +137,11 @@ async def test_the_model_reads_what_it_understands_natively_and_text_inline(
     await runs_kit.pause_sweeps(service)
     model = await _model(service, scripted_model, "image_understanding", "document_understanding")
     agent = await runs_kit.add_agent(service, "viewer", model)
-    # Only the image types every provider maps are native: a TIFF is neither native nor text.
-    tiff = await _asset(service, runs_kit, "scan.tiff", "image/tiff", b"II*\x00")
+    icon = await _asset(service, runs_kit, "favicon.ico", "image/x-icon", b"not native")
     refused = await service.client.post(
-        f"{service.api}/threads", json=_message(agent, _attached(tiff)), headers=runs_kit.fresh_key()
+        f"{service.api}/threads", json=_message(agent, _attached(icon)), headers=runs_kit.fresh_key()
     )
-    assert refused.status_code == 400 and refused.json()["error"]["details"]["media_type"] == "image/tiff"
+    assert refused.status_code == 400 and refused.json()["error"]["details"]["media_type"] == "image/x-icon"
 
     image = await _asset(service, runs_kit, "swatch.png", "image/png", PNG)
     report = await _asset(service, runs_kit, "report.pdf", "application/pdf", PDF)
@@ -491,3 +496,80 @@ async def test_slow_checkpoint_finishes_attachment_steering_before_environment_t
             assert not placed.exists()
         entries = {entry["id"]: entry for entry in await runs_kit.inbox(service, run["thread_id"])}
         assert entries[steer.json()["entry"]["id"]]["status"] != "failed"
+
+
+async def test_run_without_environment_delivers_attachments_as_native_raster(service, scripted_model, runs_kit):
+    await runs_kit.pause_sweeps(service)
+    model = await _model(service, scripted_model, "image_understanding")
+    agent = await runs_kit.add_agent(service, "viewer", model, default_environment_template_id=None)
+    register_heif_opener()
+    attachments = []
+    for format_name, extension, media_type in (
+        ("AVIF", "avif", "image/avif"),
+        ("BMP", "bmp", "image/bmp"),
+        ("TIFF", "tiff", "image/tiff"),
+        ("HEIF", "heic", "image/heic"),
+        ("HEIF", "heif", "image/heif"),
+    ):
+        output = BytesIO()
+        with Image.new("RGB", (24, 30), "blue") as source:
+            source.save(output, format=format_name)
+        asset = await _asset(service, runs_kit, f"photo.{extension}", media_type, output.getvalue())
+        attachments.append(_attached(asset))
+
+    started = await service.client.post(
+        f"{service.api}/threads", json=_message(agent, *attachments), headers=runs_kit.fresh_key()
+    )
+    assert started.status_code == 201, started.text
+    scripted_model.say("Seen")
+    await (await runs_kit.attempt(service))
+    request = await scripted_model.request()
+    assert (await runs_kit.get_run(service, started.json()["run"]["id"]))["status"] == "completed"
+    images = [part["image_url"]["url"] for part in _user_parts(request) if part["type"] == "image_url"]
+    for data_uri, format_name in zip(images, ("JPEG", "PNG", "PNG", "JPEG", "JPEG"), strict=True):
+        header, data = data_uri.split(",", 1)
+        assert header == f"data:image/{format_name.lower()};base64"
+        with Image.open(BytesIO(base64.b64decode(data))) as prepared:
+            assert prepared.format == format_name and prepared.size == (24, 30)
+
+
+@pytest.mark.parametrize("primary", [False, True])
+async def test_extended_raster_is_a_file_without_image_preparation(
+    serve, settings, scripted_model, runs_kit, tmp_path, primary
+):
+    async with serve(settings=_with_local_environments(settings)) as service:
+        await runs_kit.pause_sweeps(service)
+        model = await _model(service, scripted_model, "image_understanding", prepare_images=False)
+        agent = await runs_kit.add_agent(
+            service,
+            "viewer",
+            model,
+            default_environment_template_id=await _local_template(service, tmp_path) if primary else None,
+        )
+        output = BytesIO()
+        with Image.new("RGB", (12, 12), "red") as image:
+            image.save(output, format="TIFF")
+        original = output.getvalue()
+        asset = await _asset(service, runs_kit, "swatch.tiff", "image/tiff", original)
+        png = await _asset(service, runs_kit, "swatch.png", "image/png", PNG)
+        started = await service.client.post(
+            f"{service.api}/threads",
+            json=_message(agent, _attached(asset), _attached(png)),
+            headers=runs_kit.fresh_key(),
+        )
+        if not primary:
+            assert started.status_code == 400, started.text
+            assert started.json()["error"]["details"]["reason"] == "environment_required"
+            return
+        assert started.status_code == 201, started.text
+        run = started.json()["run"]
+        [mount] = run["environment_mounts"]
+        scripted_model.say("Seen")
+        await (await runs_kit.attempt(service))
+        request = await scripted_model.request()
+        [image] = [part for part in _user_parts(request) if part["type"] == "image_url"]
+        assert image["image_url"]["url"].startswith("data:image/png;base64,")
+        digest = hashlib.sha256(original).hexdigest()
+        path = f".a13n/attachments/{digest}/swatch.tiff"
+        assert any(f"/workspace/{path}" in text for text in _user_texts(request))
+        assert (tmp_path / mount["environment_id"] / path).read_bytes() == original

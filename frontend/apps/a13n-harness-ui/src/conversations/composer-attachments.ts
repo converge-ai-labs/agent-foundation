@@ -25,7 +25,7 @@ import { ComposerClipboardImages } from "./composer-clipboard-images";
 import { clipboardHtml } from "./clipboard-image";
 import { retainedImage } from "./attachment-thumbnail";
 import { prefetchRetainedAttachment } from "./attachment-cache";
-import { isRasterImageAttachment } from "./attachment-preview-policy";
+import { isInlineImageAttachment } from "./attachment-preview-policy";
 import styles from "./conversation.module.css";
 import chipRemove from "./chip-remove.module.css";
 import type { TFunction } from "i18next";
@@ -107,7 +107,7 @@ class AttachmentWidget extends WidgetType {
     open.type = "button";
     open.className = styles.inlineAttachmentOpen;
     const attachment = this.id ? this.context.metadata.get(this.id) : undefined;
-    if (isRasterImageAttachment(attachment?.media_type)) {
+    if (isInlineImageAttachment(attachment?.media_type)) {
       const image = document.createElement("img");
       image.draggable = false;
       imageDisposers.set(
@@ -122,7 +122,7 @@ class AttachmentWidget extends WidgetType {
       open.append(image);
     } else {
       const file = this.draft.uploads.get(this.key)?.file;
-      if (isRasterImageAttachment(file?.type)) {
+      if (isInlineImageAttachment(file?.type)) {
         const image = document.createElement("img");
         image.draggable = false;
         const url = URL.createObjectURL(file!);
@@ -140,7 +140,7 @@ class AttachmentWidget extends WidgetType {
     if (
       isReadyAttachment(this.id) &&
       attachment &&
-      !isRasterImageAttachment(attachment.media_type)
+      !isInlineImageAttachment(attachment.media_type)
     ) {
       const prefetch = () =>
         prefetchRetainedAttachment(

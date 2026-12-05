@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -14,6 +15,8 @@ from a13n_harness import HarnessModelCharacteristics, ModelCapability
 from a13n_harness.environment.mounts import EnvironmentPath
 from a13n_harness.environment.providers import FileScopeSelection
 from a13n_harness.environment.virtual_files import VirtualFileOperator, _PreparedFile
+from a13n_harness.filters import ImageFilterCapability
+from a13n_harness.image_formats import register_heif_opener
 from a13n_harness.metering import ModelUsageBinding
 from a13n_harness.providers.environment._guest import files as guest_helpers
 from a13n_harness.providers.environment._guest_files import GuestFiles
@@ -27,9 +30,10 @@ from a13n_harness.toolsets.file_media import (
 )
 from a13n_harness.toolsets.files import FileToolset
 from PIL import Image
-from pydantic_ai import BinaryContent
-from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai import Agent, BinaryContent, ToolReturn
+from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import FunctionModel
+from pydantic_ai.profiles import ModelProfile
 
 pytestmark = [
     pytest.mark.anyio,
@@ -259,3 +263,66 @@ async def test_large_image_view_reaches_default_compression_before_model(tmp_pat
     assert result.return_value == "large image understood"
     assert len(calls) == 1
     assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    "format_name,extension,media_type",
+    [
+        ("AVIF", ".avif", "image/avif"),
+        ("BMP", ".bmp", "image/bmp"),
+        ("TIFF", ".tif", "image/tiff"),
+        ("TIFF", ".tiff", "image/tiff"),
+        ("HEIF", ".heic", "image/heic"),
+        ("HEIF", ".heif", "image/heif"),
+    ],
+)
+@pytest.mark.parametrize("direct_part", [False, True])
+async def test_view_keeps_source_raster_until_the_model_attempt(
+    tmp_path, format_name, extension, media_type, direct_part
+):
+    register_heif_opener()
+    name = "image" + extension
+    with Image.new("RGB", (32, 16), "red") as image:
+        image.save(tmp_path / name, format=format_name)
+    original = (tmp_path / name).read_bytes()
+    commands = Commands(tmp_path)
+    tools = FileToolset(cast(Any, GuestFiles(commands)))
+    source_content = []
+
+    async def view() -> ToolReturn | BinaryContent:
+        result = await tools.view(context(native="image"), f"/{name}")
+        assert isinstance(result, ToolReturn)
+        (image,) = result.content
+        assert isinstance(image, BinaryContent)
+        source_content.append(image)
+        return image if direct_part else result
+
+    def respond(messages, _):
+        if not isinstance(messages[-1].parts[0], ToolReturnPart):
+            return ModelResponse(parts=[ToolCallPart("view", {})])
+        (image,) = delivered_images([messages[-1]])
+        assert isinstance(messages[-1].parts[0].content, BinaryContent) == direct_part
+        assert isinstance(image, BinaryContent) and image.media_type == "image/png"
+        with Image.open(io.BytesIO(image.data)) as projected:
+            assert projected.format == "PNG" and projected.size == (32, 16)
+        return ModelResponse(parts=[TextPart("done")])
+
+    def delivered_images(messages):
+        return [
+            item
+            for message in messages
+            if isinstance(message, ModelRequest)
+            for part in message.parts
+            if isinstance(part, (UserPromptPart, ToolReturnPart))
+            for item in (part.content if isinstance(part.content, list) else [part.content])
+            if isinstance(item, BinaryContent)
+        ]
+
+    model = FunctionModel(respond, profile=ModelProfile(supported_image_media_types=frozenset({"image/png"})))
+    agent = Agent(model, capabilities=[ImageFilterCapability()], tools=[view])
+    result = await agent.run("Describe the image")
+    assert result.output == "done"
+    (source,) = source_content
+    assert isinstance(source, BinaryContent) and source.data == original and source.media_type == media_type
+    assert delivered_images(result.all_messages()) == [source]
+    assert (tmp_path / name).read_bytes() == original
