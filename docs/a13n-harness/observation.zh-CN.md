@@ -5,6 +5,8 @@ description: 从 Harness 运行中导出结构化 OpenTelemetry 链路追踪、S
 
 宿主进程在启动时统一初始化 OpenTelemetry Provider 与导出器；Harness 通过 `HarnessInstrumentation` 自动为每次运行、模型请求、工具调用、恢复步骤及子智能体生成埋点（请勿在同一智能体上重复叠加 `logfire.instrument_pydantic_ai()` 或 `InstrumentedModel`）。
 
+可通过 `RunBindings.observation` 传入 `HarnessObservationContext(root_attributes={"business.order_id": "order:123"})`，为逻辑 Run span 添加精确的自定义属性。映射会被复制并冻结，最多包含 32 个字符串值，每个值最多 256 个 UTF-8 字节；属性名为 1–128 个字符，不含 ASCII 控制字符，也不能使用保留的 `a13n.` / `langfuse.` 前缀。关闭内容捕获后仍会记录这些属性。Host 负责脱敏；属性只属于逻辑 Run span，不传播到模型/工具 span 或指标。
+
 ## 在 Python 中配置 OpenTelemetry
 
 安装 `opentelemetry-sdk`，保存 `observe.py` 并运行 `uv run python observe.py`：

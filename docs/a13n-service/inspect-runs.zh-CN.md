@@ -30,6 +30,8 @@ description: 在 Console 中深入分析 Token 消耗、首字延迟（TTFT）�
 
 通过 API 及对应的 MCP/平台工具调用 `/traces` 和 `/traces/search` 时，可传入 `agent_id`，按所属 Service Run 记录的 Agent 身份筛选，并与其他条件组合使用。设置此条件后，缺少 Agent 关联的 trace（包括旧记录）不会匹配。调查历史 trace 时，可省略它，继续按运行、线程或会话查询。发现项分析仍沿用下文的独立选择规则。
 
+提交 Thread 的首条消息或后续输入时，可用 `options.labels` 标记执行，例如 `{"options":{"labels":{"order_id":"order:123"}}}`。新尝试的 Trace 会将符合条件的标签导出为 `run.label.<key>`。查询 `/traces` 或 `/traces/search` 时传入 `attribute=run.label.order_id:order:123`，也可在 Findings 调查范围中填写同一根属性，按原值精确匹配。投影使用 Run 接受时保存的标签，Session/Thread 标签独立。疑似凭据及超限标签会被省略：完整属性名最多 128 个字符，不含冒号或 ASCII 控制字符；值最多 256 个 UTF-8 字节，不含 ASCII 控制字符。关闭 Trace 内容捕获后仍会导出这些元数据，历史 Trace 不会补写。
+
 ## 发现并改进执行问题
 
 在**洞察 → 发现**中，可以按时间范围排查问题、复核 trace 证据，并追踪问题是否再次出现。使用前请配置 trace 查询后端。

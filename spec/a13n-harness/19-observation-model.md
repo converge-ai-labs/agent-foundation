@@ -213,6 +213,8 @@ The Host may create that parent with the OpenTelemetry API or with one OpenTelem
 
 For an incoming distributed request, the Host validates and extracts W3C Trace Context under its trust and sampling policy, then starts or activates the Host-owned current span. The Harness never treats an arbitrary incoming trace ID as an accepted parent. Context detachment at public stream yields applies only to the Harness-owned current context; the Host's outer span remains under Host lifecycle control.
 
+`HarnessObservationContext.root_attributes` supplies up to 32 Host-selected string attributes on each logical-run span only. Keys contain 1–128 characters, exclude ASCII control characters and the reserved `a13n.` and `langfuse.` namespaces, and must be valid UTF-8. Values are strings of at most 256 UTF-8 bytes without NUL; empty strings are allowed. The context copies and freezes the mapping. These attributes do not propagate to model/tool descendants or metrics; Hosts own their naming and pre-export redaction. They remain present independently of trace-content capture policy.
+
 ### Inline Children
 
 A blocking inline child logical Run remains inside the active trace and receives one nested logical-run Observation with its own Pydantic descendants. Its parent is normally the Pydantic delegation tool-execution span. The Harness does not force reparenting, and the same inline invocation does not also receive a sibling dispatch span.

@@ -30,6 +30,8 @@ Use `/traces/search` with explicit `started_after`, `started_before`, `order_by`
 
 Both `/traces` and `/traces/search` accept an optional `agent_id` through the API and corresponding MCP/platform tools. It matches the owning Service Run's recorded Agent identity and combines with the other filters. Traces without Agent correlation, including older records, are excluded when it is set. Omit it and use run, thread or session filters to investigate historical traces. Findings analysis keeps its separate selection rules below.
 
+Tag an execution with `options.labels`, for example `{"options":{"labels":{"order_id":"order:123"}}}` when submitting a Thread's first message or a later input. New attempt traces expose eligible labels as `run.label.<key>`. Query `/traces` or `/traces/search` with `attribute=run.label.order_id:order:123`, or enter that root attribute in Findings investigation scope. Values match exactly. The projection uses the accepted Run labels; Session/Thread labels are separate. Credential-like labels and labels outside the trace bounds are omitted: the full key is at most 128 characters with no colon or ASCII controls, and values are at most 256 UTF-8 bytes with no ASCII controls. These metadata attributes are exported even when trace content is disabled; historical traces are not backfilled.
+
 ## Find and improve execution issues
 
 Use **Insights → Findings** to investigate a time window, review trace evidence and track when an issue recurs. Analysis requires a trace query backend.

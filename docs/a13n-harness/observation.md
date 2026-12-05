@@ -5,6 +5,8 @@ description: Export structured OpenTelemetry traces, spans, and metrics from Har
 
 The Host configures OpenTelemetry providers and exporters once at process startup; Harness instruments every Run, model call, tool execution, recovery step, and child Agent automatically through `HarnessInstrumentation` (do not wrap built Agents in duplicate `logfire.instrument_pydantic_ai()` or `InstrumentedModel`).
 
+Pass `HarnessObservationContext(root_attributes={"business.order_id": "order:123"})` through `RunBindings.observation` to tag the logical-run span with exact custom attributes. The mapping is copied and frozen, supports up to 32 string values of at most 256 UTF-8 bytes, and keys are 1–128 characters without ASCII controls or the reserved `a13n.` / `langfuse.` prefixes. Attributes remain available with content capture disabled. The Host owns redaction; they are local to the logical-run span and do not propagate to model/tool spans or metrics.
+
 ## Configure OpenTelemetry in Python
 
 Install `opentelemetry-sdk`, save `observe.py`, and run `uv run python observe.py`:
