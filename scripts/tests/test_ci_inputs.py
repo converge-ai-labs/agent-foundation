@@ -177,7 +177,8 @@ def test_consumers_retain_runtime_and_build_inputs_without_repeating_dependency_
             ):
                 selected = True  # The explicit native lifecycle tests use the Harness fixtures.
             for event in ("pull_request", "push"):
-                assert any(path.full_match(pattern) for pattern in workflow[True][event]["paths"]) == selected
+                if "paths" in workflow[True][event]:
+                    assert any(path.full_match(pattern) for pattern in workflow[True][event]["paths"]) == selected
             if workflow_name in {"ci-a13n-service.yml", "ci-a13n-harness-ui.yml"}:
                 classifier = next(step for step in workflow["jobs"]["changes"]["steps"] if step.get("id") == "filter")
                 filters = _cached_yaml_load(classifier["with"]["filters"])
@@ -185,6 +186,8 @@ def test_consumers_retain_runtime_and_build_inputs_without_repeating_dependency_
                     any(path.full_match(pattern) for patterns in filters.values() for pattern in patterns) == selected
                 )
     for event in ("pull_request", "push"):
+        if "paths" not in workflow[True][event]:
+            continue
         for path in ("pyproject.toml", "uv.lock"):
             assert any(Path(path).full_match(pattern) for pattern in workflow[True][event]["paths"])
         if workflow_name != "ci-examples.yml":
@@ -207,10 +210,14 @@ def test_consumers_retain_runtime_and_build_inputs_without_repeating_dependency_
 )
 def test_routing_tests_do_not_select_product_ci_but_workflow_edits_do(workflow_name: str) -> None:
     workflow = _cached_yaml_load((WORKFLOWS / workflow_name).read_text())
-    selections = [workflow[True][event]["paths"] for event in ("pull_request", "push") if event in workflow[True]]
+    selections = [
+        workflow[True][event]["paths"]
+        for event in ("pull_request", "push")
+        if event in workflow[True] and "paths" in workflow[True][event]
+    ]
     for job in workflow["jobs"].values():
         for step in job.get("steps", []):
-            if step.get("uses", "").startswith("dorny/paths-filter@"):
+            if step.get("uses", "").startswith("dorny/paths-filter@") and step.get("id") != "frontend-image":
                 selections.extend(_cached_yaml_load(step["with"]["filters"]).values())
     for patterns in selections:
         for test in (
@@ -268,7 +275,7 @@ def test_tooling_suites_keep_one_ci_owner_and_release_manifest_inputs() -> None:
     ):
         workflow = _cached_yaml_load((WORKFLOWS / workflow_name).read_text())
         for event in ("pull_request", "push"):
-            if event in workflow[True]:
+            if event in workflow[True] and "paths" in workflow[True][event]:
                 assert not any(
                     Path("release-dependencies.toml").full_match(pattern) for pattern in workflow[True][event]["paths"]
                 ), (workflow_name, event)
@@ -500,7 +507,7 @@ def _ci_shell_results(
     harness_gate_run = _cached_yaml_load((WORKFLOWS / "ci-a13n-harness.yml").read_text())["jobs"]["linux"]["steps"][0][
         "run"
     ]
-    deploy_gate_run = _cached_yaml_load((WORKFLOWS / "ci-deploy.yml").read_text())["jobs"]["kind"]["steps"][0]["run"]
+    deploy_gate_run = e2e_wf["jobs"]["deployment"]["steps"][0]["run"]
     windows_gate_run = _cached_yaml_load((WORKFLOWS / "ci-a13n-harness-ui.yml").read_text())["jobs"]["windows-result"][
         "steps"
     ][0]["run"]
@@ -589,9 +596,9 @@ def _ci_shell_results(
             return subprocess.run(
                 ["bash", "-e", "-c", deploy_gate_run],
                 env={
-                    "CHART_RESULT": params["chart"],
+                    "CHANGES_RESULT": params["changes"],
                     "HELM_RESULT": params["helm"],
-                    "JOURNEYS_RESULT": params["journeys"],
+                    "CHECKS_RESULT": params["checks"],
                 },
                 check=False,
             )
@@ -672,7 +679,7 @@ def test_bundled_service_docs_select_package_and_image_builds(path: str) -> None
     for name in ("ci-a13n-service.yml", "ci-containers.yml", "images.yml"):
         workflow = _cached_yaml_load((WORKFLOWS / name).read_text())
         for event in ("pull_request", "push"):
-            if event in workflow[True]:
+            if event in workflow[True] and "paths" in workflow[True][event]:
                 assert any(Path(path).full_match(pattern) for pattern in workflow[True][event]["paths"])
         if name != "ci-a13n-service.yml":
             classifier = next(step for step in workflow["jobs"]["changes"]["steps"] if step.get("id") == "filter")
@@ -700,8 +707,7 @@ def test_service_ci_selects_only_its_development_inputs(path: str, selected: boo
     workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-service.yml").read_text())
     classifier = next(step for step in workflow["jobs"]["changes"]["steps"] if step.get("id") == "filter")
     filters = _cached_yaml_load(classifier["with"]["filters"])
-    selections = [workflow[True][event]["paths"] for event in ("pull_request", "push")]
-    selections.append(filters["tests"])
+    selections = [workflow[True]["pull_request"]["paths"], filters["checks"], filters["tests"]]
     for patterns in selections:
         assert any(Path(path).full_match(pattern) for pattern in patterns) == selected
 
@@ -713,6 +719,8 @@ def _service_matrix(
     *,
     root: Path = ROOT,
     python_versions: str = '["3.13","3.14","3.15"]',
+    dev_tools_changed: str = "true",
+    checks_changed: str = "true",
 ) -> list[dict[str, str]]:
     step = next(step for step in workflow["jobs"]["changes"]["steps"] if step.get("id") == "matrix")
     output = tmp_path / "output"
@@ -723,6 +731,8 @@ def _service_matrix(
             **os.environ,
             "PYTHONPATH": str(ROOT),
             "TESTS_CHANGED": tests_changed,
+            "DEV_TOOLS_CHANGED": dev_tools_changed,
+            "CHECKS_CHANGED": checks_changed,
             "PYTHON_VERSIONS": python_versions,
             "GITHUB_OUTPUT": str(output),
         },
@@ -731,6 +741,47 @@ def _service_matrix(
     )
     assert output.read_text().startswith("matrix=")
     return json.loads(output.read_text().removeprefix("matrix="))
+
+
+@pytest.mark.parametrize(
+    "path,selected",
+    [
+        ("dev/service/tests/test_cli.py", True),
+        ("dev/fixtures/models.py", True),
+        ("deploy/monitoring/docker-compose.yml", True),
+        ("proto/a13n-service/openapi.json", True),
+        ("packages/a13n-service/a13n_service/storage/db.py", True),
+        ("uv.lock", True),
+        ("packages/a13n-service/tests/test_routes.py", False),
+        ("docs/a13n-service/index.mdx", False),
+    ],
+)
+def test_service_dev_tools_matrix_tracks_its_inputs(path, selected, tmp_path):
+    workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-service.yml").read_text())
+    steps = workflow["jobs"]["changes"]["steps"]
+    inputs = _cached_yaml_load(next(step for step in steps if step.get("id") == "filter")["with"]["filters"])
+    assert any(Path(path).full_match(pattern) for pattern in inputs["dev-tools"]) == selected
+    matrix_step = next(step for step in steps if step.get("id") == "matrix")
+    assert matrix_step["env"]["DEV_TOOLS_CHANGED"] == (
+        "${{ github.event_name != 'pull_request' || steps.filter.outputs.dev-tools == 'true' }}"
+    )
+    matrix = _service_matrix(workflow, "false", tmp_path, dev_tools_changed=str(selected).lower())
+    assert [row["name"] for row in matrix] == (["checks", "dev-tools"] if selected else ["checks"])
+
+
+def test_main_push_always_runs_dev_tools_without_running_unrelated_service_checks(tmp_path):
+    workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-service.yml").read_text())
+    assert workflow[True]["push"] == {"branches": ["main"]}
+    assert "github.event_name == 'push' && github.run_id" in workflow["concurrency"]["group"]
+    steps = workflow["jobs"]["changes"]["steps"]
+    inputs = _cached_yaml_load(next(step for step in steps if step.get("id") == "filter")["with"]["filters"])
+    assert inputs["checks"] == workflow[True]["pull_request"]["paths"]
+    matrix_step = next(step for step in steps if step.get("id") == "matrix")
+    assert matrix_step["env"]["CHECKS_CHANGED"] == (
+        "${{ github.event_name != 'push' || steps.filter.outputs.checks == 'true' }}"
+    )
+    matrix = _service_matrix(workflow, "false", tmp_path, checks_changed="false")
+    assert [row["name"] for row in matrix] == ["dev-tools"]
 
 
 def test_service_ci_partitions_the_current_suite_without_duplicates(tmp_path: Path) -> None:
@@ -820,7 +871,7 @@ def _ci_stubs(tmp_path_factory: pytest.TempPathFactory) -> Path:
 @pytest.fixture(scope="module")
 def _service_docs_only_matrix(tmp_path_factory: pytest.TempPathFactory) -> list[dict[str, str]]:
     workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-service.yml").read_text())
-    return _service_matrix(workflow, "false", tmp_path_factory.mktemp("service-docs-matrix"))
+    return _service_matrix(workflow, "false", tmp_path_factory.mktemp("service-docs-matrix"), dev_tools_changed="false")
 
 
 def test_service_selection_includes_new_nested_files_and_passes_paths_literally(
@@ -896,13 +947,14 @@ def test_service_documentation_only_changes_skip_database_tests_but_keep_checks(
 ) -> None:
     workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-service.yml").read_text())
     classifier = next(step for step in workflow["jobs"]["changes"]["steps"] if step.get("id") == "filter")
-    tests = _cached_yaml_load(classifier["with"]["filters"])["tests"]
-    for event in ("pull_request", "push"):
-        assert any(Path(path).full_match(pattern) for pattern in workflow[True][event]["paths"])
-    assert not any(Path(path).full_match(pattern) for pattern in tests)
+    filters = _cached_yaml_load(classifier["with"]["filters"])
+    for patterns in (workflow[True]["pull_request"]["paths"], filters["checks"]):
+        assert any(Path(path).full_match(pattern) for pattern in patterns)
+    assert not any(
+        Path(path).full_match(pattern) for selection in ("tests", "dev-tools") for pattern in filters[selection]
+    )
     assert [(entry["name"], entry["python_version"]) for entry in _service_docs_only_matrix] == [
         ("checks", "3.13"),
-        ("dev-tools", "3.13"),
     ]
 
 
@@ -926,10 +978,10 @@ def test_service_documentation_only_changes_skip_database_tests_but_keep_checks(
 def test_service_retains_runtime_tests_for_code_and_build_inputs(path: str) -> None:
     workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-service.yml").read_text())
     classifier = next(step for step in workflow["jobs"]["changes"]["steps"] if step.get("id") == "filter")
-    tests = _cached_yaml_load(classifier["with"]["filters"])["tests"]
-    assert any(Path(path).full_match(pattern) for pattern in tests)
-    for event in ("pull_request", "push"):
-        assert any(Path(path).full_match(pattern) for pattern in workflow[True][event]["paths"])
+    filters = _cached_yaml_load(classifier["with"]["filters"])
+    assert any(Path(path).full_match(pattern) for pattern in filters["tests"])
+    for patterns in (workflow[True]["pull_request"]["paths"], filters["checks"]):
+        assert any(Path(path).full_match(pattern) for pattern in patterns)
 
 
 @pytest.mark.parametrize(
@@ -1017,7 +1069,7 @@ def test_deployment_checks_are_path_scoped_on_prs_and_main_with_scheduled_backst
     assert any(Path(path).full_match(pattern) for pattern in patterns) == selected
     assert changes["outputs"]["deploy"] == (
         "${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || "
-        "steps.paths.outputs.deploy == 'true' }}"
+        "steps.paths.outputs.deploy == 'true' || steps.frontend-image.outputs.service == 'true' }}"
     )
     assert changes["outputs"]["service"] == (
         "${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || "
@@ -1029,6 +1081,7 @@ def test_deployment_checks_are_path_scoped_on_prs_and_main_with_scheduled_backst
         "github.event_name == 'workflow_dispatch'",
         "steps.paths.outputs.service == 'true'",
         "steps.paths.outputs.deploy == 'true'",
+        "steps.frontend-image.outputs.service == 'true'",
     ):
         assert token in sandbox["if"]
     if selected:
@@ -1066,6 +1119,18 @@ def test_sandbox_image_reuse_checks_source_and_pins_the_inspected_manifest(tmp_p
         "from :2\n"
         "M 100644 inline Cargo.lock\n"
         "data 7\nchanged\n"
+        "commit refs/heads/desktop-guest-change\n"
+        "committer CI <test@example.com> 1700000003 +0000\n"
+        "data 12\ndesktop shim\n"
+        "from :1\n"
+        "M 100644 inline packages/a13n-service/a13n_service/providers/environment/desktop_guest.py\n"
+        "data 7\nchanged\n"
+        "commit refs/heads/tests-only\n"
+        "committer CI <test@example.com> 1700000004 +0000\n"
+        "data 10\ntests only\n"
+        "from :1\n"
+        "M 100644 inline crates/a13n-envd/tests/desktop.rs\n"
+        "data 7\nchanged\n"
     )
     subprocess.run(["git", "fast-import", "--quiet"], cwd=repository, input=stream, text=True, check=True)
     revision = git("rev-parse", "refs/heads/sandbox-base")
@@ -1079,6 +1144,8 @@ def test_sandbox_image_reuse_checks_source_and_pins_the_inspected_manifest(tmp_p
     cases = [
         ("ui-change", index_json, config_json, f"image={image}"),
         ("dep-change", index_json, config_json, ""),
+        ("desktop-guest-change", index_json, config_json, ""),
+        ("tests-only", index_json, config_json, f"image={image}"),
         ("sandbox-base", index_json, "{}", ""),
         ("sandbox-base", "{}", "{}", ""),
     ]
@@ -1116,7 +1183,12 @@ def test_docker_journey_consumes_the_source_matched_image_or_successful_same_run
     assert jobs["docker"]["needs"] == ["changes", "sandbox-image"]
     result = "needs.changes.outputs.image != '' || needs.sandbox-image.result == 'success'"
     assert result in jobs["docker"]["if"]
-    deployment = jobs["deployment"]
+    checks = jobs["deployment-checks"]
+    assert checks["uses"] == "./.github/workflows/ci-deploy.yml"
+    assert checks["needs"] == ["changes", "sandbox-image"]
+    assert set(checks["with"]) == {"image", "sandbox_ready"} and result in checks["with"]["sandbox_ready"]
+    deployment = jobs["deployment-helm"]
+    assert deployment["uses"] == "./.github/workflows/ci-deploy-helm.yml"
     assert deployment["needs"] == ["changes", "sandbox-image", "deployment-images"]
     assert result in deployment["with"]["sandbox_ready"]
     assert "needs.deployment-images.result == 'success'" in deployment["with"]["deploy_images_ready"]
@@ -1244,7 +1316,7 @@ def test_harness_gate_requires_every_matrix_member(
 
 
 @pytest.mark.parametrize(
-    "chart,helm,journeys",
+    "changes,helm,checks",
     [
         ("success", "success", "success"),
         ("failure", "success", "success"),
@@ -1253,33 +1325,39 @@ def test_harness_gate_requires_every_matrix_member(
     ],
 )
 def test_deployment_gate_requires_chart_helm_and_every_journey_shard(
-    request: pytest.FixtureRequest, _ci_shell_results: dict[str, object], chart: str, helm: str, journeys: str
+    request: pytest.FixtureRequest, _ci_shell_results: dict[str, object], changes: str, helm: str, checks: str
 ) -> None:
-    workflow = _cached_yaml_load((WORKFLOWS / "ci-deploy.yml").read_text())
-    gate = workflow["jobs"]["kind"]
-    assert gate["name"] == "Helm install and upgrade on kind"
-    assert set(gate["needs"]) == {"chart", "helm", "journeys"} and "always()" in gate["if"]
-    step = gate["steps"][0]
-    assert step["env"] == {
-        "CHART_RESULT": "${{ needs.chart.result }}",
-        "HELM_RESULT": "${{ needs.helm.result }}",
-        "JOURNEYS_RESULT": "${{ needs.journeys.result }}",
+    workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-service-e2e.yml").read_text())
+    gate = workflow["jobs"]["deployment"]
+    assert gate["name"] == "deployment / Helm install and upgrade on kind"
+    assert set(gate["needs"]) == {"changes", "deployment-checks", "deployment-helm"} and "always()" in gate["if"]
+    assert gate["steps"][0]["env"] == {
+        "CHANGES_RESULT": "${{ needs.changes.result }}",
+        "HELM_RESULT": "${{ needs.deployment-helm.result }}",
+        "CHECKS_RESULT": "${{ needs.deployment-checks.result }}",
     }
     completed = _ci_shell_results[request.node.nodeid]
     assert isinstance(completed, subprocess.CompletedProcess)
-    assert (completed.returncode == 0) == (chart == helm == journeys == "success")
+    assert (completed.returncode == 0) == (changes == helm == checks == "success")
 
 
-def test_cluster_jobs_load_the_same_sandbox_before_startup():
-    jobs = _cached_yaml_load((WORKFLOWS / "ci-deploy.yml").read_text())["jobs"]
-    for name in ("helm", "journeys"):
-        steps = jobs[name]["steps"]
-        load = next(step for step in steps if step.get("uses") == "./.github/actions/load-ci-sandbox")
-        assert load["with"] == {"image": "${{ inputs.image }}", "tag": "a13n-sandbox:ci"}
-        assert steps.index(load) < next(
-            i for i, step in enumerate(steps) if step["name"] == "Create the pinned cluster and wait for readiness"
+def test_cluster_jobs_resolve_the_same_sandbox_and_only_helm_needs_checkout_images():
+    for name, file in (("helm", "ci-deploy-helm.yml"), ("journeys", "ci-deploy.yml")):
+        job = _cached_yaml_load((WORKFLOWS / file).read_text())["jobs"][name]
+        steps = job["steps"]
+        assert steps[0]["run"] == "exit 1" and "!inputs.sandbox_ready" in steps[0]["if"]
+        assert ("!inputs.deploy_images_ready" in steps[0]["if"]) == (name == "helm")
+        prep = next(step for step in steps if step.get("run", "").endswith(f"prepare-deployment-ci.sh {name}"))
+        assert prep["env"]["SANDBOX_DIGEST"] == "${{ inputs.image }}"
+        assert (set(prep["env"]) >= {"SERVICE_DIGEST", "BROWSER_DIGEST"}) == (name == "helm")
+        downloads = [step for step in steps if step.get("uses", "").startswith("actions/download-artifact@")]
+        assert {step["with"]["name"] for step in downloads} == (
+            {"ci-sandbox-image", "ci-deploy-a13n-service", "ci-deploy-browser"}
+            if name == "helm"
+            else {"ci-sandbox-image"}
         )
-    assert jobs["helm"]["env"]["K8S_SANDBOX_IMAGE"] == "a13n-sandbox:ci"
+        assert all(steps.index(step) < steps.index(prep) for step in downloads)
+        assert job["env"]["K8S_SANDBOX_IMAGE" if name == "helm" else "SANDBOX_IMAGE"] == "a13n-sandbox:ci"
 
 
 def test_harness_keeps_full_discovery_and_native_browser_coverage() -> None:

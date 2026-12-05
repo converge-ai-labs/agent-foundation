@@ -79,84 +79,73 @@ def _cluster_stubs(tmp_path_factory: pytest.TempPathFactory) -> Path:
     bin_dir = tmp_path_factory.mktemp("cluster-stubs")
     dispatcher = bin_dir / "_dispatch"
     dispatcher.write_text(
-        "#!/bin/sh\n"
-        'cmd="${0##*/}"\n'
-        'printf "%s %s\\n" "$cmd" "$*"\n'
-        'case "$cmd" in\n'
-        '  kind) exit "${MOCK_KIND_STATUS:-0}" ;;\n'
-        '  kubectl) exit "${MOCK_KUBECTL_STATUS:-0}" ;;\n'
-        "esac\n"
+        f"#!{sys.executable}\n"
+        "import os, sys, time\n"
+        "from pathlib import Path\n"
+        "command = Path(sys.argv[0]).name\n"
+        "print(command, *sys.argv[1:], flush=True)\n"
+        "task = {'kind': 'cluster', 'docker': 'images', 'make': 'sync'}.get(command)\n"
+        "if task:\n"
+        "    state = Path(os.environ['RUNNER_TEMP'])\n"
+        "    (state / (task + '.started')).touch()\n"
+        "    deadline = time.monotonic() + 4\n"
+        "    while len(list(state.glob('*.started'))) < 3:\n"
+        "        if time.monotonic() > deadline:\n"
+        "            sys.exit('preparation did not overlap')\n"
+        "        time.sleep(0.01)\n"
+        "    (state / (task + '.finished')).touch()\n"
+        "if command == 'docker' and sys.argv[1] == 'load':\n"
+        "    sys.stdin.read()\n"
+        "sys.exit(int(os.getenv('MOCK_' + command.upper() + '_STATUS', '0')))\n"
     )
     dispatcher.chmod(0o755)
-    (bin_dir / "kind").symlink_to(dispatcher)
-    (bin_dir / "kubectl").symlink_to(dispatcher)
-    subprocess.run([str(dispatcher)], capture_output=True, check=False)
+    for command in ("kind", "kubectl", "docker", "zstd", "make"):
+        (bin_dir / command).symlink_to(dispatcher)
     return bin_dir
 
 
-@pytest.fixture(scope="module")
-def _cluster_setup_results(
-    request: pytest.FixtureRequest, _cluster_stubs: Path
-) -> dict[tuple[str, int, int], subprocess.CompletedProcess[str]]:
-    module_path = Path(__file__).resolve()
-    workflow = _load_workflow("ci-deploy.yml")
-    cases: list[tuple[str, int, int]] = []
-    for item in request.session.items:
-        if (
-            Path(item.path).resolve() == module_path
-            and item.originalname == "test_cluster_setup_waits_for_ready_nodes_and_propagates_failure"
-        ):
-            params = item.callspec.params
-            cases.append((params["job"], params["kind_status"], params["readiness_status"]))
-    if not cases:
-        return {}
-
-    def run_case(case: tuple[str, int, int]) -> subprocess.CompletedProcess[str]:
-        job, kind_status, readiness_status = case
-        steps = workflow["jobs"][job]["steps"]
-        ready = next(step for step in steps if step["name"] == "Create the pinned cluster and wait for readiness")
-        return subprocess.run(
-            ["bash", "-e", "-c", ready["run"]],
-            env={
-                **os.environ,
-                "PATH": os.pathsep.join((str(_cluster_stubs), os.environ["PATH"])),
-                "MOCK_KIND_STATUS": str(kind_status),
-                "MOCK_KUBECTL_STATUS": str(readiness_status),
-            },
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-
-    with ThreadPoolExecutor(max_workers=min(6, len(cases))) as pool:
-        futures = {case: pool.submit(run_case, case) for case in cases}
-        return {case: future.result() for case, future in futures.items()}
-
-
 @pytest.mark.parametrize("job", ["helm", "journeys"])
-@pytest.mark.parametrize("kind_status, readiness_status", [(0, 0), (23, 0), (0, 24)])
-def test_cluster_setup_waits_for_ready_nodes_and_propagates_failure(
-    _cluster_setup_results, job, kind_status, readiness_status
-):
-    workflow = _load_workflow("ci-deploy.yml")
+@pytest.mark.parametrize("failed, status", [("", 0), ("KIND", 23), ("KUBECTL", 24), ("DOCKER", 25), ("MAKE", 26)])
+def test_cluster_setup_waits_for_ready_nodes_and_propagates_failure(_cluster_stubs, tmp_path, job, failed, status):
+    workflow = _load_workflow("ci-deploy-helm.yml" if job == "helm" else "ci-deploy.yml")
     steps = workflow["jobs"][job]["steps"]
     names = [step["name"] for step in steps]
-    ready = names.index("Create the pinned cluster and wait for readiness")
-    assert names.index("Load the shared sandbox image") < ready
-    if job == "helm":
-        assert names.index("Stage source-matched deployment images") < ready
-        assert ready < names.index("Install the Service and smoke-test both revisions with one model fixture")
-    else:
-        assert ready < names.index("Install locked test dependencies and load the sandbox")
+    ready = names.index("Prepare the pinned cluster, images and locked test dependencies")
+    assert ready < names.index(
+        "Install the Service and smoke-test both revisions with one model fixture"
+        if job == "helm"
+        else "Load the sandbox into kind"
+    )
     assert next(step for step in steps if step.get("uses") == "helm/kind-action@v1")["with"]["install_only"]
-    result = _cluster_setup_results[(job, kind_status, readiness_status)]
-    assert result.returncode == (kind_status or readiness_status)
-    assert "kind create cluster" in result.stdout
-    assert ("kubectl --context kind-a13n-local wait --for=condition=Ready nodes --all" in result.stdout) is (
-        kind_status == 0
+    result = subprocess.run(
+        ["bash", "-e", "-c", steps[ready]["run"]],
+        cwd=ROOT,
+        env={
+            **os.environ,
+            "PATH": os.pathsep.join((str(_cluster_stubs), os.environ["PATH"])),
+            "RUNNER_TEMP": str(tmp_path),
+            "SANDBOX_DIGEST": "",
+            "SERVICE_DIGEST": "registry/service@sha256:123",
+            "BROWSER_DIGEST": "",
+            f"MOCK_{failed}_STATUS": str(status),
+        },
+        capture_output=True,
+        text=True,
+        timeout=8,
+    )
+    assert result.returncode == status, result.stdout + result.stderr
+    assert {path.stem for path in tmp_path.glob("*.finished")} == {"cluster", "images", "sync"}
+    assert "kind create cluster" in result.stdout and "docker load" in result.stdout and "make sync" in result.stdout
+    assert ("kubectl --context kind-a13n-local wait --for=condition=Ready nodes --all" in result.stdout) == (
+        failed != "KIND"
+    )
+    assert ("docker pull --platform linux/amd64 registry/service@sha256:123" in result.stdout) == (
+        job == "helm" and failed != "DOCKER"
     )
     cleanup = next(step for step in steps if step["name"] == "Delete the job-owned kind cluster")
     assert cleanup["if"] == "always()" and "kind delete cluster --name a13n-local" in cleanup["run"]
+    diagnostics = next(step for step in steps if step["name"] == "Show the deployment on failure")
+    assert diagnostics["if"] == "failure()"
 
 
 @pytest.mark.parametrize("component, repository", [("a13n-service", "a13n-service"), ("browser", "a13n-browser")])
@@ -629,4 +618,5 @@ def test_workflow_lanes_partition_all_non_hosted_journeys(journey_inventory):
         assert "--require-all" in parsed and parsed[parsed.index("--lane") + 1] == argument
         if expression:
             assert step["env"]["LANE"] == expression
-    assert deployment["kind"]["needs"] == ["chart", "helm", "journeys"]
+    assert set(deployment) == {"chart", "journeys"}
+    assert deployment["journeys"]["strategy"]["fail-fast"] is False

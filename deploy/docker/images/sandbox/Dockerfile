@@ -19,7 +19,10 @@ RUN if [ "$ENVD_VARIANT" = vm ]; then \
 
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
-COPY crates/a13n-envd crates/a13n-envd
+COPY crates/a13n-envd/Cargo.toml crates/a13n-envd/README.md crates/a13n-envd/LICENSE crates/a13n-envd/build.rs ./crates/a13n-envd/
+COPY crates/a13n-envd/build_support/ crates/a13n-envd/build_support/
+COPY crates/a13n-envd/src/ crates/a13n-envd/src/
+COPY crates/a13n-envd/protocol/ crates/a13n-envd/protocol/
 # Keep compiler intermediates out of exported image/cache layers. Only the daemon
 # is consumed by the runtime; cache mounts still accelerate repeated local builds.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \

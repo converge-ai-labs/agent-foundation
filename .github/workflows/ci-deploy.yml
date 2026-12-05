@@ -7,18 +7,7 @@ on:
         description: Source-matched sandbox digest, or empty to load the same-run build
         type: string
         required: true
-      service_image:
-        description: Source-matched Service digest, or empty to load the same-run build
-        type: string
-        required: true
-      browser_image:
-        description: Source-matched Browser digest, or empty to load the same-run build
-        type: string
-        required: true
       sandbox_ready:
-        type: boolean
-        required: true
-      deploy_images_ready:
         type: boolean
         required: true
 
@@ -58,129 +47,8 @@ jobs:
       - name: Lint and test the chart for every values file
         run: make sync k8s-check
 
-  helm:
-    name: Helm installation and rolling upgrade
-    if: inputs.sandbox_ready && inputs.deploy_images_ready
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      K8S_ENVIRONMENTS: "1"
-      K8S_BROWSERS: "1"
-      K8S_SERVICE_IMAGE: a13n-service:ci
-      K8S_BROWSER_IMAGE: a13n-browser:ci
-      K8S_SANDBOX_IMAGE: a13n-sandbox:ci
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-
-      - name: Select private temporary state paths
-        run: |
-          echo "K8S_STATE_DIR=$RUNNER_TEMP/a13n-kind" >> "$GITHUB_ENV"
-          echo "E2E_KUBERNETES_PROFILE=$RUNNER_TEMP/kubernetes-e2e.json" >> "$GITHUB_ENV"
-
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.13"
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: true
-          cache-suffix: py3.13-deploy
-
-      - name: Set up Helm
-        uses: azure/setup-helm@v4
-        with:
-          version: v3.19.0
-
-      - name: Install pinned kind and kubectl
-        uses: helm/kind-action@v1
-        with:
-          version: v0.30.0
-          kubectl_version: v1.34.1
-          install_only: true
-
-      - name: Load the shared sandbox image
-        uses: ./.github/actions/load-ci-sandbox
-        with:
-          image: ${{ inputs.image }}
-          tag: a13n-sandbox:ci
-
-      - name: Download the checkout Service image
-        if: inputs.service_image == ''
-        uses: actions/download-artifact@v4
-        with:
-          name: ci-deploy-a13n-service
-          path: ${{ runner.temp }}/service-image
-
-      - name: Download the checkout Browser image
-        if: inputs.browser_image == ''
-        uses: actions/download-artifact@v4
-        with:
-          name: ci-deploy-browser
-          path: ${{ runner.temp }}/browser-image
-
-      - name: Stage source-matched deployment images
-        env:
-          SERVICE_IMAGE: ${{ inputs.service_image }}
-          BROWSER_IMAGE: ${{ inputs.browser_image }}
-        run: |
-          stage() {
-            local image=$1 tag=$2 archive=$3
-            if [[ -n "$image" ]]; then
-              docker pull "$image"
-              docker tag "$image" "$tag"
-            else
-              zstd -dc "$archive" | docker load
-            fi
-          }
-          stage "$SERVICE_IMAGE" a13n-service:ci "$RUNNER_TEMP/service-image/checkout-image.tar.zst"
-          stage "$BROWSER_IMAGE" a13n-browser:ci "$RUNNER_TEMP/browser-image/checkout-image.tar.zst"
-
-      - name: Install locked test dependencies
-        run: make sync
-
-      - name: Create the pinned cluster and wait for readiness
-        run: |
-          kind create cluster --name a13n-local \
-            --image kindest/node:v1.34.0@sha256:7416a61b42b1662ca6ca89f02028ac133a309a2a30ba309614e8ec94d976dc5a \
-            --config deploy/kubernetes/kind-local.yaml --wait 5m
-          kubectl --context kind-a13n-local wait --for=condition=Ready nodes --all --timeout=60s
-
-      - name: Install the Service and smoke-test both revisions with one model fixture
-        run: |
-          make k8s-up
-          python3 scripts/deploy_smoke.py kind --upgrade
-
-      - name: Show the deployment on failure
-        if: failure()
-        run: |
-          kubectl --context kind-a13n-local -n a13n-service get pods,jobs,pvc,statefulsets,events || true
-          kubectl --context kind-a13n-local -n a13n-service logs deployment/a13n-a13n-control --all-containers --tail 200 || true
-          kubectl --context kind-a13n-local -n a13n-service logs deployment/a13n-a13n-worker --all-containers --tail 200 || true
-          kubectl --context kind-a13n-local -n a13n-service logs job/a13n-a13n-migrate-2 --all-containers --tail 200 || true
-          kubectl --context kind-a13n-local get pv,storageclasses || true
-          kind export logs --name a13n-local test-results/kind || true
-
-      - name: Delete the job-owned kind cluster
-        if: always()
-        run: |
-          kind delete cluster --name a13n-local
-
-      - name: Retain Kubernetes reports and failure logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: helm-${{ github.run_attempt }}
-          path: test-results/
-          retention-days: 7
-
   journeys:
     name: Kubernetes journeys (${{ matrix.name }})
-    if: inputs.sandbox_ready
     runs-on: ubuntu-latest
     # Rust is built once upstream, outside the journey budget.
     timeout-minutes: 15
@@ -198,6 +66,10 @@ jobs:
       E2E_KUBERNETES_CONNECTION: port_forward
       SANDBOX_IMAGE: a13n-sandbox:ci
     steps:
+      - name: Require all source-matched image inputs
+        if: ${{ !inputs.sandbox_ready }}
+        run: exit 1
+
       - name: Checkout
         uses: actions/checkout@v6
         with:
@@ -231,22 +103,20 @@ jobs:
           kubectl_version: v1.34.1
           install_only: true
 
-      - name: Load the shared sandbox image
-        uses: ./.github/actions/load-ci-sandbox
+      - name: Download the checkout sandbox image
+        if: inputs.image == ''
+        uses: actions/download-artifact@v5
         with:
-          image: ${{ inputs.image }}
-          tag: a13n-sandbox:ci
+          name: ci-sandbox-image
+          path: ${{ runner.temp }}/ci-sandbox
 
-      - name: Create the pinned cluster and wait for readiness
-        run: |
-          kind create cluster --name a13n-local \
-            --image kindest/node:v1.34.0@sha256:7416a61b42b1662ca6ca89f02028ac133a309a2a30ba309614e8ec94d976dc5a \
-            --config deploy/kubernetes/kind-local.yaml --wait 5m
-          kubectl --context kind-a13n-local wait --for=condition=Ready nodes --all --timeout=60s
+      - name: Prepare the pinned cluster, images and locked test dependencies
+        env:
+          SANDBOX_DIGEST: ${{ inputs.image }}
+        run: bash .github/scripts/prepare-deployment-ci.sh journeys
 
-      - name: Install locked test dependencies and load the sandbox
+      - name: Load the sandbox into kind
         run: |
-          make sync
           kind load docker-image a13n-sandbox:ci --name a13n-local
           kubectl --context kind-a13n-local create namespace a13n-service
 
@@ -317,16 +187,3 @@ jobs:
           name: kubernetes-${{ matrix.name }}-${{ github.run_attempt }}
           path: test-results/
           retention-days: 7
-
-  kind:
-    name: Helm install and upgrade on kind
-    needs: [chart, helm, journeys]
-    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Require Helm and all six Kubernetes journeys
-        env:
-          CHART_RESULT: ${{ needs.chart.result }}
-          HELM_RESULT: ${{ needs.helm.result }}
-          JOURNEYS_RESULT: ${{ needs.journeys.result }}
-        run: test "$CHART_RESULT" = success && test "$HELM_RESULT" = success && test "$JOURNEYS_RESULT" = success

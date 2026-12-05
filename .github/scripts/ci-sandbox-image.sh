@@ -16,7 +16,9 @@ if ! revision=$(docker buildx imagetools inspect "$image" --format '{{json .Imag
   echo "No verifiable development revision. Build the checkout image."
   exit 0
 fi
-if git diff --quiet "$revision" HEAD -- Cargo.toml Cargo.lock crates/a13n-envd .dockerignore LICENSE \
+if git diff --quiet "$revision" HEAD -- Cargo.toml Cargo.lock .dockerignore LICENSE \
+    crates/a13n-envd/{Cargo.toml,README.md,LICENSE,build.rs,build_support,src,protocol} \
+    packages/a13n-service/a13n_service/providers/environment/desktop_guest.py \
     deploy/docker/images/sandbox .github/workflows/images.yml .github/workflows/sandbox-binary.yml; then
   echo "Reusing sandbox from $revision ($digest)."
   echo "image=$image" >> "$GITHUB_OUTPUT"

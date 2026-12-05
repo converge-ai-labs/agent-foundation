@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1.19
 
 # The Console is static browser code, so it builds once on the build platform for every image platform.
 FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS console
@@ -17,8 +17,8 @@ RUN --mount=type=cache,id=a13n-console-pnpm,target=/pnpm/store \
     pnpm install --frozen-lockfile --store-dir=/pnpm/store --reporter=append-only
 
 COPY frontend/tsconfig.base.json ./
-COPY frontend/apps/a13n-console/ ./apps/a13n-console/
-COPY frontend/packages/a13n-ui/ ./packages/a13n-ui/
+COPY --exclude=**/tests --exclude=**/*.test.* --exclude=**/*.spec.* --exclude=**/test-durations.json frontend/apps/a13n-console/ ./apps/a13n-console/
+COPY --exclude=**/tests --exclude=**/*.test.* --exclude=**/*.spec.* --exclude=**/test-durations.json frontend/packages/a13n-ui/ ./packages/a13n-ui/
 COPY proto/a13n-service/openapi.json /src/proto/a13n-service/openapi.json
 RUN pnpm --filter a13n-console build
 
@@ -46,22 +46,16 @@ COPY packages/a13n-service/pyproject.toml packages/a13n-service/pyproject.toml
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --package a13n-service --no-install-workspace
 
-COPY packages/a13n-envd-client packages/a13n-envd-client
-COPY packages/a13n-harness packages/a13n-harness
-COPY packages/a13n-stream-protocol packages/a13n-stream-protocol
-COPY packages/a13n-logging packages/a13n-logging
-COPY packages/a13n-service packages/a13n-service
+COPY --exclude=tests packages/a13n-envd-client packages/a13n-envd-client
+COPY --exclude=tests packages/a13n-harness packages/a13n-harness
+COPY --exclude=tests packages/a13n-stream-protocol packages/a13n-stream-protocol
+COPY --exclude=tests packages/a13n-logging packages/a13n-logging
+COPY --exclude=tests packages/a13n-service packages/a13n-service
 COPY docs/a13n-service docs/a13n-service
 COPY scripts/export-a13n-service-openapi.py scripts/export-a13n-service-openapi.py
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --package a13n-service \
-    && uv run --no-sync python scripts/export-a13n-service-openapi.py --skills-only \
-    && rm -rf packages/a13n-envd-client/tests \
-        packages/a13n-harness/tests \
-        packages/a13n-stream-protocol/tests \
-        packages/a13n-logging/tests \
-        packages/a13n-service/tests
-COPY --from=console /src/frontend/apps/a13n-console/dist packages/a13n-service/a13n_service/static
+    && uv run --no-sync python scripts/export-a13n-service-openapi.py --skills-only
 # Normalize before the final COPY: changing permissions in the runtime stage
 # copies the entire dependency tree into another image layer.
 RUN find /app -perm /022 -exec chmod go-w {} +
@@ -90,7 +84,13 @@ COPY --from=regctl --chown=root:root --chmod=755 /regctl /usr/local/bin/regctl
 RUN ln -s ../lib/node_modules/wrangler/bin/wrangler.js /usr/local/bin/wrangler
 
 WORKDIR /app
-COPY --from=builder --chown=root:root /app /app
+# Editable workspace installs in the virtualenv resolve to the same absolute paths.
+COPY --from=builder --chown=root:root /app/.venv /app/.venv
+COPY --from=builder --chown=root:root /app/packages /app/packages
+COPY --from=builder --chown=root:root /app/pyproject.toml /app/uv.lock /app/
+COPY --from=builder --chown=root:root /app/docs /app/docs
+COPY --from=builder --chown=root:root /app/scripts /app/scripts
+COPY --from=console --chown=root:root --chmod=u=rwX,go=rX /src/frontend/apps/a13n-console/dist /app/packages/a13n-service/a13n_service/static
 COPY --chown=root:root --chmod=644 deploy/docker/images/a13n-service/service.toml /app/service.toml
 COPY --chown=root:root --chmod=755 deploy/docker/images/a13n-service/entrypoint.sh /usr/local/bin/a13n-entrypoint
 RUN mkdir -p /app/var/objects \

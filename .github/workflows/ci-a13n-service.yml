@@ -36,37 +36,6 @@ on:
       - "uv.lock"
   push:
     branches: [main]
-    paths:
-      - ".github/workflows/ci-a13n-service.yml"
-      - ".github/workflows/release-a13n-service.yml"
-      - "conftest.py"
-      - "scripts/run_python_tests.py"
-      - ".github/service-test-durations.json"
-      - "dev/service/**"
-      - "dev/fixtures/**"
-      - "dev/observability/**"
-      - "deploy/monitoring/**"
-      - "packages/a13n-service/**"
-      - "docs/a13n-service/**"
-      - "frontend/apps/a13n-console/**"
-      - "frontend/packages/a13n-ui/**"
-      - "frontend/pnpm-lock.yaml"
-      - "packages/a13n-logging/**"
-      - "pyproject.toml"
-      - "Makefile"
-      - "proto/a13n-service/**"
-      - "scripts/export-a13n-service-openapi.py"
-      - "scripts/tests/test_service_contract.py"
-      - "packages/a13n-harness/pyproject.toml"
-      - "packages/a13n-harness/*.py"
-      - "packages/a13n-harness/a13n_harness/**"
-      - "packages/a13n-stream-protocol/pyproject.toml"
-      - "packages/a13n-stream-protocol/*.py"
-      - "packages/a13n-stream-protocol/a13n_stream_protocol/**"
-      - "packages/a13n-envd-client/pyproject.toml"
-      - "packages/a13n-envd-client/*.py"
-      - "packages/a13n-envd-client/a13n_envd_client/**"
-      - "uv.lock"
   schedule:
     - cron: "29 19 * * *"
   workflow_dispatch:
@@ -79,7 +48,8 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  # An unrelated push can be dev-tools only; it must not cancel a preceding full Service run.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.run_id) || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -104,6 +74,38 @@ jobs:
         uses: dorny/paths-filter@v3
         with:
           filters: |
+            # Keep the push-only checks selection aligned with the PR workflow triggers.
+            checks:
+              - '.github/workflows/ci-a13n-service.yml'
+              - '.github/workflows/release-a13n-service.yml'
+              - 'conftest.py'
+              - 'scripts/run_python_tests.py'
+              - '.github/service-test-durations.json'
+              - 'dev/service/**'
+              - 'dev/fixtures/**'
+              - 'dev/observability/**'
+              - 'deploy/monitoring/**'
+              - 'packages/a13n-service/**'
+              - 'docs/a13n-service/**'
+              - 'frontend/apps/a13n-console/**'
+              - 'frontend/packages/a13n-ui/**'
+              - 'frontend/pnpm-lock.yaml'
+              - 'packages/a13n-logging/**'
+              - 'pyproject.toml'
+              - 'Makefile'
+              - 'proto/a13n-service/**'
+              - 'scripts/export-a13n-service-openapi.py'
+              - 'scripts/tests/test_service_contract.py'
+              - 'packages/a13n-harness/pyproject.toml'
+              - 'packages/a13n-harness/*.py'
+              - 'packages/a13n-harness/a13n_harness/**'
+              - 'packages/a13n-stream-protocol/pyproject.toml'
+              - 'packages/a13n-stream-protocol/*.py'
+              - 'packages/a13n-stream-protocol/a13n_stream_protocol/**'
+              - 'packages/a13n-envd-client/pyproject.toml'
+              - 'packages/a13n-envd-client/*.py'
+              - 'packages/a13n-envd-client/a13n_envd_client/**'
+              - 'uv.lock'
             tests:
               - '.github/workflows/ci-a13n-service.yml'
               - '.github/workflows/release-a13n-service.yml'
@@ -138,10 +140,38 @@ jobs:
               - 'packages/a13n-envd-client/*.py'
               - 'packages/a13n-envd-client/a13n_envd_client/**'
               - 'uv.lock'
+            dev-tools:
+              - 'dev/service/**'
+              - 'dev/fixtures/**'
+              - 'dev/observability/**'
+              - 'deploy/monitoring/**'
+              - 'proto/a13n-service/openapi.json'
+              - 'conftest.py'
+              - 'pyproject.toml'
+              - 'uv.lock'
+              - 'Makefile'
+              - '.github/workflows/ci-a13n-service.yml'
+              - 'packages/a13n-service/pyproject.toml'
+              - 'packages/a13n-service/*.py'
+              - 'packages/a13n-service/a13n_service/**'
+              - 'packages/a13n-logging/pyproject.toml'
+              - 'packages/a13n-logging/*.py'
+              - 'packages/a13n-logging/a13n_logging/**'
+              - 'packages/a13n-harness/pyproject.toml'
+              - 'packages/a13n-harness/*.py'
+              - 'packages/a13n-harness/a13n_harness/**'
+              - 'packages/a13n-envd-client/pyproject.toml'
+              - 'packages/a13n-envd-client/*.py'
+              - 'packages/a13n-envd-client/a13n_envd_client/**'
+              - 'packages/a13n-stream-protocol/pyproject.toml'
+              - 'packages/a13n-stream-protocol/*.py'
+              - 'packages/a13n-stream-protocol/a13n_stream_protocol/**'
 
       - name: Build validation matrix
         id: matrix
         env:
+          CHECKS_CHANGED: ${{ github.event_name != 'push' || steps.filter.outputs.checks == 'true' }}
+          DEV_TOOLS_CHANGED: ${{ github.event_name != 'pull_request' || steps.filter.outputs.dev-tools == 'true' }}
           TESTS_CHANGED: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.tests == 'true' }}
           PYTHON_VERSIONS: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["3.13","3.14","3.15"]' || '["3.13"]' }}
         run: |
@@ -152,9 +182,14 @@ jobs:
           from scripts.run_python_tests import balanced_shards
 
           python_versions = json.loads(os.environ["PYTHON_VERSIONS"])
+          names = []
+          if os.environ["CHECKS_CHANGED"] == "true":
+              names.append("checks")
+          if os.environ["DEV_TOOLS_CHANGED"] == "true":
+              names.append("dev-tools")
           matrix = [
               {"name": name, "python_version": "3.13", "runner": "ubuntu-24.04", "targets": ""}
-              for name in ("checks", "dev-tools")
+              for name in names
           ]
           if os.environ["TESTS_CHANGED"] == "true":
               root = Path("packages/a13n-service/tests")

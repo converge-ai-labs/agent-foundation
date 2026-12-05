@@ -17,7 +17,13 @@ on:
       - ".dockerignore"
       - "Cargo.toml"
       - "Cargo.lock"
-      - "crates/a13n-envd/**"
+      - "crates/a13n-envd/Cargo.toml"
+      - "crates/a13n-envd/README.md"
+      - "crates/a13n-envd/LICENSE"
+      - "crates/a13n-envd/build.rs"
+      - "crates/a13n-envd/build_support/**"
+      - "crates/a13n-envd/src/**"
+      - "crates/a13n-envd/protocol/**"
       - "LICENSE"
       - "scripts/tests/test_service_e2e_tooling.py"
       - "packages/a13n-service/pyproject.toml"
@@ -38,13 +44,24 @@ on:
       - "pyproject.toml"
       - "uv.lock"
       - ".github/workflows/ci-deploy.yml"
+      - ".github/workflows/ci-deploy-helm.yml"
+      - ".github/scripts/prepare-deployment-ci.sh"
       - "deploy/kubernetes/**"
       - "deploy/docker/images/a13n-service/**"
       - "deploy/docker/images/browser/**"
       - "frontend/apps/a13n-console/**"
       - "frontend/packages/a13n-ui/**"
+      - "!frontend/apps/a13n-console/**/tests/**"
+      - "!frontend/apps/a13n-console/**/*.test.*"
+      - "!frontend/apps/a13n-console/**/*.spec.*"
+      - "!frontend/apps/a13n-console/**/test-durations.json"
+      - "!frontend/packages/a13n-ui/**/tests/**"
+      - "!frontend/packages/a13n-ui/**/*.test.*"
+      - "!frontend/packages/a13n-ui/**/*.spec.*"
+      - "!frontend/packages/a13n-ui/**/test-durations.json"
       - "frontend/patches/**"
       - "frontend/*.json"
+      - "frontend/tsconfig.base.json"
       - "frontend/pnpm-*.yaml"
       - "proto/a13n-service/openapi.json"
       - "docs/a13n-service/**"
@@ -77,7 +94,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       service: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.service == 'true' }}
-      deploy: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.deploy == 'true' }}
+      deploy: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.deploy == 'true' || steps.frontend-image.outputs.service == 'true' }}
       image: ${{ steps.sandbox.outputs.image }}
       service_image: ${{ steps.deploy-images.outputs.service_image }}
       browser_image: ${{ steps.deploy-images.outputs.browser_image }}
@@ -106,7 +123,13 @@ jobs:
               - ".dockerignore"
               - "Cargo.toml"
               - "Cargo.lock"
-              - "crates/a13n-envd/**"
+              - "crates/a13n-envd/Cargo.toml"
+              - "crates/a13n-envd/README.md"
+              - "crates/a13n-envd/LICENSE"
+              - "crates/a13n-envd/build.rs"
+              - "crates/a13n-envd/build_support/**"
+              - "crates/a13n-envd/src/**"
+              - "crates/a13n-envd/protocol/**"
               - "LICENSE"
               - "scripts/tests/test_service_e2e_tooling.py"
               - "packages/a13n-service/pyproject.toml"
@@ -132,6 +155,8 @@ jobs:
               - ".github/scripts/ci-sandbox-image.sh"
               - ".github/workflows/images.yml"
               - ".github/workflows/ci-deploy.yml"
+              - ".github/workflows/ci-deploy-helm.yml"
+              - ".github/scripts/prepare-deployment-ci.sh"
               - ".github/workflows/sandbox-binary.yml"
               - "deploy/kubernetes/**"
               - "deploy/docker/images/a13n-service/**"
@@ -150,10 +175,9 @@ jobs:
               - "packages/a13n-service/a13n_service/providers/browser/kubernetes.py"
               - "packages/a13n-service/a13n_service/providers/browser/runtime.py"
               - "packages/a13n-service/a13n_service/providers/environment/desktop_guest.py"
-              - "frontend/apps/a13n-console/**"
-              - "frontend/packages/a13n-ui/**"
               - "frontend/patches/**"
               - "frontend/*.json"
+              - "frontend/tsconfig.base.json"
               - "frontend/pnpm-*.yaml"
               - "proto/a13n-service/openapi.json"
               - "docs/a13n-service/**"
@@ -169,20 +193,40 @@ jobs:
               - "packages/a13n-service/a13n_service/migrations/**"
               - "Cargo.toml"
               - "Cargo.lock"
-              - "crates/a13n-envd/**"
+              - "crates/a13n-envd/Cargo.toml"
+              - "crates/a13n-envd/README.md"
+              - "crates/a13n-envd/LICENSE"
+              - "crates/a13n-envd/build.rs"
+              - "crates/a13n-envd/build_support/**"
+              - "crates/a13n-envd/src/**"
+              - "crates/a13n-envd/protocol/**"
               - ".dockerignore"
               - "Makefile"
               - "LICENSE"
+      - name: Classify frontend production inputs
+        id: frontend-image
+        uses: dorny/paths-filter@v3
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        with:
+          predicate-quantifier: every
+          filters: |
+            service:
+              - 'frontend/{apps/a13n-console,packages/a13n-ui}/**'
+              - '!frontend/{apps/a13n-console,packages/a13n-ui}/**/tests/**'
+              - '!frontend/{apps/a13n-console,packages/a13n-ui}/**/*.test.*'
+              - '!frontend/{apps/a13n-console,packages/a13n-ui}/**/*.spec.*'
+              - '!frontend/{apps/a13n-console,packages/a13n-ui}/**/test-durations.json'
+
       - name: Resolve a source-matched development sandbox
         id: sandbox
         if: >-
           github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
-          steps.paths.outputs.service == 'true' || steps.paths.outputs.deploy == 'true'
+          steps.paths.outputs.service == 'true' || steps.paths.outputs.deploy == 'true' || steps.frontend-image.outputs.service == 'true'
         run: bash .github/scripts/ci-sandbox-image.sh
 
       - name: Resolve source-matched Service and Browser images
         id: deploy-images
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.deploy == 'true'
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.deploy == 'true' || steps.frontend-image.outputs.service == 'true'
         run: |
           python3 - <<'PYCODE'
           import json
@@ -358,7 +402,6 @@ jobs:
             BUILD_REVISION=${{ github.sha }}
           outputs: type=docker,dest=${{ runner.temp }}/checkout-image.tar
           cache-from: type=gha,scope=${{ matrix.repository }}-dev
-          cache-to: type=gha,scope=ci-deploy-${{ matrix.component }},mode=max,ignore-error=true
       - run: zstd -T0 -1 "$RUNNER_TEMP/checkout-image.tar" -o "$RUNNER_TEMP/checkout-image.tar.zst"
       - uses: actions/upload-artifact@v4
         with:
@@ -369,17 +412,41 @@ jobs:
           overwrite: true
           if-no-files-found: error
 
-  deployment:
+  deployment-checks:
+    needs: [changes, sandbox-image]
+    if: >-
+      !cancelled() && needs.changes.outputs.deploy == 'true'
+    uses: ./.github/workflows/ci-deploy.yml
+    with:
+      image: ${{ needs.changes.outputs.image }}
+      sandbox_ready: ${{ needs.changes.result == 'success' && (needs.changes.outputs.image != '' || needs.sandbox-image.result == 'success') }}
+
+  deployment-helm:
     needs: [changes, sandbox-image, deployment-images]
     if: >-
       !cancelled() && (needs.changes.result == 'failure' || needs.changes.outputs.deploy == 'true')
-    uses: ./.github/workflows/ci-deploy.yml
+    uses: ./.github/workflows/ci-deploy-helm.yml
     with:
       image: ${{ needs.changes.outputs.image }}
       service_image: ${{ needs.changes.outputs.service_image }}
       browser_image: ${{ needs.changes.outputs.browser_image }}
       sandbox_ready: ${{ needs.changes.result == 'success' && (needs.changes.outputs.image != '' || needs.sandbox-image.result == 'success') }}
       deploy_images_ready: ${{ needs.changes.result == 'success' && (needs.changes.outputs.missing_images == '[]' || needs.deployment-images.result == 'success') }}
+
+  deployment:
+    name: deployment / Helm install and upgrade on kind
+    needs: [changes, deployment-checks, deployment-helm]
+    if: >-
+      always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) &&
+      (needs.changes.result == 'failure' || needs.changes.outputs.deploy == 'true')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require Helm and all six Kubernetes journeys
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          CHECKS_RESULT: ${{ needs.deployment-checks.result }}
+          HELM_RESULT: ${{ needs.deployment-helm.result }}
+        run: test "$CHANGES_RESULT" = success && test "$CHECKS_RESULT" = success && test "$HELM_RESULT" = success
 
   docker:
     name: Service E2E Docker

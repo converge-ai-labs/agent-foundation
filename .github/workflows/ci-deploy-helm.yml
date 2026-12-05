@@ -1,0 +1,134 @@
+name: Helm deployment CI
+
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: Source-matched sandbox digest, or empty to load the same-run build
+        type: string
+        required: true
+      service_image:
+        description: Source-matched Service digest, or empty to load the same-run build
+        type: string
+        required: true
+      browser_image:
+        description: Source-matched Browser digest, or empty to load the same-run build
+        type: string
+        required: true
+      sandbox_ready:
+        type: boolean
+        required: true
+      deploy_images_ready:
+        type: boolean
+        required: true
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+permissions:
+  contents: read
+
+jobs:
+  helm:
+    name: Helm installation and rolling upgrade
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      K8S_ENVIRONMENTS: "1"
+      K8S_BROWSERS: "1"
+      K8S_SERVICE_IMAGE: a13n-service:ci
+      K8S_BROWSER_IMAGE: a13n-browser:ci
+      K8S_SANDBOX_IMAGE: a13n-sandbox:ci
+    steps:
+      - name: Require all source-matched image inputs
+        if: ${{ !inputs.sandbox_ready || !inputs.deploy_images_ready }}
+        run: exit 1
+
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Select private temporary state paths
+        run: |
+          echo "K8S_STATE_DIR=$RUNNER_TEMP/a13n-kind" >> "$GITHUB_ENV"
+          echo "E2E_KUBERNETES_PROFILE=$RUNNER_TEMP/kubernetes-e2e.json" >> "$GITHUB_ENV"
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-suffix: py3.13-deploy
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.19.0
+
+      - name: Install pinned kind and kubectl
+        uses: helm/kind-action@v1
+        with:
+          version: v0.30.0
+          kubectl_version: v1.34.1
+          install_only: true
+
+      - name: Download the checkout sandbox image
+        if: inputs.image == ''
+        uses: actions/download-artifact@v5
+        with:
+          name: ci-sandbox-image
+          path: ${{ runner.temp }}/ci-sandbox
+
+      - name: Download the checkout Service image
+        if: inputs.service_image == ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ci-deploy-a13n-service
+          path: ${{ runner.temp }}/service-image
+
+      - name: Download the checkout Browser image
+        if: inputs.browser_image == ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ci-deploy-browser
+          path: ${{ runner.temp }}/browser-image
+
+      - name: Prepare the pinned cluster, images and locked test dependencies
+        env:
+          SANDBOX_DIGEST: ${{ inputs.image }}
+          SERVICE_DIGEST: ${{ inputs.service_image }}
+          BROWSER_DIGEST: ${{ inputs.browser_image }}
+        run: bash .github/scripts/prepare-deployment-ci.sh helm
+
+      - name: Install the Service and smoke-test both revisions with one model fixture
+        run: |
+          make k8s-up
+          python3 scripts/deploy_smoke.py kind --upgrade
+
+      - name: Show the deployment on failure
+        if: failure()
+        run: |
+          kubectl --context kind-a13n-local -n a13n-service get pods,jobs,pvc,statefulsets,events || true
+          kubectl --context kind-a13n-local -n a13n-service logs deployment/a13n-a13n-control --all-containers --tail 200 || true
+          kubectl --context kind-a13n-local -n a13n-service logs deployment/a13n-a13n-worker --all-containers --tail 200 || true
+          kubectl --context kind-a13n-local -n a13n-service logs job/a13n-a13n-migrate-2 --all-containers --tail 200 || true
+          kubectl --context kind-a13n-local get pv,storageclasses || true
+          kind export logs --name a13n-local test-results/kind || true
+
+      - name: Delete the job-owned kind cluster
+        if: always()
+        run: |
+          kind delete cluster --name a13n-local
+
+      - name: Retain Kubernetes reports and failure logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: helm-${{ github.run_attempt }}
+          path: test-results/
+          retention-days: 7

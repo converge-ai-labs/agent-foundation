@@ -21,6 +21,57 @@ CHART = k8s.ROOT / "deploy/kubernetes/helm/a13n-service"
 helm = pytest.mark.skipif(shutil.which("helm") is None, reason="helm is not installed")
 
 
+@pytest.mark.parametrize(
+    "changed_path,reuse",
+    [
+        ("frontend/apps/a13n-console/src/routes/app.test.tsx", True),
+        ("frontend/packages/a13n-ui/tests/fixtures/samples.json", True),
+        ("frontend/packages/a13n-ui/test-durations.json", True),
+        ("packages/a13n-service/tests/test_main.py", True),
+        ("packages/a13n-harness/tests/conftest.py", True),
+        ("frontend/apps/a13n-console/src/routes/app.tsx", False),
+        ("frontend/patches/package.patch", False),
+        ("packages/a13n-service/a13n_service/providers/environment/desktop_guest.py", False),
+    ],
+)
+def test_service_image_provenance_uses_the_real_git_diff(tmp_path, monkeypatch, changed_path, reuse):
+    repo = tmp_path
+
+    def git(*args):
+        return subprocess.run(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", *args],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    git("init", "-q")
+    git("commit", "--allow-empty", "-m", "development image revision")
+    revision = git("rev-parse", "HEAD")
+    test_path = repo / "frontend/apps/a13n-console/src/side.test.ts"
+    test_path.parent.mkdir(parents=True)
+    test_path.write_text("mixed or test-only change")
+    path = repo / changed_path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("changed input")
+    git("add", ".")
+    git("commit", "-m", "checkout revision")
+    digest = "sha256:" + "f" * 64
+    recorded_run = k8s.run
+
+    def run(*args, capture):
+        if args[0] == "git":
+            return recorded_run(*args, capture=capture)
+        if args[-1] == "--raw":
+            return json.dumps({"manifests": [{"digest": digest, "platform": {"os": "linux", "architecture": "amd64"}}]})
+        return json.dumps({"config": {"Labels": {"org.opencontainers.image.revision": revision}}})
+
+    monkeypatch.setattr(k8s, "ROOT", repo)
+    monkeypatch.setattr(k8s, "run", run)
+    assert k8s.development_image("a13n-service") == (f"ghcr.io/converge-ai-labs/a13n-service@{digest}" if reuse else "")
+
+
 def fresh():
     return k8s.credentials({}, {}, retained=False)
 
