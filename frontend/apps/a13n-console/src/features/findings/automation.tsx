@@ -2,6 +2,7 @@ import {
   Button,
   Checkbox,
   ChoiceField,
+  FormField,
   Label,
   ModalFrame,
   SearchPicker,
@@ -22,7 +23,7 @@ import {
 } from "../../shared/api";
 import { useMountedModal } from "../../shared/dialogs";
 import { ErrorNotice, StatePill, Timestamp } from "../../shared/feedback";
-import { TextAreaField } from "../../shared/forms";
+import { FormSection, SwitchField, TextAreaField } from "../../shared/forms";
 import { useIdempotency } from "../../shared/idempotency";
 import { ApiError } from "../../service-client";
 import { rules, runPath, runStatusLabels, useFindingAgents } from "./shared";
@@ -106,6 +107,30 @@ export function AutomaticAnalysis({ canEdit }: { canEdit: boolean }) {
   });
   const policy = config.data?.value;
   const outcome = status.data?.last_dispatch_outcome ?? commandOutcome;
+  const details = [
+    status.data?.next_due_at && policy?.enabled ? (
+      <span key="next">
+        {t("Next check")}: <Timestamp value={status.data.next_due_at} />
+      </span>
+    ) : null,
+    policy?.enabled && status.data?.watermark ? (
+      <span key="coverage">
+        {t("Last covered")}:{" "}
+        <Timestamp value={status.data.watermark} relative />
+      </span>
+    ) : null,
+    latest ? (
+      <Link key="run" className={styles.link} to={runPath(basePath, latest)}>
+        {active ? t("Active analysis run") : t("Latest analysis run")}:{" "}
+        {t(runStatusLabels[latest.run_status] ?? latest.run_status)}
+      </Link>
+    ) : null,
+    !active && outcome && outcome !== "admitted" ? (
+      <span key="outcome" role="status">
+        {t(outcomes[outcome])}
+      </span>
+    ) : null,
+  ].filter((detail) => detail !== null);
   return (
     <>
       <section
@@ -125,28 +150,23 @@ export function AutomaticAnalysis({ canEdit }: { canEdit: boolean }) {
               <span>{t(cadences[policy.cadence_seconds ?? 86400])}</span>
             )}
           </div>
-          <div className={styles.automationLine}>
-            {status.data?.next_due_at && policy?.enabled && (
-              <span>
-                {t("Next check")}: <Timestamp value={status.data.next_due_at} />
-              </span>
-            )}
-            {policy?.enabled && status.data?.watermark && (
-              <span>
-                {t("Last covered")}:{" "}
-                <Timestamp value={status.data.watermark} relative />
-              </span>
-            )}
-            {latest && (
-              <Link className={styles.link} to={runPath(basePath, latest)}>
-                {active ? t("Active analysis run") : t("Latest analysis run")}:{" "}
-                {t(runStatusLabels[latest.run_status] ?? latest.run_status)}
-              </Link>
-            )}
-            {!active && outcome && outcome !== "admitted" && (
-              <span role="status">{t(outcomes[outcome])}</span>
-            )}
-          </div>
+          {details.length > 0 && (
+            <div className={styles.automationDetails}>
+              {details.map((detail, index) => (
+                <span key={detail.key} className={styles.automationDetail}>
+                  {index > 0 && (
+                    <span
+                      className={styles.automationSeparator}
+                      aria-hidden="true"
+                    >
+                      ·
+                    </span>
+                  )}
+                  {detail}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
         {canEdit && policy && (
           <div className={styles.automationActions}>
@@ -241,9 +261,7 @@ function AutomationDialog({
       {...modalProps}
       title={t("Configure automatic analysis")}
       closeLabel={t("Close")}
-      description={t(
-        "Check for newly finished runs on a schedule. Quiet windows do not start an analysis.",
-      )}
+      description={t("No analysis starts when there are no new runs.")}
       footer={
         <>
           <Button variant="outline" onClick={close} disabled={save.isPending}>
@@ -276,46 +294,58 @@ function AutomationDialog({
           </p>
         )}
         <fieldset className={styles.automationFields} disabled={save.isPending}>
-          <Label>
-            <Checkbox
-              checked={!!body.enabled}
-              onCheckedChange={(enabled) => setBody({ ...body, enabled })}
-            />{" "}
-            {t("Enable automatic analysis")}
-          </Label>
-          <ChoiceField
-            label={t("Cadence")}
-            value={String(body.cadence_seconds ?? 86400)}
-            options={Object.entries(cadences).map(([value, label]) => ({
-              value,
-              label: t(label),
-            }))}
-            onValueChange={(value) =>
-              setBody({
-                ...body,
-                cadence_seconds: Number(value) as keyof typeof cadences,
-              })
-            }
-          />
-          <SearchPicker
-            label={t("Agent scope")}
-            placeholder={t("Select agent")}
-            emptyMessage={t("No matching agents")}
-            value={body.agent_id ?? "all"}
-            groups={[{ label: t("Agents"), options }]}
-            onValueChange={(value) =>
-              setBody({ ...body, agent_id: value === "all" ? null : value })
-            }
-          />
-          <Label>
-            <Checkbox
-              checked={body.auto_reopen ?? true}
-              onCheckedChange={(auto_reopen) =>
-                setBody({ ...body, auto_reopen })
-              }
-            />{" "}
-            {t("Reopen confirmed findings with new evidence")}
-          </Label>
+          <FormSection>
+            <div className={styles.scopeRows}>
+              <SwitchField
+                label={t("Enable automatic analysis")}
+                description={t("Check for newly finished runs on a schedule.")}
+                checked={!!body.enabled}
+                onCheckedChange={(enabled) => setBody({ ...body, enabled })}
+                disabled={save.isPending}
+              />
+              <ChoiceField
+                label={t("Cadence")}
+                value={String(body.cadence_seconds ?? 86400)}
+                options={Object.entries(cadences).map(([value, label]) => ({
+                  value,
+                  label: t(label),
+                }))}
+                onValueChange={(value) =>
+                  setBody({
+                    ...body,
+                    cadence_seconds: Number(value) as keyof typeof cadences,
+                  })
+                }
+                disabled={save.isPending}
+              />
+              <FormField label={t("Agent scope")} disabled={save.isPending}>
+                <SearchPicker
+                  label={t("Agent scope")}
+                  placeholder={t("Select agent")}
+                  emptyMessage={t("No matching agents")}
+                  value={body.agent_id ?? "all"}
+                  groups={[{ label: t("Agents"), options }]}
+                  onValueChange={(value) =>
+                    setBody({
+                      ...body,
+                      agent_id: value === "all" ? null : value,
+                    })
+                  }
+                />
+              </FormField>
+              <SwitchField
+                label={t("Reopen confirmed findings")}
+                description={t(
+                  "Automatically reopen closed, confirmed findings when newer runs reproduce the same issue.",
+                )}
+                checked={body.auto_reopen ?? true}
+                onCheckedChange={(auto_reopen) =>
+                  setBody({ ...body, auto_reopen })
+                }
+                disabled={save.isPending}
+              />
+            </div>
+          </FormSection>
           <fieldset className={styles.rules}>
             <legend>{t("Checks")}</legend>
             <div className={styles.ruleList}>
@@ -342,6 +372,7 @@ function AutomationDialog({
           </fieldset>
           <TextAreaField
             label={t("Investigation instructions")}
+            hint={t("Optional. Applies to every automatic check.")}
             value={body.instructions ?? ""}
             onChange={(instructions) => setBody({ ...body, instructions })}
             rows={3}

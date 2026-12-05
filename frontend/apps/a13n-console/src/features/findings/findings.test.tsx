@@ -865,7 +865,7 @@ it("configures automatic analysis with a policy ETag and reports a quiet Run now
     version: 1,
     enabled: true,
     cadence_seconds: 86400,
-    auto_reopen: true,
+    auto_reopen: false,
     presets: ["execution", "recovery", "answer"],
   };
   http.PUT.mockResolvedValue({
@@ -885,15 +885,24 @@ it("configures automatic analysis with a policy ETag and reports a quiet Run now
   const modal = await screen.findByRole("dialog", {
     name: "Configure automatic analysis",
   });
+  expect(
+    within(modal).getByText("Agent scope", { selector: "label" }),
+  ).toBeTruthy();
+  expect(
+    within(modal).getByRole("combobox", { name: "Agent scope" }),
+  ).toBeTruthy();
   await user.click(
-    within(modal).getByRole("checkbox", { name: "Enable automatic analysis" }),
+    within(modal).getByRole("switch", { name: "Enable automatic analysis" }),
+  );
+  await user.click(
+    within(modal).getByRole("switch", { name: "Reopen confirmed findings" }),
   );
   await user.click(within(modal).getByRole("button", { name: "Save" }));
   await waitFor(() =>
     expect(http.PUT).toHaveBeenCalledWith(
       "/api/v1/finding-automation",
       expect.objectContaining({
-        body: expect.objectContaining({ enabled: true, auto_reopen: true }),
+        body: expect.objectContaining({ enabled: true, auto_reopen: false }),
         params: { header: { "If-Match": '"ws_test:0"' } },
       }),
     ),

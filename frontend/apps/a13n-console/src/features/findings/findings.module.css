@@ -540,10 +540,9 @@
   font-weight: 500;
   line-height: 20px;
 }
-/* Selected, read and cited stay side by side so they are compared, never summed. */
 .figures {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1px;
   margin: 0;
   overflow: hidden;
@@ -588,7 +587,7 @@
 }
 .traceList li {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto 72px;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px;
   min-height: 36px;
@@ -617,11 +616,7 @@
 }
 
 @media (width < 560px) {
-  .figures {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
   .traceList li {
-    grid-template-columns: minmax(0, 1fr) auto;
     gap: 0 12px;
     min-height: 0;
     padding: 8px 0;
@@ -644,12 +639,16 @@
   justify-content: space-between;
   gap: 12px 20px;
   flex-wrap: wrap;
-  margin-bottom: 12px;
-  padding: 12px 16px;
+  margin-bottom: 20px;
+  padding: 14px 16px;
   border: 1px solid var(--a13n-border);
   border-radius: var(--a13n-radius-group);
 }
-.automationMeta,
+.automationMeta {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
 .automationFields,
 .recurrence {
   display: grid;
@@ -668,8 +667,23 @@
   color: var(--a13n-secondary);
 }
 .automationLine strong {
-  color: var(--a13n-foreground);
-  font-weight: 600;
+  color: var(--a13n-text);
+  font-weight: 500;
+}
+.automationDetails,
+.automationDetail {
+  display: flex;
+  align-items: baseline;
+  gap: 4px 8px;
+  min-width: 0;
+}
+.automationDetails {
+  flex-wrap: wrap;
+  font-size: var(--a13n-text-xs);
+  color: var(--a13n-secondary);
+}
+.automationSeparator {
+  color: var(--a13n-tertiary);
 }
 .automationFields {
   border: 0;
