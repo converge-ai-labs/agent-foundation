@@ -200,8 +200,7 @@ async def test_response_http_authority_concurrent_cas_and_archive(tmp_path):
             assert await app.active_root_operation(thread_id) is None
 
 
-@pytest.mark.parametrize("status", ["completed", "failed", "cancelled", "mixed"])
-async def test_external_response_wakes_idle_thread_and_delivers_once(tmp_path, monkeypatch, status):
+async def test_external_response_wakes_idle_thread_and_delivers_once(tmp_path, monkeypatch):
     seen = []
 
     async def stream(messages, info):
@@ -212,66 +211,73 @@ async def test_external_response_wakes_idle_thread_and_delivers_once(tmp_path, m
     async with open_harness_ui_app(
         settings(tmp_path), configuration_path=_write_configuration(tmp_path), instrumentation=None
     ) as app:
-        thread_id = (await app.create_thread()).thread_id
-        receipt = await app.submit_thread(thread_id=thread_id, prompt="Start")
-        assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
-        thread = await app._threads.get(thread_id)
-        async with transaction(app._store.database.sessions) as session:
-            head = await session.get(ThreadRecord, thread_id)
-            terminal_status = "completed" if status == "mixed" else status
-            head.last_execution_json = thread.last_execution.model_copy(
-                update={"status": terminal_status}
-            ).model_dump_json()
-        record = await admit(app, thread_id)
-        regular_id = await complete_regular_execution(app, thread_id) if status == "mixed" else None
-        wakes = asyncio.Queue()
-        submit = app._root_runs.submit_prompt
+        for status in ("completed", "failed", "cancelled", "mixed"):
+            seen.clear()
+            thread_id = (await app.create_thread()).thread_id
+            receipt = await app.submit_thread(thread_id=thread_id, prompt="Start")
+            assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+            thread = await app._threads.get(thread_id)
+            async with transaction(app._store.database.sessions) as session:
+                head = await session.get(ThreadRecord, thread_id)
+                terminal_status = "completed" if status == "mixed" else status
+                head.last_execution_json = thread.last_execution.model_copy(
+                    update={"status": terminal_status}
+                ).model_dump_json()
+            record = await admit(app, thread_id)
+            regular_id = await complete_regular_execution(app, thread_id) if status == "mixed" else None
+            wakes = asyncio.Queue()
+            submit = app._root_runs.submit_prompt
 
-        async def capture_wake(**kwargs):
-            result = await submit(**kwargs)
-            wakes.put_nowait(result.receipt_id)
-            return result
+            async def capture_wake(_submit=submit, _wakes=wakes, **kwargs):
+                result = await _submit(**kwargs)
+                _wakes.put_nowait(result.receipt_id)
+                return result
 
-        with monkeypatch.context() as observe:
-            observe.setattr(app._root_runs, "submit_prompt", capture_wake)
+            with monkeypatch.context() as observe:
+                observe.setattr(app._root_runs, "submit_prompt", capture_wake)
+                await answer(app, thread_id, record.execution_id)
+                with fail_after(8):
+                    wake_receipt = await wakes.get()
+                result = await app.wait_root_operation(wake_receipt, timeout_seconds=8)
+                assert result.status is RootOperationStatus.completed, result.failure
+            assert not await app._store.tool_executions.pending(thread_id)
+            assert await app.active_root_operation(thread_id) is None
+            assert "<external_tool_completion>" in seen[-1] and "Private answer" in seen[-1]
+            assert (await app._store.tool_executions.get(thread_id, record.execution_id)).record.delivery_acknowledged
+            page = await app.get_thread_transcript(thread_id=thread_id)
+            receipts = [
+                item
+                for entry in page.entries
+                for part in entry.parts
+                for item in question_receipts_from_metadata(part.metadata)
+            ]
+            assert [item.execution_id for item in receipts] == [record.execution_id]
+            assert receipts[0].questions[0].answers[0].label == "Private answer"
+            assert "Private answer" not in guest_transcript(page).model_dump_json()
+            assert len(page.turns) == 1
+            assert page.turns[0].steering_count == 0
             await answer(app, thread_id, record.execution_id)
-            with fail_after(8):
-                wake_receipt = await wakes.get()
-            result = await app.wait_root_operation(wake_receipt, timeout_seconds=8)
-            assert result.status is RootOperationStatus.completed, result.failure
-        assert not await app._store.tool_executions.pending(thread_id)
-        assert await app.active_root_operation(thread_id) is None
-        assert "<external_tool_completion>" in seen[-1] and "Private answer" in seen[-1]
-        assert (await app._store.tool_executions.get(thread_id, record.execution_id)).record.delivery_acknowledged
-        page = await app.get_thread_transcript(thread_id=thread_id)
-        receipts = [
-            item
-            for entry in page.entries
-            for part in entry.parts
-            for item in question_receipts_from_metadata(part.metadata)
-        ]
-        assert [item.execution_id for item in receipts] == [record.execution_id]
-        assert receipts[0].questions[0].answers[0].label == "Private answer"
-        assert "Private answer" not in guest_transcript(page).model_dump_json()
-        assert len(page.turns) == 1
-        assert page.turns[0].steering_count == 0
-        await answer(app, thread_id, record.execution_id)
-        assert len(seen) == 2
-        receipt = await app.submit_thread(thread_id=thread_id, prompt="Continue")
-        assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
-        assert len(seen) == 3
-        assert record.execution_id not in seen[-1]
-        if regular_id is None:
-            assert "finished, result available" not in seen[-1]
-        else:
-            assert regular_id in seen[1] and "Regular result payload" not in seen[1]
-            assert not (await app._store.tool_executions.get(thread_id, regular_id)).record.delivery_acknowledged
-            assert f"{regular_id} | lookup | finished, result available" in seen[-1]
+            assert len(seen) == 2
+            receipt = await app.submit_thread(thread_id=thread_id, prompt="Continue")
+            assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+            assert len(seen) == 3
+            assert record.execution_id not in seen[-1]
+            if regular_id is None:
+                assert "finished, result available" not in seen[-1]
+            else:
+                assert regular_id in seen[1] and "Regular result payload" not in seen[1]
+                assert not (await app._store.tool_executions.get(thread_id, regular_id)).record.delivery_acknowledged
+                assert f"{regular_id} | lookup | finished, result available" in seen[-1]
 
 
-@pytest.mark.parametrize(
-    "mode",
-    [
+async def test_acp_external_answer_delivery(tmp_path, monkeypatch):
+    from a13n_harness_ui.acp_execution import _prior_conversation
+    from a13n_harness_ui.acp_sessions import AcpSessionState
+    from a13n_harness_ui.surfaces import NewThreadDefaults
+
+    from .test_acp_execution import _PEER, _resource
+
+    modes = (
         "idle",
         "native",
         "queued",
@@ -281,22 +287,34 @@ async def test_external_response_wakes_idle_thread_and_delivers_once(tmp_path, m
         "idle_unoffered",
         "idle_unknown",
         "unknown",
-    ],
-)
-async def test_acp_external_answer_delivery(tmp_path, monkeypatch, mode):
-    from a13n_harness_ui.acp_execution import _prior_conversation
-    from a13n_harness_ui.acp_sessions import AcpSessionState
+    )
+    config = _ui_peer_config(tmp_path)
+    gates = {}
+    journals = {}
+    for mode in modes:
+        slug = mode.replace("_", "-")
+        native = mode in {"native", "unknown"}
+        gate = tmp_path / f"settle-{mode}"
+        journal = tmp_path / f"prompts-{mode}.jsonl"
+        gates[mode] = gate
+        journals[mode] = journal
+        flags = [f"steer-journal={journal}", f"steer-gate={gate}"]
+        flags += ["standard-steer", "steer-late-injected"] if native else ["no-steering"]
+        resource = _resource().model_copy(
+            update={
+                "id": f"acp-fixture-{slug}",
+                "name": f"Fixture {slug}",
+                "args": (str(_PEER), "ui", "use-http", *flags),
+            }
+        )
+        (tmp_path / f"acp_agents/fixture-{slug}.yaml").write_text(resource.model_dump_json(exclude_none=True))
 
-    native = mode in {"native", "unknown"}
-    idle = mode.startswith("idle")
-    gate = tmp_path / "settle"
-    journal = tmp_path / "prompts.jsonl"
-    flags = [f"steer-journal={journal}", f"steer-gate={gate}"]
-    flags += ["standard-steer", "steer-late-injected"] if native else ["no-steering"]
-    config = _ui_peer_config(tmp_path, *flags)
     original_steer = AcpSessionRuntime.steer
     original_prompt = AcpSessionRuntime.prompt
-    reject_once = mode == "queued_rejected"
+    current_mode = ""
+    current_thread_id = ""
+    current_record = None
+    reject_once = False
 
     async def state(execution_id):
         async with short_session(app._store.database.sessions) as session:
@@ -311,8 +329,9 @@ async def test_acp_external_answer_delivery(tmp_path, monkeypatch, mode):
         nonlocal reject_once
         if "<external_tool_completion>" in str(content):
             # A crash from this boundary onward must not make this offer replayable.
-            assert await state(record.execution_id) == ("uncertain", False)
-            if mode == "idle_unoffered":
+            assert current_record is not None
+            assert await state(current_record.execution_id) == ("uncertain", False)
+            if current_mode == "idle_unoffered":
 
                 def closed_session():
                     raise AcpError("acp_connection_closed", "Recover the session on a new ACP connection.")
@@ -324,132 +343,150 @@ async def test_acp_external_answer_delivery(tmp_path, monkeypatch, mode):
             instruction = {
                 "idle_failed": "fail-after-progress",
                 "idle_unknown": "disconnect-prompt",
-            }.get(mode, "Received completion")
+            }.get(current_mode, "Received completion")
             if reject_once:
                 reject_once = False
                 instruction = "fail-steering-prompt"
             content = [*content, schema.TextContentBlock(text=instruction)]
         return await original_prompt(self, content, binding=binding, context=context)
 
-    if mode == "unknown":
-        monkeypatch.setattr(AcpSessionRuntime, "steer", steer_with_malformed_ack)
     monkeypatch.setattr(AcpSessionRuntime, "prompt", prompt)
     async with open_harness_ui_app(settings(tmp_path), configuration_path=config, host_mode="webui") as app:
-        thread_id = (await app.create_thread()).thread_id
         offers = []
         original_deliver = app._tool_executions.deliver
 
         async def deliver(*args):
             outcome = await original_deliver(*args)
-            offers.append((args[2], outcome))
+            if args[0] == current_thread_id:
+                offers.append((args[2], outcome))
             return outcome
 
         app._tool_executions.deliver = deliver
-        receipt = await app.submit_thread(thread_id=thread_id, prompt="Start" if idle else "wait-steer")
-        if idle:
-            assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
-        else:
-
-            async def waiting():
-                return journal.exists() and "wait-steer" in journal.read_text()
-
-            await wait_until(waiting)
-
-        record = await admit(app, thread_id)
         repository = app._store.tool_executions
-        regular_id = await complete_regular_execution(app, thread_id) if mode == "queued" else None
-        await answer(app, thread_id, record.execution_id)
 
-        async def offered():
-            return offers
+        for mode in modes:
+            current_mode = mode
+            idle = mode.startswith("idle")
+            reject_once = mode == "queued_rejected"
+            gate = gates[mode]
+            journal = journals[mode]
 
-        await wait_until(offered)
-        assert offers[0][1] == ("unknown" if mode == "unknown" else True)
-        if mode in {"queued", "queued_stop", "queued_rejected"}:
-            assert {item.execution_id for item in await repository.pending(thread_id)} == set(offers[0][0])
-            if mode == "queued_stop":
-                assert (await app.cancel_root_operation(receipt.receipt_id)).accepted
-            else:
-                gate.touch()
+            with monkeypatch.context() as patch:
+                if mode == "unknown":
+                    patch.setattr(AcpSessionRuntime, "steer", steer_with_malformed_ack)
 
-        expected = RootOperationStatus.completed
-        if mode in {"idle_failed", "idle_unoffered", "idle_unknown", "queued_rejected"}:
-            expected = RootOperationStatus.failed
-        elif mode == "queued_stop":
-            expected = RootOperationStatus.cancelled
-        if idle:
+                thread_id = (
+                    await app.create_thread(
+                        defaults=NewThreadDefaults(agent_id=f"acp-fixture-{mode.replace('_', '-')}")
+                    )
+                ).thread_id
+                current_thread_id = thread_id
+                offers.clear()
+                receipt = await app.submit_thread(thread_id=thread_id, prompt="Start" if idle else "wait-steer")
+                if idle:
+                    assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+                else:
 
-            async def successor_settled():
+                    async def waiting(_journal=journal):
+                        return _journal.exists() and "wait-steer" in _journal.read_text()
+
+                    await wait_until(waiting)
+
+                record = await admit(app, thread_id)
+                current_record = record
+                regular_id = await complete_regular_execution(app, thread_id) if mode == "queued" else None
+                await answer(app, thread_id, record.execution_id)
+
+                async def offered():
+                    return offers
+
+                await wait_until(offered)
+                assert offers[0][1] == ("unknown" if mode == "unknown" else True)
+                if mode in {"queued", "queued_stop", "queued_rejected"}:
+                    assert {item.execution_id for item in await repository.pending(thread_id)} == set(offers[0][0])
+                    if mode == "queued_stop":
+                        assert (await app.cancel_root_operation(receipt.receipt_id)).accepted
+                    else:
+                        gate.touch()
+
+                expected = RootOperationStatus.completed
+                if mode in {"idle_failed", "idle_unoffered", "idle_unknown", "queued_rejected"}:
+                    expected = RootOperationStatus.failed
+                elif mode == "queued_stop":
+                    expected = RootOperationStatus.cancelled
+                if idle:
+
+                    async def successor_settled(_thread_id=thread_id, _expected=expected, _mode=mode, _journal=journal):
+                        thread = await app._store.threads.get(_thread_id)
+                        return (
+                            thread.last_execution.status == _expected.value
+                            and await app.active_root_operation(_thread_id) is None
+                            and (_mode == "idle_unoffered" or "Private answer" in _journal.read_text())
+                        )
+
+                    await wait_until(successor_settled)
+                else:
+                    result = await app.wait_root_operation(receipt.receipt_id)
+                    assert result.status is expected, result.failure
+
+                if mode in {"queued_stop", "idle_unoffered"}:
+                    assert await state(record.execution_id) == ("pending", False)
+                    assert "Private answer" not in journal.read_text()
+                    page = await app.get_thread_transcript(thread_id=thread_id)
+                    assert not [
+                        item
+                        for entry in page.entries
+                        for part in entry.parts
+                        for item in question_receipts_from_metadata(part.metadata)
+                    ]
+                    continue
+                if mode == "queued_rejected":
+                    # The peer reported rejection before any progress; only the successful retry consumes it.
+                    async def retried(_record=record, _thread_id=thread_id):
+                        return (
+                            len(offers) == 2
+                            and await state(_record.execution_id) == ("consumed", True)
+                            and await app.active_root_operation(_thread_id) is None
+                        )
+
+                    await wait_until(retried)
+                unknown = mode in {"unknown", "idle_unknown"}
+                assert await state(record.execution_id) == (("uncertain", False) if unknown else ("consumed", True))
+                if regular_id is not None:
+                    assert set(offers[0][0]) == {record.execution_id, regular_id}
+                    assert await state(regular_id) == ("consumed", False)
+                    assert "Regular result payload" not in journal.read_text()
+                    await app._tool_executions.runtime.acknowledge_delivery(thread_id, regular_id)
+                    assert await state(regular_id) == ("consumed", True)
+                page = await app.get_thread_transcript(thread_id=thread_id)
+                assert "Private answer" not in guest_transcript(page).model_dump_json()
+                receipts = [
+                    item
+                    for entry in page.entries
+                    for part in entry.parts
+                    for item in question_receipts_from_metadata(part.metadata)
+                ]
+                assert [item.execution_id for item in receipts] == ([] if unknown else [record.execution_id])
+                assert len(page.turns) == 1
+                assert page.turns[0].steering_count == 0
                 thread = await app._store.threads.get(thread_id)
-                return (
-                    thread.last_execution.status == expected.value
-                    and await app.active_root_operation(thread_id) is None
-                    and (mode == "idle_unoffered" or "Private answer" in journal.read_text())
-                )
+                saved = await app._store.read_continuation(thread_id, thread.continuation)
+                history = saved.harness_state.message_history
+                prompt_text = "\n".join(str(part.content) for message in history for part in message.parts)
+                assert prompt_text.count("Private answer") == int(not unknown)
+                assert "Private answer" not in str(_prior_conversation(history, AcpSessionState(digest="fresh")))
+                app._tool_executions.run_settled(thread_id)
+                receipt = await app.submit_thread(thread_id=thread_id, prompt="Continue")
+                assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+                app._tool_executions.run_settled(thread_id)
 
-            await wait_until(successor_settled)
-        else:
-            result = await app.wait_root_operation(receipt.receipt_id)
-            assert result.status is expected, result.failure
+                async def settled(_thread_id=thread_id):
+                    return await delivery_finished(app, _thread_id)
 
-        if mode in {"queued_stop", "idle_unoffered"}:
-            assert await state(record.execution_id) == ("pending", False)
-            assert "Private answer" not in journal.read_text()
-            page = await app.get_thread_transcript(thread_id=thread_id)
-            assert not [
-                item
-                for entry in page.entries
-                for part in entry.parts
-                for item in question_receipts_from_metadata(part.metadata)
-            ]
-            return
-        if mode == "queued_rejected":
-            # The peer reported rejection before any progress; only the successful retry consumes it.
-            async def retried():
-                return (
-                    len(offers) == 2
-                    and await state(record.execution_id) == ("consumed", True)
-                    and await app.active_root_operation(thread_id) is None
-                )
-
-            await wait_until(retried)
-        unknown = mode in {"unknown", "idle_unknown"}
-        assert await state(record.execution_id) == (("uncertain", False) if unknown else ("consumed", True))
-        if regular_id is not None:
-            assert set(offers[0][0]) == {record.execution_id, regular_id}
-            assert await state(regular_id) == ("consumed", False)
-            assert "Regular result payload" not in journal.read_text()
-            await app._tool_executions.runtime.acknowledge_delivery(thread_id, regular_id)
-            assert await state(regular_id) == ("consumed", True)
-        page = await app.get_thread_transcript(thread_id=thread_id)
-        assert "Private answer" not in guest_transcript(page).model_dump_json()
-        receipts = [
-            item
-            for entry in page.entries
-            for part in entry.parts
-            for item in question_receipts_from_metadata(part.metadata)
-        ]
-        assert [item.execution_id for item in receipts] == ([] if unknown else [record.execution_id])
-        assert len(page.turns) == 1
-        assert page.turns[0].steering_count == 0
-        thread = await app._store.threads.get(thread_id)
-        saved = await app._store.read_continuation(thread_id, thread.continuation)
-        history = saved.harness_state.message_history
-        prompt_text = "\n".join(str(part.content) for message in history for part in message.parts)
-        assert prompt_text.count("Private answer") == int(not unknown)
-        assert "Private answer" not in str(_prior_conversation(history, AcpSessionState(digest="fresh")))
-        app._tool_executions.run_settled(thread_id)
-        receipt = await app.submit_thread(thread_id=thread_id, prompt="Continue")
-        assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
-        app._tool_executions.run_settled(thread_id)
-
-        async def settled():
-            return await delivery_finished(app, thread_id)
-
-        await wait_until(settled)
-        attempts = 2 if mode == "queued_rejected" else 1
-        assert len(offers) == attempts
-        assert journal.read_text().count("Private answer") == attempts
+                await wait_until(settled)
+                attempts = 2 if mode == "queued_rejected" else 1
+                assert len(offers) == attempts
+                assert journal.read_text().count("Private answer") == attempts
 
 
 @pytest.mark.parametrize("action", ["clear", "rewind"])
@@ -487,13 +524,13 @@ async def test_context_changes_supersede_open_and_undelivered_requests(tmp_path,
                 await answer(app, thread_id, item.execution_id)
 
 
-@pytest.mark.parametrize("mode", ["default", "sync", "disabled"])
-async def test_native_question_mode_and_shared_transcript(tmp_path, monkeypatch, mode):
+async def test_native_question_mode_and_shared_transcript(tmp_path, monkeypatch):
     advertised = []
+    current_mode = ["default"]
 
     async def stream(messages, info):
         advertised.append({tool.name for tool in info.function_tools})
-        if len(advertised) == 1 and mode == "default":
+        if len(advertised) == 1 and current_mode[0] == "default":
             yield {
                 0: DeltaToolCall(
                     name="ask_user_question_async", json_args=json.dumps(QUERIES), tool_call_id="open-question"
@@ -504,13 +541,7 @@ async def test_native_question_mode_and_shared_transcript(tmp_path, monkeypatch,
 
     bind_model(monkeypatch, stream)
     config = _write_configuration(tmp_path)
-    if mode != "default":
-        with config.open("a") as stream_file:
-            stream_file.write(
-                "tools: {ask_user_question_mode: sync}\n"
-                if mode == "sync"
-                else "tools: {enable_ask_user_question: false}\n"
-            )
+    base_config = config.read_text()
     opened = None
 
     @asynccontextmanager
@@ -525,26 +556,38 @@ async def test_native_question_mode_and_shared_transcript(tmp_path, monkeypatch,
     server = create_webui(factory, api_key="test-owner-key", no_update_check=True)
     async with server.router.lifespan_context(server):
         app = opened
-        thread_id = (await app.create_thread()).thread_id
-        receipt = await app.submit_thread(thread_id=thread_id, prompt="Start")
-        assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
-        assert ("ask_user_question_async" in advertised[0]) is (mode == "default")
-        assert ("ask_user_question" in advertised[0]) is (mode == "sync")
-        if mode != "default":
-            assert await app.tool_executions(thread_id, kind="external") == ()
-            return
-        (record,) = await app.tool_executions(thread_id, kind="external", active=True)
-        assert record.tool_call_id == "open-question"
-        assert QUESTION in (await app.get_thread_transcript(thread_id=thread_id)).model_dump_json()
-        grant = await app.sharing.create(ShareCreate(scope="thread", target_id=thread_id, permission="view"))
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server), base_url="http://127.0.0.1") as client:
-            response = await client.get(
-                f"/api/shared/{grant.grant.share_id}/threads/{thread_id}/transcript",
-                headers={"Authorization": f"Bearer {grant.key}"},
-            )
-            assert response.status_code == 200, response.text
-            assert QUESTION not in response.text and "Private option one" not in response.text
-            assert "ask_user_question_async" in response.text
+        for mode in ("default", "sync", "disabled"):
+            current_mode[0] = mode
+            advertised.clear()
+            if mode == "default":
+                config.write_text(base_config)
+            elif mode == "sync":
+                config.write_text(base_config + "tools: {ask_user_question_mode: sync}\n")
+            else:
+                config.write_text(base_config + "tools: {enable_ask_user_question: false}\n")
+            await app.reload_configuration()
+            thread_id = (await app.create_thread()).thread_id
+            receipt = await app.submit_thread(thread_id=thread_id, prompt="Start")
+            assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+            assert ("ask_user_question_async" in advertised[0]) is (mode == "default")
+            assert ("ask_user_question" in advertised[0]) is (mode == "sync")
+            if mode != "default":
+                assert await app.tool_executions(thread_id, kind="external") == ()
+                continue
+            (record,) = await app.tool_executions(thread_id, kind="external", active=True)
+            assert record.tool_call_id == "open-question"
+            assert QUESTION in (await app.get_thread_transcript(thread_id=thread_id)).model_dump_json()
+            grant = await app.sharing.create(ShareCreate(scope="thread", target_id=thread_id, permission="view"))
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=server), base_url="http://127.0.0.1"
+            ) as client:
+                response = await client.get(
+                    f"/api/shared/{grant.grant.share_id}/threads/{thread_id}/transcript",
+                    headers={"Authorization": f"Bearer {grant.key}"},
+                )
+                assert response.status_code == 200, response.text
+                assert QUESTION not in response.text and "Private option one" not in response.text
+                assert "ask_user_question_async" in response.text
 
 
 async def test_external_answer_is_delivered_to_the_active_run(tmp_path, monkeypatch):
@@ -714,8 +757,7 @@ def test_guest_event_redaction_covers_resumed_tool_chunks_and_host_notice():
     assert event("TOOL_CALL_ARGS", {"toolCallId": "public", "delta": "public data"}).payload is not None
 
 
-@pytest.mark.parametrize("mode", ["async", "sync", "disabled"])
-async def test_acp_question_tool_catalog_respects_root_mode(tmp_path, monkeypatch, mode):
+async def test_acp_question_tool_catalog_respects_root_mode(tmp_path, monkeypatch):
     from a13n_harness_ui import acp_execution
 
     from .test_acp_execution import _ui_peer_config
@@ -729,23 +771,28 @@ async def test_acp_question_tool_catalog_respects_root_mode(tmp_path, monkeypatc
 
     monkeypatch.setattr(acp_execution, "_host_tool_hint", capture)
     config = _ui_peer_config(tmp_path)
-    if mode == "sync":
-        config.write_text(config.read_text() + "tools: {ask_user_question_mode: sync}\n")
-    elif mode == "disabled":
-        config.write_text(config.read_text() + "tools: {enable_ask_user_question: false}\n")
+    base_config = config.read_text()
     async with open_harness_ui_app(settings(tmp_path), configuration_path=config, host_mode="webui") as app:
-        thread = await app.create_thread()
-        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="hello")
-        result = await app.wait_root_operation(receipt.receipt_id)
-        assert result.status is RootOperationStatus.completed, result.failure
-    assert catalogs
-    assert ("ask_user_question_async" in catalogs[-1]) is (mode == "async")
-    assert ("ask_user_question" in catalogs[-1]) is (mode == "sync")
+        for mode in ("async", "sync", "disabled"):
+            catalogs.clear()
+            if mode == "async":
+                config.write_text(base_config)
+            elif mode == "sync":
+                config.write_text(base_config + "tools: {ask_user_question_mode: sync}\n")
+            else:
+                config.write_text(base_config + "tools: {enable_ask_user_question: false}\n")
+            await app.reload_configuration()
+            thread = await app.create_thread()
+            receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="hello")
+            result = await app.wait_root_operation(receipt.receipt_id)
+            assert result.status is RootOperationStatus.completed, result.failure
+            assert catalogs
+            assert ("ask_user_question_async" in catalogs[-1]) is (mode == "async")
+            assert ("ask_user_question" in catalogs[-1]) is (mode == "sync")
 
 
 @pytest.mark.parametrize("role", ["worker", "bot", "unattended", "subagent"])
-@pytest.mark.parametrize("mode", ["async", "sync"])
-async def test_questions_do_not_mount_outside_interactive_roots(tmp_path, monkeypatch, role, mode):
+async def test_questions_do_not_mount_outside_interactive_roots(tmp_path, monkeypatch, role):
     from a13n_harness import RunBindings
     from a13n_harness_ui.bot_models import BotSubmit
     from a13n_harness_ui.composition import ThreadCompositionSelection
@@ -757,37 +804,45 @@ async def test_questions_do_not_mount_outside_interactive_roots(tmp_path, monkey
     catalogs = []
 
     async def stream(messages, info):
-        catalogs.append({tool.name for tool in info.function_tools})
+        if "Inspect the tools" in str(messages) or "inspect tools" in str(messages):
+            catalogs.append({tool.name for tool in info.function_tools})
         yield "Ready."
 
     bind_model(monkeypatch, stream)
     config = (bot_configuration if role == "bot" else _write_configuration)(tmp_path)
-    config.write_text(config.read_text() + f"tools: {{ask_user_question_mode: {mode}}}\n")
+    base_config = config.read_text()
+    config.write_text(base_config + "tools: {ask_user_question_mode: async}\n")
     async with open_harness_ui_app(
         settings(tmp_path), configuration_path=config, host_mode="webui", unattended=role == "unattended"
     ) as app:
-        if role == "bot":
-            bot = await ready(app)
-            await bot.submit(BotSubmit(input_id="question-tools", text="Inspect the tools"))
-            assert (await consumed(app, "question-tools")).state == "completed"
-        elif role == "subagent":
-            thread = await app.create_thread()
-            selection = ThreadCompositionSelection.from_thread(await app._threads.get(thread.thread_id))
-            composition = app._mcp_app_owners.resolver.resolve_run(await app.current_configuration(), selection)
-            reconstructed = AgentReconstructor(configuration_root=tmp_path).reconstruct(
-                composition, subagent_operator=None, subagent=True
-            )
-            result = await reconstructed.executable.run(
-                "inspect tools", bindings=RunBindings.embedded(model_resolver=reconstructed.model_resolver)
-            )
-            assert result.status == "completed"
-        else:
-            coordinator_id = (await app.create_thread(coordinator=True)).thread_id if role == "worker" else None
-            thread = await app.create_thread(coordinator_thread_id=coordinator_id)
-            receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Inspect the tools")
-            assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
-    assert catalogs
-    assert not ({"ask_user_question_async", "ask_user_question"} & catalogs[0])
+        for mode in ("async", "sync"):
+            catalogs.clear()
+            if mode == "sync":
+                config.write_text(base_config + "tools: {ask_user_question_mode: sync}\n")
+                await app.reload_configuration()
+            if role == "bot":
+                bot = await ready(app)
+                input_id = f"question-tools-{mode}"
+                await bot.submit(BotSubmit(input_id=input_id, text="Inspect the tools"))
+                assert (await consumed(app, input_id)).state == "completed"
+            elif role == "subagent":
+                thread = await app.create_thread()
+                selection = ThreadCompositionSelection.from_thread(await app._threads.get(thread.thread_id))
+                composition = app._mcp_app_owners.resolver.resolve_run(await app.current_configuration(), selection)
+                reconstructed = AgentReconstructor(configuration_root=tmp_path).reconstruct(
+                    composition, subagent_operator=None, subagent=True
+                )
+                result = await reconstructed.executable.run(
+                    "inspect tools", bindings=RunBindings.embedded(model_resolver=reconstructed.model_resolver)
+                )
+                assert result.status == "completed"
+            else:
+                coordinator_id = (await app.create_thread(coordinator=True)).thread_id if role == "worker" else None
+                thread = await app.create_thread(coordinator_thread_id=coordinator_id)
+                receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Inspect the tools")
+                assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+            assert catalogs
+            assert not ({"ask_user_question_async", "ask_user_question"} & catalogs[0])
 
 
 async def test_terminal_questions_command_lists_answers_and_dismisses(tmp_path):

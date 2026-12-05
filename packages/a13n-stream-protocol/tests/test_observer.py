@@ -567,6 +567,9 @@ def test_reasoning_tool_and_tool_result_use_standard_agui_events() -> None:
     assert tool_result[0].content == '{"found":1}'
 
 
+_SOURCE_TYPE_ADAPTERS: dict[type, TypeAdapter] = {}
+
+
 @pytest.mark.parametrize("restore", [False, True])
 def test_native_tool_start_replaces_late_reasoning_from_previous_request(restore: bool) -> None:
     observer = HarnessAguiObserver()
@@ -609,7 +612,8 @@ def test_native_tool_start_replaces_late_reasoning_from_previous_request(restore
         assert len(converted) == 1
         assert isinstance(converted[0], CustomEvent)
         assert converted[0].name == f"a13n.pydantic_ai.{source.event_kind}"
-        assert converted[0].value["event"] == TypeAdapter(type(source)).dump_python(source, mode="json")
+        adapter = _SOURCE_TYPE_ADAPTERS.setdefault(type(source), TypeAdapter(type(source)))
+        assert converted[0].value["event"] == adapter.dump_python(source, mode="json")
 
     # The native end settles its cursor; subsequent text remains independently valid.
     following = observer.observe(_event(10, PartDeltaEvent(index=0, delta=TextPartDelta("answer"))))

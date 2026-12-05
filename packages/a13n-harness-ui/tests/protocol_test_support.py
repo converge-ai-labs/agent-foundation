@@ -48,6 +48,7 @@ async def listener_with_app(
 
     server = create_webui(factory, api_key="test-only-key")
     ready = Event()
+    stop_event = asyncio.Event()
 
     class FixtureServer(uvicorn.Server):
         async def startup(self, sockets: list[socket.socket] | None = None) -> None:
@@ -55,6 +56,11 @@ async def listener_with_app(
                 await super().startup(sockets)
             finally:
                 ready.set()
+
+        async def main_loop(self) -> None:
+            await self.on_tick(0)
+            if not self.should_exit:
+                await stop_event.wait()
 
     native = FixtureServer(uvicorn.Config(server, log_level="error", lifespan="on", ws="websockets-sansio"))
     with socket.socket() as sock:
@@ -68,6 +74,7 @@ async def listener_with_app(
             yield f"http://127.0.0.1:{port}", f"ws://127.0.0.1:{port}", app
         finally:
             native.should_exit = True
+            stop_event.set()
             with fail_after(15):
                 await task
 

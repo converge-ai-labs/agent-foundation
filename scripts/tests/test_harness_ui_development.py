@@ -6,6 +6,7 @@ import importlib
 import json
 import os
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -16,6 +17,43 @@ from pydantic_ai.messages import ModelRequest, ToolReturnPart, UserPromptPart
 
 launcher = importlib.import_module("dev.harness-ui.cli")
 cli_module = importlib.import_module("a13n_harness_ui.cli")
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _background_model_url(request: pytest.FixtureRequest):
+    """Boot dev.fixtures.model in a background thread so startup overlaps with earlier tests."""
+    module_path = Path(__file__).resolve()
+    needed = any(
+        Path(item.path).resolve() == module_path
+        and item.originalname == "test_copied_model_and_key_complete_a_real_app_turn"
+        for item in request.session.items
+    )
+    if not needed:
+        yield None
+        return
+    from dev.fixtures.model import model_process
+
+    ready = threading.Event()
+    stop = threading.Event()
+    state: dict[str, object] = {}
+
+    def _run() -> None:
+        try:
+            with model_process(port=0) as url:
+                state["url"] = url
+                ready.set()
+                stop.wait()
+        except BaseException as exc:  # pragma: no cover
+            state["error"] = exc
+            ready.set()
+
+    worker = threading.Thread(target=_run, daemon=True)
+    worker.start()
+    try:
+        yield ready, state
+    finally:
+        stop.set()
+        worker.join(timeout=15)
 
 
 @pytest.fixture
@@ -374,11 +412,11 @@ async def test_user_without_configuration_can_enter_setup_through_development_la
 
 
 @pytest.mark.anyio
-async def test_copied_model_and_key_complete_a_real_app_turn(development: Path, monkeypatch) -> None:
+async def test_copied_model_and_key_complete_a_real_app_turn(
+    development: Path, monkeypatch, _background_model_url
+) -> None:
     from a13n_harness_ui.app import open_harness_ui_app
     from a13n_harness_ui.surfaces import RootOperationStatus
-
-    from dev.fixtures.model import model_process
 
     home = Path.home()
     monkeypatch.setenv("CODEX_HOME", str(home / ".codex"))
@@ -386,20 +424,25 @@ async def test_copied_model_and_key_complete_a_real_app_turn(development: Path, 
     monkeypatch.delenv("GROK_AUTH_PATH", raising=False)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     source = write_source()
-    with model_process(port=0) as url:
-        model_path = source.parent / "models/existing.yaml"
-        model_path.write_text(model_path.read_text() + f"model_configuration:\n  base_url: {url}\n")
-        launcher.initialize_configuration(development, development.parent / "data")
-        loaded = await load_harness_ui_settings(development)
-        settings = loaded.settings.model_copy(update={"pricing_auto_update": False})
-        async with open_harness_ui_app(
-            settings, configuration_path=development, configuration_error=loaded.candidate_error
-        ) as app:
-            assert not (await app.setup_status()).needed
-            thread = await app.create_thread()
-            receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Hello from the development copy.")
-            operation = await app.wait_root_operation(receipt.receipt_id, timeout_seconds=30)
-            assert operation.status is RootOperationStatus.completed, operation
-            assert operation.outcome is not None
-            assert operation.outcome.execution.output
+    assert _background_model_url is not None
+    ready, state = _background_model_url
+    assert ready.wait(timeout=30), "model fixture did not become ready"
+    if "error" in state:
+        raise state["error"]
+    url = state["url"]
+    model_path = source.parent / "models/existing.yaml"
+    model_path.write_text(model_path.read_text() + f"model_configuration:\n  base_url: {url}\n")
+    launcher.initialize_configuration(development, development.parent / "data")
+    loaded = await load_harness_ui_settings(development)
+    settings = loaded.settings.model_copy(update={"pricing_auto_update": False})
+    async with open_harness_ui_app(
+        settings, configuration_path=development, configuration_error=loaded.candidate_error
+    ) as app:
+        assert not (await app.setup_status()).needed
+        thread = await app.create_thread()
+        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Hello from the development copy.")
+        operation = await app.wait_root_operation(receipt.receipt_id, timeout_seconds=30)
+        assert operation.status is RootOperationStatus.completed, operation
+        assert operation.outcome is not None
+        assert operation.outcome.execution.output
     assert not (source.parent / "data/harness-ui.sqlite3").exists()

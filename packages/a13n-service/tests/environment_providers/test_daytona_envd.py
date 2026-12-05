@@ -18,6 +18,15 @@ from .test_native_http_providers import BACKENDS, NativeCloud
 async def test_boot_readiness_lifecycle_and_retained_identity(monkeypatch, fault):
     cloud = NativeCloud("daytona")
     cloud.lose_create_response = fault == "lost_create"
+    if fault == "deletion":
+        import asyncio as _asyncio
+
+        _orig_sleep = _asyncio.sleep
+
+        async def _fast_sleep(_seconds):
+            await _orig_sleep(0.01)
+
+        monkeypatch.setattr(management.asyncio, "sleep", _fast_sleep)
 
     def transport_init(self, key, url, token, timeout, **kwargs):
         self.key = key
@@ -48,7 +57,7 @@ async def test_boot_readiness_lifecycle_and_retained_identity(monkeypatch, fault
             "environment": {"APP_MODE": "agent-default"},
             "envd": {"limits": {"max_concurrent_file_transfers": 32}},
             "desktop": True,
-            "request_timeout_seconds": 1,
+            "request_timeout_seconds": 0.05 if fault == "deletion" else 1,
         }
     )
     async with await DAYTONA.open_provider(

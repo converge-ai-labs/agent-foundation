@@ -445,6 +445,9 @@ it("edits the effective organization role and only offers SSO defaults for OIDC 
   ).toContain("Use SSO default");
   expect(within(editor).queryByRole("combobox", { name: "Role" })).toBeNull();
   await user.click(within(editor).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), {
+    interval: 5,
+  });
   const manual = screen.getByRole("row", { name: /Grace.*viewer/i });
   await user.click(
     within(manual).getByRole("button", { name: "Member actions" }),

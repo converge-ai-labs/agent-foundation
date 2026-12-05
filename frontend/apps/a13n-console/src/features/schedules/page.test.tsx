@@ -216,27 +216,25 @@ it("previews one-time timing, refuses expired input, and retries with the same r
     if (path.endsWith("/stream")) return live(request, []);
     return Response.json(schedule);
   });
-  await user.click(
+  fireEvent.click(
     await screen.findByRole("button", { name: "Create schedule" }),
   );
   const dialog = screen.getByRole("dialog");
   await user.type(within(dialog).getByLabelText("Name"), "Morning report");
-  await user.click(within(dialog).getByRole("button", { name: "One time" }));
-  await user.click(within(dialog).getByRole("button", { name: "Run at" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "One time" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Run at" }));
   const picker = within(screen.getByRole("dialog", { name: "Run at" }));
   expect(
     picker.getByRole("button", { name: "Apply" }).hasAttribute("disabled"),
   ).toBe(true);
   const futureYear = new Date().getFullYear() + 1;
-  await user.selectOptions(
-    picker.getByRole("combobox", { name: "Choose the Year" }),
-    String(futureYear),
-  );
-  await user.selectOptions(
-    picker.getByRole("combobox", { name: "Choose the Month" }),
-    "1",
-  );
-  await user.click(picker.getByRole("button", { name: /February 10/ }));
+  fireEvent.change(picker.getByRole("combobox", { name: "Choose the Year" }), {
+    target: { value: String(futureYear) },
+  });
+  fireEvent.change(picker.getByRole("combobox", { name: "Choose the Month" }), {
+    target: { value: "1" },
+  });
+  fireEvent.click(picker.getByRole("button", { name: /February 10/ }));
   for (const [label, value] of [
     ["Hour", "09"],
     ["Minute", "30"],
@@ -245,15 +243,16 @@ it("previews one-time timing, refuses expired input, and retries with the same r
     await user.click(picker.getByRole("combobox", { name: label }));
     await user.click(await screen.findByRole("option", { name: value }));
   }
-  await user.click(picker.getByRole("button", { name: "Apply" }));
-  await waitFor(() =>
-    expect(screen.queryByRole("dialog", { name: "Run at" })).toBeNull(),
+  fireEvent.click(picker.getByRole("button", { name: "Apply" }));
+  await waitFor(
+    () => expect(screen.queryByRole("dialog", { name: "Run at" })).toBeNull(),
+    { interval: 5 },
   );
   const expectedRunAt = new Date(futureYear, 1, 10, 9, 30, 15);
   await user.click(within(dialog).getByRole("combobox", { name: "Agent" }));
   await user.click(await screen.findByRole("option", { name: "Reporter" }));
   await user.type(within(dialog).getByLabelText("Input"), "Report");
-  await user.click(
+  fireEvent.click(
     within(dialog).getByRole("button", { name: "Preview next times" }),
   );
   expect(await screen.findByLabelText("Next scheduled times")).toBeTruthy();
@@ -263,7 +262,7 @@ it("previews one-time timing, refuses expired input, and retries with the same r
   });
   const clock = vi.spyOn(Date, "now").mockReturnValue(expectedRunAt.getTime());
   try {
-    await user.click(
+    fireEvent.click(
       within(dialog).getByRole("button", { name: "Create schedule" }),
     );
     expect(
@@ -275,13 +274,13 @@ it("previews one-time timing, refuses expired input, and retries with the same r
   } finally {
     clock.mockRestore();
   }
-  await user.click(
+  fireEvent.click(
     within(dialog).getByRole("button", {
       name: "Create schedule",
     }),
   );
   await screen.findByText("Temporary outage");
-  await user.click(
+  fireEvent.click(
     within(dialog).getByRole("button", {
       name: "Create schedule",
     }),
@@ -511,60 +510,70 @@ it("lets users correct JSON after a failed switch and still rejects invalid subm
   expect(writes).toHaveLength(0);
 });
 
-it.each(["pinned", "default"])(
-  "selects a revision and submits the %s choice",
-  async (choice) => {
-    const revisionId = "apr_0123456789abcdef0123";
-    const { user, dialog, writes } = await openCreateDraft((request) => {
-      if (new URL(request.url).pathname.endsWith("/revisions"))
-        return Response.json({
-          items: [{ id: revisionId, number: 1, note: "Stable" }],
-          next_cursor: null,
-        });
-      if (request.method === "POST")
-        return Response.json(
-          { error: { code: "unavailable", message: "Temporary outage" } },
-          { status: 503 },
-        );
-    });
-    const revision = dialog.getByRole("combobox", {
-      name: "Agent revision (optional)",
-    });
-    expect(revision.textContent).toContain("Default");
-    expect((revision as HTMLButtonElement).disabled).toBe(true);
-    await user.click(dialog.getByRole("combobox", { name: "Agent" }));
-    await user.click(await screen.findByRole("option", { name: "Reporter" }));
-    await user.click(revision);
-    await user.click(await screen.findByRole("option", { name: "v1 Stable" }));
-    if (choice === "default") {
-      await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
-      await user.click(
-        dialog.getByRole("combobox", { name: "Agent revision (optional)" }),
+it("selects a pinned revision and resets to default on submission", async () => {
+  const revisionId = "apr_0123456789abcdef0123";
+  const { user, dialog, writes } = await openCreateDraft((request) => {
+    if (new URL(request.url).pathname.endsWith("/revisions"))
+      return Response.json({
+        items: [{ id: revisionId, number: 1, note: "Stable" }],
+        next_cursor: null,
+      });
+    if (request.method === "POST")
+      return Response.json(
+        { error: { code: "unavailable", message: "Temporary outage" } },
+        { status: 503 },
       );
-      await user.click(await screen.findByRole("option", { name: "Default" }));
-    }
-    const expected = choice === "default" ? null : revisionId;
-    await user.click(dialog.getByRole("button", { name: "JSON" }));
-    expect(
-      JSON.parse(
-        (dialog.getByLabelText("Invocation JSON") as HTMLTextAreaElement).value,
-      ).agent_revision_id,
-    ).toBe(expected);
-    await user.click(dialog.getByRole("button", { name: "Fields" }));
-    expect(
-      dialog.getByRole("combobox", { name: "Agent revision (optional)" })
-        .textContent,
-    ).toContain(choice === "default" ? "Default" : "v1");
-    await user.type(dialog.getByLabelText("Name"), "Report");
-    await user.type(dialog.getByLabelText("Input"), "Hello");
-    await user.click(dialog.getByRole("button", { name: "Create schedule" }));
-    await dialog.findByText("Temporary outage");
-    expect(writes).toHaveLength(1);
-    expect(await writes[0].json()).toMatchObject({
-      invocation: { agent_revision_id: expected },
-    });
-  },
-);
+  });
+  const revision = dialog.getByRole("combobox", {
+    name: "Agent revision (optional)",
+  });
+  expect(revision.textContent).toContain("Default");
+  expect((revision as HTMLButtonElement).disabled).toBe(true);
+  await user.click(dialog.getByRole("combobox", { name: "Agent" }));
+  await user.click(await screen.findByRole("option", { name: "Reporter" }));
+  await user.click(revision);
+  await user.click(await screen.findByRole("option", { name: "v1 Stable" }));
+  fireEvent.click(dialog.getByRole("button", { name: "JSON" }));
+  expect(
+    JSON.parse(
+      (dialog.getByLabelText("Invocation JSON") as HTMLTextAreaElement).value,
+    ).agent_revision_id,
+  ).toBe(revisionId);
+  fireEvent.click(dialog.getByRole("button", { name: "Fields" }));
+  expect(
+    dialog.getByRole("combobox", { name: "Agent revision (optional)" })
+      .textContent,
+  ).toContain("v1");
+  await user.type(dialog.getByLabelText("Name"), "Report");
+  await user.type(dialog.getByLabelText("Input"), "Hello");
+  fireEvent.click(dialog.getByRole("button", { name: "Create schedule" }));
+  await dialog.findByText("Temporary outage");
+  expect(writes).toHaveLength(1);
+  expect(await writes[0].json()).toMatchObject({
+    invocation: { agent_revision_id: revisionId },
+  });
+
+  await user.click(
+    dialog.getByRole("combobox", { name: "Agent revision (optional)" }),
+  );
+  await user.click(await screen.findByRole("option", { name: "Default" }));
+  fireEvent.click(dialog.getByRole("button", { name: "JSON" }));
+  expect(
+    JSON.parse(
+      (dialog.getByLabelText("Invocation JSON") as HTMLTextAreaElement).value,
+    ).agent_revision_id,
+  ).toBeNull();
+  fireEvent.click(dialog.getByRole("button", { name: "Fields" }));
+  expect(
+    dialog.getByRole("combobox", { name: "Agent revision (optional)" })
+      .textContent,
+  ).toContain("Default");
+  fireEvent.click(dialog.getByRole("button", { name: "Create schedule" }));
+  await waitFor(() => expect(writes).toHaveLength(2), { interval: 5 });
+  expect(await writes[1].json()).toMatchObject({
+    invocation: { agent_revision_id: null },
+  });
+});
 
 it("loads all revision pages and resets the pinned version when the agent changes", async () => {
   const first = "agt_0123456789abcdef0123",
@@ -624,103 +633,100 @@ it("loads all revision pages and resets the pinned version when the agent change
   expect(writes).toHaveLength(0);
 });
 
-it.each([false, true])(
-  "previews timing and retries creation with the same request key (enable immediately: %s)",
-  async (enableImmediately) => {
-    const user = userEvent.setup(),
-      creates: Request[] = [],
-      bodies: unknown[] = [],
-      previews: unknown[] = [];
-    show("/workspace/ws_one/schedules", async (request) => {
-      const path = new URL(request.url).pathname;
-      if (path === "/api/v1/schedules" && request.method === "GET")
-        return Response.json({ items: [], next_cursor: null });
-      if (path.endsWith("/revisions"))
-        return Response.json({ items: [], next_cursor: null });
-      if (path === "/api/v1/agents")
-        return Response.json({
-          items: [{ id: "agt_0123456789abcdef0123", name: "Reporter" }],
-          next_cursor: null,
-        });
-      if (path.endsWith("/preview")) {
-        previews.push(await request.json());
-        return Response.json({
-          items: [{ utc: at, local: "2026-10-20T08:00:00+08:00" }],
-        });
-      }
-      if (path === "/api/v1/schedules") {
-        creates.push(request);
-        bodies.push(await request.json());
-        if (creates.length === 1)
-          return Response.json(
-            { error: { code: "unavailable", message: "Temporary outage" } },
-            { status: 503 },
-          );
-        return Response.json(schedule, { status: 201 });
-      }
-      if (path.endsWith("/status")) return Response.json(status);
-      if (path.endsWith("/occurrences"))
-        return Response.json({ items: [], next_cursor: null });
-      if (path.endsWith("/stream")) return live(request, []);
-      return Response.json(schedule);
-    });
-    await user.click(
-      await screen.findByRole("button", { name: "Create schedule" }),
-    );
-    const dialog = screen.getByRole("dialog");
-    const enable = within(dialog).getByRole("checkbox", {
-      name: "Enable immediately",
-    });
-    expect(enable.getAttribute("aria-checked")).toBe("false");
-    if (enableImmediately) await user.click(enable);
-    const createLabel = enableImmediately
-      ? "Create and enable"
-      : "Create schedule";
-    await user.type(within(dialog).getByLabelText("Name"), "Morning report");
-    await user.click(within(dialog).getByRole("combobox", { name: "Agent" }));
-    await user.click(await screen.findByRole("option", { name: "Reporter" }));
-    await user.type(within(dialog).getByLabelText("Input"), "Report");
-    await user.click(
-      within(dialog).getByRole("button", { name: "Preview next times" }),
-    );
-    // Trigger times read as dates on the schedule's clock, not as ISO strings.
-    const times = await screen.findByLabelText("Next scheduled times");
-    expect(times.querySelector("time")?.getAttribute("datetime")).toBe(at);
-    expect(times.textContent).not.toContain("2026-10-20T");
-    expect(previews[0]).toMatchObject({
-      schedule: { expression: "0 9 * * *" },
-      count: 5,
-    });
-    await user.click(
-      within(dialog).getByRole("button", {
-        name: createLabel,
-      }),
-    );
-    await screen.findByText("Temporary outage");
-    await user.click(
-      within(dialog).getByRole("button", {
-        name: createLabel,
-      }),
-    );
-    await screen.findByRole("heading", { name: "Morning report" });
-    expect(creates).toHaveLength(2);
-    expect(creates[0].headers.get("Idempotency-Key")).toBe(
-      creates[1].headers.get("Idempotency-Key"),
-    );
-    expect(bodies[0]).toEqual(bodies[1]);
-    expect((bodies[0] as Schema["ScheduleCreate"]).schedule).toEqual(
-      (previews[0] as Schema["SchedulePreviewRequest"]).schedule,
-    );
-    expect(bodies[0]).toMatchObject({
-      state: enableImmediately ? "enabled" : "paused",
-      invocation: {
-        agent_id: "agt_0123456789abcdef0123",
-        agent_revision_id: null,
-        payload: { content: [{ type: "text", text: "Report" }] },
-      },
-    });
-  },
-);
+it("previews timing, toggles enable immediately, and retries creation with the same request key", async () => {
+  const user = userEvent.setup(),
+    creates: Request[] = [],
+    bodies: unknown[] = [],
+    previews: unknown[] = [];
+  show("/workspace/ws_one/schedules", async (request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/v1/schedules" && request.method === "GET")
+      return Response.json({ items: [], next_cursor: null });
+    if (path.endsWith("/revisions"))
+      return Response.json({ items: [], next_cursor: null });
+    if (path === "/api/v1/agents")
+      return Response.json({
+        items: [{ id: "agt_0123456789abcdef0123", name: "Reporter" }],
+        next_cursor: null,
+      });
+    if (path.endsWith("/preview")) {
+      previews.push(await request.json());
+      return Response.json({
+        items: [{ utc: at, local: "2026-10-20T08:00:00+08:00" }],
+      });
+    }
+    if (path === "/api/v1/schedules") {
+      creates.push(request);
+      bodies.push(await request.json());
+      if (creates.length === 1)
+        return Response.json(
+          { error: { code: "unavailable", message: "Temporary outage" } },
+          { status: 503 },
+        );
+      return Response.json(schedule, { status: 201 });
+    }
+    if (path.endsWith("/status")) return Response.json(status);
+    if (path.endsWith("/occurrences"))
+      return Response.json({ items: [], next_cursor: null });
+    if (path.endsWith("/stream")) return live(request, []);
+    return Response.json(schedule);
+  });
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Create schedule" }),
+  );
+  const dialog = screen.getByRole("dialog");
+  const enable = within(dialog).getByRole("checkbox", {
+    name: "Enable immediately",
+  });
+  expect(enable.getAttribute("aria-checked")).toBe("false");
+  expect(
+    within(dialog).getByRole("button", { name: "Create schedule" }),
+  ).toBeTruthy();
+  await user.click(enable);
+  await user.type(within(dialog).getByLabelText("Name"), "Morning report");
+  await user.click(within(dialog).getByRole("combobox", { name: "Agent" }));
+  await user.click(await screen.findByRole("option", { name: "Reporter" }));
+  await user.type(within(dialog).getByLabelText("Input"), "Report");
+  fireEvent.click(
+    within(dialog).getByRole("button", { name: "Preview next times" }),
+  );
+  // Trigger times read as dates on the schedule's clock, not as ISO strings.
+  const times = await screen.findByLabelText("Next scheduled times");
+  expect(times.querySelector("time")?.getAttribute("datetime")).toBe(at);
+  expect(times.textContent).not.toContain("2026-10-20T");
+  expect(previews[0]).toMatchObject({
+    schedule: { expression: "0 9 * * *" },
+    count: 5,
+  });
+  fireEvent.click(
+    within(dialog).getByRole("button", {
+      name: "Create and enable",
+    }),
+  );
+  await screen.findByText("Temporary outage");
+  fireEvent.click(
+    within(dialog).getByRole("button", {
+      name: "Create and enable",
+    }),
+  );
+  await screen.findByRole("heading", { name: "Morning report" });
+  expect(creates).toHaveLength(2);
+  expect(creates[0].headers.get("Idempotency-Key")).toBe(
+    creates[1].headers.get("Idempotency-Key"),
+  );
+  expect(bodies[0]).toEqual(bodies[1]);
+  expect((bodies[0] as Schema["ScheduleCreate"]).schedule).toEqual(
+    (previews[0] as Schema["SchedulePreviewRequest"]).schedule,
+  );
+  expect(bodies[0]).toMatchObject({
+    state: "enabled",
+    invocation: {
+      agent_id: "agt_0123456789abcdef0123",
+      agent_revision_id: null,
+      payload: { content: [{ type: "text", text: "Report" }] },
+    },
+  });
+});
 
 it("pages history, distinguishes failed input from submission, and refreshes an old result manually", async () => {
   vi.spyOn(Math, "random").mockReturnValue(0);

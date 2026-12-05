@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import functools
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -13,6 +16,55 @@ import yaml
 
 ROOT = Path(__file__).parents[2]
 WORKFLOWS = ROOT / ".github/workflows"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _failure_report_process(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory):
+    """Start the nested pytest failure-report subprocess immediately so it overlaps with earlier tests."""
+    module_path = Path(__file__).resolve()
+    needed = any(
+        Path(item.path).resolve() == module_path
+        and item.originalname == "test_failure_report_contains_fixture_phase_and_captured_output"
+        for item in request.session.items
+    )
+    if not needed:
+        yield None
+        return
+    work = tmp_path_factory.mktemp("ci-failure-report")
+    source = work / "test_failure.py"
+    source.write_text(
+        "import pytest\n"
+        "@pytest.fixture\n"
+        "def resource():\n"
+        "    print('setup witness')\n"
+        "    yield\n"
+        "    print('teardown witness')\n"
+        "    raise RuntimeError('cleanup failure')\n"
+        "def test_failure(resource):\n"
+        "    print('call witness')\n"
+        "    assert False, 'primary failure'\n"
+    )
+    report = work / "failure.xml"
+    env = {**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTEST_ADDOPTS": ""}
+    process = subprocess.Popen(
+        [sys.executable, "-m", "pytest", "-c", str(ROOT / "pyproject.toml"), str(source), f"--junitxml={report}"],
+        cwd=work,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        yield process, report
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=10)
+
+
+@functools.cache
+def _cached_yaml_load(text: str):
+    return yaml.safe_load(text)
 
 
 @pytest.mark.parametrize(
@@ -45,9 +97,9 @@ WORKFLOWS = ROOT / ".github/workflows"
     ],
 )
 def test_envd_runtime_inputs_select_native_protocol(path: str, selected: set[str]) -> None:
-    workflow = yaml.safe_load((WORKFLOWS / "ci-a13n-envd.yml").read_text())
+    workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-envd.yml").read_text())
     classifier = next(step for step in workflow["jobs"]["changes"]["steps"] if step.get("id") == "filter")
-    filters = yaml.safe_load(classifier["with"]["filters"])
+    filters = _cached_yaml_load(classifier["with"]["filters"])
     assert {
         name for name, patterns in filters.items() if any(Path(path).full_match(pattern) for pattern in patterns)
     } == selected
@@ -79,7 +131,7 @@ def test_envd_runtime_inputs_select_native_protocol(path: str, selected: set[str
     ],
 )
 def test_harness_selects_direct_dependency_inputs(path: str, selected: bool) -> None:
-    workflow = yaml.safe_load((WORKFLOWS / "ci-a13n-harness.yml").read_text())
+    workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-harness.yml").read_text())
     for event in ("pull_request", "push"):
         assert any(Path(path).full_match(pattern) for pattern in workflow[True][event]["paths"]) == selected
 
@@ -103,7 +155,7 @@ def test_harness_selects_direct_dependency_inputs(path: str, selected: bool) -> 
 def test_consumers_retain_runtime_and_build_inputs_without_repeating_dependency_tests(
     workflow_name: str, dependencies: tuple[str, ...]
 ) -> None:
-    workflow = yaml.safe_load((WORKFLOWS / workflow_name).read_text())
+    workflow = _cached_yaml_load((WORKFLOWS / workflow_name).read_text())
     for package in dependencies:
         for relative, selected in (
             (f"{package.replace('-', '_')}/nested/module.py", True),
@@ -128,7 +180,7 @@ def test_consumers_retain_runtime_and_build_inputs_without_repeating_dependency_
                 assert any(path.full_match(pattern) for pattern in workflow[True][event]["paths"]) == selected
             if workflow_name in {"ci-a13n-service.yml", "ci-a13n-harness-ui.yml"}:
                 classifier = next(step for step in workflow["jobs"]["changes"]["steps"] if step.get("id") == "filter")
-                filters = yaml.safe_load(classifier["with"]["filters"])
+                filters = _cached_yaml_load(classifier["with"]["filters"])
                 assert (
                     any(path.full_match(pattern) for patterns in filters.values() for pattern in patterns) == selected
                 )
@@ -154,12 +206,12 @@ def test_consumers_retain_runtime_and_build_inputs_without_repeating_dependency_
     ],
 )
 def test_routing_tests_do_not_select_product_ci_but_workflow_edits_do(workflow_name: str) -> None:
-    workflow = yaml.safe_load((WORKFLOWS / workflow_name).read_text())
+    workflow = _cached_yaml_load((WORKFLOWS / workflow_name).read_text())
     selections = [workflow[True][event]["paths"] for event in ("pull_request", "push") if event in workflow[True]]
     for job in workflow["jobs"].values():
         for step in job.get("steps", []):
             if step.get("uses", "").startswith("dorny/paths-filter@"):
-                selections.extend(yaml.safe_load(step["with"]["filters"]).values())
+                selections.extend(_cached_yaml_load(step["with"]["filters"]).values())
     for patterns in selections:
         for test in (
             "test_ci_inputs.py",
@@ -182,13 +234,13 @@ def test_tooling_suites_keep_one_ci_owner_and_release_manifest_inputs() -> None:
     for test, owner in owners.items():
         executions = []
         for name in ("ci.yml", "ci-automation.yml", "ci-a13n-harness-ui.yml"):
-            workflow = yaml.safe_load((WORKFLOWS / name).read_text())
+            workflow = _cached_yaml_load((WORKFLOWS / name).read_text())
             for job in workflow["jobs"].values():
                 for step in job["steps"]:
                     if f"scripts/tests/{test}" in step.get("run", "").split():
                         executions.append(name)
         assert executions == [owner]
-    automation = yaml.safe_load((WORKFLOWS / "ci-automation.yml").read_text())
+    automation = _cached_yaml_load((WORKFLOWS / "ci-automation.yml").read_text())
     for event in ("pull_request", "push"):
         for path in (
             *ROOT.glob("packages/*/pyproject.toml"),
@@ -214,7 +266,7 @@ def test_tooling_suites_keep_one_ci_owner_and_release_manifest_inputs() -> None:
         "ci-examples.yml",
         "images.yml",
     ):
-        workflow = yaml.safe_load((WORKFLOWS / workflow_name).read_text())
+        workflow = _cached_yaml_load((WORKFLOWS / workflow_name).read_text())
         for event in ("pull_request", "push"):
             if event in workflow[True]:
                 assert not any(
@@ -235,7 +287,7 @@ def test_tooling_suites_keep_one_ci_owner_and_release_manifest_inputs() -> None:
     ],
 )
 def test_examples_ci_selects_build_inputs_and_prepares_node(path: str, selected: bool) -> None:
-    workflow = yaml.safe_load((WORKFLOWS / "ci-examples.yml").read_text())
+    workflow = _cached_yaml_load((WORKFLOWS / "ci-examples.yml").read_text())
     for event in ("pull_request", "push"):
         assert any(Path(path).full_match(pattern) for pattern in workflow[True][event]["paths"]) == selected
     steps = workflow["jobs"]["examples"]["steps"]
@@ -247,7 +299,7 @@ def test_examples_ci_selects_build_inputs_and_prepares_node(path: str, selected:
 
 
 def test_automation_selects_the_sandbox_and_impact_test_inputs() -> None:
-    workflow = yaml.safe_load((WORKFLOWS / "ci-automation.yml").read_text())
+    workflow = _cached_yaml_load((WORKFLOWS / "ci-automation.yml").read_text())
     for event in ("pull_request", "push"):
         patterns = workflow[True][event]["paths"]
         for path in (
@@ -278,92 +330,312 @@ def test_automation_selects_the_sandbox_and_impact_test_inputs() -> None:
     assert "import a13n_harness_ui.webui" in smoke["run"]
 
 
+_HYGIENE_CASES = [
+    ("pull_request", "docs/something.md", "complete", False),
+    ("pull_request", ".github/workflows/ci.yml", "complete", True),
+    ("pull_request", ".github/scripts/pr-change-rules.cjs", "complete", True),
+    ("pull_request", "uv.lock", "complete", True),
+    ("pull_request", "uv.lock", "renamed-lock", True),
+    ("pull_request", "examples/plugins/pyproject.toml", "complete", True),
+    ("pull_request", "packages/a13n-harness/a13n_harness/tools/new.py", "complete", True),
+    ("pull_request", "packages/a13n-service/tests/test_new.py", "complete", True),
+    ("pull_request", "docs/something.md", "head-only", True),
+    ("pull_request", "docs/something.md", "shallow", True),
+    ("pull_request", "docs/something.md", "wrong-parent", True),
+    ("pull_request", "docs/something.md", "missing-base", True),
+    ("push", "docs/something.md", "complete", True),
+    ("schedule", "docs/something.md", "complete", True),
+    ("workflow_dispatch", "docs/something.md", "complete", True),
+]
+
+
 @pytest.fixture(scope="module")
-def hygiene_checkout(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    repo = tmp_path_factory.mktemp("hygiene-checkout")
+def hygiene_repos(tmp_path_factory: pytest.TempPathFactory) -> dict[tuple[str, str], tuple[Path, str, str]]:
+    """Build every distinct (path, history) commit topology in one git fast-import, then materialize lightweight checkouts."""
+    root = tmp_path_factory.mktemp("hygiene-repos")
+    bare = root / "all.git"
+    subprocess.run(["git", "init", "--quiet", "--bare", str(bare)], check=True)
 
-    def git(*args: str) -> None:
-        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+    distinct_keys: list[tuple[str, str]] = []
+    for _event, path, history, _full in _HYGIENE_CASES:
+        key = (path, "complete" if history in {"wrong-parent", "missing-base"} else history)
+        if key not in distinct_keys:
+            distinct_keys.append(key)
 
-    git("init", "--initial-branch=main")
-    git("config", "user.name", "Tests")
-    git("config", "user.email", "tests@example.com")
-    (repo / "uv.lock").write_text("base lock\n")
-    git("add", "uv.lock")
-    git("commit", "-m", "base")
-    return repo
+    def _data(text: str) -> str:
+        raw = text.encode("utf-8")
+        return f"data {len(raw)}\n{text}\n"
+
+    stream: list[str] = [
+        "commit refs/heads/base\n",
+        "mark :1\n",
+        "committer Tests <tests@example.com> 1700000000 +0000\n",
+        _data("base"),
+        "M 100644 inline uv.lock\n",
+        _data("base lock\n"),
+    ]
+    mark = 2
+    branch_marks: dict[tuple[str, str], tuple[str, str]] = {}
+    for idx, (path, history) in enumerate(distinct_keys):
+        pr_ref = f"refs/heads/pr-{idx}"
+        pr_mark = mark
+        mark += 1
+        stream.extend(
+            [
+                f"commit {pr_ref}\n",
+                f"mark :{pr_mark}\n",
+                f"committer Tests <tests@example.com> {1700000000 + pr_mark} +0000\n",
+                _data("pr"),
+                "from :1\n",
+            ]
+        )
+        if history == "renamed-lock":
+            stream.extend(["D uv.lock\n", "M 100644 inline unrelated.txt\n", _data("base lock\n")])
+        else:
+            stream.extend([f"M 100644 inline {path}\n", _data("PR content\n")])
+
+        if history == "head-only":
+            branch_marks[(path, history)] = (pr_ref, pr_ref)
+        else:
+            merge_ref = f"refs/heads/merge-{idx}"
+            merge_mark = mark
+            mark += 1
+            stream.extend(
+                [
+                    f"commit {merge_ref}\n",
+                    f"mark :{merge_mark}\n",
+                    f"committer Tests <tests@example.com> {1700000000 + merge_mark} +0000\n",
+                    _data("PR merge"),
+                    "from :1\n",
+                    f"merge :{pr_mark}\n",
+                ]
+            )
+            if history == "renamed-lock":
+                stream.extend(["D uv.lock\n", "M 100644 inline unrelated.txt\n", _data("base lock\n")])
+            else:
+                stream.extend([f"M 100644 inline {path}\n", _data("PR content\n")])
+            branch_marks[(path, history)] = (pr_ref, merge_ref)
+
+    subprocess.run(["git", "fast-import", "--quiet"], cwd=bare, input="".join(stream), text=True, check=True)
+    refs_to_resolve = ["refs/heads/base"]
+    for key in distinct_keys:
+        pr_ref, head_ref = branch_marks[key]
+        refs_to_resolve.extend([pr_ref, head_ref])
+    shas = subprocess.check_output(["git", "rev-parse", *refs_to_resolve], cwd=bare, text=True).splitlines()
+    base_sha = shas[0]
+
+    result: dict[tuple[str, str], tuple[Path, str, str]] = {}
+    for idx, key in enumerate(distinct_keys):
+        pr_sha = shas[1 + 2 * idx]
+        _head_sha = shas[2 + 2 * idx]
+        _pr_ref, head_ref = branch_marks[key]
+        repo_dir = root / f"case-{idx}"
+        if key[1] == "shallow":
+            subprocess.run(
+                [
+                    "git",
+                    "clone",
+                    "-q",
+                    "--depth=1",
+                    "--branch",
+                    head_ref.removeprefix("refs/heads/"),
+                    bare.as_uri(),
+                    str(repo_dir),
+                ],
+                check=True,
+            )
+        else:
+            git_dir = repo_dir / ".git"
+            shutil.copytree(bare, git_dir)
+            config_path = git_dir / "config"
+            config_path.write_text(config_path.read_text().replace("bare = true", "bare = false"))
+            (git_dir / "HEAD").write_text(f"ref: {head_ref}\n")
+        result[key] = (repo_dir, base_sha, pr_sha)
+    return result
 
 
-@pytest.mark.parametrize(
-    ("event", "path", "history", "full"),
-    [
-        ("pull_request", "docs/something.md", "complete", False),
-        ("pull_request", ".github/workflows/ci.yml", "complete", True),
-        ("pull_request", ".github/scripts/pr-change-rules.cjs", "complete", True),
-        ("pull_request", "uv.lock", "complete", True),
-        ("pull_request", "uv.lock", "renamed-lock", True),
-        ("pull_request", "examples/plugins/pyproject.toml", "complete", True),
-        ("pull_request", "packages/a13n-harness/a13n_harness/tools/new.py", "complete", True),
-        ("pull_request", "packages/a13n-service/tests/test_new.py", "complete", True),
-        ("pull_request", "docs/something.md", "head-only", True),
-        ("pull_request", "docs/something.md", "shallow", True),
-        ("pull_request", "docs/something.md", "wrong-parent", True),
-        ("pull_request", "docs/something.md", "missing-base", True),
-        ("push", "docs/something.md", "complete", True),
-        ("schedule", "docs/something.md", "complete", True),
-        ("workflow_dispatch", "docs/something.md", "complete", True),
-    ],
+_PARALLEL_CI_SHELL_TESTS = frozenset(
+    {
+        "test_repository_hygiene_full_gate_selection",
+        "test_service_selection_rejects_empty_shards",
+        "test_service_tests_reject_empty_or_skipped_execution",
+        "test_service_gate_requires_detection_and_every_matrix_member",
+        "test_service_e2e_gate_requires_support_and_scenarios",
+        "test_service_e2e_report_requires_success",
+        "test_harness_gate_requires_every_matrix_member",
+        "test_deployment_gate_requires_chart_helm_and_every_journey_shard",
+        "test_windows_ui_gate_requires_all_full_suite_shards",
+    }
 )
-def test_repository_hygiene_full_gate_selection(
-    hygiene_checkout: Path, tmp_path: Path, event: str, path: str, history: str, full: bool
-) -> None:
-    repo = tmp_path / "repo"
-    subprocess.run(["git", "clone", "-q", str(hygiene_checkout), repo], check=True)
 
-    def git(*args: str) -> str:
-        return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
 
-    git("config", "user.name", "Tests")
-    git("config", "user.email", "tests@example.com")
-    base = git("rev-parse", "HEAD")
-    git("switch", "-c", "pr")
-    if history == "renamed-lock":
-        git("mv", path, "unrelated.txt")
-    else:
-        target = repo / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text("PR content\n")
-        git("add", "--", path)
-    git("commit", "-m", "pr")
-    head = git("rev-parse", "HEAD")
-    if history != "head-only":
-        git("switch", "main")
-        git("merge", "--no-ff", "pr", "-m", "PR merge")
-    if history == "shallow":
-        clone = tmp_path / "shallow"
-        subprocess.run(["git", "clone", "-q", "--depth=1", repo.as_uri(), clone], check=True)
-        repo = clone
-    if history == "wrong-parent":
-        head = base
-    if history == "missing-base":
-        base = ""
+@pytest.fixture(scope="module")
+def _ci_shell_results(
+    request: pytest.FixtureRequest,
+    tmp_path_factory: pytest.TempPathFactory,
+    hygiene_repos: dict[tuple[str, str], tuple[Path, str, str]],
+) -> dict[str, object]:
+    """Run all selected independent bash-step workflow checks concurrently."""
+    module_path = Path(__file__).resolve()
+    base_dir = tmp_path_factory.mktemp("ci-inputs-shell-runs")
 
-    workflow = yaml.safe_load((WORKFLOWS / "ci.yml").read_text())
-    assert workflow[True]["schedule"]
-    steps = workflow["jobs"]["hygiene"]["steps"]
-    select = next(step for step in steps if step.get("id") == "validation")
-    output = tmp_path / "output"
-    subprocess.run(
-        ["bash", "-e", "-c", select["run"]],
-        cwd=repo,
-        env={**os.environ, "EVENT_NAME": event, "BASE_SHA": base, "HEAD_SHA": head, "GITHUB_OUTPUT": str(output)},
-        check=True,
+    ci_wf = _cached_yaml_load((WORKFLOWS / "ci.yml").read_text())
+    hygiene_select_run = next(
+        step["run"] for step in ci_wf["jobs"]["hygiene"]["steps"] if step.get("id") == "validation"
     )
-    assert output.read_text() == f"full={str(full).lower()}\n"
+    service_wf = _cached_yaml_load((WORKFLOWS / "ci-a13n-service.yml").read_text())
+    service_skip_run = next(
+        step["run"]
+        for step in service_wf["jobs"]["validation"]["steps"]
+        if step["name"] == "Require Service execution without skips"
+    )
+    service_gate_run = service_wf["jobs"]["python"]["steps"][0]["run"]
+    e2e_wf = _cached_yaml_load((WORKFLOWS / "ci-a13n-service-e2e.yml").read_text())
+    e2e_gate_run = e2e_wf["jobs"]["e2e"]["steps"][0]["run"]
+    e2e_report_run = next(
+        step["run"]
+        for step in e2e_wf["jobs"]["scenarios"]["steps"]
+        if step.get("name") == "Report collected, executed and skipped journeys"
+    )
+    harness_gate_run = _cached_yaml_load((WORKFLOWS / "ci-a13n-harness.yml").read_text())["jobs"]["linux"]["steps"][0][
+        "run"
+    ]
+    deploy_gate_run = _cached_yaml_load((WORKFLOWS / "ci-deploy.yml").read_text())["jobs"]["kind"]["steps"][0]["run"]
+    windows_gate_run = _cached_yaml_load((WORKFLOWS / "ci-a13n-harness-ui.yml").read_text())["jobs"]["windows-result"][
+        "steps"
+    ][0]["run"]
+
+    def _run_case(name: str, params: dict, work: Path) -> object:
+        if name == "test_repository_hygiene_full_gate_selection":
+            event, path, history = params["event"], params["path"], params["history"]
+            key = (path, "complete" if history in {"wrong-parent", "missing-base"} else history)
+            repo, base, head = hygiene_repos[key]
+            if history == "wrong-parent":
+                head = base
+            if history == "missing-base":
+                base = ""
+            output = work / "output"
+            subprocess.run(
+                ["bash", "-e", "-c", hygiene_select_run],
+                cwd=repo,
+                env={
+                    **os.environ,
+                    "EVENT_NAME": event,
+                    "BASE_SHA": base,
+                    "HEAD_SHA": head,
+                    "GITHUB_OUTPUT": str(output),
+                },
+                check=True,
+            )
+            return output.read_text()
+
+        if name == "test_service_selection_rejects_empty_shards":
+            count = params["count"]
+            root = work / "packages/a13n-service/tests"
+            root.mkdir(parents=True)
+            for index in range(count):
+                (root / f"test_{index}.py").touch()
+            timings = work / ".github/service-test-durations.json"
+            timings.parent.mkdir()
+            timings.write_text("{}")
+            try:
+                _service_matrix(service_wf, "true", work, root=work)
+            except subprocess.CalledProcessError as exc:
+                return exc
+            return None
+
+        if name == "test_service_tests_reject_empty_or_skipped_execution":
+            reports = work / "test-results"
+            reports.mkdir()
+            (reports / "service.xml").write_text(f"<testsuites><testsuite>{params['cases']}</testsuite></testsuites>")
+            return subprocess.run(["bash", "-e", "-c", service_skip_run], cwd=work, capture_output=True, check=False)
+
+        if name == "test_service_gate_requires_detection_and_every_matrix_member":
+            return subprocess.run(
+                ["bash", "-e", "-c", service_gate_run],
+                env={"CHANGES_RESULT": params["changes"], "VALIDATION_RESULT": params["result"]},
+                check=False,
+            )
+
+        if name == "test_service_e2e_gate_requires_support_and_scenarios":
+            return subprocess.run(
+                ["bash", "-e", "-c", e2e_gate_run],
+                env={
+                    "SUPPORT_RESULT": params["support"],
+                    "SCENARIOS_RESULT": params["scenarios"],
+                    "DOCKER_RESULT": params["docker"],
+                },
+                check=False,
+            )
+
+        if name == "test_service_e2e_report_requires_success":
+            reports = work / "test-results"
+            reports.mkdir()
+            (reports / "service-e2e.xml").write_text(
+                f"<testsuites><testsuite>{params['cases']}</testsuite></testsuites>"
+            )
+            return subprocess.run(
+                ["bash", "-eo", "pipefail", "-c", e2e_report_run],
+                cwd=work,
+                env={**os.environ, "EXPECTED": "1", "GITHUB_STEP_SUMMARY": str(work / "summary.md")},
+                capture_output=True,
+                check=False,
+            )
+
+        if name == "test_harness_gate_requires_every_matrix_member":
+            return subprocess.run(["bash", "-e", "-c", harness_gate_run], env={"RESULT": params["result"]}, check=False)
+
+        if name == "test_deployment_gate_requires_chart_helm_and_every_journey_shard":
+            return subprocess.run(
+                ["bash", "-e", "-c", deploy_gate_run],
+                env={
+                    "CHART_RESULT": params["chart"],
+                    "HELM_RESULT": params["helm"],
+                    "JOURNEYS_RESULT": params["journeys"],
+                },
+                check=False,
+            )
+
+        if name == "test_windows_ui_gate_requires_all_full_suite_shards":
+            return subprocess.run(
+                ["bash", "-e", "-c", windows_gate_run], env={"WINDOWS_RESULT": params["result"]}, check=False
+            )
+
+        raise AssertionError(f"Unexpected task: {name}")
+
+    tasks: list[tuple[str, str, dict, Path]] = []
+    for idx, item in enumerate(request.session.items):
+        if Path(item.path).resolve() != module_path or item.originalname not in _PARALLEL_CI_SHELL_TESTS:
+            continue
+        callspec = getattr(item, "callspec", None)
+        params = dict(callspec.params) if callspec is not None else {}
+        work = base_dir / f"case-{idx}"
+        work.mkdir()
+        tasks.append((item.nodeid, item.originalname, params, work))
+
+    if not tasks:
+        return {}
+    with ThreadPoolExecutor(max_workers=min(12, len(tasks))) as pool:
+        futures = {nodeid: pool.submit(_run_case, name, params, work) for nodeid, name, params, work in tasks}
+        return {nodeid: future.result() for nodeid, future in futures.items()}
+
+
+@pytest.mark.parametrize(("event", "path", "history", "full"), _HYGIENE_CASES)
+def test_repository_hygiene_full_gate_selection(
+    request: pytest.FixtureRequest,
+    _ci_shell_results: dict[str, object],
+    event: str,
+    path: str,
+    history: str,
+    full: bool,
+) -> None:
+    workflow = _cached_yaml_load((WORKFLOWS / "ci.yml").read_text())
+    assert workflow[True]["schedule"]
+    assert _ci_shell_results[request.node.nodeid] == f"full={str(full).lower()}\n"
 
 
 def test_repository_hygiene_keeps_failure_reports_in_both_tiers() -> None:
-    workflow = yaml.safe_load((WORKFLOWS / "ci.yml").read_text())
+    workflow = _cached_yaml_load((WORKFLOWS / "ci.yml").read_text())
     steps = {step["name"]: step for step in workflow["jobs"]["hygiene"]["steps"]}
     for lint, test, gate in (
         ("make lint", "Test CI routing and failure propagation", "steps.validation.outputs.full != 'false'"),
@@ -378,33 +650,33 @@ def test_repository_hygiene_keeps_failure_reports_in_both_tiers() -> None:
 
 
 def test_sandbox_dockerfile_keeps_container_ci_ownership() -> None:
-    workflow = yaml.safe_load((WORKFLOWS / "ci-containers.yml").read_text())
+    workflow = _cached_yaml_load((WORKFLOWS / "ci-containers.yml").read_text())
     path = Path("deploy/docker/images/sandbox/Dockerfile")
     assert any(path.full_match(pattern) for pattern in workflow[True]["pull_request"]["paths"])
     classifier = next(step for step in workflow["jobs"]["changes"]["steps"] if step.get("id") == "filter")
-    filters = yaml.safe_load(classifier["with"]["filters"])
+    filters = _cached_yaml_load(classifier["with"]["filters"])
     assert {name for name, patterns in filters.items() if any(path.full_match(p) for p in patterns)} == {"sandbox"}
 
 
 def test_makefile_selects_all_container_commands() -> None:
-    workflow = yaml.safe_load((WORKFLOWS / "ci-containers.yml").read_text())
+    workflow = _cached_yaml_load((WORKFLOWS / "ci-containers.yml").read_text())
     path = Path("Makefile")
     assert any(path.full_match(pattern) for pattern in workflow[True]["pull_request"]["paths"])
     classifier = next(step for step in workflow["jobs"]["changes"]["steps"] if step.get("id") == "filter")
-    filters = yaml.safe_load(classifier["with"]["filters"])
+    filters = _cached_yaml_load(classifier["with"]["filters"])
     assert all(any(path.full_match(pattern) for pattern in patterns) for patterns in filters.values())
 
 
 @pytest.mark.parametrize("path", ["docs/a13n-service/mcp.md", "docs/a13n-service/mcp.zh-CN.md"])
 def test_bundled_service_docs_select_package_and_image_builds(path: str) -> None:
     for name in ("ci-a13n-service.yml", "ci-containers.yml", "images.yml"):
-        workflow = yaml.safe_load((WORKFLOWS / name).read_text())
+        workflow = _cached_yaml_load((WORKFLOWS / name).read_text())
         for event in ("pull_request", "push"):
             if event in workflow[True]:
                 assert any(Path(path).full_match(pattern) for pattern in workflow[True][event]["paths"])
         if name != "ci-a13n-service.yml":
             classifier = next(step for step in workflow["jobs"]["changes"]["steps"] if step.get("id") == "filter")
-            filters = yaml.safe_load(classifier["with"]["filters"])
+            filters = _cached_yaml_load(classifier["with"]["filters"])
             assert {key for key, patterns in filters.items() if any(Path(path).full_match(p) for p in patterns)} == {
                 "service"
             }
@@ -425,9 +697,9 @@ def test_bundled_service_docs_select_package_and_image_builds(path: str) -> None
     ],
 )
 def test_service_ci_selects_only_its_development_inputs(path: str, selected: bool) -> None:
-    workflow = yaml.safe_load((WORKFLOWS / "ci-a13n-service.yml").read_text())
+    workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-service.yml").read_text())
     classifier = next(step for step in workflow["jobs"]["changes"]["steps"] if step.get("id") == "filter")
-    filters = yaml.safe_load(classifier["with"]["filters"])
+    filters = _cached_yaml_load(classifier["with"]["filters"])
     selections = [workflow[True][event]["paths"] for event in ("pull_request", "push")]
     selections.append(filters["tests"])
     for patterns in selections:
@@ -462,13 +734,19 @@ def _service_matrix(
 
 
 def test_service_ci_partitions_the_current_suite_without_duplicates(tmp_path: Path) -> None:
-    workflow = yaml.safe_load((WORKFLOWS / "ci-a13n-service.yml").read_text())
-    matrix = _service_matrix(workflow, "true", tmp_path)
+    workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-service.yml").read_text())
+    dirs = [tmp_path / f"run-{i}" for i in range(3)]
+    for d in dirs:
+        d.mkdir()
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        f_matrix = pool.submit(_service_matrix, workflow, "true", dirs[0])
+        f_single = pool.submit(_service_matrix, workflow, "true", dirs[1], python_versions='["3.13"]')
+        f_repeat = pool.submit(_service_matrix, workflow, "true", dirs[2])
+        matrix, single_version, repeat = f_matrix.result(), f_single.result(), f_repeat.result()
     expected_entries = [("checks", "3.13"), ("dev-tools", "3.13")]
     for version in ("3.13", "3.14", "3.15"):
         expected_entries.extend([("native", version), *((f"tests-{index}", version) for index in range(1, 9))])
     assert [(entry["name"], entry["python_version"]) for entry in matrix] == expected_entries
-    single_version = _service_matrix(workflow, "true", tmp_path, python_versions='["3.13"]')
     assert [(entry["name"], entry["python_version"]) for entry in single_version] == [
         ("checks", "3.13"),
         ("dev-tools", "3.13"),
@@ -496,11 +774,11 @@ def test_service_ci_partitions_the_current_suite_without_duplicates(tmp_path: Pa
         and root / "environment_providers" not in path.parents
     }
     assert set(targets) == expected
-    assert matrix == _service_matrix(workflow, "true", tmp_path)
+    assert matrix == repeat
 
 
 def test_service_native_browser_keeps_required_chromium_coverage() -> None:
-    workflow = yaml.safe_load((WORKFLOWS / "ci-a13n-service.yml").read_text())
+    workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-service.yml").read_text())
     steps = {step["name"]: step for step in workflow["jobs"]["validation"]["steps"]}
     for name in ("Set up Chrome for Testing", "Allow the test browser to create sandbox namespaces"):
         assert steps[name]["if"] == "matrix.task.name == 'native'"
@@ -515,8 +793,40 @@ def test_service_native_browser_keeps_required_chromium_coverage() -> None:
     assert steps["Check local Service development tools"]["if"] == "matrix.task.name == 'dev-tools'"
 
 
-def test_service_selection_includes_new_nested_files_and_passes_paths_literally(tmp_path: Path) -> None:
-    workflow = yaml.safe_load((WORKFLOWS / "ci-a13n-service.yml").read_text())
+@pytest.fixture(scope="module")
+def _ci_stubs(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    bin_dir = tmp_path_factory.mktemp("ci-inputs-stubs")
+    dispatcher = bin_dir / "_dispatch"
+    dispatcher.write_text(
+        "#!/bin/sh\n"
+        'case "${0##*/}" in\n'
+        '  uv) for arg in "$@"; do printf "%s\\037" "$arg"; done ;;\n'
+        "  docker)\n"
+        '    case "$4" in\n'
+        '      *:dev) echo "$INDEX" ;;\n'
+        '      "$IMAGE") echo "$CONFIG" ;;\n'
+        "      *) exit 1 ;;\n"
+        "    esac\n"
+        "    ;;\n"
+        "esac\n"
+    )
+    dispatcher.chmod(0o755)
+    (bin_dir / "uv").symlink_to(dispatcher)
+    (bin_dir / "docker").symlink_to(dispatcher)
+    subprocess.run([str(dispatcher)], capture_output=True, check=False)
+    return bin_dir
+
+
+@pytest.fixture(scope="module")
+def _service_docs_only_matrix(tmp_path_factory: pytest.TempPathFactory) -> list[dict[str, str]]:
+    workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-service.yml").read_text())
+    return _service_matrix(workflow, "false", tmp_path_factory.mktemp("service-docs-matrix"))
+
+
+def test_service_selection_includes_new_nested_files_and_passes_paths_literally(
+    tmp_path: Path, _ci_stubs: Path
+) -> None:
+    workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-service.yml").read_text())
     root = tmp_path / "packages/a13n-service/tests"
     included = [
         "test_first.py",
@@ -551,33 +861,24 @@ def test_service_selection_includes_new_nested_files_and_passes_paths_literally(
     assert sorted(targets) == expected
 
     # Execute the actual workflow command with a fake uv to check shell argument boundaries.
-    executable = tmp_path / "uv"
-    executable.write_text(f"#!{sys.executable}\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n")
-    executable.chmod(0o755)
     step = next(step for step in workflow["jobs"]["validation"]["steps"] if step["name"] == "Test a13n Service")
     result = subprocess.run(
         ["bash", "-e", "-c", step["run"]],
-        env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "TEST_TARGETS": "\n".join(targets)},
+        env={**os.environ, "PATH": f"{_ci_stubs}{os.pathsep}{os.environ['PATH']}", "TEST_TARGETS": "\n".join(targets)},
         cwd=tmp_path,
         capture_output=True,
         text=True,
         check=True,
     )
-    assert json.loads(result.stdout)[-len(targets) :] == targets
+    argv = [part for part in result.stdout.split("\x1f") if part]
+    assert argv[-len(targets) :] == targets
 
 
 @pytest.mark.parametrize("count", [0, 1, 3])
-def test_service_selection_rejects_empty_shards(tmp_path: Path, count: int) -> None:
-    workflow = yaml.safe_load((WORKFLOWS / "ci-a13n-service.yml").read_text())
-    root = tmp_path / "packages/a13n-service/tests"
-    root.mkdir(parents=True)
-    for index in range(count):
-        (root / f"test_{index}.py").touch()
-    timings = tmp_path / ".github/service-test-durations.json"
-    timings.parent.mkdir()
-    timings.write_text("{}")
-    with pytest.raises(subprocess.CalledProcessError):
-        _service_matrix(workflow, "true", tmp_path, root=tmp_path)
+def test_service_selection_rejects_empty_shards(
+    request: pytest.FixtureRequest, _ci_shell_results: dict[str, object], count: int
+) -> None:
+    assert isinstance(_ci_shell_results[request.node.nodeid], subprocess.CalledProcessError)
 
 
 @pytest.mark.parametrize(
@@ -590,14 +891,16 @@ def test_service_selection_rejects_empty_shards(tmp_path: Path, count: int) -> N
         "packages/a13n-logging/LICENSE",
     ],
 )
-def test_service_documentation_only_changes_skip_database_tests_but_keep_checks(tmp_path: Path, path: str) -> None:
-    workflow = yaml.safe_load((WORKFLOWS / "ci-a13n-service.yml").read_text())
+def test_service_documentation_only_changes_skip_database_tests_but_keep_checks(
+    _service_docs_only_matrix: list[dict[str, str]], path: str
+) -> None:
+    workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-service.yml").read_text())
     classifier = next(step for step in workflow["jobs"]["changes"]["steps"] if step.get("id") == "filter")
-    tests = yaml.safe_load(classifier["with"]["filters"])["tests"]
+    tests = _cached_yaml_load(classifier["with"]["filters"])["tests"]
     for event in ("pull_request", "push"):
         assert any(Path(path).full_match(pattern) for pattern in workflow[True][event]["paths"])
     assert not any(Path(path).full_match(pattern) for pattern in tests)
-    assert [(entry["name"], entry["python_version"]) for entry in _service_matrix(workflow, "false", tmp_path)] == [
+    assert [(entry["name"], entry["python_version"]) for entry in _service_docs_only_matrix] == [
         ("checks", "3.13"),
         ("dev-tools", "3.13"),
     ]
@@ -621,9 +924,9 @@ def test_service_documentation_only_changes_skip_database_tests_but_keep_checks(
     ],
 )
 def test_service_retains_runtime_tests_for_code_and_build_inputs(path: str) -> None:
-    workflow = yaml.safe_load((WORKFLOWS / "ci-a13n-service.yml").read_text())
+    workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-service.yml").read_text())
     classifier = next(step for step in workflow["jobs"]["changes"]["steps"] if step.get("id") == "filter")
-    tests = yaml.safe_load(classifier["with"]["filters"])["tests"]
+    tests = _cached_yaml_load(classifier["with"]["filters"])["tests"]
     assert any(Path(path).full_match(pattern) for pattern in tests)
     for event in ("pull_request", "push"):
         assert any(Path(path).full_match(pattern) for pattern in workflow[True][event]["paths"])
@@ -632,34 +935,27 @@ def test_service_retains_runtime_tests_for_code_and_build_inputs(path: str) -> N
 @pytest.mark.parametrize(
     "cases,accepted", [("", False), ("<testcase/>", True), ("<testcase><skipped/></testcase>", False)]
 )
-def test_service_tests_reject_empty_or_skipped_execution(tmp_path: Path, cases: str, accepted: bool) -> None:
-    workflow = yaml.safe_load((WORKFLOWS / "ci-a13n-service.yml").read_text())
-    step = next(
-        step
-        for step in workflow["jobs"]["validation"]["steps"]
-        if step["name"] == "Require Service execution without skips"
-    )
-    reports = tmp_path / "test-results"
-    reports.mkdir()
-    (reports / "service.xml").write_text(f"<testsuites><testsuite>{cases}</testsuite></testsuites>")
-    result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, capture_output=True, check=False)
+def test_service_tests_reject_empty_or_skipped_execution(
+    request: pytest.FixtureRequest, _ci_shell_results: dict[str, object], cases: str, accepted: bool
+) -> None:
+    result = _ci_shell_results[request.node.nodeid]
+    assert isinstance(result, subprocess.CompletedProcess)
     assert (result.returncode == 0) == accepted
 
 
 @pytest.mark.parametrize("result", ["success", "failure", "cancelled", "skipped"])
 @pytest.mark.parametrize("changes", ["success", "failure", "cancelled", "skipped"])
-def test_service_gate_requires_detection_and_every_matrix_member(changes: str, result: str) -> None:
-    workflow = yaml.safe_load((WORKFLOWS / "ci-a13n-service.yml").read_text())
+def test_service_gate_requires_detection_and_every_matrix_member(
+    request: pytest.FixtureRequest, _ci_shell_results: dict[str, object], changes: str, result: str
+) -> None:
+    workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-service.yml").read_text())
     gate = workflow["jobs"]["python"]
     assert "always()" in gate["if"]
     step = gate["steps"][0]
     assert step["env"]["CHANGES_RESULT"] == "${{ needs.changes.result }}"
     assert step["env"]["VALIDATION_RESULT"] == "${{ needs.validation.result }}"
-    completed = subprocess.run(
-        ["bash", "-e", "-c", step["run"]],
-        env={"CHANGES_RESULT": changes, "VALIDATION_RESULT": result},
-        check=False,
-    )
+    completed = _ci_shell_results[request.node.nodeid]
+    assert isinstance(completed, subprocess.CompletedProcess)
     assert (completed.returncode == 0) == (changes == result == "success")
 
 
@@ -684,9 +980,9 @@ def test_service_gate_requires_detection_and_every_matrix_member(changes: str, r
     ],
 )
 def test_service_e2e_owns_automated_scenarios(path: str, selected: bool) -> None:
-    workflow = yaml.safe_load((WORKFLOWS / "ci-a13n-service-e2e.yml").read_text())
+    workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-service-e2e.yml").read_text())
     selection = next(step for step in workflow["jobs"]["changes"]["steps"] if step.get("id") == "paths")
-    patterns = yaml.safe_load(selection["with"]["filters"])["service"]
+    patterns = _cached_yaml_load(selection["with"]["filters"])["service"]
     assert any(Path(path).full_match(pattern) for pattern in patterns) == selected
     if selected:
         for event in ("pull_request", "push"):
@@ -712,12 +1008,12 @@ def test_service_e2e_owns_automated_scenarios(path: str, selected: bool) -> None
     ],
 )
 def test_deployment_checks_are_path_scoped_on_prs_and_main_with_scheduled_backstop(path, selected):
-    workflow = yaml.safe_load((WORKFLOWS / "ci-a13n-service-e2e.yml").read_text())
+    workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-service-e2e.yml").read_text())
     assert workflow[True]["schedule"]
     changes = workflow["jobs"]["changes"]
     paths = next(step for step in changes["steps"] if step.get("id") == "paths")
     assert paths["if"] == "github.event_name == 'pull_request' || github.event_name == 'push'"
-    patterns = yaml.safe_load(paths["with"]["filters"])["deploy"]
+    patterns = _cached_yaml_load(paths["with"]["filters"])["deploy"]
     assert any(Path(path).full_match(pattern) for pattern in patterns) == selected
     assert changes["outputs"]["deploy"] == (
         "${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || "
@@ -741,7 +1037,7 @@ def test_deployment_checks_are_path_scoped_on_prs_and_main_with_scheduled_backst
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="CI image selection runs on Ubuntu")
-def test_sandbox_image_reuse_checks_source_and_pins_the_inspected_manifest(tmp_path):
+def test_sandbox_image_reuse_checks_source_and_pins_the_inspected_manifest(tmp_path, _ci_stubs):
     repository = tmp_path / "repo"
     repository.mkdir()
 
@@ -749,52 +1045,70 @@ def test_sandbox_image_reuse_checks_source_and_pins_the_inspected_manifest(tmp_p
         return subprocess.check_output(["git", *args], cwd=repository, text=True).strip()
 
     git("init", "-q")
-    git("config", "user.email", "test@example.com")
-    git("config", "user.name", "CI")
-    (repository / "Cargo.lock").write_text("initial")
-    git("add", ".")
-    git("commit", "-qm", "sandbox revision")
-    revision = git("rev-parse", "HEAD")
+    stream = (
+        "commit refs/heads/sandbox-base\n"
+        "mark :1\n"
+        "committer CI <test@example.com> 1700000000 +0000\n"
+        "data 16\nsandbox revision\n"
+        "M 100644 inline Cargo.lock\n"
+        "data 7\ninitial\n"
+        "commit refs/heads/ui-change\n"
+        "mark :2\n"
+        "committer CI <test@example.com> 1700000001 +0000\n"
+        "data 19\nunrelated UI change\n"
+        "from :1\n"
+        "M 100644 inline ui.css\n"
+        "data 7\nbody {}\n"
+        "commit refs/heads/dep-change\n"
+        "mark :3\n"
+        "committer CI <test@example.com> 1700000002 +0000\n"
+        "data 25\nsandbox dependency change\n"
+        "from :2\n"
+        "M 100644 inline Cargo.lock\n"
+        "data 7\nchanged\n"
+    )
+    subprocess.run(["git", "fast-import", "--quiet"], cwd=repository, input=stream, text=True, check=True)
+    revision = git("rev-parse", "refs/heads/sandbox-base")
     digest = "sha256:" + "1" * 64
     image = f"ghcr.io/converge-ai-labs/a13n-sandbox@{digest}"
-    docker = tmp_path / "docker"
-    docker.write_text(
-        '#!/bin/sh\ncase "$4" in\n  *:dev) echo "$INDEX" ;;\n  "$IMAGE") echo "$CONFIG" ;;\n  *) exit 1 ;;\nesac\n'
-    )
-    docker.chmod(0o755)
-    env = dict(os.environ, PATH=f"{tmp_path}:{os.environ['PATH']}", IMAGE=image)
-    env["INDEX"] = json.dumps({"manifests": [{"platform": {"os": "linux", "architecture": "amd64"}, "digest": digest}]})
-    env["CONFIG"] = json.dumps(
+    base_env = dict(os.environ, PATH=f"{_ci_stubs}:{os.environ['PATH']}", IMAGE=image)
+    index_json = json.dumps({"manifests": [{"platform": {"os": "linux", "architecture": "amd64"}, "digest": digest}]})
+    config_json = json.dumps(
         {"config": {"Labels": {"org.opencontainers.image.revision": revision, "ai.a13n.sandbox.variant": "standard"}}}
     )
-    output = tmp_path / "output"
+    cases = [
+        ("ui-change", index_json, config_json, f"image={image}"),
+        ("dep-change", index_json, config_json, ""),
+        ("sandbox-base", index_json, "{}", ""),
+        ("sandbox-base", "{}", "{}", ""),
+    ]
 
-    def select():
+    def run_case(idx: int, branch: str, idx_val: str, cfg_val: str) -> str:
+        case_repo = tmp_path / f"case-{idx}"
+        shutil.copytree(repository, case_repo)
+        (case_repo / ".git/HEAD").write_text(f"ref: refs/heads/{branch}\n")
+        output = tmp_path / f"output-{idx}"
         output.write_text("")
         subprocess.run(
             ["bash", ROOT / ".github/scripts/ci-sandbox-image.sh"],
-            cwd=repository,
-            env=dict(env, GITHUB_OUTPUT=str(output)),
+            cwd=case_repo,
+            env=dict(base_env, INDEX=idx_val, CONFIG=cfg_val, GITHUB_OUTPUT=str(output)),
             check=True,
         )
         return output.read_text().strip()
 
-    (repository / "ui.css").write_text("body {}")
-    git("add", ".")
-    git("commit", "-qm", "unrelated UI change")
-    assert select() == f"image={image}"
-    (repository / "Cargo.lock").write_text("changed")
-    git("commit", "-qam", "sandbox dependency change")
-    assert select() == ""
-    git("checkout", "-q", revision)
-    env["CONFIG"] = "{}"
-    assert select() == ""
-    env["INDEX"] = "{}"
-    assert select() == ""
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [
+            pool.submit(run_case, i, branch, idx_val, cfg_val)
+            for i, (branch, idx_val, cfg_val, _exp) in enumerate(cases)
+        ]
+        results = [future.result() for future in futures]
+    for actual, (_branch, _i, _c, expected) in zip(results, cases, strict=True):
+        assert actual == expected
 
 
 def test_docker_journey_consumes_the_source_matched_image_or_successful_same_run_build():
-    workflow = yaml.safe_load((WORKFLOWS / "ci-a13n-service-e2e.yml").read_text())
+    workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-service-e2e.yml").read_text())
     jobs = workflow["jobs"]
     assert jobs["scenarios"]["needs"] == "changes"
     assert jobs["sandbox-image"]["needs"] == "sandbox-binary"
@@ -829,8 +1143,14 @@ def test_docker_journey_consumes_the_source_matched_image_or_successful_same_run
         ("success", "success", "skipped"),
     ],
 )
-def test_service_e2e_gate_requires_support_and_scenarios(support: str, scenarios: str, docker: str) -> None:
-    workflow = yaml.safe_load((WORKFLOWS / "ci-a13n-service-e2e.yml").read_text())
+def test_service_e2e_gate_requires_support_and_scenarios(
+    request: pytest.FixtureRequest,
+    _ci_shell_results: dict[str, object],
+    support: str,
+    scenarios: str,
+    docker: str,
+) -> None:
+    workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-service-e2e.yml").read_text())
     gate = workflow["jobs"]["e2e"]
     assert gate["name"] == "Service E2E" and set(gate["needs"]) == {"changes", "support", "scenarios", "docker"}
     assert "always()" in gate["if"] and "needs.changes.result == 'failure'" in gate["if"]
@@ -840,11 +1160,8 @@ def test_service_e2e_gate_requires_support_and_scenarios(support: str, scenarios
         "SCENARIOS_RESULT": "${{ needs.scenarios.result }}",
         "DOCKER_RESULT": "${{ needs.docker.result }}",
     }
-    result = subprocess.run(
-        ["bash", "-e", "-c", step["run"]],
-        env={"SUPPORT_RESULT": support, "SCENARIOS_RESULT": scenarios, "DOCKER_RESULT": docker},
-        check=False,
-    )
+    result = _ci_shell_results[request.node.nodeid]
+    assert isinstance(result, subprocess.CompletedProcess)
     assert (result.returncode == 0) == (support == scenarios == docker == "success")
 
 
@@ -853,22 +1170,16 @@ def test_service_e2e_gate_requires_support_and_scenarios(support: str, scenarios
     [("", False), ("<testcase/>", True), ("<testcase/><testcase/>", False)]
     + [(f"<testcase><{status}/></testcase>", False) for status in ("skipped", "failure", "error")],
 )
-def test_service_e2e_report_requires_success(tmp_path: Path, cases: str, accepted: bool) -> None:
-    workflow = yaml.safe_load((WORKFLOWS / "ci-a13n-service-e2e.yml").read_text())
+def test_service_e2e_report_requires_success(
+    request: pytest.FixtureRequest, _ci_shell_results: dict[str, object], cases: str, accepted: bool
+) -> None:
+    workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-service-e2e.yml").read_text())
     steps = workflow["jobs"]["scenarios"]["steps"]
     step = next(step for step in steps if step.get("name") == "Report collected, executed and skipped journeys")
     # Explicit Bash enables pipefail in Actions, so tee cannot hide a rejected report.
     assert step["shell"] == "bash"
-    reports = tmp_path / "test-results"
-    reports.mkdir()
-    (reports / "service-e2e.xml").write_text(f"<testsuites><testsuite>{cases}</testsuite></testsuites>")
-    result = subprocess.run(
-        ["bash", "-eo", "pipefail", "-c", step["run"]],
-        cwd=tmp_path,
-        env={**os.environ, "EXPECTED": "1", "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md")},
-        capture_output=True,
-        check=False,
-    )
+    result = _ci_shell_results[request.node.nodeid]
+    assert isinstance(result, subprocess.CompletedProcess)
     assert (result.returncode == 0) == accepted
 
 
@@ -889,7 +1200,7 @@ def test_service_e2e_report_requires_success(tmp_path: Path, cases: str, accepte
     ],
 )
 def test_component_jobs_retain_scoped_failure_reports(workflow_name: str, job: str) -> None:
-    steps = yaml.safe_load((WORKFLOWS / workflow_name).read_text())["jobs"][job]["steps"]
+    steps = _cached_yaml_load((WORKFLOWS / workflow_name).read_text())["jobs"][job]["steps"]
     uploads = [step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@")]
     assert uploads
     for upload in uploads:
@@ -904,7 +1215,7 @@ def test_component_jobs_retain_scoped_failure_reports(workflow_name: str, job: s
 
 
 def test_ui_frontend_retains_junit_reports_for_console_and_shared_packages() -> None:
-    jobs = yaml.safe_load((WORKFLOWS / "ci-a13n-harness-ui.yml").read_text())["jobs"]
+    jobs = _cached_yaml_load((WORKFLOWS / "ci-a13n-harness-ui.yml").read_text())["jobs"]
     steps = {step["name"]: step for step in jobs["frontend"]["steps"]}
     upload = steps["Retain frontend test reports"]
     upload_paths = upload["with"]["path"].splitlines()
@@ -918,14 +1229,17 @@ def test_ui_frontend_retains_junit_reports_for_console_and_shared_packages() -> 
 
 
 @pytest.mark.parametrize("result", ["success", "failure", "cancelled", "skipped"])
-def test_harness_gate_requires_every_matrix_member(result: str) -> None:
-    workflow = yaml.safe_load((WORKFLOWS / "ci-a13n-harness.yml").read_text())
+def test_harness_gate_requires_every_matrix_member(
+    request: pytest.FixtureRequest, _ci_shell_results: dict[str, object], result: str
+) -> None:
+    workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-harness.yml").read_text())
     gate = workflow["jobs"]["linux"]
     assert gate["name"] == "a13n Harness (Linux)" and gate["needs"] == "harness"
     assert "always()" in gate["if"]
     step = gate["steps"][0]
     assert step["env"] == {"RESULT": "${{ needs.harness.result }}"}
-    completed = subprocess.run(["bash", "-e", "-c", step["run"]], env={"RESULT": result}, check=False)
+    completed = _ci_shell_results[request.node.nodeid]
+    assert isinstance(completed, subprocess.CompletedProcess)
     assert (completed.returncode == 0) == (result == "success")
 
 
@@ -938,8 +1252,10 @@ def test_harness_gate_requires_every_matrix_member(result: str) -> None:
         ("success", "success", "skipped"),
     ],
 )
-def test_deployment_gate_requires_chart_helm_and_every_journey_shard(chart: str, helm: str, journeys: str) -> None:
-    workflow = yaml.safe_load((WORKFLOWS / "ci-deploy.yml").read_text())
+def test_deployment_gate_requires_chart_helm_and_every_journey_shard(
+    request: pytest.FixtureRequest, _ci_shell_results: dict[str, object], chart: str, helm: str, journeys: str
+) -> None:
+    workflow = _cached_yaml_load((WORKFLOWS / "ci-deploy.yml").read_text())
     gate = workflow["jobs"]["kind"]
     assert gate["name"] == "Helm install and upgrade on kind"
     assert set(gate["needs"]) == {"chart", "helm", "journeys"} and "always()" in gate["if"]
@@ -949,16 +1265,13 @@ def test_deployment_gate_requires_chart_helm_and_every_journey_shard(chart: str,
         "HELM_RESULT": "${{ needs.helm.result }}",
         "JOURNEYS_RESULT": "${{ needs.journeys.result }}",
     }
-    completed = subprocess.run(
-        ["bash", "-e", "-c", step["run"]],
-        env={"CHART_RESULT": chart, "HELM_RESULT": helm, "JOURNEYS_RESULT": journeys},
-        check=False,
-    )
+    completed = _ci_shell_results[request.node.nodeid]
+    assert isinstance(completed, subprocess.CompletedProcess)
     assert (completed.returncode == 0) == (chart == helm == journeys == "success")
 
 
 def test_cluster_jobs_load_the_same_sandbox_before_startup():
-    jobs = yaml.safe_load((WORKFLOWS / "ci-deploy.yml").read_text())["jobs"]
+    jobs = _cached_yaml_load((WORKFLOWS / "ci-deploy.yml").read_text())["jobs"]
     for name in ("helm", "journeys"):
         steps = jobs[name]["steps"]
         load = next(step for step in steps if step.get("uses") == "./.github/actions/load-ci-sandbox")
@@ -970,7 +1283,7 @@ def test_cluster_jobs_load_the_same_sandbox_before_startup():
 
 
 def test_harness_keeps_full_discovery_and_native_browser_coverage() -> None:
-    workflow = yaml.safe_load((WORKFLOWS / "ci-a13n-harness.yml").read_text())
+    workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-harness.yml").read_text())
     job = workflow["jobs"]["harness"]
     assert job["strategy"]["fail-fast"] is False
     steps = job["steps"]
@@ -985,32 +1298,11 @@ def test_harness_keeps_full_discovery_and_native_browser_coverage() -> None:
     assert "--browser-executable=" in browser["run"]
 
 
-def test_failure_report_contains_fixture_phase_and_captured_output(tmp_path: Path) -> None:
-    source = tmp_path / "test_failure.py"
-    source.write_text(
-        "import pytest\n"
-        "@pytest.fixture\n"
-        "def resource():\n"
-        "    print('setup witness')\n"
-        "    yield\n"
-        "    print('teardown witness')\n"
-        "    raise RuntimeError('cleanup failure')\n"
-        "def test_failure(resource):\n"
-        "    print('call witness')\n"
-        "    assert False, 'primary failure'\n"
-    )
-    report = tmp_path / "failure.xml"
-    env = {**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTEST_ADDOPTS": ""}
-    result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-c", str(ROOT / "pyproject.toml"), str(source), f"--junitxml={report}"],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=30,
-    )
-    assert result.returncode == 1, result.stdout + result.stderr
+def test_failure_report_contains_fixture_phase_and_captured_output(_failure_report_process) -> None:
+    assert _failure_report_process is not None
+    process, report = _failure_report_process
+    stdout, stderr = process.communicate(timeout=30)
+    assert process.returncode == 1, stdout + stderr
     suite = ET.parse(report).getroot().find("testsuite")
     assert suite is not None
     assert suite.get("failures") == "1" and suite.get("errors") == "1"
@@ -1020,8 +1312,10 @@ def test_failure_report_contains_fixture_phase_and_captured_output(tmp_path: Pat
 
 
 @pytest.mark.parametrize("result", ["success", "failure", "cancelled", "skipped"])
-def test_windows_ui_gate_requires_all_full_suite_shards(result):
-    workflow = yaml.safe_load((WORKFLOWS / "ci-a13n-harness-ui.yml").read_text())
+def test_windows_ui_gate_requires_all_full_suite_shards(
+    request: pytest.FixtureRequest, _ci_shell_results: dict[str, object], result
+):
+    workflow = _cached_yaml_load((WORKFLOWS / "ci-a13n-harness-ui.yml").read_text())
     windows = workflow["jobs"]["windows"]
     assert windows["strategy"]["fail-fast"] is False
     assert "'[1]' || '[1,2]'" in windows["strategy"]["matrix"]["shard"]
@@ -1034,9 +1328,8 @@ def test_windows_ui_gate_requires_all_full_suite_shards(result):
     gate = workflow["jobs"]["windows-result"]
     assert gate["name"] == "UI (Windows)" and "always()" in gate["if"]
     assert gate["needs"] == ["changes", "windows"]
-    completed = subprocess.run(
-        ["bash", "-e", "-c", gate["steps"][0]["run"]], env={"WINDOWS_RESULT": result}, check=False
-    )
+    completed = _ci_shell_results[request.node.nodeid]
+    assert isinstance(completed, subprocess.CompletedProcess)
     assert (completed.returncode == 0) == (result == "success")
 
 
@@ -1056,7 +1349,7 @@ def test_python_component_ci_tiers_interpreters_with_daily_schedule(
     job_name: str,
     version_expr: str,
 ) -> None:
-    workflow = yaml.safe_load((WORKFLOWS / filename).read_text())
+    workflow = _cached_yaml_load((WORKFLOWS / filename).read_text())
     assert workflow[True]["schedule"], filename
     assert "${{ github.event_name }}" in workflow["concurrency"]["group"], filename
     job = workflow["jobs"][job_name]
@@ -1081,7 +1374,7 @@ def test_python_component_ci_tiers_interpreters_with_daily_schedule(
 
 
 def test_harness_python_matrix_keeps_windows_and_checks_on_python_313() -> None:
-    job = yaml.safe_load((WORKFLOWS / "ci-a13n-harness.yml").read_text())["jobs"]["harness"]
+    job = _cached_yaml_load((WORKFLOWS / "ci-a13n-harness.yml").read_text())["jobs"]["harness"]
     matrix = job["strategy"]["matrix"]
     assert matrix["name"] == ["tests", "checks", "browser", "Windows"]
     assert matrix["exclude"] == [
@@ -1098,7 +1391,7 @@ def test_harness_python_matrix_keeps_windows_and_checks_on_python_313() -> None:
 
 
 def test_service_python_versions_cross_the_selected_tasks() -> None:
-    job = yaml.safe_load((WORKFLOWS / "ci-a13n-service.yml").read_text())["jobs"]["validation"]
+    job = _cached_yaml_load((WORKFLOWS / "ci-a13n-service.yml").read_text())["jobs"]["validation"]
     assert set(job["strategy"]["matrix"]) == {"task"}
     assert job["strategy"]["matrix"]["task"] == "${{ fromJSON(needs.changes.outputs.matrix) }}"
     assert job["runs-on"] == "${{ matrix.task.runner }}"
@@ -1112,7 +1405,7 @@ def test_service_python_versions_cross_the_selected_tasks() -> None:
 
 
 def test_native_desktop_cache_is_scoped_and_checks_archive_hashes() -> None:
-    steps = yaml.safe_load((WORKFLOWS / "ci-a13n-service.yml").read_text())["jobs"]["validation"]["steps"]
+    steps = _cached_yaml_load((WORKFLOWS / "ci-a13n-service.yml").read_text())["jobs"]["validation"]["steps"]
     resolve = next(step for step in steps if step.get("name") == "Resolve native Browser desktop packages")
     cache = next(step for step in steps if step.get("name") == "Cache native Browser desktop packages")
     install = next(step for step in steps if step.get("name") == "Install native Browser desktop dependencies")
@@ -1129,7 +1422,7 @@ def test_native_desktop_cache_is_scoped_and_checks_archive_hashes() -> None:
 def test_setup_uv_caches_set_explicit_cache_suffix() -> None:
     cached_steps = 0
     for path in sorted(WORKFLOWS.glob("*.yml")):
-        workflow = yaml.safe_load(path.read_text())
+        workflow = _cached_yaml_load(path.read_text())
         for job_name, job in workflow["jobs"].items():
             for step in job.get("steps", []):
                 if not step.get("uses", "").startswith("astral-sh/setup-uv@"):
@@ -1146,8 +1439,8 @@ def test_setup_uv_caches_set_explicit_cache_suffix() -> None:
 
 
 def test_core_distribution_build_has_one_ci_owner():
-    harness = yaml.safe_load((WORKFLOWS / "ci-a13n-harness.yml").read_text())
-    stream = yaml.safe_load((WORKFLOWS / "ci-a13n-stream-protocol.yml").read_text())
+    harness = _cached_yaml_load((WORKFLOWS / "ci-a13n-harness.yml").read_text())
+    stream = _cached_yaml_load((WORKFLOWS / "ci-a13n-stream-protocol.yml").read_text())
     harness_steps = harness["jobs"]["harness"]["steps"]
     stream_steps = stream["jobs"]["protocol"]["steps"]
     assert not any("uv build --package a13n-harness" in step.get("run", "") for step in harness_steps)

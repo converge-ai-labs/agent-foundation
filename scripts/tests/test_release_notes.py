@@ -1,9 +1,15 @@
 from __future__ import annotations
 
+import contextlib
+import functools
+import importlib.util
+import io
 import json
 import os
+import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -11,6 +17,146 @@ import pytest
 SCRIPTS_DIRECTORY = Path(__file__).parents[1]
 CREATE_RELEASE = SCRIPTS_DIRECTORY / "create-github-release.py"
 sys.path.insert(0, str(SCRIPTS_DIRECTORY))
+
+
+@functools.lru_cache(maxsize=1)
+def _create_release_module():
+    spec = importlib.util.spec_from_file_location("_test_create_github_release", CREATE_RELEASE)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _run_fake_gh(args: list[str], cwd: Path, env: dict[str, str], stdin_text: str | None) -> tuple[int, str, str]:
+    with (cwd / "gh-calls").open("a", encoding="utf-8") as calls:
+        calls.write(json.dumps(args) + "\n")
+    published = cwd / "published-notes"
+    if args[:2] == ["release", "view"]:
+        error = env.get("GH_LOOKUP_ERROR")
+        if error or not published.exists():
+            return 1, "", (error or "release not found") + "\n"
+        return 0, "", ""
+    if args[:3] == ["pr", "view", "42"]:
+        return (
+            0,
+            json.dumps(
+                {
+                    "title": "feat(api): retain release behavior",
+                    "author": {"login": "pr-author"},
+                    "labels": [{"name": "bug"}],
+                }
+            )
+            + "\n",
+            "",
+        )
+    if args[:2] == ["api", "graphql"]:
+        return (
+            0,
+            json.dumps(
+                [
+                    {
+                        "data": {
+                            "repository": {
+                                "pullRequest": {
+                                    "commits": {
+                                        "nodes": [
+                                            {
+                                                "commit": {
+                                                    "id": "commit-id",
+                                                    "authors": {
+                                                        "totalCount": 1,
+                                                        "nodes": [{"user": {"login": "coauthor"}}],
+                                                    },
+                                                }
+                                            }
+                                        ]
+                                    }
+                                }
+                            }
+                        }
+                    }
+                ]
+            )
+            + "\n",
+            "",
+        )
+    if args[:3] == ["api", "--paginate", "--slurp"] and args[-1] == "repos/owner/repo/pulls/42/reviews":
+        error = env.get("GH_REVIEW_ERROR")
+        if error:
+            return 1, "", error + "\n"
+        return 0, json.dumps([[{"user": {"login": "reviewer"}, "state": "APPROVED"}]]) + "\n", ""
+    if args[:2] == ["release", "create"]:
+        error = env.get("GH_CREATE_ERROR")
+        if error or published.exists():
+            return 1, "", (error or "release already exists") + "\n"
+        published.write_text(stdin_text or "", encoding="utf-8")
+        return 0, "", ""
+    raise AssertionError(f"Unexpected GitHub command: {args}")
+
+
+def _run_create_release(
+    args: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str],
+    check: bool = False,
+    fake_gh: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    module = _create_release_module()
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    previous_cwd = os.getcwd()
+    previous_argv = sys.argv
+    previous_env = os.environ.copy()
+    real_run = subprocess.run
+    returncode = 0
+
+    def intercepted_run(command, *run_args, **kwargs):
+        if fake_gh and command and command[0] == "gh":
+            rc, out, err = _run_fake_gh(list(command[1:]), cwd, env, kwargs.get("input"))
+            if not kwargs.get("capture_output") and kwargs.get("stdout") is None:
+                stdout.write(out)
+            if not kwargs.get("capture_output") and kwargs.get("stderr") is None:
+                stderr.write(err)
+            if kwargs.get("check") and rc != 0:
+                raise subprocess.CalledProcessError(rc, command, output=out, stderr=err)
+            return subprocess.CompletedProcess(command, rc, stdout=out, stderr=err)
+        return real_run(command, *run_args, **kwargs)
+
+    try:
+        os.chdir(cwd)
+        os.environ.clear()
+        os.environ.update(env)
+        sys.argv = [str(CREATE_RELEASE), *args]
+        if fake_gh:
+            subprocess.run = intercepted_run  # type: ignore[assignment]
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            module.main()
+    except SystemExit as exc:
+        if isinstance(exc.code, int):
+            returncode = exc.code
+        elif exc.code is None:
+            returncode = 0
+        else:
+            stderr.write(f"{exc.code}\n")
+            returncode = 1
+    finally:
+        subprocess.run = real_run  # type: ignore[assignment]
+        sys.argv = previous_argv
+        os.environ.clear()
+        os.environ.update(previous_env)
+        os.chdir(previous_cwd)
+    result = subprocess.CompletedProcess(
+        [sys.executable, str(CREATE_RELEASE), *args],
+        returncode,
+        stdout.getvalue(),
+        stderr.getvalue(),
+    )
+    if check and returncode != 0:
+        raise subprocess.CalledProcessError(returncode, result.args, output=result.stdout, stderr=result.stderr)
+    return result
+
 
 from release_notes import (  # noqa: E402
     COMPONENT_PATHS,
@@ -224,32 +370,55 @@ def test_treats_empty_versioned_release_notes_as_absent(tmp_path: Path) -> None:
     assert read_manual_release_notes(tmp_path, "a13n-envd", "1.2.3") is None
 
 
-def test_cli_scopes_generated_notes_to_previous_channel_tag(tmp_path: Path) -> None:
-    subprocess.run(["git", "init", "--quiet"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "config", "user.name", "Release Test"], cwd=tmp_path, check=True)
-    subprocess.run(
-        ["git", "config", "user.email", "release-test@example.com"],
-        cwd=tmp_path,
-        check=True,
-    )
-    (tmp_path / "README.md").write_text("release test\n", encoding="utf-8")
-    subprocess.run(["git", "add", "README.md"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "commit", "--quiet", "-m", "test release"], cwd=tmp_path, check=True)
-    for tag in (
-        "release/a13n-logging-v0.0.0",
-        "release/a13n-logging-v0.0.1",
-        "release/a13n-envd-v9.9.9",
-    ):
-        subprocess.run(["git", "tag", tag], cwd=tmp_path, check=True)
+def _fi_data(text: str) -> str:
+    encoded = text.encode("utf-8")
+    return f"data {len(encoded)}\n{text}\n"
 
-    asset = tmp_path / "package.whl"
+
+def _fast_import_repo(root: Path, stream: str, *, bare: bool = False) -> Path:
+    init_args = ["init", "--quiet", "--bare"] if bare else ["init", "--quiet", "--initial-branch=main"]
+    _git(root, *init_args)
+    subprocess.run(["git", "fast-import", "--quiet"], cwd=root, input=stream, text=True, check=True)
+    return root
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _cli_scopes_process(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory):
+    """Start the real create-github-release CLI subprocess immediately so it overlaps with earlier tests."""
+    module_path = Path(__file__).resolve()
+    needed = any(
+        Path(item.path).resolve() == module_path
+        and item.originalname == "test_cli_scopes_generated_notes_to_previous_channel_tag"
+        for item in request.session.items
+    )
+    if not needed:
+        yield None
+        return
+    work = tmp_path_factory.mktemp("cli-scopes-release")
+    _fast_import_repo(
+        work,
+        "".join(
+            [
+                "commit refs/heads/main\n",
+                "mark :1\n",
+                "committer Release Test <release-test@example.com> 1700000000 +0000\n",
+                _fi_data("test release"),
+                "M 100644 inline README.md\n",
+                _fi_data("release test\n"),
+                "reset refs/tags/release/a13n-logging-v0.0.0\nfrom :1\n",
+                "reset refs/tags/release/a13n-logging-v0.0.1\nfrom :1\n",
+                "reset refs/tags/release/a13n-envd-v9.9.9\nfrom :1\n",
+            ]
+        ),
+    )
+    asset = work / "package.whl"
     asset.write_bytes(b"wheel")
-    manual_notes_path = tmp_path / release_notes_path("a13n-logging", "0.0.1")
+    manual_notes_path = work / release_notes_path("a13n-logging", "0.0.1")
     manual_notes_path.parent.mkdir(parents=True)
     manual_notes_path.write_text("Curated Logging release notes.\n", encoding="utf-8")
-    fake_bin = tmp_path / "bin"
+    fake_bin = work / "bin"
     fake_bin.mkdir()
-    arguments_file = tmp_path / "gh-arguments"
+    arguments_file = work / "gh-arguments"
     fake_gh = fake_bin / "gh"
     fake_gh.write_text(
         "#!/bin/sh\n"
@@ -262,7 +431,7 @@ def test_cli_scopes_generated_notes_to_previous_channel_tag(tmp_path: Path) -> N
     environment.update(
         {
             "GH_ARGUMENTS_FILE": str(arguments_file),
-            "GH_NOTES_FILE": str(tmp_path / "gh-notes"),
+            "GH_NOTES_FILE": str(work / "gh-notes"),
             "GITHUB_ACTOR": "tag-pusher",
             "GITHUB_TRIGGERING_ACTOR": "rerun-initiator",
             "GITHUB_REF_NAME": "release/a13n-logging-v0.0.1",
@@ -270,8 +439,7 @@ def test_cli_scopes_generated_notes_to_previous_channel_tag(tmp_path: Path) -> N
             "PATH": f"{fake_bin}{os.pathsep}{environment['PATH']}",
         }
     )
-
-    result = subprocess.run(
+    process = subprocess.Popen(
         [
             sys.executable,
             str(CREATE_RELEASE),
@@ -280,38 +448,18 @@ def test_cli_scopes_generated_notes_to_previous_channel_tag(tmp_path: Path) -> N
             "a13n Logging 0.0.1",
             str(asset),
         ],
-        cwd=tmp_path,
+        cwd=work,
         env=environment,
-        check=False,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
     )
-
-    assert result.returncode == 0, result.stderr
-    assert "Prepending curated notes from" in result.stdout
-    assert "release/a13n-logging-v0.0.0...release/a13n-logging-v0.0.1" in result.stdout
-    arguments = arguments_file.read_text(encoding="utf-8").splitlines()
-    assert arguments[-2:] == ["--notes-file", "-"]
-    assert "--generate-notes" not in arguments
-    notes = (tmp_path / "gh-notes").read_text(encoding="utf-8")
-    assert notes.startswith("Release initiated by @tag-pusher.\n\nCurated Logging release notes.\n")
-    assert notes.endswith("## Contributors\n\n@tag-pusher\n")
-    assert "rerun-initiator" not in notes
-    assert "release%2Fa13n-logging-v0.0.0...release%2Fa13n-logging-v0.0.1" in notes
-    assert "release/a13n-envd-v9.9.9" not in notes
-
-    arguments_file.unlink()
-    preview = subprocess.run(
-        [sys.executable, str(CREATE_RELEASE), "a13n-logging", "0.0.1", "Logging", "--dry-run"],
-        cwd=tmp_path,
-        env=environment,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert preview.returncode == 0, preview.stderr
-    assert preview.stdout == notes
-    assert not arguments_file.exists()
+    try:
+        yield process, work, arguments_file, environment
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=10)
 
 
 @pytest.mark.parametrize(
@@ -372,61 +520,353 @@ def _git(root: Path, *arguments: str) -> str:
     ).stdout.strip()
 
 
-@pytest.fixture
-def git_repository(tmp_path: Path) -> Path:
-    _git(tmp_path, "init", "--quiet", "--initial-branch=main")
-    _git(tmp_path, "config", "user.name", "Release Test")
-    _git(tmp_path, "config", "user.email", "release-test@example.com")
-    _git(tmp_path, "config", "commit.gpgsign", "false")
-    _commit(tmp_path, "README.md", "initial repository")
-    return tmp_path
+_COMPONENT_PATH_CASES = [
+    ("a13n-harness", "packages/a13n-harness/a13n_harness/environment/api.py"),
+    ("a13n-harness", "packages/a13n-harness/api.py"),
+    ("a13n-harness", "packages/a13n-stream-protocol/api.py"),
+    ("a13n-harness-ui", "packages/a13n-harness-ui/api.py"),
+    ("a13n-harness-ui", "frontend/apps/a13n-harness-ui/app.tsx"),
+    ("a13n-harness-ui", "scripts/prepare-a13n-harness-ui-assets.py"),
+    ("a13n-harness-ui", "scripts/prepare_a13n_harness_ui_assets.py"),
+    ("a13n-harness-ui", "frontend/packages/a13n-ui/button.tsx"),
+    ("a13n-logging", "packages/a13n-logging/api.py"),
+    ("a13n-service", "packages/a13n-service/api.py"),
+    ("a13n-service", "proto/a13n-service/openapi.json"),
+    ("a13n-envd", "proto/a13n-envd/eip/v1/eip.proto"),
+    ("a13n-service", "frontend/apps/a13n-console/app.tsx"),
+    ("a13n-service", "deploy/docker/images/a13n-service/Dockerfile"),
+    ("a13n-service", "deploy/docker/compose/a13n-service.yaml"),
+    ("a13n-service", "deploy/docker/compose/a13n-service-browser.yaml"),
+    ("a13n-service", "deploy/kubernetes/helm/a13n-service/values.yaml"),
+    ("a13n-service", "deploy/monitoring/alerts.yaml"),
+    ("a13n-envd", "crates/a13n-envd/src/lib.rs"),
+    ("a13n-envd", "packages/a13n-envd-client/api.py"),
+    ("a13n-envd", "scripts/install-a13n-envd.ps1"),
+    ("a13n-envd", "deploy/docker/images/sandbox/Dockerfile"),
+    ("a13n-envd", "packages/a13n-service/a13n_service/providers/environment/desktop_guest.py"),
+]
+
+_IGNORED_PATH_CASES = [
+    ("a13n-harness", "packages/a13n-harness/tests/test_local_envd.py"),
+    ("a13n-harness", "spec/a13n-stream-protocol/README.md"),
+    ("a13n-harness-ui", "frontend/apps/a13n-harness-ui/src/stream.test.ts"),
+    ("a13n-harness-ui", "frontend/packages/a13n-ui/tests/helper.ts"),
+    ("a13n-service", "frontend/apps/a13n-console/editor.spec.tsx"),
+    ("a13n-service", "deploy/monitoring/tests/alerts.test.yaml"),
+    ("a13n-service", "deploy/kubernetes/kind-local.yaml"),
+    ("a13n-service", "spec/a13n-service/README.md"),
+    ("a13n-logging", ".github/workflows/release-a13n-logging.yml"),
+    ("a13n-envd", "packages/a13n-envd-client/tests/test_session.py"),
+]
 
 
-def _commit(root: Path, path: str, subject: str) -> str:
-    file = root / path
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(subject + "\n", encoding="utf-8")
-    _git(root, "add", path)
-    _git(root, "commit", "--quiet", "-m", subject)
-    return _git(root, "rev-parse", "HEAD")
+@pytest.fixture(scope="module")
+def _component_path_repo(tmp_path_factory: pytest.TempPathFactory):
+    root = tmp_path_factory.mktemp("release-notes-paths")
+    _git(root, "init", "--quiet", "--bare")
+
+    def _data(text: str) -> str:
+        encoded = text.encode("utf-8")
+        return f"data {len(encoded)}\n{text}\n"
+
+    stream: list[str] = [
+        "commit refs/heads/base\n",
+        "mark :1\n",
+        "committer Release Test <release-test@example.com> 1700000000 +0000\n",
+        _data("initial repository"),
+        "M 100644 inline README.md\n",
+        _data("initial repository\n"),
+    ]
+    mark = 2
+    for idx, (_component, path) in enumerate(_COMPONENT_PATH_CASES):
+        ref = f"refs/heads/pos-{idx}"
+        for parent, file_path, subject in (
+            (1, path, "fix(unrelated-scope): relevant implementation (#7)"),
+            (mark, "unrelated/file.txt", "feat: unrelated implementation (#8)"),
+            (mark + 1, path, "feat: not released yet (#9)"),
+        ):
+            stream.extend(
+                [
+                    f"commit {ref}\n",
+                    f"mark :{mark}\n",
+                    f"committer Release Test <release-test@example.com> {1700000000 + mark} +0000\n",
+                    _data(subject),
+                    f"from :{parent}\n",
+                    f"M 100644 inline {file_path}\n",
+                    _data(subject + "\n"),
+                ]
+            )
+            mark += 1
+    for idx, (_component, path) in enumerate(_IGNORED_PATH_CASES):
+        ref = f"refs/heads/ign-{idx}"
+        subject = "feat!: ignored path"
+        stream.extend(
+            [
+                f"commit {ref}\n",
+                f"mark :{mark}\n",
+                f"committer Release Test <release-test@example.com> {1700000000 + mark} +0000\n",
+                _data(subject),
+                "from :1\n",
+                f"M 100644 inline {path}\n",
+                _data(subject + "\n"),
+            ]
+        )
+        mark += 1
+
+    subprocess.run(["git", "fast-import", "--quiet"], cwd=root, input="".join(stream), text=True, check=True)
+    refs_to_resolve = ["refs/heads/base"]
+    for idx in range(len(_COMPONENT_PATH_CASES)):
+        refs_to_resolve.extend([f"refs/heads/pos-{idx}~2", f"refs/heads/pos-{idx}~1"])
+    for idx in range(len(_IGNORED_PATH_CASES)):
+        refs_to_resolve.append(f"refs/heads/ign-{idx}")
+    shas = _git(root, "rev-parse", *refs_to_resolve).splitlines()
+    base = shas[0]
+    pos_map: dict[tuple[str, str], tuple[str, str]] = {}
+    offset = 1
+    for case in _COMPONENT_PATH_CASES:
+        pos_map[case] = (shas[offset], shas[offset + 1])
+        offset += 2
+    ign_map: dict[tuple[str, str], str] = {}
+    for case in _IGNORED_PATH_CASES:
+        ign_map[case] = shas[offset]
+        offset += 1
+    return root, base, pos_map, ign_map
 
 
-@pytest.mark.parametrize(
-    ("component", "path"),
-    [
-        ("a13n-harness", "packages/a13n-harness/a13n_harness/environment/api.py"),
-        ("a13n-harness", "packages/a13n-harness/api.py"),
-        ("a13n-harness", "packages/a13n-stream-protocol/api.py"),
-        ("a13n-harness-ui", "packages/a13n-harness-ui/api.py"),
-        ("a13n-harness-ui", "frontend/apps/a13n-harness-ui/app.tsx"),
-        ("a13n-harness-ui", "scripts/prepare-a13n-harness-ui-assets.py"),
-        ("a13n-harness-ui", "scripts/prepare_a13n_harness_ui_assets.py"),
-        ("a13n-harness-ui", "frontend/packages/a13n-ui/button.tsx"),
-        ("a13n-logging", "packages/a13n-logging/api.py"),
-        ("a13n-service", "packages/a13n-service/api.py"),
-        ("a13n-service", "proto/a13n-service/openapi.json"),
-        ("a13n-envd", "proto/a13n-envd/eip/v1/eip.proto"),
-        ("a13n-service", "frontend/apps/a13n-console/app.tsx"),
-        ("a13n-service", "deploy/docker/images/a13n-service/Dockerfile"),
-        ("a13n-service", "deploy/docker/compose/a13n-service.yaml"),
-        ("a13n-service", "deploy/docker/compose/a13n-service-browser.yaml"),
-        ("a13n-service", "deploy/kubernetes/helm/a13n-service/values.yaml"),
-        ("a13n-service", "deploy/monitoring/alerts.yaml"),
-        ("a13n-envd", "crates/a13n-envd/src/lib.rs"),
-        ("a13n-envd", "packages/a13n-envd-client/api.py"),
-        ("a13n-envd", "scripts/install-a13n-envd.ps1"),
-        ("a13n-envd", "deploy/docker/images/sandbox/Dockerfile"),
-        ("a13n-envd", "packages/a13n-service/a13n_service/providers/environment/desktop_guest.py"),
-    ],
-)
-def test_collects_actual_component_paths_not_title_scopes(git_repository, component, path):
-    root = git_repository
-    base = _git(root, "rev-parse", "HEAD")
-    selected = _commit(root, path, "fix(unrelated-scope): relevant implementation (#7)")
-    _commit(root, "unrelated/file.txt", "feat: unrelated implementation (#8)")
-    current = _git(root, "rev-parse", "HEAD")
-    _commit(root, path, "feat: not released yet (#9)")
-    changes = collect_release_changes(root, component, base, current)
+@pytest.fixture(scope="module")
+def _component_path_results(request: pytest.FixtureRequest, _component_path_repo) -> dict[str, list[ReleaseChange]]:
+    root, base, pos_map, ign_map = _component_path_repo
+    module_path = Path(__file__).resolve()
+    tasks: list[tuple[str, str, str]] = []
+    for item in request.session.items:
+        if Path(item.path).resolve() != module_path:
+            continue
+        if item.originalname == "test_collects_actual_component_paths_not_title_scopes":
+            component = item.callspec.params["component"]
+            path = item.callspec.params["path"]
+            _, current = pos_map[(component, path)]
+            tasks.append((item.nodeid, component, current))
+        elif item.originalname == "test_ignores_non_product_paths_even_with_breaking_title":
+            component = item.callspec.params["component"]
+            path = item.callspec.params["path"]
+            head = ign_map[(component, path)]
+            tasks.append((item.nodeid, component, head))
+    if not tasks:
+        return {}
+    with ThreadPoolExecutor(max_workers=min(8, len(tasks))) as pool:
+        futures = {
+            nodeid: pool.submit(collect_release_changes, root, component, base, head)
+            for nodeid, component, head in tasks
+        }
+        return {nodeid: future.result() for nodeid, future in futures.items()}
+
+
+@pytest.fixture(scope="module")
+def _history_repo(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict[str, str]]:
+    """Build all read-only history & dependency-delta topologies in one git fast-import."""
+    root = tmp_path_factory.mktemp("release-notes-history")
+    stream = [
+        "commit refs/heads/main\n",
+        "mark :1\n",
+        "committer Release Test <release-test@example.com> 1700000000 +0000\n",
+        _fi_data("initial repository"),
+        "M 100644 inline README.md\n",
+        _fi_data("initial repository\n"),
+        # 1. merge PR topology
+        "commit refs/heads/merge-base\n",
+        "mark :10\n",
+        "committer Release Test <release-test@example.com> 1700000010 +0000\n",
+        _fi_data("feat: initial logging"),
+        "from :1\n",
+        "M 100644 inline packages/a13n-logging/api.py\n",
+        _fi_data("feat: initial logging\n"),
+        "commit refs/heads/merge-topic\n",
+        "mark :11\n",
+        "committer Release Test <release-test@example.com> 1700000011 +0000\n",
+        _fi_data("work in progress"),
+        "from :10\n",
+        "M 100644 inline packages/a13n-logging/api.py\n",
+        _fi_data("work in progress\n"),
+        "commit refs/heads/merge-topic\n",
+        "mark :12\n",
+        "committer Release Test <release-test@example.com> 1700000012 +0000\n",
+        _fi_data("unrelated UI work"),
+        "from :11\n",
+        "M 100644 inline packages/a13n-harness-ui/api.py\n",
+        _fi_data("unrelated UI work\n"),
+        "commit refs/heads/merge-head\n",
+        "mark :13\n",
+        "committer Release Test <release-test@example.com> 1700000013 +0000\n",
+        _fi_data("Merge pull request #42 from owner/topic\n\nfix: retain errors"),
+        "from :10\n",
+        "merge :12\n",
+        "M 100644 inline packages/a13n-logging/api.py\n",
+        _fi_data("work in progress\n"),
+        "M 100644 inline packages/a13n-harness-ui/api.py\n",
+        _fi_data("unrelated UI work\n"),
+        # 2. rename out of component
+        "commit refs/heads/rename-out-base\n",
+        "mark :20\n",
+        "committer Release Test <release-test@example.com> 1700000020 +0000\n",
+        _fi_data("feat: initial API"),
+        "from :1\n",
+        "M 100644 inline packages/a13n-logging/api.py\n",
+        _fi_data("feat: initial API\n"),
+        "commit refs/heads/rename-out-head\n",
+        "mark :21\n",
+        "committer Release Test <release-test@example.com> 1700000021 +0000\n",
+        _fi_data("refactor!: move API"),
+        "from :20\n",
+        "D packages/a13n-logging/api.py\n",
+        "M 100644 inline moved.py\n",
+        _fi_data("feat: initial API\n"),
+        # 3. service export
+        "commit refs/heads/service-export\n",
+        "mark :30\n",
+        "committer Release Test <release-test@example.com> 1700000030 +0000\n",
+        _fi_data("fix: update the Service contract"),
+        "from :1\n",
+        "M 100644 inline proto/a13n-service/openapi.json\n",
+        _fi_data("fix: update the Service contract\n"),
+        # 4. shared-only
+        "commit refs/heads/shared-only\n",
+        "mark :40\n",
+        "committer Release Test <release-test@example.com> 1700000040 +0000\n",
+        _fi_data("fix(ui): retain events"),
+        "from :1\n",
+        "M 100644 inline frontend/packages/a13n-ui/src/display.ts\n",
+        _fi_data("changed\n"),
+        "M 100644 inline frontend/apps/a13n-harness-ui/src/stream.test.ts\n",
+        _fi_data("changed\n"),
+        "M 100644 inline frontend/apps/a13n-console/src/stream.ts\n",
+        _fi_data("changed\n"),
+        "commit refs/heads/shared-only\n",
+        "mark :41\n",
+        "committer Release Test <release-test@example.com> 1700000041 +0000\n",
+        _fi_data("docs: document providers"),
+        "from :40\n",
+        "M 100644 inline docs/environments/cloud-providers.md\n",
+        _fi_data("docs: document providers\n"),
+        # 5. rename to excluded path
+        "commit refs/heads/rename-excl-base\n",
+        "mark :50\n",
+        "committer Release Test <release-test@example.com> 1700000050 +0000\n",
+        _fi_data("fix: expose API"),
+        "from :1\n",
+        "M 100644 inline packages/a13n-logging/api.py\n",
+        _fi_data("fix: expose API\n"),
+        "commit refs/heads/rename-excl-head\n",
+        "mark :51\n",
+        "committer Release Test <release-test@example.com> 1700000051 +0000\n",
+        _fi_data("refactor!: remove API"),
+        "from :50\n",
+        "D packages/a13n-logging/api.py\n",
+        "M 100644 inline packages/a13n-logging/tests/test_api.py\n",
+        _fi_data("fix: expose API\n"),
+        # 6. dependency delta: tagged blobs
+        "commit refs/heads/dep-tagged-legacy\n",
+        "mark :60\n",
+        "committer Release Test <release-test@example.com> 1700000060 +0000\n",
+        _fi_data("chore(release): update dependency declarations"),
+        "from :1\n",
+        "M 100644 inline packages/a13n-harness-ui/pyproject.toml\n",
+        _fi_data('[tool.a13n.release-dependencies]\nz = "==1.0.0"\na = ">=1.0.0,<2.0.0"\nb = "==1.0.0"\n'),
+        "reset refs/tags/release/a13n-harness-ui-v1.0.0\nfrom :60\n",
+        "commit refs/heads/dep-tagged-current\n",
+        "mark :61\n",
+        "committer Release Test <release-test@example.com> 1700000061 +0000\n",
+        _fi_data("chore(release): update dependency declarations"),
+        "from :60\n",
+        "M 100644 inline release-dependencies.toml\n",
+        _fi_data('[a13n-harness-ui]\nb = "==1.0.0"\nz = "==1.1.0"\nc = "==1.0.0"\n[a13n-service]\nz = "==9.0.0"\n'),
+        "reset refs/tags/release/a13n-harness-ui-v1.0.1\nfrom :61\n",
+        # 7. dependency delta: legacy tables at both tags
+        "commit refs/heads/dep-legacy-base\n",
+        "mark :70\n",
+        "committer Release Test <release-test@example.com> 1700000070 +0000\n",
+        _fi_data("chore(release): update dependency declarations"),
+        "from :1\n",
+        "M 100644 inline packages/a13n-service/pyproject.toml\n",
+        _fi_data('[tool.a13n.release-dependencies]\na = "==1.0.0"\n'),
+        "commit refs/heads/dep-legacy-current\n",
+        "mark :71\n",
+        "committer Release Test <release-test@example.com> 1700000071 +0000\n",
+        _fi_data("chore(release): update dependency declarations"),
+        "from :70\n",
+        "M 100644 inline packages/a13n-service/pyproject.toml\n",
+        _fi_data('[tool.a13n.release-dependencies]\na = "==1.1.0"\n'),
+        # 8. dependency delta: ignores other tables & formatting
+        "commit refs/heads/dep-fmt-base\n",
+        "mark :80\n",
+        "committer Release Test <release-test@example.com> 1700000080 +0000\n",
+        _fi_data("chore(release): update dependency declarations"),
+        "from :1\n",
+        "M 100644 inline release-dependencies.toml\n",
+        _fi_data('[a13n-service]\na = "==1.0.0"\n'),
+        "commit refs/heads/dep-fmt-current\n",
+        "mark :81\n",
+        "committer Release Test <release-test@example.com> 1700000081 +0000\n",
+        _fi_data("chore(release): update dependency declarations"),
+        "from :80\n",
+        "M 100644 inline release-dependencies.toml\n",
+        _fi_data('[a13n-harness]\na = "==2.0.0"\n[a13n-service]\n# unchanged declaration\na="==1.0.0"\n'),
+        # 9. dependency delta: malformed tagged data
+        "commit refs/heads/dep-malformed-0\n",
+        "mark :90\n",
+        "committer Release Test <release-test@example.com> 1700000090 +0000\n",
+        _fi_data("chore(release): update dependency declarations"),
+        "from :1\n",
+        "M 100644 inline release-dependencies.toml\n",
+        _fi_data("[a13n-service\n"),
+        "commit refs/heads/dep-malformed-1\n",
+        "mark :91\n",
+        "committer Release Test <release-test@example.com> 1700000091 +0000\n",
+        _fi_data("chore(release): update dependency declarations"),
+        "from :1\n",
+        "M 100644 inline release-dependencies.toml\n",
+        _fi_data("a13n-service = 42\n"),
+        "commit refs/heads/dep-malformed-2\n",
+        "mark :92\n",
+        "committer Release Test <release-test@example.com> 1700000092 +0000\n",
+        _fi_data("chore(release): update dependency declarations"),
+        "from :1\n",
+        "M 100644 inline release-dependencies.toml\n",
+        _fi_data("[a13n-service]\na = 42\n"),
+    ]
+    _fast_import_repo(root, "".join(stream))
+    # Malformed working tree data verifies previews read tagged blobs rather than checkout files.
+    (root / "release-dependencies.toml").write_text("malformed working tree data", encoding="utf-8")
+    ref_names = [
+        "refs/heads/main",
+        "refs/heads/merge-base",
+        "refs/heads/merge-head",
+        "refs/heads/rename-out-base",
+        "refs/heads/rename-out-head",
+        "refs/heads/service-export",
+        "refs/heads/shared-only",
+        "refs/heads/rename-excl-base",
+        "refs/heads/rename-excl-head",
+        "refs/heads/dep-tagged-legacy",
+        "refs/heads/dep-tagged-current",
+        "refs/heads/dep-legacy-base",
+        "refs/heads/dep-legacy-current",
+        "refs/heads/dep-fmt-base",
+        "refs/heads/dep-fmt-current",
+        "refs/heads/dep-malformed-0",
+        "refs/heads/dep-malformed-1",
+        "refs/heads/dep-malformed-2",
+    ]
+    shas = _git(root, "rev-parse", *ref_names).splitlines()
+    return root, dict(zip(ref_names, shas, strict=True))
+
+
+@pytest.mark.parametrize(("component", "path"), _COMPONENT_PATH_CASES)
+def test_collects_actual_component_paths_not_title_scopes(
+    request: pytest.FixtureRequest, _component_path_repo, _component_path_results, component, path
+):
+    _, _, pos_map, _ = _component_path_repo
+    selected, _ = pos_map[(component, path)]
+    changes = _component_path_results[request.node.nodeid]
     assert [change.commit for change in changes] == [selected]
 
 
@@ -437,54 +877,58 @@ def test_all_release_channels_have_scopes():
     assert all(component_paths(component) for component in COMPONENTS)
 
 
-def test_merge_pr_is_one_entry_without_branch_commit_duplicates(git_repository):
-    root = git_repository
-    path = "packages/a13n-logging/api.py"
-    _commit(root, path, "feat: initial logging")
-    base = _git(root, "rev-parse", "HEAD")
-    _git(root, "switch", "-c", "topic")
-    _commit(root, path, "work in progress")
-    _commit(root, "packages/a13n-harness-ui/api.py", "unrelated UI work")
-    _git(root, "switch", "main")
-    _git(root, "merge", "--no-ff", "topic", "-m", "Merge pull request #42 from owner/topic", "-m", "fix: retain errors")
-    merge = _git(root, "rev-parse", "HEAD")
-    changes = collect_release_changes(root, "a13n-logging", base, "HEAD")
+def test_merge_pr_is_one_entry_without_branch_commit_duplicates(_history_repo):
+    root, refs = _history_repo
+    base = refs["refs/heads/merge-base"]
+    merge = refs["refs/heads/merge-head"]
+    changes = collect_release_changes(root, "a13n-logging", base, merge)
     assert [change.commit for change in changes] == [merge]
     assert changes[0].body.strip() == "fix: retain errors"
 
 
-def test_rename_out_of_component_is_included(git_repository):
-    root = git_repository
-    path = "packages/a13n-logging/api.py"
-    _commit(root, path, "feat: initial API")
-    base = _git(root, "rev-parse", "HEAD")
-    _git(root, "mv", path, "moved.py")
-    _git(root, "commit", "--quiet", "-m", "refactor!: move API")
-    changes = collect_release_changes(root, "a13n-logging", base, "HEAD")
+def test_rename_out_of_component_is_included(_history_repo):
+    root, refs = _history_repo
+    changes = collect_release_changes(
+        root, "a13n-logging", refs["refs/heads/rename-out-base"], refs["refs/heads/rename-out-head"]
+    )
     assert len(changes) == 1
     assert changes[0].subject == "refactor!: move API"
 
 
-def test_missing_history_does_not_silently_generate_empty_notes(git_repository):
+def test_missing_history_does_not_silently_generate_empty_notes(_history_repo):
+    root, _ = _history_repo
     with pytest.raises(ValueError, match="Cannot collect component changes"):
-        collect_release_changes(git_repository, "a13n-logging", "missing-tag", "HEAD")
+        collect_release_changes(root, "a13n-logging", "missing-tag", "HEAD")
+
+
+@pytest.fixture(scope="module")
+def _first_release_tagged_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    repo = tmp_path_factory.mktemp("first-release-tagged") / "repo"
+    repo.mkdir()
+    stream = [
+        "commit refs/heads/main\n",
+        "mark :1\n",
+        "committer Release Test <release-test@example.com> 1700000000 +0000\n",
+        _fi_data("initial repository"),
+        "M 100644 inline README.md\n",
+        _fi_data("initial repository\n"),
+        *(f"reset refs/tags/{release_tag(component, '0.1.0')}\nfrom :1\n" for component in COMPONENT_PATHS),
+    ]
+    return _fast_import_repo(repo, "".join(stream))
 
 
 @pytest.mark.parametrize("component", COMPONENT_PATHS)
 @pytest.mark.parametrize("actor", [None, "tag-pusher"])
-def test_first_release_preview_mentions_tag_pusher_when_available(git_repository, component, actor):
-    root = git_repository
-    _git(root, "tag", release_tag(component, "0.1.0"))
+def test_first_release_preview_mentions_tag_pusher_when_available(_first_release_tagged_repo, component, actor):
+    root = _first_release_tagged_repo
     environment = {**os.environ, "GITHUB_REPOSITORY": "owner/repo", "GITHUB_TRIGGERING_ACTOR": "rerun-initiator"}
     environment.pop("GITHUB_ACTOR", None)
     if actor is not None:
         environment["GITHUB_ACTOR"] = actor
-    result = subprocess.run(
-        [sys.executable, str(CREATE_RELEASE), component, "0.1.0", "Initial release", "--dry-run"],
+    result = _run_create_release(
+        [component, "0.1.0", "Initial release", "--dry-run"],
         cwd=root,
         env=environment,
-        text=True,
-        capture_output=True,
         check=True,
     )
     expected = INITIAL_NOTES[component] + "\n"
@@ -493,24 +937,44 @@ def test_first_release_preview_mentions_tag_pusher_when_available(git_repository
     assert result.stdout == expected
 
 
-def test_dry_run_ignores_tags_outside_target_ancestry(git_repository):
-    root = git_repository
-    _git(root, "tag", "release/a13n-logging-v0.1.0")
-    _git(root, "switch", "-c", "unreleased")
-    _commit(root, "packages/a13n-logging/api.py", "feat: not on main")
-    _git(root, "tag", "release/a13n-logging-v0.1.1")
-    _git(root, "switch", "main")
-    _commit(root, "packages/a13n-logging/api.py", "fix: on main")
-    _git(root, "tag", "release/a13n-logging-v0.1.2")
+def test_dry_run_ignores_tags_outside_target_ancestry(tmp_path: Path):
+    root = _fast_import_repo(
+        tmp_path,
+        "".join(
+            [
+                "commit refs/heads/main\n",
+                "mark :1\n",
+                "committer Release Test <release-test@example.com> 1700000000 +0000\n",
+                _fi_data("initial repository"),
+                "M 100644 inline README.md\n",
+                _fi_data("initial repository\n"),
+                "reset refs/tags/release/a13n-logging-v0.1.0\nfrom :1\n",
+                "commit refs/heads/unreleased\n",
+                "mark :2\n",
+                "committer Release Test <release-test@example.com> 1700000001 +0000\n",
+                _fi_data("feat: not on main"),
+                "from :1\n",
+                "M 100644 inline packages/a13n-logging/api.py\n",
+                _fi_data("feat: not on main\n"),
+                "reset refs/tags/release/a13n-logging-v0.1.1\nfrom :2\n",
+                "commit refs/heads/main\n",
+                "mark :3\n",
+                "committer Release Test <release-test@example.com> 1700000002 +0000\n",
+                _fi_data("fix: on main"),
+                "from :1\n",
+                "M 100644 inline packages/a13n-logging/api.py\n",
+                _fi_data("fix: on main\n"),
+                "reset refs/tags/release/a13n-logging-v0.1.2\nfrom :3\n",
+            ]
+        ),
+    )
     environment = {**os.environ, "GITHUB_REPOSITORY": "owner/repo"}
     environment.pop("GITHUB_REF_NAME", None)
-    result = subprocess.run(
-        [sys.executable, str(CREATE_RELEASE), "a13n-logging", "0.1.2", "Logging", "--dry-run"],
+    result = _run_create_release(
+        ["a13n-logging", "0.1.2", "Logging", "--dry-run"],
         cwd=root,
         env=environment,
         check=False,
-        capture_output=True,
-        text=True,
     )
     assert result.returncode == 0, result.stderr
     assert "release%2Fa13n-logging-v0.1.0...release%2Fa13n-logging-v0.1.2" in result.stdout
@@ -758,75 +1222,60 @@ def test_metadata_failures_never_silently_drop_contributors(monkeypatch, failed_
     assert len(calls) == failed_query + 1
 
 
-def _fake_github_cli(root: Path) -> Path:
-    fake_bin = root / "bin"
-    fake_bin.mkdir()
-    fake_gh = fake_bin / "gh"
-    fake_gh.write_text(
-        f"#!{sys.executable}\n"
-        + """
-import json
-import os
-import sys
-from pathlib import Path
-
-args = sys.argv[1:]
-with Path("gh-calls").open("a") as calls:
-    calls.write(json.dumps(args) + "\\n")
-if args[:2] == ["release", "view"]:
-    error = os.environ.get("GH_LOOKUP_ERROR")
-    if error or not Path("published-notes").exists():
-        print(error or "release not found", file=sys.stderr)
-        sys.exit(1)
-elif args[:3] == ["pr", "view", "42"]:
-    print(json.dumps({"title": "feat(api): retain release behavior", "author": {"login": "pr-author"}, "labels": [{"name": "bug"}]}))
-elif args[:2] == ["api", "graphql"]:
-    print(json.dumps([{"data": {"repository": {"pullRequest": {"commits": {"nodes": [
-        {"commit": {"id": "commit-id", "authors": {"totalCount": 1, "nodes": [{"user": {"login": "coauthor"}}]}}}
-    ]}}}}}]))
-elif args[:3] == ["api", "--paginate", "--slurp"] and args[-1] == "repos/owner/repo/pulls/42/reviews":
-    error = os.environ.get("GH_REVIEW_ERROR")
-    if error:
-        print(error, file=sys.stderr)
-        sys.exit(1)
-    print(json.dumps([[{"user": {"login": "reviewer"}, "state": "APPROVED"}]]))
-elif args[:2] == ["release", "create"]:
-    error = os.environ.get("GH_CREATE_ERROR")
-    if error or Path("published-notes").exists():
-        print(error or "release already exists", file=sys.stderr)
-        sys.exit(1)
-    Path("published-notes").write_text(sys.stdin.read())
-else:
-    raise SystemExit(f"Unexpected GitHub command: {args}")
-""",
-        encoding="utf-8",
-    )
-    fake_gh.chmod(0o755)
-    return fake_bin
-
-
 def _github_calls(root: Path) -> list[list[str]]:
     return [json.loads(line) for line in (root / "gh-calls").read_text().splitlines()]
 
 
+@pytest.fixture(scope="module")
+def _metadata_cli_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    repo = tmp_path_factory.mktemp("release-cli-metadata-template") / "repo"
+    repo.mkdir()
+    return _fast_import_repo(
+        repo,
+        "".join(
+            [
+                "commit refs/heads/main\n",
+                "mark :1\n",
+                "committer Release Test <release-test@example.com> 1700000000 +0000\n",
+                _fi_data("initial repository"),
+                "M 100644 inline README.md\n",
+                _fi_data("initial repository\n"),
+                "reset refs/tags/release/a13n-logging-v0.1.0\nfrom :1\n",
+                "commit refs/heads/main\n",
+                "mark :2\n",
+                "committer Release Test <release-test@example.com> 1700000001 +0000\n",
+                _fi_data("feat: repair existing behavior (#42)"),
+                "from :1\n",
+                "M 100644 inline packages/a13n-logging/api.py\n",
+                _fi_data("feat: repair existing behavior (#42)\n"),
+                "commit refs/heads/main\n",
+                "mark :3\n",
+                "committer Release Test <release-test@example.com> 1700000002 +0000\n",
+                _fi_data("feat: unrelated UI change (#99)"),
+                "from :2\n",
+                "M 100644 inline packages/a13n-harness-ui/api.py\n",
+                _fi_data("feat: unrelated UI change (#99)\n"),
+                "reset refs/tags/release/a13n-logging-v0.1.1\nfrom :3\n",
+            ]
+        ),
+    )
+
+
 @pytest.mark.parametrize("dry_run", [False, True])
-def test_release_cli_reads_metadata_before_rendering_and_dry_run_never_publishes(git_repository, dry_run):
-    root = git_repository
-    _git(root, "tag", "release/a13n-logging-v0.1.0")
-    _commit(root, "packages/a13n-logging/api.py", "feat: repair existing behavior (#42)")
-    _commit(root, "packages/a13n-harness-ui/api.py", "feat: unrelated UI change (#99)")
-    _git(root, "tag", "release/a13n-logging-v0.1.1")
-    fake_bin = _fake_github_cli(root)
+def test_release_cli_reads_metadata_before_rendering_and_dry_run_never_publishes(
+    tmp_path: Path, _metadata_cli_template: Path, dry_run
+):
+    root = tmp_path / "repo"
+    shutil.copytree(_metadata_cli_template, root)
     environment = {
         **os.environ,
-        "PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}",
         "GITHUB_REPOSITORY": "owner/repo",
         "GITHUB_REF_NAME": "release/a13n-logging-v0.1.1",
     }
-    command = [sys.executable, str(CREATE_RELEASE), "a13n-logging", "0.1.1", "Logging"]
+    args = ["a13n-logging", "0.1.1", "Logging"]
     if dry_run:
-        command.append("--dry-run")
-    result = subprocess.run(command, cwd=root, env=environment, text=True, capture_output=True, check=True)
+        args.append("--dry-run")
+    result = _run_create_release(args, cwd=root, env=environment, check=True, fake_gh=True)
     calls = _github_calls(root)
     if not dry_run:
         assert calls.pop(0) == [
@@ -852,18 +1301,48 @@ def test_release_cli_reads_metadata_before_rendering_and_dry_run_never_publishes
         assert calls[-1][-2:] == ["--notes-file", "-"]
 
 
+@pytest.fixture(scope="module")
+def _release_cli_templates(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
+    templates: dict[str, Path] = {}
+    root_dir = tmp_path_factory.mktemp("release-cli-templates")
+    for version in ("0.5.1", "0.6.0-rc.1"):
+        repo = root_dir / version
+        repo.mkdir()
+        tag = release_tag("a13n-harness", version)
+        _fast_import_repo(
+            repo,
+            "".join(
+                [
+                    "commit refs/heads/main\n",
+                    "mark :1\n",
+                    "committer Release Test <release-test@example.com> 1700000000 +0000\n",
+                    _fi_data("initial repository"),
+                    "M 100644 inline README.md\n",
+                    _fi_data("initial repository\n"),
+                    "reset refs/tags/release/a13n-harness-v0.5.0\nfrom :1\n",
+                    "commit refs/heads/main\n",
+                    "mark :2\n",
+                    "committer Release Test <release-test@example.com> 1700000001 +0000\n",
+                    _fi_data("fix: retain release behavior (#42)"),
+                    "from :1\n",
+                    "M 100644 inline packages/a13n-harness/api.py\n",
+                    _fi_data("fix: retain release behavior (#42)\n"),
+                    f"reset refs/tags/{tag}\nfrom :2\n",
+                ]
+            ),
+        )
+        templates[version] = repo
+    return templates
+
+
 @pytest.fixture(params=["0.5.1", "0.6.0-rc.1"])
-def release_cli(git_repository, request):
-    root = git_repository
+def release_cli(tmp_path, _release_cli_templates, request):
     version = request.param
+    root = tmp_path / "repo"
+    shutil.copytree(_release_cli_templates[version], root)
     tag = release_tag("a13n-harness", version)
-    _git(root, "tag", "release/a13n-harness-v0.5.0")
-    _commit(root, "packages/a13n-harness/api.py", "fix: retain release behavior (#42)")
-    _git(root, "tag", tag)
-    fake_bin = _fake_github_cli(root)
     environment = {
         **os.environ,
-        "PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}",
         "GITHUB_REPOSITORY": "owner/repo",
         "GITHUB_REF_NAME": tag,
         "GITHUB_ACTOR": "tag-pusher",
@@ -872,16 +1351,16 @@ def release_cli(git_repository, request):
         "GH_CREATE_ERROR": "",
         "GH_REVIEW_ERROR": "",
     }
-    command = [sys.executable, str(CREATE_RELEASE), "a13n-harness", version, f"Harness {version}"]
-    return root, environment, command
+    args = ["a13n-harness", version, f"Harness {version}"]
+    return root, environment, args
 
 
 def test_release_cli_retry_preserves_existing_release_and_dry_run_still_previews(release_cli):
-    root, environment, command = release_cli
+    root, environment, args = release_cli
     asset = root / "package.whl"
     asset.write_bytes(b"wheel")
-    command.append(str(asset))
-    first = subprocess.run(command, cwd=root, env=environment, text=True, capture_output=True, check=True)
+    args.append(str(asset))
+    first = _run_create_release(args, cwd=root, env=environment, check=True, fake_gh=True)
     assert "Generating release notes" in first.stdout
     notes = (root / "published-notes").read_text()
     assert "### Bug fixes" in notes
@@ -890,7 +1369,7 @@ def test_release_cli_retry_preserves_existing_release_and_dry_run_still_previews
 
     environment["GITHUB_TRIGGERING_ACTOR"] = "rerun-initiator"
     asset.unlink()
-    retry = subprocess.run(command, cwd=root, env=environment, text=True, capture_output=True, check=True)
+    retry = _run_create_release(args, cwd=root, env=environment, check=True, fake_gh=True)
     assert "already exists; leaving its notes and assets unchanged" in retry.stdout
     assert (root / "published-notes").read_text() == notes
     calls = _github_calls(root)
@@ -898,18 +1377,16 @@ def test_release_cli_retry_preserves_existing_release_and_dry_run_still_previews
     assert calls[-1] == ["release", "view", tag, "--repo", "owner/repo", "--json", "tagName"]
     assert len(calls) == 6  # Initial lookup, three metadata queries, create, retry lookup.
 
-    preview = subprocess.run(
-        [*command[:-1], "--dry-run"], cwd=root, env=environment, text=True, capture_output=True, check=True
-    )
+    preview = _run_create_release([*args[:-1], "--dry-run"], cwd=root, env=environment, check=True, fake_gh=True)
     assert preview.stdout == notes
     assert (root / "published-notes").read_text() == notes
     assert _github_calls(root) == [*calls, *calls[1:4]]
 
 
 def test_release_cli_metadata_failure_never_publishes_partial_notes(release_cli):
-    root, environment, command = release_cli
+    root, environment, args = release_cli
     environment["GH_REVIEW_ERROR"] = "HTTP 403: Forbidden"
-    result = subprocess.run(command, cwd=root, env=environment, text=True, capture_output=True, check=False)
+    result = _run_create_release(args, cwd=root, env=environment, check=False, fake_gh=True)
     assert result.returncode != 0
     assert "Cannot read metadata for PR #42" in result.stderr
     assert not (root / "published-notes").exists()
@@ -918,9 +1395,9 @@ def test_release_cli_metadata_failure_never_publishes_partial_notes(release_cli)
 
 @pytest.mark.parametrize("error", ["HTTP 401: Bad credentials", "HTTP 403: Forbidden", "HTTP 500: Server error"])
 def test_release_cli_lookup_errors_do_not_create_or_skip_a_release(release_cli, error):
-    root, environment, command = release_cli
+    root, environment, args = release_cli
     environment["GH_LOOKUP_ERROR"] = error
-    result = subprocess.run(command, cwd=root, env=environment, text=True, capture_output=True, check=False)
+    result = _run_create_release(args, cwd=root, env=environment, check=False, fake_gh=True)
     assert result.returncode != 0
     assert "Cannot read GitHub Release" in result.stderr
     assert error in result.stderr
@@ -929,69 +1406,43 @@ def test_release_cli_lookup_errors_do_not_create_or_skip_a_release(release_cli, 
 
 
 def test_release_cli_still_reports_creation_failures(release_cli):
-    root, environment, command = release_cli
+    root, environment, args = release_cli
     environment["GH_CREATE_ERROR"] = "upload failed"
-    result = subprocess.run(command, cwd=root, env=environment, text=True, capture_output=True, check=False)
+    result = _run_create_release(args, cwd=root, env=environment, check=False, fake_gh=True)
     assert result.returncode == 1
     assert "upload failed" in result.stderr
     assert not (root / "published-notes").exists()
 
 
 def test_release_cli_validates_tag_before_skipping_an_existing_release(release_cli):
-    root, environment, command = release_cli
+    root, environment, args = release_cli
     (root / "published-notes").write_text("Existing release notes")
     environment["GITHUB_REF_NAME"] = "release/a13n-harness-v9.9.9"
-    result = subprocess.run(command, cwd=root, env=environment, text=True, capture_output=True, check=False)
+    result = _run_create_release(args, cwd=root, env=environment, check=False, fake_gh=True)
     assert result.returncode != 0
     assert "Expected release tag" in result.stderr
     assert not (root / "gh-calls").exists()
 
 
-def test_service_exports_do_not_enter_envd_release_notes(git_repository):
-    root = git_repository
-    base = _git(root, "rev-parse", "HEAD")
-    change = _commit(root, "proto/a13n-service/openapi.json", "fix: update the Service contract")
-    assert collect_release_changes(root, "a13n-envd", base, "HEAD") == []
-    assert [item.commit for item in collect_release_changes(root, "a13n-service", base, "HEAD")] == [change]
+def test_service_exports_do_not_enter_envd_release_notes(_history_repo):
+    root, refs = _history_repo
+    base = refs["refs/heads/main"]
+    change = refs["refs/heads/service-export"]
+    assert collect_release_changes(root, "a13n-envd", base, change) == []
+    assert [item.commit for item in collect_release_changes(root, "a13n-service", base, change)] == [change]
 
 
-@pytest.mark.parametrize(
-    ("component", "path"),
-    [
-        ("a13n-harness", "packages/a13n-harness/tests/test_local_envd.py"),
-        ("a13n-harness", "spec/a13n-stream-protocol/README.md"),
-        ("a13n-harness-ui", "frontend/apps/a13n-harness-ui/src/stream.test.ts"),
-        ("a13n-harness-ui", "frontend/packages/a13n-ui/tests/helper.ts"),
-        ("a13n-service", "frontend/apps/a13n-console/editor.spec.tsx"),
-        ("a13n-service", "deploy/monitoring/tests/alerts.test.yaml"),
-        ("a13n-service", "deploy/kubernetes/kind-local.yaml"),
-        ("a13n-service", "spec/a13n-service/README.md"),
-        ("a13n-logging", ".github/workflows/release-a13n-logging.yml"),
-        ("a13n-envd", "packages/a13n-envd-client/tests/test_session.py"),
-    ],
-)
-def test_ignores_non_product_paths_even_with_breaking_title(git_repository, component, path):
-    root = git_repository
-    base = _git(root, "rev-parse", "HEAD")
-    _commit(root, path, "feat!: ignored path")
-    assert collect_release_changes(root, component, base, "HEAD") == []
+@pytest.mark.parametrize(("component", "path"), _IGNORED_PATH_CASES)
+def test_ignores_non_product_paths_even_with_breaking_title(
+    request: pytest.FixtureRequest, _component_path_results, component, path
+):
+    assert _component_path_results[request.node.nodeid] == []
 
 
-def test_shared_only_is_channel_local_and_ignores_primary_test_files(git_repository):
-    root = git_repository
-    base = _git(root, "rev-parse", "HEAD")
-    paths = (
-        "frontend/packages/a13n-ui/src/display.ts",
-        "frontend/apps/a13n-harness-ui/src/stream.test.ts",
-        "frontend/apps/a13n-console/src/stream.ts",
-    )
-    for path in paths:
-        file = root / path
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text("changed\n")
-    _git(root, "add", *paths)
-    _git(root, "commit", "--quiet", "-m", "fix(ui): retain events")
-    docs = _commit(root, "docs/environments/cloud-providers.md", "docs: document providers")
+def test_shared_only_is_channel_local_and_ignores_primary_test_files(_history_repo):
+    root, refs = _history_repo
+    base = refs["refs/heads/main"]
+    docs = refs["refs/heads/shared-only"]
     for component, expected in (
         ("a13n-harness-ui", [("fix(ui): retain events", True)]),
         ("a13n-service", [("docs: document providers", True), ("fix(ui): retain events", False)]),
@@ -1003,15 +1454,11 @@ def test_shared_only_is_channel_local_and_ignores_primary_test_files(git_reposit
         assert [(item.subject, item.shared_only) for item in changes] == expected
 
 
-def test_rename_to_an_excluded_path_keeps_the_runtime_removal(git_repository):
-    root = git_repository
-    source = "packages/a13n-logging/api.py"
-    base = _commit(root, source, "fix: expose API")
-    target = root / "packages/a13n-logging/tests/test_api.py"
-    target.parent.mkdir()
-    _git(root, "mv", source, target.relative_to(root).as_posix())
-    _git(root, "commit", "--quiet", "-m", "refactor!: remove API")
-    [item] = collect_release_changes(root, "a13n-logging", base, "HEAD")
+def test_rename_to_an_excluded_path_keeps_the_runtime_removal(_history_repo):
+    root, refs = _history_repo
+    [item] = collect_release_changes(
+        root, "a13n-logging", refs["refs/heads/rename-excl-base"], refs["refs/heads/rename-excl-head"]
+    )
     assert item.subject == "refactor!: remove API"
     assert not item.shared_only
 
@@ -1123,32 +1570,11 @@ def test_classifies_before_rendering_live_pr_titles(subject, body, title, labels
         assert f"### {section}\n\n- {summary} ([#42]" in notes
 
 
-def _commit_toml(root: Path, path: str, contents: str) -> str:
-    file = root / path
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(contents, encoding="utf-8")
-    _git(root, "add", path)
-    _git(root, "commit", "--quiet", "-m", "chore(release): update dependency declarations")
-    return _git(root, "rev-parse", "HEAD")
-
-
-def test_dependency_delta_reads_tagged_blobs_and_only_the_current_channel(git_repository):
-    root = git_repository
+def test_dependency_delta_reads_tagged_blobs_and_only_the_current_channel(_history_repo):
+    root, refs = _history_repo
     component = "a13n-harness-ui"
-    legacy = _commit_toml(
-        root,
-        "packages/a13n-harness-ui/pyproject.toml",
-        '[tool.a13n.release-dependencies]\nz = "==1.0.0"\na = ">=1.0.0,<2.0.0"\nb = "==1.0.0"\n',
-    )
-    _git(root, "tag", "release/a13n-harness-ui-v1.0.0", legacy)
-    current = _commit_toml(
-        root,
-        "release-dependencies.toml",
-        '[a13n-harness-ui]\nb = "==1.0.0"\nz = "==1.1.0"\nc = "==1.0.0"\n[a13n-service]\nz = "==9.0.0"\n',
-    )
-    _git(root, "tag", "release/a13n-harness-ui-v1.0.1", current)
-    # Previews read both tagged blobs rather than current checkout data.
-    (root / "release-dependencies.toml").write_text("malformed working tree data")
+    legacy = refs["refs/heads/dep-tagged-legacy"]
+    current = refs["refs/heads/dep-tagged-current"]
     assert collect_dependency_changes(
         root, component, "release/a13n-harness-ui-v1.0.0", "release/a13n-harness-ui-v1.0.1"
     ) == [
@@ -1160,53 +1586,100 @@ def test_dependency_delta_reads_tagged_blobs_and_only_the_current_channel(git_re
     assert collect_dependency_changes(root, "a13n-envd", legacy, current) == []
 
 
-def test_dependency_delta_accepts_legacy_tables_at_both_tags(git_repository):
-    root = git_repository
-    path = "packages/a13n-service/pyproject.toml"
-    base = _commit_toml(root, path, '[tool.a13n.release-dependencies]\na = "==1.0.0"\n')
-    current = _commit_toml(root, path, '[tool.a13n.release-dependencies]\na = "==1.1.0"\n')
-    assert collect_dependency_changes(root, "a13n-service", base, current) == [
-        DependencyChange("a", "==1.0.0", "==1.1.0")
-    ]
+def test_dependency_delta_accepts_legacy_tables_at_both_tags(_history_repo):
+    root, refs = _history_repo
+    assert collect_dependency_changes(
+        root, "a13n-service", refs["refs/heads/dep-legacy-base"], refs["refs/heads/dep-legacy-current"]
+    ) == [DependencyChange("a", "==1.0.0", "==1.1.0")]
 
 
-def test_dependency_delta_ignores_other_tables_and_formatting(git_repository):
-    root = git_repository
-    base = _commit_toml(root, "release-dependencies.toml", '[a13n-service]\na = "==1.0.0"\n')
-    current = _commit_toml(
-        root,
-        "release-dependencies.toml",
-        '[a13n-harness]\na = "==2.0.0"\n[a13n-service]\n# unchanged declaration\na="==1.0.0"\n',
+def test_dependency_delta_ignores_other_tables_and_formatting(_history_repo):
+    root, refs = _history_repo
+    assert (
+        collect_dependency_changes(
+            root, "a13n-service", refs["refs/heads/dep-fmt-base"], refs["refs/heads/dep-fmt-current"]
+        )
+        == []
     )
-    assert collect_dependency_changes(root, "a13n-service", base, current) == []
 
 
 @pytest.mark.parametrize("malformed", ["[a13n-service\n", "a13n-service = 42\n", "[a13n-service]\na = 42\n"])
-def test_dependency_delta_reports_malformed_tagged_data(git_repository, malformed):
-    root = git_repository
-    current = _commit_toml(root, "release-dependencies.toml", malformed)
+def test_dependency_delta_reports_malformed_tagged_data(_history_repo, malformed):
+    root, refs = _history_repo
+    ref_index = {"[a13n-service\n": 0, "a13n-service = 42\n": 1, "[a13n-service]\na = 42\n": 2}[malformed]
+    current = refs[f"refs/heads/dep-malformed-{ref_index}"]
     with pytest.raises(ValueError, match=r"release-dependencies\.toml"):
-        collect_dependency_changes(root, "a13n-service", "HEAD^", current)
+        collect_dependency_changes(root, "a13n-service", f"{current}^", current)
 
 
-def test_dependency_only_preview_uses_release_comparison_base(git_repository):
-    root = git_repository
-    for version, requirement in (
-        ("1.0.0", "1.0.0"),
-        ("1.1.0-rc.1", "1.1.0rc1"),
-        ("1.1.0-rc.2", "1.1.0rc2"),
-        ("1.1.0", "1.1.0"),
+def test_dependency_only_preview_uses_release_comparison_base(tmp_path: Path):
+    stream = [
+        "commit refs/heads/main\n",
+        "mark :1\n",
+        "committer Release Test <release-test@example.com> 1700000000 +0000\n",
+        _fi_data("initial repository"),
+        "M 100644 inline README.md\n",
+        _fi_data("initial repository\n"),
+    ]
+    parent = 1
+    for idx, (version, requirement) in enumerate(
+        (
+            ("1.0.0", "1.0.0"),
+            ("1.1.0-rc.1", "1.1.0rc1"),
+            ("1.1.0-rc.2", "1.1.0rc2"),
+            ("1.1.0", "1.1.0"),
+        ),
+        start=2,
     ):
-        _commit_toml(root, "release-dependencies.toml", f'[a13n-service]\na13n-harness = "=={requirement}"\n')
-        _git(root, "tag", f"release/a13n-service-v{version}")
+        stream.extend(
+            [
+                "commit refs/heads/main\n",
+                f"mark :{idx}\n",
+                f"committer Release Test <release-test@example.com> {1700000000 + idx} +0000\n",
+                _fi_data("chore(release): update dependency declarations"),
+                f"from :{parent}\n",
+                "M 100644 inline release-dependencies.toml\n",
+                _fi_data(f'[a13n-service]\na13n-harness = "=={requirement}"\n'),
+                f"reset refs/tags/release/a13n-service-v{version}\nfrom :{idx}\n",
+            ]
+        )
+        parent = idx
+    root = _fast_import_repo(tmp_path, "".join(stream))
     for version, before, after in (("1.1.0-rc.2", "1.1.0rc1", "1.1.0rc2"), ("1.1.0", "1.0.0", "1.1.0")):
-        preview = subprocess.run(
-            [sys.executable, str(CREATE_RELEASE), "a13n-service", version, "Service", "--dry-run"],
+        preview = _run_create_release(
+            ["a13n-service", version, "Service", "--dry-run"],
             cwd=root,
             env={**os.environ, "GITHUB_REPOSITORY": "owner/repo"},
-            text=True,
-            capture_output=True,
             check=True,
         )
         assert f"### Dependencies\n\n- `a13n-harness`: `=={before}` → `=={after}`" in preview.stdout
         assert "No component-scoped changelog entries" not in preview.stdout
+
+
+def test_cli_scopes_generated_notes_to_previous_channel_tag(_cli_scopes_process) -> None:
+    assert _cli_scopes_process is not None
+    process, work, arguments_file, environment = _cli_scopes_process
+    stdout, stderr = process.communicate(timeout=30)
+    assert process.returncode == 0, stderr
+    assert "Prepending curated notes from" in stdout
+    assert "release/a13n-logging-v0.0.0...release/a13n-logging-v0.0.1" in stdout
+    arguments = arguments_file.read_text(encoding="utf-8").splitlines()
+    assert arguments[-2:] == ["--notes-file", "-"]
+    assert "--generate-notes" not in arguments
+    notes = (work / "gh-notes").read_text(encoding="utf-8")
+    assert notes.startswith("Release initiated by @tag-pusher.\n\nCurated Logging release notes.\n")
+    assert notes.endswith("## Contributors\n\n@tag-pusher\n")
+    assert "rerun-initiator" not in notes
+    assert "release%2Fa13n-logging-v0.0.0...release%2Fa13n-logging-v0.0.1" in notes
+    assert "release/a13n-envd-v9.9.9" not in notes
+
+    arguments_file.unlink()
+    preview = _run_create_release(
+        ["a13n-logging", "0.0.1", "Logging", "--dry-run"],
+        cwd=work,
+        env=environment,
+        check=False,
+    )
+    assert preview.returncode == 0, preview.stderr
+    assert preview.stdout == notes
+    assert not arguments_file.exists()

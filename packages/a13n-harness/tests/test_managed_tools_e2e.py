@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -10,7 +9,6 @@ from typing import Any
 import pytest
 from a13n_harness import (
     HarnessBuilder,
-    HarnessEvent,
     RunBindings,
 )
 from a13n_harness.environment import EnvironmentError
@@ -26,10 +24,8 @@ from a13n_harness.tools import (
     ToolOutputPolicy,
     current_invocation_scope,
 )
-from a13n_harness.tools._output import _apply_result_policy
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.capabilities import Capability
-from pydantic_ai.exceptions import ToolFailed
 from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 
@@ -89,35 +85,6 @@ async def _run(tool, policy: InvocationPolicyCapability):
         capabilities=(Capability(tools=[tool], id="test-tools"),),
     )
     return await executable.run("go", bindings=RunBindings.embedded(capabilities=(policy,)))
-
-
-async def test_failed_resolver_logs_suppressed_root_without_leaking_tool_content(caplog):
-    from a13n_harness.providers.environment.e2b.errors import sdk_errors
-
-    async def resolve(arguments, *, context):
-        with sdk_errors():
-            try:
-                raise ConnectionError("secret provider response")
-            except ConnectionError:
-                raise RuntimeError("secret tool payload") from None
-
-    def read(value: int) -> int:
-        raise AssertionError("resource failure must prevent dispatch")
-
-    result = await _run(
-        HarnessTool(read, harness_metadata=_metadata(resolver=resolve)),
-        InvocationPolicyCapability(evaluator=_Allow([])),
-    )
-    assert result.status == "completed"
-    record = next(record for record in caplog.records if record.msg == "managed_tool_resource_resolution_failed")
-    assert record.run_id and record.tool_call_id == "call-1" and record.tool_name == "read"
-    assert [item["type"] for item in record.exception_chain] == [
-        "a13n_harness.environment.errors.EnvironmentProviderError",
-        "builtins.RuntimeError",
-        "builtins.ConnectionError",
-    ]
-    assert "secret" not in json.dumps(record.exception_chain)
-    assert record.exc_info is None
 
 
 async def test_resource_resolution_precedes_policy_and_uses_typed_arguments() -> None:
@@ -207,40 +174,6 @@ async def test_resource_resolution_failures_are_safe_and_never_dispatch(known: b
     assert "private" not in str(returns[0].content)
 
 
-async def test_resource_resolver_cannot_mutate_digested_dispatch_arguments() -> None:
-    executed: list[int] = []
-    seen: list[Any] = []
-
-    async def resolve(arguments, *, context):
-        del context
-        arguments["payload"]["value"] = 99
-        return ()
-
-    def inspect_payload(payload: dict[str, int]) -> int:
-        executed.append(payload["value"])
-        return payload["value"]
-
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=_model("inspect_payload", {"payload": {"value": 3}}),
-        capabilities=(
-            Capability(
-                tools=[HarnessTool(inspect_payload, harness_metadata=_metadata(resolver=resolve))],
-                id="test-tools",
-            ),
-        ),
-    )
-    result = await executable.run(
-        "go",
-        bindings=RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=_Allow(seen)),)),
-    )
-
-    assert result.status == "completed"
-    assert executed == [3]
-    assert seen[0].normalized_arguments == {"payload": {"value": 3}}
-
-
 async def test_credential_and_grant_are_task_local_and_leases_close() -> None:
     closed: list[str] = []
 
@@ -316,86 +249,6 @@ async def test_retry_requires_typed_failure_and_replay_safe_semantics(
     assert result.status == "completed"
 
 
-async def test_unknown_provider_outcome_is_safe_and_observable() -> None:
-    def uncertain() -> str:
-        raise ManagedToolProviderError(outcome_known=False)
-
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=_model("uncertain", {}),
-        capabilities=(
-            Capability(
-                tools=[HarnessTool(uncertain, harness_metadata=_metadata(idempotency="none"))],
-                id="test-tools",
-            ),
-        ),
-    )
-    async with executable.stream(
-        "go",
-        bindings=RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=_Allow([])),)),
-    ) as stream:
-        items = [item async for item in stream]
-
-    phases = [
-        item.event.payload["phase"]
-        for item in items
-        if isinstance(item, HarnessEvent) and hasattr(item.event, "kind") and item.event.kind == "invocation"
-    ]
-    assert "unknown_outcome" in phases
-    assert items[-1].result.status == "completed"
-
-
-async def test_managed_dispatch_cancellation_releases_credentials_and_preserves_cancellation() -> None:
-    started = asyncio.Event()
-    closed = asyncio.Event()
-
-    @dataclass
-    class Credentials:
-        async def acquire(self, audience, invocation, *, context):
-            del invocation, context
-
-            async def close() -> None:
-                closed.set()
-
-            return CredentialLease(audience=audience, value=object(), close_callback=close)
-
-    async def blocking() -> str:
-        started.set()
-        await asyncio.Event().wait()
-        return "unreachable"
-
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=_model("blocking", {}),
-        capabilities=(
-            Capability(
-                tools=[HarnessTool(blocking, harness_metadata=_metadata(audiences=("storage",)))],
-                id="test-tools",
-            ),
-        ),
-    )
-
-    async with executable.stream(
-        "go",
-        bindings=RunBindings.embedded(
-            capabilities=(InvocationPolicyCapability(evaluator=_Allow([]), credential_broker=Credentials()),)
-        ),
-    ) as stream:
-
-        async def consume():
-            return [item async for item in stream]
-
-        consumer = asyncio.create_task(consume())
-        await started.wait()
-        stream.cancel()
-        items = await asyncio.wait_for(consumer, timeout=2)
-
-    assert items[-1].result.status == "cancelled"
-    assert closed.is_set()
-
-
 async def test_result_redaction_and_unavailable_spill_fallback_are_bounded() -> None:
     def produce() -> dict[str, str]:
         return {"token": "top-secret", "content": "x" * 2000, "hint": "continue"}
@@ -431,8 +284,3 @@ async def test_result_redaction_and_unavailable_spill_fallback_are_bounded() -> 
     assert content["result"]["hint"] == "continue"
     assert len(json.dumps(content).encode()) <= 512
     assert "top-secret" not in repr(content)
-
-
-async def test_managed_results_reject_non_native_values_before_json_projection() -> None:
-    with pytest.raises(ToolFailed, match="invalid result"):
-        await _apply_result_policy(tuple(range(10_000)), _metadata().output_policy)

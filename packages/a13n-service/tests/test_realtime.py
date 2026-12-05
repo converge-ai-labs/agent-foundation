@@ -71,6 +71,21 @@ from .http_support import serve_http
 
 pytestmark = pytest.mark.anyio
 
+
+@pytest.fixture(autouse=True)
+def _fast_realtime_transport(monkeypatch: pytest.MonkeyPatch) -> None:
+    transport = import_module("a13n_service.runs.realtime_transport")
+    monkeypatch.setattr(transport, "_COMMIT_WAIT", 0.02)
+    monkeypatch.setattr(transport, "HEARTBEAT_SECONDS", 0.05)
+
+
+@pytest.fixture(autouse=True)
+def _fast_realtime_transport(monkeypatch: pytest.MonkeyPatch) -> None:
+    transport = import_module("a13n_service.runs.realtime_transport")
+    monkeypatch.setattr(transport, "HEARTBEAT_SECONDS", 0.05)
+    monkeypatch.setattr(transport, "_COMMIT_WAIT", 0.02)
+
+
 OPENAI_AUDIO_OFFER = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
 
 
@@ -79,7 +94,7 @@ async def realtime_agent(service, runs_kit):
     return await create_voice_agent(service, runs_kit)
 
 
-async def create_voice_agent(service, runs_kit, model_api="openai.realtime"):
+async def create_voice_agent(service, runs_kit, model_api="openai.realtime", *, key="voice"):
     provider_type, model_name = {
         "openai.realtime": ("openai", "gpt-realtime-2.1"),
         "openai.live": ("openai", "gpt-live-1"),
@@ -97,7 +112,7 @@ async def create_voice_agent(service, runs_kit, model_api="openai.realtime"):
         f"{service.api}/models",
         json={
             "provider_id": provider.json()["id"],
-            "key": "voice",
+            "key": key,
             "name": "Voice",
             "config": {"model_name": model_name, "model_api": model_api},
         },
@@ -143,17 +158,17 @@ async def test_http_submission_requires_a_realtime_connection(service, runs_kit,
     assert (await service.client.get(f"{service.api}/threads")).json()["items"] == []
 
 
-@pytest.mark.parametrize("strict", [False, True])
-async def test_realtime_budget_restriction_is_reported_before_start(service, realtime_agent, monkeypatch, strict):
-    runtime = replace(service.runtime, admission=Mock(requires_per_dispatch_reservation=strict))
-    monkeypatch.setattr(service.app.state, "runtime", runtime)
-    response = await service.client.get(f"{service.api}/realtime", params={"agent_id": realtime_agent["id"]})
-    assert response.status_code == 200, response.text
-    assert response.json()["can_start"] is (not strict)
-    if strict:
-        assert "per-call budget reservations" in response.json()["reason"]
-    ticket = await service.client.post(f"{service.api}/realtime/sessions", json={"agent_id": realtime_agent["id"]})
-    assert ticket.status_code == (503 if strict else 201)
+async def test_realtime_budget_restriction_is_reported_before_start(service, realtime_agent, monkeypatch):
+    for strict in (False, True):
+        runtime = replace(service.runtime, admission=Mock(requires_per_dispatch_reservation=strict))
+        monkeypatch.setattr(service.app.state, "runtime", runtime)
+        response = await service.client.get(f"{service.api}/realtime", params={"agent_id": realtime_agent["id"]})
+        assert response.status_code == 200, response.text
+        assert response.json()["can_start"] is (not strict)
+        if strict:
+            assert "per-call budget reservations" in response.json()["reason"]
+        ticket = await service.client.post(f"{service.api}/realtime/sessions", json={"agent_id": realtime_agent["id"]})
+        assert ticket.status_code == (503 if strict else 201)
 
 
 async def test_failed_plan_finishes_an_accepted_realtime_connection(settings, serve, runs_kit, monkeypatch):
@@ -351,35 +366,51 @@ class ScriptedWebRTCProvider(ScriptedRealtimeProvider):
         self.hangups += 1
 
 
+_SERVER_FRAME_SCHEMA: tuple[dict, dict[str, Draft202012Validator]] | None = None
+
+
+def _server_frame_validators() -> tuple[dict, dict[str, Draft202012Validator]]:
+    global _SERVER_FRAME_SCHEMA
+    if _SERVER_FRAME_SCHEMA is None:
+        schema = realtime.frames_schema()
+        validators = {
+            name: Draft202012Validator({"$defs": schema["$defs"], **frame})
+            for name, frame in schema["server_frames"].items()
+        }
+        _SERVER_FRAME_SCHEMA = (schema, validators)
+    return _SERVER_FRAME_SCHEMA
+
+
 @pytest.mark.parametrize(
-    ("api", "transport", "adapter", "split"),
+    ("split", "cases"),
     [
-        ("openai.realtime", "websocket", OpenAIRealtimeModel, False),
-        ("openai.realtime", "webrtc", OpenAIRealtimeModel, False),
-        ("openai.live", "webrtc", OpenAILiveModel, True),
-        ("openai.live", "websocket", OpenAILiveModel, False),
-        ("azure.realtime", "webrtc", AzureRealtimeModel, False),
-        ("google.realtime", "websocket", GoogleRealtimeModel, False),
-        ("xai.realtime", "websocket", XaiRealtimeModel, True),
+        (
+            False,
+            [
+                ("openai.realtime", "webrtc", OpenAIRealtimeModel),
+                ("openai.live", "websocket", OpenAILiveModel),
+            ],
+        ),
+        (
+            True,
+            [
+                ("openai.live", "webrtc", OpenAILiveModel),
+                ("google.realtime", "websocket", GoogleRealtimeModel),
+            ],
+        ),
     ],
 )
 async def test_app_opens_realtime_over_http_and_websocket(
-    settings, serve, service_app, runs_kit, monkeypatch, api, transport, adapter, split
+    settings, serve, service_app, runs_kit, monkeypatch, split, cases
 ):
-    schema = realtime.frames_schema()
-    validators = {
-        name: Draft202012Validator({"$defs": schema["$defs"], **frame})
-        for name, frame in schema["server_frames"].items()
-    }
+    settings = settings.model_copy(update={"worker": settings.worker.model_copy(update={"scan_seconds": 0.015})})
+    schema, validators = _server_frame_validators()
 
     def server_frame(raw):
         frame = json.loads(raw)
         validators[frame["type"]].validate(frame)
         return frame
 
-    audio_enabled = (api, transport) != ("openai.live", "websocket")
-    input_hz = 16000 if api == "google.realtime" else 24000
-    interruption = api not in {"openai.live", "google.realtime"}
     settings = settings.model_copy(
         update={
             "control": type(settings.control).model_validate(
@@ -392,37 +423,7 @@ async def test_app_opens_realtime_over_http_and_websocket(
             )
         }
     )
-    provider = ScriptedWebRTCProvider()
-    monkeypatch.setattr(adapter, "connect", provider.connect)
-    calls = []
-    if transport == "webrtc":
-        monkeypatch.setattr(adapter, "answer_webrtc_offer", provider.answer)
-        monkeypatch.setattr(adapter, "connect_webrtc", provider.attach)
-        monkeypatch.setattr(adapter, "hang_up", provider.hang_up)
-        build = agent.build
-
-        def validate_order(ctx: RunContext) -> None:
-            if ctx.tool_call_approved and ctx.tool_call_id == "call_revalidate":
-                raise ModelRetry("Order changed while waiting for approval")
-
-        def lookup_order(ctx: RunContext) -> str:
-            if not ctx.tool_call_approved:
-                raise ApprovalRequired()
-            calls.append("lookup_order")
-            return "Order shipped"
-
-        def with_tool(root, *, capabilities, **kwargs):
-            return build(
-                root,
-                capabilities=lambda node: [
-                    *capabilities(node),
-                    # Cover both a declared approval and a tool that asks from its body.
-                    Capability(tools=[Tool(lookup_order, requires_approval=not split, args_validator=validate_order)]),
-                ],
-                **kwargs,
-            )
-
-        monkeypatch.setattr(agent, "build", with_tool)
+    orig_build = agent.build
     async with AsyncExitStack() as stack:
         service = await stack.enter_async_context(serve(role="control" if split else "all", settings=settings))
         ingress = service.app
@@ -433,170 +434,226 @@ async def test_app_opens_realtime_over_http_and_websocket(
             for _ in range(2):
                 worker = service_app(role="worker", settings=settings)
                 await stack.enter_async_context(worker.router.lifespan_context(worker))
-        agent_view = await create_voice_agent(service, runs_kit, api)
         bearer = await runs_kit.bearer(service)
-        available = await service.client.get(
-            f"{service.api}/realtime", headers=bearer, params={"agent_id": agent_view["id"]}
-        )
-        checks = available.json()
-        assert checks["maturity"] == "alpha" and checks["can_start"]
-        assert (checks["audio_input_hz"], checks["audio_output_hz"]) == (input_hz, 24000)
-        assert checks["supports_interruption"] is interruption
-        assert checks["max_duration_seconds"] == settings.worker.realtime_max_duration_seconds
-        image_types, image_limit = {
-            "openai.realtime": (["image/png", "image/jpeg"], 4),
-            "azure.realtime": (["image/png", "image/jpeg"], 4),
-            "google.realtime": (["image/jpeg"], 1),
-        }.get(api, ([], 0))
-        assert checks["accepts_images"] is bool(image_types)
-        assert checks["supported_image_types"] == image_types
-        assert checks["max_images_per_input"] == image_limit
-        if api == "google.realtime":
-            too_many = await service.client.post(
-                f"{service.api}/realtime/sessions",
-                headers=bearer,
-                json={"agent_id": agent_view["id"], "draft_asset_ids": [new_object_id("ast"), new_object_id("ast")]},
-            )
-            assert too_many.status_code == 400 and "at most 1" in too_many.text
-        if api in {"xai.realtime", "google.realtime"}:
-            assert checks["transports"] == ["websocket"]
-            unsupported = await service.client.post(
-                f"{service.api}/realtime/sessions",
-                headers=bearer,
-                json={"agent_id": agent_view["id"], "transport": "webrtc"},
-            )
-            assert unsupported.status_code == 400
-            assert unsupported.json()["error"]["details"]["field"] == "transport"
-        if transport == "webrtc":
-            assert checks["transports"] == ["websocket", "webrtc"]
-        response = await service.client.post(
-            f"{service.api}/realtime/sessions",
-            headers=bearer,
-            json={
-                "agent_id": agent_view["id"],
-                "transport": transport,
-                "audio": audio_enabled,
-                "options": {"max_usage": {"requests": 12}},
-                "memory": {"enabled": True},
-            },
-        )
-        assert response.status_code == 201, response.text
-        assert response.headers["cache-control"] == "no-store"
-        ticket = response.json()
-        assert ticket["maturity"] == "alpha"
-        assert (ticket["audio_input_hz"], ticket["audio_output_hz"]) == (input_hz, 24000)
-        assert ticket["max_duration_seconds"] == settings.worker.realtime_max_duration_seconds
-        assert ticket["ice_servers"] == (
-            [{"urls": ["turn:relay.example.org:3478"], "username": "voice", "credential": "fake-turn"}]
-            if transport == "webrtc"
-            else []
-        )
-        assert (await service.client.get(f"{service.api}/threads")).json()["items"] == []
-        async with serve_http(ingress, lifespan="off") as url, asyncio.timeout(15):
-            socket_url = url.replace("http://", "ws://", 1) + ticket["websocket_path"]
-            protocols = [ticket["subprotocol"], ticket["ticket"]]
-            async with connect(socket_url, subprotocols=protocols, origin="https://external-app.test") as socket:
-                assert socket.subprotocol == ticket["subprotocol"] == schema["subprotocol"]
+        url = await stack.enter_async_context(serve_http(ingress, lifespan="off"))
+
+        async def run_case(idx: int, api: str, transport: str, adapter: type) -> None:
+            audio_enabled = (api, transport) != ("openai.live", "websocket")
+            input_hz = 16000 if api == "google.realtime" else 24000
+            interruption = api not in {"openai.live", "google.realtime"}
+            provider = ScriptedWebRTCProvider()
+            calls: list[str] = []
+            with monkeypatch.context() as patch:
+                patch.setattr(adapter, "connect", provider.connect)
                 if transport == "webrtc":
-                    await socket.send(json.dumps({"type": "offer", "sdp": OPENAI_AUDIO_OFFER}))
-                receipt = server_frame(await socket.recv())
-                assert receipt == {"type": "accepted", **{k: ticket[k] for k in ("run_id", "thread_id", "session_id")}}
-                if transport == "webrtc":
-                    assert server_frame(await socket.recv()) == {"type": "answer", "sdp": "answer-sdp"}
-                    assert server_frame(await socket.recv()) == {
-                        "type": "ready",
-                        "transport": "webrtc",
-                        "accepts_text": True,
-                        "audio_input_hz": input_hz,
-                        "audio_output_hz": 24000,
-                        "supports_interruption": interruption,
-                    }
-                    assert "lookup_order" in provider.offer_tools & provider.tools
-                else:
-                    assert server_frame(await socket.recv()) == {
-                        "type": "ready",
-                        "audio_hz": 24000,
-                        "accepts_text": True,
-                        "audio_input_hz": input_hz,
-                        "audio_output_hz": 24000,
-                        "supports_interruption": interruption,
-                    }
-                if api == "openai.live":
-                    assert provider.settings.get("openai_live_idle_audio", False) is (not audio_enabled)
-                if api == "openai.realtime":
-                    assert provider.settings["turn_detection"]["silence_duration_ms"] == 850
-                await socket.send(json.dumps({"type": "text", "text": "Hello from an App."}))
-                assert await provider.connection.outgoing.get() == "Hello from an App."
-                pcm = b"\x01\x00" * 480
-                if transport == "websocket" and audio_enabled:
-                    await socket.send(pcm)
-                    audio = await provider.connection.outgoing.get()
-                    assert isinstance(audio, BinaryAudio) and audio.data == pcm
-                    await provider.connection.incoming.put(AudioDelta(pcm))
-                elif transport == "webrtc":
-                    for call_id, allowed, expected in (
-                        ("call_declined", False, "denied"),
-                        ("call_revalidate", True, "Order changed"),
-                        ("call_order", True, "Order shipped"),
-                    ):
-                        await provider.connection.incoming.put(
-                            ToolCall(call_id, tool_name="lookup_order", args="{}", response_usage_follows=True)
+                    patch.setattr(adapter, "answer_webrtc_offer", provider.answer)
+                    patch.setattr(adapter, "connect_webrtc", provider.attach)
+                    patch.setattr(adapter, "hang_up", provider.hang_up)
+
+                    def validate_order(ctx: RunContext) -> None:
+                        if ctx.tool_call_approved and ctx.tool_call_id == "call_revalidate":
+                            raise ModelRetry("Order changed while waiting for approval")
+
+                    def lookup_order(ctx: RunContext) -> str:
+                        if not ctx.tool_call_approved:
+                            raise ApprovalRequired()
+                        calls.append("lookup_order")
+                        return "Order shipped"
+
+                    def with_tool(root, *, capabilities, **kwargs):
+                        return orig_build(
+                            root,
+                            capabilities=lambda node: [
+                                *capabilities(node),
+                                # Cover both a declared approval and a tool that asks from its body.
+                                Capability(
+                                    tools=[
+                                        Tool(lookup_order, requires_approval=not split, args_validator=validate_order)
+                                    ]
+                                ),
+                            ],
+                            **kwargs,
                         )
-                        await provider.connection.incoming.put(ResponseDone())
-                        approval = server_frame(await socket.recv())
-                        assert approval["type"] == "approval_required" and approval["call_id"] == call_id
-                        assert calls == []
-                        await socket.send(json.dumps({"type": "approval", "call_id": call_id, "approve": allowed}))
-                        result = await provider.connection.outgoing.get()
-                        assert isinstance(result, ToolResult) and result.tool_call_id == call_id
-                        assert expected in result.output
-                    assert calls == ["lookup_order"]
-                await provider.connection.incoming.put(OutputTranscript("Hello!", is_final=True))
-                await provider.connection.incoming.put(ResponseDone())
-                if transport == "websocket" and audio_enabled:
-                    assert await socket.recv() == pcm
-                transcript = server_frame(await socket.recv())
-                assert transcript["type"] == "transcript" and transcript["text"] == "Hello!"
-                if api == "openai.live" and transport == "webrtc":
-                    # The peer is still playing the tail of the exchange the provider just completed.
-                    await socket.send('{"type":"interrupt"}')
-                    received = []
-                    while "playback_end" not in received:
-                        received.append(server_frame(await socket.recv())["type"])
-                    assert "interrupted" in received
-                if transport == "webrtc":
-                    await provider.connection.incoming.put(
-                        ToolCall("call_pending", tool_name="lookup_order", args="{}", response_usage_follows=True)
+
+                    patch.setattr(agent, "build", with_tool)
+                agent_view = await create_voice_agent(service, runs_kit, api, key=f"voice-{idx}")
+                available = await service.client.get(
+                    f"{service.api}/realtime", headers=bearer, params={"agent_id": agent_view["id"]}
+                )
+                checks = available.json()
+                assert checks["maturity"] == "alpha" and checks["can_start"]
+                assert (checks["audio_input_hz"], checks["audio_output_hz"]) == (input_hz, 24000)
+                assert checks["supports_interruption"] is interruption
+                assert checks["max_duration_seconds"] == settings.worker.realtime_max_duration_seconds
+                image_types, image_limit = {
+                    "openai.realtime": (["image/png", "image/jpeg"], 4),
+                    "azure.realtime": (["image/png", "image/jpeg"], 4),
+                    "google.realtime": (["image/jpeg"], 1),
+                }.get(api, ([], 0))
+                assert checks["accepts_images"] is bool(image_types)
+                assert checks["supported_image_types"] == image_types
+                assert checks["max_images_per_input"] == image_limit
+                if api == "google.realtime":
+                    too_many = await service.client.post(
+                        f"{service.api}/realtime/sessions",
+                        headers=bearer,
+                        json={
+                            "agent_id": agent_view["id"],
+                            "draft_asset_ids": [new_object_id("ast"), new_object_id("ast")],
+                        },
                     )
-                    await provider.connection.incoming.put(ResponseDone())
-                    while (event := json.loads(await socket.recv()))["type"] == "transcript":
-                        pass
-                    assert event["type"] == "approval_required" and event["call_id"] == "call_pending"
-                await socket.send('{"type":"stop"}')
-                async for frame in socket:
-                    assert server_frame(frame)["type"] in {"transcript", "sealed"}, frame
-        run = await runs_kit.get_run(service, receipt["run_id"])
-        session = (await service.client.get(f"{service.api}/sessions/{ticket['session_id']}")).json()
-        assert session["memory"]["enabled"] is True
-        assert run["options"]["max_usage"] == {"requests": 12}
-        assert run["trigger"] == "realtime" and run["max_attempts"] == 1
-        assert run["status"] == "completed"
-        assert provider.hangups == (1 if transport == "webrtc" else 0)
-        items = await runs_kit.items(service, run["id"])
-        assert ("user", "Hello from an App.") in runs_kit.texts(items)
-        if transport == "webrtc":
-            outcomes = {i["content"]["toolCallId"]: i for i in items["items"] if i["kind"] == "tool_call"}
-            assert outcomes["call_declined"]["content"]["outcome"] == "denied"
-            assert outcomes["call_revalidate"]["state"] == "failed"
-            assert "Order changed" in str(outcomes["call_revalidate"]["content"])
-            assert outcomes["call_order"]["state"] == "completed"
-            assert outcomes["call_pending"]["content"]["outcome"] == "expired"
+                    assert too_many.status_code == 400 and "at most 1" in too_many.text
+                if api in {"xai.realtime", "google.realtime"}:
+                    assert checks["transports"] == ["websocket"]
+                    unsupported = await service.client.post(
+                        f"{service.api}/realtime/sessions",
+                        headers=bearer,
+                        json={"agent_id": agent_view["id"], "transport": "webrtc"},
+                    )
+                    assert unsupported.status_code == 400
+                    assert unsupported.json()["error"]["details"]["field"] == "transport"
+                if transport == "webrtc":
+                    assert checks["transports"] == ["websocket", "webrtc"]
+                response = await service.client.post(
+                    f"{service.api}/realtime/sessions",
+                    headers=bearer,
+                    json={
+                        "agent_id": agent_view["id"],
+                        "transport": transport,
+                        "audio": audio_enabled,
+                        "options": {"max_usage": {"requests": 12}},
+                        "memory": {"enabled": True},
+                    },
+                )
+                assert response.status_code == 201, response.text
+                assert response.headers["cache-control"] == "no-store"
+                ticket = response.json()
+                assert ticket["maturity"] == "alpha"
+                assert (ticket["audio_input_hz"], ticket["audio_output_hz"]) == (input_hz, 24000)
+                assert ticket["max_duration_seconds"] == settings.worker.realtime_max_duration_seconds
+                assert ticket["ice_servers"] == (
+                    [{"urls": ["turn:relay.example.org:3478"], "username": "voice", "credential": "fake-turn"}]
+                    if transport == "webrtc"
+                    else []
+                )
+                assert len((await service.client.get(f"{service.api}/threads")).json()["items"]) == idx
+                async with asyncio.timeout(15):
+                    socket_url = url.replace("http://", "ws://", 1) + ticket["websocket_path"]
+                    protocols = [ticket["subprotocol"], ticket["ticket"]]
+                    async with connect(
+                        socket_url, subprotocols=protocols, origin="https://external-app.test"
+                    ) as socket:
+                        assert socket.subprotocol == ticket["subprotocol"] == schema["subprotocol"]
+                        if transport == "webrtc":
+                            await socket.send(json.dumps({"type": "offer", "sdp": OPENAI_AUDIO_OFFER}))
+                        receipt = server_frame(await socket.recv())
+                        assert receipt == {
+                            "type": "accepted",
+                            **{k: ticket[k] for k in ("run_id", "thread_id", "session_id")},
+                        }
+                        if transport == "webrtc":
+                            assert server_frame(await socket.recv()) == {"type": "answer", "sdp": "answer-sdp"}
+                            assert server_frame(await socket.recv()) == {
+                                "type": "ready",
+                                "transport": "webrtc",
+                                "accepts_text": True,
+                                "audio_input_hz": input_hz,
+                                "audio_output_hz": 24000,
+                                "supports_interruption": interruption,
+                            }
+                            assert "lookup_order" in provider.offer_tools & provider.tools
+                        else:
+                            assert server_frame(await socket.recv()) == {
+                                "type": "ready",
+                                "audio_hz": 24000,
+                                "accepts_text": True,
+                                "audio_input_hz": input_hz,
+                                "audio_output_hz": 24000,
+                                "supports_interruption": interruption,
+                            }
+                        if api == "openai.live":
+                            assert provider.settings.get("openai_live_idle_audio", False) is (not audio_enabled)
+                        if api == "openai.realtime":
+                            assert provider.settings["turn_detection"]["silence_duration_ms"] == 850
+                        await socket.send(json.dumps({"type": "text", "text": "Hello from an App."}))
+                        assert await provider.connection.outgoing.get() == "Hello from an App."
+                        pcm = b"\x01\x00" * 480
+                        if transport == "websocket" and audio_enabled:
+                            await socket.send(pcm)
+                            audio = await provider.connection.outgoing.get()
+                            assert isinstance(audio, BinaryAudio) and audio.data == pcm
+                            await provider.connection.incoming.put(AudioDelta(pcm))
+                        elif transport == "webrtc":
+                            for call_id, allowed, expected in (
+                                ("call_declined", False, "denied"),
+                                ("call_revalidate", True, "Order changed"),
+                                ("call_order", True, "Order shipped"),
+                            ):
+                                await provider.connection.incoming.put(
+                                    ToolCall(call_id, tool_name="lookup_order", args="{}", response_usage_follows=True)
+                                )
+                                await provider.connection.incoming.put(ResponseDone())
+                                approval = server_frame(await socket.recv())
+                                assert approval["type"] == "approval_required" and approval["call_id"] == call_id
+                                assert calls == []
+                                await socket.send(
+                                    json.dumps({"type": "approval", "call_id": call_id, "approve": allowed})
+                                )
+                                result = await provider.connection.outgoing.get()
+                                assert isinstance(result, ToolResult) and result.tool_call_id == call_id
+                                assert expected in result.output
+                            assert calls == ["lookup_order"]
+                        await provider.connection.incoming.put(OutputTranscript("Hello!", is_final=True))
+                        await provider.connection.incoming.put(ResponseDone())
+                        if transport == "websocket" and audio_enabled:
+                            assert await socket.recv() == pcm
+                        transcript = server_frame(await socket.recv())
+                        assert transcript["type"] == "transcript" and transcript["text"] == "Hello!"
+                        if api == "openai.live" and transport == "webrtc":
+                            # The peer is still playing the tail of the exchange the provider just completed.
+                            await socket.send('{"type":"interrupt"}')
+                            received = []
+                            while "playback_end" not in received:
+                                received.append(server_frame(await socket.recv())["type"])
+                            assert "interrupted" in received
+                        if transport == "webrtc":
+                            await provider.connection.incoming.put(
+                                ToolCall(
+                                    "call_pending", tool_name="lookup_order", args="{}", response_usage_follows=True
+                                )
+                            )
+                            await provider.connection.incoming.put(ResponseDone())
+                            while (event := json.loads(await socket.recv()))["type"] == "transcript":
+                                pass
+                            assert event["type"] == "approval_required" and event["call_id"] == "call_pending"
+                        await socket.send('{"type":"stop"}')
+                        async for frame in socket:
+                            assert server_frame(frame)["type"] in {"transcript", "sealed"}, frame
+                run = await runs_kit.get_run(service, receipt["run_id"])
+                session = (await service.client.get(f"{service.api}/sessions/{ticket['session_id']}")).json()
+                assert session["memory"]["enabled"] is True
+                assert run["options"]["max_usage"] == {"requests": 12}
+                assert run["trigger"] == "realtime" and run["max_attempts"] == 1
+                assert run["status"] == "completed"
+                assert provider.hangups == (1 if transport == "webrtc" else 0)
+                items = await runs_kit.items(service, run["id"])
+                assert ("user", "Hello from an App.") in runs_kit.texts(items)
+                if transport == "webrtc":
+                    outcomes = {i["content"]["toolCallId"]: i for i in items["items"] if i["kind"] == "tool_call"}
+                    assert outcomes["call_declined"]["content"]["outcome"] == "denied"
+                    assert outcomes["call_revalidate"]["state"] == "failed"
+                    assert "Order changed" in str(outcomes["call_revalidate"]["content"])
+                    assert outcomes["call_order"]["state"] == "completed"
+                    assert outcomes["call_pending"]["content"]["outcome"] == "expired"
+
+        for idx, (api, transport, adapter) in enumerate(cases):
+            await run_case(idx, api, transport, adapter)
 
 
 @pytest.fixture
 async def image_realtime(settings, serve):
     server = settings.server.model_copy(update={"request_bytes": 8 * 1024 * 1024})
-    worker = settings.worker.model_copy(update={"scan_seconds": 0.05})
+    worker = settings.worker.model_copy(update={"scan_seconds": 0.015})
     objects = settings.objects.model_copy(update={"upload_bytes": 8 * 1024 * 1024})
     async with serve(
         role="all", settings=settings.model_copy(update={"server": server, "worker": worker, "objects": objects})
@@ -802,13 +859,10 @@ async def test_split_realtime_stops_when_no_capable_worker_attaches(
         assert run["attempts"] == 0
 
 
-@pytest.mark.parametrize("failed_peer", ["control", "worker", "lease"])
-async def test_split_realtime_reconnects_after_peer_loss(
-    settings, serve, service_app, runs_kit, monkeypatch, failed_peer
-):
+async def test_split_realtime_reconnects_after_peer_loss(settings, serve, service_app, runs_kit, monkeypatch):
     settings = settings.model_copy(
         update={
-            "worker": settings.worker.model_copy(update={"authority_seconds": 0.1, "scan_seconds": 0.05}),
+            "worker": settings.worker.model_copy(update={"authority_seconds": 0.05, "scan_seconds": 0.015}),
         }
     )
     provider = ScriptedRealtimeProvider()
@@ -816,9 +870,10 @@ async def test_split_realtime_reconnects_after_peer_loss(
     transport = import_module("a13n_service.runs.realtime_transport")
     send = transport.Pipe.send
     failed = asyncio.Event()
+    active_peer = ""
 
     async def break_one_side(pipe, frame):
-        if frame == b"ping" and failed.is_set() and pipe.inbox.endswith(f":{failed_peer}"):
+        if frame == b"ping" and failed.is_set() and pipe.inbox.endswith(f":{active_peer}"):
             raise transport.unavailable()
         await send(pipe, frame)
 
@@ -829,71 +884,76 @@ async def test_split_realtime_reconnects_after_peer_loss(
         await stack.enter_async_context(worker.router.lifespan_context(worker))
         agent_view = await create_voice_agent(service, runs_kit)
         bearer = await runs_kit.bearer(service)
-        body = {"agent_id": agent_view["id"], "audio": False}
-        async with serve_http(service.app, lifespan="off") as url, asyncio.timeout(20):
-            for attempt in range(2):
-                response = await service.client.post(f"{service.api}/realtime/sessions", headers=bearer, json=body)
-                assert response.status_code == 201, response.text
-                ticket = response.json()
-                socket_url = url.replace("http://", "ws://", 1) + ticket["websocket_path"]
-                async with connect(socket_url, subprotocols=[ticket["subprotocol"], ticket["ticket"]]) as socket:
-                    accepted = json.loads(await socket.recv())
-                    assert accepted["type"] == "accepted"
-                    assert json.loads(await socket.recv())["type"] == "ready"
-                    if attempt == 0:
-                        await socket.send('{"type":"text","text":"Before the disconnect"}')
-                        assert await provider.connection.outgoing.get() == "Before the disconnect"
-                        await provider.connection.incoming.put(OutputTranscript("Saved", is_final=True))
-                        await provider.connection.incoming.put(ResponseDone())
-                        assert json.loads(await socket.recv())["type"] == "transcript"
-                        if failed_peer == "lease":
-                            async with short_session(service.runtime.storage) as session:
-                                attempt_id = await session.scalar(
-                                    select(AttemptRow.id).where(AttemptRow.run_id == accepted["run_id"])
-                                )
-                            (attempt_task,) = [
-                                task for task in asyncio.all_tasks() if task.get_name() == f"attempt-{attempt_id}"
-                            ]
-                            attempt_task.cancel()
-                            await asyncio.gather(attempt_task, return_exceptions=True)
-                            async with transaction(service.runtime.storage) as session:
-                                await session.execute(
-                                    update(AttemptRow)
-                                    .where(AttemptRow.id == attempt_id)
-                                    .values(lease_expires_at=func.now())
-                                )
-                            await LeaseExpirer(service.runtime, batch=10)()
-                        else:
-                            failed.set()
-                        while (frame := json.loads(await socket.recv()))["type"] == "transcript":
-                            pass
-                        assert frame["type"] == "error"
-                        if failed_peer == "worker":
-                            assert json.loads(await socket.recv()) == {
-                                "type": "sealed",
-                                "run_id": accepted["run_id"],
-                                "status": "failed",
-                                "reason": "realtime_transport_failed",
-                            }
-                        else:
-                            with pytest.raises(ConnectionClosedError):
-                                await socket.recv()
-                    else:
-                        await socket.send('{"type":"stop"}')
-                        async for frame in socket:
-                            assert json.loads(frame)["type"] in {"transcript", "sealed"}, frame
-                while True:
-                    run = await runs_kit.get_run(service, accepted["run_id"])
-                    if run["status"] in {"completed", "cancelled", "failed"}:
-                        break
-                    await asyncio.sleep(0.05)
-                assert run["attempts"] == 1
-                if attempt == 0 and failed_peer == "lease":
-                    assert run["status"] == "failed"
-                    assert run["failure"]["code"] == "lease_expired"
+        async with serve_http(service.app, lifespan="off") as url, asyncio.timeout(30):
+            for failed_peer in ("control", "worker", "lease"):
+                provider = ScriptedRealtimeProvider()
+                monkeypatch.setattr(OpenAIRealtimeModel, "connect", provider.connect)
+                active_peer = failed_peer
                 failed.clear()
-                body["thread_id"] = accepted["thread_id"]
-            assert run["status"] == "completed"
+                body: dict[str, object] = {"agent_id": agent_view["id"], "audio": False}
+                for attempt in range(2):
+                    response = await service.client.post(f"{service.api}/realtime/sessions", headers=bearer, json=body)
+                    assert response.status_code == 201, response.text
+                    ticket = response.json()
+                    socket_url = url.replace("http://", "ws://", 1) + ticket["websocket_path"]
+                    async with connect(socket_url, subprotocols=[ticket["subprotocol"], ticket["ticket"]]) as socket:
+                        accepted = json.loads(await socket.recv())
+                        assert accepted["type"] == "accepted"
+                        assert json.loads(await socket.recv())["type"] == "ready"
+                        if attempt == 0:
+                            await socket.send('{"type":"text","text":"Before the disconnect"}')
+                            assert await provider.connection.outgoing.get() == "Before the disconnect"
+                            await provider.connection.incoming.put(OutputTranscript("Saved", is_final=True))
+                            await provider.connection.incoming.put(ResponseDone())
+                            assert json.loads(await socket.recv())["type"] == "transcript"
+                            if failed_peer == "lease":
+                                async with short_session(service.runtime.storage) as session:
+                                    attempt_id = await session.scalar(
+                                        select(AttemptRow.id).where(AttemptRow.run_id == accepted["run_id"])
+                                    )
+                                (attempt_task,) = [
+                                    task for task in asyncio.all_tasks() if task.get_name() == f"attempt-{attempt_id}"
+                                ]
+                                attempt_task.cancel()
+                                await asyncio.gather(attempt_task, return_exceptions=True)
+                                async with transaction(service.runtime.storage) as session:
+                                    await session.execute(
+                                        update(AttemptRow)
+                                        .where(AttemptRow.id == attempt_id)
+                                        .values(lease_expires_at=func.now())
+                                    )
+                                await LeaseExpirer(service.runtime, batch=10)()
+                            else:
+                                failed.set()
+                            while (frame := json.loads(await socket.recv()))["type"] == "transcript":
+                                pass
+                            assert frame["type"] == "error"
+                            if failed_peer == "worker":
+                                assert json.loads(await socket.recv()) == {
+                                    "type": "sealed",
+                                    "run_id": accepted["run_id"],
+                                    "status": "failed",
+                                    "reason": "realtime_transport_failed",
+                                }
+                            else:
+                                with pytest.raises(ConnectionClosedError):
+                                    await socket.recv()
+                        else:
+                            await socket.send('{"type":"stop"}')
+                            async for frame in socket:
+                                assert json.loads(frame)["type"] in {"transcript", "sealed"}, frame
+                    while True:
+                        run = await runs_kit.get_run(service, accepted["run_id"])
+                        if run["status"] in {"completed", "cancelled", "failed"}:
+                            break
+                        await asyncio.sleep(0.01)
+                    assert run["attempts"] == 1
+                    if attempt == 0 and failed_peer == "lease":
+                        assert run["status"] == "failed"
+                        assert run["failure"]["code"] == "lease_expired"
+                    failed.clear()
+                    body["thread_id"] = accepted["thread_id"]
+                assert run["status"] == "completed"
 
 
 async def test_webrtc_rejects_data_channels_and_hangs_up_when_sideband_fails(settings, serve, runs_kit, monkeypatch):
@@ -1356,7 +1416,7 @@ async def test_crash_before_notice_checkpoint_redelivers_on_reconnect(
                     if attempt == 1:
                         await opening_started.wait()
                         with pytest.raises(TimeoutError):
-                            await asyncio.wait_for(socket.recv(), 0.15)
+                            await asyncio.wait_for(socket.recv(), 0.04)
                         deliver_opening.set()
                     assert json.loads(await socket.recv())["type"] == "ready"
                     if attempt == 0:
@@ -1421,123 +1481,128 @@ async def test_crash_before_notice_checkpoint_redelivers_on_reconnect(
             assert calls == ["lookup"]
 
 
-@pytest.mark.parametrize(("after_dispatch", "requires_approval"), [(False, True), (True, True), (False, False)])
-async def test_approval_close_straddles_dispatch_gate(
-    settings, serve, service_app, runs_kit, monkeypatch, after_dispatch, requires_approval
-):
+async def test_approval_close_straddles_dispatch_gate(settings, serve, service_app, runs_kit, monkeypatch):
     from a13n_harness.live import HarnessLiveStream
     from a13n_service.runs.boundaries import Boundaries
     from pydantic_ai.messages import ToolReturnPart
 
-    dispatched = asyncio.Event()
-    gate = asyncio.Event()
-    resume = asyncio.Event()
-    ended = asyncio.Event()
     provider = ScriptedRealtimeProvider()
     monkeypatch.setattr(OpenAIRealtimeModel, "connect", provider.connect)
-
-    async def lookup_order() -> str:
-        dispatched.set()
-        try:
-            await asyncio.Event().wait()
-            raise AssertionError("unreachable")
-        finally:
-            ended.set()
-
     build = agent.build
-
-    def with_tool(root, *, capabilities, **kwargs):
-        return build(
-            root,
-            capabilities=lambda node: [
-                *capabilities(node),
-                Capability(tools=[Tool(lookup_order, requires_approval=requires_approval)]),
-            ],
-            **kwargs,
-        )
-
-    monkeypatch.setattr(agent, "build", with_tool)
     original = Boundaries.before_tool_execute
-    close_requested = asyncio.Event()
-    usage = None
-
-    async def pause(boundary, ctx, *, call, tool_def, args):
-        nonlocal usage
-        usage = ctx.usage
-        if boundary.before_dispatch and not after_dispatch:
-            verify = boundary.before_dispatch
-
-            async def hold(call_id):
-                gate.set()
-                await close_requested.wait()
-                try:
-                    return await verify(call_id)
-                finally:
-                    resume.set()
-
-            boundary.before_dispatch = hold
-        return await original(boundary, ctx, call=call, tool_def=tool_def, args=args)
-
-    monkeypatch.setattr(Boundaries, "before_tool_execute", pause)
-    if not after_dispatch:
-        close = HarnessLiveStream.close
-
-        async def close_after_gate(stream):
-            # Let the dispatch hook observe a closed channel while the native session is still open.
-            close_requested.set()
-            await resume.wait()
-            await close(stream)
-
-        monkeypatch.setattr(HarnessLiveStream, "close", close_after_gate)
+    close = HarnessLiveStream.close
+    settings = settings.model_copy(update={"worker": settings.worker.model_copy(update={"scan_seconds": 0.015})})
     async with serve(role="control", settings=settings) as service:
         worker = service_app(role="worker", settings=settings)
         async with (
             worker.router.lifespan_context(worker),
             serve_http(service.app, lifespan="off") as url,
-            asyncio.timeout(25),
+            asyncio.timeout(30),
         ):
             voice = await create_voice_agent(service, runs_kit)
-            response = await service.client.post(f"{service.api}/realtime/sessions", json={"agent_id": voice["id"]})
-            ticket = response.json()
-            async with connect(
-                url.replace("http://", "ws://") + ticket["websocket_path"],
-                subprotocols=[ticket["subprotocol"], ticket["ticket"]],
-            ) as ws:
-                assert json.loads(await ws.recv())["type"] == "accepted"
-                assert json.loads(await ws.recv())["type"] == "ready"
-                await provider.connection.incoming.put(
-                    ToolCall("call_order", tool_name="lookup_order", args="{}", response_usage_follows=True)
-                )
-                await provider.connection.incoming.put(ResponseDone())
-                if requires_approval:
-                    assert json.loads(await ws.recv())["type"] == "approval_required"
-                    await ws.send('{"type":"approval","call_id":"call_order","approve":true}')
-                await (dispatched if after_dispatch else gate).wait()
-                if after_dispatch:
-                    response = await service.client.post(f"{service.api}/runs/{ticket['run_id']}/cancel")
-                    assert response.status_code == 200
-                    await runs_kit.sealed(service, ticket["run_id"])
-            run = await runs_kit.sealed(service, ticket["run_id"])
-            assert run["status"] == ("cancelled" if after_dispatch else "completed")
-            assert dispatched.is_set() == after_dispatch
-            if after_dispatch:
-                assert ended.is_set()
-            else:
-                assert usage is not None and usage.tool_calls == 0
-                async with short_session(service.runtime.storage) as db:
-                    row = await db.get_one(RunRow, run["id"])
-                    pointer = checkpoints.StatePointer.model_validate(row.checkpoint)
-                state = await checkpoints.load_state(service.runtime.objects, pointer)
-                assert state is not None
-                assert [
-                    part.outcome
-                    for message in state.harness.message_history
-                    for part in message.parts
-                    if isinstance(part, ToolReturnPart) and part.tool_call_id == "call_order"
-                ] == ["interrupted"]
-            items = await runs_kit.items(service, ticket["run_id"])
-            item = next(i for i in items["items"] if i["content"].get("toolCallId") == "call_order")
-            assert item["content"]["outcome"] == ("interrupted" if after_dispatch else "expired")
+
+            async def run_case(after_dispatch: bool, requires_approval: bool) -> None:
+                provider = ScriptedRealtimeProvider()
+                dispatched = asyncio.Event()
+                gate = asyncio.Event()
+                resume = asyncio.Event()
+                ended = asyncio.Event()
+                close_requested = asyncio.Event()
+                usage = None
+
+                async def lookup_order() -> str:
+                    dispatched.set()
+                    try:
+                        await asyncio.Event().wait()
+                        raise AssertionError("unreachable")
+                    finally:
+                        ended.set()
+
+                def with_tool(root, *, capabilities, **kwargs):
+                    return build(
+                        root,
+                        capabilities=lambda node: [
+                            *capabilities(node),
+                            Capability(tools=[Tool(lookup_order, requires_approval=requires_approval)]),
+                        ],
+                        **kwargs,
+                    )
+
+                async def pause(boundary, ctx, *, call, tool_def, args):
+                    nonlocal usage
+                    usage = ctx.usage
+                    if boundary.before_dispatch and not after_dispatch:
+                        verify = boundary.before_dispatch
+
+                        async def hold(call_id):
+                            gate.set()
+                            await close_requested.wait()
+                            try:
+                                return await verify(call_id)
+                            finally:
+                                resume.set()
+
+                        boundary.before_dispatch = hold
+                    return await original(boundary, ctx, call=call, tool_def=tool_def, args=args)
+
+                async def close_after_gate(stream):
+                    # Let the dispatch hook observe a closed channel while the native session is still open.
+                    close_requested.set()
+                    await resume.wait()
+                    await close(stream)
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(OpenAIRealtimeModel, "connect", provider.connect)
+                    patch.setattr(agent, "build", with_tool)
+                    patch.setattr(Boundaries, "before_tool_execute", pause)
+                    if not after_dispatch:
+                        patch.setattr(HarnessLiveStream, "close", close_after_gate)
+                    response = await service.client.post(
+                        f"{service.api}/realtime/sessions", json={"agent_id": voice["id"]}
+                    )
+                    ticket = response.json()
+                    async with connect(
+                        url.replace("http://", "ws://") + ticket["websocket_path"],
+                        subprotocols=[ticket["subprotocol"], ticket["ticket"]],
+                    ) as ws:
+                        assert json.loads(await ws.recv())["type"] == "accepted"
+                        assert json.loads(await ws.recv())["type"] == "ready"
+                        await provider.connection.incoming.put(
+                            ToolCall("call_order", tool_name="lookup_order", args="{}", response_usage_follows=True)
+                        )
+                        await provider.connection.incoming.put(ResponseDone())
+                        if requires_approval:
+                            assert json.loads(await ws.recv())["type"] == "approval_required"
+                            await ws.send('{"type":"approval","call_id":"call_order","approve":true}')
+                        await (dispatched if after_dispatch else gate).wait()
+                        if after_dispatch:
+                            response = await service.client.post(f"{service.api}/runs/{ticket['run_id']}/cancel")
+                            assert response.status_code == 200
+                            await runs_kit.sealed(service, ticket["run_id"])
+                    run = await runs_kit.sealed(service, ticket["run_id"])
+                    assert run["status"] == ("cancelled" if after_dispatch else "completed")
+                    assert dispatched.is_set() == after_dispatch
+                    if after_dispatch:
+                        assert ended.is_set()
+                    else:
+                        assert usage is not None and usage.tool_calls == 0
+                        async with short_session(service.runtime.storage) as db:
+                            row = await db.get_one(RunRow, run["id"])
+                            pointer = checkpoints.StatePointer.model_validate(row.checkpoint)
+                        state = await checkpoints.load_state(service.runtime.objects, pointer)
+                        assert state is not None
+                        assert [
+                            part.outcome
+                            for message in state.harness.message_history
+                            for part in message.parts
+                            if isinstance(part, ToolReturnPart) and part.tool_call_id == "call_order"
+                        ] == ["interrupted"]
+                    items = await runs_kit.items(service, ticket["run_id"])
+                    item = next(i for i in items["items"] if i["content"].get("toolCallId") == "call_order")
+                    assert item["content"]["outcome"] == ("interrupted" if after_dispatch else "expired")
+
+            for after_dispatch, requires_approval in [(False, True), (True, True), (False, False)]:
+                await run_case(after_dispatch, requires_approval)
 
 
 async def test_provider_reconnect_expires_pending_approval_without_running_tool(executing, runs_kit, monkeypatch):

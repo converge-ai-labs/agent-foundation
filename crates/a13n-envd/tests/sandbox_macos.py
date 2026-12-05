@@ -156,7 +156,7 @@ def verify_cleanup(binary, failure):
                         "command": {
                             "kind": "shell",
                             "profile_id": device.profile,
-                            "script": "while :; do printf x >> heartbeat; sleep 0.05; done",
+                            "script": "while :; do printf x >> heartbeat; sleep 0.02; done",
                         }
                     },
                 },
@@ -165,7 +165,7 @@ def verify_cleanup(binary, failure):
             deadline = time.monotonic() + 10
             while not heartbeat.exists():
                 assert time.monotonic() < deadline, "payload did not start"
-                time.sleep(0.05)
+                time.sleep(0.02)
             if failure == "close":
                 device.close()
             elif failure == "broker":
@@ -182,11 +182,11 @@ def verify_cleanup(binary, failure):
                 ]
                 assert len(workers) == 1, workers
                 os.kill(workers[0], signal.SIGKILL)
-            # The payload appends every 0.05 s, so a size unchanged across 0.3 s proves it stopped.
+            # The payload appends every 0.02 s, so a size unchanged across 0.15 s proves it stopped.
             deadline = time.monotonic() + 3
             size = heartbeat.stat().st_size
             while True:
-                time.sleep(0.3)
+                time.sleep(0.15)
                 current = heartbeat.stat().st_size
                 if current == size:
                     break
@@ -198,14 +198,23 @@ def verify_cleanup(binary, failure):
 
 
 def main():
+    from concurrent.futures import ThreadPoolExecutor
+
     parser = argparse.ArgumentParser()
     parser.add_argument("binary")
     args = parser.parse_args()
     binary = str(Path(args.binary).resolve())
-    for mode in ["inherit", "deny"]:
-        verify_sandbox(binary, mode)
-    for failure in ["close", "worker", "broker"]:
-        verify_cleanup(binary, failure)
+    tasks = [
+        (verify_sandbox, binary, "inherit"),
+        (verify_sandbox, binary, "deny"),
+        (verify_cleanup, binary, "close"),
+        (verify_cleanup, binary, "worker"),
+        (verify_cleanup, binary, "broker"),
+    ]
+    with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+        futures = [pool.submit(fn, *fn_args) for fn, *fn_args in tasks]
+        for future in futures:
+            future.result()
 
 
 if __name__ == "__main__":

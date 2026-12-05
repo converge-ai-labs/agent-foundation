@@ -709,10 +709,7 @@ async def test_thread_stream_drains_tail_after_the_current_run_clears(
     ]
 
 
-@pytest.mark.parametrize("cursor", ["none", "redis", "position", "both", "old_attempt", "trimmed"])
-async def test_thread_stream_replays_the_final_attempt_of_a_fast_sealed_run(
-    service, scripted_model, listen, runs_kit, cursor
-):
+async def test_thread_stream_replays_the_final_attempt_of_a_fast_sealed_run(service, scripted_model, listen, runs_kit):
     from a13n_service.runs.schemas import Outcome
     from a13n_service.runs.seal import seal_attempt
 
@@ -738,29 +735,31 @@ async def test_thread_stream_replays_the_final_attempt_of_a_fast_sealed_run(
     await redis.xadd(key, _entry(run, 2))  # A late write from the fenced-out attempt.
     tail = await redis.xadd(key, _entry(run, 2, attempt=2))
     end = await redis.xadd(key, _entry(run, 2, attempt=2, boundary="1"))
-    headers = await runs_kit.bearer(service)
-    if cursor in {"redis", "both"}:
-        headers["Last-Event-ID"] = anchor
-    if cursor == "trimmed":
-        await redis.xtrim(key, minid=anchor, approximate=False)
-        headers["Last-Event-ID"] = old
-    suffix = ""
-    if cursor in {"position", "both", "old_attempt"}:
-        position = "1-1" if cursor == "old_attempt" else "2-1"
-        suffix = f"?run={run}&position={position}"
+    base_headers = await runs_kit.bearer(service)
     async with listen(service.app) as base:
-        async with runs_kit.frames(f"{base}{service.api}/threads/{thread}/stream{suffix}", headers) as stream:
-            frames = await runs_kit.until(stream, lambda frame: frame[1] == end)
+        for cursor in ("none", "redis", "position", "both", "old_attempt", "trimmed"):
+            headers = dict(base_headers)
+            if cursor in {"redis", "both"}:
+                headers["Last-Event-ID"] = anchor
+            if cursor == "trimmed":
+                await redis.xtrim(key, minid=anchor, approximate=False)
+                headers["Last-Event-ID"] = old
+            suffix = ""
+            if cursor in {"position", "both", "old_attempt"}:
+                position = "1-1" if cursor == "old_attempt" else "2-1"
+                suffix = f"?run={run}&position={position}"
+            async with runs_kit.frames(f"{base}{service.api}/threads/{thread}/stream{suffix}", headers) as stream:
+                frames = await runs_kit.until(stream, lambda frame: frame[1] == end)
 
-    expected = [("delta", tail), ("boundary", end)]
-    if cursor in {"none", "old_attempt", "trimmed"}:
-        expected.insert(0, ("delta", anchor))
-    if cursor == "old_attempt":
-        expected.insert(0, ("reset", None))
-    if cursor == "trimmed":
-        expected.insert(0, ("gap", None))
-    assert [(event, frame_id) for event, frame_id, _ in frames] == expected
-    assert all(data["run_id"] == run and data.get("attempt", 2) == 2 for _, _, data in frames)
+            expected = [("delta", tail), ("boundary", end)]
+            if cursor in {"none", "old_attempt", "trimmed"}:
+                expected.insert(0, ("delta", anchor))
+            if cursor == "old_attempt":
+                expected.insert(0, ("reset", None))
+            if cursor == "trimmed":
+                expected.insert(0, ("gap", None))
+            assert [(event, frame_id) for event, frame_id, _ in frames] == expected, cursor
+            assert all(data["run_id"] == run and data.get("attempt", 2) == 2 for _, _, data in frames)
 
 
 async def test_a_session_stream_starts_with_each_thread_and_streams_its_active_runs(

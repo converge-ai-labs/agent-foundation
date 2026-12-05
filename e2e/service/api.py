@@ -15,7 +15,7 @@ async def eventually[T](check: Callable[[], Awaitable[T | None]], *, timeout: fl
     """Poll `check` until it returns a value other than None or False."""
     async with asyncio.timeout(timeout):
         while not (value := await check()):
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(0.025)
     return value
 
 

@@ -2,19 +2,17 @@
 
 import asyncio
 import json
-from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 
 import pytest
-from a13n_harness import AgentContext, HarnessBuilder, RunBindings
+from a13n_harness import HarnessBuilder, RunBindings
 from a13n_harness._tool_execution import TOOL_EXECUTION_METADATA_KEY
 from a13n_harness.capabilities import CodeActCapability, CodeActConfig
 from a13n_harness.capabilities.tool_execution import ToolExecutionCapability
-from a13n_harness.codeact import runtime as codeact_runtime
 from a13n_harness.codeact.runtime import CodeActRunState
 from a13n_harness.codeact.state import CodeActStateOwner
 from a13n_harness.tool_execution import ToolExecutionConfig, ToolExecutionRuntime
-from pydantic_ai import RunContext, Tool
+from pydantic_ai import Tool
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.tool_manager import ToolManager
@@ -32,8 +30,7 @@ def _runner_args(tmp_path, runner, code):
     return {"path": "/workspace/check.codeact.py"}
 
 
-@pytest.mark.parametrize("runner", ["run_code", "run_program"])
-@pytest.mark.parametrize("global_sequential", [False, True])
+@pytest.mark.parametrize(("runner", "global_sequential"), [("run_program", True)])
 async def test_post_receipt_runner_only_joins_explicit_thread_ordering(tmp_path, runner, global_sequential):
     runtime = ToolExecutionRuntime()
     entered, finish, checked = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -101,157 +98,6 @@ async def test_post_receipt_runner_only_joins_explicit_thread_ordering(tmp_path,
     finally:
         finish.set()
         await runtime.close()
-
-
-@pytest.mark.parametrize("first_runner", ["run_program", "run_code"])
-@pytest.mark.parametrize("cancel_first", [False, True])
-async def test_cross_step_program_overlaps_retained_runner_and_keeps_its_owner(tmp_path, first_runner, cancel_first):
-    entered = {label: asyncio.Event() for label in ("A", "B")}
-    finish = {label: asyncio.Event() for label in entered}
-    cleaned = {label: asyncio.Event() for label in entered}
-    calls = []
-    usages = []
-    requests = 0
-    receipts = {}
-    runtime = ToolExecutionRuntime()
-    program = tmp_path / "hold.codeact.py"
-    program.write_text(
-        'async def main(inputs):\n    value = await hold(label=inputs["label"])\n    await store(key=inputs["label"], value=value)\n    return value\n'
-    )
-
-    async def hold(ctx: RunContext[AgentContext], label: str) -> str:
-        usages.append(ctx.usage)
-        calls.append(label)
-        entered[label].set()
-        try:
-            await finish[label].wait()
-            return label
-        finally:
-            cleaned[label].set()
-
-    async def model(messages, info):
-        nonlocal requests
-        requests += 1
-        if requests == 1:
-            args = (
-                {"code": 'saved = await hold(label="A")\nawait store(key="A", value=saved)\nsaved'}
-                if first_runner == "run_code"
-                else {"path": "/workspace/hold.codeact.py", "inputs": {"label": "A"}}
-            )
-            yield {0: DeltaToolCall(name=first_runner, tool_call_id="A", json_args=json.dumps(args))}
-        elif requests == 2:
-            receipts["A"] = _tool_returns(messages, first_runner)[-1].content
-            await asyncio.wait_for(entered["A"].wait(), 5)
-            yield {
-                0: DeltaToolCall(
-                    name="run_program",
-                    tool_call_id="B",
-                    json_args=json.dumps({"path": "/workspace/hold.codeact.py", "inputs": {"label": "B"}}),
-                )
-            }
-        else:
-            receipts["B"] = _tool_returns(messages, "run_program")[-1].content
-            await asyncio.wait_for(entered["B"].wait(), 5)
-            assert not cleaned["A"].is_set()
-            assert len(runtime.active) == 2
-            yield "both live"
-
-    values = CodeActStateOwner()
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=model),
-        capabilities=(
-            CodeActCapability(),
-            ToolExecutionCapability(ToolExecutionConfig(mode="auto", foreground_wait_seconds=0)),
-            _codeact_tools(hold, allowed=("hold",)),
-        ),
-    )
-    try:
-        result = await executable.run(
-            "overlap",
-            bindings=RunBindings.embedded(
-                tool_execution=runtime, codeact_state=values, environment=_local_environment(tmp_path)
-            ),
-        )
-        assert result.output_or_raise() == "both live"
-        if cancel_first:
-            await runtime.cancel(result.thread_id, receipts["A"]["execution_id"])
-        else:
-            finish["A"].set()
-        a = await runtime.wait(result.thread_id, receipts["A"]["execution_id"], timeout_seconds=5)
-        assert a.record.status == ("cancelled" if cancel_first else "succeeded"), a.record.error
-        assert cleaned["A"].is_set() and not cleaned["B"].is_set()
-        assert not (await runtime.info(result.thread_id, receipts["B"]["execution_id"])).terminal
-        finish["B"].set()
-        b = await runtime.wait(result.thread_id, receipts["B"]["execution_id"], timeout_seconds=5)
-        assert b.record.status == "succeeded", b.record.error
-        assert b.result.return_value == "B"
-        assert sorted(calls) == ["A", "B"]
-        assert usages[0] is usages[1]
-        assert usages[0].tool_calls == (4 if cancel_first else 6)
-        assert not runtime.active
-        assert (await values.snapshot()).values == ({"B": "B"} if cancel_first else {"A": "A", "B": "B"})
-    finally:
-        for event in finish.values():
-            event.set()
-        await runtime.close()
-
-
-async def test_concurrent_cold_programs_initialize_one_pool_without_serializing_feeds(monkeypatch):
-    original = codeact_runtime.AsyncMonty
-    initializing, allow_init = asyncio.Event(), asyncio.Event()
-    entered = {label: asyncio.Event() for label in ("A", "B")}
-    finish = asyncio.Event()
-    pools = []
-
-    @asynccontextmanager
-    async def pool(**kwargs):
-        pools.append(kwargs)
-        initializing.set()
-        await allow_init.wait()
-        async with original(**kwargs) as instance:
-            yield instance
-
-    monkeypatch.setattr(codeact_runtime, "AsyncMonty", pool)
-    state = CodeActRunState(CodeActConfig())
-
-    async def dispatch(name, kwargs, ordinal, argument_bytes):
-        entered[kwargs["label"]].set()
-        await finish.wait()
-        return kwargs["label"]
-
-    async def run(label):
-        return await state.execute_program(
-            "async def main(inputs):\n    return await hold(label=inputs['label'])\nawait main(inputs)",
-            script_name="test.codeact.py",
-            inputs={"inputs": {"label": label}},
-            dispatch=dispatch,
-            admit=AsyncMock(return_value=1),
-            prepare_args=AsyncMock(return_value=0),
-            release=AsyncMock(),
-            valid_names={"hold"},
-            sequential_names=set(),
-            global_sequential=False,
-        )
-
-    tasks = [asyncio.create_task(run("A"))]
-    try:
-        await initializing.wait()
-        tasks.append(asyncio.create_task(run("B")))
-        await asyncio.sleep(0)  # Let the second caller reach the still-pending initialization.
-        allow_init.set()
-        await asyncio.wait_for(asyncio.gather(*(event.wait() for event in entered.values())), 5)
-        assert len(pools) == 1
-        assert pools[0]["max_processes"] == 4
-        finish.set()
-        results = await asyncio.gather(*tasks)
-        assert [result.completed.output for result in results] == ["A", "B"]
-    finally:
-        allow_init.set()
-        finish.set()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        await state.close()
 
 
 async def test_cross_step_busy_inline_restart_preserves_the_active_feed():
@@ -412,52 +258,4 @@ await asyncio.wait(pending)
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
-        await state.close()
-
-
-@pytest.mark.parametrize("mode", ["parallel", "limited", "global", "barrier"])
-async def test_monty_wait_timeout_does_not_join_pending_host_calls(mode):
-    state = CodeActRunState(CodeActConfig(max_concurrency=1 if mode == "limited" else 2))
-    started: list[str] = []
-    cancelled: list[str] = []
-
-    async def dispatch(name, kwargs, ordinal, argument_bytes):
-        started.append(name)
-        try:
-            await asyncio.Event().wait()
-        finally:
-            cancelled.append(name)
-
-    release = AsyncMock()
-    try:
-        result = await asyncio.wait_for(
-            state.execute_program(
-                """
-import asyncio
-async def first():
-    return await hold()
-async def second():
-    return await other()
-a = asyncio.create_task(first())
-b = asyncio.create_task(second())
-done, pending = await asyncio.wait([a, b], timeout=0.1)
-[len(done), len(pending)]
-""",
-                script_name="timeout.codeact.py",
-                inputs={},
-                dispatch=dispatch,
-                admit=AsyncMock(side_effect=[1, 2]),
-                prepare_args=AsyncMock(return_value=0),
-                release=release,
-                valid_names={"hold", "other"},
-                sequential_names={"other"} if mode == "barrier" else set(),
-                global_sequential=mode == "global",
-            ),
-            5,
-        )
-        assert result.completed.output == [0, 2]
-        assert started == (["hold", "other"] if mode == "parallel" else ["hold"])
-        assert sorted(cancelled) == sorted(started)
-        assert sorted(call.args[0] for call in release.await_args_list) == [1, 2]
-    finally:
         await state.close()

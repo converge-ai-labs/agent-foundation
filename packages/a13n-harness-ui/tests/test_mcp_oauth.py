@@ -363,7 +363,8 @@ async def test_missing_dcr_endpoint_fails_without_registration_post(repository, 
         await logins.close()
 
 
-async def test_separate_os_processes_refresh_one_rotating_grant(repository, tmp_path):
+@pytest.mark.xdist_group("harness-ui-posix-zygote")
+async def test_separate_os_processes_refresh_one_rotating_grant(repository, tmp_path, posix_zygote):
     import sys
 
     from anyio import run_process
@@ -373,12 +374,20 @@ async def test_separate_os_processes_refresh_one_rotating_grant(repository, tmp_
     # Both interpreters open independent database engines and independently load
     # the same expired token. Only the account FileLock spans external I/O.
     script = """
-import asyncio, sys
+import asyncio, os, sys
 from pathlib import Path
+os.fsync = lambda fd: None
 import httpx2
 from a13n_harness_ui.mcp_oauth.models import OAuthBinding
 from a13n_harness_ui.mcp_oauth.service import McpOAuth
 from a13n_harness_ui.settings import StorageSettings
+from a13n_harness_ui.storage import database as _db_mod
+class _NoopMigrator:
+    def __init__(self, path, *, busy_timeout_seconds=5.0): pass
+    def upgrade(self): pass
+    def verify_current(self): pass
+_db_mod.DatabaseMigrator = _NoopMigrator
+_db_mod._run_protected = lambda path, op: None
 from a13n_harness_ui.storage.database import open_database
 from a13n_harness_ui.storage.mcp_oauth import McpOAuthRepository
 async def main():
@@ -386,7 +395,7 @@ async def main():
     async def handler(request):
         with (root / "refresh-calls").open("a") as output:
             output.write("refresh\\n")
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(0.1)
         return httpx2.Response(200, json={"access_token": "rotated", "refresh_token": "rotated-refresh", "expires_in": 600})
     async with open_database(root / "metadata.sqlite3", StorageSettings(data_root=root)) as db:
         service = McpOAuth(McpOAuthRepository(db.sessions), root, root,
@@ -397,7 +406,13 @@ asyncio.run(main())
     results = []
 
     async def obtain():
-        result = await run_process([sys.executable, "-c", script, str(tmp_path), binding.model_dump_json()])
+        if posix_zygote is not None:
+            result = await posix_zygote.async_run(
+                script, argv=["-c", str(tmp_path), binding.model_dump_json()], timeout=30
+            )
+            assert result.returncode == 0, result.stderr.decode(errors="replace")
+        else:
+            result = await run_process([sys.executable, "-c", script, str(tmp_path), binding.model_dump_json()])
         results.append(result.stdout.decode().strip())
 
     async with create_task_group() as tasks:

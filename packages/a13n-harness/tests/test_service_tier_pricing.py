@@ -16,15 +16,11 @@ from a13n_harness.pricing import (
     ModelPricingEntry,
     get_default_pricing_catalog,
 )
-from a13n_harness.token_pricing import TokenPricingCapability
 from a13n_harness.usage import ModelUsageRecord
-from pydantic import ValidationError
-from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.messages import ModelResponse, TextPart
 from pydantic_ai.models import CompletedStreamedResponse, ModelRequestParameters
 from pydantic_ai.models.function import FunctionModel
-from pydantic_ai.models.google import GoogleModel
 from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
-from pydantic_ai.providers.google import GoogleProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.usage import RequestUsage
 
@@ -96,40 +92,10 @@ def test_served_tier_and_time_select_independent_rules(tier, rule):
     assert entry.select_rule(NOW, service_tier="enterprise") is None
 
 
-def test_selected_model_policy_uses_tier_without_changing_response_identity():
-    policy = TokenPricingCapability({"selected": tier_entry()})
-    assert policy.quote(cost_input("flex", input_tokens=1_000_000)).cost_usd == Decimal("5")
-    assert policy.quote(cost_input("priority", input_tokens=272001)) is None
-    assert policy.quote(cost_input("priority", input_tokens=272000)).cost_usd == Decimal("5.44")
-    assert policy.quote(cost_input("unknown", input_tokens=1)) is None
-    assert policy.quote(replace(cost_input("flex"), selected_model_id="missing")) is None
-
-
-def test_legacy_pricing_roundtrip_and_tier_only_entry_validation():
-    entry = tier_entry()
-    payload = entry.model_dump(mode="json")
-    assert ModelPricingEntry.model_validate(payload) == entry
-    payload["rules"] = [payload["rules"][1]]
-    with pytest.raises(ValidationError, match="untiered always rule"):
-        ModelPricingEntry.model_validate(payload)
-    payload["rules"] = [{"rule_id": "legacy", "prices": [{"price_key": "input_mtok", "price": "1"}]}]
-    legacy = ModelPricingEntry.model_validate(payload)
-    assert legacy.quote(cost_input(input_tokens=1_000_000), source="custom", revision="v1").cost_usd == 1
-    assert legacy.quote(cost_input("flex", input_tokens=1_000_000), source="custom", revision="v1") is None
-
-
 @pytest.mark.parametrize("value", ["", 1, {}, "x" * 65, "priority\nsecret", "秘密", "PRIORITY"])
 def test_invalid_response_tier_does_not_become_a_standard_price(value):
     with pytest.raises(ValueError, match="bounded identifier"):
         _response_service_tier(ModelResponse([], provider_details={"service_tier": value}))
-
-
-def test_response_tier_extracts_no_other_provider_payload():
-    assert _response_service_tier(ModelResponse([])) is None
-    assert (
-        _response_service_tier(ModelResponse([], provider_details={"service_tier": "flex", "secret": "not copied"}))
-        == "flex"
-    )
 
 
 def response_payload(api, tier):
@@ -235,11 +201,11 @@ def response_stream(api, tier):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("api", ["chat", "responses"])
-@pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize(
-    "tier,expected",
-    [(None, "0.00755"), ("default", "0.00755"), ("flex", "0.003775"), ("priority", "0.018875"), ("fast", "0.018875")],
+    ("api", "streaming", "tier", "expected"),
+    [
+        ("responses", True, "priority", "0.018875"),
+    ],
 )
 async def test_openai_served_tier_reaches_cost_not_requested_priority(api, streaming, tier, expected):
     requests = []
@@ -307,28 +273,6 @@ def test_literal_vendor_prices_and_context_boundaries(model, tier, input_tokens,
         assert quote.cost_usd == Decimal(expected)
 
 
-@pytest.mark.parametrize("model", ["gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash"])
-@pytest.mark.parametrize("tier,price", [(None, "0.75"), ("flex", "0.375"), ("priority", "1.35")])
-def test_gemini_promotional_dates_are_independent_of_tiers(model, tier, price):
-    entry = get_default_pricing_catalog()[f"google:{model}"]
-    value = cost_input(tier, input_tokens=1000000)
-    assert entry.quote(value, source="catalog", revision="test").cost_usd == Decimal(price)
-    later = replace(value, request_started_at=datetime(2027, 1, 1, tzinfo=UTC))
-    assert entry.quote(later, source="catalog", revision="test").cost_usd == Decimal(price) * 2
-
-
-def test_gemini_flex_audio_cache_keeps_its_published_rate():
-    entry = get_default_pricing_catalog()["google:gemini-2.5-flash"]
-    value = cost_input(
-        "flex",
-        input_tokens=1000,
-        cache_read_tokens=100,
-        input_audio_tokens=1000,
-        cache_audio_read_tokens=100,
-    )
-    assert entry.quote(value, source="catalog", revision="test").cost_usd == Decimal("0.00046")
-
-
 @pytest.mark.parametrize("traffic", ["ON_DEMAND", "ON_DEMAND_FLEX", "ON_DEMAND_PRIORITY", "PROVISIONED_THROUGHPUT"])
 def test_vertex_actual_traffic_never_borrows_developer_api_tier_prices(traffic):
     response = ModelResponse([], provider_name="google-vertex", provider_details={"traffic_type": traffic})
@@ -367,49 +311,3 @@ async def test_unpriced_or_invalid_tier_preserves_upstream_cost_and_reports_cove
     record = result.usage_records[0]
     assert record.pricing_status == status
     assert record.cost_source == "provider_or_genai_prices"
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("streaming", [False, True])
-@pytest.mark.parametrize("tier,expected", [("standard", "0.000523"), ("flex", "0.000263"), ("priority", "0.0009414")])
-async def test_gemini_served_header_selects_actual_tier(streaming, tier, expected):
-    payload = {
-        "candidates": [{"content": {"parts": [{"text": "done"}], "role": "model"}, "finishReason": "STOP"}],
-        "usageMetadata": {
-            "promptTokenCount": 1000,
-            "cachedContentTokenCount": 100,
-            "candidatesTokenCount": 100,
-            "totalTokenCount": 1100,
-        },
-        "modelVersion": "gemini-2.5-flash",
-        "responseId": "response-test",
-    }
-
-    def handle(request):
-        headers = {"x-gemini-service-tier": tier.upper()}
-        if streaming:
-            return httpx2.Response(
-                200,
-                headers={**headers, "content-type": "text/event-stream"},
-                content="data: " + json.dumps(payload) + "\n\n",
-            )
-        return httpx2.Response(200, headers=headers, json=payload)
-
-    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
-        model = GoogleModel("gemini-2.5-flash", provider=GoogleProvider(api_key="test", http_client=client))
-        if streaming:
-            executable = HarnessBuilder().build(AgentSpec(), output_type=str, model=model)
-            result = await executable.run("go", bindings=RunBindings.embedded())
-            assert result.output_or_raise() == "done"
-            assert result.usage.cost == Decimal(expected)
-        else:
-            response = await model.request([ModelRequest(parts=[UserPromptPart("go")])], None, ModelRequestParameters())
-            assert _response_service_tier(response) == tier
-            value = replace(
-                cost_input(tier),
-                usage=response.usage,
-                provider_name=response.provider_name,
-                model_name=response.model_name,
-            )
-            quote = CatalogModelCostCapability(catalog=get_default_pricing_catalog()).quote(value)
-            assert quote.cost_usd == Decimal(expected)

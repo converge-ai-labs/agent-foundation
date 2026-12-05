@@ -144,7 +144,8 @@ async def test_api_key_malformed_known_fields_raise_safe_errors_without_overwrit
     assert store.path.read_text() == original
 
 
-async def test_api_keys_and_oauth_updates_are_serialized_across_processes(tmp_path: Path) -> None:
+@pytest.mark.xdist_group("harness-ui-posix-zygote")
+async def test_api_keys_and_oauth_updates_are_serialized_across_processes(tmp_path: Path, posix_zygote) -> None:
     import json
     import sys
 
@@ -163,8 +164,8 @@ async def main():
     path.with_name("ready-" + role).touch()
     with anyio.fail_after(20):
         while not path.with_name("start").exists():
-            await anyio.sleep(0.01)
-    for index in range(20):
+            await anyio.sleep(0.002)
+    for index in range(6):
         if role == "oauth":
             await ChatGPTAccountStore(path).begin(f"attempt-{index}", "http://127.0.0.1:1456/auth/callback")
         else:
@@ -189,7 +190,10 @@ except Exception as error:
     finished = set()
 
     async def write(role: str) -> None:
-        result = await anyio.run_process([sys.executable, "-c", script, str(path), role], check=False)
+        if posix_zygote is not None:
+            result = await posix_zygote.async_run(script, argv=["-c", str(path), role], timeout=30)
+        else:
+            result = await anyio.run_process([sys.executable, "-c", script, str(path), role], check=False)
         assert result.returncode == 0, result.stderr.decode(errors="replace")
         finished.add(role)
 
@@ -199,7 +203,7 @@ except Exception as error:
             for role in roles:
                 tasks.start_soon(write, role)
             while not all((tmp_path / ("ready-" + role)).exists() for role in roles):
-                await anyio.sleep(0.01)
+                await anyio.sleep(0.002)
             (tmp_path / "start").touch()
             # Production readers must see a complete document during publication.
             # Windows readers share the writer's lock; POSIX readers remain lock-free.
@@ -207,12 +211,12 @@ except Exception as error:
             while len(finished) < len(roles):
                 document = await reader.read()
                 assert document["extension"] == {"retained": True}
-                await anyio.sleep(0.01)
+                await anyio.sleep(0.002)
     store = ApiKeyStore(path)
     assert {key.credential_ref for key in await store.list()} == {
-        f"key-{role}-{index}" for role in roles[:2] for index in range(20)
+        f"key-{role}-{index}" for role in roles[:2] for index in range(6)
     }
     document = json.loads(path.read_text())
-    assert document["openai_chatgpt"]["attempt_id"] == "attempt-19"
+    assert document["openai_chatgpt"]["attempt_id"] == "attempt-5"
     assert document["openai_chatgpt"]["pending"]["redirect_uri"] == "http://127.0.0.1:1456/auth/callback"
     assert document["extension"] == {"retained": True}

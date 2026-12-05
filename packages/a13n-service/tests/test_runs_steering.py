@@ -4,11 +4,20 @@ import asyncio
 from dataclasses import replace
 
 import pytest
+from a13n_service.distribution import OSS
 from a13n_service.infra.db import transaction
 from a13n_service.runs.tables import InboxEntryRow
 from sqlalchemy import update
 
+from .conftest import domain_http
+
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+async def service(runtime):
+    async with domain_http(runtime, *OSS.routers) as served:
+        yield served
 
 
 async def _tool_turn(service, scripted_model, runs_kit) -> tuple[dict, str, asyncio.Event]:  # type: ignore[no-untyped-def]

@@ -1698,19 +1698,7 @@ async def test_recovered_execution_holds_ownership_through_terminal_publication(
         await competitor.tool_executions.owners.release(record.execution_id)
 
 
-@pytest.mark.parametrize(
-    "code,terminal",
-    [
-        ("device_connections_closed", False),
-        ("device_unavailable", False),
-        ("device_revoked", True),
-        ("device_authentication_failed", True),
-        ("shell_mount_missing", True),
-    ],
-)
-async def test_shell_recovery_distinguishes_retryable_preparation_from_terminal_failure(
-    tmp_path, monkeypatch, code, terminal
-):
+async def test_shell_recovery_distinguishes_retryable_preparation_from_terminal_failure(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
@@ -1721,13 +1709,6 @@ async def test_shell_recovery_distinguishes_retryable_preparation_from_terminal_
     from a13n_harness_ui.storage.runtime import open_local_store
     from a13n_harness_ui.storage.tool_executions import execution_composition
 
-    record = ToolExecutionRecord(
-        execution_id="exec-recovery",
-        thread_id="thread-a",
-        run_id="run-a",
-        tool_call_id="call-a",
-        tool_name="shell_exec",
-    )
     shell = ShellExecutionState(
         mount_name="build",
         process=EnvdProcessState(
@@ -1739,30 +1720,51 @@ async def test_shell_recovery_distinguishes_retryable_preparation_from_terminal_
         ),
     )
     reference = ObjectRef(object_kind=ObjectKind.run_composition, object_schema_version="1", logical_digest="a" * 64)
+    cases = (
+        ("device_revoked", True),
+        ("device_authentication_failed", True),
+        ("shell_mount_missing", True),
+        ("device_connections_closed", False),
+        ("device_unavailable", False),
+    )
     async with open_local_store(_settings(tmp_path).storage) as store:
-        with execution_composition(reference):
-            await store.tool_executions.save(StoredToolExecution(record, shell=shell))
         read_model = store.objects.read_model
+        current_thread = ""
 
         async def read(ref, model):
             if ref == reference:
-                return SimpleNamespace(thread_id="thread-a")
+                return SimpleNamespace(thread_id=current_thread)
             return await read_model(ref, model)
 
         monkeypatch.setattr(store.objects, "read_model", read)
-        prepare = AsyncMock(side_effect=EnvironmentLifecycleError("Preparation failed", code=code))
-        owner = ToolExecutions(store.tool_executions, environments=SimpleNamespace(prepare_recovery=prepare))
-        await owner.recover()
-        saved = await store.tool_executions.get(record.thread_id, record.execution_id)
-        assert saved.record.terminal is terminal
-        assert not owner.runtime.active
-        if terminal:
-            assert saved.record.status == "failed"
-            assert code in saved.record.error
-            assert saved.record.foreground_released
-            assert len(await store.tool_executions.pending(record.thread_id)) == 1
-        await owner.recover()
-        assert prepare.await_count == (1 if terminal else 2)
+        for index, (code, terminal) in enumerate(cases):
+            current_thread = f"thread-{index}"
+            record = ToolExecutionRecord(
+                execution_id=f"exec-recovery-{index}",
+                thread_id=current_thread,
+                run_id=f"run-{index}",
+                tool_call_id=f"call-{index}",
+                tool_name="shell_exec",
+            )
+            with execution_composition(reference):
+                await store.tool_executions.save(StoredToolExecution(record, shell=shell))
+            prepare = AsyncMock(side_effect=EnvironmentLifecycleError("Preparation failed", code=code))
+            owner = ToolExecutions(store.tool_executions, environments=SimpleNamespace(prepare_recovery=prepare))
+            await owner.recover()
+            saved = await store.tool_executions.get(record.thread_id, record.execution_id)
+            assert saved.record.terminal is terminal
+            assert not owner.runtime.active
+            if terminal:
+                assert saved.record.status == "failed"
+                assert code in saved.record.error
+                assert saved.record.foreground_released
+                assert len(await store.tool_executions.pending(record.thread_id)) == 1
+            await owner.recover()
+            assert prepare.await_count == (1 if terminal else 2)
+            if not terminal:
+                await store.tool_executions.save(
+                    StoredToolExecution(record.model_copy(update={"status": "failed", "error": "retired"}), shell=shell)
+                )
 
 
 async def test_recovery_skips_live_generic_owner_and_marks_unowned_call_lost(tmp_path):
@@ -1817,8 +1819,7 @@ async def archive_child(store, child_id):
         child.archived = True
 
 
-@pytest.mark.parametrize("status", ["completed", "suspended", "running"])
-async def test_root_completion_after_restart_uses_execution_state(tmp_path, monkeypatch, status):
+async def test_root_completion_after_restart_uses_execution_state(tmp_path, monkeypatch):
     from datetime import UTC, datetime
     from unittest.mock import AsyncMock
 
@@ -1838,33 +1839,45 @@ async def test_root_completion_after_restart_uses_execution_state(tmp_path, monk
         return FunctionModel(stream_function=model)
 
     monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+    statuses = ("completed", "suspended", "running")
+    threads: list[tuple[str, str]] = []
     async with open_harness_ui_app(settings, configuration_path=path) as app:
-        thread = await app.create_thread()
-        initial = ThreadExecution(execution_id="receipt-old", status="preparing", submitted_at=datetime.now(UTC))
-        assert await app._store.threads.save_execution(thread.thread_id, initial)
-        assert await app._store.threads.save_execution(thread.thread_id, initial.model_copy(update={"status": status}))
+        for index, status in enumerate(statuses):
+            thread = await app.create_thread()
+            initial = ThreadExecution(
+                execution_id=f"receipt-old-{index}", status="preparing", submitted_at=datetime.now(UTC)
+            )
+            assert await app._store.threads.save_execution(thread.thread_id, initial)
+            assert await app._store.threads.save_execution(
+                thread.thread_id, initial.model_copy(update={"status": status})
+            )
+            threads.append((status, thread.thread_id))
 
     async with open_harness_ui_app(settings, configuration_path=path) as successor:
         successor._tool_executions.deliver = None
         capture = AsyncMock(wraps=successor._root_runs._executor.capture)
         monkeypatch.setattr(successor._root_runs._executor, "capture", capture)
         repo = successor._store.tool_executions
-        await repo.save(execution(thread_id=thread.thread_id))
-        accepted = await successor._deliver_tool_completion(thread.thread_id, "Completed", ("exec-a",))
-        assert accepted is (status == "completed")
-        if accepted:
-            active = await successor._root_runs.active(thread.thread_id)
-            if active is not None:
-                await successor.wait_root_operation(active.receipt.receipt_id)
-        else:
-            assert not await successor._deliver_tool_completion(thread.thread_id, "Completed", ("exec-a",))
-            capture.assert_not_awaited()
-            assert calls == []
-            assert (await repo.get(thread.thread_id, "exec-a")).result == "same result"
-            receipt = await successor.submit_thread(thread_id=thread.thread_id, prompt="Continue explicitly")
-            assert (await successor.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
-        capture.assert_awaited_once()
-        assert len(calls) == 1
+        for index, (status, thread_id) in enumerate(threads):
+            calls.clear()
+            capture.reset_mock()
+            exec_id = f"exec-a-{index}"
+            await repo.save(execution(identity=exec_id, thread_id=thread_id))
+            accepted = await successor._deliver_tool_completion(thread_id, "Completed", (exec_id,))
+            assert accepted is (status == "completed")
+            if accepted:
+                active = await successor._root_runs.active(thread_id)
+                if active is not None:
+                    await successor.wait_root_operation(active.receipt.receipt_id)
+            else:
+                assert not await successor._deliver_tool_completion(thread_id, "Completed", (exec_id,))
+                capture.assert_not_awaited()
+                assert calls == []
+                assert (await repo.get(thread_id, exec_id)).result == "same result"
+                receipt = await successor.submit_thread(thread_id=thread_id, prompt="Continue explicitly")
+                assert (await successor.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+            capture.assert_awaited_once()
+            assert len(calls) == 1
 
 
 async def test_user_stop_of_released_tool_delivers_cancelled_parent_input(tmp_path, monkeypatch):

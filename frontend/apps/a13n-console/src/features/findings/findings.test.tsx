@@ -136,7 +136,9 @@ it("uses the category label and sends its stable value to the list filter", asyn
   await screen.findByText("Tool unavailable");
   expect(screen.getByText("Tool execution")).toBeTruthy();
   await user.click(screen.getByRole("combobox", { name: "Category" }));
-  await user.click(screen.getByRole("option", { name: "Answer quality" }));
+  await user.click(
+    await screen.findByRole("option", { name: "Answer quality" }),
+  );
   await waitFor(() =>
     expect(http.GET).toHaveBeenCalledWith(
       "/api/v1/findings",

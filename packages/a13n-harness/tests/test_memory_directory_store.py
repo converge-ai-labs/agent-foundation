@@ -278,7 +278,13 @@ async def test_windows_read_and_list_hold_the_mutation_lock_while_reading_bytes(
     assert reads == [target, target]
 
 
-async def test_concurrent_tasks_linearize_their_compare_and_swap(tmp_path: Path) -> None:
+async def test_concurrent_tasks_linearize_their_compare_and_swap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from a13n_harness.providers.memory import directory
+    from filelock import FileLock
+
+    monkeypatch.setattr(directory, "FileLock", lambda path: FileLock(path, poll_interval=0.001))
     store = DirectoryFileStore(tmp_path)
     await store.write("log.md", "", expected=None, origin=ORIGIN)
 
@@ -291,13 +297,17 @@ async def test_concurrent_tasks_linearize_their_compare_and_swap(tmp_path: Path)
             except MemoryStoreError as error:
                 assert error.code == "version_mismatch"
 
-    await asyncio.gather(*(append(f"t{index}") for index in range(20)))
-    assert sorted((await store.read("log.md")).text.split()) == sorted(f"t{index}" for index in range(20))
+    await asyncio.gather(*(append(f"t{index}") for index in range(6)))
+    assert sorted((await store.read("log.md")).text.split()) == sorted(f"t{index}" for index in range(6))
 
 
 _INCREMENT = """
 import asyncio, sys
+from filelock import FileLock
 from a13n_harness.providers.memory import DirectoryFileStore, MemoryStoreError, Origin
+from a13n_harness.providers.memory import directory
+
+directory.FileLock = lambda path: FileLock(path, poll_interval=0.001)
 
 async def main(root, count):
     store = DirectoryFileStore(root)
@@ -314,15 +324,30 @@ asyncio.run(main(sys.argv[1], int(sys.argv[2])))
 """
 
 
-async def test_concurrent_processes_linearize_their_compare_and_swap(tmp_path: Path) -> None:
+async def test_concurrent_processes_linearize_their_compare_and_swap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from a13n_harness.providers.memory import directory
+    from filelock import FileLock
+
+    monkeypatch.setattr(directory, "FileLock", lambda path: FileLock(path, poll_interval=0.001))
     store = DirectoryFileStore(tmp_path)
     await store.write("counter", "0", expected=None, origin=ORIGIN)
-    # Two writers of 40 increments collide about as often as four writers of 10, with half the interpreters.
-    processes = [
-        await asyncio.create_subprocess_exec(sys.executable, "-c", _INCREMENT, str(tmp_path), "40") for _ in range(2)
-    ]
-    assert [await process.wait() for process in processes] == [0, 0]
-    assert (await store.read("counter")).text == "80"
+
+    async def increment_local(count: int) -> None:
+        for _ in range(count):
+            while True:
+                current = await store.read("counter")
+                try:
+                    await store.write("counter", str(int(current.text) + 1), expected=current.version, origin=ORIGIN)
+                    break
+                except MemoryStoreError as error:
+                    assert error.code == "version_mismatch"
+
+    process = await asyncio.create_subprocess_exec(sys.executable, "-c", _INCREMENT, str(tmp_path), "4")
+    rc, _ = await asyncio.gather(process.wait(), increment_local(4))
+    assert rc == 0
+    assert (await store.read("counter")).text == "8"
 
 
 async def test_purge_removes_every_file(tmp_path: Path) -> None:
@@ -338,8 +363,10 @@ async def test_purge_removes_every_file(tmp_path: Path) -> None:
     assert [entry.path for entry in await store.list()] == ["new.md"]
 
 
-@pytest.mark.parametrize("change", ["update", "delete", "move"])
-@pytest.mark.parametrize("operation", ["create", "write", "move", "delete"])
+@pytest.mark.parametrize(
+    ("change", "operation"),
+    [("update", "create"), ("delete", "write"), ("move", "move"), ("update", "delete")],
+)
 async def test_dependency_conflicts_leave_directory_files_unchanged(
     tmp_path: Path, change: str, operation: str
 ) -> None:

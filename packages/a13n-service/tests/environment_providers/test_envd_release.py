@@ -4,7 +4,6 @@ import hashlib
 import io
 import os
 import subprocess
-import sys
 import tarfile
 from pathlib import Path
 
@@ -20,12 +19,20 @@ def release(tmp_path, monkeypatch):
     tools.mkdir()
     curl = tools / "curl"
     curl.write_text(
-        f"#!{sys.executable}\n"
-        "import os, pathlib, shutil, sys\n"
-        "url = next(a for a in sys.argv[1:] if a.startswith('https://'))\n"
-        "root = pathlib.Path(os.environ['RELEASE_FIXTURE'])\n"
-        "with (root / 'requests').open('a') as log: log.write(url + '\\n')\n"
-        "shutil.copyfile(root / url.rsplit('/', 1)[1], sys.argv[sys.argv.index('-o') + 1])\n"
+        "#!/bin/sh\n"
+        "set -eu\n"
+        "url=''\n"
+        "out=''\n"
+        "while [ $# -gt 0 ]; do\n"
+        '  case "$1" in\n'
+        "    -o) out=$2; shift 2 ;;\n"
+        "    https://*) url=$1; shift ;;\n"
+        "    *) shift ;;\n"
+        "  esac\n"
+        "done\n"
+        'printf \'%s\\n\' "$url" >> "$RELEASE_FIXTURE/requests"\n'
+        "name=${url##*/}\n"
+        'if [ -n "$out" ]; then cp "$RELEASE_FIXTURE/$name" "$out"; else cat "$RELEASE_FIXTURE/$name"; fi\n'
     )
     curl.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")

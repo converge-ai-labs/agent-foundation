@@ -13,6 +13,7 @@ const readText = vi.fn();
 const writeText = vi.fn();
 const shortcut = vi.fn();
 const notice = vi.fn();
+const waitFor = <T>(callback: () => T) => vi.waitFor(callback, { interval: 1 });
 const receive = (text: string) =>
   connection.dispatchEvent(new CustomEvent("clipboard", { detail: { text } }));
 beforeEach(() => {
@@ -49,13 +50,11 @@ afterEach(() => {
 });
 it("uses noVNC's Unicode API and clipboard events without echoing remote copies", async () => {
   bridge.sync();
-  await vi.waitFor(() =>
+  await waitFor(() =>
     expect(connection.clipboardPasteFrom).toHaveBeenCalledWith(local),
   );
   receive("远端 copied ✨");
-  await vi.waitFor(() =>
-    expect(writeText).toHaveBeenCalledWith("远端 copied ✨"),
-  );
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith("远端 copied ✨"));
   connection.clipboardPasteFrom.mockClear();
   await bridge.sync();
   expect(connection.clipboardPasteFrom).not.toHaveBeenCalled();
@@ -63,17 +62,17 @@ it("uses noVNC's Unicode API and clipboard events without echoing remote copies"
 
 it("commits IME text without changing the local clipboard and restores the Host on sync", async () => {
   bridge.sync();
-  await vi.waitFor(() =>
+  await waitFor(() =>
     expect(connection.clipboardPasteFrom).toHaveBeenCalledWith(local),
   );
   bridge.pasteText("你好世界 🚀");
-  await vi.waitFor(() => expect(shortcut).toHaveBeenCalledWith("paste"));
+  await waitFor(() => expect(shortcut).toHaveBeenCalledWith("paste"));
   expect(connection.clipboardPasteFrom).toHaveBeenLastCalledWith("你好世界 🚀");
   receive("你好世界 🚀");
   await Promise.resolve();
   expect(writeText).not.toHaveBeenCalled();
   expect(local).toBe("本地 clipboard 🙂");
-  await vi.waitFor(() => {
+  await waitFor(() => {
     bridge.sync();
     expect(connection.clipboardPasteFrom).toHaveBeenLastCalledWith(local);
   });
@@ -123,7 +122,7 @@ it("does not overwrite a newly received remote copy with an older in-flight loca
   bridge.sync();
   receive("new remote");
   complete("stale local");
-  await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith("new remote"));
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith("new remote"));
   expect(connection.clipboardPasteFrom).not.toHaveBeenCalled();
 });
 it("puts clipboard negotiation before the paste shortcut on the same RFB connection", async () => {
@@ -135,7 +134,7 @@ it("puts clipboard negotiation before the paste shortcut on the same RFB connect
       cancelable: true,
     }),
   );
-  await vi.waitFor(() => expect(shortcut).toHaveBeenCalledWith("paste"));
+  await waitFor(() => expect(shortcut).toHaveBeenCalledWith("paste"));
   expect(connection.clipboardPasteFrom).toHaveBeenCalledWith(local);
   expect(
     connection.clipboardPasteFrom.mock.invocationCallOrder[0],
@@ -160,7 +159,7 @@ it("leaves select-all and copy keydowns to noVNC and supports native copy menu e
 });
 it("keeps the remote selection owner when pasting an unchanged clipboard", async () => {
   bridge.sync();
-  await vi.waitFor(() =>
+  await waitFor(() =>
     expect(connection.clipboardPasteFrom).toHaveBeenCalledOnce(),
   );
   root.dispatchEvent(
@@ -171,27 +170,27 @@ it("keeps the remote selection owner when pasting an unchanged clipboard", async
       cancelable: true,
     }),
   );
-  await vi.waitFor(() => expect(shortcut).toHaveBeenCalledWith("paste"));
+  await waitFor(() => expect(shortcut).toHaveBeenCalledWith("paste"));
   expect(connection.clipboardPasteFrom).toHaveBeenCalledOnce();
 });
 it("stops polling denied reads and retries on a direct interaction", async () => {
   readText.mockRejectedValue(new DOMException("blocked", "NotAllowedError"));
   bridge.sync();
-  await vi.waitFor(() =>
+  await waitFor(() =>
     expect(notice).toHaveBeenCalledWith("Clipboard sync is unavailable."),
   );
   bridge.sync();
   expect(readText).toHaveBeenCalledOnce();
   readText.mockResolvedValue("now allowed");
   root.dispatchEvent(new Event("pointerup", { bubbles: true }));
-  await vi.waitFor(() =>
+  await waitFor(() =>
     expect(connection.clipboardPasteFrom).toHaveBeenCalledWith("now allowed"),
   );
 });
 it("does not truncate or partially transfer an oversized clipboard", async () => {
   local = "x".repeat(65537);
   bridge.sync();
-  await vi.waitFor(() =>
+  await waitFor(() =>
     expect(notice).toHaveBeenCalledWith(expect.stringContaining("exceeds")),
   );
   expect(connection.clipboardPasteFrom).not.toHaveBeenCalled();
@@ -205,7 +204,7 @@ it("suspends queued transfers and waits only for an already-issued OS write", as
     }),
   );
   receive("in flight");
-  await vi.waitFor(() => expect(writeText).toHaveBeenCalledOnce());
+  await waitFor(() => expect(writeText).toHaveBeenCalledOnce());
   receive("queued");
   const queued = bridge.sync();
   const settled = vi.fn();
@@ -243,7 +242,7 @@ it.each(["sync", "paste"])(
     await bridge.suspend();
     bridge.resume();
     bridge.sync();
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(connection.clipboardPasteFrom).toHaveBeenCalledWith(local),
     );
     finish("stale permission result");
@@ -267,7 +266,7 @@ it.each(["reconnect", "cancel and reopen"])(
         }),
     );
     receive("first write");
-    await vi.waitFor(() => expect(finishes).toHaveLength(1));
+    await waitFor(() => expect(finishes).toHaveLength(1));
     if (transition === "reconnect") {
       bridge.stop();
       bridge = bindClipboard({
@@ -282,7 +281,7 @@ it.each(["reconnect", "cancel and reopen"])(
       bridge.resume();
     }
     receive("second write");
-    await vi.waitFor(() => expect(finishes).toHaveLength(2));
+    await waitFor(() => expect(finishes).toHaveLength(2));
     const copied = vi.fn(() => {
       local = "PNG";
     });
@@ -303,7 +302,7 @@ async function offerRemote(text: string) {
     new DOMException("blocked", "NotAllowedError"),
   );
   receive(text);
-  await vi.waitFor(() =>
+  await waitFor(() =>
     expect(notice).toHaveBeenLastCalledWith(
       "Automatic clipboard copy was blocked.",
       false,
@@ -363,7 +362,7 @@ it.each(["suspend", "disconnect", "handback", "local sync", "remote update"])(
     } else if (transition === "local sync") {
       local = "new local selection";
       bridge.sync();
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(connection.clipboardPasteFrom).toHaveBeenCalledWith(local),
       );
     } else {
@@ -379,7 +378,7 @@ it.each(["suspend", "disconnect", "handback", "local sync", "remote update"])(
 
 it("does not offer or write oversized remote text", async () => {
   receive("界".repeat(65537));
-  await vi.waitFor(() =>
+  await waitFor(() =>
     expect(notice).toHaveBeenLastCalledWith(expect.stringContaining("exceeds")),
   );
   await bridge.copyRemote();
@@ -416,7 +415,7 @@ it("never revives an offer from a denied automatic write after reactivating", as
     }),
   );
   receive("old remote text");
-  await vi.waitFor(() => expect(writeText).toHaveBeenCalledOnce());
+  await waitFor(() => expect(writeText).toHaveBeenCalledOnce());
   const barrier = bridge.suspend();
   bridge.resume();
   reject(new DOMException("blocked", "NotAllowedError"));

@@ -187,13 +187,12 @@ async def test_corrupt_saved_composer_reports_a_sanitized_protocol_error(tmp_pat
         assert await app._store.drafts.get(thread.thread_id) == broken
 
 
-@pytest.mark.parametrize("auto_mark_read", [True, False])
 async def test_real_shared_composer_submit_capture_steer_rejoin_restart(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, auto_mark_read: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = _write_configuration(tmp_path)
     config = yaml.safe_load(root.read_text())
-    config["inbox"] = {"auto_mark_read": auto_mark_read}
+    config["inbox"] = {"auto_mark_read": False}
     root.write_text(yaml.safe_dump(config))
     started, release = Event(), Event()
     inputs = []
@@ -298,7 +297,11 @@ async def test_real_shared_composer_submit_capture_steer_rejoin_restart(
                 )
                 assert steer.status_code == 200, steer.text
                 assert steer.json()["accepted"]
-                assert ((await api.get(inbox_posts)).json()[0]["read_at"] is not None) is auto_mark_read
+                assert (await api.get(inbox_posts)).json()[0]["read_at"] is None
+                # Flip auto_mark_read=True and verify the next accepted steer marks the inbox post read.
+                config["inbox"] = {"auto_mark_read": True}
+                root.write_text(yaml.safe_dump(config))
+                await app.reload_configuration()
                 upload = (
                     await api.post(prefix + "/attachments", params={"name": "binary.bin"}, content=b"\x00\xff")
                 ).json()
@@ -308,6 +311,7 @@ async def test_real_shared_composer_submit_capture_steer_rejoin_restart(
                 )
                 assert binary_steer.status_code == 200, binary_steer.text
                 assert binary_steer.json()["accepted"]
+                assert (await api.get(inbox_posts)).json()[0]["read_at"] is not None
                 # Positive submit ack permits clearing only captured item identities.
                 with captured.transaction():
                     del captured.get("text", type=Text)[:]

@@ -217,10 +217,35 @@ def test_stop_request_is_visible_even_during_startup(caplog: pytest.LogCaptureFi
 
 _SERVER = """
 import asyncio
+import importlib.metadata
+import os
 import sys
 from pathlib import Path
+os.fsync = lambda fd: None
+_EPS = importlib.metadata.entry_points()
+def _cached_ep(**params):
+    return _EPS.select(**params) if params else _EPS
+importlib.metadata.entry_points = _cached_ep
 from a13n_logging import configure_logging, LogFormat
-from a13n_harness_ui.app import open_harness_ui_app
+from a13n_harness_ui import app_plugins
+from a13n_harness_ui.connectors import catalog as _conn_catalog
+from a13n_harness_ui.model_providers import catalog as _mp_catalog
+from a13n_harness_ui.storage import database as _db_mod
+app_plugins.entry_points = _cached_ep
+_conn_catalog.entry_points = _cached_ep
+_mp_catalog.entry_points = _cached_ep
+class _NoopMigrator:
+    def __init__(self, path, *, busy_timeout_seconds=5.0): pass
+    def upgrade(self): pass
+    def verify_current(self): pass
+_db_mod.DatabaseMigrator = _NoopMigrator
+_db_mod._run_protected = lambda path, op: None
+from a13n_harness_ui.app import HarnessUiApp, open_harness_ui_app
+from anyio import sleep_forever
+async def _idle(self):
+    await sleep_forever()
+HarnessUiApp._prune_storage_periodically = _idle
+HarnessUiApp._maintain_read_models = _idle
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.webui import WebUIServer, run
@@ -267,34 +292,55 @@ except KeyboardInterrupt:
 """
 
 
+@pytest.mark.xdist_group("harness-ui-posix-zygote")
 @pytest.mark.skipif(os.name != "posix", reason="POSIX signals and native PTY")
-def test_signals_close_live_browser_streams_and_owned_run_and_pty(tmp_path: Path) -> None:
+def test_signals_close_live_browser_streams_and_owned_run_and_pty(
+    tmp_path: Path, migrated_database_template: bytes, posix_zygote
+) -> None:
     configuration = _write_configuration(tmp_path)
     configuration.write_text(configuration.read_text() + "browser:\n  mode: disabled\n")
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "data" / "metadata.sqlite3").write_bytes(migrated_database_template)
     # No personal shell startup files, provider traffic or browser dependency.
-    env = {**os.environ, "HOME": str(tmp_path), "SHELL": "/bin/sh", "ENV": "/dev/null", "BASH_ENV": "/dev/null"}
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path),
+        "SHELL": "/bin/sh",
+        "ENV": "/dev/null",
+        "BASH_ENV": "/dev/null",
+    }
     reader, writer = socket.socketpair()
     with writer, socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-        process = subprocess.Popen(
-            [
-                sys.executable,
-                "-u",
-                "-c",
+        if posix_zygote is not None:
+            process = posix_zygote.popen(
                 INHERITED_LISTENER + _SERVER,
-                str(tmp_path),
-                str(sock.fileno()),
-                "60",
-                str(port),
-                str(writer.fileno()),
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            env=env,
-            pass_fds=(sock.fileno(), writer.fileno()),
-        )
+                argv=["-c", str(tmp_path), "0", "60", str(port), "0"],
+                env=env,
+                merge_stderr=True,
+                extra_fds=(sock.fileno(), writer.fileno()),
+                extra_fd_argv=[(2, 0), (5, 1)],
+            )
+        else:
+            process = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-u",
+                    "-c",
+                    INHERITED_LISTENER + _SERVER,
+                    str(tmp_path),
+                    str(sock.fileno()),
+                    "60",
+                    str(port),
+                    str(writer.fileno()),
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                env=env,
+                pass_fds=(sock.fileno(), writer.fileno()),
+            )
     terminal_pid = None
     output = ""
     try:

@@ -5,13 +5,23 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from a13n_service.distribution import OSS
 from a13n_service.infra.db import transaction
 from a13n_service.runs.memories.mounts import inherited_cursors
 from a13n_service.runs.tables import RunRow, ThreadRow
 from sqlalchemy import select, update
 from sqlalchemy.exc import DBAPIError
 
+from .conftest import domain_http
+
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+async def service(runtime):
+    async with domain_http(runtime, *OSS.routers) as served:
+        yield served
+
 
 DELEGATE = {"subagent_name": "helper", "prompt": "compute"}
 

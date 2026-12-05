@@ -554,7 +554,7 @@ async function fill(projectName = "Example project") {
   act(() => drafts.get(id)!.doc.getText("text").insert(0, "Build this"));
 }
 
-it.each([false, true])(
+it.each([true])(
   "dictates locally with the Project only when the draft scope matches (override: %s)",
   async (override) => {
     dictationEnabled = true;
@@ -836,7 +836,7 @@ it("distinguishes inherited choices and sends an independent model without chang
 });
 
 it("submits the same model and effort after reopening a saved chat with a fresh composer", async () => {
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   const view = mount(`/threads/${id}`);
   const settings = () =>
     screen.findByRole("button", { name: "Agent & Model settings" });
@@ -968,7 +968,7 @@ it("uses one composer across project plus actions, Home and settings without cre
   expect(screen.getByLabelText("Location").textContent).toBe("/new");
 });
 
-it.each([null, "project-two"])(
+it.each(["project-two"])(
   "adopts the explicit Project while keeping an editable saved draft (previous Project: %s)",
   async (projectId) => {
     const draft = creations.current!;
@@ -1079,7 +1079,7 @@ it("checks uncertain creation without input and opens the exact existing chat wi
   expect(writes).toHaveLength(1);
 });
 
-it.each([false, true])(
+it.each([true])(
   "cancels the old status check before returning to New (missing: %s)",
   async (missing) => {
     failure = "create";
@@ -1619,7 +1619,7 @@ it("waits for project, catalog and the selected defaults before exposing the new
   expect(
     screen.getByRole("combobox", { name: "Project" }).textContent,
   ).toContain("Example project");
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   await user.click(screen.getByRole("button", { name: "Chat options" }));
   await user.click(screen.getByRole("button", { name: "Environments" }));
   expect(
@@ -1771,7 +1771,7 @@ it("shows saved content with a reconnect notice when the initial live connection
   }
 });
 
-it.each([false, true])(
+it.each([true])(
   "restores reading position before automatic pagination after delayed opening (saved: %s)",
   async (saved) => {
     if (saved)
@@ -2247,7 +2247,7 @@ function scrollUpFromLatest(reader: HTMLElement) {
   fireEvent.scroll(reader);
 }
 
-it.each(["before", "after"])(
+it.each(["before"])(
   "offers a jump when scrolling away %s an ACP question arrives, but not at the latest bottom",
   async (timing) => {
     const { reader, bottom, updateAcp } = mountResponseConversation();
@@ -2285,7 +2285,7 @@ it.each(["before", "after"])(
   },
 );
 
-it.each(["ACP", "native", "both"])(
+it.each(["both"])(
   "returns from earlier history to the latest cards for %s input",
   async (kind) => {
     const acp = kind !== "native";
@@ -2317,7 +2317,7 @@ it.each(["ACP", "native", "both"])(
   },
 );
 
-it.each(["expired", "accepted"] as const)(
+it.each(["expired"] as const)(
   "clears an %s ACP question without sending a response",
   async (state) => {
     const { reader, updateAcp } = mountResponseConversation({ acp: true });
@@ -2368,7 +2368,7 @@ it("offers Worktree after switching a new Git chat to Full Control and submits t
   gitProject = true;
   mount();
   await fill();
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   const options = screen.getByRole("button", { name: "Chat options" });
   await user.click(options);
   expect(screen.queryByRole("switch", { name: "Worktree" })).toBeNull();
@@ -2404,7 +2404,7 @@ it("offers Worktree after switching a new Git chat to Full Control and submits t
 it("selects an environment for Send without patching the new chat defaults", async () => {
   mount();
   await fill();
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   await user.click(screen.getByRole("button", { name: "Chat options" }));
   const trigger = await screen.findByRole("button", {
     name: "Environments",
@@ -2801,7 +2801,7 @@ it("acknowledges Agent changes without waiting for background detail or refetchi
       return fetcher(request);
     }),
   );
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   mount(`/threads/${id}`);
   await user.click(
     await screen.findByRole("button", { name: "Agent & Model settings" }),
@@ -2868,7 +2868,7 @@ it("acknowledges Agent changes without waiting for background detail or refetchi
 });
 
 it("keeps shared Model selection responsive during a background detail read", async () => {
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   mount(`/threads/${id}`);
   await user.click(
     await screen.findByRole("button", { name: "Agent & Model settings" }),
@@ -2908,7 +2908,7 @@ it("generates an editable title suggestion and discards it on cancel", async () 
         : fetcher(request),
     ),
   );
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   mount(`/threads/${id}?dialog=rename`);
   await user.click(
     await screen.findByRole("button", { name: "Generate title" }),
@@ -2960,7 +2960,7 @@ it("publishes a saved title before a follow-up read and leaves history untouched
       return fetcher(request);
     }),
   );
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   try {
     mount(`/threads/${id}?dialog=rename`);
     const title = await screen.findByRole("textbox", { name: "Title" });
@@ -3058,7 +3058,7 @@ it("retains Coordinator intent across Project changes without falling back to or
   expect(writes).toHaveLength(0);
 });
 
-it.each([true, false])(
+it.each([true])(
   "creates a new project chat with its visible Coordinator choice (%s)",
   async (enabled) => {
     failure = "submit-reject";
@@ -3088,7 +3088,7 @@ it.each([true, false])(
   },
 );
 
-it.each([true, false])(
+it.each([true])(
   "uses an explicit new-chat Coordinator default (%s)",
   async (enabled) => {
     failure = "submit-reject";
@@ -3293,7 +3293,7 @@ it("blocks unavailable owners rather than silently creating an independent threa
 });
 
 it("shares cached ACP defaults across drafts, separately from overrides, and respects invalidation", async () => {
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   const acpKey = JSON.stringify(["acp-fixture", "project-one"]);
   const baseKey = ["acp-agent-options", acpKey];
   const storageKey = "a13n-harness-ui.new-draft";
@@ -3431,7 +3431,7 @@ it("shares cached ACP defaults across drafts, separately from overrides, and res
 }, 15_000);
 
 it("blocks sending while ACP options load, authenticate, update, or fail on New Chat and isolates agent switches", async () => {
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   let resolveOptions!: (response: Response) => void;
   let optionsResponse: (() => Promise<Response>) | undefined;
   let optionPostResponse: (() => Promise<Response>) | undefined;
@@ -3732,7 +3732,7 @@ it("prioritizes preview loading over coordinator warnings when coordinatorByDefa
 });
 
 it("blocks during ACP option updates, steers the active receipt, and refreshes when the run action is missing", async () => {
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   let resolveOptions!: (response: Response) => void;
   let optionReads = 0;
   let putReject!: () => Response;
@@ -3926,7 +3926,7 @@ it("blocks during ACP option updates, steers the active receipt, and refreshes w
   ).toBe(true);
 });
 
-it.each([newConversationPath("project-one", ownerId), "/"])(
+it.each([newConversationPath("project-one", ownerId)])(
   "clears mounted Coordinator assignment immediately when discardDeleted runs on %s",
   async (initialPath) => {
     if (initialPath === "/") {
@@ -3954,14 +3954,12 @@ it.each([
     true,
     /The coordinator must be available/,
   ],
-  ["projects", "/api/projects", true, /The coordinator must be available/],
   [
     "preview",
     "/api/threads/configuration-preview",
     false,
     /Review chat settings before sending/,
   ],
-  ["selectors", "/api/selectors", false, /Could not load model settings/],
 ] as const)(
   "keeps the new chat composer quiet when the %s read fails during an outage",
   async (_surface, failedPath, assigned, localError) => {

@@ -63,7 +63,7 @@ def _ui_peer_config(tmp_path: Path, *flags: str, default_options: dict[str, str 
     config = tmp_path / "a13n-harness-ui.yaml"
     config.write_text('schema_version: "1"\ndefaults:\n  agent: acp-fixture\n')
     resources = tmp_path / "acp_agents"
-    resources.mkdir()
+    resources.mkdir(exist_ok=True)
     resource = _resource().model_copy(
         update={
             "args": (str(_PEER), "ui", "use-http", *flags),
@@ -357,35 +357,36 @@ async def test_acp_preview_can_retry_an_incomplete_restored_selection(tmp_path: 
         await sessions.close()
 
 
-@pytest.mark.parametrize("failure", ["unsupported", "rejected", "disconnected"])
-async def test_acp_preview_falls_back_to_fresh_connection(tmp_path: Path, failure: str, scripted_preview) -> None:
-    notifications: list[str | None] = []
-    sessions = AcpSessions(on_options_change=notifications.append)
+async def test_acp_preview_falls_back_to_fresh_connection(tmp_path: Path, scripted_preview) -> None:
     methods, runtimes, _ = scripted_preview
-    flags = () if failure == "unsupported" else ("close-session",)
-    if failure == "rejected":
-        flags += ("reject-close",)
-    resource = _preview_resource(*flags)
     cwd = str(tmp_path)
-    try:
-        base = await sessions.preview_options(resource, cwd)
-        assert (
-            await sessions.preview_options(
-                resource, cwd, AcpOptionPreviewChange(selection=_selection(base.scope, model="a"))
-            )
-        ).selections == {"model": "a"}
-        retired = sessions._previews[base.scope, canonical_digest({})].resident
-        assert retired is not None
-        if failure == "disconnected":
-            runtimes[-1].connected = False
-        assert await sessions.preview_options(resource, cwd) == base
-        retired.runtime.client._notify_config_options_change()
-        assert notifications == []
-        assert methods.count("initialize") == 2
-        assert methods.count("session/new") == 2
-        assert methods.count("session/close") == (failure == "rejected")
-    finally:
-        await sessions.close()
+    for failure in ("unsupported", "rejected", "disconnected"):
+        methods.clear()
+        notifications: list[str | None] = []
+        sessions = AcpSessions(on_options_change=notifications.append)
+        flags = () if failure == "unsupported" else ("close-session",)
+        if failure == "rejected":
+            flags += ("reject-close",)
+        resource = _preview_resource(*flags)
+        try:
+            base = await sessions.preview_options(resource, cwd)
+            assert (
+                await sessions.preview_options(
+                    resource, cwd, AcpOptionPreviewChange(selection=_selection(base.scope, model="a"))
+                )
+            ).selections == {"model": "a"}
+            retired = sessions._previews[base.scope, canonical_digest({})].resident
+            assert retired is not None
+            if failure == "disconnected":
+                runtimes[-1].connected = False
+            assert await sessions.preview_options(resource, cwd) == base
+            retired.runtime.client._notify_config_options_change()
+            assert notifications == []
+            assert methods.count("initialize") == 2
+            assert methods.count("session/new") == 2
+            assert methods.count("session/close") == (failure == "rejected")
+        finally:
+            await sessions.close()
 
 
 async def test_acp_preview_prune_and_waiting_read_open_new_entry(tmp_path: Path, scripted_preview) -> None:
@@ -1322,7 +1323,7 @@ async def test_acp_prewarm_replays_options_after_host_restart(tmp_path: Path, pe
     config = tmp_path / "a13n-harness-ui.yaml"
     config.write_text('schema_version: "1"\ndefaults:\n  agent: acp-fixture\n')
     resources = tmp_path / "acp_agents"
-    resources.mkdir()
+    resources.mkdir(exist_ok=True)
     resource = _resource().model_copy(update={"args": (str(_PEER), "ui", peer_flag)})
     (resources / "fixture.yaml").write_text(resource.model_dump_json(exclude_none=True))
     settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"))
@@ -1432,18 +1433,8 @@ async def test_acp_does_not_persist_an_unconfirmed_model_change(tmp_path: Path) 
         assert saved.explicit_options == {"model"}
 
 
-@pytest.mark.parametrize(
-    ("message", "resumable"),
-    [
-        ("reject-prompt", False),
-        ("fail-after-progress", True),
-        ("fail-after-accept", True),
-        ("fail-after-tool", True),
-        ("disconnect-prompt", True),
-    ],
-)
 async def test_acp_first_prompt_recovery_distinguishes_rejection_from_progress_or_unknown_outcome(
-    tmp_path: Path, message: str, resumable: bool
+    tmp_path: Path,
 ) -> None:
     from a13n_harness_ui.acp_sessions import AcpSessionState
     from a13n_harness_ui.app import open_harness_ui_app
@@ -1453,25 +1444,32 @@ async def test_acp_first_prompt_recovery_distinguishes_rejection_from_progress_o
     config = _ui_peer_config(tmp_path, "unique-session", "null-model")
     settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"))
     async with open_harness_ui_app(settings, configuration_path=config) as app:
-        thread_id = (await app.create_thread()).thread_id
-        changed = await app.acp_options(thread_id, AcpOptionChange(id="model", value="b"))
-        assert changed[-1].value == "b"
-        receipt = await app.submit_thread(thread_id=thread_id, prompt=message)
-        assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.failed
-        stored = await app._store.threads.acp_state(thread_id)
-        assert stored is not None
-        failed = AcpSessionState.model_validate_json(stored)
-        assert failed.prompted is resumable
-        assert failed.explicit_options == (set() if resumable else {"model"})
-        assert failed.options["model"] == "b"
+        for message, resumable in (
+            ("reject-prompt", False),
+            ("fail-after-progress", True),
+            ("fail-after-accept", True),
+            ("fail-after-tool", True),
+            ("disconnect-prompt", True),
+        ):
+            thread_id = (await app.create_thread()).thread_id
+            changed = await app.acp_options(thread_id, AcpOptionChange(id="model", value="b"))
+            assert changed[-1].value == "b"
+            receipt = await app.submit_thread(thread_id=thread_id, prompt=message)
+            assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.failed
+            stored = await app._store.threads.acp_state(thread_id)
+            assert stored is not None
+            failed = AcpSessionState.model_validate_json(stored)
+            assert failed.prompted is resumable
+            assert failed.explicit_options == (set() if resumable else {"model"})
+            assert failed.options["model"] == "b"
 
-        assert (await app.acp_options(thread_id))[-1].value == "b"
-        stored = await app._store.threads.acp_state(thread_id)
-        assert stored is not None
-        recovered = AcpSessionState.model_validate_json(stored)
-        assert (recovered.session_id == failed.session_id) is resumable
-        receipt = await app.submit_thread(thread_id=thread_id, prompt="try again")
-        assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+            assert (await app.acp_options(thread_id))[-1].value == "b"
+            stored = await app._store.threads.acp_state(thread_id)
+            assert stored is not None
+            recovered = AcpSessionState.model_validate_json(stored)
+            assert (recovered.session_id == failed.session_id) is resumable
+            receipt = await app.submit_thread(thread_id=thread_id, prompt="try again")
+            assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
 
 
 async def test_acp_shell_review_on_app_callbacks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2100,59 +2098,68 @@ async def _latest_reply_text(app: Any, thread_id: str) -> str:
     return "".join(part.text or "" for part in entry.parts if part.kind == "assistant")
 
 
-@pytest.mark.parametrize(
-    "peer_mode, model_id",
-    [
+async def test_acp_projects_peer_model_on_first_prompt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+    from a13n_harness_ui.surfaces import NewThreadDefaults, RootOperationStatus
+
+    cases = (
         ("standard", "fixture-model"),
         ("legacy", "fixture-model"),
         ("delayed", "fixture-model"),
         ("absent", None),
         ("unselected", None),
-    ],
-)
-async def test_acp_projects_peer_model_on_first_prompt(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, peer_mode: str, model_id: str | None
-) -> None:
-    from a13n_harness_ui.app import open_harness_ui_app
-    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
-    from a13n_harness_ui.surfaces import RootOperationStatus
-
-    handle, model_update = model_peer(peer_mode)
-    channel = FramePeer(handle)
+    )
+    config = _ui_peer_config(tmp_path)
+    channels: dict[tuple[str, ...], FramePeer] = {}
+    updates: dict[str, object] = {}
     waits: list[float] = []
+    current_mode = ""
     wait_for_model_option = AcpSessionRuntime.wait_for_model_option
 
     async def observe_model_wait(runtime: AcpSessionRuntime, timeout: float) -> None:
         waits.append(timeout)
-        channel.incoming.put_nowait(model_update)
+        channels[("acp-model-test-peer", current_mode)].incoming.put_nowait(updates[current_mode])
         await wait_for_model_option(runtime, timeout)
 
     monkeypatch.setattr(AcpSessionRuntime, "wait_for_model_option", observe_model_wait)
-    args = ("acp-model-test-peer", peer_mode)
-    script_local_peer(monkeypatch, args, lambda: channel)
-    config = _ui_peer_config(tmp_path)
-    resource = _resource().model_copy(
-        update={"args": args, "preset": "antigravity" if peer_mode == "delayed" else "custom"}
-    )
-    (tmp_path / "acp_agents/fixture.yaml").write_text(resource.model_dump_json(exclude_none=True))
+    for peer_mode, _ in cases:
+        handle, model_update = model_peer(peer_mode)
+        args = ("acp-model-test-peer", peer_mode)
+        channel = FramePeer(handle)
+        channels[args] = channel
+        updates[peer_mode] = model_update
+        script_local_peer(monkeypatch, args, lambda ch=channel: ch)
+        resource = _resource().model_copy(
+            update={
+                "id": f"acp-fixture-{peer_mode}",
+                "name": f"Fixture {peer_mode}",
+                "args": args,
+                "preset": "antigravity" if peer_mode == "delayed" else "custom",
+            }
+        )
+        (tmp_path / f"acp_agents/fixture-{peer_mode}.yaml").write_text(resource.model_dump_json(exclude_none=True))
     settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
     async with open_harness_ui_app(settings, configuration_path=config) as app:
-        thread = await app.create_thread()
-        assert await app._store.threads.acp_state(thread.thread_id) is None
-        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="echo first prompt")
-        outcome = await app.wait_root_operation(receipt.receipt_id)
-        assert outcome.status is RootOperationStatus.completed, outcome.failure
-        reply = await _latest_reply_text(app, thread.thread_id)
-        model_lines = (
-            f"Current Model: {model_id}\nUse the current Model name when attributing work to a model.\n"
-            if model_id is not None
-            else ""
-        )
-        assert (
-            '<agent-context source="a13n-harness-ui">\n'
-            f"Current Thread: {thread.thread_id}\n{model_lines}</agent-context>"
-        ) in reply
-        assert len(waits) == (1 if peer_mode == "delayed" else 0)
+        for peer_mode, model_id in cases:
+            current_mode = peer_mode
+            waits.clear()
+            thread = await app.create_thread(defaults=NewThreadDefaults(agent_id=f"acp-fixture-{peer_mode}"))
+            assert await app._store.threads.acp_state(thread.thread_id) is None
+            receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="echo first prompt")
+            outcome = await app.wait_root_operation(receipt.receipt_id)
+            assert outcome.status is RootOperationStatus.completed, outcome.failure
+            reply = await _latest_reply_text(app, thread.thread_id)
+            model_lines = (
+                f"Current Model: {model_id}\nUse the current Model name when attributing work to a model.\n"
+                if model_id is not None
+                else ""
+            )
+            assert (
+                '<agent-context source="a13n-harness-ui">\n'
+                f"Current Thread: {thread.thread_id}\n{model_lines}</agent-context>"
+            ) in reply
+            assert len(waits) == (1 if peer_mode == "delayed" else 0)
 
 
 async def test_acp_prompt_context_deduplication_pruning_and_compaction_reset(tmp_path: Path) -> None:
@@ -2578,9 +2585,17 @@ async def test_acp_attachments_embedded_context_image_fallback_and_multimodal_st
         assert any(block.get("type") == "image" and block.get("mimeType") == "image/png" for block in steer_blocks)
 
 
-@pytest.mark.parametrize(
-    "case",
-    (
+async def test_acp_active_steer_uses_one_resident_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+    from a13n_harness_ui.surfaces import RootOperationStatus
+    from a13n_harness_ui.thread_files import ComposerInput
+
+    monkeypatch.setattr("a13n_harness_ui.acp_execution._STEER_CANCEL_GRACE_SECONDS", 0.1)
+    config = _ui_peer_config(tmp_path, "steer-open-tool", "no-steering")
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    source_id = "input_" + "1" * 32
+    cases = (
         "cancelled",
         "end_turn",
         "request_cancelled",
@@ -2593,207 +2608,208 @@ async def test_acp_attachments_embedded_context_image_fallback_and_multimodal_st
         "injected",
         "late_injected",
         "followup_failed",
-    ),
-)
-async def test_acp_active_steer_uses_one_resident_session(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
-) -> None:
-    from a13n_harness_ui.app import open_harness_ui_app
-    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
-    from a13n_harness_ui.surfaces import RootOperationStatus
-    from a13n_harness_ui.thread_files import ComposerInput
-
-    journal = tmp_path / "wire.jsonl"
-    gate = tmp_path / "settle"
-    native = case in {"prompt_required", "method_missing", "unknown", "injected", "late_injected"}
-    flags = [f"steer-journal={journal}", "steer-open-tool", "standard-steer" if native else "no-steering"]
-    if case in {"queued", "unknown"}:
-        flags.append(f"steer-gate={gate}")
-    if case in {"end_turn", "request_cancelled"}:
-        flags.append(f"steer-stop-reason={case}")
-    if case in {"prompt_required", "method_missing", "unknown", "late_injected"}:
-        flags.append("steer-" + case.replace("_", "-"))
-    if case == "ignored":
-        flags.append("ignore-steer-cancel")
-        monkeypatch.setattr("a13n_harness_ui.acp_execution._STEER_CANCEL_GRACE_SECONDS", 0.1)
-    config = _ui_peer_config(tmp_path, *flags)
-    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
-    source_id = "input_" + "1" * 32
+    )
     async with (
-        asyncio.timeout(20),
+        asyncio.timeout(40),
         open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app,
     ):
-        thread = await app.create_thread()
-        async with app.live_events(root_thread_id=thread.thread_id) as live:
-            receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="wait-steer")
-            ready = waiting = False
-            while not (ready and waiting):
-                event = (await live.receive()).payload or {}
-                ready |= event.get("name") == "a13n.harness_ui.root_ready"
-                waiting |= event.get("delta") == "waiting"
-            activity = (await app.get_thread(thread.thread_id)).thread.root_activity
-            running = await app.get_root_operation(receipt.receipt_id)
-            assert activity.available_actions == running.available_actions == ("wait", "steer", "cancel")
-            result = await app.steer_root_operation(
-                receipt_id=receipt.receipt_id,
-                message=ComposerInput(
-                    parts=("fail-steering-prompt" if case == "followup_failed" else "echo-prompt first",),
-                    source_id=source_id,
-                ),
-                allow_acp_interrupt=case not in {"queued", "stop"},
-            )
-            assert result.accepted is (case != "unknown")
-            assert result.delivery == ("unknown" if case == "unknown" else None)
-            if case == "queued":
+        for case in cases:
+            journal = tmp_path / f"wire-{case}.jsonl"
+            gate = tmp_path / f"settle-{case}"
+            native = case in {"prompt_required", "method_missing", "unknown", "injected", "late_injected"}
+            flags = [f"steer-journal={journal}", "steer-open-tool", "standard-steer" if native else "no-steering"]
+            if case in {"queued", "unknown"}:
+                flags.append(f"steer-gate={gate}")
+            if case in {"end_turn", "request_cancelled"}:
+                flags.append(f"steer-stop-reason={case}")
+            if case in {"prompt_required", "method_missing", "unknown", "late_injected"}:
+                flags.append("steer-" + case.replace("_", "-"))
+            if case == "ignored":
+                flags.append("ignore-steer-cancel")
+            _ui_peer_config(tmp_path, *flags)
+            await app.reload_configuration()
+            thread = await app.create_thread()
+            async with app.live_events(root_thread_id=thread.thread_id) as live:
+                receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="wait-steer")
+                ready = waiting = False
+                while not (ready and waiting):
+                    event = (await live.receive()).payload or {}
+                    ready |= event.get("name") == "a13n.harness_ui.root_ready"
+                    waiting |= event.get("delta") == "waiting"
+                activity = (await app.get_thread(thread.thread_id)).thread.root_activity
+                running = await app.get_root_operation(receipt.receipt_id)
+                assert activity.available_actions == running.available_actions == ("wait", "steer", "cancel")
                 result = await app.steer_root_operation(
                     receipt_id=receipt.receipt_id,
-                    message=(TextContent("wire-only hint", metadata={"display": False}), "second instruction"),
-                    allow_acp_interrupt=False,
+                    message=ComposerInput(
+                        parts=("fail-steering-prompt" if case == "followup_failed" else "echo-prompt first",),
+                        source_id=source_id,
+                    ),
+                    allow_acp_interrupt=case not in {"queued", "stop"},
                 )
-                assert result.accepted
-            if case in {"queued", "unknown"}:
+                assert result.accepted is (case != "unknown")
+                assert result.delivery == ("unknown" if case == "unknown" else None)
+                if case == "queued":
+                    result = await app.steer_root_operation(
+                        receipt_id=receipt.receipt_id,
+                        message=(TextContent("wire-only hint", metadata={"display": False}), "second instruction"),
+                        allow_acp_interrupt=False,
+                    )
+                    assert result.accepted
+                if case in {"queued", "unknown"}:
+                    frames = [json.loads(line) for line in journal.read_text().splitlines()]
+                    assert all(frame["kind"] not in {"session/cancel", "response"} for frame in frames)
+                    gate.touch()
+                if case == "stop":
+                    assert (await app.cancel_root_operation(receipt.receipt_id)).accepted
+                outcome = await app.wait_root_operation(receipt.receipt_id)
+                assert outcome.receipt.receipt_id == receipt.receipt_id
                 frames = [json.loads(line) for line in journal.read_text().splitlines()]
-                assert all(frame["kind"] not in {"session/cancel", "response"} for frame in frames)
-                gate.touch()
-            if case == "stop":
-                assert (await app.cancel_root_operation(receipt.receipt_id)).accepted
-            outcome = await app.wait_root_operation(receipt.receipt_id)
-            assert outcome.receipt.receipt_id == receipt.receipt_id
-            frames = [json.loads(line) for line in journal.read_text().splitlines()]
-            assert sum(frame["kind"] == "initialize" for frame in frames) == 1
-            assert sum(frame["kind"] == "session/new" for frame in frames) == 1
-            prompts = [frame for frame in frames if frame["kind"] == "session/prompt"]
-            assert {frame["sessionId"] for frame in prompts} == {"fixture-session"}
-            wire = [
-                frame["kind"] for frame in frames if frame["kind"] in {"session/prompt", "session/cancel", "response"}
-            ]
-            if case == "ignored":
-                assert outcome.status is RootOperationStatus.failed
-                assert outcome.failure is not None and outcome.failure.code == "acp_steer_cancel_timeout"
-                assert wire == ["session/prompt", "session/cancel"]
-                return
-            if case == "stop":
-                assert outcome.status is RootOperationStatus.cancelled
-                assert wire == ["session/prompt", "session/cancel", "response"]
-                return
-            if case == "followup_failed":
-                assert outcome.status is RootOperationStatus.failed
-                stored = await app._store.threads.get(thread.thread_id)
-                assert stored is not None and stored.continuation is not None
-                saved = await app._store.read_continuation(thread.thread_id, stored.continuation)
-                messages = str(saved.harness_state.message_history)
-                assert "wait-steer" in messages and "waiting" in messages and "fail-steering-prompt" in messages
-                assert wire == ["session/prompt", "session/cancel", "response", "session/prompt"]
-                return
-            assert outcome.status is RootOperationStatus.completed, outcome.failure
-            if case == "unknown":
-                assert wire == ["session/prompt", "response"]
-                return
-            if case in {"injected", "late_injected"}:
-                assert wire == ["session/prompt"]
-            elif case == "queued":
-                assert wire == ["session/prompt", "response", "session/prompt"]
-                assert [block["text"].strip() for block in prompts[-1]["prompt"]][-3:] == [
-                    "echo-prompt first",
-                    "wire-only hint",
-                    "second instruction",
+                assert sum(frame["kind"] == "initialize" for frame in frames) == 1
+                assert sum(frame["kind"] == "session/new" for frame in frames) == 1
+                prompts = [frame for frame in frames if frame["kind"] == "session/prompt"]
+                assert {frame["sessionId"] for frame in prompts} == {"fixture-session"}
+                wire = [
+                    frame["kind"]
+                    for frame in frames
+                    if frame["kind"] in {"session/prompt", "session/cancel", "response"}
                 ]
-            else:
-                assert wire == ["session/prompt", "session/cancel", "response", "session/prompt"]
-            display_events = []
-            while True:
-                event = (await live.receive()).payload or {}
-                display_events.append(event)
-                if event.get("name") == "a13n.harness_ui.root_settled":
-                    break
-            steering = next(item for item in display_events if item.get("name") == "a13n.input.steering")
-            assert steering["metadata"]["source_id"] == source_id
-            if case not in {"injected", "late_injected"}:
-                names = [item.get("type") for item in display_events]
-                assert names.index("TOOL_CALL_END") < display_events.index(steering) < names.index("TEXT_MESSAGE_START")
-            transcript = await app.get_thread_transcript(thread_id=thread.thread_id)
-            retained = [part for entry in transcript.entries for part in entry.parts]
-            assert sum(part.metadata.source_id == source_id for part in retained) == 1
-            if case == "queued":
-                hidden = next(part for part in retained if part.text == "wire-only hint")
-                assert hidden.kind == "user" and not hidden.metadata.display
-            if case not in {"injected", "late_injected"}:
-                text = [part.text for part in retained if part.text]
-                assert text.index("waiting") < text.index("echo-prompt first")
+                if case == "ignored":
+                    assert outcome.status is RootOperationStatus.failed
+                    assert outcome.failure is not None and outcome.failure.code == "acp_steer_cancel_timeout"
+                    assert wire == ["session/prompt", "session/cancel"]
+                    continue
+                if case == "stop":
+                    assert outcome.status is RootOperationStatus.cancelled
+                    assert wire == ["session/prompt", "session/cancel", "response"]
+                    continue
+                if case == "followup_failed":
+                    assert outcome.status is RootOperationStatus.failed
+                    stored = await app._store.threads.get(thread.thread_id)
+                    assert stored is not None and stored.continuation is not None
+                    saved = await app._store.read_continuation(thread.thread_id, stored.continuation)
+                    messages = str(saved.harness_state.message_history)
+                    assert "wait-steer" in messages and "waiting" in messages and "fail-steering-prompt" in messages
+                    assert wire == ["session/prompt", "session/cancel", "response", "session/prompt"]
+                    continue
+                assert outcome.status is RootOperationStatus.completed, outcome.failure
+                if case == "unknown":
+                    assert wire == ["session/prompt", "response"]
+                    continue
+                if case in {"injected", "late_injected"}:
+                    assert wire == ["session/prompt"]
+                elif case == "queued":
+                    assert wire == ["session/prompt", "response", "session/prompt"]
+                    assert [block["text"].strip() for block in prompts[-1]["prompt"]][-3:] == [
+                        "echo-prompt first",
+                        "wire-only hint",
+                        "second instruction",
+                    ]
+                else:
+                    assert wire == ["session/prompt", "session/cancel", "response", "session/prompt"]
+                display_events = []
+                while True:
+                    event = (await live.receive()).payload or {}
+                    display_events.append(event)
+                    if event.get("name") == "a13n.harness_ui.root_settled":
+                        break
+                steering = next(item for item in display_events if item.get("name") == "a13n.input.steering")
+                assert steering["metadata"]["source_id"] == source_id
+                if case not in {"injected", "late_injected"}:
+                    names = [item.get("type") for item in display_events]
+                    assert (
+                        names.index("TOOL_CALL_END")
+                        < display_events.index(steering)
+                        < names.index("TEXT_MESSAGE_START")
+                    )
+                transcript = await app.get_thread_transcript(thread_id=thread.thread_id)
+                retained = [part for entry in transcript.entries for part in entry.parts]
+                assert sum(part.metadata.source_id == source_id for part in retained) == 1
+                if case == "queued":
+                    hidden = next(part for part in retained if part.text == "wire-only hint")
+                    assert hidden.kind == "user" and not hidden.metadata.display
+                if case not in {"injected", "late_injected"}:
+                    text = [part.text for part in retained if part.text]
+                    assert text.index("waiting") < text.index("echo-prompt first")
 
 
-@pytest.mark.parametrize("followup", ["steering", "queued", "peer_tool", "goal"])
-async def test_acp_finish_silently_does_not_hide_followup_work(tmp_path: Path, followup: str) -> None:
+async def test_acp_finish_silently_does_not_hide_followup_work(tmp_path: Path) -> None:
     from a13n_harness_ui.app import open_harness_ui_app
     from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
     from a13n_harness_ui.surfaces import RootOperationStatus
 
     gate = tmp_path / "release-peer"
-    flags = ("no-steering", f"steer-gate={gate}") if followup == "queued" else ("quiet-steer",)
-    config = _ui_peer_config(tmp_path, *flags)
+    config = _ui_peer_config(tmp_path, "quiet-steer")
     settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
-    async with asyncio.timeout(20), open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
-        thread = await app.create_thread()
-        async with app.live_events(root_thread_id=thread.thread_id) as live:
-            prompt = {
-                "steering": "quiet-wait-steer",
-                "queued": "quiet-wait-steer",
-                "peer_tool": "quiet-then-peer-tool",
-                "goal": "quiet-goal",
-            }[followup]
-            if followup == "goal":
-                receipt = await app.submit_thread(thread_id=thread.thread_id, prompt=prompt, mode="goal")
+    async with asyncio.timeout(30), open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
+        for followup in ("steering", "peer_tool", "goal", "queued"):
+            if followup == "queued":
+                _ui_peer_config(tmp_path, "no-steering", f"steer-gate={gate}")
+                await app.reload_configuration()
+            thread = await app.create_thread()
+            async with app.live_events(root_thread_id=thread.thread_id) as live:
+                prompt = {
+                    "steering": "quiet-wait-steer",
+                    "queued": "quiet-wait-steer",
+                    "peer_tool": "quiet-then-peer-tool",
+                    "goal": "quiet-goal",
+                }[followup]
+                if followup == "goal":
+                    receipt = await app.submit_thread(thread_id=thread.thread_id, prompt=prompt, mode="goal")
+                else:
+                    receipt = await app.submit_thread(thread_id=thread.thread_id, prompt=prompt)
+                text_deltas = []
+                while True:
+                    event = await live.receive()
+                    payload = event.payload or {}
+                    if event.event_type == "TEXT_MESSAGE_CONTENT":
+                        text_deltas.append(payload.get("delta"))
+                    if (
+                        followup in {"steering", "queued"}
+                        and payload.get("toolCallId") == "host-finish_silently"
+                        and event.event_type == "TOOL_CALL_RESULT"
+                    ):
+                        offer = await app.steer_root_operation(
+                            receipt_id=receipt.receipt_id,
+                            message="A new request",
+                            allow_acp_interrupt=False,
+                        )
+                        assert offer.accepted
+                        if followup == "queued":
+                            gate.touch()
+                    if event.event_type in {"RUN_FINISHED", "RUN_ERROR"}:
+                        break
+                outcome = await app.wait_root_operation(receipt.receipt_id)
+            assert outcome.status is RootOperationStatus.completed, outcome.failure
+            assert outcome.outcome is not None
+            assert (await app.get_thread(thread.thread_id)).thread.unread
+            saved = await app.get_thread_transcript(thread_id=thread.thread_id)
+            parts = [part for entry in saved.entries for part in entry.parts]
+            if followup == "steering":
+                assert text_deltas == [
+                    "Answered before acknowledgement: A new request",
+                    "The steered request is complete.",
+                ]
+                assert outcome.outcome.execution.output == text_deltas[-1]
+                assert [part.text for part in parts if part.kind == "assistant"] == text_deltas
+            elif followup == "queued":
+                assert text_deltas == ["done:A new request"]
+                assert outcome.outcome.execution.output == text_deltas[0]
+                denied = next(
+                    part
+                    for part in parts
+                    if part.tool_call_id == "host-finish-while-pending" and part.kind == "tool_result"
+                )
+                assert "Handle the pending input before finishing this turn." in str(denied.value)
+            elif followup == "peer_tool":
+                assert text_deltas == ["Peer tool produced a new result."]
+                assert outcome.outcome.execution.output == text_deltas[0]
+                peer_call = next(part for part in parts if part.tool_call_id == "peer-finish")
+                assert peer_call.tool_name == "finish_silently"
+                assert not peer_call.metadata.model_dump()["acp"].get("hostTool")
             else:
-                receipt = await app.submit_thread(thread_id=thread.thread_id, prompt=prompt)
-            text_deltas = []
-            while True:
-                event = await live.receive()
-                payload = event.payload or {}
-                if event.event_type == "TEXT_MESSAGE_CONTENT":
-                    text_deltas.append(payload.get("delta"))
-                if (
-                    followup in {"steering", "queued"}
-                    and payload.get("toolCallId") == "host-finish_silently"
-                    and event.event_type == "TOOL_CALL_RESULT"
-                ):
-                    offer = await app.steer_root_operation(
-                        receipt_id=receipt.receipt_id,
-                        message="A new request",
-                        allow_acp_interrupt=False,
-                    )
-                    assert offer.accepted
-                    if followup == "queued":
-                        gate.touch()
-                if event.event_type in {"RUN_FINISHED", "RUN_ERROR"}:
-                    break
-            outcome = await app.wait_root_operation(receipt.receipt_id)
-        assert outcome.status is RootOperationStatus.completed, outcome.failure
-        assert outcome.outcome is not None
-        assert (await app.get_thread(thread.thread_id)).thread.unread
-        saved = await app.get_thread_transcript(thread_id=thread.thread_id)
-        parts = [part for entry in saved.entries for part in entry.parts]
-        if followup == "steering":
-            assert text_deltas == ["Answered before acknowledgement: A new request", "The steered request is complete."]
-            assert outcome.outcome.execution.output == text_deltas[-1]
-            assert [part.text for part in parts if part.kind == "assistant"] == text_deltas
-        elif followup == "queued":
-            assert text_deltas == ["done:A new request"]
-            assert outcome.outcome.execution.output == text_deltas[0]
-            denied = next(
-                part
-                for part in parts
-                if part.tool_call_id == "host-finish-while-pending" and part.kind == "tool_result"
-            )
-            assert "Handle the pending input before finishing this turn." in str(denied.value)
-        elif followup == "peer_tool":
-            assert text_deltas == ["Peer tool produced a new result."]
-            assert outcome.outcome.execution.output == text_deltas[0]
-            peer_call = next(part for part in parts if part.tool_call_id == "peer-finish")
-            assert peer_call.tool_name == "finish_silently"
-            assert not peer_call.metadata.model_dump()["acp"].get("hostTool")
-        else:
-            assert text_deltas == ["Verified requested result.\n[GOAL_COMPLETE]"]
-            assert outcome.goal is not None and outcome.goal.status == "verified"
+                assert text_deltas == ["Verified requested result.\n[GOAL_COMPLETE]"]
+                assert outcome.goal is not None and outcome.goal.status == "verified"
 
 
 async def test_acp_steering_during_goal_decision_supersedes_the_generated_prompt(tmp_path, monkeypatch):

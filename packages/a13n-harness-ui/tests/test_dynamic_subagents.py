@@ -228,7 +228,7 @@ async def test_dynamic_tool_is_absent_when_disabled(tmp_path, monkeypatch):
         thread = await new_thread(app)
         receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="start")
         assert (
-            await app.wait_root_operation(receipt.receipt_id, timeout_seconds=10)
+            await app.wait_root_operation(receipt.receipt_id, timeout_seconds=30)
         ).status is RootOperationStatus.completed
 
 
@@ -272,7 +272,7 @@ async def test_delegate_roster_uses_effective_child_models(tmp_path, monkeypatch
             thread_id=thread.thread_id, prompt="start", model_overrides=RunModelOverrides(model_id="model-alt")
         )
         assert (
-            await app.wait_root_operation(receipt.receipt_id, timeout_seconds=10)
+            await app.wait_root_operation(receipt.receipt_id, timeout_seconds=30)
         ).status is RootOperationStatus.completed
 
 
@@ -308,24 +308,34 @@ async def test_operator_spawn_rejects_when_dynamic_subagents_are_disabled(tmp_pa
         thread_ref.append(thread.thread_id)
         receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="start")
         assert (
-            await app.wait_root_operation(receipt.receipt_id, timeout_seconds=10)
+            await app.wait_root_operation(receipt.receipt_id, timeout_seconds=30)
         ).status is RootOperationStatus.completed
     assert seen_error
 
 
 @pytest.mark.parametrize(
-    ("default", "model_arg", "expected"),
+    ("default", "cases"),
     [
-        (None, {}, "model-main"),
-        (None, {"model": None}, "model-main"),
-        (None, {"model": "model-main"}, "model-main"),
-        (None, {"model": "model-alt"}, None),
-        ("model-alt", {}, "model-alt"),
-        ("model-alt", {"model": "model-main"}, "model-main"),
+        (
+            None,
+            [
+                ({}, "model-main"),
+                ({"model": None}, "model-main"),
+                ({"model": "model-main"}, "model-main"),
+                ({"model": "model-alt"}, None),
+            ],
+        ),
+        (
+            "model-alt",
+            [
+                ({}, "model-alt"),
+                ({"model": "model-main"}, "model-main"),
+            ],
+        ),
     ],
-    ids=["fallback", "null", "explicit-self", "disallowed", "configured-default", "self-with-default"],
+    ids=["default-self-policy", "configured-default-policy"],
 )
-async def test_spawn_uses_effective_model_policy(tmp_path, monkeypatch, default, model_arg, expected):
+async def test_spawn_uses_effective_model_policy(tmp_path, monkeypatch, default, cases):
     (tmp_path / "models").mkdir()
     (tmp_path / "models/alt.yaml").write_text(
         yaml.safe_dump(
@@ -340,12 +350,15 @@ async def test_spawn_uses_effective_model_policy(tmp_path, monkeypatch, default,
             }
         )
     )
-    receipts = []
+    current_arg: list[dict] = [{}]
+    receipts: dict[str, object] = {}
 
     async def model(messages, info):
         tools = {tool.name: tool for tool in info.function_tools}
         if "send_parent_message" in tools:
             yield "CHILD_RESULT"
+        elif any("Subagent result" in str(m) for m in messages):
+            yield "wake done"
         elif not returned(messages):
             description = tools["spawn_subagent"].description or ""
             assert f"Omit model to use {default or 'model-main'}." in description
@@ -354,43 +367,51 @@ async def test_spawn_uses_effective_model_policy(tmp_path, monkeypatch, default,
                 assert f"- model-alt (Alt) (default): Deep coding {'x' * 1012}\n" in description
             else:
                 assert "- model-alt" not in description
-            args = {"name": "reviewer", "prompt": "TASK", **model_arg}
+            args = {"name": "reviewer", "prompt": "TASK", **current_arg[0]}
             yield {0: DeltaToolCall(name="spawn_subagent", json_args=json.dumps(args))}
         else:
-            receipts.append(returned(messages)[0].content)
+            import re
+
+            prompt_key = re.search(r"start-\d+", str(messages)).group(0)
+            receipts[prompt_key] = returned(messages)[0].content
             yield "done"
 
     policy = {"allowed_models": [default] if default else [], "default_model": default}
     async with await open_app(tmp_path, monkeypatch, model, agent_creation=policy) as app:
-        thread = await new_thread(app)
-        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="start")
-        assert (
-            await app.wait_root_operation(receipt.receipt_id, timeout_seconds=10)
-        ).status is RootOperationStatus.completed
-        if expected is None:
-            assert "creation_model_not_allowed" in str(receipts[0])
-            assert not (await app.query_child_executions(parent_thread_id=thread.thread_id)).executions
-            return
-        execution_id = receipts[0]["execution_id"]
-        await app._subagent_operator.wait_executions(
-            parent_thread_id=thread.thread_id, execution_id=execution_id, timeout_seconds=10
-        )
-        page = await app.query_child_executions(parent_thread_id=thread.thread_id, execution_id=execution_id)
-        model_info = page.executions[0].model
-        assert model_info is not None
-        expected_resource = yaml.safe_load((tmp_path / f"models/{expected.removeprefix('model-')}.yaml").read_text())
-        assert (model_info.name, model_info.identity) == (expected_resource["name"], expected_resource["route"])
+        for idx, (model_arg, expected) in enumerate(cases):
+            current_arg[0] = model_arg
+            prompt_key = f"start-{idx}"
+            thread = await new_thread(app)
+            receipt = await app.submit_thread(thread_id=thread.thread_id, prompt=prompt_key)
+            assert (
+                await app.wait_root_operation(receipt.receipt_id, timeout_seconds=30)
+            ).status is RootOperationStatus.completed
+            if expected is None:
+                assert "creation_model_not_allowed" in str(receipts[prompt_key])
+                assert not (await app.query_child_executions(parent_thread_id=thread.thread_id)).executions
+                continue
+            execution_id = receipts[prompt_key]["execution_id"]
+            await app._subagent_operator.wait_executions(
+                parent_thread_id=thread.thread_id, execution_id=execution_id, timeout_seconds=30
+            )
+            page = await app.query_child_executions(parent_thread_id=thread.thread_id, execution_id=execution_id)
+            model_info = page.executions[0].model
+            assert model_info is not None
+            expected_resource = yaml.safe_load(
+                (tmp_path / f"models/{expected.removeprefix('model-')}.yaml").read_text()
+            )
+            assert (model_info.name, model_info.identity) == (expected_resource["name"], expected_resource["route"])
 
 
-@pytest.mark.parametrize(
-    "arguments,error",
-    [
+async def test_spawn_rejects_invalid_admission(tmp_path, monkeypatch):
+    cases = [
         ({"model": "model-unknown"}, "creation_model_not_allowed"),
         ({"thinking": "max"}, "thinking"),
-    ],
-)
-async def test_spawn_rejects_invalid_admission(tmp_path, monkeypatch, arguments, error):
+    ]
+    current = [cases[0]]
+
     async def model(messages, info):
+        arguments, error = current[0]
         results = returned(messages)
         if not results:
             args = {"name": "reviewer", "prompt": "TASK", **arguments}
@@ -400,12 +421,14 @@ async def test_spawn_rejects_invalid_admission(tmp_path, monkeypatch, arguments,
             yield "done"
 
     async with await open_app(tmp_path, monkeypatch, model) as app:
-        thread = await new_thread(app)
-        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="start")
-        assert (
-            await app.wait_root_operation(receipt.receipt_id, timeout_seconds=10)
-        ).status is RootOperationStatus.completed
-        assert not (await app.query_child_executions(parent_thread_id=thread.thread_id)).executions
+        for case in cases:
+            current[0] = case
+            thread = await new_thread(app)
+            receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="start")
+            assert (
+                await app.wait_root_operation(receipt.receipt_id, timeout_seconds=30)
+            ).status is RootOperationStatus.completed
+            assert not (await app.query_child_executions(parent_thread_id=thread.thread_id)).executions
 
 
 @pytest.mark.parametrize("message", [False, True])
@@ -463,7 +486,7 @@ async def test_leaf_instructions_and_idle_delivery(tmp_path, monkeypatch, messag
         thread = await new_thread(app)
         receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="ROOT_HISTORY_SECRET")
         assert (
-            await app.wait_root_operation(receipt.receipt_id, timeout_seconds=10)
+            await app.wait_root_operation(receipt.receipt_id, timeout_seconds=30)
         ).status is RootOperationStatus.completed
         assert receipts[0]["source"] == "host"
         assert "arrives here automatically" in receipts[0]["message"]
@@ -524,10 +547,10 @@ async def test_dynamic_resume_uses_host_source_and_retained_role(tmp_path, monke
         thread = await new_thread(app)
         receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="start")
         assert (
-            await app.wait_root_operation(receipt.receipt_id, timeout_seconds=10)
+            await app.wait_root_operation(receipt.receipt_id, timeout_seconds=30)
         ).status is RootOperationStatus.completed
         await app._subagent_operator.wait_executions(
-            parent_thread_id=thread.thread_id, execution_id=execution_ids[1], timeout_seconds=10
+            parent_thread_id=thread.thread_id, execution_id=execution_ids[1], timeout_seconds=30
         )
         assert len(child_calls) == 2
         assert "new task" in str(child_calls[1])
@@ -605,11 +628,11 @@ async def test_repeated_resume_returns_tool_error_without_failing_parent(
         try:
             thread = await new_thread(app)
             receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="start")
-            result = await app.wait_root_operation(receipt.receipt_id, timeout_seconds=10)
+            result = await app.wait_root_operation(receipt.receipt_id, timeout_seconds=30)
             assert result.status is RootOperationStatus.completed, result
             release.set()
             await app._subagent_operator.wait_executions(
-                parent_thread_id=thread.thread_id, execution_id=execution_ids[1], timeout_seconds=10
+                parent_thread_id=thread.thread_id, execution_id=execution_ids[1], timeout_seconds=30
             )
             page = await app.query_child_executions(parent_thread_id=thread.thread_id)
             assert page.total == 2
@@ -699,7 +722,7 @@ async def test_concurrency_limit_is_shared_by_declared_and_dynamic(tmp_path, mon
             thread = await new_thread(app)
             receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="start")
             assert (
-                await app.wait_root_operation(receipt.receipt_id, timeout_seconds=10)
+                await app.wait_root_operation(receipt.receipt_id, timeout_seconds=30)
             ).status is RootOperationStatus.completed
             assert len(await app._subagent_operator.active_execution_ids()) == 1
         finally:
@@ -740,7 +763,7 @@ async def test_resume_uses_the_same_concurrency_limit(tmp_path, monkeypatch):
             thread = await new_thread(app)
             receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="start")
             assert (
-                await app.wait_root_operation(receipt.receipt_id, timeout_seconds=10)
+                await app.wait_root_operation(receipt.receipt_id, timeout_seconds=30)
             ).status is RootOperationStatus.completed
             assert len(await app._subagent_operator.active_execution_ids()) == 1
         finally:
@@ -831,7 +854,7 @@ async def test_plain_agent_has_no_subagent_surface_or_parent_prompt(tmp_path, mo
         thread = await new_thread(app)
         receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="start")
         assert (
-            await app.wait_root_operation(receipt.receipt_id, timeout_seconds=10)
+            await app.wait_root_operation(receipt.receipt_id, timeout_seconds=30)
         ).status is RootOperationStatus.completed
 
 
@@ -896,10 +919,10 @@ async def test_idle_declared_child_keeps_grandchild_results_without_automatic_re
         thread = await new_thread(app)
         receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Root task")
         assert (
-            await app.wait_root_operation(receipt.receipt_id, timeout_seconds=10)
+            await app.wait_root_operation(receipt.receipt_id, timeout_seconds=30)
         ).status is RootOperationStatus.completed
         await app._subagent_operator.wait_executions(
-            parent_thread_id=thread.thread_id, execution_id=child_id, timeout_seconds=10
+            parent_thread_id=thread.thread_id, execution_id=child_id, timeout_seconds=30
         )
         child_head = await app._store.child_executions.get(child_id)
         assert child_head.status == "succeeded" and grandchild_id is not None

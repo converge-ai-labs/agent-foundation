@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import atexit
+import functools
 import json
 import subprocess
 from pathlib import Path
@@ -10,7 +12,87 @@ import yaml
 ROOT = Path(__file__).parents[2]
 WORKFLOW = ROOT / ".github/workflows/pr-labels.yml"
 
+_NODE_WORKER_SCRIPT = r"""
+import readline from 'node:readline';
+const rl = readline.createInterface({input: process.stdin, crlfDelay: Infinity});
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+for await (const line of rl) {
+  if (!line) continue;
+  const req = JSON.parse(line);
+  try {
+    if (req.kind === 'labels') {
+      const calls = [];
+      const notices = [];
+      const context = {repo: {owner: 'owner', repo: 'repo'}, payload: {pull_request: req.pr}};
+      const github = {rest: {issues: {addLabels: async args => calls.push(args)}}};
+      const core = {notice: message => notices.push(message)};
+      await new AsyncFunction('context', 'github', 'core', req.script)(context, github, core);
+      process.stdout.write(JSON.stringify({ok: true, value: {calls, notices}}) + '\n');
+    } else if (req.kind === 'compat') {
+      const calls = [];
+      const context = {repo: {owner: 'owner', repo: 'repo'}, payload: {pull_request: {number: 42}}};
+      const github = {
+        paginate: async method => method === 'files' ? req.files : req.comments,
+        rest: {
+          pulls: {listFiles: 'files'},
+          issues: {
+            listComments: 'comments',
+            createComment: async args => calls.push({action: 'create', ...args}),
+            updateComment: async args => calls.push({action: 'update', ...args}),
+          },
+        },
+      };
+      await new AsyncFunction('context', 'github', req.script)(context, github);
+      process.stdout.write(JSON.stringify({ok: true, value: calls}) + '\n');
+    }
+  } catch (err) {
+    process.stdout.write(JSON.stringify({ok: false, error: String(err && err.stack || err)}) + '\n');
+  }
+}
+"""
 
+_NODE_WORKER: subprocess.Popen[str] | None = None
+
+
+def _run_node(payload: dict) -> object:
+    global _NODE_WORKER
+    if _NODE_WORKER is None or _NODE_WORKER.poll() is not None:
+        _NODE_WORKER = subprocess.Popen(
+            ["node", "--input-type=module", "-e", _NODE_WORKER_SCRIPT],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+    assert _NODE_WORKER.stdin is not None and _NODE_WORKER.stdout is not None
+    _NODE_WORKER.stdin.write(json.dumps(payload) + "\n")
+    _NODE_WORKER.stdin.flush()
+    line = _NODE_WORKER.stdout.readline()
+    if not line:
+        stderr = _NODE_WORKER.stderr.read() if _NODE_WORKER.stderr else ""
+        raise RuntimeError(f"node worker exited unexpectedly: {stderr}")
+    response = json.loads(line)
+    if not response["ok"]:
+        raise RuntimeError(response["error"])
+    return response["value"]
+
+
+def _close_node_worker() -> None:
+    global _NODE_WORKER
+    if _NODE_WORKER is not None:
+        try:
+            if _NODE_WORKER.stdin:
+                _NODE_WORKER.stdin.close()
+            _NODE_WORKER.wait(timeout=5)
+        except Exception:
+            _NODE_WORKER.kill()
+        _NODE_WORKER = None
+
+
+atexit.register(_close_node_worker)
+
+
+@functools.lru_cache(maxsize=1)
 def _workflow() -> dict:
     return yaml.load(WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
 
@@ -58,31 +140,14 @@ def test_auto_labels_preserve_manual_choices_and_treat_pr_text_as_data(
     title, body, existing, expected, suggested_scope
 ):
     script = _workflow()["jobs"]["labels"]["steps"][0]["with"]["script"]
-    runner = """
-import fs from 'node:fs';
-const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-const calls = [];
-const notices = [];
-const context = {repo: {owner: 'owner', repo: 'repo'}, payload: {pull_request: input.pr}};
-const github = {rest: {issues: {addLabels: async args => calls.push(args)}}};
-const core = {notice: message => notices.push(message)};
-const AsyncFunction = Object.getPrototypeOf(async function() {}).constructor;
-await new AsyncFunction('context', 'github', 'core', input.script)(context, github, core);
-console.log(JSON.stringify({calls, notices}));
-"""
-    result = subprocess.run(
-        ["node", "--input-type=module", "-e", runner],
-        input=json.dumps(
-            {
-                "script": script,
-                "pr": {"number": 42, "title": title, "body": body, "labels": [{"name": label} for label in existing]},
-            }
-        ),
-        text=True,
-        capture_output=True,
-        check=True,
+    output = _run_node(
+        {
+            "kind": "labels",
+            "script": script,
+            "pr": {"number": 42, "title": title, "body": body, "labels": [{"name": label} for label in existing]},
+        }
     )
-    output = json.loads(result.stdout)
+    assert isinstance(output, dict)
     assert output["calls"] == (
         [{"owner": "owner", "repo": "repo", "issue_number": 42, "labels": expected}] if expected else []
     )
@@ -129,34 +194,7 @@ def test_compatibility_notice_handles_baseline_changes_and_renames(status):
 
 def _compatibility_notice(files, comments=()):
     script = _workflow()["jobs"]["compatibility-review"]["steps"][0]["with"]["script"]
-    runner = """
-import fs from 'node:fs';
-const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-const calls = [];
-const context = {repo: {owner: 'owner', repo: 'repo'}, payload: {pull_request: {number: 42}}};
-const github = {
-  paginate: async method => method === 'files' ? input.files : input.comments,
-  rest: {
-    pulls: {listFiles: 'files'},
-    issues: {
-      listComments: 'comments',
-      createComment: async args => calls.push({action: 'create', ...args}),
-      updateComment: async args => calls.push({action: 'update', ...args}),
-    },
-  },
-};
-const AsyncFunction = Object.getPrototypeOf(async function() {}).constructor;
-await new AsyncFunction('context', 'github', input.script)(context, github);
-console.log(JSON.stringify(calls));
-"""
-    result = subprocess.run(
-        ["node", "--input-type=module", "-e", runner],
-        input=json.dumps({"script": script, "files": files, "comments": comments}),
-        text=True,
-        capture_output=True,
-        check=True,
-    )
-    return json.loads(result.stdout)
+    return _run_node({"kind": "compat", "script": script, "files": files, "comments": list(comments)})
 
 
 def test_compatibility_notice_is_idempotent_and_never_edits_human_comments():

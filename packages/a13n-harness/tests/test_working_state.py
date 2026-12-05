@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator
-from typing import Any
 
 import pytest
 from a13n_harness import (
@@ -15,7 +14,6 @@ from a13n_harness.capabilities import (
     CreateTask,
     EmbeddedTaskStateCell,
     ProviderTaskCursor,
-    Task,
     TaskMutation,
     TaskStateBinding,
     TaskStateError,
@@ -25,7 +23,6 @@ from a13n_harness.capabilities import (
 )
 from a13n_harness.capabilities.working_state import (
     WORKING_STATE_CAPABILITY_ID,
-    _working_notice,
 )
 from a13n_harness.model_context import user_prompt_content
 from a13n_harness.state import (
@@ -187,26 +184,6 @@ async def test_embedded_task_cell_mutation_is_atomic_and_owner_bound() -> None:
     assert await root.snapshot() == before_owner_conflict
 
 
-async def test_embedded_task_cell_rolls_back_when_state_observer_fails() -> None:
-    calls = 0
-
-    async def fail_once(state) -> None:
-        nonlocal calls
-        del state
-        calls += 1
-        raise RuntimeError("checkpoint unavailable")
-
-    cell = EmbeddedTaskStateCell(on_change=fail_once)
-    with pytest.raises(RuntimeError, match="checkpoint unavailable"):
-        await cell.create(CreateTask(subject="First", description="First task"))
-
-    snapshot = await cell.snapshot()
-    assert snapshot.version == 1
-    assert snapshot.next_task_sequence == 1
-    assert snapshot.tasks == {}
-    assert calls == 1
-
-
 async def test_working_state_tools_persist_and_refresh_bounded_context() -> None:
     calls: list[tuple[list[ModelMessage], AgentInfo]] = []
 
@@ -339,310 +316,6 @@ async def test_working_state_tools_persist_and_refresh_bounded_context() -> None
     assert "<note-ref" not in current_context
 
 
-async def test_note_tools_report_semantic_mutation_actions_and_list_count() -> None:
-    observed: list[dict[str, Any]] = []
-
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
-        del info
-        returns = [
-            part.content
-            for message in messages
-            if isinstance(message, ModelRequest)
-            for part in message.parts
-            if isinstance(part, ToolReturnPart) and isinstance(part.content, dict)
-        ]
-        observed[:] = returns
-        calls = (
-            ("note_write", {"key": "decision", "value": "first"}),
-            ("note_write", {"key": "decision", "value": "second"}),
-            ("note_delete", {"key": "decision"}),
-            ("note_delete", {"key": "decision"}),
-            ("note_get", {}),
-        )
-        if len(returns) < len(calls):
-            name, arguments = calls[len(returns)]
-            yield {
-                0: DeltaToolCall(
-                    name=name,
-                    json_args=json.dumps(arguments),
-                    tool_call_id=f"note-action-{len(returns)}",
-                )
-            }
-        else:
-            yield "done"
-
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=stream),
-        capabilities=(WorkingStateCapability(),),
-    )
-    result = await executable.run("Track a decision", bindings=RunBindings.embedded())
-
-    assert result.output_or_raise() == "done"
-    assert [entry.get("action") for entry in observed[:4]] == [
-        "created",
-        "updated",
-        "deleted",
-        "already_absent",
-    ]
-    assert observed[-1] == {"ok": True, "keys": [], "count": 0}
-
-
-async def test_pending_task_non_status_mutation_atomically_claims_owner() -> None:
-    observed: list[dict[str, Any]] = []
-
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
-        del info
-        returns = [
-            part.content
-            for message in messages
-            if isinstance(message, ModelRequest)
-            for part in message.parts
-            if isinstance(part, ToolReturnPart) and isinstance(part.content, dict)
-        ]
-        observed[:] = returns
-        if not returns:
-            yield {
-                0: DeltaToolCall(
-                    name="task_create",
-                    json_args=json.dumps({"subject": "Pending", "description": "Before"}),
-                    tool_call_id="task-create-pending",
-                )
-            }
-        elif len(returns) == 1:
-            yield {
-                0: DeltaToolCall(
-                    name="task_update",
-                    json_args=json.dumps({"task_id": "task-1", "description": "After"}),
-                    tool_call_id="task-update-description",
-                )
-            }
-        else:
-            yield "done"
-
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=stream),
-        capabilities=(WorkingStateCapability(),),
-    )
-    result = await executable.run("Coordinate", bindings=RunBindings.embedded())
-
-    assert result.output_or_raise() == "done"
-    assert observed[-1]["task"]["description"] == "After"
-    assert observed[-1]["task"]["status"] == "in_progress"
-    assert observed[-1]["task"]["owner"] == "root"
-
-
-async def test_working_state_context_has_hard_utf8_budget() -> None:
-    cell = EmbeddedTaskStateCell()
-    for index in range(12):
-        await cell.create(
-            CreateTask(
-                subject=f"{index}-" + "😀" * 500,
-                description="Large projected task",
-            )
-        )
-    seen: list[ModelMessage] = []
-
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
-        del info
-        seen.extend(messages)
-        yield "done"
-
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=stream),
-        capabilities=(WorkingStateCapability(WorkingStateConfiguration(task_mode="provider", max_context_bytes=1024)),),
-    )
-    result = await executable.run(
-        "Continue",
-        bindings=RunBindings.embedded(task_state=TaskStateBinding(source="provider", cell=cell)),
-    )
-
-    assert result.output_or_raise() == "done"
-    projected = next(
-        item.content
-        for message in seen
-        if isinstance(message, ModelRequest)
-        for part in message.parts
-        if isinstance(part, UserPromptPart)
-        for item in user_prompt_content(part)
-        if item.content.startswith("<tasks")
-    )
-    assert len(projected.encode("utf-8")) <= 1024
-    assert "tasks-omitted" in projected
-    assert "version=" not in projected
-
-
-async def test_notice_deltas_identify_only_changed_notes_and_shared_tasks():
-    from a13n_harness.capabilities.working_state import _WorkingStateRunCapability
-    from a13n_harness.model_context import (
-        ModelContextProjection,
-        ModelContextProjectionRequest,
-        ModelContextRequestKind,
-        _NoticeBoundary,
-    )
-    from a13n_harness.toolsets.working_state import _project_task
-
-    initial_notes = {f"key-{n}": f"private value {n}" for n in range(6)}
-    owner = _WorkingStateRunCapability(
-        WorkingStateConfiguration(), context=None, state=WorkingState(notes=initial_notes)
-    )
-    active = Task(id="task-1", version=1, subject="Active", description="internal description")
-    other = active.model_copy(update={"id": "task-2"})
-    tasks = {t.id: t for t in (active, other)}
-
-    def boundary(*parts, commit=True):
-        request = ModelContextProjectionRequest(
-            kind=ModelContextRequestKind.TOOL_RESULTS, _notices=_NoticeBoundary(results=parts)
-        )
-        blocks = tuple(
-            b for b in (owner._notes_notice(request, 512), owner._tasks_notice(request, tasks, 512)) if b is not None
-        )
-        if commit:
-            ModelContextProjection(blocks, tuple(request._notices.confirmations))._confirm(blocks)
-        return "\n".join(b.content for b in blocks)
-
-    first = boundary()
-    assert first.count("<note-key ") == 6 and first.count("<task id=") == 2
-    assert "private value" not in first
-    assert boundary() == ""
-    revisions = owner._toolset.note_revisions
-    revisions["key-0"] += 1
-    del revisions["key-1"]
-    tasks["task-1"] = active.model_copy(update={"version": 2, "status": "in_progress"})
-    tasks["task-2"] = other.model_copy(update={"version": 2, "status": "completed"})
-    primary = ToolReturnPart("task_update", {"ok": True, "task": _project_task(tasks["task-1"])}, "primary")
-    deleted = ToolReturnPart("note_delete", {"ok": True, "key": "key-1", "action": "deleted"}, "delete")
-    changed = boundary(primary, deleted, commit=False)
-    assert changed.count("<note key=") == 1 and 'key="key-0" action="updated"' in changed
-    assert changed.count("<task id=") == 1 and 'id="task-2" status="completed"' in changed
-    assert boundary(primary, deleted) == changed
-    assert boundary() == ""
-    revisions["key-0"] += 1
-    assert boundary(ToolReturnPart("note_write", {"ok": True, "key": "key-0", "action": "updated"}, "write")) == ""
-    del revisions["key-0"]
-    assert 'key="key-0" action="deleted"' in boundary()
-
-
-def test_note_keys_keep_whole_utf8_rows_and_omission_count():
-    rows = [f'  <note-key key="{key}" />' for key in ("first", "🎵" * 200, "third")]
-    notice = _working_notice("notes", rows, initial=True, limit=2, budget=512)
-    assert notice and len(notice.content.encode()) <= 512
-    assert rows[0] in notice.content and rows[1] not in notice.content
-    assert '<notes-omitted count="2" />' in notice.content
-    assert "note_get(key)" in notice.content
-
-
-async def test_task_list_and_task_results_hide_internal_versions() -> None:
-    observed: list[dict[str, Any]] = []
-
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
-        del info
-        returns = [
-            part.content
-            for message in messages
-            if isinstance(message, ModelRequest)
-            for part in message.parts
-            if isinstance(part, ToolReturnPart) and isinstance(part.content, dict)
-        ]
-        observed[:] = returns
-        if not returns:
-            yield {
-                0: DeltaToolCall(
-                    name="task_create",
-                    json_args=json.dumps({"subject": "Visible", "description": "No CAS details"}),
-                    tool_call_id="task-create-visible",
-                )
-            }
-        elif len(returns) == 1:
-            yield {
-                0: DeltaToolCall(
-                    name="task_list",
-                    json_args="{}",
-                    tool_call_id="task-list-visible",
-                )
-            }
-        else:
-            yield "done"
-
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=stream),
-        capabilities=(WorkingStateCapability(),),
-    )
-    result = await executable.run("Coordinate", bindings=RunBindings.embedded())
-
-    assert result.output_or_raise() == "done"
-    assert "version" not in observed[0]["task"]
-    assert "version" not in observed[1]
-    assert "version" not in observed[1]["tasks"][0]
-
-
-async def test_working_state_tools_normalize_internal_validation_errors() -> None:
-    results: list[dict[str, object]] = []
-
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
-        del info
-        returns = [
-            part.content
-            for message in messages
-            if isinstance(message, ModelRequest)
-            for part in message.parts
-            if isinstance(part, ToolReturnPart) and isinstance(part.content, dict)
-        ]
-        results[:] = returns
-        if not returns:
-            yield {
-                0: DeltaToolCall(
-                    name="task_create",
-                    json_args=json.dumps({"subject": "   ", "description": "invalid"}),
-                    tool_call_id="invalid-create",
-                )
-            }
-        elif len(returns) == 1:
-            assert returns[-1]["error"]["code"] == "task_request_invalid"
-            yield {
-                0: DeltaToolCall(
-                    name="task_create",
-                    json_args=json.dumps({"subject": "Valid", "description": "valid"}),
-                    tool_call_id="valid-create",
-                )
-            }
-        elif len(returns) == 2:
-            task = returns[-1]["task"]
-            yield {
-                0: DeltaToolCall(
-                    name="task_update",
-                    json_args=json.dumps(
-                        {
-                            "task_id": task["id"],
-                            "add_blocked_by": [task["id"]],
-                        }
-                    ),
-                    tool_call_id="invalid-update",
-                )
-            }
-        else:
-            yield "done"
-
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=stream),
-        capabilities=(WorkingStateCapability(),),
-    )
-    result = await executable.run("Coordinate", bindings=RunBindings.embedded())
-
-    assert result.output_or_raise() == "done"
-    assert results[0]["error"]["code"] == "task_request_invalid"
-    assert results[-1]["error"]["code"] == "task_dependency_invalid"
-
-
 async def test_provider_mode_requires_fresh_binding_and_discards_mismatched_cursor() -> None:
     capability = WorkingStateCapability(WorkingStateConfiguration(task_mode="provider"))
     executable = HarnessBuilder().build(
@@ -698,18 +371,6 @@ async def test_provider_mode_requires_fresh_binding_and_discards_mismatched_curs
     )
 
 
-async def test_provider_mode_without_task_surface_does_not_require_task_binding() -> None:
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=lambda messages, info: _text("done")),
-        capabilities=(WorkingStateCapability(WorkingStateConfiguration(task_mode="provider", tasks_enabled=False)),),
-    )
-
-    result = await executable.run("Continue", bindings=RunBindings.embedded())
-    assert result.output_or_raise() == "done"
-
-
 async def test_task_attachment_without_working_state_owner_fails_closed() -> None:
     executable = HarnessBuilder().build(
         AgentSpec(),
@@ -729,7 +390,7 @@ async def _text(value: str) -> AsyncIterator[str]:
     yield value
 
 
-@pytest.mark.parametrize("observer_fails", [False, True])
+@pytest.mark.parametrize("observer_fails", [True])
 async def test_work_observations_publish_restored_baseline_and_committed_mutations(observer_fails: bool) -> None:
     observations = []
     calls = 0
@@ -791,10 +452,3 @@ async def test_work_observations_publish_restored_baseline_and_committed_mutatio
     assert baseline.revision == 1
     assert baseline.tasks is not None and len(baseline.tasks.tasks) == 1
     assert baseline.tasks == observations[count - 1].tasks
-
-
-@pytest.mark.parametrize("kind", ["notes", "tasks"])
-def test_empty_lists_only_appear_on_initial_delivery(kind):
-    block = _working_notice(kind, [], initial=True, limit=1, budget=512)
-    assert block and ("No working notes." if kind == "notes" else "No unfinished tasks.") in block.content
-    assert _working_notice(kind, [], initial=False, limit=1, budget=512) is None

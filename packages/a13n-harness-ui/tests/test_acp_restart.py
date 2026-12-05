@@ -43,7 +43,11 @@ def test_acp_task_guidance_preserves_peer_session_and_option_scopes(tmp_path: Pa
     )
 
 
-def configure(tmp_path, monkeypatch, transport="resume", behavior="interrupt", shutdown_timeout_seconds=5):
+def configure(tmp_path, monkeypatch, transport="resume", behavior="interrupt", shutdown_timeout_seconds=0.5):
+    from a13n_harness_ui import acp_execution
+
+    monkeypatch.setattr(acp_execution, "_STEER_CANCEL_GRACE_SECONDS", 0.6)
+    monkeypatch.setattr(acp_execution, "_NATIVE_STEER_SETTLEMENT_SECONDS", 0.6)
     config = _write_configuration(tmp_path)
     journal = RestartJournal()
     args = ("acp-restart-test-peer",)
@@ -233,7 +237,7 @@ async def test_acp_natural_completion_during_drain_is_not_replayed(tmp_path, mon
 
 @pytest.mark.parametrize("race", [False, True])
 async def test_acp_user_stop_excludes_restart(tmp_path, monkeypatch, race):
-    settings, config, journal = configure(tmp_path, monkeypatch)
+    settings, config, journal = configure(tmp_path, monkeypatch, shutdown_timeout_seconds=0.3)
     watcher_entered = Event()
     original = AcpSessionRuntime.cancel
     if race:

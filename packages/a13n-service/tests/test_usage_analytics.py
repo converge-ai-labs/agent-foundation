@@ -8,17 +8,37 @@ from decimal import Decimal
 import httpx2
 import pytest
 from a13n_harness.usage import BoundedRequestUsage, ModelUsageRecord, UsageDelta, UsageScope
+from a13n_service.distribution import OSS
 from a13n_service.infra.db import transaction
 from a13n_service.infra.ids import new_object_id
 from a13n_service.resources.models.tables import ModelRow
 from a13n_service.runs.claim import claim
-from a13n_service.runs.tables import AttemptRow, RunRow, ThreadRow, UsageRecordRow
+from a13n_service.runs.environments.tables import ThreadExecutionContextRow
+from a13n_service.runs.tables import AttemptRow, InboxEntryRow, RunRow, SessionRow, ThreadRow, UsageRecordRow
 from a13n_service.runs.usage import ingest_delta
-from sqlalchemy import select
+from sqlalchemy import func, select
+
+from .conftest import domain_http
 
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+async def service(runtime):
+    async with domain_http(runtime, *OSS.routers) as served:
+        yield served
+
+
 START = datetime(2026, 9, 1, tzinfo=UTC)
 WINDOW = {"start": START.isoformat(), "end": (START + timedelta(days=3)).isoformat()}
+
+
+def _row_cols(row: object) -> dict[str, object]:
+    return {
+        col.name: row.__dict__[col.name]
+        for col in row.__table__.columns  # type: ignore[attr-defined]
+        if col.name in row.__dict__ and row.__dict__[col.name] is not None
+    }
 
 
 async def observed_run(
@@ -34,6 +54,148 @@ async def observed_run(
     outcome="failed",
     options=None,
 ):  # type: ignore[no-untyped-def]
+    end = started + timedelta(seconds=seconds)
+    cache: dict[tuple[int, str, str], dict[str, dict[str, object] | None]] = getattr(service, "_usage_tpl_cache", None)
+    if cache is None:
+        cache = {}
+        service._usage_tpl_cache = cache
+    tpl_key = (id(service.client), agent["id"], json.dumps(options, sort_keys=True))
+    tpl = cache.get(tpl_key)
+    model_cache: dict[tuple[str, str], str | None] = getattr(service, "_usage_model_cache", None)
+    if model_cache is None:
+        model_cache = {}
+        service._usage_model_cache = model_cache
+
+    if tpl is not None and (thread_id is None or tpl["run"] is not None):
+        async with transaction(service.runtime.storage) as session:
+            entry_id = new_object_id("inb")
+            run_id = new_object_id("run")
+            attempt_id = new_object_id("att")
+            if thread_id is None:
+                session_id = new_object_id("ses")
+                new_thread_id = new_object_id("thr")
+                session.add(SessionRow(**{**tpl["session"], "id": session_id, "last_run_id": None}))
+                await session.flush()
+                session.add(
+                    ThreadRow(
+                        **{
+                            **tpl["thread"],
+                            "id": new_thread_id,
+                            "session_id": session_id,
+                            "current_run_id": None,
+                            "last_run_id": None,
+                        }
+                    )
+                )
+                await session.flush()
+                if tpl["ctx"] is not None:
+                    session.add(ThreadExecutionContextRow(**{**tpl["ctx"], "thread_id": new_thread_id}))
+                entry_pos = 1
+                thread = None
+            else:
+                thread = await session.get_one(ThreadRow, thread_id)
+                session_id = thread.session_id
+                new_thread_id = thread_id
+                entry_pos = (
+                    await session.scalar(
+                        select(func.coalesce(func.max(InboxEntryRow.position), 0)).where(
+                            InboxEntryRow.thread_id == thread_id
+                        )
+                    )
+                ) + 1
+            session.add(
+                InboxEntryRow(
+                    **{
+                        **tpl["entry"],
+                        "id": entry_id,
+                        "thread_id": new_thread_id,
+                        "position": entry_pos,
+                        "status": "pending",
+                        "request_key": f"usage-{entry_id}",
+                        "assigned_run_id": None,
+                    }
+                )
+            )
+            await session.flush()
+            now_ts = datetime.now(UTC)
+            run_row = RunRow(
+                **{
+                    **tpl["run"],
+                    "id": run_id,
+                    "session_id": session_id,
+                    "thread_id": new_thread_id,
+                    "source_entry_id": entry_id,
+                    "created_at": now_ts,
+                    "updated_at": now_ts,
+                    "started_at": started,
+                    "sealed_at": end,
+                    "status": outcome,
+                    "failure": {"code": "fixture", "message": "Fixture"} if outcome == "failed" else None,
+                    "current_attempt_id": None,
+                    "checkpoint": {} if outcome == "completed" else None,
+                    "tail": {} if outcome == "completed" else None,
+                }
+            )
+            session.add(run_row)
+            await session.flush()
+            if thread is None:
+                thread = await session.get_one(ThreadRow, new_thread_id)
+            thread.current_run_id = None
+            thread.last_run_id = run_id
+            sess_row = await session.get_one(SessionRow, session_id)
+            sess_row.last_run_id = run_id
+            attempt_row = AttemptRow(
+                **{
+                    **tpl["attempt"],
+                    "id": attempt_id,
+                    "run_id": run_id,
+                    "status": "failed" if outcome == "failed" else "succeeded",
+                    "started_at": started,
+                    "finished_at": end,
+                }
+            )
+            session.add(attempt_row)
+            workspace_id = run_row.workspace_id
+            organization_id = run_row.organization_id
+            for model, input_tokens, output_tokens, cached, cost, ingested, *timing in records:
+                model_id = None
+                if model:
+                    mk = (workspace_id, model)
+                    if mk not in model_cache:
+                        model_cache[mk] = await session.scalar(
+                            select(ModelRow.id).where(ModelRow.key == model, ModelRow.workspace_id == workspace_id)
+                        )
+                    model_id = model_cache[mk]
+                record = ModelUsageRecord(
+                    record_id=new_object_id("usage"),
+                    run_id=attempt_id,
+                    agent_instance_id="root",
+                    response_ordinal=0,
+                    response_state="complete",
+                    response_timestamp=ingested,
+                    request_usage=BoundedRequestUsage(
+                        input_tokens=input_tokens, output_tokens=output_tokens, cache_read_tokens=cached, cost=cost
+                    ),
+                    **(streamed(*timing[0]) if timing else {}),
+                )
+                if record_fields:
+                    record = record.model_copy(update=record_fields)
+                session.add(
+                    UsageRecordRow(
+                        id=record.record_id,
+                        organization_id=organization_id,
+                        workspace_id=workspace_id,
+                        run_id=run_id,
+                        run_attempt_id=attempt_id,
+                        harness_run_id=record.run_id,
+                        digest="fixture",
+                        record=record.model_dump(mode="json"),
+                        model_id=model_id,
+                        ingested_at=ingested,
+                    )
+                )
+        return run_id, attempt_id
+
     submitted = (
         await kit.start_thread(service, agent, "Usage fixture", **({"options": options} if options else {}))
         if thread_id is None
@@ -45,7 +207,18 @@ async def observed_run(
         run = await session.get_one(RunRow, run_id)
         attempt = await session.get_one(AttemptRow, lease.attempt_id)
         thread = await session.get_one(ThreadRow, run.thread_id)
-        end = started + timedelta(seconds=seconds)
+        if thread_id is None and tpl_key not in cache:
+            sess_row = await session.get_one(SessionRow, run.session_id)
+            entry_row = await session.get_one(InboxEntryRow, run.source_entry_id)
+            ctx_row = await session.get(ThreadExecutionContextRow, run.thread_id)
+            cache[tpl_key] = {
+                "session": _row_cols(sess_row),
+                "thread": _row_cols(thread),
+                "ctx": _row_cols(ctx_row) if ctx_row is not None else None,
+                "entry": _row_cols(entry_row),
+                "run": _row_cols(run),
+                "attempt": _row_cols(attempt),
+            }
         run.started_at, run.sealed_at = started, end
         run.status = outcome
         run.failure = {"code": "fixture", "message": "Fixture"} if outcome == "failed" else None
@@ -58,13 +231,14 @@ async def observed_run(
         thread.current_run_id = None
         thread.last_run_id = run_id
         for model, input_tokens, output_tokens, cached, cost, ingested, *timing in records:
-            model_id = (
-                await session.scalar(
-                    select(ModelRow.id).where(ModelRow.key == model, ModelRow.workspace_id == run.workspace_id)
-                )
-                if model
-                else None
-            )
+            model_id = None
+            if model:
+                mk = (run.workspace_id, model)
+                if mk not in model_cache:
+                    model_cache[mk] = await session.scalar(
+                        select(ModelRow.id).where(ModelRow.key == model, ModelRow.workspace_id == run.workspace_id)
+                    )
+                model_id = model_cache[mk]
             record = ModelUsageRecord(
                 record_id=new_object_id("usage"),
                 run_id=lease.attempt_id,

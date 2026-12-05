@@ -65,15 +65,13 @@ export function durationSequencer(
           .map(({ file }) => file);
       }
       const sorted = await super.sort(files);
-      // History also starts expensive files early on a fresh sharded runner.
-      return this.ctx.config.shard
-        ? sorted.sort(
-            (a, b) =>
-              a.project.config.sequence.groupOrder -
-                b.project.config.sequence.groupOrder ||
-              this.weight(b).milliseconds - this.weight(a).milliseconds,
-          )
-        : sorted;
+      // Start expensive files early so workers finish evenly without a straggler tail.
+      return sorted.sort(
+        (a, b) =>
+          a.project.config.sequence.groupOrder -
+            b.project.config.sequence.groupOrder ||
+          this.weight(b).milliseconds - this.weight(a).milliseconds,
+      );
     }
     async shard(files: TestSpecification[]) {
       const { shard } = this.ctx.config;

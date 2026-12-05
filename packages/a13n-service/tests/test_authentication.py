@@ -5,7 +5,6 @@ from datetime import UTC, datetime, timedelta
 
 import httpx2
 import pytest
-from a13n_service.app import build_app
 from a13n_service.distribution import OSS, Distribution
 from a13n_service.infra.audit import AuditEventRow
 from a13n_service.infra.db import short_session, transaction
@@ -88,13 +87,13 @@ async def test_login_session_cookie_csrf_origin_and_logout(service) -> None:  # 
 
 
 async def test_login_is_rate_limited(service) -> None:  # type: ignore[no-untyped-def]
-    # The fixture's own login already used one attempt from this client address.
+    limit = service.runtime.settings.auth.login_limit
     async with new_client(service) as client:
         responses = [
             await client.post("/api/v1/auth/login", json={"email": EMAIL, "password": "wrong-password"})
-            for _ in range(10)
+            for _ in range(limit + 1)
         ]
-    assert [response.status_code for response in responses] == [401] * 9 + [429]
+    assert [response.status_code for response in responses] == [401] * limit + [429]
     wait = responses[-1].json()["error"]["details"]["retry_after_seconds"]
     assert wait >= 1 and responses[-1].headers["retry-after"] == str(wait)
 
@@ -380,8 +379,8 @@ async def test_a_loopback_public_url_accepts_either_loopback_name(service, setti
         assert response.status_code == status, origin
 
 
-async def test_the_first_visitor_creates_the_administrator_once(settings: Settings) -> None:
-    app = build_app(role="control", settings=settings)
+async def test_the_first_visitor_creates_the_administrator_once(settings: Settings, service_app) -> None:  # type: ignore[no-untyped-def]
+    app = service_app(role="control", settings=settings)
     async with (
         app.router.lifespan_context(app),
         httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="https://service.test") as client,

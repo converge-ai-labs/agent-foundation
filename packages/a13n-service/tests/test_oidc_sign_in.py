@@ -1005,8 +1005,7 @@ def test_oidc_grant_specs_validate_scope_and_match(body):
         schema.model_validate(body)
 
 
-def test_oidc_policy_requires_roles_from_the_distribution(settings):
-    from a13n_service.app import build_app
+def test_oidc_policy_requires_roles_from_the_distribution(settings, service_app):
     from a13n_service.distribution import OSS
 
     config = settings.model_copy(
@@ -1022,5 +1021,5 @@ def test_oidc_policy_requires_roles_from_the_distribution(settings):
         }
     )
     with pytest.raises(ValueError, match="unregistered role 'reviewer'"):
-        build_app(settings=config, apps=())
-    build_app(replace(OSS, roles={**OSS.roles, "reviewer": frozenset({"read", "write"})}), settings=config, apps=())
+        service_app(settings=config, apps=())
+    service_app(replace(OSS, roles={**OSS.roles, "reviewer": frozenset({"read", "write"})}), settings=config, apps=())

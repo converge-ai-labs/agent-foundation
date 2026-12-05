@@ -77,7 +77,70 @@ async def test_session_cancel_fences_registration_after_capture(tmp_path, monkey
 @pytest.mark.xdist_group("harness-ui-acp-eof-joins-run")
 @pytest.mark.anyio
 async def test_eof_releases_handlers_but_app_joins_stubborn_run(tmp_path, monkeypatch):
+    import os
+
     path = await _seed(tmp_path, monkeypatch)
+    if os.name != "nt":
+        from a13n_harness_ui.app import HarnessUiApp
+        from acp.agent import AgentSideConnection
+        from anyio import CancelScope
+        from pydantic_ai.models.function import FunctionModel
+
+        from .acp_test_support import codex
+        from .test_acp_transport import _posix_stdio_agent
+
+        original_stop = HarnessUiApp._stop
+        original_close = AgentSideConnection.close
+        run_started = asyncio.Event()
+        run_cleaning = asyncio.Event()
+        cleanup_release = asyncio.Event()
+        cleanup_finished = asyncio.Event()
+        app_stopping = asyncio.Event()
+        sdk_closed = asyncio.Event()
+
+        async def stop(self, **kwargs):
+            app_stopping.set()
+            await original_stop(self, **kwargs)
+
+        async def close(self):
+            await original_close(self)
+            sdk_closed.set()
+
+        async def stubborn(messages, info):
+            run_started.set()
+            try:
+                await asyncio.Future()
+                yield "unreachable"
+            finally:
+                with CancelScope(shield=True):
+                    run_cleaning.set()
+                    await cleanup_release.wait()
+                    cleanup_finished.set()
+
+        monkeypatch.setattr(HarnessUiApp, "_stop", stop)
+        monkeypatch.setattr(AgentSideConnection, "close", close)
+        async with _posix_stdio_agent(path, tmp_path, monkeypatch) as (rpc, served):
+            monkeypatch.setattr(
+                codex, "SubscriptionCodexModel", lambda *a, **kw: FunctionModel(stream_function=stubborn)
+            )
+            await rpc.send("session/new", id=2, cwd=str(tmp_path), mcpServers=[])
+            reply, _ = await rpc.response(2)
+            session_id = reply["result"]["sessionId"]
+            await rpc.send("session/prompt", id=3, sessionId=session_id, prompt=[{"type": "text", "text": "start"}])
+            await asyncio.wait_for(run_started.wait(), 10)
+            await rpc.send("session/cancel", sessionId=session_id)
+            try:
+                await asyncio.wait_for(run_cleaning.wait(), 10)
+                rpc.shutdown_input()
+                await asyncio.wait_for(app_stopping.wait(), 8)
+                await asyncio.wait_for(sdk_closed.wait(), 8)
+                assert not served.done(), "Process exited before Run cleanup finished"
+            finally:
+                cleanup_release.set()
+            await asyncio.wait_for(cleanup_finished.wait(), 8)
+            await asyncio.wait_for(asyncio.shield(served), 15)
+        return
+
     hooks = """
 from acp.agent import AgentSideConnection
 from anyio import CancelScope

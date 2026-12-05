@@ -1,7 +1,6 @@
 import type { AppCard } from "../app-plugins/contract";
 import type { ContentPart } from "@ag-ui/core";
 import { EventSchema } from "@ag-ui/core/schemas";
-import { readContentParts } from "a13n-ui";
 import {
   mergeCitations,
   readCitations,
@@ -16,10 +15,11 @@ import {
 } from "a13n-ui/display";
 import type { Schema, Transport } from "../transport/client";
 import { botInputId } from "../bot-identity";
-import { asyncQuestionReceipts } from "./async-question-receipt";
+import { asyncQuestionReceipts } from "./async-question-receipts";
 import type { ThreadRefresh } from "./refresh";
 import { ProcessObservations } from "./process-observations";
 import {
+  readContentParts,
   sourceText,
   parsed,
   acpEdit,

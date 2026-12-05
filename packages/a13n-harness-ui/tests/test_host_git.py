@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import anyio
@@ -10,6 +12,9 @@ import pytest
 from a13n_harness_ui import host_git
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.host_git import GitCaptureRequest, GitDiffRequest, HostGit
+
+_REPO_TEMPLATE: Path | None = None
+_WORKTREE_TEMPLATE: tuple[Path, Path, str] | None = None
 
 
 def git(root: Path, *args: str, check: bool = True) -> str:
@@ -23,13 +28,24 @@ def git(root: Path, *args: str, check: bool = True) -> str:
     return result.stdout.decode("utf-8").strip()
 
 
+def _empty_repo_template() -> Path:
+    global _REPO_TEMPLATE
+    if _REPO_TEMPLATE is None or not _REPO_TEMPLATE.exists():
+        root = Path(tempfile.mkdtemp(prefix="host-git-tpl-")) / "repo"
+        root.mkdir()
+        git(root, "init", "-b", "main")
+        git(root, "config", "user.name", "Git Tests")
+        git(root, "config", "user.email", "git-tests@example.invalid")
+        git(root, "config", "commit.gpgsign", "false")
+        git(root, "config", "core.autocrlf", "false")
+        _REPO_TEMPLATE = root
+    return _REPO_TEMPLATE
+
+
 def repository(root: Path, *, branch: str = "main") -> Path:
-    root.mkdir()
-    git(root, "init", "-b", branch)
-    git(root, "config", "user.name", "Git Tests")
-    git(root, "config", "user.email", "git-tests@example.invalid")
-    git(root, "config", "commit.gpgsign", "false")
-    git(root, "config", "core.autocrlf", "false")
+    shutil.copytree(_empty_repo_template(), root)
+    if branch != "main":
+        (root / ".git" / "HEAD").write_text(f"ref: refs/heads/{branch}\n", encoding="utf-8")
     return root
 
 
@@ -155,46 +171,70 @@ async def test_status_axes_paging_ignored_rename_delete_and_literals(tmp_path: P
     deleted = await service.diff(GitDiffRequest(repository_path=str(root), path="deleted"))
     assert "deleted file mode" in deleted.text and "-delete" in deleted.text
     # Filenames are literal, including pathspec-like prefixes and line separators.
+    import asyncio
+
     names = ["-option", "space name", "unicode-你好"]
     if os.name != "nt":
         names += [":(glob)*", "line\nbreak", "tab\tname", "[wild]*", "back\\slash"]
     for name in names:
         (root / name).write_text("literal selection\n")
-        preview = await service.diff(GitDiffRequest(repository_path=str(root), path=name, comparison="untracked"))
+    previews = await asyncio.gather(
+        *(service.diff(GitDiffRequest(repository_path=str(root), path=name, comparison="untracked")) for name in names)
+    )
+    for name, preview in zip(names, previews, strict=True):
         assert "+literal selection" in preview.text
         assert preview.path == name
-        git(root, "--literal-pathspecs", "add", "--", name)
-        staged = await service.diff(GitDiffRequest(repository_path=str(root), path=name, comparison="staged"))
+    git(root, "--literal-pathspecs", "add", "--", *names)
+    staged_list = await asyncio.gather(
+        *(service.diff(GitDiffRequest(repository_path=str(root), path=name, comparison="staged")) for name in names)
+    )
+    for name, staged in zip(names, staged_list, strict=True):
         assert "+literal selection" in staged.text and staged.path == name
 
 
 @pytest.fixture
 def committed_worktree(tmp_path: Path) -> tuple[Path, str]:
-    root = repository(tmp_path / "repo")
-    (root / "docs").mkdir()
-    (root / "docs" / "unchanged.md").write_text("reference\n")
-    (root / "modified.txt").write_text("base\n")
-    (root / "deleted.txt").write_text("delete me\n")
-    (root / "old name.txt").write_text("rename me\n")
-    commit(root)
-    base = git(root, "rev-parse", "HEAD")
-    git(root, "remote", "add", "origin", str(root))
-    git(root, "update-ref", "refs/remotes/origin/trunk", base)
-    git(root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
-    (root / "base-only.txt").write_text("added on the base branch only\n")
-    commit(root)
-    git(root, "update-ref", "refs/remotes/origin/trunk", "HEAD")
-    git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    global _WORKTREE_TEMPLATE
+    if _WORKTREE_TEMPLATE is None or not _WORKTREE_TEMPLATE[0].exists():
+        tpl = Path(tempfile.mkdtemp(prefix="host-git-wt-"))
+        root = repository(tpl / "repo")
+        (root / "docs").mkdir()
+        (root / "docs" / "unchanged.md").write_text("reference\n")
+        (root / "modified.txt").write_text("base\n")
+        (root / "deleted.txt").write_text("delete me\n")
+        (root / "old name.txt").write_text("rename me\n")
+        commit(root)
+        base = git(root, "rev-parse", "HEAD")
+        git(root, "remote", "add", "origin", str(root))
+        git(root, "update-ref", "refs/remotes/origin/trunk", base)
+        git(root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+        (root / "base-only.txt").write_text("added on the base branch only\n")
+        commit(root)
+        git(root, "update-ref", "refs/remotes/origin/trunk", "HEAD")
+        git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+        linked = tpl / "linked"
+        git(root, "worktree", "add", "-b", "feature", str(linked), base)
+        (linked / "modified.txt").write_text("committed\n")
+        (linked / "added.bin").write_bytes(b"\x00\xffdata")
+        (linked / "deleted.txt").unlink()
+        git(linked, "mv", "old name.txt", "new name.txt")
+        commit(linked)
+        # A pushed feature branch tracks itself, not the branch it should be compared with.
+        git(linked, "update-ref", "refs/remotes/origin/feature", "HEAD")
+        git(linked, "branch", "--set-upstream-to=origin/feature")
+        _WORKTREE_TEMPLATE = (root, linked, base)
+
+    tpl_root, tpl_linked, base = _WORKTREE_TEMPLATE
+    root = tmp_path / "repo"
     linked = tmp_path / "linked"
-    git(root, "worktree", "add", "-b", "feature", str(linked), base)
-    (linked / "modified.txt").write_text("committed\n")
-    (linked / "added.bin").write_bytes(b"\x00\xffdata")
-    (linked / "deleted.txt").unlink()
-    git(linked, "mv", "old name.txt", "new name.txt")
-    commit(linked)
-    # A pushed feature branch tracks itself, not the branch it should be compared with.
-    git(linked, "update-ref", "refs/remotes/origin/feature", "HEAD")
-    git(linked, "branch", "--set-upstream-to=origin/feature")
+    shutil.copytree(tpl_root, root)
+    shutil.copytree(tpl_linked, linked)
+    (linked / ".git").write_text(f"gitdir: {(root / '.git' / 'worktrees' / 'linked').as_posix()}\n", encoding="utf-8")
+    (root / ".git" / "worktrees" / "linked" / "gitdir").write_text(
+        f"{(linked / '.git').as_posix()}\n", encoding="utf-8"
+    )
+    config_file = root / ".git" / "config"
+    config_file.write_text(config_file.read_text(encoding="utf-8").replace(str(tpl_root), str(root)), encoding="utf-8")
     return linked, base
 
 
@@ -294,6 +334,8 @@ async def test_branch_status_failure_preserves_worktree_entries(
 
 @pytest.mark.anyio
 async def test_branch_diff_uses_only_committed_trees(committed_worktree: tuple[Path, str]) -> None:
+    import asyncio
+
     linked, base = committed_worktree
     service = HostGit(enabled=True)
     (linked / "modified.txt").write_text("staged\n")
@@ -301,22 +343,33 @@ async def test_branch_diff_uses_only_committed_trees(committed_worktree: tuple[P
     (linked / "modified.txt").write_text("unstaged\n")
     (linked / "untracked.txt").write_text("untracked\n")
     request = GitDiffRequest(repository_path=str(linked), path="modified.txt", comparison="branch")
-    text = await service.diff(request)
+    text, renamed, deleted, binary, unchanged = await asyncio.gather(
+        service.diff(request),
+        service.diff(request.model_copy(update={"path": "new name.txt"})),
+        service.diff(request.model_copy(update={"path": "deleted.txt"})),
+        service.diff(request.model_copy(update={"path": "added.bin"})),
+        service.diff(request.model_copy(update={"path": "docs/unchanged.md"})),
+    )
     assert text.presentation == "text" and text.text is not None
     assert text.base_ref == "origin/trunk" and text.base_oid == base
     assert "+committed" in text.text and "+staged" not in text.text and "+unstaged" not in text.text
-    renamed = await service.diff(request.model_copy(update={"path": "new name.txt"}))
     assert renamed.original_path == "old name.txt" and "rename from old name.txt" in renamed.text
-    deleted = await service.diff(request.model_copy(update={"path": "deleted.txt"}))
     assert "-delete me" in deleted.text
-    binary = await service.diff(request.model_copy(update={"path": "added.bin"}))
     assert binary.presentation == "binary" and binary.text is None
-    unchanged = await service.diff(request.model_copy(update={"path": "docs/unchanged.md"}))
     assert unchanged.presentation == "unchanged" and unchanged.text is None
-    for path in ("docs", "docs/*.md" if os.name != "nt" else "docs/no.md", "missing", "untracked.txt", "old name.txt"):
-        with pytest.raises(HarnessUiError) as error:
-            await service.diff(request.model_copy(update={"path": path}))
-        assert error.value.code == "host_git_selection_invalid"
+    invalid_paths = (
+        "docs",
+        "docs/*.md" if os.name != "nt" else "docs/no.md",
+        "missing",
+        "untracked.txt",
+        "old name.txt",
+    )
+    results = await asyncio.gather(
+        *(service.diff(request.model_copy(update={"path": path})) for path in invalid_paths),
+        return_exceptions=True,
+    )
+    for error in results:
+        assert isinstance(error, HarnessUiError) and error.code == "host_git_selection_invalid"
 
 
 @pytest.mark.anyio
@@ -501,10 +554,13 @@ async def test_git_process_is_bounded_and_reaped(tmp_path: Path, monkeypatch: py
     real_open = anyio.open_process
 
     async def start(*args, **kwargs):
-        script = "import time; time.sleep(60)"
-        if action == "overflow":
-            script = "import sys,time; sys.stdout.write('x'*10000); sys.stdout.flush(); time.sleep(60)"
-        process = await real_open([sys.executable, "-c", script], cwd=tmp_path)
+        if os.name != "nt" and action != "overflow":
+            process = await real_open(["/bin/sh", "-c", "sleep 60"], cwd=tmp_path)
+        else:
+            script = "import time; time.sleep(60)"
+            if action == "overflow":
+                script = "import sys,time; sys.stdout.write('x'*10000); sys.stdout.flush(); time.sleep(60)"
+            process = await real_open([sys.executable, "-c", script], cwd=tmp_path)
         processes.append(process)
         started.set()
         return process
@@ -512,7 +568,7 @@ async def test_git_process_is_bounded_and_reaped(tmp_path: Path, monkeypatch: py
     monkeypatch.setattr(host_git, "open_process", start)
     monkeypatch.setattr(host_git, "MAX_GIT_BYTES", 1024)
     if action == "timeout":
-        monkeypatch.setattr(host_git, "GIT_TIMEOUT_SECONDS", 0.1)
+        monkeypatch.setattr(host_git, "GIT_TIMEOUT_SECONDS", 0.02)
     with anyio.fail_after(5):
         if action == "cancel":
             async with anyio.create_task_group() as group:
@@ -604,26 +660,40 @@ def test_git_openapi_exposes_required_capture_revision_without_app() -> None:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("name", ["dir", "你好", "literal[dir]"])
-async def test_staged_file_replacing_directory_does_not_capture_descendants(tmp_path: Path, name: str) -> None:
+async def test_staged_file_replacing_directory_does_not_capture_descendants(tmp_path: Path) -> None:
+    import asyncio
+
+    names = ("dir", "你好", "literal[dir]")
     root = repository(tmp_path / "repo")
-    directory = root / name
-    directory.mkdir()
-    (directory / "a").write_text("unselected a\n")
-    (directory / "b").write_text("unselected b\n")
+    for name in names:
+        directory = root / name
+        directory.mkdir()
+        (directory / "a").write_text("unselected a\n")
+        (directory / "b").write_text("unselected b\n")
     commit(root)
-    git(root, "rm", "-r", name)
-    directory.write_text("selected replacement\n")
-    git(root, "add", name)
+    git(root, "--literal-pathspecs", "rm", "-r", "--", *names)
+    for name in names:
+        (root / name).write_text("selected replacement\n")
+    git(root, "--literal-pathspecs", "add", "--", *names)
     service = HostGit(enabled=True)
-    request = GitDiffRequest(repository_path=str(root), path=name, comparison="staged")
-    preview = await service.diff(request)
-    assert "+selected replacement" in preview.text
-    assert "unselected" not in preview.text
-    captured = await service.capture(
-        GitCaptureRequest(repository_path=str(root), path=name, comparison="staged", expected_revision=preview.revision)
+    previews = await asyncio.gather(
+        *(service.diff(GitDiffRequest(repository_path=str(root), path=name, comparison="staged")) for name in names)
     )
-    assert captured.data.decode() == preview.text
+    for preview in previews:
+        assert "+selected replacement" in preview.text
+        assert "unselected" not in preview.text
+    captured = await asyncio.gather(
+        *(
+            service.capture(
+                GitCaptureRequest(
+                    repository_path=str(root), path=name, comparison="staged", expected_revision=preview.revision
+                )
+            )
+            for name, preview in zip(names, previews, strict=True)
+        )
+    )
+    for item, preview in zip(captured, previews, strict=True):
+        assert item.data.decode() == preview.text
 
 
 @pytest.mark.anyio

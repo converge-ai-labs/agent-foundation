@@ -123,16 +123,14 @@ export {
   Toolbar,
   type ResourceColumn,
 } from "../shared/collection";
+export { FieldHelp } from "../shared/forms/field-help";
+export { CodeBlock } from "../shared/forms/code-block";
+export { DateTimeField } from "../shared/forms/date-time-field";
+export { SwitchField } from "../shared/forms/switch-field";
+export { EnabledField } from "../shared/forms/enabled-field";
+export { FormActions, JsonView, TextAreaField } from "../shared/forms/form";
+export { FormSection } from "../shared/forms/form-section";
 export {
-  FieldHelp,
-  CodeBlock,
-  JsonView,
-  DateTimeField,
-  SwitchField,
-  EnabledField,
-  FormActions,
-  FormSection,
-  TextAreaField,
   ByteSizeInput,
   DurationInput,
   ByteSizeField,
@@ -143,7 +141,7 @@ export {
   type ByteSizeFieldProps,
   type DurationFieldProps,
   type UnitNumberFieldProps,
-} from "../shared/forms";
+} from "../shared/forms/quantity-input";
 export {
   Confirm,
   ConflictNotice,

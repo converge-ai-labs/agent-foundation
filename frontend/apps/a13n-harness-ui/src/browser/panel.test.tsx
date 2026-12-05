@@ -523,7 +523,12 @@ it("auto-fits only after opt-in and stops when the controlling episode changes",
   expect(
     await screen.findByText("Take control to resize the page"),
   ).toBeTruthy();
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 300)));
+  vi.useFakeTimers();
+  try {
+    await act(() => vi.advanceTimersByTimeAsync(300));
+  } finally {
+    vi.useRealTimers();
+  }
   expect(client.POST).toHaveBeenCalledTimes(2);
 });
 

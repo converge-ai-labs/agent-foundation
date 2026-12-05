@@ -120,13 +120,13 @@ async def toggle(service, enabled):
     return result
 
 
-async def test_http_bootstrap_seeds_app_policy_once(settings: Settings) -> None:
+async def test_http_bootstrap_seeds_app_policy_once(settings: Settings, service_app) -> None:
     app = InstalledApp(AppDefinition(app_id=APP_ID, name="Reports"), "test-reports", "1.0")
     other = InstalledApp(AppDefinition(app_id="test.other", name="Other"), "test-other", "1.0")
     config = settings.model_copy(
         update={"plugins": settings.plugins.model_copy(update={"bootstrap_enabled_apps": (APP_ID, APP_ID)})}
     )
-    service = assembly.build_app(role="control", settings=config, apps=(app, other))
+    service = service_app(role="control", settings=config, apps=(app, other))
     async with (
         service.router.lifespan_context(service),
         httpx2.AsyncClient(transport=httpx2.ASGITransport(app=service), base_url="https://service.test") as client,
@@ -244,7 +244,7 @@ async def test_guard_runs_before_dependencies_and_preserves_csrf_and_workspace_a
     assert (await service.client.get(frontend["entry"])).status_code == 200
 
 
-async def test_development_assets_override_only_the_selected_app(serve, monkeypatch, tmp_path):
+async def test_development_assets_override_only_the_selected_app(serve, service_app, monkeypatch, tmp_path):
     for name, content in (("dev", "updated source"), ("packaged", "packaged source")):
         package = tmp_path / name
         package.mkdir()
@@ -259,7 +259,7 @@ async def test_development_assets_override_only_the_selected_app(serve, monkeypa
     monkeypatch.setattr(assembly, "discover_apps", lambda: apps)
 
     def build(distribution, **kwargs):
-        return assembly.build_app(distribution, dev_app=APP_ID, dev_assets=tmp_path / "dev/static", **kwargs)
+        return service_app(distribution, dev_app=APP_ID, dev_assets=tmp_path / "dev/static", **kwargs)
 
     async with serve(service_app=build) as service:
         for app, cache, content in (
@@ -649,7 +649,7 @@ async def test_disabled_pending_target_is_not_reenabled_or_dispatched(
         assert not AppActivation.model_validate(row.app_activation).apps[0].enabled
 
 
-def test_cli_discovers_once_before_app_settings_validation(tmp_path, monkeypatch, clean_environment):
+def test_cli_discovers_once_before_app_settings_validation(tmp_path, monkeypatch, clean_environment, service_app):
     from a13n_service import cli
     from a13n_service.settings import Section
     from click.testing import CliRunner
@@ -665,6 +665,7 @@ def test_cli_discovers_once_before_app_settings_validation(tmp_path, monkeypatch
         return (app,)
 
     monkeypatch.setattr(cli, "discover_apps", discover)
+    monkeypatch.setattr(cli, "build_app", service_app)
     monkeypatch.setattr(assembly, "discover_apps", lambda: pytest.fail("App definitions rediscovered"))
     monkeypatch.setattr(cli.uvicorn, "run", lambda application, **_: served.append(application))
     config = tmp_path / "service.toml"

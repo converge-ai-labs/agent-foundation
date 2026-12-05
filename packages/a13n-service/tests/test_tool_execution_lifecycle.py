@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 
 import pytest
 from a13n_harness.tool_execution import StoredToolExecution
+from a13n_service.distribution import OSS
 from a13n_service.infra import outbox
 from a13n_service.infra.db import transaction
 from a13n_service.infra.outbox import OutboxRow
@@ -17,9 +18,16 @@ from a13n_service.runs.tool_executions.delivery import tool_results
 from a13n_service.runs.tool_executions.store import ORIGIN, Store
 from sqlalchemy import func, select
 
+from .conftest import domain_http
 from .test_tool_execution_store import _deliver, _origin, _record, _save
 
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+async def service(runtime):
+    async with domain_http(runtime, *OSS.routers) as served:
+        yield served
 
 
 @pytest.fixture

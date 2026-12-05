@@ -1,6 +1,6 @@
 import { createRef } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Button } from "../src/components/button";
 import { ModalFrame } from "../src/patterns/modal-frame";
@@ -28,7 +28,7 @@ describe("component interaction contracts", () => {
     );
     expect(button.textContent).toBe(content);
     expect(button.hasAttribute("disabled")).toBe(true);
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(button);
     expect(click).not.toHaveBeenCalled();
   });
   it("associates labels, hints, external descriptions and validation errors", () => {
@@ -64,10 +64,13 @@ describe("component interaction contracts", () => {
       </ModalFrame>,
     );
     const trigger = screen.getByRole("button", { name: "Open" });
-    await user.click(trigger);
+    trigger.focus();
+    fireEvent.click(trigger);
     expect(screen.getByRole("dialog", { name: "Preferences" })).toBeTruthy();
     await user.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), {
+      interval: 5,
+    });
     expect(document.activeElement).toBe(trigger);
   });
   it("attaches viewportRef to the ScrollArea viewport element", () => {

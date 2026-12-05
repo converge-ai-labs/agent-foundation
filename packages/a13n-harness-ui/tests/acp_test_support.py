@@ -75,10 +75,23 @@ def _model(name, *, workspace: Path):
 
 _FAKE = f"""
 import asyncio
+import importlib.metadata
 import json
+import os
 import sys
 from pathlib import Path
+os.fsync = lambda fd: None
 sys.path.insert(0, {str(Path(__file__).parent)!r})
+_EPS = importlib.metadata.entry_points()
+def _cached_entry_points(**params):
+    return _EPS.select(**params) if params else _EPS
+importlib.metadata.entry_points = _cached_entry_points
+from a13n_harness_ui import app_plugins
+from a13n_harness_ui.connectors import catalog as _conn_catalog
+from a13n_harness_ui.model_providers import catalog as _mp_catalog
+app_plugins.entry_points = _cached_entry_points
+_conn_catalog.entry_points = _cached_entry_points
+_mp_catalog.entry_points = _cached_entry_points
 from acp_test_support import codex, FunctionModel, ToolPermissionsCapability, _model, review
 from a13n_harness_ui.cli import main
 ToolPermissionsCapability.review = review
@@ -261,29 +274,46 @@ async def _agent(
     init_meta: dict[str, str] | None = None,
     stdin_sockets: tuple[socket.socket, socket.socket] | None = None,
     barrier_fd: int | None = None,
+    zygote=None,
 ):
     barrier = {"pass_fds": (barrier_fd,)} if barrier_fd is not None else {}
     environment = os.environ.copy()
     if barrier_fd is not None:
         environment["ACP_TEST_BARRIER_FD"] = str(barrier_fd)
-    process = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-c",
-        _FAKE.removesuffix("main()\n") + hooks + "\nmain()\n",
+    code = _FAKE.removesuffix("main()\n") + hooks + "\nmain()\n"
+    cli_args = [
         "--config",
         str(path),
         "--data-root",
         str(tmp_path / "data"),
         "acp",
         *(("--unattended",) if unattended else ()),
-        env=environment,
-        cwd=tmp_path,
-        stdin=stdin_sockets[1] if stdin_sockets else asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        limit=8192 if discard_stdout else 65536,
-        **barrier,
-    )
+    ]
+    if zygote is not None:
+        process = await zygote.open_async(
+            code,
+            argv=["-c", *cli_args],
+            env=environment,
+            cwd=tmp_path,
+            stdin_fd=stdin_sockets[1].fileno() if stdin_sockets else None,
+            extra_fds=(barrier_fd,) if barrier_fd is not None else (),
+            extra_fd_env=[("ACP_TEST_BARRIER_FD", 0)] if barrier_fd is not None else [],
+            limit=8192 if discard_stdout else 65536,
+        )
+    else:
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            code,
+            *cli_args,
+            env=environment,
+            cwd=tmp_path,
+            stdin=stdin_sockets[1] if stdin_sockets else asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            limit=8192 if discard_stdout else 65536,
+            **barrier,
+        )
     if stdin_sockets:
         stdin_sockets[1].close()
         stdin_sockets[0].setblocking(False)

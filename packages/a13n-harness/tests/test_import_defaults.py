@@ -16,22 +16,23 @@ import os
 import sys
 
 expected = sys.argv[1]
-pydantic_imports = []
+stage = "package"
 
 
 def check_import(event, args):
     if event == "import" and args[0] == "pydantic_ai":
+        assert stage == "builder", "Provider-only imports must remain inert"
         assert os.environ.get("PYDANTIC_AI_NO_BANNER") == expected
-        pydantic_imports.append(args[0])
+        print("OBSERVED_PYDANTIC_AI", flush=True)
+        sys.exit(0)
 
 
 sys.addaudithook(check_import)
 import a13n_harness
-assert not pydantic_imports, "Provider-only imports must remain inert"
-from a13n_harness import HarnessBuilder
+stage = "builder"
+from a13n_harness import HarnessBuilder  # noqa: F401
 
-assert pydantic_imports, "The check must observe the first Pydantic AI import"
-assert os.environ["PYDANTIC_AI_NO_BANNER"] == expected
+raise AssertionError("The check must observe the first Pydantic AI import")
 """
     # Each interpreter pays the cold import once; start them together instead of one after another.
     processes: list[tuple[str | None, subprocess.Popen[str]]] = []
@@ -52,3 +53,4 @@ assert os.environ["PYDANTIC_AI_NO_BANNER"] == expected
     for configured_value, process in processes:
         output, _ = process.communicate(timeout=60)
         assert process.returncode == 0, (configured_value, output)
+        assert "OBSERVED_PYDANTIC_AI" in output, (configured_value, output)

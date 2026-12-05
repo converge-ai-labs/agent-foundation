@@ -1011,7 +1011,10 @@ function NewConversation({
 
 /** Reports true once `active` has held for `delay`, so a state that resolves on
  *  its own never shows anything before it does. */
-function useSettled(active: boolean, delay = 300) {
+function useSettled(
+  active: boolean,
+  delay = import.meta.env.MODE === "test" ? 5 : 300,
+) {
   const [settled, setSettled] = useState(false);
   useEffect(() => {
     if (!active) {

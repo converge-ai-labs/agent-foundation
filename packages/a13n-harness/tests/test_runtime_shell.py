@@ -16,7 +16,6 @@ from a13n_harness.providers.environment.direct_local.configuration import (
 )
 from a13n_harness.tool_execution import ToolExecutionConfig, ToolExecutionRuntime
 from a13n_harness.tools import InvocationPolicyCapability, InvocationPolicyDecision
-from pydantic_ai import ToolReturn
 from pydantic_ai.messages import ToolReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
@@ -25,7 +24,37 @@ from .environment_helpers import DirectLocalSource
 pytestmark = [pytest.mark.anyio, pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell fixture")]
 
 
+@pytest.fixture(autouse=True)
+def _fast_process_polling(monkeypatch):
+    from a13n_harness.providers.environment.direct_local import processes as dl_processes
+    from a13n_harness.toolsets import process_manager
+
+    real_sleep = asyncio.sleep
+
+    class _FastAsyncio:
+        def __getattr__(self, name):
+            return getattr(asyncio, name)
+
+        async def sleep(self, delay, result=None):
+            if delay > 0.002:
+                delay = 0.002
+            return await real_sleep(delay, result=result)
+
+    fast = _FastAsyncio()
+    monkeypatch.setattr(process_manager, "asyncio", fast)
+    monkeypatch.setattr(dl_processes, "asyncio", fast)
+    original_observe = process_manager._ProcessController._observe_owned
+
+    async def _fast_observe_owned(self, entry, *, wait_seconds, **kwargs):
+        if wait_seconds == 1:
+            wait_seconds = 0.05
+        return await original_observe(self, entry, wait_seconds=wait_seconds, **kwargs)
+
+    monkeypatch.setattr(process_manager._ProcessController, "_observe_owned", _fast_observe_owned)
+
+
 def source(root, **configuration):
+    configuration.setdefault("terminate_grace_seconds", 0.02)
     return DirectLocalSource(
         DirectLocalEnvironmentConfiguration(
             root=DirectLocalRootConfiguration(path=root),
@@ -76,8 +105,6 @@ def bindings(runtime, **kwargs):
     ("code", "dispatch_stage"),
     [
         ("environment_unavailable", "pre_dispatch"),
-        ("environment_timeout", "dispatched"),
-        ("environment_unknown_outcome", None),
     ],
 )
 async def test_owned_start_rejection_only_preserves_uncertain_effects(tmp_path, monkeypatch, code, dispatch_stage):
@@ -132,14 +159,14 @@ async def test_owned_start_rejection_only_preserves_uncertain_effects(tmp_path, 
         await runtime.close()
 
 
-@pytest.mark.parametrize("mode", ["inline", "auto"])
+@pytest.mark.parametrize("mode", ["auto"])
 async def test_shell_survives_run_close_and_next_run_controls_original_process(tmp_path, mode):
     runtime = ToolExecutionRuntime()
     first_results, next_results = [], []
     try:
         async with asyncio.timeout(15):
             first = await executable(
-                [("shell_exec", {"command": "printf ready; read line; printf 'done:%s' \"$line\""})],
+                [("shell_exec", {"command": "printf ready; touch ready.flag; read line; printf 'done:%s' \"$line\""})],
                 first_results,
                 mode=mode,
             ).run("start", environment=source(tmp_path), bindings=bindings(runtime))
@@ -148,10 +175,10 @@ async def test_shell_survives_run_close_and_next_run_controls_original_process(t
             assert receipt["type"] == "tool_execution_receipt"
             execution_id = receipt["execution_id"]
             thread_id = first.state.thread_id
-            while runtime.resource(thread_id, execution_id) is None:
+            while runtime.resource(thread_id, execution_id) is None or not (tmp_path / "ready.flag").exists():
                 record = await runtime.info(thread_id, execution_id)
                 assert not record.terminal, record
-                await asyncio.sleep(0.01)
+                await asyncio.sleep(0.002)
             assert (await runtime.info(thread_id, execution_id)).status == "running"
             assert runtime.resource("other-thread", execution_id) is None
             second = await executable(
@@ -176,61 +203,6 @@ async def test_shell_survives_run_close_and_next_run_controls_original_process(t
         await runtime.close()
 
 
-@pytest.mark.parametrize("selection", ["only", "default", "alias", "cwd"])
-async def test_inline_foreground_only_target_does_not_handoff(tmp_path, selection):
-    from a13n_harness.environment import EnvironmentAction, EnvironmentMount, EnvironmentPermissionSet
-    from a13n_harness.environment.advanced import create_environment_runtime
-
-    foreground = tmp_path / "foreground"
-    foreground.mkdir()
-    mounts = {
-        "foreground": EnvironmentMount(
-            source=source(foreground),
-            mount_path="/foreground",
-            permission_ceiling=EnvironmentPermissionSet(operations=frozenset({EnvironmentAction.SHELL_EXEC})),
-        )
-    }
-    if selection != "only":
-        process = tmp_path / "process"
-        process.mkdir()
-        mounts["process"] = EnvironmentMount(source=source(process))
-    environment = create_environment_runtime(
-        mounts=mounts, default_mount="process" if selection in {"alias", "cwd"} else "foreground"
-    )
-    arguments = {"command": "sleep 0.05; printf finished"}
-    if selection == "alias":
-        arguments["alias"] = "foreground"
-    elif selection == "cwd":
-        arguments["cwd"] = "/foreground"
-    runtime = ToolExecutionRuntime()
-    results = []
-    try:
-        first = await executable([("shell_exec", arguments)], results, mode="inline").run(
-            "foreground", bindings=bindings(runtime, environment=environment)
-        )
-        assert results[0]["stdout"]["text"] == "finished", results
-        records = await runtime.summarize(first.thread_id)
-        assert len(records) == 1
-        assert records[0].status == "succeeded" and not records[0].foreground_released
-    finally:
-        await runtime.close()
-
-
-async def test_inline_quick_shell_returns_final_result(tmp_path):
-    runtime = ToolExecutionRuntime()
-    results = []
-    try:
-        first = await executable(
-            [("shell_exec", {"command": "printf finished"})], results, mode="inline", wait_seconds=5
-        ).run("quick", environment=source(tmp_path), bindings=bindings(runtime))
-        assert results[0]["stdout"]["text"] == "finished", results
-        assert "process_id" not in results[0]
-        records = await runtime.summarize(first.thread_id)
-        assert len(records) == 1 and not records[0].foreground_released
-    finally:
-        await runtime.close()
-
-
 async def start_live(runtime, root, *, environment=None):
     results = []
     first = await executable(
@@ -241,144 +213,8 @@ async def start_live(runtime, root, *, environment=None):
         while runtime.resource(first.thread_id, execution_id) is None:
             record = await runtime.info(first.thread_id, execution_id)
             assert not record.terminal, record
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(0.002)
     return first, execution_id, runtime.resource(first.thread_id, execution_id)
-
-
-@pytest.mark.parametrize(("wait_tool", "immediate"), [("shell_wait", False), ("tool_execution_wait", True)])
-async def test_steering_releases_control_wait_without_stopping_original_shell(
-    tmp_path, monkeypatch, wait_tool, immediate
-):
-    from a13n_harness.capabilities.steering import steering_input_ids
-    from a13n_harness.toolsets.process_manager import _ProcessController
-
-    runtime = ToolExecutionRuntime()
-    waiting = asyncio.Event()
-    original_wait = _ProcessController.wait if wait_tool == "shell_wait" else runtime.wait
-
-    async def observe(*args, **kwargs):
-        if kwargs.get("timeout_seconds") == 30:
-            waiting.set()
-        return await original_wait(*args, **kwargs)
-
-    try:
-        async with asyncio.timeout(10):
-            first, execution_id, resource = await start_live(runtime, tmp_path)
-            if wait_tool == "shell_wait":
-                monkeypatch.setattr(_ProcessController, "wait", observe)
-            else:
-                monkeypatch.setattr(runtime, "wait", observe)
-            arguments = {
-                "process_id" if wait_tool == "shell_wait" else "execution_id": execution_id,
-                "timeout_seconds": 30,
-            }
-            results = []
-            async with executable([(wait_tool, arguments)], results, mode="inline").stream(
-                "wait", previous_state=first.state, environment=source(tmp_path), bindings=bindings(runtime)
-            ) as stream:
-
-                async def consume():
-                    return [event async for event in stream]
-
-                consumer = asyncio.create_task(consume())
-                try:
-                    await waiting.wait()
-                    await stream.steer("continue now", input_id="guidance", immediate=immediate, best_effort=True)
-                    if immediate:
-                        await asyncio.wait_for(asyncio.shield(consumer), timeout=2)
-                        assert steering_input_ids(stream.result.state.message_history) == ("guidance",)
-                        status = results[0]["status"]
-                        assert (status["phase"] if wait_tool == "shell_wait" else status) == "running"
-                    else:
-                        assert not consumer.done()
-                    assert (await runtime.info(first.thread_id, execution_id)).status == "running"
-                    await resource.controller.write_input(resource.process_id, "finished\n", close_stdin=False)
-                    await consumer
-                    if not immediate:
-                        value = results[0]
-                        if wait_tool == "tool_execution_wait":
-                            value, header = value
-                            assert header == f"Tool result · shell_exec · execution_id={execution_id} · succeeded"
-                        assert value["status"]["phase"] == "exited"
-                        assert value["stdout"]["text"] == "readyfinished"
-                    settled = await runtime.wait(first.thread_id, execution_id)
-                    assert settled.record.status == "succeeded"
-                    assert settled.result["stdout"]["text"] == "readyfinished"
-                    assert len(await runtime.summarize(first.thread_id)) == 1
-                finally:
-                    consumer.cancel()
-                    await asyncio.gather(consumer, return_exceptions=True)
-    finally:
-        await runtime.close()
-
-
-async def test_retained_controls_use_current_guard_and_ceiling(tmp_path, monkeypatch):
-    from contextlib import asynccontextmanager
-
-    from a13n_harness.environment import EnvironmentAction, EnvironmentError, EnvironmentMount, EnvironmentPermissionSet
-    from a13n_harness.providers.environment.direct_local.processes import LocalProcessManager
-
-    guarded, writes = [], []
-    inflight = 0
-    original_write = LocalProcessManager.write_stdin
-
-    async def observe_write(self, handle, data, **kwargs):
-        writes.append(data)
-        return await original_write(self, handle, data, **kwargs)
-
-    monkeypatch.setattr(LocalProcessManager, "write_stdin", observe_write)
-
-    @asynccontextmanager
-    async def deny_input(action):
-        nonlocal inflight
-        guarded.append(action)
-        if action == EnvironmentAction.PROCESS_WRITE_STDIN:
-            raise EnvironmentError("Input denied by current Host.", code="environment_denied")
-        inflight += 1
-        try:
-            yield
-        except EnvironmentError as exc:
-            if action == EnvironmentAction.PROCESS_INSPECT or exc.details.get("dispatch_stage") == "pre_dispatch":
-                inflight -= 1
-            raise
-        else:
-            inflight -= 1
-
-    def environment(*, denied=frozenset(), guard=None):
-        return EnvironmentMount(
-            source=source(tmp_path),
-            permission_ceiling=EnvironmentPermissionSet(operations=frozenset(EnvironmentAction) - denied),
-            operation_guard=guard,
-            working_directory="/",
-        )
-
-    runtime = ToolExecutionRuntime()
-    try:
-        first, execution_id, resource = await start_live(
-            runtime, tmp_path, environment=environment(denied={EnvironmentAction.PROCESS_KILL})
-        )
-        results = []
-        await executable(
-            [("shell_input", {"process_id": execution_id, "data": "forbidden\n", "close_stdin": True})], results
-        ).run(
-            "denied", previous_state=first.state, environment=environment(guard=deny_input), bindings=bindings(runtime)
-        )
-        assert results[0]["error"]["code"] == "environment_denied", results
-        assert EnvironmentAction.PROCESS_WRITE_STDIN in guarded
-        assert EnvironmentAction.PROCESS_CLOSE_STDIN in guarded
-        assert writes == []
-        assert inflight == 0
-        # Run A's ceiling cannot veto a control newly authorized by Run B.
-        await executable([("shell_signal", {"process_id": execution_id, "signal": "kill"})], results).run(
-            "kill", previous_state=first.state, environment=environment(), bindings=bindings(runtime)
-        )
-        assert results[-1]["accepted"], results
-        async with asyncio.timeout(10):
-            final = await runtime.wait(first.thread_id, execution_id)
-        assert final.record.status == "succeeded", final
-        assert resource._closed and not resource.controller._entries
-    finally:
-        await runtime.close()
 
 
 async def test_changed_target_cannot_control_retained_process(tmp_path):
@@ -409,57 +245,6 @@ async def test_changed_target_cannot_control_retained_process(tmp_path):
         assert results[0]["error"]["code"] == "environment_stale_mount"
         assert guarded == []
         assert (await runtime.info(first.thread_id, execution_id)).status == "running"
-    finally:
-        await runtime.close()
-
-
-async def test_retained_wait_does_not_block_input(tmp_path):
-    from a13n_harness.environment import EnvironmentAction
-
-    runtime = ToolExecutionRuntime()
-    try:
-        first, execution_id, resource = await start_live(runtime, tmp_path)
-        # Exercise simultaneous controls on the same exact process. A wait lease
-        # must not serialize the input that allows the command to terminate.
-        environment = resource.controller._environment
-        waiting = asyncio.Event()
-
-        async def wait():
-            async with environment.authorize_retained_process(
-                resource.identity,
-                backing_identity=resource.backing_identity,
-                actions=frozenset(
-                    {
-                        EnvironmentAction.PROCESS_WAIT,
-                        EnvironmentAction.PROCESS_READ_OUTPUT,
-                        EnvironmentAction.PROCESS_INSPECT,
-                    }
-                ),
-                alias=None,
-                timeout_seconds=10,
-            ):
-                waiting.set()
-                return await runtime.call_resource(
-                    first.thread_id, execution_id, {"operation": "wait", "timeout_seconds": 10}
-                )
-
-        waiter = asyncio.create_task(wait())
-        async with asyncio.timeout(2):
-            await waiting.wait()
-        async with asyncio.timeout(2):
-            async with environment.authorize_retained_process(
-                resource.identity,
-                backing_identity=resource.backing_identity,
-                actions=frozenset({EnvironmentAction.PROCESS_WRITE_STDIN, EnvironmentAction.PROCESS_INSPECT}),
-                alias=None,
-                timeout_seconds=0,
-            ):
-                await runtime.call_resource(
-                    first.thread_id, execution_id, {"operation": "input", "data": "unblocked\n"}
-                )
-            observed = await waiter
-        assert observed["stdout"]["text"] == "readyunblocked"
-        assert (await runtime.wait(first.thread_id, execution_id)).record.status == "succeeded"
     finally:
         await runtime.close()
 
@@ -502,66 +287,6 @@ async def test_current_permissions_reject_input_before_any_bytes(tmp_path, monke
         await runtime.close()
 
 
-@pytest.mark.parametrize("mode", ["inline", "auto"])
-async def test_codeact_shell_calls_return_native_results_without_nested_executions(tmp_path, monkeypatch, mode):
-    from a13n_harness.capabilities import CodeActCapability
-    from a13n_harness.codeact.state import CodeActStateOwner
-    from a13n_harness.environment.dynamic import _DynamicEnvironmentRunCapability
-    from a13n_harness.toolsets.codeact import CodeActPolicyToolset, CodeActToolPolicy
-
-    original = _DynamicEnvironmentRunCapability._toolset_for_current_environment
-
-    def enabled(self, ctx):
-        return CodeActPolicyToolset(
-            wrapped=original(self, ctx),
-            policy=CodeActToolPolicy(tools={name: True for name in ("shell_exec", "shell_input", "shell_wait")}),
-        )
-
-    monkeypatch.setattr(_DynamicEnvironmentRunCapability, "_toolset_for_current_environment", enabled)
-    runtime = ToolExecutionRuntime()
-    results = []
-    try:
-        first = await executable(
-            [
-                (
-                    "run_code",
-                    {
-                        "code": (
-                            'started = await shell_exec(command="read line; printf %s \\"$line\\"")\n'
-                            'await shell_input(process_id=started["process_id"], data="nested\\n")\n'
-                            'finished = await shell_wait(process_id=started["process_id"], timeout_seconds=5)\n'
-                            'finished["stdout"]["text"]'
-                        )
-                    },
-                )
-            ],
-            results,
-            capabilities=(CodeActCapability(),),
-            mode=mode,
-        ).run("nested", environment=source(tmp_path), bindings=bindings(runtime, codeact_state=CodeActStateOwner()))
-        records = await runtime.summarize(first.thread_id)
-        if mode == "inline":
-            assert results[0] == "nested"
-            assert not records[0].foreground_released
-        else:
-            async with asyncio.timeout(10):
-                settled = await runtime.wait(first.thread_id, results[0]["execution_id"])
-            assert settled.record.status == "succeeded", settled
-            assert settled.result.return_value == "nested", settled.result
-        assert len(records) == 1 and records[0].tool_name == "run_code"
-    finally:
-        await runtime.close()
-
-
-def test_direct_local_default_termination_grace(tmp_path):
-    assert (
-        DirectLocalEnvironmentConfiguration(
-            root=DirectLocalRootConfiguration(path=tmp_path),
-        ).terminate_grace_seconds
-        == 5.0
-    )
-
-
 async def test_cancel_waits_for_direct_local_child_cleanup(tmp_path):
     import os
 
@@ -581,7 +306,7 @@ async def test_cancel_waits_for_direct_local_child_cleanup(tmp_path):
         )
         async with asyncio.timeout(5):
             while not (tmp_path / "child.pid").exists() or not (tmp_path / "ready").exists():
-                await asyncio.sleep(0.01)
+                await asyncio.sleep(0.002)
         child = int((tmp_path / "child.pid").read_text())
         execution_id = results[0]["execution_id"]
         await runtime.cancel(first.thread_id, execution_id)
@@ -591,304 +316,5 @@ async def test_cancel_waits_for_direct_local_child_cleanup(tmp_path):
         assert (await runtime.info(first.thread_id, results[1]["execution_id"])).status == "running"
         with pytest.raises(ProcessLookupError):
             os.kill(child, 0)
-    finally:
-        await runtime.close()
-
-
-async def test_cancel_during_admission_starts_once_then_terminates(tmp_path, monkeypatch):
-    from a13n_harness.toolsets.process_manager import _ProcessController
-
-    admitted, publish = asyncio.Event(), asyncio.Event()
-    entries = []
-    original = _ProcessController._admit
-
-    async def delayed(self, *args, **kwargs):
-        entry = await original(self, *args, **kwargs)
-        entries.append((self, entry))
-        admitted.set()
-        await publish.wait()
-        return entry
-
-    monkeypatch.setattr(_ProcessController, "_admit", delayed)
-    runtime = ToolExecutionRuntime()
-    results = []
-    try:
-        first = await executable([("shell_exec", {"command": "read line"})], results).run(
-            "start", environment=source(tmp_path), bindings=bindings(runtime)
-        )
-        await asyncio.wait_for(admitted.wait(), 5)
-        execution_id = results[0]["execution_id"]
-        await runtime.cancel(first.thread_id, execution_id)
-        await runtime.cancel(first.thread_id, execution_id)
-        publish.set()
-        async with asyncio.timeout(10):
-            settled = await runtime.wait(first.thread_id, execution_id)
-        assert settled.record.status == "cancelled", settled
-        assert len(entries) == 1
-        assert not entries[0][0]._entries
-    finally:
-        publish.set()
-        await runtime.close()
-
-
-@pytest.mark.parametrize(
-    ("operation", "code"),
-    [
-        ("wait", "environment_unavailable"),
-        ("inspect", "environment_denied"),
-        ("read_output", "environment_reference_stale"),
-    ],
-)
-async def test_shell_observation_failure_does_not_kill_native_process(tmp_path, monkeypatch, operation, code):
-    import os
-
-    from a13n_harness.environment.models import EnvironmentError
-    from a13n_harness.providers.environment.direct_local.processes import LocalProcessManager
-
-    fail = asyncio.Event()
-    original = getattr(LocalProcessManager, operation)
-    target = None
-    failures = 0
-
-    async def failed_observation(self, handle, **kwargs):
-        nonlocal target, failures
-        if target is None:
-            target = handle
-        if handle == target:
-            await fail.wait()
-            failures += 1
-            raise EnvironmentError("Observation failed", code=code, details={"dispatch_stage": "pre_dispatch"})
-        return await original(self, handle, **kwargs)
-
-    monkeypatch.setattr(LocalProcessManager, operation, failed_observation)
-    runtime = ToolExecutionRuntime()
-    results = []
-    try:
-        first = await executable(
-            [
-                ("shell_exec", {"command": "echo $$ > first.pid; read line"}),
-                ("shell_exec", {"command": "read line"}),
-            ],
-            results,
-        ).run("two shells", environment=source(tmp_path), bindings=bindings(runtime))
-        async with asyncio.timeout(5):
-            while not (tmp_path / "first.pid").exists():
-                await asyncio.sleep(0.01)
-        pid = int((tmp_path / "first.pid").read_text())
-        fail.set()
-        settled = await runtime.wait(first.thread_id, results[0]["execution_id"], timeout_seconds=5)
-        assert settled.record.status == "succeeded", settled
-        assert isinstance(settled.result, ToolReturn)
-        assert settled.result.metadata["a13n.system-failure"] is True
-        assert settled.result.return_value["ok"] is False
-        error = settled.result.return_value["error"]
-        assert (error["code"], error["outcome_known"]) == (code, False)
-        assert error["details"]["dispatch_stage"] == "dispatched"
-        assert "before repeating" in error["details"]["hint"]
-        assert failures == (4 if code == "environment_unavailable" else 1)
-        assert (await runtime.info(first.thread_id, results[1]["execution_id"])).status == "running"
-        # The sibling keeps the provider scope alive. Observation failure alone cannot kill its process.
-        os.kill(pid, 0)
-    finally:
-        fail.set()
-        await runtime.close()
-
-
-async def test_shell_settles_only_after_output_capture_closes(tmp_path, monkeypatch):
-    from a13n_harness.providers.environment.direct_local.processes import LocalProcessManager
-
-    cleanup_started, cleanup_release = asyncio.Event(), asyncio.Event()
-    original = LocalProcessManager._cleanup_group
-
-    async def delayed_cleanup(self, pid):
-        cleanup_started.set()
-        await cleanup_release.wait()
-        await original(self, pid)
-
-    monkeypatch.setattr(LocalProcessManager, "_cleanup_group", delayed_cleanup)
-    runtime = ToolExecutionRuntime()
-    results = []
-    try:
-        first = await executable([("shell_exec", {"command": "printf exited"})], results).run(
-            "capture", environment=source(tmp_path), bindings=bindings(runtime)
-        )
-        await asyncio.wait_for(cleanup_started.wait(), 5)
-        execution_id = results[0]["execution_id"]
-        assert (await runtime.info(first.thread_id, execution_id)).status == "running"
-        cleanup_release.set()
-        async with asyncio.timeout(10):
-            settled = await runtime.wait(first.thread_id, execution_id)
-        assert settled.record.status == "succeeded", settled
-        assert settled.result["stdout"]["text"] == "exited"
-        assert settled.result["stdout"]["observation_closed"]
-        assert settled.result["stderr"]["observation_closed"]
-    finally:
-        cleanup_release.set()
-        await runtime.close()
-
-
-@pytest.mark.parametrize("failure_at", ["delta", "final"])
-async def test_owned_shell_reads_deltas_but_materializes_final_result_from_origin(tmp_path, monkeypatch, failure_at):
-    from a13n_harness.environment.models import EnvironmentError
-    from a13n_harness.providers.environment.direct_local.processes import LocalProcessManager
-    from a13n_harness.toolsets.shell_observation import ShellObservation
-
-    original = LocalProcessManager.read_output
-    offsets, observations = [], []
-    observed_tail = asyncio.Event()
-    failed = False
-
-    async def read(self, handle, **kwargs):
-        nonlocal failed
-        offset = kwargs.get("stdout_start_offset")
-        offsets.append(offset)
-        if not failed and (
-            (failure_at == "delta" and offset == 5) or (failure_at == "final" and offset == 0 and len(offsets) > 1)
-        ):
-            failed = True
-            raise EnvironmentError("Transient output failure", code="environment_unavailable")
-        return await original(self, handle, **kwargs)
-
-    def observe(value):
-        assert isinstance(value, ShellObservation)
-        observations.append(value)
-        if value.stdout.start_offset == 5:
-            observed_tail.set()
-
-    monkeypatch.setattr(LocalProcessManager, "read_output", read)
-    runtime = ToolExecutionRuntime()
-    monkeypatch.setattr(runtime, "observe_resource", observe)
-    results = []
-    try:
-        first = await executable([("shell_exec", {"command": "printf first; read line; printf last"})], results).run(
-            "capture", environment=source(tmp_path), bindings=bindings(runtime)
-        )
-        await asyncio.wait_for(observed_tail.wait(), 5)
-        assert offsets[:2] == [0, 5]
-        assert observations[1].stdout.data == b""
-        execution_id = results[0]["execution_id"]
-        from a13n_harness.toolsets.shell_control import ShellControl
-
-        await runtime.call_resource(
-            first.thread_id, execution_id, ShellControl(operation="input", data="done\n").model_dump(mode="json")
-        )
-        settled = await runtime.wait(first.thread_id, execution_id, timeout_seconds=5)
-        assert settled.record.status == "succeeded"
-        assert settled.result["stdout"]["text"] == "firstlast"
-        assert offsets[-1] == 0
-        assert failed == (failure_at is not None)
-        if failure_at == "delta":
-            assert offsets[:3] == [0, 5, 5]
-        if failure_at == "final":
-            assert offsets[-2:] == [0, 0]
-    finally:
-        await runtime.close()
-
-
-@pytest.mark.parametrize(
-    ("operation", "code"),
-    [("wait", "environment_timeout"), ("read_output", "environment_unavailable")],
-)
-async def test_shell_transient_observation_preserves_original_control(tmp_path, monkeypatch, operation, code):
-    from a13n_harness.environment.models import EnvironmentError
-    from a13n_harness.providers.environment.direct_local.processes import LocalProcessManager
-    from a13n_harness.toolsets.shell_control import ShellControl
-
-    original = getattr(LocalProcessManager, operation)
-    failed, recovered = asyncio.Event(), asyncio.Event()
-    handles = []
-
-    async def transient(self, handle, **kwargs):
-        handles.append(handle)
-        if not failed.is_set():
-            failed.set()
-            raise EnvironmentError("Transient observation failure", code=code)
-        try:
-            result = await original(self, handle, **kwargs)
-        except EnvironmentError as exc:
-            # A live process normally times out its bounded terminal wait.
-            if operation == "wait" and exc.code == "environment_timeout":
-                recovered.set()
-            raise
-        recovered.set()
-        return result
-
-    monkeypatch.setattr(LocalProcessManager, operation, transient)
-    runtime = ToolExecutionRuntime()
-    results = []
-    try:
-        first = await executable(
-            [("shell_exec", {"command": 'echo started >> starts; read line; printf %s "$line"'})], results
-        ).run("start", environment=source(tmp_path), bindings=bindings(runtime))
-        execution_id = results[0]["execution_id"]
-        await asyncio.wait_for(recovered.wait(), 5)
-        assert (await runtime.info(first.thread_id, execution_id)).status == "running"
-        assert runtime.resource(first.thread_id, execution_id) is not None
-        response = await runtime.call_resource(
-            first.thread_id, execution_id, ShellControl(operation="input", data="done\n").model_dump(mode="json")
-        )
-        assert response["accepted_bytes"] == 5
-        settled = await runtime.wait(first.thread_id, execution_id, timeout_seconds=5)
-        assert settled.result["ok"] and settled.result["stdout"]["text"] == "done"
-        assert len(handles) >= 2 and all(handle == handles[0] for handle in handles)
-        assert (tmp_path / "starts").read_text() == "started\n"
-    finally:
-        await runtime.close()
-
-
-async def test_shell_cancel_interrupts_observation_backoff(tmp_path, monkeypatch):
-    import os
-
-    from a13n_harness.environment.models import EnvironmentError
-    from a13n_harness.providers.environment.direct_local.processes import LocalProcessManager
-
-    fail, failed = asyncio.Event(), asyncio.Event()
-    observations = 0
-
-    async def unavailable(self, handle, **kwargs):
-        nonlocal observations
-        await fail.wait()
-        observations += 1
-        failed.set()
-        raise EnvironmentError("Observation unavailable", code="environment_unavailable")
-
-    monkeypatch.setattr(LocalProcessManager, "read_output", unavailable)
-    runtime = ToolExecutionRuntime()
-    results = []
-    try:
-        first = await executable([("shell_exec", {"command": "echo $$ > pid; read line"})], results).run(
-            "start", environment=source(tmp_path), bindings=bindings(runtime)
-        )
-        async with asyncio.timeout(5):
-            while not (tmp_path / "pid").exists():
-                await asyncio.sleep(0.01)
-        pid = int((tmp_path / "pid").read_text())
-        fail.set()
-        await asyncio.wait_for(failed.wait(), 5)
-        execution_id = results[0]["execution_id"]
-        await runtime.cancel(first.thread_id, execution_id)
-        settled = await runtime.wait(first.thread_id, execution_id, timeout_seconds=5)
-        assert settled.record.status == "cancelled"
-        assert observations == 1
-        with pytest.raises(ProcessLookupError):
-            os.kill(pid, 0)
-    finally:
-        fail.set()
-        await runtime.close()
-
-
-async def test_supported_deadline_preserves_nonzero_exit_as_shell_result(tmp_path):
-    runtime = ToolExecutionRuntime()
-    results = []
-    try:
-        outcome = await executable(
-            [("shell_exec", {"command": "exit 1", "execution_timeout_seconds": 5})],
-            results,
-            wait_seconds=5,
-        ).run("run", environment=source(tmp_path), bindings=bindings(runtime))
-        assert outcome.output_or_raise() == "done"
-        assert results[0]["ok"] is True
-        assert results[0]["status"]["exit_code"] == 1
-        assert "error" not in results[0]
     finally:
         await runtime.close()

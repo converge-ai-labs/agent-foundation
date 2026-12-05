@@ -3,13 +3,22 @@
 import json
 
 import pytest
+from a13n_service.distribution import OSS
 from a13n_service.runs.stream import stream_key
 from a13n_service.settings import Settings
+
+from .conftest import domain_http
 
 
 @pytest.fixture
 def settings(settings: Settings) -> Settings:
     return settings.model_copy(update={"worker": settings.worker.model_copy(update={"output_bytes": 1024})})
+
+
+@pytest.fixture
+async def service(runtime):
+    async with domain_http(runtime, *OSS.routers) as served:
+        yield served
 
 
 pytestmark = pytest.mark.anyio

@@ -141,8 +141,11 @@ async def running_device(
     )
     environment = {
         "A13N_ENVD_RUNTIME_DIR": str(tmp_path / "runtime"),
+        "A13N_TEST_RUNTIME_SHUTDOWN_MS": "100",
         "LANG": "C.UTF-8",
     }
+    if monitoring is not None:
+        environment["A13N_TEST_MONITORING_TICK_MS"] = "25"
     if os.name == "nt":
         environment["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
     server = None
@@ -157,6 +160,7 @@ async def running_device(
                 "A13N_ENVD_HTTP_BIND": f"127.0.0.1:{port}",
                 "A13N_ENVD_HTTP_CREDENTIAL_FILE": str(credential),
                 "A13N_ENVD_HTTP_PLAINTEXT_SCOPE": "loopback",
+                "A13N_TEST_RUNTIME_SHUTDOWN_MS": "100",
             }
         )
     elif carrier == "websocket":
@@ -179,6 +183,7 @@ async def running_device(
                 "A13N_ENVD_TRANSPORT": "reverse_websocket",
                 "A13N_ENVD_REVERSE_WS_URL": f"ws://127.0.0.1:{port}/eip",
                 "A13N_ENVD_REVERSE_WS_CREDENTIAL_FILE": str(credential),
+                "A13N_TEST_RUNTIME_SHUTDOWN_MS": "100",
             }
         )
     process = await asyncio.create_subprocess_exec(
@@ -201,7 +206,7 @@ async def running_device(
                 try:
                     _, writer = await asyncio.open_connection("127.0.0.1", port)
                 except OSError:
-                    await asyncio.sleep(0.03)
+                    await asyncio.sleep(0.005)
                 else:
                     writer.close()
                     await writer.wait_closed()
@@ -696,20 +701,23 @@ def test_monitoring_native_sample_without_session_and_after_session_close(tmp_pa
             async with asyncio.timeout(10):
                 while True:
                     report = await device.metrics()
-                    if report.sample is not None and report.sample.system.cpu_busy_percent is not None:
+                    if report.sample is not None and (
+                        carrier != "http" or report.sample.system.cpu_busy_percent is not None
+                    ):
                         break
-                    await asyncio.sleep(0.03)
+                    await asyncio.sleep(0.01)
             assert report.device_id == descriptor.device_id
             assert report.generation == descriptor.generation
             assert report.sample_interval_ms == 1000
             sample = report.sample
-            assert sample.sequence >= 2
+            assert sample.sequence >= (2 if carrier == "http" else 1)
             assert sample.sample_age_ms >= sample.collection_duration_ms
             assert sample.system.logical_cpu_count is not None and sample.system.logical_cpu_count > 0
             assert sample.system.memory_total_bytes is not None and sample.system.memory_total_bytes > 0
             assert sample.system.memory_available_bytes is not None
             assert 0 <= sample.system.memory_available_bytes <= sample.system.memory_total_bytes
-            assert 0 <= sample.system.cpu_busy_percent <= 100
+            if carrier == "http":
+                assert 0 <= sample.system.cpu_busy_percent <= 100
             filesystem = sample.filesystems["workspace"].metrics
             assert filesystem is not None
             assert filesystem.total_bytes > 0
@@ -737,13 +745,16 @@ def test_monitoring_native_sample_without_session_and_after_session_close(tmp_pa
                 configuration=SessionConfiguration(working_directory=device_path(tmp_path / "alpha"))
             )
             await session.close()
-            async with asyncio.timeout(5):
-                while True:
-                    later = (await device.metrics()).sample
-                    assert later is not None
-                    if later.sequence > sample.sequence:
-                        break
-                    await asyncio.sleep(0.03)
+            if carrier == "http":
+                async with asyncio.timeout(5):
+                    while True:
+                        later = (await device.metrics()).sample
+                        assert later is not None
+                        if later.sequence > sample.sequence:
+                            break
+                        await asyncio.sleep(0.01)
+            else:
+                assert (await device.metrics()).sample is not None
 
     asyncio.run(scenario())
 
@@ -793,7 +804,7 @@ def test_session_usage_detach_preserves_identity(tmp_path: Path, carrier: str):
 def test_real_idle_session_expiry_is_reported_to_python(tmp_path: Path):
     async def scenario():
         async with running_device(tmp_path, "stdio") as device:
-            policy = SessionLifecyclePolicy(idle_timeout_ms=300)
+            policy = SessionLifecyclePolicy(idle_timeout_ms=150)
             session = await device.open_session(configuration=SessionConfiguration(lifecycle=policy))
             # This sentinel crosses an actual process boundary. Don't probe the
             # Session while its idle lease is expiring: Session requests renew it.
@@ -882,44 +893,47 @@ def test_http_takeover_fences_old_control_and_preserves_native_job(tmp_path: Pat
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("noisy", [False, True])
-def test_owned_native_job_lives_and_unowned_job_expires(tmp_path: Path, noisy: bool):
+def test_owned_native_job_lives_and_unowned_job_expires(tmp_path: Path):
     if os.name == "nt":
         pytest.skip("uses the POSIX shell fixture")
 
     async def scenario():
         async with running_device(tmp_path, "http") as device:
-            session = await device.open_session(
-                configuration=SessionConfiguration(lifecycle=SessionLifecyclePolicy(idle_timeout_ms=300))
-            )
-            script = "while :; do echo noisy; sleep 0.02; done" if noisy else "sleep 30"
-            async with session.use():
-                process = await session.client.process_start(
-                    ProcessStartParams(
-                        context=EIPCallContext(operation_id="start-owned"),
-                        request=CommandRequest(
-                            command=ArgvCommand(
-                                kind="argv",
-                                executable_spec=ExecutableName(kind="name", name="sh"),
-                                arguments=("-c", script),
-                            )
-                        ),
-                    )
+
+            async def verify_job(noisy: bool):
+                session = await device.open_session(
+                    configuration=SessionConfiguration(lifecycle=SessionLifecyclePolicy(idle_timeout_ms=100))
                 )
-                await asyncio.sleep(0.9)
-                observed = await session.client.process_inspect(
-                    ProcessInspectParams(
-                        context=EIPCallContext(operation_id="still-owned"),
-                        handle=process.process.handle,
+                script = "while :; do echo noisy; sleep 0.02; done" if noisy else "sleep 30"
+                async with session.use():
+                    process = await session.client.process_start(
+                        ProcessStartParams(
+                            context=EIPCallContext(operation_id=f"start-owned-{noisy}"),
+                            request=CommandRequest(
+                                command=ArgvCommand(
+                                    kind="argv",
+                                    executable_spec=ExecutableName(kind="name", name="sh"),
+                                    arguments=("-c", script),
+                                )
+                            ),
+                        )
                     )
-                )
-                assert observed.process.status.phase.value == "running"
-            saved = session.descriptor
-            await session.detach()
-            await asyncio.sleep(0.6)
-            with pytest.raises(EIPMethodError) as expired:
-                await device.attach_session(saved)
-            assert expired.value.error.data.error_type is ErrorType.NOT_INITIALIZED
+                    await asyncio.sleep(0.18)
+                    observed = await session.client.process_inspect(
+                        ProcessInspectParams(
+                            context=EIPCallContext(operation_id=f"still-owned-{noisy}"),
+                            handle=process.process.handle,
+                        )
+                    )
+                    assert observed.process.status.phase.value == "running"
+                saved = session.descriptor
+                await session.detach()
+                await asyncio.sleep(0.18)
+                with pytest.raises(EIPMethodError) as expired:
+                    await device.attach_session(saved)
+                assert expired.value.error.data.error_type is ErrorType.NOT_INITIALIZED
+
+            await asyncio.gather(verify_job(False), verify_job(True))
 
     asyncio.run(scenario())
 

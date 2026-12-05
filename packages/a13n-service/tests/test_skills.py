@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
+from a13n_service.distribution import OSS
 from a13n_service.infra import cursors
 from a13n_service.infra.db import short_session, transaction
 from a13n_service.infra.errors import ServiceError
@@ -37,7 +38,16 @@ from a13n_service.settings import LocalProvisioning, Provisioning, Settings
 from a13n_service.tenancy.authorize import BUILT_IN_ROLES, Grant, Principal
 from a13n_service.tenancy.tables import WorkspaceRow
 
+from .conftest import domain_http
+
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+async def service(runtime):
+    async with domain_http(runtime, *OSS.routers) as served:
+        yield served
+
 
 DOCUMENT = b"---\nname: code-review\ndescription: Review a change for correctness.\n---\n# Review\n"
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
@@ -640,24 +650,31 @@ async def test_pins_and_the_agents_pinning_a_skill(service) -> None:  # type: ig
 async def _skilled_run(service, runs_kit, scripted_model, tmp_path, mode="shared", **options) -> tuple[dict, Path]:  # type: ignore[no-untyped-def]
     """A run of an agent with a pinned skill in a local primary environment, and where its skills materialize."""
     await runs_kit.pause_sweeps(service)
-    provider = await service.client.post(
-        f"{service.api}/environment-providers", json={"type": "local", "name": "Local"}
-    )
-    assert provider.status_code == 201, provider.text
+    shared = getattr(service, "_skilled_shared", None)
+    if shared is None:
+        provider = await service.client.post(
+            f"{service.api}/environment-providers", json={"type": "local", "name": "Local"}
+        )
+        assert provider.status_code == 201, provider.text
+        skill = await create(service, archive({"SKILL.md": DOCUMENT}), "materialized")
+        model = await runs_kit.create_model(service, scripted_model)
+        shared = (provider.json()["id"], skill["id"], model)
+        service._skilled_shared = shared
+    provider_id, skill_id, model = shared
     template = await service.client.post(
         f"{service.api}/environment-templates",
         json={
-            "name": "Local",
-            "provider_id": provider.json()["id"],
+            "name": f"Local-{mode}",
+            "provider_id": provider_id,
             "config": {"recipe": {"root": {"path": str(tmp_path)}}},
         },
     )
     assert template.status_code == 201, template.text
-    skill = await create(service, archive({"SKILL.md": DOCUMENT}), "materialized")
-    agent = await runs_kit.create_agent(
+    agent = await runs_kit.add_agent(
         service,
-        scripted_model,
-        skills=[{"skill_id": skill["id"]}],
+        f"helper-{mode}",
+        model,
+        skills=[{"skill_id": skill_id}],
         skill_sync={"mode": mode, **({"cache_count": 1} if mode == "isolated" else {})},
         default_environment_template_id=template.json()["id"],
     )
@@ -676,60 +693,74 @@ def _with_local_environments(settings: Settings) -> Settings:
     )
 
 
-@pytest.mark.parametrize("mode", ["shared", "isolated"])
 async def test_a_skill_package_the_object_store_cannot_serve_is_materialized_by_a_later_attempt(
-    serve, settings: Settings, scripted_model, runs_kit, monkeypatch, tmp_path, mode
+    serve, settings: Settings, scripted_model, runs_kit, monkeypatch, tmp_path
 ) -> None:  # type: ignore[no-untyped-def]
     """An object store outage while a run materializes its pinned skills ends the attempt, and a later one
     retries."""
     async with serve(settings=_with_local_environments(settings)) as service:
-        run, skills_root = await _skilled_run(
-            service, runs_kit, scripted_model, tmp_path, mode, options={"overrides": {"lazy_environment": "eager"}}
-        )
+        for mode in ("shared", "isolated"):
+            while not scripted_model.requests.empty():
+                scripted_model.requests.get_nowait()
+            run, skills_root = await _skilled_run(
+                service,
+                runs_kit,
+                scripted_model,
+                tmp_path / mode,
+                mode,
+                options={"overrides": {"lazy_environment": "eager"}},
+            )
 
-        async def unavailable(*args: object, **kwargs: object) -> None:
-            raise ServiceError("unavailable", "The object store is unavailable", {"dependency": "objects"})
+            async def unavailable(*args: object, **kwargs: object) -> None:
+                raise ServiceError("unavailable", "The object store is unavailable", {"dependency": "objects"})
 
-        monkeypatch.setattr(run_skills, "load_packages", unavailable)
-        await (await runs_kit.attempt(service))
-        released = await runs_kit.get_run(service, run["id"])
-        assert released["status"] == "accepted", released
-        attempts = (await service.client.get(f"{service.api}/runs/{run['id']}/attempts")).json()["items"]
-        assert [(item["status"], item["failure"]["code"]) for item in attempts] == [("failed", "attempt_failed")]
-        assert not list(skills_root.rglob("SKILL.md")) and scripted_model.requests.empty()
-        assert not list(skills_root.glob(".cache/pins/*/*"))
+            with monkeypatch.context() as patch:
+                patch.setattr(run_skills, "load_packages", unavailable)
+                await (await runs_kit.attempt(service))
+            released = await runs_kit.get_run(service, run["id"])
+            assert released["status"] == "accepted", released
+            attempts = (await service.client.get(f"{service.api}/runs/{run['id']}/attempts")).json()["items"]
+            assert [(item["status"], item["failure"]["code"]) for item in attempts] == [("failed", "attempt_failed")]
+            assert not list(skills_root.rglob("SKILL.md")) and scripted_model.requests.empty()
+            assert not list(skills_root.glob(".cache/pins/*/*"))
 
-        monkeypatch.undo()
-        scripted_model.say("Reviewed")
-        await (await runs_kit.attempt(service))
-        completed = await runs_kit.get_run(service, run["id"])
-        attempts = (await service.client.get(f"{service.api}/runs/{run['id']}/attempts")).json()
-        assert (completed["status"], completed["attempts"]) == ("completed", 2), str(attempts)
-        assert not list(skills_root.glob(".cache/pins/*/*"))
-        [document] = skills_root.rglob("SKILL.md")
-        assert document.read_bytes() == DOCUMENT and document.parent.name == "code-review"
+            scripted_model.say("Reviewed")
+            await (await runs_kit.attempt(service))
+            completed = await runs_kit.get_run(service, run["id"])
+            attempts = (await service.client.get(f"{service.api}/runs/{run['id']}/attempts")).json()
+            assert (completed["status"], completed["attempts"]) == ("completed", 2), str(attempts)
+            assert not list(skills_root.glob(".cache/pins/*/*"))
+            [document] = skills_root.rglob("SKILL.md")
+            assert document.read_bytes() == DOCUMENT and document.parent.name == "code-review"
 
 
-@pytest.mark.parametrize("mode", ["shared", "isolated"])
 async def test_a_lease_lost_while_skills_materialize_ends_the_attempt_unsealed(
-    serve, settings: Settings, scripted_model, runs_kit, monkeypatch, tmp_path, mode
+    serve, settings: Settings, scripted_model, runs_kit, monkeypatch, tmp_path
 ) -> None:  # type: ignore[no-untyped-def]
     """The Harness wraps what a skill materializer raises; a lost lease still ends the attempt without a seal."""
     async with serve(settings=_with_local_environments(settings)) as service:
-        run, skills_root = await _skilled_run(
-            service, runs_kit, scripted_model, tmp_path, mode, options={"overrides": {"lazy_environment": "eager"}}
-        )
 
         async def lost(*args: object, **kwargs: object) -> None:
             raise LeaseLost()
 
         monkeypatch.setattr(host, "prove", lost)
-        with pytest.raises(LeaseLost):
-            await (await runs_kit.attempt(service))
-        running = await runs_kit.get_run(service, run["id"])
-        assert running["status"] == "running", running
-        assert not list(skills_root.rglob("SKILL.md")) and scripted_model.requests.empty()
-        assert not list(skills_root.glob(".cache/pins/*/*"))
+        for mode in ("shared", "isolated"):
+            while not scripted_model.requests.empty():
+                scripted_model.requests.get_nowait()
+            run, skills_root = await _skilled_run(
+                service,
+                runs_kit,
+                scripted_model,
+                tmp_path / mode,
+                mode,
+                options={"overrides": {"lazy_environment": "eager"}},
+            )
+            with pytest.raises(LeaseLost):
+                await (await runs_kit.attempt(service))
+            running = await runs_kit.get_run(service, run["id"])
+            assert running["status"] == "running", running
+            assert not list(skills_root.rglob("SKILL.md")) and scripted_model.requests.empty()
+            assert not list(skills_root.glob(".cache/pins/*/*"))
 
 
 async def test_worker_reclaims_idle_cache_and_releases_its_reader_pin(
@@ -778,9 +809,8 @@ async def test_run_override_switches_shared_agent_to_isolated_materialization(
         assert not list(root.glob(".cache/pins/*/*"))
 
 
-@pytest.mark.parametrize("parent_mode,child_mode", [("shared", "isolated"), ("isolated", "shared")])
 async def test_inline_child_uses_its_own_skill_mode_in_shared_environment(
-    serve, settings: Settings, scripted_model, runs_kit, tmp_path, parent_mode, child_mode
+    serve, settings: Settings, scripted_model, runs_kit, tmp_path
 ) -> None:  # type: ignore[no-untyped-def]
     async with serve(settings=_with_local_environments(settings)) as service:
         await runs_kit.pause_sweeps(service)
@@ -788,40 +818,59 @@ async def test_inline_child_uses_its_own_skill_mode_in_shared_environment(
             f"{service.api}/environment-providers", json={"type": "local", "name": "Local"}
         )
         assert provider.status_code == 201, provider.text
-        template = await service.client.post(
-            f"{service.api}/environment-templates",
-            json={
-                "name": "Local",
-                "provider_id": provider.json()["id"],
-                "config": {"recipe": {"root": {"path": str(tmp_path)}}},
-            },
-        )
-        assert template.status_code == 201, template.text
         parent = await create(service, archive({"SKILL.md": DOCUMENT + b"Parent\n"}), "parent")
         child = await create(service, archive({"SKILL.md": DOCUMENT + b"Child\n"}), "child")
-        agent = await runs_kit.delegating(
-            service,
-            scripted_model,
-            "inline",
-            skills=[{"skill_id": parent["id"]}],
-            skill_sync={"mode": parent_mode},
-            worker={"skills": [{"skill_id": child["id"]}], "skill_sync": {"mode": child_mode}},
-            edge={"environment": {"mode": "shared"}},
-            default_environment_template_id=template.json()["id"],
-        )
-        scripted_model.call(
-            "delegate", {"subagent": "helper", "prompt": "review"}, call_id="call_child", to="Role: coordinator"
-        )
-        scripted_model.say("Child reviewed", to="Role: worker")
-        scripted_model.say("Done", to="Role: coordinator")
-        run = (await runs_kit.start_thread(service, agent, "ask the helper"))["run"]
-        await (await runs_kit.attempt(service))
-        completed = await runs_kit.get_run(service, run["id"])
-        assert completed["status"] == "completed", completed
-        [mount] = run["environment_mounts"]
-        root = tmp_path / mount["environment_id"] / ".agents"
-        shared = root / "skills" / "code-review" / "SKILL.md"
-        [isolated] = (root / "skill-cache").glob("*/*/SKILL.md")
-        assert shared.read_bytes() == DOCUMENT + (b"Parent\n" if parent_mode == "shared" else b"Child\n")
-        assert isolated.read_bytes() == DOCUMENT + (b"Child\n" if child_mode == "isolated" else b"Parent\n")
-        assert not list((root / "skill-cache").glob(".cache/pins/*/*"))
+        model = await runs_kit.create_model(service, scripted_model)
+        for parent_mode, child_mode in (("shared", "isolated"), ("isolated", "shared")):
+            case_root = tmp_path / f"{parent_mode}-{child_mode}"
+            template = await service.client.post(
+                f"{service.api}/environment-templates",
+                json={
+                    "name": f"Local-{parent_mode}-{child_mode}",
+                    "provider_id": provider.json()["id"],
+                    "config": {"recipe": {"root": {"path": str(case_root)}}},
+                },
+            )
+            assert template.status_code == 201, template.text
+            worker = await runs_kit.add_agent(
+                service,
+                f"worker-{parent_mode}-{child_mode}",
+                model,
+                instructions="Role: worker",
+                skills=[{"skill_id": child["id"]}],
+                skill_sync={"mode": child_mode},
+            )
+            agent = await runs_kit.add_agent(
+                service,
+                f"coordinator-{parent_mode}-{child_mode}",
+                model,
+                instructions="Role: coordinator",
+                skills=[{"skill_id": parent["id"]}],
+                skill_sync={"mode": parent_mode},
+                default_environment_template_id=template.json()["id"],
+                subagents={
+                    "mode": "inline",
+                    "named": {
+                        "helper": {
+                            "agent_id": worker["id"],
+                            "environment": {"mode": "shared"},
+                        }
+                    },
+                },
+            )
+            scripted_model.call(
+                "delegate", {"subagent": "helper", "prompt": "review"}, call_id="call_child", to="Role: coordinator"
+            )
+            scripted_model.say("Child reviewed", to="Role: worker")
+            scripted_model.say("Done", to="Role: coordinator")
+            run = (await runs_kit.start_thread(service, agent, "ask the helper"))["run"]
+            await (await runs_kit.attempt(service))
+            completed = await runs_kit.get_run(service, run["id"])
+            assert completed["status"] == "completed", completed
+            [mount] = run["environment_mounts"]
+            root = case_root / mount["environment_id"] / ".agents"
+            shared = root / "skills" / "code-review" / "SKILL.md"
+            [isolated] = (root / "skill-cache").glob("*/*/SKILL.md")
+            assert shared.read_bytes() == DOCUMENT + (b"Parent\n" if parent_mode == "shared" else b"Child\n")
+            assert isolated.read_bytes() == DOCUMENT + (b"Child\n" if child_mode == "isolated" else b"Parent\n")
+            assert not list((root / "skill-cache").glob(".cache/pins/*/*"))

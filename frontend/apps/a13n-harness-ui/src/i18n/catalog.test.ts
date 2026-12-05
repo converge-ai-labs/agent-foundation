@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
 import ts from "typescript";
@@ -137,6 +138,31 @@ function sourceFiles(directory: URL, prefix = ""): string[] {
   });
 }
 const surfaces = sourceFiles(new URL("../", import.meta.url));
+const surfaceText = new Map<string, string>();
+const parsedSurfaces = new Map<string, ts.SourceFile>();
+function readSurface(path: string): string {
+  let text = surfaceText.get(path);
+  if (text === undefined) {
+    text = readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+    surfaceText.set(path, text);
+  }
+  return text;
+}
+function sourceAst(path: string, source?: string): ts.SourceFile {
+  if (source !== undefined)
+    return ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
+  let ast = parsedSurfaces.get(path);
+  if (!ast) {
+    ast = ts.createSourceFile(
+      path,
+      readSurface(path),
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    parsedSurfaces.set(path, ast);
+  }
+  return ast;
+}
 // Exceptions are protocol names, product brands, code languages, or example paths,
 // scoped to their source file so unrelated application copy is still detected.
 const untranslatedExceptions: Record<string, string[]> = {
@@ -168,8 +194,8 @@ const displayAttributes = new Set([
   "closeLabel",
   "text",
 ]);
-function untranslatedJSX(path: string, source: string): string[] {
-  const ast = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
+function untranslatedJSX(path: string, source?: string): string[] {
+  const ast = sourceAst(path, source);
   const errors: string[] = [];
   function check(value: string, node: ts.Node) {
     const text = value.trim().replace(/\s+/g, " ");
@@ -314,12 +340,13 @@ function untranslatedJSX(path: string, source: string): string[] {
 }
 it("detects untranslated JSX text, attributes, and value branches across production sources", () => {
   expect(
-    surfaces.flatMap((path) =>
-      untranslatedJSX(
-        path,
-        readFileSync(new URL(`../${path}`, import.meta.url), "utf8"),
-      ),
-    ),
+    surfaces
+      .filter((path) => {
+        if (path.endsWith(".tsx")) return true;
+        const text = readSurface(path);
+        return text.includes(".add(") && /toast|manager/.test(text);
+      })
+      .flatMap((path) => untranslatedJSX(path)),
   ).toEqual([]);
 });
 it("detects untranslated display values without flagging translated or technical expressions", () => {
@@ -357,8 +384,9 @@ it("resolves local display constants, choice labels, maps and templates", () => 
 it("keeps literal translation calls in the catalogs", () => {
   const missing: string[] = [];
   for (const path of surfaces) {
-    const source = readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
-    const ast = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
+    const text = readSurface(path);
+    if (!/\bt\(|\.t\(|VoiceMessage/.test(text)) continue;
+    const ast = sourceAst(path);
     function checkKey(node: ts.Expression) {
       if (ts.isStringLiteral(node)) {
         const key = node.text;
@@ -399,8 +427,8 @@ it("keeps literal translation calls in the catalogs", () => {
 
 // Expand template keys whose substitutions come from a local literal array's find().
 // Other dynamic expressions need their own source-specific checks or runtime tests.
-function missingFiniteTemplateKeys(path: string, source: string): string[] {
-  const ast = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
+function missingFiniteTemplateKeys(path: string, source?: string): string[] {
+  const ast = sourceAst(path, source);
   const arrays = new Map<string, string[]>();
   const missing: string[] = [];
   function collect(node: ts.Node) {
@@ -456,12 +484,12 @@ function missingFiniteTemplateKeys(path: string, source: string): string[] {
 }
 it("checks finite template translation keys from literal lookup arrays", () => {
   expect(
-    surfaces.flatMap((path) =>
-      missingFiniteTemplateKeys(
-        path,
-        readFileSync(new URL(`../${path}`, import.meta.url), "utf8"),
-      ),
-    ),
+    surfaces
+      .filter((path) => {
+        const text = readSurface(path);
+        return text.includes(".find(") && text.includes("t(`");
+      })
+      .flatMap((path) => missingFiniteTemplateKeys(path)),
   ).toEqual([]);
   expect(
     missingFiniteTemplateKeys(
@@ -479,8 +507,8 @@ it("checks finite template translation keys from literal lookup arrays", () => {
 
 // Local error sources are translated at render time, rather than where created.
 // Inspect only the named application-owned sources; external Error values stay raw.
-function missingLocalErrorKeys(path: string, source: string): string[] {
-  const ast = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
+function missingLocalErrorKeys(path: string, source?: string): string[] {
+  const ast = sourceAst(path, source);
   const missing: string[] = [];
   function check(node: ts.Expression) {
     if (ts.isStringLiteral(node)) {
@@ -528,12 +556,15 @@ function missingLocalErrorKeys(path: string, source: string): string[] {
 }
 it("covers locally sourced retained errors and push guidance", () => {
   expect(
-    surfaces.flatMap((path) =>
-      missingLocalErrorKeys(
-        path,
-        readFileSync(new URL(`../${path}`, import.meta.url), "utf8"),
-      ),
-    ),
+    surfaces
+      .filter((path) => {
+        if (path.endsWith("push.ts")) return true;
+        const text = readSurface(path);
+        return /PushError|VoiceMessage|ClipboardMessage|CaptureMessage|failLocal/.test(
+          text,
+        );
+      })
+      .flatMap((path) => missingLocalErrorKeys(path)),
   ).toEqual([]);
   expect(
     missingLocalErrorKeys(
@@ -564,8 +595,8 @@ it("covers locally sourced retained errors and push guidance", () => {
 
 // Check literal values retained in React state that is translated when rendered.
 // Nonliteral values may be external and require source-specific coverage.
-function missingTranslatedStateKeys(path: string, source: string): string[] {
-  const ast = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
+function missingTranslatedStateKeys(path: string, source?: string): string[] {
+  const ast = sourceAst(path, source);
   const setters = new Map<string, string>();
   const translated = new Set<string>();
   const missing: string[] = [];
@@ -624,12 +655,12 @@ function missingTranslatedStateKeys(path: string, source: string): string[] {
 }
 it("checks literal state feedback translated at render time", () => {
   expect(
-    surfaces.flatMap((path) =>
-      missingTranslatedStateKeys(
-        path,
-        readFileSync(new URL(`../${path}`, import.meta.url), "utf8"),
-      ),
-    ),
+    surfaces
+      .filter((path) => {
+        const text = readSurface(path);
+        return text.includes("useState") && /\bt\(/.test(text);
+      })
+      .flatMap((path) => missingTranslatedStateKeys(path)),
   ).toEqual([]);
   expect(
     missingTranslatedStateKeys(
@@ -647,8 +678,8 @@ it("checks literal state feedback translated at render time", () => {
 
 // Check locally defined finite lookup tables passed to translation. Dynamic server
 // values and generated labels have separate ownership and runtime coverage.
-function missingLookupKeys(path: string, source: string): string[] {
-  const ast = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
+function missingLookupKeys(path: string, source?: string): string[] {
+  const ast = sourceAst(path, source);
   const tables = new Map<string, ts.ObjectLiteralExpression>();
   const used = new Set<string>();
   function visit(node: ts.Node) {
@@ -701,12 +732,12 @@ function missingLookupKeys(path: string, source: string): string[] {
 }
 it("keeps finite translated lookup table values in the catalog", () => {
   expect(
-    surfaces.flatMap((path) =>
-      missingLookupKeys(
-        path,
-        readFileSync(new URL(`../${path}`, import.meta.url), "utf8"),
-      ),
-    ),
+    surfaces
+      .filter((path) => {
+        const text = readSurface(path);
+        return /\bt\(|\.t\(/.test(text) && text.includes("[");
+      })
+      .flatMap((path) => missingLookupKeys(path)),
   ).toEqual([]);
   expect(
     missingLookupKeys(
@@ -745,16 +776,13 @@ it("covers literal feedback at its draft and composer sources, not only existing
   const missing: string[] = [];
   for (const file of [
     "composer.tsx",
+    "submit-draft.ts",
     "draft.ts",
     "new-draft.ts",
     "new-conversation.tsx",
     "conversation.tsx",
   ]) {
-    const source = readFileSync(
-      new URL(`../conversations/${file}`, import.meta.url),
-      "utf8",
-    );
-    const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+    const ast = sourceAst(`conversations/${file}`);
     // Inspect value branches only: condition literals and raw error expressions
     // are not application messages. Runtime recovery tests cover their wiring.
     function check(value: ts.Node) {

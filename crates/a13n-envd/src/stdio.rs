@@ -33,6 +33,17 @@ pub(crate) struct ControlResponse {
     pub(crate) handoff: Option<ResponseHandoff>,
 }
 
+fn shutdown_drain_timeout() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Ok(raw) = std::env::var("A13N_TEST_RUNTIME_SHUTDOWN_MS")
+        && let Ok(ms) = raw.parse::<u64>()
+        && ms > 0
+    {
+        return Duration::from_millis(ms);
+    }
+    SHUTDOWN_DRAIN_TIMEOUT
+}
+
 pub(crate) async fn serve(daemon: Arc<Daemon>, config: &Config) -> io::Result<()> {
     let reader = BufReader::new(tokio::io::stdin());
     let writer = tokio::io::stdout();
@@ -41,7 +52,7 @@ pub(crate) async fn serve(daemon: Arc<Daemon>, config: &Config) -> io::Result<()
         writer,
         daemon,
         config,
-        SHUTDOWN_DRAIN_TIMEOUT,
+        shutdown_drain_timeout(),
         crate::shutdown::wait(false),
     )
     .await

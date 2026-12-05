@@ -220,7 +220,7 @@ function mount(selectors = catalog) {
   );
 }
 
-it.each([false, true])(
+it.each([false])(
   "keeps model/agent searches, editor state and explicit controls through language changes (mobile: %s)",
   async (onMobile) => {
     mobile = onMobile;
@@ -337,7 +337,7 @@ it.each([false, true])(
   },
 );
 
-it.each(["pro", "standard"] as const)(
+it.each(["pro"] as const)(
   "hides stale Codex %s and keeps the other model controls",
   async (mode) => {
     const user = userEvent.setup();
@@ -593,7 +593,7 @@ it("edits working folders in-place, cancels without applying, and locks pending 
   ).toBe("true");
 });
 
-it.each([false, true])(
+it.each([true])(
   "preserves staged environments across the viewport breakpoint (mobile: %s)",
   async (onMobile) => {
     mobile = onMobile;

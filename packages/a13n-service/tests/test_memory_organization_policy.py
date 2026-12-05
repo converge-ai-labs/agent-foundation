@@ -5,6 +5,7 @@ from datetime import timedelta
 
 import pytest
 from a13n_harness.providers.memory import MemoryStoreError, Origin
+from a13n_service.distribution import OSS
 from a13n_service.infra.db import now, short_session, transaction
 from a13n_service.resources.memories.schemas import OrganizationPolicy
 from a13n_service.resources.memories.store import PostgresFileStore
@@ -13,16 +14,24 @@ from a13n_service.runs.memories.organization import organize
 from a13n_service.runs.memories.organization_tables import SpaceOrganizationRow
 from pydantic import ValidationError
 
+from .conftest import domain_http
 from .test_memory_spaces import create_space, due, history, patch, save, status
 
 pytestmark = pytest.mark.anyio
 
 
 @pytest.fixture
-async def service(service, runs_kit):
+async def service(runtime):
     """Policy tests advance organization explicitly without competing background sweeps."""
-    await runs_kit.pause_sweeps(service)
-    return service
+    async with domain_http(runtime, *OSS.routers) as served:
+        yield served
+
+
+@pytest.fixture
+async def full_service(serve, runs_kit):
+    async with serve() as served:
+        await runs_kit.pause_sweeps(served)
+        yield served
 
 
 def test_policy_defaults_and_bounds() -> None:
@@ -253,10 +262,11 @@ async def test_empty_manual_request_preserves_count_and_restore_counts_once(serv
     assert len(await history(service, space)) == 1
 
 
-@pytest.mark.parametrize("target_kind", ["memory", "space"])
 async def test_automatic_history_consumes_sealed_runs_in_batches_without_file_changes(
-    service, scripted_model, runs_kit, listen, target_kind
+    full_service, scripted_model, runs_kit, listen
 ):
+    from dataclasses import replace
+
     from a13n_service.runs.memories.organization_tables import (
         FileOrganizationRow,
         OrganizationProgressRow,
@@ -266,6 +276,7 @@ async def test_automatic_history_consumes_sealed_runs_in_batches_without_file_ch
 
     from .test_runs_memory import team_memory
 
+    service = full_service
     model = await runs_kit.create_model(service, scripted_model)
     agent = await runs_kit.add_agent(service, "History source", model)
     sources = []
@@ -285,77 +296,78 @@ async def test_automatic_history_consumes_sealed_runs_in_batches_without_file_ch
             "max_runs": 1,
         },
     }
-    if target_kind == "space":
-        space = await create_space(service, organization=policy)
-        identifier, memory_id, state_type = space["id"], space["memory_id"], SpaceOrganizationRow
-    else:
-        memory = await team_memory(service)
-        # Delete existing files so history is the only trigger.
-        entries = (await service.client.get(f"{service.api}/memories/{memory['id']}/files")).json()["items"]
-        for entry in entries:
-            url = f"{service.api}/memories/{memory['id']}/files/{entry['path']}"
-            existing = await service.client.get(url)
-            assert (await service.client.delete(url, headers={"If-Match": existing.headers["etag"]})).status_code == 204
-        identifier = memory_id = memory["id"]
-        state_type = FileOrganizationRow
-        url = f"{service.api}/memories/{identifier}/organization"
-        initial = await service.client.get(url)
-        configured = await service.client.put(url, headers={"If-Match": initial.headers["etag"]}, json=policy)
-        assert configured.status_code == 200, configured.text
-        assert (
-            await service.client.put(url, headers={"If-Match": initial.headers["etag"]}, json=policy)
-        ).status_code == 412
-    accepted = []
-    for source in sources:
-        # A completed round first settles, then a later check admits the next bounded batch.
-        for _ in range(2):
-            async with transaction(service.runtime.storage) as session:
-                state = await session.get(state_type, identifier)
-                if state is not None:
-                    state.due_at = state.next_check_at = None
-            await organize(service.runtime)
-        async with short_session(service.runtime.storage) as session:
-            state = await session.get_one(state_type, identifier)
-            assert state.active_run_id is not None
-            organization = await session.scalar(
-                select(OrganizationRow).where(OrganizationRow.run_id == state.active_run_id)
-            )
-            assert organization.sources[0]["run_id"] == source["id"]
-            assert len(organization.sources) == 1
-            accepted.append(organization.run_id)
-        scripted_model.say("History organized")
-        from dataclasses import replace
-
-        async with listen(service.app) as control_url:
-            settings = service.runtime.settings
-            runtime = replace(
-                service.runtime,
-                settings=settings.model_copy(
-                    update={
-                        "server": settings.server.model_copy(update={"control_url": control_url}),
-                    }
-                ),
-            )
-            await (await runs_kit.attempt(service, runtime=runtime))
-        finished = await runs_kit.get_run(service, accepted[-1])
-        assert finished["status"] == "completed", finished.get("failure")
-    for _ in range(2):
-        async with transaction(service.runtime.storage) as session:
-            state = await session.get_one(state_type, identifier)
-            state.due_at = state.next_check_at = None
-        await organize(service.runtime)
-    async with short_session(service.runtime.storage) as session:
-        state = await session.get_one(state_type, identifier)
-        assert state.active_run_id is None
-        assert (
-            await session.scalar(
-                select(func.count())
-                .select_from(OrganizationProgressRow)
-                .where(OrganizationProgressRow.memory_id == memory_id)
-            )
-            == 2
+    async with listen(service.app) as control_url:
+        settings = service.runtime.settings
+        runtime = replace(
+            service.runtime,
+            settings=settings.model_copy(
+                update={
+                    "server": settings.server.model_copy(update={"control_url": control_url}),
+                }
+            ),
         )
-        assert len(set(accepted)) == 2
+        for target_kind in ("memory", "space"):
+            if target_kind == "space":
+                space = await create_space(service, organization=policy)
+                identifier, memory_id, state_type = space["id"], space["memory_id"], SpaceOrganizationRow
+            else:
+                memory = await team_memory(service)
+                # Delete existing files so history is the only trigger.
+                entries = (await service.client.get(f"{service.api}/memories/{memory['id']}/files")).json()["items"]
+                for entry in entries:
+                    url = f"{service.api}/memories/{memory['id']}/files/{entry['path']}"
+                    existing = await service.client.get(url)
+                    assert (
+                        await service.client.delete(url, headers={"If-Match": existing.headers["etag"]})
+                    ).status_code == 204
+                identifier = memory_id = memory["id"]
+                state_type = FileOrganizationRow
+                url = f"{service.api}/memories/{identifier}/organization"
+                initial = await service.client.get(url)
+                configured = await service.client.put(url, headers={"If-Match": initial.headers["etag"]}, json=policy)
+                assert configured.status_code == 200, configured.text
+                assert (
+                    await service.client.put(url, headers={"If-Match": initial.headers["etag"]}, json=policy)
+                ).status_code == 412
+            accepted = []
+            for source in sources:
+                # A completed round first settles, then a later check admits the next bounded batch.
+                for _ in range(2):
+                    async with transaction(service.runtime.storage) as session:
+                        state = await session.get(state_type, identifier)
+                        if state is not None:
+                            state.due_at = state.next_check_at = None
+                    await organize(service.runtime)
+                async with short_session(service.runtime.storage) as session:
+                    state = await session.get_one(state_type, identifier)
+                    assert state.active_run_id is not None
+                    organization = await session.scalar(
+                        select(OrganizationRow).where(OrganizationRow.run_id == state.active_run_id)
+                    )
+                    assert organization.sources[0]["run_id"] == source["id"]
+                    assert len(organization.sources) == 1
+                    accepted.append(organization.run_id)
+                scripted_model.say("History organized")
+                await (await runs_kit.attempt(service, runtime=runtime))
+                finished = await runs_kit.get_run(service, accepted[-1])
+                assert finished["status"] == "completed", finished.get("failure")
+            for _ in range(2):
+                async with transaction(service.runtime.storage) as session:
+                    state = await session.get_one(state_type, identifier)
+                    state.due_at = state.next_check_at = None
+                await organize(service.runtime)
+            async with short_session(service.runtime.storage) as session:
+                state = await session.get_one(state_type, identifier)
+                assert state.active_run_id is None
+                assert (
+                    await session.scalar(
+                        select(func.count())
+                        .select_from(OrganizationProgressRow)
+                        .where(OrganizationProgressRow.memory_id == memory_id)
+                    )
+                    == 2
+                )
+                assert len(set(accepted)) == 2
 
 
 async def test_standalone_policy_rechecks_model_and_coalesces_file_rounds(service, scripted_model, runs_kit):

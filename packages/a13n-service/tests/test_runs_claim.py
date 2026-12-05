@@ -11,18 +11,29 @@ from time import perf_counter
 from types import SimpleNamespace
 
 import pytest
+from a13n_service.distribution import OSS
 from a13n_service.infra import outbox
 from a13n_service.infra.crypto import secret_hash
 from a13n_service.infra.db import short_session, transaction
+from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.outbox import OutboxRow
 from a13n_service.runs.claim import claim
+from a13n_service.runs.environments.tables import ThreadExecutionContextRow
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.seal import release_attempt
-from a13n_service.runs.tables import AttemptRow, RunItemPageRow, RunRow, ThreadRow
+from a13n_service.runs.tables import AttemptRow, InboxEntryRow, RunItemPageRow, RunRow, SessionRow, ThreadRow
 from sqlalchemy import event, select, update
 from sqlalchemy.exc import DBAPIError
 
+from .conftest import domain_http
+
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+async def service(runtime):
+    async with domain_http(runtime, *OSS.routers) as served:
+        yield served
 
 
 @contextmanager
@@ -57,11 +68,76 @@ def statements(runtime: Runtime, *, timings: list[float] | None = None) -> Itera
 async def test_claim_sql_growth(service: SimpleNamespace, scripted_model, runs_kit: SimpleNamespace, count, subscribed):  # type: ignore[no-untyped-def]
     await runs_kit.pause_sweeps(service)
     agent = await runs_kit.create_agent(service, scripted_model)
-    # Setup uses independent threads; bound concurrent requests below the database pool size.
-    for start in range(0, count, 8):
-        await asyncio.gather(
-            *(runs_kit.start_thread(service, agent, str(index)) for index in range(start, min(start + 8, count)))
-        )
+    # Create one canonical accepted thread/run through HTTP, then clone its rows in bulk for large batches.
+    first = await runs_kit.start_thread(service, agent, "0")
+    if count > 1:
+        async with transaction(service.runtime.storage) as session:
+            tpl_run = await session.get_one(RunRow, first["run"]["id"])
+            tpl_session = await session.get_one(SessionRow, tpl_run.session_id)
+            tpl_thread = await session.get_one(ThreadRow, tpl_run.thread_id)
+            tpl_entry = await session.get_one(InboxEntryRow, tpl_run.source_entry_id)
+            tpl_ctx = await session.get(ThreadExecutionContextRow, tpl_run.thread_id)
+
+            def _cols(row: object) -> dict[str, object]:
+                return {
+                    col.name: row.__dict__[col.name]
+                    for col in row.__table__.columns  # type: ignore[attr-defined]
+                    if col.name in row.__dict__ and row.__dict__[col.name] is not None
+                }
+
+            s_data, t_data, r_data, e_data = map(_cols, (tpl_session, tpl_thread, tpl_run, tpl_entry))
+            c_data = _cols(tpl_ctx) if tpl_ctx is not None else None
+            sessions, threads, contexts, entries, runs = [], [], [], [], []
+            for index in range(1, count):
+                sid, tid, rid, eid = (
+                    new_object_id("ses"),
+                    new_object_id("thr"),
+                    new_object_id("run"),
+                    new_object_id("inb"),
+                )
+                sessions.append(SessionRow(**{**s_data, "id": sid, "last_run_id": None}))
+                threads.append(
+                    ThreadRow(**{**t_data, "id": tid, "session_id": sid, "current_run_id": None, "last_run_id": None})
+                )
+                if c_data is not None:
+                    contexts.append(ThreadExecutionContextRow(**{**c_data, "thread_id": tid}))
+                entries.append(
+                    InboxEntryRow(
+                        **{
+                            **e_data,
+                            "id": eid,
+                            "thread_id": tid,
+                            "status": "pending",
+                            "assigned_run_id": None,
+                            "request_key": f"claim-batch-{index}",
+                        }
+                    )
+                )
+                runs.append(
+                    RunRow(
+                        **{
+                            **r_data,
+                            "id": rid,
+                            "session_id": sid,
+                            "thread_id": tid,
+                            "source_entry_id": eid,
+                        }
+                    )
+                )
+            session.add_all(sessions)
+            session.add_all(threads)
+            await session.flush()
+            if contexts:
+                session.add_all(contexts)
+            session.add_all(entries)
+            await session.flush()
+            session.add_all(runs)
+            await session.flush()
+            for s, t, e, r in zip(sessions, threads, entries, runs, strict=True):
+                if tpl_session.last_run_id is not None:
+                    s.last_run_id = r.id
+                t.current_run_id = e.assigned_run_id = r.id
+                e.status = "assigned"
     if subscribed:
         response = await service.client.post(
             f"{service.api}/subscriptions",

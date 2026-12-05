@@ -77,8 +77,8 @@ async def test_lost_reply_has_unknown_outcome_without_replaying(redis_url):
     try:
         async with worker.redis.pubsub() as sink:
             await asyncio.wait_for(subscribe(sink, request_channel("env_client")), 3)
-            # Start the request budget after the observer is ready, using the normal fixture deadline.
-            call = request()
+            # Start the request budget after the observer is ready, using a short test deadline.
+            call = request(seconds=0.1)
             with pytest.raises(EnvironmentError) as failed:
                 await worker.call(call)
             assert failed.value.details.get("dispatch_stage") != "pre_dispatch"

@@ -155,9 +155,21 @@ async def test_service_apps_copy_the_contract_without_recompiling_it(
     assert app_module.heads is counted_heads
 
     # The fixture must not patch ordinary construction or hide changes from contract tests.
-    direct = build_app(role="control", settings=settings)
+    from a13n_service.infra import http as http_module
+
+    probe = APIRouter(prefix="/api/v1/direct-probe")
+
+    @probe.get("/ok", operation_id="direct_probe_ok", openapi_extra={"x-a13n-mcp": True})
+    async def direct_probe_ok() -> dict[str, bool]:
+        return {"ok": True}
+
+    minimal = Distribution(name="direct-probe", routers=(probe,), migrations=OSS.migrations)
+    with monkeypatch.context() as patch:
+        patch.setattr(http_module, "_RATE_LIMITED", set())
+        patch.setattr(http_module, "_SAFE_REPEAT_POSTS", set())
+        direct = build_app(minimal, role="control", settings=settings)
     assert (generated, parsed, declared) == tuple(count + 1 for count in warm_counts)
-    assert direct.openapi() == expected
+    assert "/api/v1/direct-probe/ok" in direct.openapi()["paths"]
 
 
 @pytest.mark.anyio

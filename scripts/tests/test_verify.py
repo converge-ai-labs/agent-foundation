@@ -293,17 +293,22 @@ def test_change_discovery_preserves_renames_deletions_and_unusual_names(tmp_path
 def test_verify_covers_the_changes_since_the_last_passing_run(tmp_path: Path, monkeypatch, capsys) -> None:
     import subprocess
 
-    def git(*args):
-        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+    from scripts import verify_cache
 
-    git("init")
-    git("config", "user.email", "test@example.com")
-    git("config", "user.name", "Test")
-    (tmp_path / "tracked.py").write_text("value = 1\n")
-    git("add", ".")
-    git("commit", "-m", "initial")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True)
+    stream = (
+        "commit refs/heads/main\n"
+        "committer Test <test@example.com> 1700000000 +0000\n"
+        "data 7\ninitial\n"
+        "M 100644 inline tracked.py\n"
+        "data 10\nvalue = 1\n\n"
+    )
+    subprocess.run(["git", "fast-import", "--quiet"], cwd=tmp_path, input=stream, text=True, check=True)
+    subprocess.run(["git", "checkout", "-q", "main"], cwd=tmp_path, check=True, capture_output=True)
     monkeypatch.setattr(verify, "REPOSITORY_ROOT", tmp_path)
     monkeypatch.setattr(verify, "DEFAULT_BASE", "HEAD")
+    # Environment inputs do not change during this test; avoid re-hashing site-packages on each call.
+    monkeypatch.setattr(verify_cache, "environment", lambda _root: "constant-test-environment")
     planned: list[list[str]] = []
     outcome = [0]
 

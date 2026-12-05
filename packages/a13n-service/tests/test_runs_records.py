@@ -8,6 +8,7 @@ from typing import Any
 import httpx2
 import pytest
 from a13n_harness.providers.memory import MemoryStoreError
+from a13n_service.distribution import OSS
 from a13n_service.infra.db import short_session
 from a13n_service.infra.errors import ServiceError
 from a13n_service.runs.claim import claim
@@ -15,10 +16,18 @@ from a13n_service.runs.memories.execution import record_memory_capability, resol
 from a13n_service.runs.tables import RunRow
 from a13n_service.tenancy.authorize import BUILT_IN_ROLES, ExecutionAuthority, Grant, Principal
 
+from .conftest import domain_http
 from .records_support import BACKEND, create_record_memory, with_fake_records
 from .test_runs_memory import text, tool_names, tool_result
 
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+async def service(runtime):
+    async with domain_http(runtime, *OSS.routers) as served:
+        yield served
+
 
 RECALL = '<memory-recall memory="facts" trust="untrusted">'
 RECORD_TOOLS = {f"memory_record_{key}" for key in ("search", "list", "add", "update", "delete")}

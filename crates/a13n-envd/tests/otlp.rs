@@ -41,6 +41,8 @@ impl Fixture {
                 })
                 .to_string(),
             )
+            .env("A13N_TEST_RUNTIME_SHUTDOWN_MS", "100")
+            .env("A13N_TEST_MONITORING_TICK_MS", "25")
             .env("OTEL_METRICS_EXPORTER", "otlp")
             .env("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", "http/protobuf")
             .env("OTEL_METRIC_EXPORT_INTERVAL", "100")
@@ -69,6 +71,7 @@ struct Received {
 struct Receiver {
     endpoint: String,
     received: mpsc::Receiver<Received>,
+    tls_failure: Arc<tokio::sync::Notify>,
     task: JoinHandle<()>,
 }
 impl Receiver {
@@ -84,17 +87,21 @@ impl Receiver {
         );
         let acceptor = tls.map(|config| tokio_rustls::TlsAcceptor::from(Arc::new(config)));
         let (send, received) = mpsc::channel(64);
+        let tls_failure = Arc::new(tokio::sync::Notify::new());
+        let tls_failure_task = tls_failure.clone();
         let task = tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
                 let send = send.clone();
                 let acceptor = acceptor.clone();
+                let tls_failure = tls_failure_task.clone();
                 tokio::spawn(async move {
                     let stream: Box<dyn AsyncStream> = if let Some(acceptor) = acceptor {
                         let stream = match acceptor.accept(stream).await {
                             Ok(stream) => stream,
                             Err(error) => {
                                 eprintln!("OTLP test receiver TLS handshake failed: {error}");
+                                tls_failure.notify_waiters();
                                 return;
                             }
                         };
@@ -127,6 +134,7 @@ impl Receiver {
         Self {
             endpoint,
             received,
+            tls_failure,
             task,
         }
     }
@@ -167,7 +175,7 @@ fn attribute<'a>(attributes: &'a [KeyValue], name: &str) -> Option<&'a str> {
 
 #[tokio::test]
 async fn native_http_exports_cached_metrics_with_standard_identity_and_endpoint_precedence() {
-    for signal_specific in [false, true] {
+    let run_case = |signal_specific: bool| async move {
         let fixture = Fixture::new();
         let mut receiver = Receiver::start().await;
         let mut command = fixture.command();
@@ -255,7 +263,8 @@ async fn native_http_exports_cached_metrics_with_standard_identity_and_endpoint_
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-    }
+    };
+    tokio::join!(run_case(false), run_case(true));
 }
 
 #[tokio::test]
@@ -386,7 +395,7 @@ async fn stop(mut child: tokio::process::Child) {
 
 #[tokio::test]
 async fn native_https_verifies_ca_and_supports_mutual_tls_with_signal_precedence() {
-    for (mutual, specific) in [(false, false), (true, true)] {
+    let run_case = |mutual: bool, specific: bool| async move {
         let fixture = Fixture::new();
         let certificates = Certificates::new();
         let mut receiver = Receiver::http(Some(certificates.server_config(mutual))).await;
@@ -397,7 +406,8 @@ async fn native_https_verifies_ca_and_supports_mutual_tls_with_signal_precedence
         let received = receiver.sample().await;
         assert_eq!(received.path, "/v1/metrics");
         stop(child).await;
-    }
+    };
+    tokio::join!(run_case(false, false), run_case(true, true));
 }
 
 #[tokio::test]
@@ -406,10 +416,16 @@ async fn native_https_rejects_untrusted_server_without_stopping_daemon() {
     let certificates = Certificates::new();
     let mut receiver = Receiver::http(Some(certificates.server_config(false))).await;
     let mut command = fixture.command();
-    command.env("OTEL_EXPORTER_OTLP_ENDPOINT", &receiver.endpoint);
+    command
+        .env("OTEL_EXPORTER_OTLP_ENDPOINT", &receiver.endpoint)
+        .env("A13N_TEST_OTLP_SHUTDOWN_MS", "300");
+    let notified = receiver.tls_failure.notified();
     let mut child = command.spawn().unwrap();
+    timeout(Duration::from_secs(5), notified)
+        .await
+        .expect("daemon did not attempt TLS export");
     assert!(
-        timeout(Duration::from_secs(2), receiver.received.recv())
+        timeout(Duration::from_millis(150), receiver.received.recv())
             .await
             .is_err()
     );
@@ -507,6 +523,7 @@ impl Receiver {
         Self {
             endpoint,
             received,
+            tls_failure: Arc::new(tokio::sync::Notify::new()),
             task,
         }
     }
@@ -514,7 +531,7 @@ impl Receiver {
 
 #[tokio::test]
 async fn native_grpc_exports_over_plaintext_and_mutual_tls() {
-    for mutual in [false, true] {
+    let run_case = |mutual: bool| async move {
         let fixture = Fixture::new();
         let certificates = Certificates::new();
         let mut receiver = Receiver::grpc(mutual.then_some(&certificates), mutual).await;
@@ -530,7 +547,8 @@ async fn native_grpc_exports_over_plaintext_and_mutual_tls() {
         let received = receiver.sample().await;
         assert_eq!(received.headers["x-collector-token"], "grpc-test");
         stop(child).await;
-    }
+    };
+    tokio::join!(run_case(false), run_case(true));
 }
 
 async fn call(
@@ -673,6 +691,7 @@ async fn stalled_export_does_not_block_eip_sampling_or_bounded_shutdown() {
             format!("http://{}", listener.local_addr().unwrap()),
         )
         .env("OTEL_EXPORTER_OTLP_METRICS_TIMEOUT", "60000")
+        .env("A13N_TEST_OTLP_SHUTDOWN_MS", "300")
         .stdout(Stdio::piped());
     let mut child = command.spawn().unwrap();
     let descriptor = initialize(&mut child).await;
@@ -691,7 +710,7 @@ async fn stalled_export_does_not_block_eip_sampling_or_bounded_shutdown() {
             if sample["sample"]["sampled_at"] != first_time {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(Duration::from_millis(15)).await;
         }
     })
     .await

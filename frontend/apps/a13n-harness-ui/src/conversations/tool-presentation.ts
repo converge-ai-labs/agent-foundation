@@ -1,8 +1,15 @@
 import type { ContentPart } from "@ag-ui/core";
-import { readContentParts } from "a13n-ui";
+import { ContentPartSchema } from "@ag-ui/core/schemas";
 import { toolExecutionReceipt, type ToolProgress } from "a13n-ui/display";
 import type { Schema } from "../transport/client";
 import { ProcessObservations } from "./process-observations";
+
+const contentPartsSchema = ContentPartSchema.array();
+
+export function readContentParts(value: unknown): ContentPart[] | undefined {
+  const parsed = contentPartsSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
 
 export type AppliedEdit = { file_path: string; before: string; after: string };
 export type ToolView = {

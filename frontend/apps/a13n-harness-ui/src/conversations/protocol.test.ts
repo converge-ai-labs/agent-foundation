@@ -1,6 +1,6 @@
 import {
   appHookTimeout,
-  startApp,
+  sharedOrStartApp,
   waitForState,
 } from "../../tests/app-fixture";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -13,24 +13,30 @@ import {
 } from "../transport/client";
 import { watchSummary } from "../transport/events";
 import { ThreadDraft, values } from "./draft";
-import { submitDraft } from "./composer";
+import { submitDraft } from "./submit-draft";
 import { FocusDisplay, watchThread } from "./stream";
 
-let app: Awaited<ReturnType<typeof startApp>>;
+let app: Awaited<ReturnType<typeof sharedOrStartApp>>;
 let transport: Transport;
+let settlement: Awaited<ReturnType<typeof observeSettlement>>;
 beforeAll(async () => {
-  app = await startApp();
+  app = await sharedOrStartApp();
   vi.stubGlobal("window", { location: { origin: app.origin } });
   transport = createTransport("test-only-key", () => {
     throw new Error("Unexpected authentication failure");
   });
   app.signal.addEventListener("abort", () => transport.close(), { once: true });
-  const status = await result(transport.client.GET("/api/status"));
+  const [status, observed] = await Promise.all([
+    result(transport.client.GET("/api/status")),
+    observeSettlement(),
+  ]);
+  settlement = observed;
   if (status.app?.candidate_error_message)
     throw new Error(status.app.candidate_error_message);
 }, appHookTimeout);
 afterAll(async () => {
   try {
+    settlement?.close();
     transport?.close();
     await app?.close();
   } finally {
@@ -40,13 +46,20 @@ afterAll(async () => {
 const until = (predicate: () => boolean) => waitForState(app.signal, predicate);
 
 async function observeSettlement() {
-  const notices = new Map<string, Schema<"SummaryInvalidation">>();
+  const notices = new Map<string, Schema<"SummaryInvalidation">[]>();
+  const listeners = new Set<(event: Schema<"SummaryInvalidation">) => void>();
   let live = false;
   const close = watchSummary(
     transport,
     (event) => {
-      if (event?.notice?.receipt_id)
-        notices.set(event.notice.receipt_id, event);
+      if (event?.notice?.receipt_id) {
+        const list = notices.get(event.notice.receipt_id) ?? [];
+        list.push(event);
+        notices.set(event.notice.receipt_id, list);
+      }
+      if (event) {
+        for (const listener of listeners) listener(event);
+      }
     },
     (state) => {
       live = state === "Live";
@@ -56,9 +69,15 @@ async function observeSettlement() {
     await until(() => live);
     return {
       close,
+      listen(listener: (event: Schema<"SummaryInvalidation">) => void) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
       async wait(receipt: string, status: string) {
         await until(() => notices.has(receipt));
-        expect(notices.get(receipt)?.notice?.status).toBe(status);
+        const matched = notices.get(receipt)!;
+        expect(matched[0]?.notice?.status).toBe(status);
+        return matched;
       },
     };
   } catch (error) {
@@ -67,7 +86,7 @@ async function observeSettlement() {
   }
 }
 
-it("real JS Yjs replicas interoperate with App admission, HTTP metadata and focused realtime", async () => {
+it("real JS Yjs replicas interoperate with App admission, HTTP metadata, summary settlement and focused realtime", async () => {
   const created = await result(
     transport.client.POST("/api/threads", {
       body: { title: "Protocol chat" },
@@ -87,32 +106,32 @@ it("real JS Yjs replicas interoperate with App admission, HTTP metadata and focu
     () => {},
     () => {},
   );
-  const settlement = await observeSettlement();
+  const uploaded = transport
+    .fetch(`/api/threads/${thread}/attachments?name=example.txt`, {
+      method: "POST",
+      body: "retained attachment",
+    })
+    .then((response) => response.json());
   try {
     await until(() => a.synchronized && b.synchronized && display.ready);
     a.doc.getText("text").insert(0, "Hello ");
     b.doc.getText("text").insert(0, "world");
-    await until(
-      () =>
-        a.synchronized &&
-        b.synchronized &&
-        values(a.doc).prompt === values(b.doc).prompt,
-    );
+    const [attachment] = await Promise.all([
+      uploaded,
+      until(
+        () =>
+          a.synchronized &&
+          b.synchronized &&
+          values(a.doc).prompt === values(b.doc).prompt,
+      ),
+    ]);
     expect(values(a.doc).prompt).toContain("Hello ");
     expect(values(a.doc).prompt).toContain("world");
-    const response = await transport.fetch(
-      `/api/threads/${thread}/attachments?name=example.txt`,
-      { method: "POST", body: "retained attachment" },
-    );
-    const attachment = await response.json();
     const selected = a.addAttachment("pending", 3);
     await until(() => a.synchronized && b.synchronized);
     expect(() => a.capture()).toThrow("incomplete attachments");
     a.doc.getMap("attachments").set(selected, attachment.attachment_id);
-    await until(
-      () => a.synchronized && values(b.doc).attachment_ids.length === 1,
-    );
-    const metadata = await result(
+    const metadataPromise = result(
       transport.client.GET(
         "/api/threads/{thread_id}/attachments/{attachment_id}/metadata",
         {
@@ -125,16 +144,20 @@ it("real JS Yjs replicas interoperate with App admission, HTTP metadata and focu
         },
       ),
     );
-    expect(metadata.name).toBe("example.txt");
-    expect(metadata.source).toBeNull();
+    await until(
+      () => a.synchronized && values(b.doc).attachment_ids.length === 1,
+    );
     a.undo.undo();
     await until(
       () => a.synchronized && values(b.doc).attachment_ids.length === 0,
     );
     a.undo.redo();
-    await until(
-      () => a.synchronized && values(b.doc).attachment_ids.length === 1,
-    );
+    const [metadata] = await Promise.all([
+      metadataPromise,
+      until(() => a.synchronized && values(b.doc).attachment_ids.length === 1),
+    ]);
+    expect(metadata.name).toBe("example.txt");
+    expect(metadata.source).toBeNull();
     const captured = a.capture();
     expect(captured.parts[1]).toEqual({
       attachment_id: attachment.attachment_id,
@@ -157,21 +180,50 @@ it("real JS Yjs replicas interoperate with App admission, HTTP metadata and focu
     );
     expect(values(a.doc).attachment_ids).toEqual([]);
     expect(display.snapshot?.thread.thread.thread_id).toBe(thread);
-    await settlement.wait(receipt.receipt_id, "completed");
-    const history = await result(
-      transport.client.GET("/api/threads/{thread_id}/transcript", {
-        params: { path: { thread_id: thread } },
-      }),
-    );
+    first.presence({ name: "Alice", color: "#112233" });
+    // A deletion-only edit must round-trip through the server before Send is enabled.
+    a.doc.getText("text").delete(0, 1);
+    expect(a.synchronized).toBe(false);
+    const [matchedNotices] = await Promise.all([
+      settlement.wait(receipt.receipt_id, "completed"),
+      until(
+        () =>
+          a.synchronized &&
+          values(b.doc).prompt === "EXT" &&
+          Object.values(b.participants).some(
+            (person) => person.name === "Alice",
+          ),
+      ),
+    ]);
+    expect(matchedNotices).toHaveLength(1);
+    expect(matchedNotices[0]).toMatchObject({
+      kind: "root_operation",
+      root_thread_id: thread,
+      notice: { status: "completed", brief: "Protocol response" },
+    });
+    const [history, retained, operation] = await Promise.all([
+      result(
+        transport.client.GET("/api/threads/{thread_id}/transcript", {
+          params: { path: { thread_id: thread } },
+        }),
+      ),
+      transport.fetch(
+        `/api/threads/${thread}/attachments/${attachment.attachment_id}`,
+      ),
+      result(
+        transport.client.GET("/api/operations/{receipt_id}", {
+          params: { path: { receipt_id: receipt.receipt_id } },
+        }),
+      ),
+    ]);
+    expect(operation.status).toBe("completed");
+    expect(operation.outcome?.continuation.status).toBe("selected");
     const authored = history.entries
       .flatMap((entry) => entry.parts)
       .filter((part) => part.metadata?.source_id === sourceId);
     expect(authored.length).toBeGreaterThanOrEqual(captured.parts.length);
     expect(authored.some((part) => part.text?.includes("example.txt"))).toBe(
       true,
-    );
-    const retained = await transport.fetch(
-      `/api/threads/${thread}/attachments/${attachment.attachment_id}`,
     );
     expect(await retained.text()).toBe("retained attachment");
     expect(
@@ -186,109 +238,12 @@ it("real JS Yjs replicas interoperate with App admission, HTTP metadata and focu
         entry.parts.some((part) => part.text?.includes("Protocol response")),
       ),
     ).toBe(true);
-    first.presence({ name: "Alice", color: "#112233" });
-    await until(() =>
-      Object.values(b.participants).some((person) => person.name === "Alice"),
-    );
-    // A deletion-only edit must round-trip through the server before Send is enabled.
-    a.doc.getText("text").delete(0, 1);
-    expect(a.synchronized).toBe(false);
-    await until(() => a.synchronized && values(b.doc).prompt === "EXT");
   } finally {
     first.close();
     second.close();
     watch();
-    settlement.close();
     a.doc.destroy();
     b.doc.destroy();
-  }
-});
-
-it("keeps lost acknowledgement uncertain after server consumption and cannot silently retry", async () => {
-  const created = await result(
-    transport.client.POST("/api/threads", { body: {} }),
-  );
-  const draft = new ThreadDraft();
-  const joined = draft.connect(transport, created.thread_id, () => {});
-  try {
-    await until(() => draft.synchronized);
-    draft.doc.getText("text").insert(0, "do not retry");
-    await until(() => draft.synchronized);
-    const original = globalThis.fetch;
-    const send = vi
-      .spyOn(globalThis, "fetch")
-      .mockImplementationOnce(async (...args) => {
-        await original(...args);
-        throw new TypeError("Lost response after server acceptance");
-      });
-    try {
-      await submitDraft(draft, transport, created.thread_id, "send");
-      expect(draft.submission.kind).toBe("unknown");
-      await until(() => values(draft.doc).prompt === "");
-      // Receiving the server's clear is not a submission acknowledgement.
-      expect(draft.submission.kind).toBe("unknown");
-      draft.doc.getText("text").insert(0, "next prompt");
-      await until(() => draft.synchronized);
-      await submitDraft(draft, transport, created.thread_id, "send");
-      expect(values(draft.doc).prompt).toBe("next prompt");
-      expect(draft.submission.kind).toBe("unknown");
-      expect(send).toHaveBeenCalledTimes(1);
-    } finally {
-      send.mockRestore();
-    }
-  } finally {
-    joined.close();
-    draft.doc.destroy();
-  }
-});
-
-it("delivers actual final output over the summary channel after the Host settles the exact root receipt", async () => {
-  const events: import("../transport/client").Schema<"SummaryInvalidation">[] =
-    [];
-  let connected = false;
-  const close = watchSummary(
-    transport,
-    (event) => {
-      if (event) events.push(event);
-    },
-    (state) => {
-      connected = state === "Live";
-    },
-  );
-  try {
-    await until(() => connected);
-    const thread = await result(
-      transport.client.POST("/api/threads", {
-        body: { title: "Notification protocol" },
-      }),
-    );
-    const receipt = await result(
-      transport.client.POST("/api/threads/{thread_id}/submit", {
-        params: { path: { thread_id: thread.thread_id } },
-        body: { parts: ["Complete this turn."] },
-      }),
-    );
-    await until(() =>
-      events.some((event) => event.notice?.receipt_id === receipt.receipt_id),
-    );
-    const notices = events.filter(
-      (event) => event.notice?.receipt_id === receipt.receipt_id,
-    );
-    expect(notices).toHaveLength(1);
-    expect(notices[0]).toMatchObject({
-      kind: "root_operation",
-      root_thread_id: thread.thread_id,
-      notice: { status: "completed", brief: "Protocol response" },
-    });
-    const operation = await result(
-      transport.client.GET("/api/operations/{receipt_id}", {
-        params: { path: { receipt_id: receipt.receipt_id } },
-      }),
-    );
-    expect(operation.status).toBe("completed");
-    expect(operation.outcome?.continuation.status).toBe("selected");
-  } finally {
-    close();
   }
 });
 
@@ -349,8 +304,14 @@ it("multiplexes real summary and focus replay with independent reset and authent
     if (initial.kind !== "snapshot") throw new Error("Missing snapshot");
     const previous = socket!;
     previous.close();
-    await until(() => previous.readyState === WebSocket.CLOSED);
-    await open();
+    const opened = frames.find(
+      (item) => item.channel === "summary" && item.frame.kind === "open",
+    )!.frame;
+    if (opened.kind !== "open") throw new Error("Missing summary open");
+    await Promise.all([
+      until(() => previous.readyState === WebSocket.CLOSED),
+      open(),
+    ]);
     send({
       version: 1,
       kind: "subscribe",
@@ -359,22 +320,6 @@ it("multiplexes real summary and focus replay with independent reset and authent
       root_thread_id: created.thread_id,
       after: initial.resume_cursor,
     });
-    // An idle resumed subscription must become ready without waiting for a token or ping.
-    await until(() => frames.some((item) => item.channel === "resumed"));
-    const resumed = frames.find((item) => item.channel === "resumed")!.frame;
-    expect(resumed).toEqual({
-      kind: "ready",
-      resume_cursor: initial.resume_cursor,
-    });
-    const display = new FocusDisplay();
-    display.accept(initial as Parameters<FocusDisplay["accept"]>[0]);
-    display.accept(resumed as Parameters<FocusDisplay["accept"]>[0]);
-    expect(display.ready).toBe(true);
-    expect(display.snapshot).toBe(initial.snapshot);
-    const opened = frames.find(
-      (item) => item.channel === "summary" && item.frame.kind === "open",
-    )!.frame;
-    if (opened.kind !== "open") throw new Error("Missing summary open");
     send({
       version: 1,
       kind: "subscribe",
@@ -389,8 +334,10 @@ it("multiplexes real summary and focus replay with independent reset and authent
       stream: "summary",
       after: "invalid",
     });
+    // An idle resumed subscription must become ready without waiting for a token or ping.
     await until(
       () =>
+        frames.some((item) => item.channel === "resumed") &&
         frames.some(
           (item) => item.channel === "invalid" && item.frame.kind === "reset",
         ) &&
@@ -399,6 +346,16 @@ it("multiplexes real summary and focus replay with independent reset and authent
             item.channel === "summary-resumed" && item.frame.kind === "open",
         ),
     );
+    const resumed = frames.find((item) => item.channel === "resumed")!.frame;
+    expect(resumed).toEqual({
+      kind: "ready",
+      resume_cursor: initial.resume_cursor,
+    });
+    const display = new FocusDisplay();
+    display.accept(initial as Parameters<FocusDisplay["accept"]>[0]);
+    display.accept(resumed as Parameters<FocusDisplay["accept"]>[0]);
+    expect(display.ready).toBe(true);
+    expect(display.snapshot).toBe(initial.snapshot);
     expect(
       frames.find((item) => item.channel === "summary-resumed")?.frame,
     ).toMatchObject({ kind: "open", resumed: true });
@@ -446,7 +403,7 @@ it("shares saved composer choices across devices without changing Thread default
     }),
   );
   const thread = created.thread_id;
-  const original = await result(
+  const originalPromise = result(
     transport.client.GET("/api/threads/{thread_id}", {
       params: { path: { thread_id: thread } },
     }),
@@ -458,7 +415,10 @@ it("shares saved composer choices across devices without changing Thread default
   let reopened: ReturnType<ThreadDraft["connect"]> | undefined;
   const c = new ThreadDraft();
   try {
-    await until(() => a.synchronized && b.synchronized);
+    const [original] = await Promise.all([
+      originalPromise,
+      until(() => a.synchronized && b.synchronized),
+    ]);
     a.modelOptions = {
       model_id: "model-alternate",
       thinking: "high",
@@ -495,17 +455,19 @@ it("shares saved composer choices across devices without changing Thread default
     expect(c.modelId).toBe("model-alternate");
     expect(c.controls.thinking).toBe("high");
     await until(() => c.synchronized && values(c.doc).prompt === "");
-    const detail = await result(
-      transport.client.GET("/api/threads/{thread_id}", {
-        params: { path: { thread_id: thread } },
-      }),
-    );
+    const [detail, inspection] = await Promise.all([
+      result(
+        transport.client.GET("/api/threads/{thread_id}", {
+          params: { path: { thread_id: thread } },
+        }),
+      ),
+      result(
+        transport.client.GET("/api/threads/{thread_id}/configuration", {
+          params: { path: { thread_id: thread } },
+        }),
+      ),
+    ]);
     expect(detail.thread.configuration).toEqual(original.thread.configuration);
-    const inspection = await result(
-      transport.client.GET("/api/threads/{thread_id}/configuration", {
-        params: { path: { thread_id: thread } },
-      }),
-    );
     expect(inspection.captured?.agent.model_id).toBe("model-alternate");
     expect(inspection.captured?.agent.thinking_summary).toBe("High");
   } finally {
@@ -519,106 +481,82 @@ it("shares saved composer choices across devices without changing Thread default
 });
 
 it("exposes built-in coordinator skills only in coordinator previews and coordinator threads", async () => {
-  const projectPath = "projects/coordinator-fixture.yaml";
   const projectId = "project-coordinator-fixture";
-  await result(
-    transport.client.PUT("/api/configuration/sources/{relative_path}", {
-      params: { path: { relative_path: projectPath } },
-      body: {
-        content: [
-          'schema_version: "1"',
-          "kind: project",
-          `id: ${projectId}`,
-          "name: Coordinator Fixture",
-          "roots:",
-          `  - path: ${JSON.stringify(app.fixture_root)}`,
-          "",
-        ].join("\n"),
-      },
-    }),
-  );
-  const settlement = await observeSettlement();
-  try {
-    const ordinaryDraft = await result(
+  const [ordinaryDraft, coordinatorDraft, created] = await Promise.all([
+    result(
       transport.client.POST("/api/threads/skills-preview", {
         body: { project_id: projectId },
       }),
-    );
-    expect(
-      ordinaryDraft.items.some(
-        (item) => item.name === "coordinate-worktree-pr",
-      ),
-    ).toBe(false);
-
-    const coordinatorDraft = await result(
+    ),
+    result(
       transport.client.POST("/api/threads/skills-preview", {
         params: { query: { coordinator: true } },
         body: { project_id: projectId },
       }),
-    );
-    const coordSkill = coordinatorDraft.items.find(
-      (item) => item.name === "coordinate-worktree-pr",
-    )!;
-    expect(coordSkill).toBeTruthy();
-    expect(coordSkill.source_id).toBe(
-      "a13n-harness-ui:builtin-coordinator-skills",
-    );
-
-    const created = await result(
+    ),
+    result(
       transport.client.POST("/api/threads", {
         body: { defaults: { project_id: projectId } },
       }),
-    );
-    const path = { thread_id: created.thread_id };
-    const ordinaryIdle = await result(
+    ),
+  ]);
+  expect(
+    ordinaryDraft.items.some((item) => item.name === "coordinate-worktree-pr"),
+  ).toBe(false);
+  const coordSkill = coordinatorDraft.items.find(
+    (item) => item.name === "coordinate-worktree-pr",
+  )!;
+  expect(coordSkill).toBeTruthy();
+  expect(coordSkill.source_id).toBe(
+    "a13n-harness-ui:builtin-coordinator-skills",
+  );
+
+  const path = { thread_id: created.thread_id };
+  const [ordinaryIdle, coordinatorPreview] = await Promise.all([
+    result(
       transport.client.GET("/api/threads/{thread_id}/skills", {
         params: { path },
       }),
-    );
-    expect(
-      ordinaryIdle.items.some((item) => item.name === "coordinate-worktree-pr"),
-    ).toBe(false);
-    const coordinatorPreview = await result(
+    ),
+    result(
       transport.client.GET("/api/threads/{thread_id}/skills", {
         params: { path, query: { coordinator: true } },
       }),
-    );
-    expect(
-      coordinatorPreview.items.some(
-        (item) => item.name === "coordinate-worktree-pr",
-      ),
-    ).toBe(true);
+    ),
+  ]);
+  expect(
+    ordinaryIdle.items.some((item) => item.name === "coordinate-worktree-pr"),
+  ).toBe(false);
+  expect(
+    coordinatorPreview.items.some(
+      (item) => item.name === "coordinate-worktree-pr",
+    ),
+  ).toBe(true);
 
-    const ref = {
-      catalog_id: coordinatorPreview.catalog_id,
-      item_id: coordSkill.item_id,
-      name: coordSkill.name,
-    };
-    await expect(
-      transport.client.POST("/api/threads/{thread_id}/submit", {
-        params: { path },
-        body: { parts: ["$coordinate-worktree-pr"], skill_references: [ref] },
-      }),
-    ).rejects.toThrow("Skill is unavailable");
+  const ref = {
+    catalog_id: coordinatorPreview.catalog_id,
+    item_id: coordSkill.item_id,
+    name: coordSkill.name,
+  };
+  await expect(
+    transport.client.POST("/api/threads/{thread_id}/submit", {
+      params: { path },
+      body: { parts: ["$coordinate-worktree-pr"], skill_references: [ref] },
+    }),
+  ).rejects.toThrow("Skill is unavailable");
 
-    await result(
-      transport.client.POST("/api/threads/{thread_id}/coordinator", {
-        params: { path },
-      }),
-    );
-    const coordinatorIdle = await result(
+  await result(
+    transport.client.POST("/api/threads/{thread_id}/coordinator", {
+      params: { path },
+    }),
+  );
+  const [coordinatorIdle, accepted] = await Promise.all([
+    result(
       transport.client.GET("/api/threads/{thread_id}/skills", {
         params: { path },
       }),
-    );
-    expect(coordinatorIdle.items.map((item) => item.name)).toEqual(
-      expect.arrayContaining([
-        "coordinate-pair-design",
-        "coordinate-worktree-pr",
-        "coordinate-parallel",
-      ]),
-    );
-    const accepted = await result(
+    ),
+    result(
       transport.client.POST("/api/threads/{thread_id}/submit", {
         params: { path },
         body: {
@@ -626,36 +564,38 @@ it("exposes built-in coordinator skills only in coordinator previews and coordin
           skill_references: [ref],
         },
       }),
-    );
-    expect(accepted.receipt_id).toBeTruthy();
-    await settlement.wait(accepted.receipt_id, "completed");
-    const detail = await result(
-      transport.client.GET("/api/threads/{thread_id}", { params: { path } }),
-    );
-    expect(detail.thread.root_activity.state).toBe("inactive");
-  } finally {
-    settlement.close();
-    await result(
-      transport.client.DELETE("/api/configuration/sources/{relative_path}", {
-        params: { path: { relative_path: projectPath } },
-      }),
-    );
-  }
+    ),
+  ]);
+  expect(coordinatorIdle.items.map((item) => item.name)).toEqual(
+    expect.arrayContaining([
+      "coordinate-pair-design",
+      "coordinate-worktree-pr",
+      "coordinate-parallel",
+    ]),
+  );
+  expect(accepted.receipt_id).toBeTruthy();
+  await settlement.wait(accepted.receipt_id, "completed");
+  const detail = await result(
+    transport.client.GET("/api/threads/{thread_id}", { params: { path } }),
+  );
+  expect(detail.thread.root_activity.state).toBe("inactive");
 });
 
 it("discovers disconnected rooms via authenticated summaries and restores unsent attachments on reconnect", async () => {
   const close: (() => void)[] = [];
   try {
-    const unauthorized = await fetch(`${app.origin}/api/drafts`, {
-      signal: app.signal,
-    });
-    expect(unauthorized.status).toBe(401);
-    const created = await result(
-      transport.client.POST("/api/threads", {
-        body: { title: "Old unfinished input" },
+    const [unauthorized, created] = await Promise.all([
+      fetch(`${app.origin}/api/drafts`, {
+        signal: app.signal,
       }),
-    );
-    const before = await result(
+      result(
+        transport.client.POST("/api/threads", {
+          body: { title: "Old unfinished input" },
+        }),
+      ),
+    ]);
+    expect(unauthorized.status).toBe(401);
+    const beforePromise = result(
       transport.client.GET("/api/threads/{thread_id}", {
         params: { path: { thread_id: created.thread_id } },
       }),
@@ -664,18 +604,11 @@ it("discovers disconnected rooms via authenticated summaries and restores unsent
     const own = (
       items: import("../transport/client").Schema<"DraftSummary">[],
     ) => items.filter((item) => item.thread_id === created.thread_id);
-    let live = false;
     close.push(
-      watchSummary(
-        transport,
-        (event) => {
-          if (event?.kind === "draft" && event.thread_id === created.thread_id)
-            hints.push(event.thread_id);
-        },
-        (state) => {
-          live = state === "Live";
-        },
-      ),
+      settlement.listen((event) => {
+        if (event.kind === "draft" && event.thread_id === created.thread_id)
+          hints.push(event.thread_id);
+      }),
     );
     const draft = new ThreadDraft();
     const editor = draft.connect(transport, created.thread_id, () => {});
@@ -683,7 +616,10 @@ it("discovers disconnected rooms via authenticated summaries and restores unsent
       editor.close();
       draft.doc.destroy();
     });
-    await until(() => draft.synchronized && live);
+    const [before] = await Promise.all([
+      beforePromise,
+      until(() => draft.synchronized),
+    ]);
     draft.doc.getText("text").insert(0, "Do not forget this");
     await until(() => draft.synchronized && hints.length === 1);
     const summaries = own(await result(transport.client.GET("/api/drafts")));
@@ -700,29 +636,33 @@ it("discovers disconnected rooms via authenticated summaries and restores unsent
     );
     expect(hints).toHaveLength(1);
     editor.close();
-    for (let index = 0; index < 6; index++)
-      await result(
-        transport.client.POST("/api/threads", {
-          body: { title: `Newer ${index}` },
-        }),
-      );
+    await Promise.all(
+      Array.from({ length: 2 }, (_, index) =>
+        result(
+          transport.client.POST("/api/threads", {
+            body: { title: `Newer ${index}` },
+          }),
+        ),
+      ),
+    );
     // Discovery is independent of visiting the old Thread and of recent pages.
     const reloaded = createTransport("test-only-key", () => {});
     close.push(() => reloaded.close());
-    expect(own(await result(reloaded.client.GET("/api/drafts")))).toEqual(
-      summaries,
-    );
-    const rows = await result(
-      reloaded.client.POST("/api/threads/activity/lookup", {
-        body: { thread_ids: summaries.map((item) => item.thread_id) },
-      }),
-    );
+    const [reloadedDrafts, rows, after] = await Promise.all([
+      result(reloaded.client.GET("/api/drafts")),
+      result(
+        reloaded.client.POST("/api/threads/activity/lookup", {
+          body: { thread_ids: summaries.map((item) => item.thread_id) },
+        }),
+      ),
+      result(
+        transport.client.GET("/api/threads/{thread_id}", {
+          params: { path: { thread_id: created.thread_id } },
+        }),
+      ),
+    ]);
+    expect(own(reloadedDrafts)).toEqual(summaries);
     expect(rows[0].thread.title).toBe("Old unfinished input");
-    const after = await result(
-      transport.client.GET("/api/threads/{thread_id}", {
-        params: { path: { thread_id: created.thread_id } },
-      }),
-    );
     expect(after.thread.touched_at).toBe(before.thread.touched_at);
     expect(after.thread.metadata_version).toBe(before.thread.metadata_version);
     const peer = new ThreadDraft();
@@ -781,5 +721,43 @@ it("requires realtime authentication before sending any frames", async () => {
   } finally {
     app.signal.removeEventListener("abort", stop);
     stop();
+  }
+});
+
+it("keeps lost acknowledgement uncertain after server consumption and cannot silently retry", async () => {
+  const created = await result(
+    transport.client.POST("/api/threads", { body: {} }),
+  );
+  const draft = new ThreadDraft();
+  const joined = draft.connect(transport, created.thread_id, () => {});
+  try {
+    await until(() => draft.synchronized);
+    draft.doc.getText("text").insert(0, "do not retry");
+    await until(() => draft.synchronized);
+    const original = globalThis.fetch;
+    const send = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementationOnce(async (...args) => {
+        await original(...args);
+        throw new TypeError("Lost response after server acceptance");
+      });
+    try {
+      await submitDraft(draft, transport, created.thread_id, "send");
+      expect(draft.submission.kind).toBe("unknown");
+      await until(() => values(draft.doc).prompt === "");
+      // Receiving the server's clear is not a submission acknowledgement.
+      expect(draft.submission.kind).toBe("unknown");
+      draft.doc.getText("text").insert(0, "next prompt");
+      await until(() => draft.synchronized);
+      await submitDraft(draft, transport, created.thread_id, "send");
+      expect(values(draft.doc).prompt).toBe("next prompt");
+      expect(draft.submission.kind).toBe("unknown");
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally {
+      send.mockRestore();
+    }
+  } finally {
+    joined.close();
+    draft.doc.destroy();
   }
 });

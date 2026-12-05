@@ -20,13 +20,24 @@ from a13n_service.settings import LocalProvisioning, Provisioning
 pytestmark = pytest.mark.anyio
 
 
-@pytest.mark.parametrize(("cancel_owner", "cached"), [(False, True), (True, True)])
 async def test_separate_runtime_routes_controls_to_original_shell(
-    serve, settings, scripted_model, runs_kit, tmp_path, monkeypatch, cancel_owner, cached, caplog
+    serve, settings, scripted_model, runs_kit, tmp_path, monkeypatch, caplog
 ):
+    cancel_owner = False
+    cached = True
+    from a13n_service.runs.tool_executions import output as output_module
+
+    real_sleep = asyncio.sleep
+
+    async def fast_output_sleep(seconds: float) -> None:
+        await real_sleep(min(seconds, 0.02))
+
+    monkeypatch.setattr(output_module.asyncio, "sleep", fast_output_sleep)
     settings = settings.model_copy(
         update={
             "provisioning": Provisioning(local=LocalProvisioning(enabled=True, root=tmp_path / "environments")),
+            "tool_executions": settings.tool_executions.model_copy(update={"foreground_wait_seconds": 0.05}),
+            "worker": settings.worker.model_copy(update={"authority_seconds": 0.05}),
         }
     )
     async with serve(settings=settings) as service:
@@ -206,7 +217,11 @@ async def test_separate_runtime_routes_controls_to_original_shell(
             assert (await owner.result(origin.thread_id, record.execution_id)).record.status == "running"
             routed = []
             if large_output:
-                snapshot = await owner.output.get(origin.thread_id, record.execution_id, "worker-a")
+                async with asyncio.timeout(5):
+                    while (
+                        snapshot := await owner.output.get(origin.thread_id, record.execution_id, "worker-a")
+                    ) is None or len(snapshot.stdout.data) < 80005:
+                        await asyncio.sleep(0.02)
                 assert snapshot is not None
                 assert len(snapshot.stdout.data) == 80005, snapshot.model_dump(exclude={"stdout": {"data"}})
             original_route = successor_runtime.executions.routing.call
@@ -217,20 +232,23 @@ async def test_separate_runtime_routes_controls_to_original_shell(
                     assert request.control.operation == "input", "Cache hit must not call the owner"
                 return await original_route(worker_id, request)
 
-            monkeypatch.setattr(successor_runtime.executions.routing, "call", track_route)
-            scripted_model.call("shell_info", {"process_id": record.execution_id}, call_id="inspect")
-            scripted_model.call("shell_wait", {"process_id": record.execution_id, "timeout_seconds": 0}, call_id="poll")
-            if large_output:
+            with monkeypatch.context() as route_patch:
+                route_patch.setattr(successor_runtime.executions.routing, "call", track_route)
+                scripted_model.call("shell_info", {"process_id": record.execution_id}, call_id="inspect")
                 scripted_model.call(
-                    "shell_wait",
-                    {"process_id": record.execution_id, "stdout_offset": 70000, "timeout_seconds": 0},
-                    call_id="later-page",
+                    "shell_wait", {"process_id": record.execution_id, "timeout_seconds": 0}, call_id="poll"
                 )
-            scripted_model.call(
-                "shell_input", {"process_id": record.execution_id, "data": "accepted\n"}, call_id="input"
-            )
-            scripted_model.say("Controlled original shell")
-            await asyncio.wait_for(execute(successor_runtime, successor, AttemptControl()), 20)
+                if large_output:
+                    scripted_model.call(
+                        "shell_wait",
+                        {"process_id": record.execution_id, "stdout_offset": 70000, "timeout_seconds": 0},
+                        call_id="later-page",
+                    )
+                scripted_model.call(
+                    "shell_input", {"process_id": record.execution_id, "data": "accepted\n"}, call_id="input"
+                )
+                scripted_model.say("Controlled original shell")
+                await asyncio.wait_for(execute(successor_runtime, successor, AttemptControl()), 20)
             assert (await runs_kit.get_run(service, successor.run_id))["status"] == "completed", json.dumps(
                 [item.__dict__.get("exception_details") for item in caplog.records if item.levelname == "ERROR"],
                 indent=2,
@@ -286,6 +304,61 @@ async def test_separate_runtime_routes_controls_to_original_shell(
                 assert returns["later-page"]["stdout"]["text"].startswith("0")
                 assert returns["later-page"]["stdout"]["available_end"] == 80005
             assert returns["input"]["accepted_bytes"] == len("accepted\n"), returns
+
+            # Verify receiver-side fencing rejects controls once the owner observes cancellation.
+            await runs_kit.start_thread(service, agent, "start cancelled shell")
+            (cancel_origin,) = await claim(service.runtime, worker_id="worker-a", worker_build="test", limit=1)
+            scripted_model.call(
+                "shell_exec", {"command": 'printf ready; read line; printf "done:%s" "$line"'}, call_id="c_shell"
+            )
+            scripted_model.say("Cancelled shell continues independently")
+            await asyncio.wait_for(execute(service.runtime, cancel_origin, AttemptControl()), 20)
+            (cancel_record,) = await owner.summarize(cancel_origin.thread_id)
+            async with asyncio.timeout(5):
+                while owner.resource(cancel_origin.thread_id, cancel_record.execution_id) is None:
+                    await asyncio.sleep(0.01)
+            async with asyncio.timeout(5):
+                while await owner.output.get(cancel_origin.thread_id, cancel_record.execution_id, "worker-a") is None:
+                    await asyncio.sleep(0.02)
+            cancel_resource = owner.resource(cancel_origin.thread_id, cancel_record.execution_id)
+            cancel_cleanup_started, cancel_cleanup_allowed = asyncio.Event(), asyncio.Event()
+            cancel_orig_close = cancel_resource.close
+
+            async def delayed_cancel_close(*, detach=False):
+                cancel_cleanup_started.set()
+                await cancel_cleanup_allowed.wait()
+                await cancel_orig_close(detach=detach)
+
+            monkeypatch.setattr(cancel_resource, "close", delayed_cancel_close)
+            try:
+                submitted = await runs_kit.submit(
+                    service, cancel_origin.thread_id, runs_kit.message(agent, "control cancelled")
+                )
+                assert submitted.status_code == 201, submitted.text
+                (cancel_succ,) = await claim(successor_runtime, worker_id="worker-a", worker_build="test", limit=1)
+                cancel_control = Request(
+                    thread_id=cancel_origin.thread_id,
+                    execution_id=cancel_record.execution_id,
+                    caller=Caller(
+                        run_id=cancel_succ.run_id, attempt_id=cancel_succ.attempt_id, worker_id=cancel_succ.worker_id
+                    ),
+                    control=ShellControl(operation="input", data="rejected\n"),
+                    expires_at=datetime.now(UTC) + timedelta(seconds=10),
+                )
+                async with transaction(service.runtime.storage) as session:
+                    execution = await session.get(ToolExecutionRow, cancel_record.execution_id)
+                    execution.cancel_requested_at = datetime.now(UTC)
+                await asyncio.wait_for(cancel_cleanup_started.wait(), 5)
+                with pytest.raises(EnvironmentError) as denied:
+                    await successor_runtime.executions.routing.call("worker-a", cancel_control)
+                assert denied.value.details["dispatch_stage"] == "pre_dispatch"
+                with pytest.raises(EnvironmentError) as denied:
+                    await successor_runtime.executions.cached_control(
+                        "worker-a", cancel_control.model_copy(update={"control": ShellControl(operation="inspect")})
+                    )
+                assert denied.value.details["dispatch_stage"] == "pre_dispatch"
+            finally:
+                cancel_cleanup_allowed.set()
         finally:
             cleanup_allowed.set()
             await owner.close()
@@ -344,7 +417,11 @@ async def test_cancelled_shell_terminates_before_sibling_releases_environment(
     import os
 
     settings = settings.model_copy(
-        update={"provisioning": Provisioning(local=LocalProvisioning(enabled=True, root=tmp_path / "environments"))}
+        update={
+            "provisioning": Provisioning(local=LocalProvisioning(enabled=True, root=tmp_path / "environments")),
+            "tool_executions": settings.tool_executions.model_copy(update={"foreground_wait_seconds": 0.05}),
+            "worker": settings.worker.model_copy(update={"authority_seconds": 0.05}),
+        }
     )
     async with serve(settings=settings) as service:
         await runs_kit.pause_sweeps(service)

@@ -1,4 +1,4 @@
-import Ajv from "ajv/dist/2020";
+import Ajv, { type ValidateFunction } from "ajv/dist/2020";
 import { Button, FormField, Input } from "a13n-ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
@@ -38,15 +38,23 @@ type Result =
       credential_version?: number;
     }
   | { status: "cancelled" | "unknown" };
-const ajv = new Ajv({ strict: false });
-const validators = {
-  configure_webhook: ajv.compile<{ request: WebhookProposal }>(
-    schemas.configure_webhook,
-  ),
-  configure_egress_credential: ajv.compile<{ request: CredentialProposal }>(
-    schemas.configure_egress_credential,
-  ),
-};
+let ajvInstance: Ajv | undefined;
+let webhookValidator:
+  ValidateFunction<{ request: WebhookProposal }> | undefined;
+let credentialValidator:
+  ValidateFunction<{ request: CredentialProposal }> | undefined;
+
+function getValidator(tool: ConfigurationTool) {
+  ajvInstance ??= new Ajv({ strict: false });
+  if (tool === "configure_webhook") {
+    return (webhookValidator ??= ajvInstance.compile<{
+      request: WebhookProposal;
+    }>(schemas.configure_webhook));
+  }
+  return (credentialValidator ??= ajvInstance.compile<{
+    request: CredentialProposal;
+  }>(schemas.configure_egress_credential));
+}
 
 /** Validate against the same generated schemas the model receives; never accept secret arguments. */
 export function PrivateConfiguration({
@@ -60,7 +68,7 @@ export function PrivateConfiguration({
 }) {
   const { t } = useTranslation();
   const [cancelled, setCancelled] = useState(false);
-  const validate = validators[tool];
+  const validate = getValidator(tool);
   if (!validate(input))
     return (
       <>

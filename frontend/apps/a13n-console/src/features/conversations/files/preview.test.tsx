@@ -125,7 +125,7 @@ it("aborts an old read and revokes its replacement's media URL on close", async 
     name: "chart.png",
   });
   await screen.findByRole("img", { name: "chart.png" });
-  expect(seen[0]?.signal.aborted).toBe(true);
+  await waitFor(() => expect(seen[0]?.signal.aborted).toBe(true));
   expect(createObjectURL).toHaveBeenCalledOnce();
   finishOld(new Response("# Stale report"));
   expect(screen.queryByRole("heading", { name: "Stale report" })).toBeNull();

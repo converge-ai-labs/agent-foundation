@@ -224,7 +224,7 @@ it("keeps scopes collapsed until inspected and submits the selected configuratio
     screen.getByRole("combobox", { name: "Authorization method" }),
   );
   await userEvent.click(
-    screen.getByRole("option", { name: /Custom app.*Personal/ }),
+    await screen.findByRole("option", { name: /Custom app.*Personal/ }),
   );
   expect(
     screen

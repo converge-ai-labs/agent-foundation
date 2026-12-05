@@ -5,6 +5,7 @@ from dataclasses import replace
 
 import httpx2
 import pytest
+from a13n_service.distribution import OSS
 from a13n_service.infra.crypto import secret_hash
 from a13n_service.infra.db import short_session
 from a13n_service.infra.errors import ServiceError
@@ -14,9 +15,18 @@ from a13n_service.runs.environments.clients.tables import ClientSettingsRow
 from a13n_service.tenancy.access import principal_for
 from a13n_service.tenancy.authorize import WorkspaceScope
 
+from .conftest import domain_http
 from .test_metrics_queries import builder
 
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+async def service(runtime):
+    async with domain_http(runtime, *OSS.routers) as served:
+        yield served
+
+
 TOKEN = "a" * 64
 DEVICE = {"device_id": "dev-laptop", "name": "My laptop", "default_working_directory": "/work", "computer_use": True}
 

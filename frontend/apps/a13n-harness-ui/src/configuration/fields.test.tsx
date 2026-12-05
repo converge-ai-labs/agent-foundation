@@ -150,7 +150,7 @@ it("configures server instructions and omits the default in an MCP resource", as
   renderFields(
     'schema_version: "2"\nkind: mcp_server\nid: mcp-docs\nname: Docs\ntransport: {url: https://example.com/mcp}\n',
   );
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   const choice = screen.getByRole("combobox", { name: "Server instructions" });
   expect(choice.textContent).toContain("System (default)");
   await user.click(choice);
@@ -212,7 +212,7 @@ it("edits and clears title instructions in the Chat titles section", () => {
 
 it("edits the instance send shortcut without changing other WebUI settings", async () => {
   renderFields('schema_version: "1"\nwebui: {bot: {enabled: true}}\n');
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   const choice = screen.getByRole("combobox", { name: "Send messages with" });
   expect(choice.textContent).toContain("Enter (default)");
   await user.click(choice);
@@ -235,7 +235,7 @@ it("writes only non-default workbench shortcuts and removes an empty shortcuts m
     'schema_version: "1"\nwebui: {send_shortcut: mod-enter}\n',
     "chats",
   );
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   const source = () => parse(screen.getByTestId("source").textContent!);
   const search = screen.getByRole("combobox", { name: "Search chats" });
   const terminal = screen.getByRole("combobox", { name: "Terminal" });
@@ -263,20 +263,20 @@ it("persists the new-task summary reminder from Chats settings", async () => {
     'schema_version: "1"\nwebui: {send_shortcut: mod-enter}\n',
     "chats",
   );
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   const control = screen.getByRole("switch", {
     name: "Suggest summarizing before a new task",
   });
   const settings = () => parse(screen.getByTestId("source").textContent!).webui;
 
   expect(control.getAttribute("aria-checked")).toBe("false");
-  await user.click(control);
+  fireEvent.click(control);
   expect(control.getAttribute("aria-checked")).toBe("true");
   expect(settings()).toEqual({
     send_shortcut: "mod-enter",
     new_run_summary_reminder: true,
   });
-  await user.click(control);
+  fireEvent.click(control);
   expect(control.getAttribute("aria-checked")).toBe("false");
   expect(settings().new_run_summary_reminder).toBe(false);
 });
@@ -287,12 +287,12 @@ it("edits the Coordinator default without changing other WebUI settings", async 
     name: "Coordinate agents by default",
   });
   expect(toggle.getAttribute("aria-checked")).toBe("false");
-  await userEvent.click(toggle);
+  fireEvent.click(toggle);
   expect(parse(screen.getByTestId("source").textContent!).webui).toEqual({
     send_shortcut: "mod-enter",
     coordinator_by_default: true,
   });
-  await userEvent.click(toggle);
+  fireEvent.click(toggle);
   expect(
     parse(screen.getByTestId("source").textContent!).webui
       .coordinator_by_default,
@@ -316,7 +316,7 @@ it("configures Bot's Agent and Model defaults, custom instructions and hourly he
     screen.getByRole("textbox", { name: "Custom instructions" }),
     { target: { value: "Coordinate my projects." } },
   );
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   await user.click(screen.getByRole("combobox", { name: "Check in every" }));
   await user.click(await screen.findByRole("option", { name: "2 hours" }));
   fireEvent.click(screen.getByRole("switch", { name: "Heartbeat" }));
@@ -347,7 +347,7 @@ it("preserves Bot access inheritance and independent true/false overrides", asyn
   expect(
     screen.getByRole("combobox", { name: "Computer access" }).textContent,
   ).toContain("Enabled");
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   await user.click(screen.getByRole("combobox", { name: "Files access" }));
   await user.click(await screen.findByRole("option", { name: "Disabled" }));
   await user.click(screen.getByRole("combobox", { name: "Shell access" }));
@@ -366,7 +366,7 @@ it("selects saved key metadata without rewriting model settings or dropping an u
   const initial =
     'schema_version: "1"\nkind: model\nid: model-one\nname: Model\nroute: openai-responses:custom-model\nauthentication: {kind: api_key, credential_ref: key-missing}\nsettings: {temperature: 0.3}\n';
   renderFields(initial);
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   await user.click(
     await screen.findByRole("button", { name: "Change credential" }),
   );
@@ -390,7 +390,7 @@ it("keeps an empty environment-variable draft in its chosen credential mode", as
   renderFields(
     'schema_version: "1"\nkind: model\nid: model-one\nname: Model\nroute: openai-responses:custom-model\nauthentication: {kind: api_key, env: MODEL_KEY}\n',
   );
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   await user.click(
     await screen.findByRole("button", { name: "Change credential" }),
   );
@@ -400,9 +400,9 @@ it("keeps an empty environment-variable draft in its chosen credential mode", as
   expect(
     screen.getByRole("combobox", { name: "Credential source" }).textContent,
   ).toContain("Server environment variable");
-  await user.type(
+  fireEvent.change(
     screen.getByRole("textbox", { name: "Environment variable" }),
-    "NEW_KEY",
+    { target: { value: "NEW_KEY" } },
   );
   expect(
     parse(screen.getByTestId("source").textContent ?? "").authentication,
@@ -429,7 +429,7 @@ it("keeps Project environment axes unspecified until explicitly edited", async (
     'schema_version: "1"\nkind: project\nid: project-one\nname: Local\nroots: [{path: /one}]\ndefaults: {agent: agent-main}\n';
   renderFields(initial);
   expect(screen.getByTestId("source").textContent).toBe(initial);
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   await user.click(screen.getByRole("combobox", { name: "Default folder" }));
   await user.click(
     await screen.findByRole("option", { name: "Local - Chat files" }),
@@ -501,7 +501,7 @@ it("removes a missing Device offline and saves its replacement default with the 
   const initial =
     'schema_version: "1"\nkind: project\nid: project-one\nname: Mixed\nroots: [{path: /one}]\ndefaults:\n  agent: agent-main\n  default_environment: build\n  environment_bindings: [{device_id: device-missing, alias: build, working_directory: /remote}]\n';
   renderFields(initial);
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   await user.click(
     screen.getByRole("button", { name: "Remove directory /remote" }),
   );
@@ -533,7 +533,7 @@ it("authors HTTP and reverse WebSocket Devices with credential references", asyn
   const initial =
     'schema_version: "1"\nkind: device\nid: device-one\nname: Build\ndevice_id: native-one\ntransport: {kind: http, configuration: {endpoint: https://device.example}}\nauthentication: {kind: api_key, env: DEVICE_TOKEN}\n';
   renderFields(initial);
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   fireEvent.change(screen.getByRole("textbox", { name: "Device endpoint" }), {
     target: { value: "https://build.example" },
   });
@@ -552,9 +552,9 @@ it("authors HTTP and reverse WebSocket Devices with credential references", asyn
   await user.click(
     await screen.findByRole("option", { name: "Saved API key reference" }),
   );
-  await user.type(
+  fireEvent.change(
     screen.getByRole("textbox", { name: "Saved credential reference" }),
-    "key-device",
+    { target: { value: "key-device" } },
   );
   expect(parse(screen.getByTestId("source").textContent ?? "")).toEqual({
     ...parse(initial),
@@ -567,7 +567,7 @@ it("shows default-on memory without rewriting YAML and preserves organizer choic
   const initial =
     'schema_version: "1"\nmemory:\n  auto_organize:\n    model: model-saved\n    instructions: Keep decisions concise.\n';
   renderFields(initial);
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   expect(
     (await screen.findByRole("switch", { name: "File memory" })).getAttribute(
       "aria-checked",
@@ -615,7 +615,7 @@ it("can clear an organization override to follow the global Agent model", async 
   renderFields(
     'schema_version: "1"\nmemory:\n  auto_organize:\n    model: model-saved\n    instructions: Keep decisions concise.\n',
   );
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   await user.click(
     await screen.findByRole("combobox", { name: "Update model" }),
   );
@@ -635,7 +635,7 @@ it("edits Agent working state without losing custom configuration", async () => 
   const initial =
     'schema_version: "1"\nkind: agent\nid: agent-one\nname: Helper\ncapabilities:\n  - capability: working_state\n    configuration: {task_mode: tools, notes_enabled: false}\n';
   renderFields(initial);
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   expect(
     (await screen.findByRole("switch", { name: "Tasks" })).getAttribute(
       "aria-checked",
@@ -657,7 +657,7 @@ it("allows typing multiple skill directories and preserves advanced options", as
   renderFields(
     'schema_version: "1"\nkind: agent\nid: agent-one\nname: Helper\ncapabilities:\n  - capability: skills\n    configuration: {roots: [], custom: keep}\n',
   );
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   const roots = await screen.findByRole("textbox", {
     name: "Additional skill directories",
   });
@@ -674,7 +674,7 @@ it("edits web options without replacing nested custom constraints", async () => 
   renderFields(
     'schema_version: "1"\nkind: agent\nid: agent-one\nname: Helper\ncapabilities:\n  - capability: web\n    configuration:\n      search: {backends: [native, default], allow_domains: [example.com]}\n      download: {max_bytes: 1234}\n',
   );
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   await user.click(await screen.findByText("Web options"));
   const search = within(screen.getByRole("region", { name: "Search" }));
   await user.click(search.getByRole("switch", { name: "Native" }));
@@ -694,7 +694,7 @@ it("requires confirmation before turning Bot off and leaves policy untouched on 
   const initial =
     'schema_version: "1"\nwebui:\n  bot: {enabled: true, instructions: "Keep", interval_seconds: 7200}\n';
   renderFields(initial);
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   await user.click(screen.getByRole("switch", { name: "Bot" }));
   await screen.findByRole("dialog", { name: "Turn off Bot?" });
   expect(screen.getByTestId("source").textContent).toBe(initial);
@@ -766,7 +766,7 @@ function savedSource() {
 
 it("adds models, changes or inherits the default, and configures built-in subagents", async () => {
   renderFields('schema_version: "1"\n', "agents");
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   expect(
     screen.getByText("These settings apply only to native Harness agents."),
   ).toBeTruthy();
@@ -834,13 +834,13 @@ it("keeps saved subagent policy visible but unavailable when only ACP agents are
   expect(dynamic.getAttribute("aria-checked")).toBe("true");
   expect(explorer.getAttribute("aria-checked")).toBe("true");
   expect(limit.value).toBe("4");
-  await userEvent.setup().click(dynamic);
+  await userEvent.setup({ pointerEventsCheck: 0 }).click(dynamic);
   expect(screen.getByTestId("source").textContent).toBe(source);
 });
 
 it("separates all agents, selected agents and disabled creation", async () => {
   renderFields('schema_version: "1"\n', "agents");
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   await choose(user, "Default agent", /Claude Code/);
   expect(savedSource().agent_creation).toEqual({ default_agent: "acp-claude" });
   await user.click(screen.getByRole("button", { name: "Selected only" }));
@@ -898,7 +898,7 @@ it("migrates legacy model settings on either policy edit", async () => {
     'schema_version: "1"\nsubagents:\n  dynamic:\n    enabled: true\n    allowed_models: [model-primary]\n    default_model: model-primary\n';
   renderFields(source, "agents");
   expect(screen.getByTestId("source").textContent).toBe(source);
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   expect(
     screen
       .getByRole("button", { name: "Clear default for Primary" })
@@ -923,7 +923,7 @@ it("persists independent Bot selections and updates the inherited Model without 
   const initial =
     'schema_version: "1"\ndefaults:\n  agent: agent-default\nwebui:\n  bot:\n    enabled: true\n';
   renderFields(initial);
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   const agent = screen.getByRole("combobox", { name: "Bot agent" });
   const model = screen.getByRole("combobox", { name: "Bot model" });
   expect(agent.textContent).toContain("Default (Default assistant)");
@@ -988,7 +988,7 @@ it("keeps predictions opt-in and automatic titles independently enabled by defau
 });
 
 it("selects sync question mode and preserves it when questions are disabled", async () => {
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   renderFields('schema_version: "1"\n');
   const mode = screen.getByRole<HTMLButtonElement>("combobox", {
     name: "Question mode",
@@ -1053,7 +1053,7 @@ it("auto-fills ACP preset defaults and toggles Antigravity unattended permission
   renderFields(
     'schema_version: "1"\nkind: acp_agent\nid: acp-one\nname: Antigravity\npreset: antigravity\nargs:\n  - acp\n  - --dangerously-skip-permissions\n',
   );
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   const skip = await screen.findByRole("switch", {
     name: "Skip permission prompts",
   });
@@ -1090,7 +1090,7 @@ it("shows Skip permission prompts unchecked when bare Antigravity preset omits a
   renderFields(
     'schema_version: "1"\nkind: acp_agent\nid: acp-bare\nname: Antigravity\npreset: antigravity\n',
   );
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   const skip = await screen.findByRole("switch", {
     name: "Skip permission prompts",
   });

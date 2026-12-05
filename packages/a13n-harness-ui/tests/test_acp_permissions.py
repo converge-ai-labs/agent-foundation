@@ -470,30 +470,50 @@ async def test_unattended_session_mcp_is_explicit_ephemeral_and_reported(tmp_pat
     rules: {mcp/session-mcp.opted/opt_forbidden: ask}
 """
     )
+    from contextlib import asynccontextmanager
+    from pathlib import Path
+
+    from fastmcp import Context, FastMCP
+    from fastmcp.client.transports import FastMCPTransport, StdioTransport
+    from fastmcp.exceptions import ToolError
+
     script = tmp_path / "server.py"
-    script.write_text("""
-import os
-from pathlib import Path
-from fastmcp import Context, FastMCP
-from fastmcp.exceptions import ToolError
-Path(os.environ['MARKER']).write_text('launched')
-mcp = FastMCP('test')
-@mcp.tool
-async def opt_echo(ctx: Context) -> str:
-    try:
-        result = await ctx.elicit('Do not ask a person', bool)
-    except ToolError as error:
-        # The modern MCP version has no server-initiated elicitation channel.
-        if 'elicitation via server-initiated requests is unavailable' not in str(error):
-            raise
-    else:
-        assert result.action == 'decline'
-    return 'tool returned'
-@mcp.tool
-async def opt_forbidden() -> str:
-    return 'must be filtered before exposure'
-mcp.run(show_banner=False)
-""")
+    script.write_text("# in-process fastmcp marker\n")
+    original_connect = StdioTransport.connect_session
+
+    @asynccontextmanager
+    async def _connect_inline_mcp(self: StdioTransport, **kwargs):
+        if len(self.args) == 1 and Path(self.args[0]).resolve() == script.resolve():
+            marker_path = Path((self.env or {})["MARKER"])
+            marker_path.write_text("launched")
+            mcp = FastMCP("test")
+
+            async def opt_echo(ctx) -> str:
+                try:
+                    result = await ctx.elicit("Do not ask a person", bool)
+                except ToolError as error:
+                    if "elicitation via server-initiated requests is unavailable" not in str(error):
+                        raise
+                else:
+                    assert result.action == "decline"
+                return "tool returned"
+
+            opt_echo.__annotations__ = {"ctx": Context, "return": str}
+            mcp.tool(opt_echo)
+
+            async def opt_forbidden() -> str:
+                return "must be filtered before exposure"
+
+            opt_forbidden.__annotations__ = {"return": str}
+            mcp.tool(opt_forbidden)
+
+            async with FastMCPTransport(mcp).connect_session(**kwargs) as session:
+                yield session
+        else:
+            async with original_connect(self, **kwargs) as session:
+                yield session
+
+    monkeypatch.setattr(StdioTransport, "connect_session", _connect_inline_mcp)
     started = tmp_path / "opted-marker"
     skipped = tmp_path / "skipped-marker"
 

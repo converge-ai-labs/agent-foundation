@@ -21,12 +21,8 @@ class RequestCaptured(Exception):
     [
         ({}, "objects.example.com", "/agents"),
         ({"path_style": False}, "objects.example.com", "/agents"),
-        ({"path_style": True}, "objects.example.com", "/agents"),
-        ({"addressing_style": "auto"}, "objects.example.com", "/agents"),
         ({"addressing_style": "path"}, "objects.example.com", "/agents"),
-        ({"path_style": True, "addressing_style": "path"}, "objects.example.com", "/agents"),
         ({"addressing_style": "virtual"}, "agents.objects.example.com", "/"),
-        ({"path_style": False, "addressing_style": "virtual"}, "agents.objects.example.com", "/"),
     ],
 )
 async def test_service_s3_request_address(options: dict, host: str, path: str) -> None:

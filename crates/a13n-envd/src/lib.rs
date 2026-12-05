@@ -271,7 +271,15 @@ fn run(config: config::Config) -> Result<(), Box<dyn Error + Send + Sync>> {
         .enable_all()
         .build()?;
     let result = runtime.block_on(serve(config));
-    runtime.shutdown_timeout(std::time::Duration::from_secs(1));
+    #[cfg(debug_assertions)]
+    let shutdown = std::env::var("A13N_TEST_RUNTIME_SHUTDOWN_MS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .map(std::time::Duration::from_millis)
+        .unwrap_or(std::time::Duration::from_secs(1));
+    #[cfg(not(debug_assertions))]
+    let shutdown = std::time::Duration::from_secs(1);
+    runtime.shutdown_timeout(shutdown);
     result
 }
 

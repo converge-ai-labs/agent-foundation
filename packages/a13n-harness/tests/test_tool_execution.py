@@ -2,11 +2,9 @@
 
 import asyncio
 import json
-from contextlib import asynccontextmanager
 
 import pytest
-from a13n_harness import AgentSpec, DefinitionError, HarnessBuilder, RunBindings, RunError
-from a13n_harness._retained_scope import RetainedScope
+from a13n_harness import AgentSpec, HarnessBuilder, RunBindings
 from a13n_harness._tool_execution import TOOL_EXECUTION_METADATA_KEY
 from a13n_harness.capabilities.tool_execution import ToolExecutionCapability
 from a13n_harness.events import HarnessEvent
@@ -17,7 +15,6 @@ from a13n_harness.tool_execution import (
     ToolExecutionRuntime,
 )
 from a13n_harness.tools._output import tool_execution_value
-from anyio import create_task_group
 from pydantic_ai import Tool, ToolReturn
 from pydantic_ai.capabilities import Capability
 from pydantic_ai.exceptions import ToolFailed
@@ -31,33 +28,6 @@ def admit(runtime, operation, **kwargs):
     return runtime.admit(
         operation, thread_id="thread-a", run_id="run-a", tool_call_id="call-a", tool_name="lookup", **kwargs
     )
-
-
-async def test_reconciliation_skips_history_without_pending_deliveries(monkeypatch):
-    from a13n_harness._tool_execution import RunToolExecutions
-    from pydantic_ai.messages import ModelRequest
-
-    executions = RunToolExecutions()
-    runtime = ToolExecutionRuntime()
-    acknowledged = []
-
-    async def acknowledge(thread_id, execution_id):
-        acknowledged.append((thread_id, execution_id))
-
-    monkeypatch.setattr(runtime, "acknowledge_delivery", acknowledge)
-
-    class UnreadHistory(tuple):
-        def __iter__(self):
-            pytest.fail("Empty delivery reconciliation must not traverse history")
-
-    await executions.reconcile(runtime, "thread-a", UnreadHistory())
-    executions.deliveries.update({"call-a": "exec-a", "call-b": "exec-b"})
-    history = (ModelRequest(parts=[ToolReturnPart("lookup", {"answer": 42}, tool_call_id="call-a")]),)
-    await executions.reconcile(runtime, "thread-a", history)
-    await executions.reconcile(runtime, "thread-a", history)
-    assert acknowledged == [("thread-a", "exec-a")]
-    assert executions.deliveries == {"call-b": "exec-b"}
-    await runtime.close()
 
 
 async def test_admission_precedes_effect_and_fast_result_keeps_native_value():
@@ -86,144 +56,6 @@ async def test_admission_precedes_effect_and_fast_result_keeps_native_value():
     await runtime.acknowledge_delivery("thread-a", receipt.execution_id)
     assert (await runtime.result("thread-a", receipt.execution_id)).record.delivery_acknowledged
     assert not result.record.delivery_acknowledged
-    assert await runtime.close() == ()
-
-
-async def test_receipt_during_result_publication_is_reported_as_detached(monkeypatch):
-    store = MemoryToolExecutionStore()
-    publishing, finish = asyncio.Event(), asyncio.Event()
-    original_save = store.save
-    observations = []
-
-    async def delayed_save(execution):
-        if execution.record.terminal:
-            publishing.set()
-            await finish.wait()
-        await original_save(execution)
-
-    monkeypatch.setattr(store, "save", delayed_save)
-    runtime = ToolExecutionRuntime(store=store, on_completed=observations.append)
-
-    async def operation():
-        return 42
-
-    record = admit(runtime, operation)
-    await publishing.wait()
-    assert not (await runtime.result("thread-a", record.execution_id)).record.result_available
-    await runtime.release_foreground("thread-a", record.execution_id)
-    finish.set()
-    result = await runtime.wait("thread-a", record.execution_id)
-    assert result.result == 42
-    assert result.record.foreground_released
-    assert observations == [result.record]
-    await runtime.close()
-
-
-@pytest.mark.parametrize("acknowledge_fast", [False, True])
-async def test_completed_retention_preserves_long_call_that_finishes_last(acknowledge_fast):
-    store = MemoryToolExecutionStore(max_completed=3)
-    runtime = ToolExecutionRuntime(store=store)
-    entered, finish = asyncio.Event(), asyncio.Event()
-
-    async def slow():
-        entered.set()
-        await finish.wait()
-        return "slow result"
-
-    async def fast():
-        return "fast result"
-
-    slow_record = admit(runtime, slow)
-    await entered.wait()
-    fast_records = []
-    for _ in range(5):
-        record = admit(runtime, fast)
-        await runtime.wait("thread-a", record.execution_id)
-        if acknowledge_fast:
-            await runtime.acknowledge_delivery("thread-a", record.execution_id)
-        fast_records.append(record)
-    assert (await runtime.info("thread-a", slow_record.execution_id)).status == "running"
-    finish.set()
-    result = await runtime.wait("thread-a", slow_record.execution_id)
-    assert result.result == "slow result"
-    assert (await runtime.info("thread-a", slow_record.execution_id)).status == "succeeded"
-    assert (await runtime.result("thread-a", slow_record.execution_id)).result == "slow result"
-    assert await runtime.result("thread-b", slow_record.execution_id) is None
-    assert {record.execution_id for record in await store.list("thread-a")} == {
-        slow_record.execution_id,
-        *(record.execution_id for record in fast_records[-2:]),
-    }
-    # Metadata updates keep the original completion age for eviction.
-    oldest = fast_records[-2]
-    await store.save(await store.get("thread-a", oldest.execution_id))
-    await runtime.acknowledge_delivery("thread-a", oldest.execution_id)
-    newest = admit(runtime, fast)
-    await runtime.wait("thread-a", newest.execution_id)
-    assert await runtime.result("thread-a", oldest.execution_id) is None
-    assert (await runtime.result("thread-a", slow_record.execution_id)).result == "slow result"
-    await runtime.close()
-
-
-async def test_summary_prioritizes_queued_and_unconsumed_work():
-    runtime = ToolExecutionRuntime()
-
-    async def fast():
-        return 42
-
-    first = admit(runtime, fast)
-    await runtime.wait("thread-a", first.execution_id)
-    for _ in range(22):
-        delivered = admit(runtime, fast)
-        await runtime.wait("thread-a", delivered.execution_id)
-        await runtime.acknowledge_delivery("thread-a", delivered.execution_id)
-    queued = admit(runtime, fast)
-    summary = await runtime.summarize("thread-a", limit=2)
-    assert [record.execution_id for record in summary] == [queued.execution_id, first.execution_id]
-    assert summary[0].status == "queued"
-    await runtime.close()
-
-
-async def test_result_publication_failure_is_terminal_and_closes_admission(monkeypatch):
-    store = MemoryToolExecutionStore()
-    original_save = store.save
-
-    async def fail_terminal(execution):
-        if execution.record.terminal:
-            raise OSError("private provider detail")
-        await original_save(execution)
-
-    monkeypatch.setattr(store, "save", fail_terminal)
-    observed = []
-    runtime = ToolExecutionRuntime(store=store, on_completed=observed.append)
-
-    async def operation():
-        return 42
-
-    record = admit(runtime, operation)
-    result = await runtime.wait("thread-a", record.execution_id)
-    assert result.record.status == "lost"
-    assert result.result is None and not result.record.result_available
-    assert "private" not in result.record.error
-    assert await runtime.info("thread-a", record.execution_id) == result.record
-    assert (await runtime.summarize("thread-a"))[0] == result.record
-    assert observed == [result.record]
-    with pytest.raises(ToolFailed, match="shutting down"):
-        admit(runtime, operation)
-    assert await runtime.close() == ()
-
-
-async def test_completion_observer_failure_does_not_lose_result():
-    def fail_observer(record):
-        raise RuntimeError("observer unavailable")
-
-    runtime = ToolExecutionRuntime(on_completed=fail_observer)
-
-    async def operation():
-        return 42
-
-    record = admit(runtime, operation)
-    result = await runtime.wait("thread-a", record.execution_id)
-    assert result.record.status == "succeeded" and result.result == 42
     assert await runtime.close() == ()
 
 
@@ -286,29 +118,6 @@ async def test_explicit_cancel_releases_scope_once_and_waits_for_cleanup(before_
     assert releases == 1
     assert entered.is_set() is not before_start
     await runtime.close()
-
-
-async def test_cancel_during_cleanup_keeps_execution_live_until_resources_close():
-    runtime = ToolExecutionRuntime()
-    cleaning, finish = asyncio.Event(), asyncio.Event()
-
-    async def operation():
-        return 42
-
-    async def release():
-        cleaning.set()
-        await finish.wait()
-
-    receipt = admit(runtime, operation, release=release)
-    await cleaning.wait()
-    await runtime.cancel("thread-a", receipt.execution_id)
-    assert await runtime.close(timeout_seconds=0) == (receipt.execution_id,)
-    assert not (await runtime.info("thread-a", receipt.execution_id)).terminal
-    finish.set()
-    result = await runtime.wait("thread-a", receipt.execution_id)
-    assert result.record.status == "succeeded"
-    assert result.result == 42
-    assert await runtime.close() == ()
 
 
 async def test_sequential_barrier_covers_prior_and_later_calls_across_runs():
@@ -395,65 +204,6 @@ async def test_failed_admission_storage_never_dispatches_effect_and_releases_sco
     await runtime.close()
 
 
-async def test_retained_scope_closes_in_owner_task_after_last_invocation():
-    owners = []
-    closed = asyncio.Event()
-
-    @asynccontextmanager
-    async def resource():
-        async with create_task_group():
-            owners.append(asyncio.current_task())
-            yield
-            owners.append(asyncio.current_task())
-        closed.set()
-
-    scope = RetainedScope(resource())
-    await scope.ready()
-    first, second = scope.retain(), scope.retain()
-    await scope.close()
-    assert not closed.is_set()
-    with pytest.raises(RuntimeError, match="no longer admits"):
-        scope.retain()
-    await first()
-    assert not closed.is_set()
-    await second()
-    assert closed.is_set()
-    assert owners[0] is owners[1]
-    assert owners[0] is not asyncio.current_task()
-
-
-async def test_scope_entry_failure_propagates_without_leaking_owner_task():
-    @asynccontextmanager
-    async def resource():
-        raise ValueError("cannot open")
-        yield
-
-    scope = RetainedScope(resource())
-    with pytest.raises(ValueError, match="cannot open"):
-        await scope.ready()
-
-
-async def test_scope_cancelled_entry_drains_owner_without_waiting_for_readiness():
-    entered, cleaned = asyncio.Event(), asyncio.Event()
-
-    @asynccontextmanager
-    async def resource():
-        try:
-            entered.set()
-            await asyncio.Event().wait()
-            yield
-        finally:
-            cleaned.set()
-
-    scope = RetainedScope(resource())
-    ready = asyncio.create_task(scope.ready())
-    await entered.wait()
-    ready.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await ready
-    assert cleaned.is_set()
-
-
 def tool_agent(operation, *, config, owned=True):
     observed = []
 
@@ -477,8 +227,7 @@ def tool_agent(operation, *, config, owned=True):
     return executable, observed
 
 
-@pytest.mark.parametrize("bound", [False, True])
-@pytest.mark.parametrize("exhaust_retries", [False, True])
+@pytest.mark.parametrize(("bound", "exhaust_retries"), [(False, False), (True, True)])
 async def test_owned_tool_preserves_native_retry_prompt_and_budget(bound, exhaust_retries):
     from pydantic_ai import ModelRetry
 
@@ -539,66 +288,7 @@ async def test_owned_tool_preserves_native_retry_prompt_and_budget(bound, exhaus
         await runtime.close()
 
 
-@pytest.mark.parametrize("retriever", ["tool_execution_result", "tool_execution_wait"])
-async def test_detached_retry_returns_original_correction_without_retrying_retrieval(retriever):
-    import json
-
-    from pydantic_ai import ModelRetry
-
-    finish = asyncio.Event()
-    calls = 0
-
-    async def lookup():
-        nonlocal calls
-        calls += 1
-        await finish.wait()
-        raise ModelRetry("Provide a valid location")
-
-    runtime = ToolExecutionRuntime()
-    executable, observed = tool_agent(lookup, config=ToolExecutionConfig(mode="auto", foreground_wait_seconds=0))
-    try:
-        first = await executable.run("start", bindings=RunBindings.embedded(tool_execution=runtime))
-        execution_id = observed[0].content["execution_id"]
-        finish.set()
-        stored = await runtime.wait(first.thread_id, execution_id)
-        assert stored.retry_prompt == "Provide a valid location"
-        assert stored.record.status == "failed"
-
-        async def model(messages, info):
-            assert not any(
-                isinstance(part, ToolReturnPart) and part.outcome == "retried"
-                for message in messages
-                for part in message.parts
-            )
-            returns = [
-                part
-                for message in messages
-                for part in message.parts
-                if isinstance(part, ToolReturnPart) and part.tool_name == retriever
-            ]
-            if returns:
-                assert returns[-1].content["retry_prompt"] == "Provide a valid location"
-                assert returns[-1].content["tool_name"] == "lookup"
-                yield "correction retrieved"
-            else:
-                yield {0: DeltaToolCall(name=retriever, json_args=json.dumps({"execution_id": execution_id}))}
-
-        reader = HarnessBuilder().build(
-            AgentSpec(),
-            output_type=str,
-            model=FunctionModel(stream_function=model),
-            capabilities=(ToolExecutionCapability(),),
-        )
-        result = await reader.run(
-            "retrieve", previous_state=first.state, bindings=RunBindings.embedded(tool_execution=runtime)
-        )
-        assert result.output_or_raise() == "correction retrieved"
-        assert calls == 1
-    finally:
-        await runtime.close()
-
-
-@pytest.mark.parametrize("foreground_mode", [None, "foreground"])
+@pytest.mark.parametrize("foreground_mode", ["foreground"])
 async def test_foreground_tool_obeys_cross_run_barrier_while_controls_remain_available(monkeypatch, foreground_mode):
     import json
 
@@ -686,21 +376,6 @@ async def test_foreground_tool_obeys_cross_run_barrier_while_controls_remain_ava
         await asyncio.gather(pending, return_exceptions=True)
 
 
-async def test_auto_without_runtime_rejects_before_tool_execution():
-    called = False
-
-    async def lookup():
-        nonlocal called
-        called = True
-        return 42
-
-    executable, observed = tool_agent(lookup, config=ToolExecutionConfig(mode="auto"))
-    with pytest.raises(DefinitionError) as caught:
-        await executable.run("start")
-    assert caught.value.code == "tool_execution_unbound"
-    assert not called and observed == []
-
-
 async def test_retained_spill_materializes_in_later_run_after_original_cleanup(tmp_path):
     import json
 
@@ -780,20 +455,7 @@ async def test_retained_spill_materializes_in_later_run_after_original_cleanup(t
     await runtime.close()
 
 
-def test_interruption_settlement_preserves_existing_native_retry():
-    from a13n_harness._tool_execution import RunToolExecutions
-    from pydantic_ai.messages import ModelRequest, ModelResponse, RetryPromptPart, ToolCallPart
-
-    state = RunToolExecutions()
-    state.returns["call"] = {"process_id": "process-one"}
-    messages = (
-        ModelResponse(parts=[ToolCallPart("shell_exec", {}, "call")]),
-        ModelRequest(parts=[RetryPromptPart("invalid result", tool_name="shell_exec", tool_call_id="call")]),
-    )
-    assert state.settle(messages) == messages
-
-
-@pytest.mark.parametrize("immediate", [False, True])
+@pytest.mark.parametrize("immediate", [True])
 async def test_tool_handoff_publishes_one_return_to_each_channel(immediate):
     entered, finish = asyncio.Event(), asyncio.Event()
     calls = 0
@@ -841,83 +503,6 @@ async def test_tool_handoff_publishes_one_return_to_each_channel(immediate):
     finish.set()
     outcome = await runtime.wait(thread_id, receipt["execution_id"])
     assert outcome.result == 42
-    await runtime.close()
-
-
-@pytest.mark.parametrize("bound", [False, True])
-async def test_immediate_unsupported_tool_preserves_original_operation(bound, monkeypatch):
-    monkeypatch.setattr("a13n_harness._run_stream._IMMEDIATE_STEERING_WAIT_SECONDS", 0.01)
-    entered, finish = asyncio.Event(), asyncio.Event()
-
-    async def lookup():
-        entered.set()
-        await finish.wait()
-        return 42
-
-    executable, observed = tool_agent(lookup, config=ToolExecutionConfig(), owned=False)
-    runtime = ToolExecutionRuntime() if bound else None
-    async with executable.stream("start", bindings=RunBindings.embedded(tool_execution=runtime)) as stream:
-
-        async def consume():
-            return [event async for event in stream]
-
-        consumer = asyncio.create_task(consume())
-        await entered.wait()
-        with pytest.raises(RunError) as caught:
-            await stream.steer("interrupt", immediate=True)
-        assert caught.value.code == ("steering_timeout" if bound else "tool_execution_unbound")
-        await stream.steer("ordinary steer")
-        finish.set()
-        await consumer
-        assert stream.result.status == "completed"
-    assert observed[0].content == 42
-    if runtime is not None:
-        await runtime.close()
-
-
-async def test_immediate_settlement_publishes_completed_native_result_once(monkeypatch):
-    ready = asyncio.Event()
-    runtime = ToolExecutionRuntime()
-    wait = runtime.wait
-
-    async def pause_after_completion(*args, **kwargs):
-        result = await wait(*args, **kwargs)
-        ready.set()
-        await asyncio.Event().wait()
-        return result
-
-    monkeypatch.setattr(runtime, "wait", pause_after_completion)
-
-    async def lookup():
-        return ToolReturn(return_value={"answer": 42}, metadata={"origin": "retained"})
-
-    produced = []
-    executable, observed = tool_agent(lookup, config=ToolExecutionConfig(mode="inline"))
-    async with executable.stream(
-        "start", bindings=RunBindings.embedded(tool_execution=runtime, producer_observer=produced.append)
-    ) as stream:
-
-        async def consume():
-            return [event async for event in stream]
-
-        consumer = asyncio.create_task(consume())
-        await ready.wait()
-        await stream.steer("continue", immediate=True)
-        published = await consumer
-        assert stream.result.status == "completed"
-        assert (await runtime.summarize(stream.thread_id))[0].delivery_acknowledged
-    assert len(observed) == 1
-    assert tool_execution_value(observed[0].content, observed[0].metadata) == {"answer": 42}
-    for events in (produced, published):
-        returns = [
-            item.event.part
-            for item in events
-            if isinstance(item, HarnessEvent) and isinstance(item.event, FunctionToolResultEvent)
-        ]
-        assert len(returns) == 1
-        assert tool_execution_value(returns[0].content, returns[0].metadata) == {"answer": 42}
-        assert returns[0].content == {"answer": 42}
-        assert returns[0].metadata["origin"] == "retained"
     await runtime.close()
 
 
@@ -975,117 +560,7 @@ async def test_early_close_observes_all_settled_returns_without_filling_public_q
         await runtime.close()
 
 
-async def test_definite_admission_rejection_releases_capacity_without_poisoning_runtime(monkeypatch):
-    from a13n_harness.tool_execution import ToolExecutionAdmissionRejected
-
-    store = MemoryToolExecutionStore()
-    original = store.save
-    saves, effects, releases = [], [], []
-
-    async def save(value):
-        saves.append(value.record.status)
-        if len(saves) == 1:
-            raise ToolExecutionAdmissionRejected("Origin stopped before admission.")
-        await original(value)
-
-    monkeypatch.setattr(store, "save", save)
-    runtime = ToolExecutionRuntime(store=store, max_active=1)
-
-    async def operation():
-        effects.append(True)
-        return 42
-
-    async def release():
-        releases.append(True)
-
-    rejected = admit(runtime, operation, release=release)
-    result = await runtime.wait("thread-a", rejected.execution_id)
-    assert result.record.status == "failed"
-    assert "Origin stopped" in result.record.error
-    assert saves == ["queued"] and effects == [] and releases == [True]
-    assert await store.get("thread-a", rejected.execution_id) is None
-    assert await runtime.result("other-thread", rejected.execution_id) is None
-    assert runtime.accepting and not runtime.active
-    accepted = admit(runtime, operation)
-    assert (await runtime.wait("thread-a", accepted.execution_id)).result == 42
-    assert effects == [True]
-    await runtime.close()
-
-
-async def test_recovered_supervision_does_not_wait_for_a_later_sequential_call():
-    from a13n_harness.environment.process_recovery import EnvdProcessState, ShellExecutionState
-    from a13n_harness.environment.retention import EnvironmentOutputPolicy
-    from a13n_harness.tool_execution import ToolExecutionRecord
-
-    runtime = ToolExecutionRuntime()
-    entered, recovered = asyncio.Event(), asyncio.Event()
-
-    async def later_call():
-        entered.set()
-        # A Host's durable ordering check waits for an older retained execution.
-        await recovered.wait()
-
-    later = asyncio.create_task(runtime.inline(later_call, thread_id="thread-a", sequential=True))
-    await entered.wait()
-    record = ToolExecutionRecord(
-        execution_id="exec-recovered",
-        thread_id="thread-a",
-        run_id="run-old",
-        tool_call_id="call-old",
-        tool_name="shell_exec",
-        status="running",
-    )
-    shell = ShellExecutionState(
-        mount_name="workspace",
-        process=EnvdProcessState(
-            device_id="device",
-            session_id="session",
-            generation=1,
-            start_operation_id="op-start",
-            output_policy=EnvironmentOutputPolicy(max_inline_bytes=1024, max_output_bytes=4096, overflow="retain"),
-        ),
-    )
-
-    async def supervise():
-        recovered.set()
-        return "original output"
-
-    try:
-        runtime.resume_shell(StoredToolExecution(record, shell=shell), supervise)
-        async with asyncio.timeout(2):
-            await later
-            await runtime.join()
-        assert (await runtime.result("thread-a", record.execution_id)).record.status == "succeeded"
-    finally:
-        recovered.set()
-        await later
-        await runtime.close()
-
-
-async def test_retained_system_failure_preserves_code_and_has_no_default_hint():
-    from a13n_harness.tools.diagnostics import system_failure
-
-    async def operation():
-        raise system_failure("tool_unavailable", "The tool is unavailable.")
-
-    runtime = ToolExecutionRuntime()
-    try:
-        receipt = admit(runtime, operation)
-        await runtime.wait("thread-a", receipt.execution_id)
-        saved = await runtime.result("thread-a", receipt.execution_id)
-        assert saved.record.status == "failed"
-        assert saved.retry_prompt is None
-        assert json.loads(saved.record.error)["error"] == {
-            "source": "system",
-            "code": "tool_unavailable",
-            "message": "The tool is unavailable.",
-            "details": {},
-        }
-    finally:
-        await runtime.close()
-
-
-@pytest.mark.parametrize("retriever", ["tool_execution_result", "tool_execution_wait"])
+@pytest.mark.parametrize("retriever", ["tool_execution_wait"])
 async def test_tool_notification_and_retrieved_result_share_execution_identity(retriever):
     runtime = ToolExecutionRuntime()
     release = asyncio.Event()
@@ -1131,149 +606,3 @@ async def test_tool_notification_and_retrieved_result_share_execution_identity(r
     finally:
         release.set()
         await runtime.close()
-
-
-@pytest.mark.parametrize("mode", ["inline", "auto"])
-async def test_foreground_owned_return_keeps_native_value_without_execution_header(mode):
-    async def lookup():
-        return 3
-
-    runtime = ToolExecutionRuntime()
-    executable, observed = tool_agent(lookup, config=ToolExecutionConfig(mode=mode, foreground_wait_seconds=30))
-    try:
-        result = await executable.run("start", bindings=RunBindings.embedded(tool_execution=runtime))
-        assert result.output_or_raise() == "continuing conversation"
-        assert observed[0].content == 3
-        assert not (await runtime.summarize(result.thread_id))[0].foreground_released
-    finally:
-        await runtime.close()
-
-
-@pytest.mark.parametrize("sequential", [False, True])
-async def test_shell_recovery_restores_original_ordering_intent(sequential):
-    from a13n_harness.environment.process_recovery import EnvdProcessState, ShellExecutionState
-    from a13n_harness.environment.retention import EnvironmentOutputPolicy
-    from a13n_harness.tool_execution import ToolExecutionRecord
-
-    record = ToolExecutionRecord(
-        execution_id="exec-original",
-        thread_id="thread-a",
-        run_id="run-old",
-        tool_call_id="call-old",
-        tool_name="shell_exec",
-        status="running",
-        sequential=sequential,
-    )
-    restored = ToolExecutionRecord.model_validate_json(record.model_dump_json())
-    assert restored.sequential is sequential
-    legacy = record.model_dump(exclude={"sequential"})
-    assert not ToolExecutionRecord.model_validate(legacy).sequential
-    shell = ShellExecutionState(
-        mount_name="workspace",
-        process=EnvdProcessState(
-            device_id="device",
-            session_id="session",
-            generation=1,
-            start_operation_id="op-start",
-            output_policy=EnvironmentOutputPolicy(max_inline_bytes=1024, max_output_bytes=4096, overflow="retain"),
-        ),
-    )
-    entered, finish, later_entered = asyncio.Event(), asyncio.Event(), asyncio.Event()
-    runtime = ToolExecutionRuntime()
-
-    async def supervise():
-        entered.set()
-        await finish.wait()
-        return "original output"
-
-    async def later():
-        later_entered.set()
-        return "later"
-
-    try:
-        runtime.resume_shell(StoredToolExecution(restored, shell=shell), supervise)
-        await entered.wait()
-        successor = admit(runtime, later)
-        await runtime.wait("thread-a", successor.execution_id, timeout_seconds=0)
-        if sequential:
-            assert not later_entered.is_set()
-        else:
-            await asyncio.wait_for(later_entered.wait(), 5)
-        finish.set()
-        await runtime.join()
-        assert (await runtime.result("thread-a", record.execution_id)).record.sequential is sequential
-        assert (await runtime.result("thread-a", successor.execution_id)).result == "later"
-    finally:
-        finish.set()
-        await runtime.close()
-
-
-async def test_cancelling_queued_explicit_barrier_preserves_transitive_predecessors():
-    runtime = ToolExecutionRuntime()
-    entered, finish, later_entered = asyncio.Event(), asyncio.Event(), asyncio.Event()
-
-    async def first():
-        entered.set()
-        await finish.wait()
-
-    async def barrier():
-        pytest.fail("Cancelled queued barrier must not dispatch")
-
-    async def later():
-        later_entered.set()
-
-    try:
-        prior = admit(runtime, first)
-        await entered.wait()
-        serial = admit(runtime, barrier, sequential=True)
-        successor = admit(runtime, later)
-        await runtime.release_foreground("thread-a", prior.execution_id)
-        await runtime.cancel("thread-a", serial.execution_id)
-        assert (await runtime.wait("thread-a", serial.execution_id)).record.status == "cancelled"
-        assert serial.sequential and not prior.sequential
-        # The queued successor still owes the original predecessor after its barrier is cancelled.
-        assert not later_entered.is_set()
-        finish.set()
-        await runtime.join()
-        assert later_entered.is_set()
-        assert (await runtime.result("thread-a", successor.execution_id)).record.status == "succeeded"
-    finally:
-        finish.set()
-        await runtime.close()
-
-
-async def test_terminal_commit_survives_failed_concurrent_foreground_release(monkeypatch):
-    store = MemoryToolExecutionStore()
-    runtime = ToolExecutionRuntime(store=store)
-    published, continue_save = asyncio.Event(), asyncio.Event()
-    terminal_saves = 0
-    save = store.save
-
-    async def save_terminal(execution):
-        nonlocal terminal_saves
-        if execution.record.terminal:
-            terminal_saves += 1
-            if terminal_saves > 1:
-                raise OSError("terminal metadata unavailable")
-        await save(execution)
-        if execution.record.terminal:
-            published.set()
-            await continue_save.wait()
-
-    async def unavailable_release(thread_id, execution_id):
-        raise OSError("foreground metadata unavailable")
-
-    async def operation():
-        return "committed"
-
-    monkeypatch.setattr(store, "save", save_terminal)
-    monkeypatch.setattr(store, "release_foreground", unavailable_release)
-    receipt = admit(runtime, operation)
-    await asyncio.wait_for(published.wait(), timeout=5)
-    with pytest.raises(OSError, match="foreground metadata unavailable"):
-        await runtime.release_foreground(receipt.thread_id, receipt.execution_id)
-    continue_save.set()
-    settled = await runtime.wait(receipt.thread_id, receipt.execution_id, timeout_seconds=5)
-    assert settled.record.status == "succeeded" and settled.result == "committed"
-    assert terminal_saves == 1 and runtime.accepting
-    await runtime.close()

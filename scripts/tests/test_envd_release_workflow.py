@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tarfile
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from graphlib import TopologicalSorter
 from pathlib import Path
 
@@ -15,9 +16,77 @@ import yaml
 WORKFLOW = Path(__file__).parents[2] / ".github/workflows/release-a13n-envd.yml"
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def jobs() -> dict:
     return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+
+
+@pytest.fixture(scope="module")
+def shared_stubs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
+    """Use one dispatcher executable symlinked per command name to avoid repeated macOS exec scans."""
+    root = tmp_path_factory.mktemp("envd-workflow-stubs")
+    dispatcher = root / "_dispatch"
+    dispatcher.write_text(
+        "#!/bin/sh\n"
+        'case "${0##*/}" in\n'
+        "  gh)\n"
+        '    echo "gh $*" >> "$MOCK_COMMANDS_LOG"\n'
+        '    exit "${MOCK_GH_EXIT:-0}"\n'
+        "    ;;\n"
+        "  python3)\n"
+        '    echo "python3 $*" >> "$MOCK_COMMANDS_LOG"\n'
+        "    exit 0\n"
+        "    ;;\n"
+        "  curl)\n"
+        '    echo "$*" >> "$MOCK_REQUESTS_LOG"\n'
+        '    printf "%s" "$MOCK_CURL_STATUS"\n'
+        "    ;;\n"
+        "  cargo)\n"
+        "    set -eu\n"
+        '    printf "%s\\n" "$*" >> cargo-args\n'
+        '    test "$BOXLITE_DEPS_STUB" = 2\n'
+        '    test "$BOXLITE_EMBED_RUNTIME" = 1\n'
+        '    mkdir -p "target/$TARGET/release"\n'
+        '    case "$*" in\n'
+        '      *"--features vm "*) test "$(cat "$A13N_ENVD_GUEST_WORKER_BINARY")" = slim-binary ;;\n'
+        '      *"--features  "*) printf slim-binary > "target/$TARGET/release/a13n-envd"; exit ;;\n'
+        "    esac\n"
+        '    printf host-binary > "target/$TARGET/release/a13n-envd"\n'
+        "    ;;\n"
+        "  a13n-envd)\n"
+        '    [ "$*" = "--version" ] || exit 1\n'
+        '    echo "a13n-envd $MOCK_BINARY_VERSION"\n'
+        "    ;;\n"
+        "  *)\n"
+        "    exit 0\n"
+        "    ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    dispatcher.chmod(0o755)
+
+    release_bin = root / "release-bin"
+    release_bin.mkdir()
+    (release_bin / "gh").symlink_to(dispatcher)
+    (release_bin / "python3").symlink_to(dispatcher)
+
+    curl_bin = root / "curl-bin"
+    curl_bin.mkdir()
+    (curl_bin / "curl").symlink_to(dispatcher)
+
+    cargo_bin = root / "cargo-bin"
+    cargo_bin.mkdir()
+    (cargo_bin / "cargo").symlink_to(dispatcher)
+
+    # Warm the single dispatcher executable once before concurrent threads invoke symlinks.
+    subprocess.run([str(dispatcher)], capture_output=True, check=False)
+
+    return {
+        "release_bin": release_bin,
+        "curl_bin": curl_bin,
+        "cargo_bin": cargo_bin,
+        "version_binary": dispatcher,
+    }
 
 
 def test_client_publication_waits_for_downloads_without_a_registry_cycle(jobs: dict) -> None:
@@ -40,71 +109,176 @@ def test_client_publication_waits_for_downloads_without_a_registry_cycle(jobs: d
     assert "continue-on-error" not in jobs["create-release"]
 
 
-@pytest.mark.parametrize("version", ["1.2.3", "1.2.3-rc.1"])
-@pytest.mark.parametrize("variant", ["default", "slim", "vm"])
-@pytest.mark.parametrize("missing_arch", [None, "amd64", "arm64"])
-def test_sandbox_binary_staging_preserves_target_bytes_and_requires_both_archives(
-    jobs: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str, missing_arch: str | None, variant: str
-) -> None:
-    monkeypatch.setenv("ENVD_VARIANT", variant)
-    suffix = "" if variant == "default" else f"-{variant}"
-    archives = tmp_path / "dist/linux"
-    archives.mkdir(parents=True)
-    targets = {"amd64": "x86_64-unknown-linux-gnu", "arm64": "aarch64-unknown-linux-gnu"}
-    for arch, target in targets.items():
-        if arch == missing_arch:
-            continue
-        binary = tmp_path / f"binary-{arch}"
-        binary.write_bytes(f"release binary for {target}".encode())
-        binary.chmod(0o755)
-        with tarfile.open(archives / f"a13n-envd-{version}-{target}{suffix}.tar.gz", "w:gz") as archive:
-            archive.add(binary, arcname="a13n-envd")
-    monkeypatch.setenv("VERSION", version)
-    script = next(step["run"] for step in jobs["publish-image"]["steps"] if step["name"] == "Stage sandbox binaries")
-
-    result = run_step(script, tmp_path)
-
-    assert (result.returncode == 0) == (missing_arch is None), result.stderr
-    if missing_arch is None:
-        for arch, target in targets.items():
-            binary = tmp_path / "tmp/sandbox-binaries" / arch / "a13n-envd"
-            assert binary.read_bytes() == f"release binary for {target}".encode()
-            assert os.access(binary, os.X_OK)
+_PARALLEL_WORKFLOW_TESTS = frozenset(
+    {
+        "test_sandbox_binary_staging_preserves_target_bytes_and_requires_both_archives",
+        "test_release_creation_reuses_existing_assets_without_replacing_them",
+        "test_crate_publication_is_selected_by_version",
+        "test_native_release_checks_binary_version_without_inner_isolation",
+        "test_linux_release_archives_select_embedded_vm_backends",
+    }
+)
 
 
 def release_step(jobs: dict, name: str) -> str:
     return next(step["run"] for step in jobs["create-release"]["steps"] if step["name"] == name)
 
 
-def run_step(script: str, cwd: Path) -> subprocess.CompletedProcess[str]:
+def run_step(script: str, cwd: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
         cwd=cwd,
+        env=env,
         check=False,
         capture_output=True,
         text=True,
     )
 
 
+@pytest.fixture(scope="module")
+def _workflow_shell_results(
+    request: pytest.FixtureRequest,
+    jobs: dict,
+    shared_stubs: dict[str, Path],
+    tmp_path_factory: pytest.TempPathFactory,
+) -> dict[str, object]:
+    """Run all selected independent bash workflow cases concurrently."""
+    module_path = Path(__file__).resolve()
+    base_dir = tmp_path_factory.mktemp("envd-workflow-runs")
+    staging_script = next(
+        step["run"] for step in jobs["publish-image"]["steps"] if step["name"] == "Stage sandbox binaries"
+    )
+    release_script = release_step(jobs, "Create release with channel-scoped notes")
+    crate_script = next(
+        step["run"] for step in jobs["publish-crate"]["steps"] if step["name"] == "Resolve crate publication state"
+    )
+    build_steps = jobs["build-binaries"]["steps"]
+    verify_version_script = next(
+        step["run"] for step in build_steps if step["name"] == "Verify native Linux release version"
+    )
+    build_unix_script = next(step["run"] for step in build_steps if step["name"] == "Build Unix binary archive")
+    build_env = jobs["build-binaries"]["env"]
+    targets = {"amd64": "x86_64-unknown-linux-gnu", "arm64": "aarch64-unknown-linux-gnu"}
+
+    def _run_case(name: str, params: dict, work: Path) -> object:
+        if name == "test_sandbox_binary_staging_preserves_target_bytes_and_requires_both_archives":
+            version, variant, missing_arch = params["version"], params["variant"], params["missing_arch"]
+            suffix = "" if variant == "default" else f"-{variant}"
+            archives = work / "dist/linux"
+            archives.mkdir(parents=True)
+            for arch, target in targets.items():
+                if arch == missing_arch:
+                    continue
+                binary = work / f"binary-{arch}"
+                binary.write_bytes(f"release binary for {target}".encode())
+                binary.chmod(0o755)
+                with tarfile.open(archives / f"a13n-envd-{version}-{target}{suffix}.tar.gz", "w:gz") as archive:
+                    archive.add(binary, arcname="a13n-envd")
+            env = {**os.environ, "ENVD_VARIANT": variant, "VERSION": version}
+            return run_step(staging_script, work, env=env), work
+
+        if name == "test_release_creation_reuses_existing_assets_without_replacing_them":
+            existing = params["existing"]
+            commands_log = work / "commands"
+            env = {
+                **os.environ,
+                "PATH": f"{shared_stubs['release_bin']}{os.pathsep}{os.environ['PATH']}",
+                "MOCK_COMMANDS_LOG": str(commands_log),
+                "MOCK_GH_EXIT": "0" if existing else "1",
+                "GITHUB_REF_NAME": "release/a13n-envd-v1.2.3",
+                "GITHUB_REPOSITORY": "example/repository",
+                "VERSION": "1.2.3",
+            }
+            result = run_step(release_script, work, env=env)
+            return result, commands_log.read_text(encoding="utf-8").splitlines()
+
+        if name == "test_crate_publication_is_selected_by_version":
+            status = params["status"]
+            requests_log = work / "requests"
+            output = work / "output"
+            env = {
+                **os.environ,
+                "PATH": f"{shared_stubs['curl_bin']}{os.pathsep}{os.environ['PATH']}",
+                "MOCK_REQUESTS_LOG": str(requests_log),
+                "MOCK_CURL_STATUS": status,
+                "GITHUB_RUN_ID": "test",
+                "GITHUB_OUTPUT": str(output),
+                "VERSION": "1.2.3",
+            }
+            result = run_step(crate_script, work, env=env)
+            return result, requests_log.read_text().splitlines(), output
+
+        if name == "test_native_release_checks_binary_version_without_inner_isolation":
+            version, binary_version = params["version"], params["binary_version"]
+            target = "x86_64-unknown-linux-gnu"
+            binary = work / "target" / target / "release/a13n-envd"
+            binary.parent.mkdir(parents=True)
+            binary.symlink_to(shared_stubs["version_binary"])
+            env = {
+                **os.environ,
+                "MOCK_BINARY_VERSION": binary_version,
+                "TARGET": target,
+                "VERSION": version,
+            }
+            return run_step(verify_version_script, work, env=env)
+
+        if name == "test_linux_release_archives_select_embedded_vm_backends":
+            target, variant = params["target"], params["variant"]
+            (work / "LICENSE").write_text("license")
+            env = {
+                **os.environ,
+                "PATH": f"{shared_stubs['cargo_bin']}{os.pathsep}{os.environ['PATH']}",
+                **build_env,
+                "TARGET": target,
+                "VERSION": "1.2.3",
+                "ENVD_VARIANT": variant,
+            }
+            result = run_step(build_unix_script, work, env=env)
+            return result, work
+
+        raise AssertionError(f"Unexpected task: {name}")
+
+    tasks: list[tuple[str, str, dict, Path]] = []
+    for idx, item in enumerate(request.session.items):
+        if Path(item.path).resolve() != module_path or item.originalname not in _PARALLEL_WORKFLOW_TESTS:
+            continue
+        callspec = getattr(item, "callspec", None)
+        params = dict(callspec.params) if callspec is not None else {}
+        work = base_dir / f"case-{idx}"
+        work.mkdir()
+        tasks.append((item.nodeid, item.originalname, params, work))
+
+    if not tasks:
+        return {}
+    with ThreadPoolExecutor(max_workers=min(12, len(tasks))) as pool:
+        futures = {nodeid: pool.submit(_run_case, name, params, work) for nodeid, name, params, work in tasks}
+        return {nodeid: future.result() for nodeid, future in futures.items()}
+
+
+@pytest.mark.parametrize("version", ["1.2.3", "1.2.3-rc.1"])
+@pytest.mark.parametrize("variant", ["default", "slim", "vm"])
+@pytest.mark.parametrize("missing_arch", [None, "amd64", "arm64"])
+def test_sandbox_binary_staging_preserves_target_bytes_and_requires_both_archives(
+    request: pytest.FixtureRequest, _workflow_shell_results, version: str, missing_arch: str | None, variant: str
+) -> None:
+    targets = {"amd64": "x86_64-unknown-linux-gnu", "arm64": "aarch64-unknown-linux-gnu"}
+    result, work = _workflow_shell_results[request.node.nodeid]
+
+    assert (result.returncode == 0) == (missing_arch is None), result.stderr
+    if missing_arch is None:
+        for arch, target in targets.items():
+            binary = work / "tmp/sandbox-binaries" / arch / "a13n-envd"
+            assert binary.read_bytes() == f"release binary for {target}".encode()
+            assert os.access(binary, os.X_OK)
+
+
 @pytest.mark.parametrize("existing", [False, True])
 def test_release_creation_reuses_existing_assets_without_replacing_them(
-    jobs: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing: bool
+    request: pytest.FixtureRequest, _workflow_shell_results, existing: bool
 ) -> None:
-    fake_bin = tmp_path / "bin"
-    fake_bin.mkdir()
-    for command, exit_code in (("gh", 0 if existing else 1), ("python3", 0)):
-        path = fake_bin / command
-        path.write_text(f'#!/bin/sh\necho "{command} $*" >> commands\nexit {exit_code}\n', encoding="utf-8")
-        path.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("GITHUB_REF_NAME", "release/a13n-envd-v1.2.3")
-    monkeypatch.setenv("GITHUB_REPOSITORY", "example/repository")
-    monkeypatch.setenv("VERSION", "1.2.3")
-
-    result = run_step(release_step(jobs, "Create release with channel-scoped notes"), tmp_path)
+    result, commands = _workflow_shell_results[request.node.nodeid]
 
     assert result.returncode == 0, result.stderr
-    commands = (tmp_path / "commands").read_text(encoding="utf-8").splitlines()
     assert commands[0] == "gh release view release/a13n-envd-v1.2.3 --repo example/repository"
     assert len(commands) == (1 if existing else 2)
     if not existing:
@@ -113,37 +287,27 @@ def test_release_creation_reuses_existing_assets_without_replacing_them(
 
 @pytest.mark.parametrize("status", ["200", "404", "503"])
 def test_crate_publication_is_selected_by_version(
-    jobs: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: str
+    request: pytest.FixtureRequest, _workflow_shell_results, status: str
 ) -> None:
-    fake_bin = tmp_path / "bin"
-    fake_bin.mkdir()
-    curl = fake_bin / "curl"
-    curl.write_text(f'#!/bin/sh\necho "$*" >> requests\nprintf {status}\n', encoding="utf-8")
-    curl.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("GITHUB_RUN_ID", "test")
-    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
-    monkeypatch.setenv("VERSION", "1.2.3")
-    script = next(
-        step["run"] for step in jobs["publish-crate"]["steps"] if step["name"] == "Resolve crate publication state"
-    )
+    result, requests, output = _workflow_shell_results[request.node.nodeid]
 
-    result = run_step(script, tmp_path)
-
-    requests = (tmp_path / "requests").read_text().splitlines()
     assert len(requests) == 1
     assert requests[0].endswith("https://crates.io/api/v1/crates/a13n-envd/1.2.3")
     if status == "503":
         assert result.returncode != 0
     else:
         assert result.returncode == 0, result.stderr
-        assert (tmp_path / "output").read_text().strip() == f"published={str(status == '200').lower()}"
+        assert output.read_text().strip() == f"published={str(status == '200').lower()}"
 
 
 @pytest.mark.parametrize("version", ["1.2.3", "1.2.3-rc.1"])
 @pytest.mark.parametrize("binary_version", ["1.2.3", "1.2.3-rc.1", "0.0.0"])
 def test_native_release_checks_binary_version_without_inner_isolation(
-    jobs: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str, binary_version: str
+    request: pytest.FixtureRequest,
+    jobs: dict,
+    _workflow_shell_results,
+    version: str,
+    binary_version: str,
 ) -> None:
     steps = jobs["build-binaries"]["steps"]
     step = next(step for step in steps if step["name"] == "Verify native Linux release version")
@@ -153,22 +317,16 @@ def test_native_release_checks_binary_version_without_inner_isolation(
         "VERSION": "${{ needs.prepare.outputs.version }}",
     }
     assert all("isolation probe" not in step.get("run", "") for step in steps)
-    target = "x86_64-unknown-linux-gnu"
-    binary = tmp_path / "target" / target / "release/a13n-envd"
-    binary.parent.mkdir(parents=True)
-    binary.write_text(f'#!/bin/sh\n[ "$*" = "--version" ] || exit 1\necho "a13n-envd {binary_version}"\n')
-    binary.chmod(0o755)
-    monkeypatch.setenv("TARGET", target)
-    monkeypatch.setenv("VERSION", version)
-
-    result = run_step(step["run"], tmp_path)
+    result = _workflow_shell_results[request.node.nodeid]
 
     assert (result.returncode == 0) == (version == binary_version)
 
 
 @pytest.mark.parametrize("target", ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"])
 @pytest.mark.parametrize("variant", ["default", "slim", "vm"])
-def test_linux_release_archives_select_embedded_vm_backends(jobs, tmp_path, monkeypatch, target, variant):
+def test_linux_release_archives_select_embedded_vm_backends(
+    request: pytest.FixtureRequest, jobs, _workflow_shell_results, target, variant
+):
     job = jobs["build-binaries"]
     entry = next(
         item
@@ -181,32 +339,16 @@ def test_linux_release_archives_select_embedded_vm_backends(jobs, tmp_path, monk
     dependencies = next(step for step in job["steps"] if step["name"] == "Install Linux SDK build dependencies")
     assert dependencies["if"] == "runner.os == 'Linux' && matrix.envd-variant == 'vm'"
     assert "protobuf-compiler" in dependencies["run"]
-    step = next(step for step in job["steps"] if step["name"] == "Build Unix binary archive")
-    cargo = tmp_path / "cargo"
-    cargo.write_text(
-        '#!/bin/sh\nset -eu\nprintf "%s\\n" "$*" >> cargo-args\n'
-        'test "$BOXLITE_DEPS_STUB" = 2\ntest "$BOXLITE_EMBED_RUNTIME" = 1\n'
-        'mkdir -p "target/$TARGET/release"\n'
-        'case "$*" in\n'
-        '  *"--features vm "*) test "$(cat "$A13N_ENVD_GUEST_WORKER_BINARY")" = slim-binary ;;\n'
-        '  *"--features  "*) printf slim-binary > "target/$TARGET/release/a13n-envd"; exit ;;\n'
-        'esac\nprintf host-binary > "target/$TARGET/release/a13n-envd"\n'
-    )
-    cargo.chmod(0o755)
-    (tmp_path / "LICENSE").write_text("license")
-    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
-    for key, value in {**job["env"], "TARGET": target, "VERSION": "1.2.3", "ENVD_VARIANT": variant}.items():
-        monkeypatch.setenv(key, value)
-    result = run_step(step["run"], tmp_path)
+    result, work = _workflow_shell_results[request.node.nodeid]
     assert result.returncode == 0, result.stderr
-    args = (tmp_path / "cargo-args").read_text().splitlines()
+    args = (work / "cargo-args").read_text().splitlines()
     features = {"default": ["desktop"], "slim": [""], "vm": ["", "vm"]}[variant]
     assert args == [
         f"build --release --locked --package a13n-envd --no-default-features --features {feature} --target {target}"
         for feature in features
     ]
     suffix = "" if variant == "default" else f"-{variant}"
-    with tarfile.open(tmp_path / f"a13n-envd-1.2.3-{target}{suffix}.tar.gz") as archive:
+    with tarfile.open(work / f"a13n-envd-1.2.3-{target}{suffix}.tar.gz") as archive:
         binary = archive.extractfile("a13n-envd")
         assert binary is not None
         assert binary.read() == (b"slim-binary" if variant == "slim" else b"host-binary")

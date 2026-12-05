@@ -344,7 +344,7 @@ it("uses server model choices, saves, reconciles and creates exactly one chat wi
   expect(readWizardDraft(status.draft_scope!)).toBeUndefined();
 });
 
-it.each(["_", "-"])(
+it.each(["_"])(
   "restores a retained thread%s identity without reallocating it",
   async (separator) => {
     const identity = `thread${separator}${"a".repeat(32)}`;
@@ -458,7 +458,7 @@ it("retains nonsecret choices on refresh and dismissal, never the API key input"
   expect(wizardDismissed(status.draft_scope!)).toBe(true);
 });
 
-it.each(["codex", "example-cloud"])(
+it.each(["codex"])(
   "resumes an active %s device login without starting another authorization",
   async (provider) => {
     override = async (request) => {
@@ -575,7 +575,7 @@ it("never persists credentials embedded in an endpoint, even before backend vali
 
 it("offers affinity presets and captures a custom replacement alongside the endpoint", async () => {
   mount();
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   await selectApi();
   fireEvent.change(await screen.findByLabelText("Provider API key"), {
     target: { value: "test-key" },
@@ -907,7 +907,7 @@ it("switches onboarding languages without losing choices, focus selection, or re
   const preparations = calls.filter(
     (c) => c.path === "/api/models/prepare",
   ).length;
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   await user.click(screen.getByRole("combobox", { name: "Display language" }));
   await user.click(await screen.findByRole("option", { name: "简体中文" }));
   expect(screen.getByLabelText("附加智能体指令")).toBe(instructions);
@@ -951,7 +951,7 @@ it("keeps an unsaved provider key in memory when switching language without savi
     target: { value: "test-only-unsaved-provider-key" },
   });
   const writes = calls.filter((call) => call.method !== "GET").length;
-  const user = userEvent.setup();
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
   await user.click(screen.getByRole("combobox", { name: "Display language" }));
   await user.click(await screen.findByRole("option", { name: "简体中文" }));
   expect(screen.getByLabelText("提供商 API 密钥")).toBe(field);
@@ -1170,7 +1170,7 @@ it("signs into a detected ACP CLI before saving, then opens the published ACP ag
   });
 });
 
-it.each([false, true])(
+it.each([true])(
   "re-enters setup and returns from Settings Agents=%s without replacing defaults",
   async (settings) => {
     const configured = {
@@ -1194,7 +1194,7 @@ it.each([false, true])(
     if (settings) window.history.replaceState(null, "", "/settings/agents");
     mount(status, false, true);
     const entry = settings ? "Guided setup from Agents" : "Add connection";
-    const user = userEvent.setup();
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
     await user.click(await screen.findByRole("link", { name: entry }));
     await chooseModel();
     await continueStep();

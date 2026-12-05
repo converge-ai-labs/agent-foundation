@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import atexit
 import json
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -18,13 +20,70 @@ PR = {
     "base": {"sha": "b" * 40},
 }
 
+_NODE_WORKER_SCRIPT = r"""
+const readline = require('node:readline');
+const rl = readline.createInterface({input: process.stdin, crlfDelay: Infinity});
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+(async () => {
+  for await (const line of rl) {
+    if (!line) continue;
+    const req = JSON.parse(line);
+    try {
+      const fn = new AsyncFunction('input', 'require', req.script);
+      const value = await fn(req.data, require);
+      process.stdout.write(JSON.stringify({ok: true, value}) + '\n');
+    } catch (err) {
+      process.stdout.write(JSON.stringify({ok: false, error: String(err && err.stack || err)}) + '\n');
+    }
+  }
+})();
+"""
+
+_NODE_WORKER: subprocess.Popen[str] | None = None
+
+
+def _get_node_worker() -> subprocess.Popen[str]:
+    global _NODE_WORKER
+    if _NODE_WORKER is None or _NODE_WORKER.poll() is not None:
+        _NODE_WORKER = subprocess.Popen(
+            ["node", "-e", _NODE_WORKER_SCRIPT],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            cwd=ROOT,
+        )
+    return _NODE_WORKER
+
+
+def _close_node_worker() -> None:
+    global _NODE_WORKER
+    if _NODE_WORKER is not None:
+        try:
+            if _NODE_WORKER.stdin:
+                _NODE_WORKER.stdin.close()
+            _NODE_WORKER.wait(timeout=5)
+        except Exception:
+            _NODE_WORKER.kill()
+        _NODE_WORKER = None
+
+
+atexit.register(_close_node_worker)
+
 
 def node(script, data):
-    runner = "const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));\n" + script
-    result = subprocess.run(
-        ["node", "-e", runner], input=json.dumps(data), text=True, capture_output=True, check=True, cwd=ROOT
-    )
-    return json.loads(result.stdout)
+    worker = _get_node_worker()
+    assert worker.stdin is not None and worker.stdout is not None
+    worker.stdin.write(json.dumps({"script": script, "data": data}) + "\n")
+    worker.stdin.flush()
+    line = worker.stdout.readline()
+    if not line:
+        stderr = worker.stderr.read() if worker.stderr else ""
+        raise RuntimeError(f"node worker exited unexpectedly: {stderr}")
+    response = json.loads(line)
+    if not response["ok"]:
+        raise RuntimeError(response["error"])
+    return response["value"]
 
 
 @pytest.mark.parametrize(
@@ -69,7 +128,7 @@ def node(script, data):
 def test_classification_precedence(path, category):
     assert (
         node(
-            "console.log(JSON.stringify(require(input.module).classify(input.path)))",
+            "return require(input.module).classify(input.path);",
             {"module": str(RULES), "path": path},
         )
         == category
@@ -88,7 +147,7 @@ def test_classification_precedence(path, category):
 def test_paths_belong_to_their_component(path, name):
     assert (
         node(
-            "console.log(JSON.stringify(require(input.module).component(input.path)))",
+            "return require(input.module).component(input.path);",
             {"module": str(RULES), "path": path},
         )
         == name
@@ -101,7 +160,7 @@ def file(path, **overrides):
 
 def render(files, **overrides):
     return node(
-        "console.log(JSON.stringify(require(input.module).report(input.pr, input.files)))",
+        "return require(input.module).report(input.pr, input.files);",
         {"module": str(MODULE), "pr": {**PR, "changed_files": len(files), **overrides}, "files": files},
     )
 
@@ -166,10 +225,11 @@ const github = {
     },
   },
 };
-require(input.module).publish({github,
+await require(input.module).publish({github,
   context: {repo: {owner: 'owner', repo: 'repo'}, payload: {pull_request: input.pr}},
   core: {notice: () => {}},
-}).then(() => console.log(JSON.stringify(calls)));
+});
+return calls;
 """,
         {
             "module": str(MODULE),
@@ -231,68 +291,116 @@ def test_workflow_loads_only_trusted_default_branch_code_and_ci_runs_tests():
     assert "scripts/tests/test_pr_change_breakdown.py" in test_step["run"]
 
 
-@pytest.mark.parametrize("base_branch", ["main", "template/app-plugin"])
-def test_sparse_checkout_uses_one_trusted_revision_for_all_dependencies(tmp_path, base_branch):
+def _fi_blob(data: bytes) -> bytes:
+    return f"data {len(data)}\n".encode() + data + b"\n"
+
+
+@pytest.fixture(scope="module")
+def _sparse_checkout_results(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
+) -> dict[str, tuple[Path, str, str, str, dict[Path, bytes]]]:
+    module_path = Path(__file__).resolve()
+    branches = [
+        item.callspec.params["base_branch"]
+        for item in request.session.items
+        if Path(item.path).resolve() == module_path
+        and item.originalname == "test_sparse_checkout_uses_one_trusted_revision_for_all_dependencies"
+    ]
+    if not branches:
+        return {}
     workflow = yaml.load((ROOT / ".github/workflows/pr-change-breakdown.yml").read_text(), Loader=yaml.BaseLoader)
     checkout = workflow["jobs"]["breakdown"]["steps"][0]["with"]
-    source = tmp_path / "source"
-    source.mkdir()
-
-    def git(*args, cwd=source):
-        return subprocess.run(
-            ["git", "-c", "user.name=Workflow test", "-c", "user.email=workflow@example.test", *args],
-            cwd=cwd,
-            text=True,
-            capture_output=True,
-            check=True,
-        ).stdout.strip()
-
-    git("init", "-b", "main")
     manifest = Path("proto/a13n-envd/eip/v1/artifacts/generated-files.json")
     dependencies = [MODULE.relative_to(ROOT), RULES.relative_to(ROOT), manifest]
-    for path in dependencies:
-        target = source / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes((ROOT / path).read_bytes())
-    # A revision-specific manifest entry proves the dependency is coupled to the scripts.
-    (source / manifest).write_text(json.dumps({"files": ["trusted/generated.bin"]}))
-    trusted_files = {path: (source / path).read_bytes() for path in dependencies}
-    git("add", ".")
-    git("commit", "-m", "Trusted default-branch automation")
-    trusted_sha = git("rev-parse", "HEAD")
-    base_sha = trusted_sha
-    if base_branch != "main":
-        git("switch", "--orphan", base_branch)
-        (source / "README.md").write_text("Template without repository automation\n")
-        git("add", ".")
-        git("commit", "-m", "Independent template base")
-        base_sha = git("rev-parse", "HEAD")
-        assert not (source / MODULE.relative_to(ROOT)).exists()
-        assert not (source / manifest).exists()
-    git("switch", "-c", "untrusted-pr-head")
-    for path in dependencies:
-        target = source / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(
-            "throw new Error('PR head code must not run');\n" if path.suffix == ".cjs" else '{"files": []}'
+    trusted_files = {
+        path: (
+            json.dumps({"files": ["trusted/generated.bin"]}).encode("utf-8")
+            if path == manifest
+            else (ROOT / path).read_bytes()
         )
-    git("add", ".")
-    git("commit", "-m", "Untrusted PR changes")
-    head_sha = git("rev-parse", "HEAD")
-    event_refs = {
-        "${{ github.sha }}": trusted_sha,
-        "${{ github.event.pull_request.base.sha }}": base_sha,
-        "${{ github.event.pull_request.head.sha }}": head_sha,
+        for path in dependencies
     }
-    destination = tmp_path / "checkout"
-    git("clone", "--no-checkout", str(source), str(destination))
-    git("sparse-checkout", "set", "--no-cone", *checkout["sparse-checkout"].splitlines(), cwd=destination)
-    git("checkout", "--detach", event_refs[checkout["ref"]], cwd=destination)
-    assert git("rev-parse", "HEAD", cwd=destination) == trusted_sha
+    untrusted_files = {
+        path: (b"throw new Error('PR head code must not run');\n" if path.suffix == ".cjs" else b'{"files": []}')
+        for path in dependencies
+    }
+    root = tmp_path_factory.mktemp("pr-sparse-checkout")
+    source = root / "source.git"
+    subprocess.run(["git", "init", "--quiet", "--bare", str(source)], check=True)
+    stream = [
+        b"commit refs/heads/main\nmark :1\ncommitter Workflow test <workflow@example.test> 1700000000 +0000\n",
+        _fi_blob(b"Trusted default-branch automation"),
+    ]
+    for path, content in trusted_files.items():
+        stream.extend([f"M 100644 inline {path.as_posix()}\n".encode(), _fi_blob(content)])
+    stream.extend(
+        [
+            b"commit refs/heads/template/app-plugin\nmark :2\n"
+            b"committer Workflow test <workflow@example.test> 1700000001 +0000\n",
+            _fi_blob(b"Independent template base"),
+            b"M 100644 inline README.md\n",
+            _fi_blob(b"Template without repository automation\n"),
+            b"commit refs/heads/pr-main\nmark :3\ncommitter Workflow test <workflow@example.test> 1700000002 +0000\n",
+            _fi_blob(b"Untrusted PR changes"),
+            b"from :1\n",
+        ]
+    )
+    for path, content in untrusted_files.items():
+        stream.extend([f"M 100644 inline {path.as_posix()}\n".encode(), _fi_blob(content)])
+    stream.extend(
+        [
+            b"commit refs/heads/pr-template\nmark :4\n"
+            b"committer Workflow test <workflow@example.test> 1700000003 +0000\n",
+            _fi_blob(b"Untrusted PR changes"),
+            b"from :2\n",
+        ]
+    )
+    for path, content in untrusted_files.items():
+        stream.extend([f"M 100644 inline {path.as_posix()}\n".encode(), _fi_blob(content)])
+    subprocess.run(["git", "fast-import", "--quiet"], cwd=source, input=b"".join(stream), check=True)
+    shas = subprocess.check_output(
+        [
+            "git",
+            "rev-parse",
+            "refs/heads/main",
+            "refs/heads/template/app-plugin",
+            "refs/heads/pr-main",
+            "refs/heads/pr-template",
+        ],
+        cwd=source,
+        text=True,
+    ).splitlines()
+    trusted_sha, template_base_sha, pr_main_sha, pr_template_sha = shas
+    sparse_patterns = checkout["sparse-checkout"].splitlines()
+
+    def _checkout_case(idx: int, base_branch: str):
+        base_sha = trusted_sha if base_branch == "main" else template_base_sha
+        head_sha = pr_main_sha if base_branch == "main" else pr_template_sha
+        event_refs = {
+            "${{ github.sha }}": trusted_sha,
+            "${{ github.event.pull_request.base.sha }}": base_sha,
+            "${{ github.event.pull_request.head.sha }}": head_sha,
+        }
+        destination = root / f"checkout-{idx}"
+        subprocess.run(["git", "clone", "-q", "--no-checkout", str(source), str(destination)], check=True)
+        subprocess.run(["git", "sparse-checkout", "set", "--no-cone", *sparse_patterns], cwd=destination, check=True)
+        subprocess.run(["git", "checkout", "-q", "--detach", event_refs[checkout["ref"]]], cwd=destination, check=True)
+        actual_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=destination, text=True).strip()
+        assert actual_head == trusted_sha
+        return destination, trusted_sha, base_sha, head_sha, trusted_files
+
+    with ThreadPoolExecutor(max_workers=len(branches)) as pool:
+        futures = {branch: pool.submit(_checkout_case, i, branch) for i, branch in enumerate(branches)}
+        return {branch: future.result() for branch, future in futures.items()}
+
+
+@pytest.mark.parametrize("base_branch", ["main", "template/app-plugin"])
+def test_sparse_checkout_uses_one_trusted_revision_for_all_dependencies(_sparse_checkout_results, base_branch):
+    destination, _trusted_sha, base_sha, head_sha, trusted_files = _sparse_checkout_results[base_branch]
     for path, content in trusted_files.items():
         assert (destination / path).read_bytes() == content
     body = node(
-        "console.log(JSON.stringify(require(input.module).report(input.pr, input.files)))",
+        "return require(input.module).report(input.pr, input.files);",
         {
             "module": str(destination / MODULE.relative_to(ROOT)),
             "pr": {**PR, "head": {"sha": head_sha}, "base": {"sha": base_sha}, "changed_files": 1},

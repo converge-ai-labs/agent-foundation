@@ -81,14 +81,13 @@ def test_revisions_match_metadata_and_rules(empty_database: Database, database: 
     assert len(migrated) >= len(OSS.rules())
 
 
-def test_revisions_downgrade_to_an_empty_schema_and_upgrade_again(empty_database: Database) -> None:
-    upgrade(empty_database, OSS)
-    with migration_connection(empty_database, OSS) as config:
+def test_revisions_downgrade_to_an_empty_schema_and_upgrade_again(database: Database) -> None:
+    with migration_connection(database, OSS) as config:
         command.downgrade(config, "base")
     # Only Alembic's own version table survives.
-    assert rows(empty_database, OBJECTS) == [("relation", "alembic_version")]
-    upgrade(empty_database, OSS)
-    check(empty_database, OSS)
+    assert rows(database, OBJECTS) == [("relation", "alembic_version")]
+    upgrade(database, OSS)
+    check(database, OSS)
 
 
 @pytest.mark.anyio
@@ -110,9 +109,8 @@ async def test_environment_downgrade_preserves_instance_policy(service):
     assert current.json()["idle_policy"] == {"stop_after_seconds": 1800, "delete_after_seconds": None}
 
 
-def test_run_usage_index_retries_after_invalid_concurrent_build(empty_database: Database) -> None:
-    upgrade(empty_database, OSS)
-    with migration_connection(empty_database, OSS) as config:
+def test_run_usage_index_retries_after_invalid_concurrent_build(database: Database) -> None:
+    with migration_connection(database, OSS) as config:
         command.downgrade(config, "48a66dd56558")
         # The build committed but the process stopped before stamping the revision.
         command.stamp(config, "a9a9c6399e27")
@@ -121,74 +119,76 @@ def test_run_usage_index_retries_after_invalid_concurrent_build(empty_database: 
             text("UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'ix_runs_workspace_started'::regclass")
         )
         connection.commit()
-    upgrade(empty_database, OSS)
-    check(empty_database, OSS)
+    upgrade(database, OSS)
+    check(database, OSS)
     assert rows(
-        empty_database, "SELECT indisvalid::text FROM pg_index WHERE indexrelid = 'ix_runs_workspace_started'::regclass"
+        database, "SELECT indisvalid::text FROM pg_index WHERE indexrelid = 'ix_runs_workspace_started'::regclass"
     ) == [("true",)]
 
 
-def test_child_message_upgrade_retries_after_conflicting_lock(empty_database: Database) -> None:
+def test_child_message_upgrade_retries_after_conflicting_lock(database: Database) -> None:
+    fast = database.model_copy(update={"migration_lock_timeout": 1})
     previous = "9d1cfd9c1a34"
-    with migration_connection(empty_database, OSS) as config:
-        command.upgrade(config, previous)
-    before = rows(empty_database, RULES)
-    engine = create_engine(empty_database.url.get_secret_value())
+    with migration_connection(fast, OSS) as config:
+        command.downgrade(config, previous)
+    before = rows(fast, RULES)
+    engine = create_engine(fast.url.get_secret_value())
     try:
         with engine.begin() as writer:
             writer.execute(text("LOCK TABLE runs IN ROW EXCLUSIVE MODE"))
             with pytest.raises(DBAPIError) as busy:
-                upgrade(empty_database, OSS)
+                upgrade(fast, OSS)
             assert getattr(busy.value.orig, "sqlstate", None) == "55P03"
-            assert rows(empty_database, "SELECT version_num FROM alembic_version") == [(previous,)]
-            assert rows(empty_database, RULES) == before
+            assert rows(fast, "SELECT version_num FROM alembic_version") == [(previous,)]
+            assert rows(fast, RULES) == before
     finally:
         engine.dispose()
-    upgrade(empty_database, OSS)
-    assert rows(empty_database, "SELECT version_num FROM alembic_version") == [(head,) for head in heads(OSS)]
-    check(empty_database, OSS)
+    upgrade(fast, OSS)
+    assert rows(fast, "SELECT version_num FROM alembic_version") == [(head,) for head in heads(OSS)]
+    check(fast, OSS)
 
 
-def test_external_execution_upgrade_retries_after_conflicting_lock(empty_database: Database) -> None:
+def test_external_execution_upgrade_retries_after_conflicting_lock(database: Database) -> None:
+    fast = database.model_copy(update={"migration_lock_timeout": 1})
     previous = "7b456cc87182"
-    with migration_connection(empty_database, OSS) as config:
-        command.upgrade(config, previous)
+    with migration_connection(fast, OSS) as config:
+        command.downgrade(config, previous)
     columns = (
         "SELECT column_name, is_nullable FROM information_schema.columns "
         "WHERE table_name = 'tool_executions' AND column_name IN "
         "('external', 'lease_expires_at', 'lease_token_hash', 'worker_id') ORDER BY column_name"
     )
     worker_columns = ["lease_expires_at", "lease_token_hash", "worker_id"]
-    engine = create_engine(empty_database.url.get_secret_value())
+    engine = create_engine(fast.url.get_secret_value())
     try:
         with engine.begin() as writer:
             writer.execute(text("LOCK TABLE tool_executions IN ROW EXCLUSIVE MODE"))
             with pytest.raises(DBAPIError) as busy:
-                upgrade(empty_database, OSS)
+                upgrade(fast, OSS)
             assert getattr(busy.value.orig, "sqlstate", None) == "55P03"
-            assert rows(empty_database, "SELECT version_num FROM alembic_version") == [(previous,)]
-            assert rows(empty_database, columns) == [(name, "NO") for name in worker_columns]
+            assert rows(fast, "SELECT version_num FROM alembic_version") == [(previous,)]
+            assert rows(fast, columns) == [(name, "NO") for name in worker_columns]
     finally:
         engine.dispose()
-    upgrade(empty_database, OSS)
-    assert rows(empty_database, columns) == [(name, "YES") for name in ["external", *worker_columns]]
+    upgrade(fast, OSS)
+    assert rows(fast, columns) == [(name, "YES") for name in ["external", *worker_columns]]
     assert rows(
-        empty_database,
+        fast,
         "SELECT convalidated FROM pg_constraint WHERE conname = 'ck_tool_executions_authority'",
     ) == [(False,)]
-    assert rows(empty_database, "SELECT version_num FROM alembic_version") == [(head,) for head in heads(OSS)]
-    check(empty_database, OSS)
+    assert rows(fast, "SELECT version_num FROM alembic_version") == [(head,) for head in heads(OSS)]
+    check(fast, OSS)
 
 
-def test_run_usage_index_build_allows_run_writers(empty_database: Database) -> None:
-    with migration_connection(empty_database, OSS) as config:
-        command.upgrade(config, "a9a9c6399e27")
-    engine = create_engine(empty_database.url.get_secret_value())
+def test_run_usage_index_build_allows_run_writers(database: Database) -> None:
+    with migration_connection(database, OSS) as config:
+        command.downgrade(config, "a9a9c6399e27")
+    engine = create_engine(database.url.get_secret_value())
     try:
         with ThreadPoolExecutor(max_workers=1) as pool, engine.connect() as writer:
             transaction = writer.begin()
             writer.execute(text("LOCK TABLE runs IN ROW EXCLUSIVE MODE"))
-            future = pool.submit(upgrade, empty_database, OSS)
+            future = pool.submit(upgrade, database, OSS)
             try:
                 with engine.connect() as probe:
                     deadline = time.monotonic() + 10
@@ -214,7 +214,7 @@ def test_run_usage_index_build_allows_run_writers(empty_database: Database) -> N
             future.result(timeout=10)
     finally:
         engine.dispose()
-    check(empty_database, OSS)
+    check(database, OSS)
 
 
 @pytest.mark.anyio

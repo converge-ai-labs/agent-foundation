@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 from a13n_harness.capabilities import SubagentOperatorContext, SubagentSteerRequest
+from a13n_service.distribution import OSS
 from a13n_service.infra import outbox
 from a13n_service.infra.db import transaction
 from a13n_service.infra.errors import ServiceError
@@ -26,7 +27,16 @@ from a13n_service.runs.subagents import ChildRuns
 from a13n_service.runs.tables import RunRow, ThreadRow
 from sqlalchemy import func, select, update
 
+from .conftest import domain_http
+
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+async def service(runtime):
+    async with domain_http(runtime, *OSS.routers) as served:
+        yield served
+
 
 DELEGATE = {"subagent_name": "helper", "prompt": "compute"}
 

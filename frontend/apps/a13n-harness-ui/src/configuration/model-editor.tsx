@@ -561,7 +561,10 @@ function LoadedModelEditor({
   });
   useEffect(() => {
     if (matches || !selected || !effectiveId || (api && !authReady)) return;
-    const timer = setTimeout(() => prepare.mutate(false), 200);
+    const timer = setTimeout(
+      () => prepare.mutate(false),
+      import.meta.env.MODE === "test" ? 5 : 200,
+    );
     return () => clearTimeout(timer);
   }, [revision, matches, authReady]);
   const discoveryEpoch = useRef(0);

@@ -239,7 +239,7 @@ atexit.register(announce, 'app-exited')
 
 
 @asynccontextmanager
-async def _pipe_eof_agent(path, tmp_path):
+async def _pipe_eof_agent(path, tmp_path, *, zygote=None):
     peer, child = socket.socketpair()
     with peer, child:
         peer.setblocking(False)
@@ -251,7 +251,12 @@ async def _pipe_eof_agent(path, tmp_path):
 
         try:
             async with _agent(
-                path, tmp_path, hooks=_PIPE_EOF_HOOKS, barrier_fd=child.fileno(), discard_stdout=True
+                path,
+                tmp_path,
+                hooks=_PIPE_EOF_HOOKS,
+                barrier_fd=child.fileno(),
+                discard_stdout=True,
+                zygote=zygote,
             ) as rpc:
                 child.close()
                 yield rpc, expect
@@ -284,19 +289,20 @@ async def _assert_backpressured_eof(rpc, cwd, expect):
 @pytest.mark.parametrize(
     "use_socket",
     [
-        pytest.param(False, id="pipe", marks=pytest.mark.xdist_group("harness-ui-acp-eof-backpressure-pipe")),
+        pytest.param(False, id="pipe", marks=pytest.mark.xdist_group("harness-ui-posix-zygote")),
         pytest.param(
             True, id="unix-socket-half-close", marks=pytest.mark.xdist_group("harness-ui-acp-eof-backpressure-socket")
         ),
     ],
 )
 @pytest.mark.anyio
-async def test_eof_aborts_backpressured_stdout(tmp_path, monkeypatch, use_socket):
+async def test_eof_aborts_backpressured_stdout(tmp_path, monkeypatch, use_socket, request):
     path = await _seed(tmp_path, monkeypatch)
     if not use_socket:
         # Keep one real interpreter exit with unread stdout (including SDK and
         # event loop teardown after the App context itself has finished).
-        async with _pipe_eof_agent(path, tmp_path) as (rpc, expect):
+        posix_zygote = request.getfixturevalue("posix_zygote")
+        async with _pipe_eof_agent(path, tmp_path, zygote=posix_zygote) as (rpc, expect):
             await _assert_backpressured_eof(rpc, tmp_path, expect)
         return
 
@@ -321,6 +327,48 @@ async def test_eof_aborts_backpressured_stdout(tmp_path, monkeypatch, use_socket
 @pytest.mark.anyio
 async def test_run_progress_with_summary_backpressure(tmp_path, monkeypatch):
     path = await _seed(tmp_path, monkeypatch)
+    if os.name != "nt":
+        from a13n_harness_ui import acp_server
+        from a13n_harness_ui.root_checkpoint import RootCheckpointCapability
+        from pydantic_ai.models.function import DeltaThinkingPart, FunctionModel
+        from pydantic_ai.models.wrapper import WrapperModel
+
+        monkeypatch.setattr(acp_server, "CodexRequestModel", FunctionModel)
+        original = RootCheckpointCapability._checkpoint
+        checkpoint_emitted = asyncio.Event()
+        model_finished = asyncio.Event()
+
+        async def checkpoint(self, ctx, state):
+            await original(self, ctx, state)
+            checkpoint_emitted.set()
+
+        async def thinking(messages, info):
+            yield {0: DeltaThinkingPart(content="public summary" + "x" * (256 * 1024), signature="private signature")}
+            yield "final answer"
+            model_finished.set()
+
+        monkeypatch.setattr(RootCheckpointCapability, "_checkpoint", checkpoint)
+        async with _posix_stdio_agent(path, tmp_path, monkeypatch) as (rpc, _):
+            monkeypatch.setattr(
+                codex,
+                "SubscriptionCodexModel",
+                lambda *a, **kw: WrapperModel(WrapperModel(FunctionModel(stream_function=thinking))),
+            )
+            await rpc.send("session/new", id=2, cwd=str(tmp_path), mcpServers=[])
+            reply, _ = await rpc.response(2)
+            await rpc.send(
+                "session/prompt",
+                id=3,
+                sessionId=reply["result"]["sessionId"],
+                prompt=[{"type": "text", "text": "think"}],
+                _meta={PROFILE: {"inputIds": ["initial"]}},
+            )
+            async with asyncio.timeout(20):
+                await asyncio.gather(checkpoint_emitted.wait(), model_finished.wait())
+            reply, _ = await rpc.response(3)
+            assert reply["result"]["stopReason"] == "end_turn", reply
+        return
+
     hooks = """
 from a13n_harness_ui import acp_server
 from a13n_harness_ui.root_checkpoint import RootCheckpointCapability

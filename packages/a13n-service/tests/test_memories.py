@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from a13n_harness.providers.memory import Changes, FullResync, MemoryStoreError, Origin
+from a13n_service.distribution import OSS
 from a13n_service.infra.audit import AuditEventRow
 from a13n_service.infra.db import short_session
 from a13n_service.infra.errors import ServiceError
@@ -17,7 +18,16 @@ from a13n_service.resources.memories.tables import MemoryFileRevisionRow, Memory
 from a13n_service.tenancy.authorize import BUILT_IN_ROLES, Grant, Principal
 from sqlalchemy import event, select
 
+from .conftest import domain_http
+
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+async def service(runtime):
+    async with domain_http(runtime, *OSS.routers) as served:
+        yield served
+
 
 RUN = Origin(run_id="run_0123456789abcdef0123456789", principal_id=None, tool_call_id="call-1")
 

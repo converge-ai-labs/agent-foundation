@@ -1,17 +1,24 @@
 from __future__ import annotations
 
+import contextlib
+import functools
+import importlib.util
+import io
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
 REPOSITORY_ROOT = Path(__file__).parents[2]
-PREPARER = REPOSITORY_ROOT / "scripts" / "prepare-release-version.py"
-CHECKER = REPOSITORY_ROOT / "scripts" / "check-release-version.py"
+SCRIPTS_DIR = REPOSITORY_ROOT / "scripts"
+PREPARER = SCRIPTS_DIR / "prepare-release-version.py"
+CHECKER = SCRIPTS_DIR / "check-release-version.py"
 RELEASE_FILES = (
     Path("pyproject.toml"),
     Path("release-dependencies.toml"),
@@ -26,6 +33,56 @@ RELEASE_FILES = (
     Path("Cargo.lock"),
     Path("crates/a13n-envd/Cargo.toml"),
 )
+
+
+_WORKSPACE_UV_PACKAGES = frozenset(
+    {
+        "a13n-harness",
+        "a13n-stream-protocol",
+        "a13n-harness-ui",
+        "a13n-logging",
+        "a13n-service",
+        "a13n-workspace",
+        "a13n-envd-client",
+    }
+)
+_WORKSPACE_CARGO_PACKAGES = frozenset({"a13n-envd"})
+
+
+def _prune_lockfile(text: str, keep_names: frozenset[str]) -> bytes:
+    """Keep the header, every workspace [[package]] block, and one external block from the real lockfile."""
+    blocks = re.split(r"(?m)(?=^\[\[package\]\]$)", text)
+    kept = [blocks[0]]
+    external_kept = False
+    for block in blocks[1:]:
+        match = re.search(r'^name\s*=\s*"([^"]+)"', block, re.MULTILINE)
+        name = match.group(1) if match else ""
+        if name in keep_names:
+            kept.append(block)
+        elif not external_kept:
+            kept.append(block)
+            external_kept = True
+    return "".join(kept).encode("utf-8")
+
+
+@functools.cache
+def _release_file_bytes(*, full_locks: bool = False) -> dict[Path, bytes]:
+    data = {relative_path: (REPOSITORY_ROOT / relative_path).read_bytes() for relative_path in RELEASE_FILES}
+    if not full_locks:
+        data[Path("uv.lock")] = _prune_lockfile(data[Path("uv.lock")].decode("utf-8"), _WORKSPACE_UV_PACKAGES)
+        data[Path("Cargo.lock")] = _prune_lockfile(data[Path("Cargo.lock")].decode("utf-8"), _WORKSPACE_CARGO_PACKAGES)
+    return data
+
+
+@functools.cache
+def _load_script_module(script: Path):
+    if str(SCRIPTS_DIR) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS_DIR))
+    spec = importlib.util.spec_from_file_location(f"_test_{script.stem.replace('-', '_')}", script)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 @pytest.mark.parametrize(
@@ -50,11 +107,11 @@ def test_pydantic_ai_dependencies_pin_the_reviewed_minor_line(manifest: str) -> 
     assert re.fullmatch(r"pydantic-ai(?:-slim)?(?:\[[^\]]+\])?==2\.76\.\*", requirements[0])
 
 
-def copy_release_files(destination: Path) -> None:
-    for relative_path in RELEASE_FILES:
+def copy_release_files(destination: Path, *, full_locks: bool = False) -> None:
+    for relative_path, data in _release_file_bytes(full_locks=full_locks).items():
         target = destination / relative_path
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(REPOSITORY_ROOT / relative_path, target)
+        target.write_bytes(data)
 
 
 def _replace_release_dependency(root: Path, component: str, dependency: str, constraint: str) -> None:
@@ -93,12 +150,33 @@ def run_script(
     component: str,
     version: str,
 ) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
+    module = _load_script_module(script)
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    previous_cwd = os.getcwd()
+    previous_argv = sys.argv
+    returncode = 0
+    try:
+        os.chdir(root)
+        sys.argv = [str(script), component, version]
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            module.main()
+    except SystemExit as exc:
+        if isinstance(exc.code, int):
+            returncode = exc.code
+        elif exc.code is None:
+            returncode = 0
+        else:
+            stderr.write(f"{exc.code}\n")
+            returncode = 1
+    finally:
+        sys.argv = previous_argv
+        os.chdir(previous_cwd)
+    return subprocess.CompletedProcess(
         [sys.executable, str(script), component, version],
-        cwd=root,
-        check=False,
-        capture_output=True,
-        text=True,
+        returncode,
+        stdout.getvalue(),
+        stderr.getvalue(),
     )
 
 
@@ -462,35 +540,63 @@ def test_range_order_is_normalized_without_changing_policy(tmp_path: Path) -> No
     assert '"a13n-envd-client>=0.8.5,<0.9.0"' in path.read_text()
 
 
-@pytest.mark.parametrize("version", ["9.8.7", "9.8.7-rc.2"])
-def test_prepared_ui_release_exports_locked_provider_dependencies(tmp_path: Path, version: str) -> None:
-    copy_release_files(tmp_path)
-    result = run_script(PREPARER, tmp_path, "a13n-harness-ui", version)
-    assert result.returncode == 0, result.stderr
-    before = snapshot(tmp_path)
+@pytest.fixture(scope="module")
+def _ui_export_results(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
+) -> dict[str, tuple[subprocess.CompletedProcess[str], dict[Path, bytes], dict[Path, bytes]]]:
+    module_path = Path(__file__).resolve()
+    versions = [
+        item.callspec.params["version"]
+        for item in request.session.items
+        if Path(item.path).resolve() == module_path
+        and item.originalname == "test_prepared_ui_release_exports_locked_provider_dependencies"
+    ]
+    if not versions:
+        return {}
+    base = tmp_path_factory.mktemp("ui-export")
+    prepared_dirs: list[tuple[str, Path, dict[Path, bytes]]] = []
+    for version in versions:
+        work = base / version
+        work.mkdir()
+        copy_release_files(work, full_locks=True)
+        result = run_script(PREPARER, work, "a13n-harness-ui", version)
+        assert result.returncode == 0, result.stderr
+        prepared_dirs.append((version, work, snapshot(work)))
 
-    exported = subprocess.run(
-        [
-            "uv",
-            "export",
-            "--locked",
-            "--offline",
-            "--package",
-            "a13n-harness-ui",
-            "--no-dev",
-            "--no-emit-workspace",
-            "--no-hashes",
-            "--no-header",
-            "--no-annotate",
-        ],
-        cwd=tmp_path,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+    def _run_export(work: Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                "uv",
+                "export",
+                "--locked",
+                "--offline",
+                "--package",
+                "a13n-harness-ui",
+                "--no-dev",
+                "--no-emit-workspace",
+                "--no-hashes",
+                "--no-header",
+                "--no-annotate",
+            ],
+            cwd=work,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
+    with ThreadPoolExecutor(max_workers=len(prepared_dirs)) as pool:
+        futures = {version: (pool.submit(_run_export, work), work, before) for version, work, before in prepared_dirs}
+        return {
+            version: (future.result(), before, snapshot(work)) for version, (future, work, before) in futures.items()
+        }
+
+
+@pytest.mark.parametrize("version", ["9.8.7", "9.8.7-rc.2"])
+def test_prepared_ui_release_exports_locked_provider_dependencies(_ui_export_results, version: str) -> None:
+    exported, before, after = _ui_export_results[version]
 
     assert exported.returncode == 0, exported.stderr
-    assert snapshot(tmp_path) == before
+    assert after == before
     for package in ("docker", "e2b", "modal"):
         assert re.search(rf"^{package}==", exported.stdout, re.MULTILINE)
 
@@ -549,96 +655,220 @@ def test_release_dependencies_rejects_unexpected_tables_and_keys() -> None:
         parse_release_dependencies(base.replace('a13n-logging = ">=0.2.0,<0.3.0"\n', "", 1))
 
 
-def _init_pin_repo(tmp_path: Path, *, with_initial_file: bool = True) -> Path:
-    repo = tmp_path / "repo"
-    repo.mkdir()
+def _replace_dep_text(text: str, component: str, dependency: str, constraint: str) -> str:
+    lines = text.splitlines(keepends=True)
+    active_table: str | None = None
+    replacements = 0
+    pattern = re.compile(rf'^({re.escape(dependency)}\s*=\s*")[^"]*(".*?)(\r?\n)?$')
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            active_table = stripped[1:-1]
+            continue
+        if active_table != component:
+            continue
+        match = pattern.fullmatch(line)
+        if match is not None:
+            lines[index] = f"{match.group(1)}{constraint}{match.group(2)}{match.group(3) or ''}"
+            replacements += 1
+    assert replacements == 1
+    return "".join(lines)
 
-    def git(*args: str) -> None:
-        subprocess.run(
-            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
-            cwd=repo,
-            check=True,
-            capture_output=True,
-            text=True,
+
+def _fi_data(text: str) -> str:
+    encoded = text.encode("utf-8")
+    return f"data {len(encoded)}\n{text}\n"
+
+
+_PIN_CONSUMER_CASES: list[tuple[dict[str, str], tuple[str, ...]]] = [
+    ({}, ()),
+    ({"a13n-harness-ui": "==0.43.2"}, ("a13n-harness-ui",)),
+    ({"a13n-service": "==0.44.0"}, ("a13n-service",)),
+    ({"a13n-harness-ui": "==1.0.0", "a13n-service": "==1.0.0"}, ("a13n-harness-ui", "a13n-service")),
+    ({"a13n-harness-ui": "==0.44.0rc1", "a13n-service": "==0.44.0rc1"}, ("a13n-harness-ui", "a13n-service")),
+]
+
+
+@pytest.fixture(scope="module")
+def _pin_repos(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict[str, str]]:
+    """Build all harness-pin consumer push & merge topologies in one git fast-import."""
+    root = tmp_path_factory.mktemp("pin-repos")
+    subprocess.run(["git", "init", "--quiet", "--initial-branch=main"], cwd=root, check=True)
+    raw_deps = (REPOSITORY_ROOT / "release-dependencies.toml").read_text(encoding="utf-8")
+    base_deps = raw_deps
+    for consumer in ("a13n-harness-ui", "a13n-service"):
+        for dep in ("a13n-harness", "a13n-stream-protocol"):
+            base_deps = _replace_dep_text(base_deps, consumer, dep, "==0.43.1")
+
+    stream = [
+        "commit refs/heads/base\n",
+        "mark :1\n",
+        "committer Test <test@example.com> 1700000000 +0000\n",
+        _fi_data("base"),
+        "M 100644 inline README.md\n",
+        _fi_data("base\n"),
+        "M 100644 inline release-dependencies.toml\n",
+        _fi_data(base_deps),
+    ]
+    mark = 2
+    ref_names = ["refs/heads/base"]
+    for idx, (edits, _expected) in enumerate(_PIN_CONSUMER_CASES):
+        edited = base_deps
+        for consumer, pin in edits.items():
+            for dep in ("a13n-harness", "a13n-stream-protocol"):
+                edited = _replace_dep_text(edited, consumer, dep, pin)
+        if not edits:
+            edited = _replace_dep_text(edited, "a13n-harness", "a13n-envd-client", ">=0.8.99,<0.9.0")
+        bump_mark = mark
+        merge_mark = mark + 1
+        mark += 2
+        bump_ref = f"refs/heads/bump-{idx}"
+        merge_ref = f"refs/heads/merge-{idx}"
+        stream.extend(
+            [
+                f"commit {bump_ref}\n",
+                f"mark :{bump_mark}\n",
+                f"committer Test <test@example.com> {1700000000 + bump_mark} +0000\n",
+                _fi_data("update release dependencies"),
+                "from :1\n",
+                "M 100644 inline release-dependencies.toml\n",
+                _fi_data(edited),
+                f"commit {merge_ref}\n",
+                f"mark :{merge_mark}\n",
+                f"committer Test <test@example.com> {1700000000 + merge_mark} +0000\n",
+                _fi_data("merge bump"),
+                "from :1\n",
+                f"merge :{bump_mark}\n",
+                "M 100644 inline release-dependencies.toml\n",
+                _fi_data(edited),
+            ]
         )
+        ref_names.extend([bump_ref, merge_ref])
 
-    git("init", "-b", "main")
-    (repo / "README.md").write_text("base\n", encoding="utf-8")
-    if with_initial_file:
-        shutil.copy2(REPOSITORY_ROOT / "release-dependencies.toml", repo / "release-dependencies.toml")
-        select_harness_pin(repo, "a13n-harness-ui", "==0.43.1")
-        select_harness_pin(repo, "a13n-service", "==0.43.1")
-    git("add", ".")
-    git("commit", "-m", "base")
-    return repo
+    # Initial-file, unrelated-change, and mismatched-pin chain.
+    mismatched_deps = _replace_dep_text(raw_deps, "a13n-service", "a13n-harness", "==9.9.9")
+    stream.extend(
+        [
+            "commit refs/heads/init-base\n",
+            f"mark :{mark}\n",
+            f"committer Test <test@example.com> {1700000000 + mark} +0000\n",
+            _fi_data("base"),
+            "M 100644 inline README.md\n",
+            _fi_data("base\n"),
+            "commit refs/heads/init-added\n",
+            f"mark :{mark + 1}\n",
+            f"committer Test <test@example.com> {1700000001 + mark} +0000\n",
+            _fi_data("add release-dependencies.toml"),
+            f"from :{mark}\n",
+            "M 100644 inline release-dependencies.toml\n",
+            _fi_data(raw_deps),
+            "commit refs/heads/init-unrelated\n",
+            f"mark :{mark + 2}\n",
+            f"committer Test <test@example.com> {1700000002 + mark} +0000\n",
+            _fi_data("unrelated"),
+            f"from :{mark + 1}\n",
+            "M 100644 inline README.md\n",
+            _fi_data("unrelated\n"),
+            "commit refs/heads/init-mismatch\n",
+            f"mark :{mark + 3}\n",
+            f"committer Test <test@example.com> {1700000003 + mark} +0000\n",
+            _fi_data("mismatched pin"),
+            f"from :{mark + 2}\n",
+            "M 100644 inline release-dependencies.toml\n",
+            _fi_data(mismatched_deps),
+        ]
+    )
+    ref_names.extend(
+        ["refs/heads/init-base", "refs/heads/init-added", "refs/heads/init-unrelated", "refs/heads/init-mismatch"]
+    )
+    subprocess.run(["git", "fast-import", "--quiet"], cwd=root, input="".join(stream), text=True, check=True)
+    shas = subprocess.check_output(["git", "rev-parse", *ref_names], cwd=root, text=True).splitlines()
+    return root, dict(zip(ref_names, shas, strict=True))
 
 
-def _git_output(repo: Path, *args: str) -> str:
-    return subprocess.check_output(
-        ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
-        cwd=repo,
-        text=True,
-    ).strip()
+@pytest.fixture(scope="module")
+def _pin_consumer_results(
+    request: pytest.FixtureRequest,
+    tmp_path_factory: pytest.TempPathFactory,
+    _pin_repos: tuple[Path, dict[str, str]],
+) -> dict[str, object]:
+    """Evaluate all selected harness-pin git diff cases concurrently in isolated lightweight copies."""
+    from scripts.release_version import ReleaseVersionError, changed_harness_pin_consumers
+
+    module_path = Path(__file__).resolve()
+    template_repo, refs = _pin_repos
+    work_root = tmp_path_factory.mktemp("pin-consumer-runs")
+
+    def _run_case(name: str, params: dict, work: Path) -> object:
+        repo = work / "repo"
+        shutil.copytree(template_repo, repo)
+        if name == "test_changed_harness_pin_consumers_supports_patch_minor_major_and_rc":
+            edits = params["edits"]
+            idx = next(i for i, (case_edits, _) in enumerate(_PIN_CONSUMER_CASES) if case_edits == edits)
+            base_sha = refs["refs/heads/base"]
+            (repo / ".git/HEAD").write_text(f"ref: refs/heads/bump-{idx}\n", encoding="utf-8")
+            push_res = changed_harness_pin_consumers(repo, event_name="push", before_push=base_sha)
+            dispatch_res = changed_harness_pin_consumers(repo, event_name="workflow_dispatch")
+            (repo / ".git/HEAD").write_text(f"ref: refs/heads/merge-{idx}\n", encoding="utf-8")
+            pr_res = changed_harness_pin_consumers(repo, event_name="pull_request")
+            return push_res, dispatch_res, pr_res
+        if name == "test_changed_harness_pin_consumers_handles_initial_file_and_invalid_pins":
+            (repo / ".git/HEAD").write_text("ref: refs/heads/init-added\n", encoding="utf-8")
+            added = changed_harness_pin_consumers(repo, event_name="push", before_push=refs["refs/heads/init-base"])
+            (repo / ".git/HEAD").write_text("ref: refs/heads/init-unrelated\n", encoding="utf-8")
+            unrelated = changed_harness_pin_consumers(
+                repo, event_name="push", before_push=refs["refs/heads/init-added"]
+            )
+            (repo / ".git/HEAD").write_text("ref: refs/heads/init-mismatch\n", encoding="utf-8")
+            err: Exception | None = None
+            try:
+                changed_harness_pin_consumers(repo, event_name="push", before_push=refs["refs/heads/init-unrelated"])
+            except ReleaseVersionError as exc:
+                err = exc
+            return added, unrelated, err
+        raise AssertionError(f"Unexpected task: {name}")
+
+    target_names = {
+        "test_changed_harness_pin_consumers_supports_patch_minor_major_and_rc",
+        "test_changed_harness_pin_consumers_handles_initial_file_and_invalid_pins",
+    }
+    tasks: list[tuple[str, str, dict, Path]] = []
+    for idx, item in enumerate(request.session.items):
+        if Path(item.path).resolve() != module_path or item.originalname not in target_names:
+            continue
+        callspec = getattr(item, "callspec", None)
+        params = dict(callspec.params) if callspec is not None else {}
+        work = work_root / f"case-{idx}"
+        work.mkdir()
+        tasks.append((item.nodeid, item.originalname, params, work))
+    if not tasks:
+        return {}
+    with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+        futures = {nodeid: pool.submit(_run_case, name, params, work) for nodeid, name, params, work in tasks}
+        return {nodeid: future.result() for nodeid, future in futures.items()}
 
 
-@pytest.mark.parametrize(
-    ("edits", "expected"),
-    [
-        ({}, ()),
-        ({"a13n-harness-ui": "==0.43.2"}, ("a13n-harness-ui",)),
-        ({"a13n-service": "==0.44.0"}, ("a13n-service",)),
-        ({"a13n-harness-ui": "==1.0.0", "a13n-service": "==1.0.0"}, ("a13n-harness-ui", "a13n-service")),
-        ({"a13n-harness-ui": "==0.44.0rc1", "a13n-service": "==0.44.0rc1"}, ("a13n-harness-ui", "a13n-service")),
-    ],
-)
+@pytest.mark.parametrize(("edits", "expected"), _PIN_CONSUMER_CASES)
 def test_changed_harness_pin_consumers_supports_patch_minor_major_and_rc(
-    tmp_path: Path,
+    request: pytest.FixtureRequest,
+    _pin_consumer_results: dict[str, object],
     edits: dict[str, str],
     expected: tuple[str, ...],
 ) -> None:
-    from scripts.release_version import changed_harness_pin_consumers
-
-    repo = _init_pin_repo(tmp_path)
-    base_sha = _git_output(repo, "rev-parse", "HEAD")
-    _git_output(repo, "checkout", "-b", "bump")
-    for consumer, pin in edits.items():
-        select_harness_pin(repo, consumer, pin)
-    if not edits:
-        _replace_release_dependency(repo, "a13n-harness", "a13n-envd-client", ">=0.8.99,<0.9.0")
-    _git_output(repo, "add", ".")
-    _git_output(repo, "commit", "-m", "update release dependencies")
-
-    assert changed_harness_pin_consumers(repo, event_name="push", before_push=base_sha) == expected
-    assert changed_harness_pin_consumers(repo, event_name="workflow_dispatch") == ()
-
-    _git_output(repo, "checkout", "main")
-    _git_output(repo, "merge", "--no-ff", "bump", "-m", "merge bump")
-    assert changed_harness_pin_consumers(repo, event_name="pull_request") == expected
+    push_res, dispatch_res, pr_res = _pin_consumer_results[request.node.nodeid]  # type: ignore[misc]
+    assert push_res == expected
+    assert dispatch_res == ()
+    assert pr_res == expected
 
 
-def test_changed_harness_pin_consumers_handles_initial_file_and_invalid_pins(tmp_path: Path) -> None:
-    from scripts.release_version import ReleaseVersionError, changed_harness_pin_consumers
+def test_changed_harness_pin_consumers_handles_initial_file_and_invalid_pins(
+    request: pytest.FixtureRequest,
+    _pin_consumer_results: dict[str, object],
+) -> None:
+    from scripts.release_version import ReleaseVersionError
 
-    repo = _init_pin_repo(tmp_path, with_initial_file=False)
-    base_sha = _git_output(repo, "rev-parse", "HEAD")
-    shutil.copy2(REPOSITORY_ROOT / "release-dependencies.toml", repo / "release-dependencies.toml")
-    _git_output(repo, "add", ".")
-    _git_output(repo, "commit", "-m", "add release-dependencies.toml")
-
-    assert changed_harness_pin_consumers(repo, event_name="push", before_push=base_sha) == (
-        "a13n-harness-ui",
-        "a13n-service",
-    )
-
-    second_base = _git_output(repo, "rev-parse", "HEAD")
-    (repo / "README.md").write_text("unrelated\n", encoding="utf-8")
-    _git_output(repo, "add", ".")
-    _git_output(repo, "commit", "-m", "unrelated")
-    assert changed_harness_pin_consumers(repo, event_name="push", before_push=second_base) == ()
-
-    third_base = _git_output(repo, "rev-parse", "HEAD")
-    _replace_release_dependency(repo, "a13n-service", "a13n-harness", "==9.9.9")
-    _git_output(repo, "add", ".")
-    _git_output(repo, "commit", "-m", "mismatched pin")
-    with pytest.raises(ReleaseVersionError, match="same requirement"):
-        changed_harness_pin_consumers(repo, event_name="push", before_push=third_base)
+    added, unrelated, err = _pin_consumer_results[request.node.nodeid]  # type: ignore[misc]
+    assert added == ("a13n-harness-ui", "a13n-service")
+    assert unrelated == ()
+    assert isinstance(err, ReleaseVersionError)
+    assert "same requirement" in str(err)

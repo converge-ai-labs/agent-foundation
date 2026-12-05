@@ -23,12 +23,11 @@ URI = "ui://counter/app.html"
 MIME = "text/html;profile=mcp-app"
 
 
-@pytest.mark.parametrize("lost_boundary", [False, True])
 async def test_app_ready_waits_for_commit_and_opens_before_run_ends(
-    service, scripted_model, runs_kit, listen, monkeypatch, lost_boundary
+    service, scripted_model, runs_kit, listen, monkeypatch
 ):
     from a13n_service.runs import checkpoints
-    from a13n_service.runs.stream import ThreadStream
+    from a13n_service.runs.stream import SessionHub, ThreadStream
 
     commit_entered, allow_commit, finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
     commit = checkpoints.commit
@@ -41,8 +40,6 @@ async def test_app_ready_waits_for_commit_and_opens_before_run_ends(
         return result
 
     monkeypatch.setattr(checkpoints, "commit", held_commit)
-    if lost_boundary:
-        monkeypatch.setattr(ThreadStream, "boundary", lambda *args, **kwargs: None)
     server = FastMCP("Ready App")
 
     @server.tool(meta={"ui": {"resourceUri": URI}})
@@ -53,7 +50,7 @@ async def test_app_ready_waits_for_commit_and_opens_before_run_ends(
     def resource() -> str:
         return "<p>Ready</p>"
 
-    async with serve(server.http_app(path="/mcp")) as mcp_url:
+    async with serve(server.http_app(path="/mcp")) as mcp_url, listen(service.app) as base:
         connection = await create(service, {"config": {"url": mcp_url + "/mcp"}})
         agent = await runs_kit.create_agent(
             service,
@@ -61,51 +58,55 @@ async def test_app_ready_waits_for_commit_and_opens_before_run_ends(
             connection_tools=[{"connection_id": connection["id"]}],
             toolsets={"files": {"enabled": False}, "shell": {"enabled": False}},
         )
-        scripted_model.call("show_ready", {}, call_id="call_ready")
-        scripted_model.say("Finished", gate=finish)
-        submitted = await runs_kit.start_thread(service, agent, "Show the App")
-        run_id = submitted["run"]["id"]
         headers = await runs_kit.bearer(service)
-        async with listen(service.app) as base:
-            url = f"{base}{service.api}/sessions/{submitted['thread']['session_id']}/stream"
-            async with runs_kit.frames(url, headers) as stream:
-                await runs_kit.until(stream, lambda frame: frame[0] == "items")
-                task = await runs_kit.attempt(service)
-                try:
-                    observed = await runs_kit.until(
-                        stream,
-                        lambda frame: frame[0] == "delta" and frame[2]["event"].get("name") == "a13n.mcp_apps",
-                    )
-                    assert not any(frame[0] == "app_ready" for frame in observed)
-                    reference = observed[-1][2]["event"]["value"]["event"]["apps"][0]
-                    path = f"{service.api}/runs/{run_id}/apps/{reference['app_id']}/open"
-                    async with asyncio.timeout(10):
-                        await commit_entered.wait()
-                    assert (await service.client.post(path)).status_code == 404
-                    # A database refresh while the write is uncommitted cannot announce readiness either.
-                    from a13n_service.runs.stream import SessionHub
-
-                    assert not (await SessionHub(service.runtime).base(run_id, 1)).apps
-                    allow_commit.set()
-                    ready = await runs_kit.until(stream, lambda frame: frame[0] == "app_ready")
-                    assert ready[-1][2] == {
-                        "thread_id": submitted["thread"]["id"],
-                        "run_id": run_id,
-                        "apps": [reference],
-                    }
-                    assert (await service.client.post(path)).status_code == 200
-                    assert not task.done(), "Readiness must not wait for Run completion"
-                    async with runs_kit.frames(url, headers) as reconnected:
-                        replay = await runs_kit.until(reconnected, lambda frame: frame[0] == "app_ready")
-                        assert replay[-1][2] == ready[-1][2]
-                    finish.set()
-                    await runs_kit.until(stream, lambda frame: frame[0] == "items" and frame[2]["complete"])
-                    event, _, final_ready = await anext(stream)
-                    assert event == "app_ready" and final_ready == ready[-1][2]
-                finally:
-                    allow_commit.set()
-                    finish.set()
-                    await task
+        for lost_boundary in (False, True):
+            commit_entered.clear()
+            allow_commit.clear()
+            finish.clear()
+            with monkeypatch.context() as patch:
+                if lost_boundary:
+                    patch.setattr(ThreadStream, "boundary", lambda *args, **kwargs: None)
+                scripted_model.call("show_ready", {}, call_id="call_ready")
+                scripted_model.say("Finished", gate=finish)
+                submitted = await runs_kit.start_thread(service, agent, "Show the App")
+                run_id = submitted["run"]["id"]
+                url = f"{base}{service.api}/sessions/{submitted['thread']['session_id']}/stream"
+                async with runs_kit.frames(url, headers) as stream:
+                    await runs_kit.until(stream, lambda frame: frame[0] == "items")
+                    task = await runs_kit.attempt(service)
+                    try:
+                        observed = await runs_kit.until(
+                            stream,
+                            lambda frame: frame[0] == "delta" and frame[2]["event"].get("name") == "a13n.mcp_apps",
+                        )
+                        assert not any(frame[0] == "app_ready" for frame in observed)
+                        reference = observed[-1][2]["event"]["value"]["event"]["apps"][0]
+                        path = f"{service.api}/runs/{run_id}/apps/{reference['app_id']}/open"
+                        async with asyncio.timeout(10):
+                            await commit_entered.wait()
+                        assert (await service.client.post(path)).status_code == 404
+                        # A database refresh while the write is uncommitted cannot announce readiness either.
+                        assert not (await SessionHub(service.runtime).base(run_id, 1)).apps
+                        allow_commit.set()
+                        ready = await runs_kit.until(stream, lambda frame: frame[0] == "app_ready")
+                        assert ready[-1][2] == {
+                            "thread_id": submitted["thread"]["id"],
+                            "run_id": run_id,
+                            "apps": [reference],
+                        }
+                        assert (await service.client.post(path)).status_code == 200
+                        assert not task.done(), "Readiness must not wait for Run completion"
+                        async with runs_kit.frames(url, headers) as reconnected:
+                            replay = await runs_kit.until(reconnected, lambda frame: frame[0] == "app_ready")
+                            assert replay[-1][2] == ready[-1][2]
+                        finish.set()
+                        await runs_kit.until(stream, lambda frame: frame[0] == "items" and frame[2]["complete"])
+                        event, _, final_ready = await anext(stream)
+                        assert event == "app_ready" and final_ready == ready[-1][2]
+                    finally:
+                        allow_commit.set()
+                        finish.set()
+                        await task
 
 
 @pytest.mark.parametrize("app_run", ["paged", "save_failed"], indirect=True)
@@ -127,8 +128,83 @@ async def test_saved_app_readiness_uses_committed_references(service, app_run, m
     assert [app.model_dump(mode="json") for app in base.apps] == expected
 
 
+_APP_COUNTER_STATE: SimpleNamespace | None = None
+_APP_COUNTER_SERVER: tuple[object, str] | None = None
+
+
+async def _ensure_app_counter_mcp() -> str:
+    global _APP_COUNTER_SERVER
+    if _APP_COUNTER_SERVER is not None:
+        return _APP_COUNTER_SERVER[1]
+    server = FastMCP("App counter")
+
+    @server.tool(meta={"ui": {"resourceUri": URI}})
+    def show_counter(label: str) -> ToolResult:
+        state = _APP_COUNTER_STATE
+        assert state is not None
+        state.calls.show += 1
+        return ToolResult(
+            content=[TextContent(type="text", text=label)],
+            structured_content={"count": 0},
+            meta={"private_app_value": "original-private-value"},
+            is_error=state.is_error,
+        )
+
+    @server.tool(meta={"ui": {"visibility": ["app"]}})
+    async def increment() -> ToolResult:
+        state = _APP_COUNTER_STATE
+        assert state is not None
+        state.calls.increment += 1
+        if state.calls.blocked is not None:
+            state.calls.blocked.set()
+            await asyncio.Future()
+        return ToolResult(
+            content="incremented",
+            structured_content={"count": state.calls.increment},
+            meta={"action": True},
+            is_error=state.calls.failed,
+        )
+
+    @server.tool(meta={"ui": {"visibility": ["model"]}})
+    def hidden() -> str:
+        raise AssertionError("A model-only tool must never be called by the App")
+
+    @server.tool(meta={"ui": {"visibility": ["app"]}})
+    def reset() -> str:
+        raise AssertionError("An approval-only tool must never be called by the App")
+
+    @server.resource(URI, mime_type=MIME, meta={"ui": {"csp": {"connectDomains": ["https://app.test"]}}})
+    def resource() -> str:
+        state = _APP_COUNTER_STATE
+        assert state is not None
+        state.calls.resource += 1
+        return state.calls.html
+
+    cm = serve(server.http_app(path="/mcp"))
+    url = await cm.__aenter__()
+    _APP_COUNTER_SERVER = (cm, url)
+    return url
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _close_app_counter_mcp():
+    yield
+    global _APP_COUNTER_SERVER
+    entry = _APP_COUNTER_SERVER
+    _APP_COUNTER_SERVER = None
+    if entry is not None:
+        from . import conftest as _conftest
+
+        cm, _ = entry
+        loop = _conftest._SESSION_LOOP
+        if loop is not None and not loop.is_closed():
+            loop.run_until_complete(cm.__aexit__(None, None, None))
+
+
 @pytest.fixture
 async def app_run(service, scripted_model, runs_kit, request, monkeypatch):
+    global _APP_COUNTER_STATE
+    mcp_url = await _ensure_app_counter_mcp()
     mode = getattr(request, "param", False)
     if mode == "save_failed":
         save_item = Contents.item
@@ -142,47 +218,10 @@ async def app_run(service, scripted_model, runs_kit, request, monkeypatch):
             return await save_item(self, item, save)
 
         monkeypatch.setattr(Contents, "item", failed_original)
-    server = FastMCP("App counter")
     calls = SimpleNamespace(show=0, increment=0, resource=0, html="<p>First version</p>", blocked=None, failed=False)
-
-    @server.tool(meta={"ui": {"resourceUri": URI}})
-    def show_counter(label: str) -> ToolResult:
-        calls.show += 1
-        return ToolResult(
-            content=[TextContent(type="text", text=label)],
-            structured_content={"count": 0},
-            meta={"private_app_value": "original-private-value"},
-            is_error=mode is True,
-        )
-
-    @server.tool(meta={"ui": {"visibility": ["app"]}})
-    async def increment() -> ToolResult:
-        calls.increment += 1
-        if calls.blocked is not None:
-            calls.blocked.set()
-            await asyncio.Future()
-        return ToolResult(
-            content="incremented",
-            structured_content={"count": calls.increment},
-            meta={"action": True},
-            is_error=calls.failed,
-        )
-
-    @server.tool(meta={"ui": {"visibility": ["model"]}})
-    def hidden() -> str:
-        raise AssertionError("A model-only tool must never be called by the App")
-
-    @server.tool(meta={"ui": {"visibility": ["app"]}})
-    def reset() -> str:
-        raise AssertionError("An approval-only tool must never be called by the App")
-
-    @server.resource(URI, mime_type=MIME, meta={"ui": {"csp": {"connectDomains": ["https://app.test"]}}})
-    def resource() -> str:
-        calls.resource += 1
-        return calls.html
-
-    async with serve(server.http_app(path="/mcp")) as url:
-        connection = await create(service, {"config": {"url": url + "/mcp"}})
+    _APP_COUNTER_STATE = SimpleNamespace(calls=calls, is_error=mode is True)
+    try:
+        connection = await create(service, {"config": {"url": mcp_url + "/mcp"}})
         agent = await runs_kit.create_agent(
             service,
             scripted_model,
@@ -219,6 +258,8 @@ async def app_run(service, scripted_model, runs_kit, request, monkeypatch):
             paged=mode == "paged",
             save_failed=mode == "save_failed",
         )
+    finally:
+        _APP_COUNTER_STATE = None
 
 
 async def test_worker_saves_original_and_control_reopens_fresh_html_without_replaying(

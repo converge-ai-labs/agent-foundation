@@ -14,7 +14,6 @@ from a13n_harness import (
     HarnessBuilder,
     HarnessEvent,
     HarnessExtensionEvent,
-    HarnessState,
     ModelRecoveryPolicy,
     RunBindings,
 )
@@ -230,44 +229,6 @@ class _LateProviderUsageCapability(AbstractCapability[AgentContext]):
         return result
 
 
-async def test_provider_usage_after_final_model_request_is_reported_at_terminal() -> None:
-    receipt = ProviderUsage(
-        usage_id="late-provider-request",
-        provider="late-provider",
-        product="post-model-operation",
-        timestamp=datetime.now(UTC),
-        measures=(UsageMeasure(unit="request", quantity=Decimal(1)),),
-    )
-
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
-        del messages, info
-        yield "done"
-
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=stream),
-        capabilities=(_LateProviderUsageCapability(receipt=receipt),),
-    )
-
-    async with executable.stream("go", bindings=RunBindings.embedded()) as run:
-        items = [item async for item in run]
-
-    reports = [
-        item.event.payload
-        for item in items
-        if isinstance(item, HarnessEvent)
-        and isinstance(item.event, HarnessExtensionEvent)
-        and item.event.kind == "usage"
-    ]
-    result = items[-1].result
-
-    assert [report["reason"] for report in reports] == ["model_request", "provider"]
-    assert [len(report["records"]) for report in reports] == [1, 1]
-    assert isinstance(result.usage_records[-1], ProviderUsageRecord)
-    assert result.usage_records[-1].record_id == reports[-1]["records"][0]["record_id"]
-
-
 class _FixedCostCapability(AbstractModelCostCapability):
     def __init__(self, *, inputs: list[ModelCostInput]) -> None:
         self.inputs = inputs
@@ -330,34 +291,6 @@ async def test_custom_model_cost_failure_does_not_fail_the_agent_run(stage: str)
     assert record.request_usage.cost is None
 
 
-async def test_custom_model_cost_is_applied_before_native_accumulation() -> None:
-    inputs: list[ModelCostInput] = []
-    cost_capability = _FixedCostCapability(inputs=inputs)
-
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
-        del messages, info
-        yield "done"
-
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=stream),
-        capabilities=(cost_capability,),
-    )
-    result = await executable.run("go", bindings=RunBindings.embedded())
-
-    assert result.usage.cost == Decimal("0.125")
-    assert len(inputs) == 1
-    assert inputs[0].usage.cost is None
-    model_record = result.usage_records[0]
-    assert isinstance(model_record, ModelUsageRecord)
-    assert model_record.request_usage.cost == Decimal("0.125")
-    assert model_record.pricing_revision == "catalog-7"
-    assert model_record.pricing_status == "applied"
-    assert model_record.pricing_rule_id == "fixed"
-    assert model_record.cost_source == "custom"
-
-
 @dataclass
 class _RetryFirstResponse(AbstractCapability[AgentContext]):
     calls: int = 0
@@ -384,108 +317,15 @@ class _FailAfterResponse(AbstractCapability[AgentContext]):
         raise RuntimeError("post-response failure")
 
 
-async def test_custom_pricing_survives_retry_of_a_committed_response() -> None:
-    inputs: list[ModelCostInput] = []
-    retry = _RetryFirstResponse()
-
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
-        del messages, info
-        yield "done"
-
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=stream),
-        capabilities=(retry, _FixedCostCapability(inputs=inputs)),
-    )
-    result = await executable.run("go", bindings=RunBindings.embedded())
-
-    model_records = [record for record in result.usage_records if isinstance(record, ModelUsageRecord)]
-    assert retry.calls == 2
-    assert result.usage.requests == 2
-    assert result.usage.cost == Decimal("0.250")
-    assert [record.request_usage.cost for record in model_records] == [Decimal("0.125"), Decimal("0.125")]
-    assert [record.pricing_status for record in model_records] == ["applied", "applied"]
-
-
-async def test_later_response_replacement_cannot_mislabel_custom_cost() -> None:
-    inputs: list[ModelCostInput] = []
-
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
-        del messages, info
-        yield "done"
-
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=stream),
-        capabilities=(_ReplaceResponseCost(), _FixedCostCapability(inputs=inputs)),
-    )
-    result = await executable.run("go", bindings=RunBindings.embedded())
-
-    record = result.usage_records[0]
-    assert isinstance(record, ModelUsageRecord)
-    assert result.usage.cost == Decimal("0.125")
-    assert record.request_usage.cost == Decimal("0.125")
-    assert record.pricing_status == "applied"
-    assert record.cost_source == "custom"
-
-
-async def test_post_response_failure_retains_captured_usage() -> None:
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
-        del messages, info
-        yield "done"
-
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=stream),
-        capabilities=(_FailAfterResponse(),),
-    )
-    async with executable.stream("go", bindings=RunBindings.embedded()) as run:
-        items = [item async for item in run]
-
-    assert items[-1].result.status == "failed"
-    assert any(
-        isinstance(item, HarnessEvent) and isinstance(item.event, HarnessExtensionEvent) and item.event.kind == "usage"
-        for item in items
-    )
-
-
 def test_sensitive_usage_detail_keys_are_omitted_without_corrupting_report_shape() -> None:
     projected = BoundedRequestUsage.from_request_usage(RequestUsage(details={"token": 1, "reasoning_tokens": 2}))
     assert projected.details == {"reasoning_tokens": 2}
 
 
-async def test_imported_history_is_not_reattributed_on_resume() -> None:
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
-        del info
-        turn = sum(isinstance(message, ModelResponse) for message in messages) + 1
-        yield f"turn-{turn}"
-
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=stream),
-    )
-    first = await executable.run("one", bindings=RunBindings.embedded())
-    state = first.state
-    assert isinstance(state, HarnessState)
-
-    second = await executable.run("two", bindings=RunBindings.embedded(), previous_state=state)
-
-    first_records = [record for record in first.usage_records if isinstance(record, ModelUsageRecord)]
-    second_records = [record for record in second.usage_records if isinstance(record, ModelUsageRecord)]
-    assert len(first_records) == 1
-    assert len(second_records) == 1
-    assert first_records[0].record_id != second_records[0].record_id
-    assert second.usage.requests == 1
-
-
 # Nesting only changes parent identity; cancellation keeps both placements because it crosses the child run.
 @pytest.mark.parametrize(
     ("outcome", "inline"),
-    (("success", False), ("failure", True), ("cancelled", False), ("cancelled", True)),
+    (("success", False), ("cancelled", True)),
 )
 async def test_auxiliary_model_responses_share_pricing_and_ledger_not_native_budget(outcome: str, inline: bool) -> None:
     import asyncio

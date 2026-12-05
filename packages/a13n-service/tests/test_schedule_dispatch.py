@@ -6,6 +6,7 @@ from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import pytest
+from a13n_service.distribution import OSS
 from a13n_service.infra.db import now, short_session, transaction
 from a13n_service.infra.errors import ServiceError, conflict, rate_limited
 from a13n_service.runs.schedules import dispatch, queries
@@ -14,7 +15,15 @@ from a13n_service.runs.tables import InboxEntryRow, RunRow, ThreadRow
 from a13n_service.tenancy.tables import PrincipalRow
 from sqlalchemy import event, func, select
 
+from .conftest import domain_http
+
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+async def service(runtime):
+    async with domain_http(runtime, *OSS.routers) as served:
+        yield served
 
 
 async def schedule_for(service, scripted_model, runs_kit, *, user_questions=False):  # type: ignore[no-untyped-def]
@@ -152,8 +161,7 @@ async def test_entry_rejected_by_accept_stays_submitted(service, scripted_model,
 
 
 @pytest.mark.parametrize("fixed", [False, True])
-@pytest.mark.parametrize("code", ["unavailable", "rate_limited", "request_timeout"])
-async def test_retry_rolls_back_candidates_and_honors_backoff(service, scripted_model, runs_kit, fixed, code) -> None:  # type: ignore[no-untyped-def]
+async def test_retry_rolls_back_candidates_and_honors_backoff(service, scripted_model, runs_kit, fixed) -> None:  # type: ignore[no-untyped-def]
     schedule, _ = await schedule_for(service, scripted_model, runs_kit)
     if fixed:
         changed = await service.client.patch(
@@ -164,25 +172,30 @@ async def test_retry_rolls_back_candidates_and_honors_backoff(service, scripted_
         assert changed.status_code == 200, changed.text
         schedule = changed.json()
     item = await trigger(service, schedule, runs_kit)
-    admission = AsyncMock()
-    admission.accept.side_effect = ServiceError(code, "Private input must not be retained", {"retry_after_seconds": 60})
-    runtime = replace(service.runtime, admission=admission)
-    await dispatch.process(runtime, schedule["id"])
-    async with short_session(service.runtime.storage) as session:
-        stored = await session.get_one(OccurrenceRow, item["id"])
-        assert stored.status == "pending" and stored.dispatch_attempts == 1 and stored.last_error == code
-        assert stored.next_attempt_at > await now(session) + timedelta(seconds=50)
-        assert await session.scalar(select(func.count()).select_from(ThreadRow)) == int(fixed)
-        assert await session.scalar(select(func.count()).select_from(InboxEntryRow)) == 0
-    await dispatch.process(runtime, schedule["id"])
-    assert admission.accept.await_count == 1
-    async with transaction(service.runtime.storage) as session:
-        stored = await session.get_one(OccurrenceRow, item["id"])
-        stored.next_attempt_at = await now(session)
+    for attempt_number, code in enumerate(("unavailable", "rate_limited", "request_timeout"), start=1):
+        admission = AsyncMock()
+        admission.accept.side_effect = ServiceError(
+            code, "Private input must not be retained", {"retry_after_seconds": 60}
+        )
+        runtime = replace(service.runtime, admission=admission)
+        await dispatch.process(runtime, schedule["id"])
+        async with short_session(service.runtime.storage) as session:
+            stored = await session.get_one(OccurrenceRow, item["id"])
+            assert (
+                stored.status == "pending" and stored.dispatch_attempts == attempt_number and stored.last_error == code
+            )
+            assert stored.next_attempt_at > await now(session) + timedelta(seconds=50)
+            assert await session.scalar(select(func.count()).select_from(ThreadRow)) == int(fixed)
+            assert await session.scalar(select(func.count()).select_from(InboxEntryRow)) == 0
+        await dispatch.process(runtime, schedule["id"])
+        assert admission.accept.await_count == 1
+        async with transaction(service.runtime.storage) as session:
+            stored = await session.get_one(OccurrenceRow, item["id"])
+            stored.next_attempt_at = await now(session)
     await dispatch.process(service.runtime, schedule["id"])
     async with short_session(service.runtime.storage) as session:
         stored = await session.get_one(OccurrenceRow, item["id"])
-        assert stored.status == "submitted" and stored.dispatch_attempts == 2
+        assert stored.status == "submitted" and stored.dispatch_attempts == 4
         assert await session.scalar(select(func.count()).select_from(ThreadRow)) == 1
 
 
@@ -617,9 +630,17 @@ async def test_expired_intent_is_finished_even_during_backoff(service, scripted_
         assert stored.next_attempt_at is None
 
 
-@pytest.mark.parametrize(
-    "error, reason, last_error",
-    [
+@pytest.mark.parametrize("boundary", ["prepare_thread", "has_unfinished"])
+async def test_rejected_or_broken_submission_fails_once_without_pausing(
+    service, scripted_model, runs_kit, monkeypatch, boundary
+):
+    schedule, _ = await schedule_for(service, scripted_model, runs_kit)
+    enabled = await service.client.post(
+        f"{service.api}/schedules/{schedule['id']}/enable", json={}, headers=runs_kit.if_match(schedule)
+    )
+    assert enabled.status_code == 200, enabled.text
+    schedule = enabled.json()
+    cases = [
         (RuntimeError("private input"), "internal_error", "internal"),
         (ServiceError("internal", "private input"), "internal_error", "internal"),
         (ServiceError("invalid_argument", "private input"), "submission_rejected", "invalid_argument"),
@@ -628,31 +649,23 @@ async def test_expired_intent_is_finished_even_during_backoff(service, scripted_
             "submission_rejected",
             "conflict:initial_run_not_accepted",
         ),
-    ],
-)
-@pytest.mark.parametrize("boundary", ["prepare_thread", "has_unfinished"])
-async def test_rejected_or_broken_submission_fails_once_without_pausing(
-    service, scripted_model, runs_kit, monkeypatch, error, reason, last_error, boundary
-):
-    schedule, _ = await schedule_for(service, scripted_model, runs_kit)
-    enabled = await service.client.post(
-        f"{service.api}/schedules/{schedule['id']}/enable", json={}, headers=runs_kit.if_match(schedule)
-    )
-    assert enabled.status_code == 200, enabled.text
-    schedule = enabled.json()
-    item = await trigger(service, schedule, runs_kit)
-    prepare = AsyncMock(side_effect=error)
-    monkeypatch.setattr(dispatch if boundary == "prepare_thread" else queries, boundary, prepare)
-    await dispatch.process(service.runtime, schedule["id"])
-    await dispatch.process(service.runtime, schedule["id"])
-    assert prepare.await_count == 1
-    async with short_session(service.runtime.storage) as session:
-        row = await session.get_one(ScheduleRow, schedule["id"])
-        stored = await session.get_one(OccurrenceRow, item["id"])
-        assert row.state == "enabled" and row.pause_reason is None
-        assert stored.status == "failed" and stored.reason == reason and stored.last_error == last_error
-        assert stored.next_attempt_at is None and stored.dispatch_attempts == 1
-        assert await session.scalar(select(func.count()).select_from(InboxEntryRow)) == 0
+    ]
+    for index, (error, reason, last_error) in enumerate(cases):
+        item = await trigger(service, schedule, runs_kit, key=f"manual-{index}")
+        prepare = AsyncMock(side_effect=error)
+        with monkeypatch.context() as patch:
+            patch.setattr(dispatch if boundary == "prepare_thread" else queries, boundary, prepare)
+            await dispatch.process(service.runtime, schedule["id"])
+            await dispatch.process(service.runtime, schedule["id"])
+        assert prepare.await_count == 1
+        async with short_session(service.runtime.storage) as session:
+            row = await session.get_one(ScheduleRow, schedule["id"])
+            stored = await session.get_one(OccurrenceRow, item["id"])
+            assert row.state == "enabled" and row.pause_reason is None
+            assert stored.status == "failed" and stored.reason == reason and stored.last_error == last_error
+            assert stored.next_attempt_at is None and stored.dispatch_attempts == 1
+            assert await session.scalar(select(func.count()).select_from(InboxEntryRow)) == 0
+        schedule = (await service.client.get(f"{service.api}/schedules/{schedule['id']}")).json()
 
 
 async def test_retry_after_cannot_hide_schedule_deadline(service, scripted_model, runs_kit, monkeypatch):

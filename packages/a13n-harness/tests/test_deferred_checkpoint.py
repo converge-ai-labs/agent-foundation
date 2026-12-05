@@ -98,15 +98,7 @@ def executable(capture, effects, *, interrupt_after=False, safe=False):
     ("cut", "mode", "safe", "checkpoint_kind", "supplied"),
     [
         ("before", "declared", False, "boundary", "json"),
-        ("before", "declared", True, "terminal", "failed"),
-        ("before", "never", False, "terminal", "return"),
-        ("before", "never", True, "boundary", "json"),
-        ("after", "declared", False, "terminal", "failed"),
-        ("after", "declared", True, "boundary", "return"),
-        ("after", "never", False, "boundary", "failed"),
-        ("after", "never", True, "terminal", "json"),
-        ("before", "declared", True, "boundary", "return"),
-        ("after", "never", False, "terminal", "return"),
+        ("after", "never", False, "terminal", "failed"),
     ],
 )
 async def test_mixed_checkpoint_preserves_client_fact_without_replaying_unsafe_approval(

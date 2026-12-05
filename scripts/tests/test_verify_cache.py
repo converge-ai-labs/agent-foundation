@@ -2,29 +2,41 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from queue import Queue
+from typing import Any
 
 import pytest
 
 from scripts import verify, verify_cache
 
 
-@pytest.fixture
-def repository(tmp_path: Path, monkeypatch):
+@pytest.fixture(scope="module")
+def _repository_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("verify-cache-template")
+
     def git(*args: str) -> str:
-        return subprocess.run(["git", *args], cwd=tmp_path, capture_output=True, text=True, check=True).stdout.strip()
+        return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=True).stdout.strip()
 
     git("init", "-q")
     for name in ("backend.py", "frontend.ts", "shared.json"):
-        (tmp_path / name).write_text("original")
+        (root / name).write_text("original")
     git("add", ".")
     git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "initial")
-    monkeypatch.setattr(verify, "REPOSITORY_ROOT", tmp_path)
-    return tmp_path
+    return root
+
+
+@pytest.fixture
+def repository(tmp_path: Path, monkeypatch, _repository_template: Path):
+    repo = tmp_path / "repo"
+    shutil.copytree(_repository_template, repo)
+    monkeypatch.setattr(verify, "REPOSITORY_ROOT", repo)
+    return repo
 
 
 def test_failure_does_not_discard_unaffected_successes(repository: Path, monkeypatch, capsys) -> None:
@@ -103,13 +115,10 @@ def test_declared_globs_include_new_resource_inputs(repository: Path) -> None:
     assert after.signature(["check"], repository, inputs, None) != signature
 
 
-@pytest.fixture
-def verify_processes():
-    """Real verification entry points with a controlled, inexpensive check body."""
-    processes = []
-
-    def start(root: Path, name: str, *args: str):
-        script = """
+def _start_verify_process(
+    processes: list[subprocess.Popen[str]], root: Path, name: str, *args: str
+) -> tuple[subprocess.Popen[str], Queue[str]]:
+    script = """
 import sys
 from pathlib import Path
 from scripts import verify, verify_cache
@@ -128,26 +137,27 @@ def check(args, tree):
 verify.verify_changes = check
 raise SystemExit(verify.main(sys.argv[3:]))
 """
-        process = subprocess.Popen(
-            [sys.executable, "-c", script, str(root), name, *args],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            env={**os.environ, "PYTHONPATH": str(Path(verify.__file__).resolve().parents[1])},
-        )
-        processes.append(process)
-        output: Queue[str] = Queue()
+    process = subprocess.Popen(
+        [sys.executable, "-c", script, str(root), name, *args],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env={**os.environ, "PYTHONPATH": str(Path(verify.__file__).resolve().parents[1])},
+    )
+    processes.append(process)
+    output: Queue[str] = Queue()
 
-        def read_output():
-            assert process.stdout is not None
-            for line in process.stdout:
-                output.put(line.strip())
+    def read_output():
+        assert process.stdout is not None
+        for line in process.stdout:
+            output.put(line.strip())
 
-        threading.Thread(target=read_output, daemon=True).start()
-        return process, output
+    threading.Thread(target=read_output, daemon=True).start()
+    return process, output
 
-    yield start
+
+def _cleanup_processes(processes: list[subprocess.Popen[str]]) -> None:
     for process in processes:
         if process.poll() is None:
             process.kill()
@@ -164,43 +174,130 @@ def _release(process: subprocess.Popen[str]) -> None:
     assert process.wait(timeout=10) == 0
 
 
+def _run_concurrent_verify(repo: Path, no_cache: bool, terminate: bool) -> dict[str, Any]:
+    processes: list[subprocess.Popen[str]] = []
+    try:
+        first, first_output = _start_verify_process(processes, repo, "first")
+        first_entered = first_output.get(timeout=10)
+        record = repo / ".git/a13n-verify-checks"
+        second, second_output = _start_verify_process(processes, repo, "second", *(["--no-cache"] if no_cache else []))
+        second_waiting = second_output.get(timeout=10)
+        record_while_locked = json.loads(record.read_text())
+        if terminate:
+            first.kill()
+            first.wait(timeout=10)
+        else:
+            _release(first)
+        second_entered = second_output.get(timeout=10)
+        _release(second)
+        final_record = json.loads(record.read_text())
+        return {
+            "repo": repo,
+            "first_entered": first_entered,
+            "second_waiting": second_waiting,
+            "record_while_locked": record_while_locked,
+            "second_entered": second_entered,
+            "final_record": final_record,
+        }
+    finally:
+        _cleanup_processes(processes)
+
+
+def _run_other_worktree(repo: Path) -> dict[str, Any]:
+    other = repo.parent / "other-worktree"
+    subprocess.run(
+        ["git", "worktree", "add", "--detach", str(other), "HEAD"], cwd=repo, capture_output=True, check=True
+    )
+    processes: list[subprocess.Popen[str]] = []
+    try:
+        first, first_output = _start_verify_process(processes, repo, "first")
+        first_entered = first_output.get(timeout=10)
+        second, second_output = _start_verify_process(processes, other, "second")
+        second_entered = second_output.get(timeout=10)
+        first_poll = first.poll()
+        _release(second)
+        _release(first)
+        return {
+            "repo": repo,
+            "first_entered": first_entered,
+            "second_entered": second_entered,
+            "first_poll": first_poll,
+        }
+    finally:
+        _cleanup_processes(processes)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _concurrent_results_future(
+    request: pytest.FixtureRequest,
+    tmp_path_factory: pytest.TempPathFactory,
+    _repository_template: Path,
+):
+    """Start multi-process lock scenarios in the background so they overlap with earlier tests."""
+    module_path = Path(__file__).resolve()
+    root = tmp_path_factory.mktemp("verify-cache-concurrent")
+    tasks: list[tuple[str, Any]] = []
+    for index, item in enumerate(request.session.items):
+        if Path(item.path).resolve() != module_path:
+            continue
+        if item.originalname == "test_concurrent_verify_waits_then_reads_completed_records":
+            params = item.callspec.params
+            case_dir = root / f"concurrent-{index}"
+            repo = case_dir / "repo"
+            shutil.copytree(_repository_template, repo)
+            tasks.append(
+                (
+                    item.nodeid,
+                    lambda r=repo, nc=params["no_cache"], term=params["terminate"]: _run_concurrent_verify(r, nc, term),
+                )
+            )
+        elif item.originalname == "test_other_worktree_does_not_wait_for_active_verify":
+            case_dir = root / f"worktree-{index}"
+            repo = case_dir / "repo"
+            shutil.copytree(_repository_template, repo)
+            tasks.append((item.nodeid, lambda r=repo: _run_other_worktree(r)))
+    if not tasks:
+        yield {}
+        return
+    pool = ThreadPoolExecutor(max_workers=len(tasks))
+    futures = {nodeid: pool.submit(fn) for nodeid, fn in tasks}
+    try:
+        yield futures
+    finally:
+        pool.shutdown(wait=True)
+
+
+@pytest.fixture(scope="module")
+def _concurrent_results(_concurrent_results_future) -> dict[str, dict[str, Any]]:
+    return {nodeid: future.result() for nodeid, future in _concurrent_results_future.items()}
+
+
 @pytest.mark.parametrize("no_cache", [False, True])
 @pytest.mark.parametrize("terminate", [False, True])
-def test_concurrent_verify_waits_then_reads_completed_records(repository: Path, verify_processes, no_cache, terminate):
-    first, first_output = verify_processes(repository, "first")
-    assert first_output.get(timeout=10) == "entered first"
-    record = verify._git_path("a13n-verify-checks")
-    second, second_output = verify_processes(repository, "second", *(["--no-cache"] if no_cache else []))
-    assert second_output.get(timeout=10).startswith("waiting for another verify run in this worktree")
+def test_concurrent_verify_waits_then_reads_completed_records(
+    request: pytest.FixtureRequest, monkeypatch, _concurrent_results, no_cache, terminate
+):
+    result = _concurrent_results[request.node.nodeid]
+    monkeypatch.setattr(verify, "REPOSITORY_ROOT", result["repo"])
+    assert result["first_entered"] == "entered first"
+    assert result["second_waiting"].startswith("waiting for another verify run in this worktree")
     # In particular, --no-cache must not clear a running process's results before locking.
-    assert json.loads(record.read_text()) == {"first": "first"}
-    if terminate:
-        first.kill()
-        first.wait(timeout=10)
-    else:
-        _release(first)
-    assert second_output.get(timeout=10) == ("entered second" if no_cache else "entered second first")
-    _release(second)
-    assert json.loads(record.read_text()) == (
-        {"second": "second"} if no_cache else {"first": "first", "second": "second"}
-    )
+    assert result["record_while_locked"] == {"first": "first"}
+    assert result["second_entered"] == ("entered second" if no_cache else "entered second first")
+    assert result["final_record"] == ({"second": "second"} if no_cache else {"first": "first", "second": "second"})
     # The parent and child environments differ; inspect the completed baseline directly.
     tree, mode, _context = verify._git_path(verify.PASSED_RECORD).read_text().split()
     assert (tree, mode) == (verify.snapshot(), "changed")
 
 
-def test_other_worktree_does_not_wait_for_active_verify(repository: Path, verify_processes):
-    other = repository.parent / "other-worktree"
-    subprocess.run(
-        ["git", "worktree", "add", "--detach", str(other), "HEAD"], cwd=repository, capture_output=True, check=True
-    )
-    first, first_output = verify_processes(repository, "first")
-    assert first_output.get(timeout=10) == "entered first"
-    second, second_output = verify_processes(other, "second")
-    assert second_output.get(timeout=10) == "entered second"
-    assert first.poll() is None
-    _release(second)
-    _release(first)
+def test_other_worktree_does_not_wait_for_active_verify(
+    request: pytest.FixtureRequest, monkeypatch, _concurrent_results
+):
+    result = _concurrent_results[request.node.nodeid]
+    monkeypatch.setattr(verify, "REPOSITORY_ROOT", result["repo"])
+    assert result["first_entered"] == "entered first"
+    assert result["second_entered"] == "entered second"
+    assert result["first_poll"] is None
     assert json.loads(verify._git_path("a13n-verify-checks").read_text()) == {"first": "first"}
 
 

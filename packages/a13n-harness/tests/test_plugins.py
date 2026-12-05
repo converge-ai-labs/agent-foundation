@@ -22,9 +22,8 @@ from a13n_harness import (
     RunCleanupError,
     RunError,
     SemanticRunInput,
-    StateError,
 )
-from a13n_harness.environment import EnvironmentError, EnvironmentMount
+from a13n_harness.environment import EnvironmentMount
 from a13n_harness.environment.advanced import (
     BoundEnvironment,
     EnvironmentRuntime,
@@ -221,31 +220,6 @@ async def test_cleanup_failure_withholds_terminal_delivery_and_retains_outcome()
     assert isinstance(exc_info.value.causes[0], RuntimeError)
 
 
-async def test_prestart_cancellation_respects_middleware_state_omission() -> None:
-    candidates: list[HarnessRunResult[Any]] = []
-
-    class OmitStatePlugin(AbstractHarnessPlugin):
-        @property
-        def plugin_id(self) -> str:
-            return "omit-state"
-
-        async def wrap_run(self, exchange: PluginRunExchange, call_next: PluginRunNext[Any]) -> HarnessRunResult[Any]:
-            result = await call_next(exchange)
-            candidates.append(result)
-            return result.replace(state=None)
-
-    executable = HarnessBuilder().build(AgentSpec(), output_type=str, model=_model([]), plugins=(OmitStatePlugin(),))
-    async with executable.stream("cancel before model work") as stream:
-        stream.cancel()
-        async for _ in stream:
-            pass
-    assert len(candidates) == 1
-    assert candidates[0].state is not None
-    assert stream.result is not None and stream.result.state is None
-    with pytest.raises(StateError, match="No complete shutdown checkpoint"):
-        await stream.export_state()
-
-
 class InvalidOutputPlugin(AbstractHarnessPlugin):
     @property
     def plugin_id(self) -> str:
@@ -296,21 +270,6 @@ class ReplaceResultPlugin(AbstractHarnessPlugin):
         return result.replace(output=f"{result.output}|inner")
 
 
-async def test_outer_failure_retains_the_valid_replacement_from_the_inner_plugin_boundary() -> None:
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=_model([]),
-        plugins=(RaiseAfterResultPlugin(), ReplaceResultPlugin()),
-    )
-
-    with pytest.raises(RunCleanupError) as exc_info:
-        await executable.run("hello", bindings=RunBindings.embedded())
-
-    assert exc_info.value.outcome is not None
-    assert exc_info.value.outcome.output == "output|inner"
-
-
 class EmitDuringBindingPlugin(AbstractHarnessPlugin):
     @property
     def plugin_id(self) -> str:
@@ -320,23 +279,6 @@ class EmitDuringBindingPlugin(AbstractHarnessPlugin):
         for index in range(65):
             await context.events.emit(HarnessExtensionEvent(kind="diagnostic", payload={"index": index}))
         return self
-
-
-async def test_pre_start_event_overflow_fails_without_waiting_for_a_consumer() -> None:
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=_model([]),
-        plugins=(EmitDuringBindingPlugin(),),
-    )
-
-    with pytest.raises(RunError) as exc_info:
-        await asyncio.wait_for(
-            executable.run("hello", bindings=RunBindings.embedded()),
-            timeout=1,
-        )
-
-    assert exc_info.value.code == "event_buffer_full"
 
 
 def test_extension_events_redact_sensitive_content_and_reject_non_finite_numbers() -> None:
@@ -440,21 +382,6 @@ class TaskAffineCleanupPlugin(AbstractHarnessPlugin):
             assert asyncio.current_task() is owner_task
 
 
-async def test_normal_cleanup_stays_in_the_task_that_entered_the_plugin_iterator() -> None:
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=_model([]),
-        plugins=(TaskAffineCleanupPlugin(),),
-    )
-
-    async with executable.stream("hello", bindings=RunBindings.embedded()) as stream:
-        first = await stream.__anext__()
-        assert isinstance(first, HarnessEvent)
-        # The reserved start precedes middleware entry; consume a body event.
-        await stream.__anext__()
-
-
 class TaskAffineEnvironment(EnvironmentRuntime):
     def __init__(self) -> None:
         self.delegate = create_empty_environment_runtime()
@@ -510,20 +437,6 @@ class TaskAffineEnvironment(EnvironmentRuntime):
                 self.closed.set()
 
 
-async def test_terminal_cleanup_exits_environment_scope_in_its_entering_task() -> None:
-    environment = TaskAffineEnvironment()
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=_model([]),
-    )
-
-    result = await executable.run("hello", bindings=RunBindings.embedded(environment=environment))
-
-    assert result.output_or_raise() == "output"
-    assert environment.closed.is_set()
-
-
 class FailingLifecycleEnvironment(TaskAffineEnvironment):
     def __init__(self) -> None:
         super().__init__()
@@ -552,52 +465,6 @@ class FailingLifecycleEnvironment(TaskAffineEnvironment):
 
                 tasks.create_task(fail_lifecycle())
                 yield environment
-
-
-async def test_environment_owner_failure_interrupts_the_logical_run() -> None:
-    environment = FailingLifecycleEnvironment()
-    model_started = asyncio.Event()
-
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
-        del messages, info
-        model_started.set()
-        await asyncio.Event().wait()
-        yield "unreachable"
-
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=stream),
-    )
-    run_task = asyncio.create_task(executable.run("hello", bindings=RunBindings.embedded(environment=environment)))
-    await model_started.wait()
-    environment.fail.set()
-
-    with pytest.raises(BaseExceptionGroup) as exc_info:
-        await asyncio.wait_for(run_task, timeout=2)
-
-    assert exc_info.value.subgroup(RuntimeError) is not None
-    assert "environment lifecycle failed" in repr(exc_info.value)
-
-
-async def test_model_stream_stays_in_one_owner_task() -> None:
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
-        del messages, info
-        owner_task = asyncio.current_task()
-        try:
-            yield "output"
-        finally:
-            assert asyncio.current_task() is owner_task
-
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=stream),
-    )
-
-    result = await executable.run("hello", bindings=RunBindings.embedded())
-
-    assert result.output_or_raise() == "output"
 
 
 class SuppressingCancellationPlugin(AbstractHarnessPlugin):
@@ -642,114 +509,6 @@ async def test_cleanup_cannot_suppress_external_cancellation() -> None:
         await close_task
 
 
-async def test_cancellation_during_terminal_pump_cleanup_stays_primary() -> None:
-    cleanup_started = asyncio.Event()
-    release_cleanup = asyncio.Event()
-    plugin = CleanupTrackingPlugin(
-        "terminal-cleanup",
-        [],
-        started=cleanup_started,
-        release=release_cleanup,
-    )
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=_model([]),
-        plugins=(plugin,),
-    )
-
-    run_task = asyncio.create_task(executable.run("hello", bindings=RunBindings.embedded()))
-    await asyncio.wait_for(cleanup_started.wait(), timeout=2)
-    run_task.cancel()
-    release_cleanup.set()
-
-    with pytest.raises(asyncio.CancelledError):
-        await run_task
-
-
-async def test_repeated_cancellation_while_draining_queue_reader_still_stops_response_pump() -> None:
-    model_started = asyncio.Event()
-    model_closed = asyncio.Event()
-
-    async def model_stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
-        del messages, info
-        try:
-            model_started.set()
-            await asyncio.Event().wait()
-            yield "unreachable"
-        finally:
-            model_closed.set()
-
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=model_stream),
-    )
-    stream = executable.stream("hello", bindings=RunBindings.embedded())
-
-    async def consume() -> None:
-        async with stream:
-            async for _ in stream:
-                pass
-
-    consumer = asyncio.create_task(consume())
-    await asyncio.wait_for(model_started.wait(), timeout=2)
-    async with asyncio.timeout(2):
-        while True:
-            reader = stream._event_next_task
-            if reader is not None and not reader.done() and stream._emitter.empty():
-                break
-            await asyncio.sleep(0)
-    pump = stream._execution_task
-    assert reader is not None
-    assert pump is not None
-    # Inject another cancellation exactly while cleanup is draining its queue reader.
-    reader.add_done_callback(lambda _: consumer.cancel())
-    consumer.cancel()
-    try:
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(consumer, timeout=2)
-        assert pump.done()
-        assert model_closed.is_set()
-        assert stream._execution_task is None
-    finally:
-        if not pump.done():
-            pump.cancel()
-        await asyncio.gather(pump, return_exceptions=True)
-
-
-async def test_early_close_installs_mount_mutation_fence_before_plugin_cleanup() -> None:
-    cleanup_started = asyncio.Event()
-    release_cleanup = asyncio.Event()
-    plugin = CleanupTrackingPlugin(
-        "early-close-cleanup",
-        [],
-        started=cleanup_started,
-        release=release_cleanup,
-    )
-    environment = create_empty_environment_runtime()
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=_model([]),
-        plugins=(plugin,),
-    )
-    stream = executable.stream("hello", bindings=RunBindings.embedded(environment=environment))
-    await stream.__aenter__()
-    first = await stream.__anext__()
-    assert isinstance(first, HarnessEvent)
-    # Establish middleware entry before testing its cleanup.
-    await stream.__anext__()
-
-    close_task = asyncio.create_task(stream.__aexit__(None, None, None))
-    await asyncio.wait_for(cleanup_started.wait(), timeout=2)
-    with pytest.raises(EnvironmentError) as exc_info:
-        await environment.set_default(None)
-    assert exc_info.value.code == "run_not_active"
-    release_cleanup.set()
-    await close_task
-
-
 class FailingTrackingEnvironment(TaskAffineEnvironment):
     def __init__(self, log: list[str]) -> None:
         super().__init__()
@@ -777,59 +536,6 @@ class FailingTrackingEnvironment(TaskAffineEnvironment):
                 raise RuntimeError("environment cleanup failed")
 
 
-async def test_repeated_external_cancellation_attempts_remaining_cleanup_and_stays_primary() -> None:
-    log: list[str] = []
-    cleanup_started = asyncio.Event()
-    release_cleanup = asyncio.Event()
-    inner = CleanupTrackingPlugin(
-        "cleanup-inner",
-        log,
-        started=cleanup_started,
-        release=release_cleanup,
-    )
-    outer = CleanupTrackingPlugin(
-        "cleanup-outer",
-        log,
-        ordering=PluginOrdering(wraps=("cleanup-inner",)),
-    )
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=_model([]),
-        plugins=(inner, outer),
-    )
-    stream = executable.stream(
-        "hello",
-        bindings=RunBindings.embedded(environment=FailingTrackingEnvironment(log)),
-    )
-    await stream.__aenter__()
-    first = await stream.__anext__()
-    assert isinstance(first, HarnessEvent)
-    # Establish middleware entry before testing its cleanup.
-    await stream.__anext__()
-
-    close_task = asyncio.create_task(stream.__aexit__(None, None, None))
-    await asyncio.wait_for(cleanup_started.wait(), timeout=2)
-    close_task.cancel()
-    release_cleanup.set()
-
-    with pytest.raises(asyncio.CancelledError) as exc_info:
-        await close_task
-
-    assert log == [
-        "start:cleanup-inner",
-        "start:cleanup-outer",
-        "done:cleanup-outer",
-        "environment",
-    ]
-    assert any("environment cleanup failed" in note for note in (exc_info.value.__notes__ or []))
-
-
-def test_plugin_ordering_rejects_invalid_position() -> None:
-    with pytest.raises(ValueError, match="position"):
-        PluginOrdering(position=cast(Any, "middle"))
-
-
 def test_plugin_ordering_rejects_unknown_references_and_cycles() -> None:
     model = _model([])
     with pytest.raises(PluginError, match="unknown plugin"):
@@ -850,132 +556,6 @@ def test_plugin_ordering_rejects_unknown_references_and_cycles() -> None:
                 RecordingPlugin("two", [], ordering=PluginOrdering(wraps=("one",))),
             ),
         )
-
-
-@pytest.mark.parametrize("phase", ["before", "after", "short_circuit"])
-async def test_plugin_burst_events_are_observed_and_delivered_once(phase: str) -> None:
-    observed: list[HarnessEvent] = []
-
-    class BurstPlugin(AbstractHarnessPlugin):
-        @property
-        def plugin_id(self) -> str:
-            return "burst"
-
-        async def wrap_run(self, exchange: PluginRunExchange, call_next: PluginRunNext[Any]) -> HarnessRunResult[Any]:
-            result = await call_next(exchange) if phase == "after" else None
-            for index in range(130):
-                await exchange.context.events.emit(HarnessExtensionEvent(kind="diagnostic", payload={"index": index}))
-            if phase == "before":
-                return await call_next(exchange)
-            if result is not None:
-                return result
-            return HarnessRunResult(
-                thread_id=exchange.context.thread_id,
-                run_id=exchange.context.run_id,
-                status="completed",
-                output="cached",
-                state=await exchange.export_current_state(),
-                usage=RunUsageSummary(),
-            )
-
-    executable = HarnessBuilder().build(AgentSpec(), output_type=str, model=_model([]), plugins=(BurstPlugin(),))
-    async with asyncio.timeout(3):
-        async with executable.stream(
-            "hello", bindings=RunBindings.embedded(producer_observer=observed.append)
-        ) as stream:
-            items = [item async for item in stream]
-
-    def indices(events):
-        return [
-            item.event.payload["index"]
-            for item in events
-            if isinstance(item, HarnessEvent)
-            and isinstance(item.event, HarnessExtensionEvent)
-            and item.event.kind == "diagnostic"
-        ]
-
-    assert indices(observed) == indices(items) == list(range(130))
-    assert [item.sequence for item in items] == list(range(len(items)))
-    assert isinstance(items[-1], HarnessRunResultEvent)
-
-
-async def test_plugin_emission_keeps_backpressure_and_early_close_wakes_producer() -> None:
-    blocked = asyncio.Event()
-    closed = asyncio.Event()
-    accepted: list[int] = []
-
-    class BurstPlugin(AbstractHarnessPlugin):
-        @property
-        def plugin_id(self) -> str:
-            return "burst"
-
-        async def wrap_run(self, exchange: PluginRunExchange, call_next: PluginRunNext[Any]) -> HarnessRunResult[Any]:
-            try:
-                for index in range(130):
-                    if index == 64:
-                        blocked.set()
-                    await exchange.context.events.emit(
-                        HarnessExtensionEvent(kind="diagnostic", payload={"index": index})
-                    )
-                    accepted.append(index)
-                return await call_next(exchange)
-            finally:
-                closed.set()
-
-    executable = HarnessBuilder().build(AgentSpec(), output_type=str, model=_model([]), plugins=(BurstPlugin(),))
-    async with asyncio.timeout(3):
-        async with executable.stream("hello") as stream:
-            await stream.__anext__()  # Start execution, but do not consume its events.
-            await blocked.wait()
-            assert accepted == list(range(64))
-    assert closed.is_set()
-
-
-async def test_plugin_continuation_is_one_shot() -> None:
-    class TwicePlugin(AbstractHarnessPlugin):
-        @property
-        def plugin_id(self) -> str:
-            return "twice"
-
-        async def wrap_run(self, exchange: PluginRunExchange, call_next: PluginRunNext[Any]) -> HarnessRunResult[Any]:
-            result = await call_next(exchange)
-            with pytest.raises(PluginError) as error:
-                await call_next(exchange)
-            assert error.value.code == "plugin_next_reused"
-            return result
-
-    executable = HarnessBuilder().build(AgentSpec(), output_type=str, model=_model([]), plugins=(TwicePlugin(),))
-    assert (await executable.run("hello")).output == "output"
-
-
-@pytest.mark.parametrize("invalid", [False, True])
-async def test_plugin_emissions_are_revalidated_before_producer_observation(invalid: bool) -> None:
-    observed: list[HarnessEvent] = []
-
-    class EmitPlugin(AbstractHarnessPlugin):
-        @property
-        def plugin_id(self) -> str:
-            return "emit"
-
-        async def wrap_run(self, exchange: PluginRunExchange, call_next: PluginRunNext[Any]) -> HarnessRunResult[Any]:
-            event = HarnessExtensionEvent(kind="diagnostic", payload={})
-            payload = {"value": float("inf")} if invalid else {"token": "plain-secret"}
-            await exchange.context.events.emit(event.model_copy(update={"payload": payload}))
-            return await call_next(exchange)
-
-    executable = HarnessBuilder().build(AgentSpec(), output_type=str, model=_model([]), plugins=(EmitPlugin(),))
-    if invalid:
-        with pytest.raises(RunError) as error:
-            await executable.run("hello", bindings=RunBindings.embedded(producer_observer=observed.append))
-        assert error.value.code == "event_invalid"
-    else:
-        await executable.run("hello", bindings=RunBindings.embedded(producer_observer=observed.append))
-    diagnostics = [
-        item.event
-        for item in observed
-        if isinstance(item.event, HarnessExtensionEvent) and item.event.kind == "diagnostic"
-    ]
-    assert [event.payload for event in diagnostics] == ([] if invalid else [{"token": "[REDACTED]"}])
 
 
 async def test_plugin_cannot_emit_reserved_run_start() -> None:

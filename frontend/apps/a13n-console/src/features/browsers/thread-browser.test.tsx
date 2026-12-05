@@ -159,7 +159,9 @@ it("preserves the binding draft while a closed panel disconnects only its viewer
   await screen.findByText("Mounted viewer");
   await user.click(screen.getByRole("button", { name: "Select browser" }));
   await user.click(screen.getByRole("combobox", { name: "Tab access" }));
-  await user.click(screen.getByRole("option", { name: "All browser tabs" }));
+  await user.click(
+    await screen.findByRole("option", { name: "All browser tabs" }),
+  );
   view.rerender(panel(false));
   expect(screen.queryByText("Mounted viewer")).toBeNull();
   expect(requests).toEqual([]);

@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { parse } from "yaml";
@@ -83,7 +89,11 @@ async function choose(
   field: string,
   option: string,
 ) {
-  await user.click(screen.getByRole("combobox", { name: field }));
+  const trigger = screen.getByRole("combobox", { name: field });
+  await waitFor(() =>
+    expect(trigger.hasAttribute("data-disabled")).toBe(false),
+  );
+  await user.click(trigger);
   await user.click(await screen.findByRole("option", { name: option }));
 }
 it("enables Codex explicitly with usable presets and collapsed advanced settings", async () => {

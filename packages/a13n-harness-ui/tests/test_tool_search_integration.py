@@ -36,10 +36,25 @@ pytestmark = pytest.mark.anyio
 
 @asynccontextmanager
 async def _http_mcp(server: FastMCP):
+    ready = asyncio.Event()
+    stop_event = asyncio.Event()
+
+    class _FastUvicornServer(uvicorn.Server):
+        async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+            try:
+                await super().startup(sockets)
+            finally:
+                ready.set()
+
+        async def main_loop(self) -> None:
+            await self.on_tick(0)
+            if not self.should_exit:
+                await stop_event.wait()
+
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
-        http = uvicorn.Server(
+        http = _FastUvicornServer(
             uvicorn.Config(
                 server.http_app(path="/mcp", stateless_http=True, json_response=True),
                 log_level="error",
@@ -49,13 +64,13 @@ async def _http_mcp(server: FastMCP):
         task = asyncio.create_task(http.serve(sockets=[listener]))
         try:
             async with asyncio.timeout(10):
-                while not http.started:
-                    if task.done():
-                        task.result()
-                    await asyncio.sleep(0.01)
+                await ready.wait()
+                if not http.started and task.done():
+                    task.result()
             yield f"http://127.0.0.1:{listener.getsockname()[1]}/mcp"
         finally:
             http.should_exit = True
+            stop_event.set()
             async with asyncio.timeout(10):
                 await task
 

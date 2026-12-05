@@ -1,7 +1,21 @@
 import { defineConfig } from "vitest/config";
+import { durationSequencer } from "./tests/duration-sequencer.ts";
+
+// Start the heaviest suites first so a small thread pool finishes evenly without extra jsdom workers.
+const durations: Record<string, number> = {
+  "tests/selection.test.tsx": 500,
+  "tests/license-build.test.ts": 250,
+  "tests/quantity-input.test.tsx": 200,
+  "tests/modal-exit.test.tsx": 150,
+  "tests/components.test.tsx": 110,
+};
+
 export default defineConfig({
   test: {
     pool: "threads",
+    isolate: false,
+    maxWorkers: 4,
+    sequence: { sequencer: durationSequencer(durations) },
     deps: {
       optimizer: {
         client: {

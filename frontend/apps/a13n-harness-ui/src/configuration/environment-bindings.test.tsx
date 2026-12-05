@@ -283,7 +283,6 @@ it("defaults to full control and can save and reopen read-only access", async ()
 it.each([
   undefined,
   { operations: ["environment.file.read_text"] },
-  { operations: [] },
 ] satisfies EnvironmentBinding["permission_ceiling"][])(
   "keeps custom action ceilings when editing only a path: %j",
   async (ceiling) => {

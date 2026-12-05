@@ -514,61 +514,69 @@ it("expands the selected worker's Project Coordinator and allows manual collapse
 });
 
 it("reconciles a Project guest's uncertain New Chat by its reserved ID without another create", async () => {
-  permission = "prompt";
-  scope = "project";
-  let unavailable = false;
-  let reserved: string | undefined;
-  let creations = 0;
-  const requests: string[] = [];
-  const fallback = fetch;
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (request: Request) => {
-      const path = new URL(request.url).pathname;
-      const prefix = "/api/shared/share-one";
-      requests.push(path);
-      if (path === `${prefix}/threads` && request.method === "POST") {
-        creations++;
-        reserved = (await request.json()).thread_id;
-        unavailable = true;
-        throw new TypeError("Create acknowledgement lost");
-      }
-      if (unavailable) throw new TypeError("Listener unavailable");
-      if (reserved && path === `${prefix}/threads/${reserved}`)
-        return json({
-          thread: { ...thread, thread_id: reserved },
-          continuation_id: "saved",
-        });
-      return fallback(request);
-    }),
-  );
-  render(<BrowserApp />);
-  const [create] = await screen.findAllByRole("button", { name: "New chat" });
-  fireEvent.click(create);
-  await screen.findByRole(
-    "status",
-    { name: "Server connection" },
-    { timeout: 3000 },
-  );
-  expect(
-    screen
-      .getAllByRole<HTMLButtonElement>("button", { name: "New chat" })
-      .every((button) => button.disabled),
-  ).toBe(true);
-  unavailable = false;
-  fireEvent.click(screen.getByRole("button", { name: "Retry now" }));
-  await waitFor(
-    () =>
-      expect(window.location.pathname).toBe(
-        `/share/share-one/threads/${reserved}`,
-      ),
-    { timeout: 3000 },
-  );
-  expect(requests).toContain(`/api/shared/share-one/threads/${reserved}`);
-  expect(creations).toBe(1);
-  expect(localStorage.getItem("a13n-harness-ui.api-key")).toBe(
-    "owner-key-untouched",
-  );
+  vi.useFakeTimers();
+  try {
+    permission = "prompt";
+    scope = "project";
+    let unavailable = false;
+    let reserved: string | undefined;
+    let creations = 0;
+    const requests: string[] = [];
+    const fallback = fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (request: Request) => {
+        const path = new URL(request.url).pathname;
+        const prefix = "/api/shared/share-one";
+        requests.push(path);
+        if (path === `${prefix}/threads` && request.method === "POST") {
+          creations++;
+          reserved = (await request.json()).thread_id;
+          unavailable = true;
+          throw new TypeError("Create acknowledgement lost");
+        }
+        if (unavailable) throw new TypeError("Listener unavailable");
+        if (reserved && path === `${prefix}/threads/${reserved}`)
+          return json({
+            thread: { ...thread, thread_id: reserved },
+            continuation_id: "saved",
+          });
+        return fallback(request);
+      }),
+    );
+    render(<BrowserApp />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    const [create] = screen.getAllByRole("button", { name: "New chat" });
+    fireEvent.click(create);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(
+      screen.getByRole("status", { name: "Server connection" }),
+    ).toBeTruthy();
+    expect(
+      screen
+        .getAllByRole<HTMLButtonElement>("button", { name: "New chat" })
+        .every((button) => button.disabled),
+    ).toBe(true);
+    unavailable = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry now" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(window.location.pathname).toBe(
+      `/share/share-one/threads/${reserved}`,
+    );
+    expect(requests).toContain(`/api/shared/share-one/threads/${reserved}`);
+    expect(creations).toBe(1);
+    expect(localStorage.getItem("a13n-harness-ui.api-key")).toBe(
+      "owner-key-untouched",
+    );
+  } finally {
+    vi.useRealTimers();
+  }
 }, 10000);
 
 it("keeps a shared chat list after a refresh failure and gives only the read a Retry", async () => {

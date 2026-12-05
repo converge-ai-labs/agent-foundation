@@ -312,6 +312,14 @@ time.sleep(60)
 @pytest.mark.anyio
 @pytest.mark.skipif(os.name != "posix", reason="POSIX SIGTERM grace period; Windows taskkill is immediate")
 async def test_repeated_cancellation_waits_for_term_ignoring_editor(tmp_path, monkeypatch) -> None:
+    from a13n_harness_ui.interactive import external_editor
+
+    orig_wait_for = external_editor.asyncio.wait_for
+    monkeypatch.setattr(
+        external_editor.asyncio,
+        "wait_for",
+        lambda aw, timeout=None: orig_wait_for(aw, min(timeout, 0.15) if timeout is not None else timeout),
+    )
     ready, terminated = tmp_path / "ready", tmp_path / "terminated"
     _editor(
         tmp_path,

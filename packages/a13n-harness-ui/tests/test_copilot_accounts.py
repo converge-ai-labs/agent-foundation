@@ -291,7 +291,8 @@ async def test_cli_write_conflict_preserves_external_update(tmp_path, monkeypatc
     assert (await store.load()).access_token == "synthetic-legacy"
 
 
-async def test_separate_processes_spend_rotating_grant_once(tmp_path):
+@pytest.mark.xdist_group("harness-ui-posix-zygote")
+async def test_separate_processes_spend_rotating_grant_once(tmp_path, posix_zygote):
     import sys
 
     store = CopilotAccountStore(tmp_path / "host.json")
@@ -318,14 +319,32 @@ async def main():
     assert (await CopilotAccountStore(store.path).load()) == result
 anyio.run(main)
 """
-    async with await anyio.open_process([sys.executable, "-c", code, str(tmp_path), "one"]) as first:
-        async with await anyio.open_process([sys.executable, "-c", code, str(tmp_path), "two"]) as second:
+    if posix_zygote is not None:
+        first = await posix_zygote.open_async(code, argv=["-c", str(tmp_path), "one"])
+        second = await posix_zygote.open_async(code, argv=["-c", str(tmp_path), "two"])
+        try:
             with anyio.fail_after(30):
                 while not all((tmp_path / f"{name}.ready").exists() for name in ("one", "two")):
-                    await anyio.sleep(0.02)
+                    await anyio.sleep(0.01)
                 (tmp_path / "release").touch()
-                assert await first.wait() == 0
-                assert await second.wait() == 0
+                assert await first.wait() == 0, (await first.stderr.read()).decode(errors="replace")
+                assert await second.wait() == 0, (await second.stderr.read()).decode(errors="replace")
+        finally:
+            if first.returncode is None:
+                first.kill()
+                await first.wait()
+            if second.returncode is None:
+                second.kill()
+                await second.wait()
+    else:
+        async with await anyio.open_process([sys.executable, "-c", code, str(tmp_path), "one"]) as first:
+            async with await anyio.open_process([sys.executable, "-c", code, str(tmp_path), "two"]) as second:
+                with anyio.fail_after(30):
+                    while not all((tmp_path / f"{name}.ready").exists() for name in ("one", "two")):
+                        await anyio.sleep(0.02)
+                    (tmp_path / "release").touch()
+                    assert await first.wait() == 0
+                    assert await second.wait() == 0
     assert (tmp_path / "exchanges").read_text().splitlines() == ["exchange"]
     assert (await store.load()).access_token == "synthetic-rotated"
 

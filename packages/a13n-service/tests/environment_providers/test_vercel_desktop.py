@@ -494,7 +494,7 @@ async def test_authored_startup_reconciles_lost_replies_without_replaying_the_co
 
     evidence = tmp_path / "effects"
     # A background child must not retain the dispatch lock after the authored launcher returns.
-    authored = ["sh", "-c", f"printf once >> {evidence}; sleep 2 >/dev/null 2>&1 &"]
+    authored = ["sh", "-c", f"printf once >> {evidence}; sleep 0.2 >/dev/null 2>&1 &"]
     manage = manager(VercelRecipe(execution="envd_http", snapshot="snap_team", startup_command=authored))
     manage.target = None if lost == "allocation" else manage.target
     status = None if lost == "allocation" else "stopped" if lost == "resume" else "running"

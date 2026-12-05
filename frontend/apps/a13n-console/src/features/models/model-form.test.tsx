@@ -629,7 +629,7 @@ it("saves an edited model under its ETag without offering a billable test", asyn
 it("edits native defaults through fields and JSON without losing other settings", async () => {
   mount({ modelKey: "smart" });
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: /^Advanced/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Advanced/ }));
   expect(
     screen.getByRole("combobox", { name: "Store response" }).textContent,
   ).toBe("Default (off)");
@@ -732,7 +732,7 @@ it("edits OpenRouter routing through the same draft and saves advanced routing k
   );
   mount({ modelKey: "smart" });
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: /^Advanced/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Advanced/ }));
   const json = screen.getByLabelText<HTMLTextAreaElement>("Settings JSON");
   const only = screen.getByLabelText<HTMLInputElement>("Only providers");
   const ignore = screen.getByLabelText<HTMLInputElement>("Ignore providers");
@@ -817,51 +817,55 @@ it("edits OpenRouter routing through the same draft and saves advanced routing k
   );
 });
 
-it.each([undefined, "websocket"])(
-  "reflects and saves WebSocket transport (%s)",
-  async (transport) => {
-    const settings = transport ? { openai_transport: transport } : {};
-    const originalGet = state.GET.getMockImplementation()!;
-    state.GET.mockImplementation(async (path: string, args: unknown) =>
-      path.endsWith("{key}")
-        ? {
-            data: { ...model, config: { ...model.config, settings } },
-            response: response(),
-          }
-        : originalGet(path, args),
-    );
-    mount({ modelKey: "smart" });
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: /^Advanced/ }));
-    const checkbox = screen.getByRole("checkbox", { name: "Use WebSocket" });
-    expect(checkbox.getAttribute("aria-checked")).toBe(
-      String(transport === "websocket"),
-    );
-    await user.click(checkbox);
-    const expected = transport === "websocket" ? "http" : "websocket";
-    expect(
-      JSON.parse(
-        (screen.getByLabelText("Settings JSON") as HTMLTextAreaElement).value,
-      ).openai_transport,
-    ).toBe(expected);
-    await user.click(screen.getByRole("button", { name: "Save changes" }));
-    await waitFor(() =>
+it("reflects and toggles WebSocket transport", async () => {
+  const settings = { openai_transport: "websocket" };
+  const originalGet = state.GET.getMockImplementation()!;
+  state.GET.mockImplementation(async (path: string, args: unknown) =>
+    path.endsWith("{key}")
+      ? {
+          data: { ...model, config: { ...model.config, settings } },
+          response: response(),
+        }
+      : originalGet(path, args),
+  );
+  mount({ modelKey: "smart" });
+  const user = userEvent.setup();
+  fireEvent.click(
+    await screen.findByRole("button", { name: /^Advanced/ }, { interval: 5 }),
+  );
+  const checkbox = screen.getByRole("checkbox", { name: "Use WebSocket" });
+  expect(checkbox.getAttribute("aria-checked")).toBe("true");
+  await user.click(checkbox);
+  expect(
+    JSON.parse(
+      (screen.getByLabelText("Settings JSON") as HTMLTextAreaElement).value,
+    ).openai_transport,
+  ).toBe("http");
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(
+    () =>
       expect(state.PATCH).toHaveBeenCalledWith(
         `${modelsPath}/{key}`,
         expect.objectContaining({
           body: expect.objectContaining({
             config: expect.objectContaining({
               settings: expect.objectContaining({
-                openai_transport: expected,
+                openai_transport: "http",
                 extra_headers: model.config.extra_headers,
               }),
             }),
           }),
         }),
       ),
-    );
-  },
-);
+    { interval: 5 },
+  );
+  await user.click(checkbox);
+  expect(
+    JSON.parse(
+      (screen.getByLabelText("Settings JSON") as HTMLTextAreaElement).value,
+    ).openai_transport,
+  ).toBe("websocket");
+});
 
 it("preserves stored native settings when only the name is edited", async () => {
   const settings = {
@@ -904,7 +908,7 @@ it("preserves stored native settings when only the name is edited", async () => 
 it("keeps invalid JSON editable and rejects settings for a different API", async () => {
   mount({ modelKey: "smart" });
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: /^Advanced/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Advanced/ }));
   const json = screen.getByLabelText("Settings JSON");
   fireEvent.change(json, { target: { value: "{" } });
   expect(
@@ -956,7 +960,7 @@ it("edits image input controls while preserving exact bytes, hidden policy and o
   }));
   mount({ modelKey: "smart" });
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: /^Advanced/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Advanced/ }));
   expect(
     screen
       .getByRole("switch", { name: "Prepare images" })
@@ -988,7 +992,7 @@ it("edits image input controls while preserving exact bytes, hidden policy and o
 it("saves disabled preparation as null and keeps it disabled after reopening", async () => {
   mount({ modelKey: "smart" });
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: /^Advanced/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Advanced/ }));
   await user.click(screen.getByRole("switch", { name: "Prepare images" }));
   expect(screen.queryByLabelText("Max images")).toBeNull();
   await user.click(screen.getByRole("button", { name: "Save changes" }));
@@ -1007,7 +1011,7 @@ it("saves disabled preparation as null and keeps it disabled after reopening", a
     response: response(),
   }));
   mount({ modelKey: "smart" });
-  await user.click(await screen.findByRole("button", { name: /^Advanced/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Advanced/ }));
   expect(
     screen
       .getByRole("switch", { name: "Prepare images" })
@@ -1018,7 +1022,7 @@ it("saves disabled preparation as null and keeps it disabled after reopening", a
 it("keeps invalid image input visible and does not submit it", async () => {
   mount({ modelKey: "smart" });
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: /^Advanced/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Advanced/ }));
   fireEvent.change(screen.getByLabelText("Max images"), {
     target: { value: "1.5" },
   });

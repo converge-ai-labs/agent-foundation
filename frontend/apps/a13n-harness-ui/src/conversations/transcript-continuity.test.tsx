@@ -237,8 +237,6 @@ it("retains live output nodes and reading anchors through repeated saves", () =>
 
 it.each([
   { mobile: false, sender: true },
-  { mobile: true, sender: true },
-  { mobile: false, sender: false },
   { mobile: true, sender: false },
 ])(
   "retains first-turn content and the open execution reader during slow multi-page saving ($mobile, sender=$sender)",

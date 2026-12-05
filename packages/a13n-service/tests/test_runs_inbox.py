@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import replace
 
 import pytest
+from a13n_service.distribution import OSS
 from a13n_service.infra.db import lock, transaction
 from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.ids import new_object_id
@@ -14,7 +15,15 @@ from a13n_service.runs.tables import RunRow, ThreadRow
 from sqlalchemy import event
 from sqlalchemy import text as sql
 
+from .conftest import domain_http
+
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+async def service(runtime):
+    async with domain_http(runtime, *OSS.routers) as served:
+        yield served
 
 
 class _RefusingAgent:

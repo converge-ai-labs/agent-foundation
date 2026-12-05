@@ -4,6 +4,7 @@ import gzip
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -52,28 +53,82 @@ def _git(root: Path, *args: str) -> str:
     return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=True).stdout.strip()
 
 
-@pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A committed miniature repository with a recorded map: two mapped tests, two unrelated ones."""
+@pytest.fixture(scope="module", autouse=True)
+def _xdist_recording_process(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory):
+    """Start the xdist recording subprocess immediately so it overlaps with earlier tests."""
+    module_path = Path(__file__).resolve()
+    needed = any(
+        Path(item.path).resolve() == module_path
+        and item.originalname == "test_recording_under_xdist_writes_a_map_without_group_suffixes"
+        for item in request.session.items
+    )
+    if not needed:
+        yield None
+        return
+    work = tmp_path_factory.mktemp("impact-xdist")
+    root = Path(verify.REPOSITORY_ROOT)
+    target = work / "map.json.gz"
+    env = {
+        **os.environ,
+        impact.MAP_VARIABLE: str(target),
+        impact.COVERAGE_VARIABLE: str(work / "coverage"),
+        "COVERAGE_CORE": "ctrace",
+        "PYTHONPATH": str(root),
+        "PYTEST_ADDOPTS": "",
+    }
+    planning = "scripts/tests/test_verify.py::test_parent_directory_absorbs_child_selections"
+    reporting = "scripts/tests/test_ci_inputs.py::test_failure_report_contains_fixture_phase_and_captured_output"
+    command = [
+        sys.executable,
+        "-m",
+        "pytest",
+        "-v",
+        "-n",
+        "2",
+        "--dist",
+        "loadgroup",
+        "-p",
+        "scripts.impact",
+        planning,
+        reporting,
+    ]
+    process = subprocess.Popen(
+        command,
+        cwd=root,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        yield process, target, root, planning, reporting
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=10)
+
+
+@pytest.fixture(scope="module")
+def _repo_template(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, str, bytes]:
+    base = tmp_path_factory.mktemp("impact-repo-template")
+    repo_dir = base / "repo"
+    repo_dir.mkdir()
     for relative, content in {
         MODELS: SOURCE,
         SETTINGS: SETTINGS_SOURCE,
         UNMEASURED: "X = 1\n",
         TEST_FILE: TESTS,
     }.items():
-        path = tmp_path / relative
+        path = repo_dir / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
-    _git(tmp_path, "init", "-q")
-    _git(tmp_path, "-c", "user.name=t", "-c", "user.email=t@example.com", "add", ".")
-    _git(tmp_path, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "base")
-    monkeypatch.setattr(impact, "REPOSITORY_ROOT", tmp_path)
-    monkeypatch.setattr(verify, "REPOSITORY_ROOT", tmp_path)
-    monkeypatch.setattr(verify, "PACKAGES", tmp_path / "packages")
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path.parent / f"{tmp_path.name}-cache"))
+    _git(repo_dir, "init", "-q")
+    _git(repo_dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "add", ".")
+    _git(repo_dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "base")
+    ref = _git(repo_dir, "rev-parse", "HEAD")
     document = {
         "version": 5,
-        "ref": _git(tmp_path, "rev-parse", "HEAD"),
+        "ref": ref,
         "tests": {
             f"{TEST_FILE}::test_value": {MODELS: ["value"], TEST_FILE: ["test_value"]},
             f"{TEST_FILE}::test_other": {MODELS: ["other"], TEST_FILE: ["test_other"]},
@@ -83,7 +138,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         },
         "reads": {},
         "funcmaps": {
-            relative: {str(n): q for n, q in astmap.line_to_qualname_from_file(str(tmp_path / relative)).items()}
+            relative: {str(n): q for n, q in astmap.line_to_qualname_from_file(str(repo_dir / relative)).items()}
             for relative in (MODELS, SETTINGS, TEST_FILE)
         },
         "dynamic": {},
@@ -93,11 +148,24 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             f"{TEST_FILE}::test_settings": 1,
         },
     }
-    target = impact.map_path(PACKAGE, document["ref"])
+    compressed = gzip.compress(json.dumps(document).encode("utf-8"))
+    return repo_dir, ref, compressed
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _repo_template: tuple[Path, str, bytes]) -> Path:
+    """A committed miniature repository with a recorded map: two mapped tests, two unrelated ones."""
+    template_repo, ref, compressed = _repo_template
+    repo_dir = tmp_path / "repo"
+    shutil.copytree(template_repo, repo_dir)
+    monkeypatch.setattr(impact, "REPOSITORY_ROOT", repo_dir)
+    monkeypatch.setattr(verify, "REPOSITORY_ROOT", repo_dir)
+    monkeypatch.setattr(verify, "PACKAGES", repo_dir / "packages")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    target = impact.map_path(PACKAGE, ref)
     target.parent.mkdir(parents=True)
-    with gzip.open(target, "wt") as handle:
-        json.dump(document, handle)
-    return tmp_path
+    target.write_bytes(compressed)
+    return repo_dir
 
 
 def _select(root: Path, *files: str) -> impact.Selection:
@@ -250,43 +318,19 @@ def test_short_recorded_selections_run_without_xdist_workers(repo: Path, monkeyp
     assert "PYTHON_TEST_WORKERS=0" not in verify.steps_for(result)[-1].command
 
 
-def test_recording_under_xdist_writes_a_map_without_group_suffixes(tmp_path: Path) -> None:
-    root = Path(verify.REPOSITORY_ROOT)
-    target = tmp_path / "map.json.gz"
-    env = {
-        **os.environ,
-        impact.MAP_VARIABLE: str(target),
-        impact.COVERAGE_VARIABLE: str(tmp_path / "coverage"),
-        "COVERAGE_CORE": "ctrace",
-        "PYTHONPATH": str(root),
-        "PYTEST_ADDOPTS": "",
-    }
-    planning = "scripts/tests/test_verify.py::test_parent_directory_absorbs_child_selections"
-    reporting = "scripts/tests/test_ci_inputs.py::test_failure_report_contains_fixture_phase_and_captured_output"
+def test_recording_under_xdist_writes_a_map_without_group_suffixes(_xdist_recording_process) -> None:
     # The root pytest hook puts these files in different xdist groups. Each
     # worker contributes coverage, including a nested failing reporting run.
-    command = [
-        sys.executable,
-        "-m",
-        "pytest",
-        "-v",
-        "-n",
-        "2",
-        "--dist",
-        "loadgroup",
-        "-p",
-        "scripts.impact",
-        planning,
-        reporting,
-    ]
-    result = subprocess.run(command, cwd=root, env=env, check=False, capture_output=True, text=True, timeout=60)
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert _xdist_recording_process is not None
+    process, target, root, planning, reporting = _xdist_recording_process
+    stdout, stderr = process.communicate(timeout=60)
+    assert process.returncode == 0, stdout + stderr
     workers: set[str] = set()
     for nodeid in (planning, reporting):
-        match = re.search(r"\[(gw\d+)\].*PASSED\s+" + re.escape(nodeid), result.stdout)
-        assert match is not None, result.stdout
+        match = re.search(r"\[(gw\d+)\].*PASSED\s+" + re.escape(nodeid), stdout)
+        assert match is not None, stdout
         workers.add(match[1])
-    assert len(workers) == 2, result.stdout
+    assert len(workers) == 2, stdout
     with gzip.open(target, "rt") as handle:
         document = json.load(handle)
     assert set(document["tests"]) == {planning, reporting}

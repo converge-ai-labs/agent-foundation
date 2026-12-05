@@ -148,9 +148,11 @@ async def test_credentials_discovery_confinement_and_concurrency(service: Simple
         assert (await rpc(second, "tools/list")).status_code == 421
 
 
-async def test_real_client_and_two_api_process_lifespans(service: SimpleNamespace, listen: Any) -> None:
+async def test_real_client_and_two_api_process_lifespans(
+    service: SimpleNamespace, service_app: Any, listen: Any
+) -> None:
     credential = await key(service)
-    second = build_app(role="all", settings=service.runtime.settings)
+    second = service_app(role="all", settings=service.runtime.settings)
     async with second.router.lifespan_context(second):
         assert second.state.runtime is not service.runtime
         async with listen(service.app) as first_url, listen(second) as second_url:
@@ -257,11 +259,11 @@ def test_operations_take_route_names_and_a_duplicate_fails_assembly(service_app)
         build_app(replace(distribution, routers=(*distribution.routers, router)), role="control", settings=settings)
 
 
-def test_worker_has_no_mcp_and_unmarked_routes_are_absent() -> None:
+def test_worker_has_no_mcp_and_unmarked_routes_are_absent(service_app) -> None:
     settings = Settings()
-    worker = build_app(role="worker", settings=settings)
+    worker = service_app(role="worker", settings=settings)
     assert not any(route.path.startswith("/api/v1") for route in worker.routes)
-    app = build_app(role="control", settings=settings)
+    app = service_app(role="control", settings=settings)
     schema = app.openapi()
     selected = {
         (path, method) for path, item in schema["paths"].items() for method, op in item.items() if op.get("x-a13n-mcp")

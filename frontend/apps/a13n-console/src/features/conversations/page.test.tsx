@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import {
   cleanup,
+  fireEvent,
   render,
   renderHook,
   screen,
@@ -370,68 +371,75 @@ it.each(["inherit", "spaces"])(
       </QueryClientProvider>,
     );
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Run options" }));
-    await user.click(
-      screen.getByRole("button", { name: "Conversation setup" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Run options" }));
+    fireEvent.click(screen.getByRole("button", { name: "Conversation setup" }));
     await user.click(screen.getByRole("combobox", { name: "Environment" }));
     await user.click(
-      await screen.findByRole("option", {
-        name: /^Research.*Create from template$/,
-      }),
+      await screen.findByRole(
+        "option",
+        {
+          name: /^Research.*Create from template$/,
+        },
+        { interval: 5 },
+      ),
     );
-    await user.click(screen.getByRole("button", { name: "Apply" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     if (memoryChoice === "spaces") {
-      await user.click(
+      fireEvent.click(
         screen.getByRole("button", { name: /Memory.*Follow agent/ }),
       );
-      await user.click(screen.getByRole("button", { name: "Custom" }));
+      fireEvent.click(screen.getByRole("button", { name: "Custom" }));
       const toggle = screen.getByRole("switch", { name: "Memory spaces" });
       expect(toggle.getAttribute("aria-checked")).toBe("false");
       expect(screen.queryByRole("button", { name: "Add space" })).toBeNull();
       await user.click(toggle);
       expect(toggle.getAttribute("aria-checked")).toBe("true");
       expect(screen.getByText("No spaces selected")).toBeTruthy();
-      await user.click(screen.getByRole("button", { name: "Add space" }));
+      fireEvent.click(screen.getByRole("button", { name: "Add space" }));
       await user.click(
-        await screen.findByRole("checkbox", { name: /Team knowledge/ }),
+        await screen.findByRole(
+          "checkbox",
+          { name: /Team knowledge/ },
+          { interval: 5 },
+        ),
       );
       await user.keyboard("{Escape}");
-      await user.clear(screen.getByRole("textbox", { name: "Mount name" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "Mount name" }), {
+        target: { value: "" },
+      });
       await user.keyboard("{Escape}");
-      await user.type(
-        screen.getByRole("textbox", { name: "Message" }),
-        "Check memory",
-      );
+      fireEvent.change(screen.getByRole("textbox", { name: "Message" }), {
+        target: { value: "Check memory" },
+      });
       expect(screen.getByRole("button", { name: "Send" })).toHaveProperty(
         "disabled",
         true,
       );
       await user.keyboard("{Enter}");
       expect(posts).toEqual([]);
-      await user.clear(screen.getByRole("textbox", { name: "Message" }));
-      await user.click(
+      fireEvent.change(screen.getByRole("textbox", { name: "Message" }), {
+        target: { value: "" },
+      });
+      fireEvent.click(
         screen.getByRole("button", { name: /Memory.*Review settings/ }),
       );
-      await user.type(
-        screen.getByRole("textbox", { name: "Mount name" }),
-        "team",
-      );
-      await user.click(screen.getByRole("button", { name: "Follow agent" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "Mount name" }), {
+        target: { value: "team" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Follow agent" }));
       expect(screen.queryByRole("textbox", { name: "Mount name" })).toBeNull();
-      await user.click(screen.getByRole("button", { name: "Custom" }));
+      fireEvent.click(screen.getByRole("button", { name: "Custom" }));
       expect(
         screen.getByRole("textbox", { name: "Mount name" }),
       ).toHaveProperty("value", "team");
-      await user.click(screen.getByRole("button", { name: "Done" }));
+      fireEvent.click(screen.getByRole("button", { name: "Done" }));
     }
-    await user.type(
-      screen.getByRole("textbox", { name: "Message" }),
-      "Run the checks",
-    );
-    await user.click(screen.getByRole("button", { name: "Send" }));
-    await screen.findByText("Try again.");
-    await user.click(screen.getByRole("button", { name: /^Memory/ }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Message" }), {
+      target: { value: "Run the checks" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText("Try again.", {}, { interval: 5 });
+    fireEvent.click(screen.getByRole("button", { name: /^Memory/ }));
     expect(screen.getByRole("button", { name: "Custom" })).toHaveProperty(
       "disabled",
       true,
@@ -440,8 +448,8 @@ it.each(["inherit", "spaces"])(
       "disabled",
       true,
     );
-    await user.click(screen.getByRole("button", { name: "Done" }));
-    await user.click(screen.getByRole("button", { name: "Send" }));
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(
       await screen.findByText(
         "/workspace/ws_design/sessions/ses_1/threads/thr_1/runs/run_1?follow=latest",

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from a13n_service.distribution import OSS
 from a13n_service.infra.db import short_session
 from a13n_service.runs.attachments import INLINE_TEXT_BYTES
 from a13n_service.runs.checkpoints import StatePointer, load_state
@@ -16,7 +17,16 @@ from a13n_service.settings import LocalProvisioning, Provisioning, Settings
 from fastapi import FastAPI
 from fastapi.responses import Response
 
+from .conftest import domain_http
+
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+async def service(runtime):
+    async with domain_http(runtime, *OSS.routers) as served:
+        yield served
+
 
 PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="

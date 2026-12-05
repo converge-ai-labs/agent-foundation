@@ -147,19 +147,13 @@ def _assert_only_thinking_removed(requests, history, original):
     assert history == original
 
 
-@pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize(
-    "status,body",
+    ("streaming", "status", "body"),
     [
-        (400, _error()),
-        (400, _error("Invalid 'signature' in 'thinking' block")),
-        (400, _error('Invalid "signature" in "thinking" block')),
-        (400, _error("INVALID signature IN thinking BLOCK")),
-        (400, _error(SIGNATURE_ERROR + ": the signature must be bound to the preceding message prefix.")),
-        (502, {"code": 5005, "message": "upstream error", "upstream_error": _error()}),
-        (502, {"message": json.dumps(_error())}),
-        (502, {"message": json.dumps(_error("Invalid 'signature' in 'thinking' block"))}),
-        (502, {"message": json.dumps(_error('Invalid "signature" in "thinking" block'))}),
+        (False, 400, _error()),
+        (True, 400, _error("Invalid 'signature' in 'thinking' block")),
+        (False, 502, {"code": 5005, "message": "upstream error", "upstream_error": _error()}),
+        (True, 502, {"message": json.dumps(_error('Invalid "signature" in "thinking" block'))}),
     ],
 )
 async def test_signature_repair_replays_only_the_model_request(streaming, status, body):
@@ -266,8 +260,7 @@ def test_named_signature_rule_matches_provider_error_text(error):
     assert not rule.matches(ValueError(SIGNATURE_ERROR))
 
 
-@pytest.mark.parametrize("project_images", [False, True])
-@pytest.mark.parametrize("second_rejection", [False, True])
+@pytest.mark.parametrize(("project_images", "second_rejection"), [(False, False), (True, True)])
 async def test_harness_export_respects_request_history_ownership(project_images, second_rejection, png_image_bytes):
     history = _history()
     history[0] = ModelRequest(

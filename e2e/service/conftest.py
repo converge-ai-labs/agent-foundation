@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 from collections.abc import AsyncIterator, Generator, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -107,12 +108,33 @@ FAILED = pytest.StashKey[bool]()
 
 @pytest.fixture(scope="session")
 def stores(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Stores]:
-    with (
-        PostgresContainer("postgres:17-alpine", driver="psycopg") as postgres,
-        RedisContainer("redis:8-alpine") as redis,
-    ):
+    postgres = PostgresContainer("postgres:17-alpine", driver="psycopg")
+    redis = RedisContainer("redis:8-alpine")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pg_fut = pool.submit(postgres.start)
+        redis_fut = pool.submit(redis.start)
+        try:
+            pg_fut.result()
+            redis_fut.result()
+        except BaseException:
+            for container in (postgres, redis):
+                try:
+                    container.stop()
+                except Exception:
+                    pass
+            raise
+    try:
         redis_url = f"redis://{redis.get_container_host_ip()}:{redis.get_exposed_port(6379)}/0"
         yield prepare_template(tmp_path_factory.mktemp("stores"), postgres.get_connection_url(), redis_url)
+    finally:
+        for container in (redis, postgres):
+            container.stop()
+
+
+@pytest.fixture(scope="session")
+def scripted_model_url() -> Iterator[str]:
+    with fixture_process("dev.fixtures.scripted_model") as url:
+        yield url
 
 
 @pytest.fixture
@@ -229,7 +251,9 @@ async def settled(service: Service, workspace_id: str, *, workers: list[ServiceP
 
 
 @pytest.fixture
-async def stack(stores: Stores, tmp_path: Path, request: pytest.FixtureRequest) -> AsyncIterator[Stack]:
+async def stack(
+    stores: Stores, scripted_model_url: str, tmp_path: Path, request: pytest.FixtureRequest
+) -> AsyncIterator[Stack]:
     isolated = request.node.get_closest_marker("isolated_service")
     worker_fault = request.node.get_closest_marker("worker_fault") is not None
     with ExitStack() as cleanup:
@@ -242,7 +266,7 @@ async def stack(stores: Stores, tmp_path: Path, request: pytest.FixtureRequest) 
         else:
             service = request.getfixturevalue("shared_service")
         workers = list(service.workers)
-        model_url = cleanup.enter_context(fixture_process("dev.fixtures.scripted_model"))
+        model_url = scripted_model_url
         async with (
             httpx2.AsyncClient(
                 base_url=service.control.url,
@@ -264,6 +288,7 @@ async def stack(stores: Stores, tmp_path: Path, request: pytest.FixtureRequest) 
             # A login session names the workspace its business requests act in.
             client.headers["x-workspace-id"] = workspace["id"]
             model = ScriptedModel(model_url)
+            expect(await model.client.post("/fixture/reset"), 200)
             try:
                 yield Stack(
                     api=Workspace(client, {**stores.tenant, "workspace_id": workspace["id"]}),

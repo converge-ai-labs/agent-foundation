@@ -326,8 +326,10 @@ def test_discovery_selectors_and_fail_soft(
     assert all("fixture filter failure" not in item.message for item in catalog.diagnostics)
 
 
-def test_terminal_does_not_import_web_contribution(tmp_path: Path) -> None:
+def test_terminal_does_not_import_web_contribution(tmp_path: Path, migrated_database_template: bytes) -> None:
     config = _write_configuration(tmp_path)
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "data" / "metadata.sqlite3").write_bytes(migrated_database_template)
     _manifest(tmp_path, "sentinel", web="app_web_sentinel:backend")
     (tmp_path / "app_web_sentinel.py").write_text("raise AssertionError('Web App import in terminal')\n")
     completed = subprocess.run(
@@ -335,8 +337,26 @@ def test_terminal_does_not_import_web_contribution(tmp_path: Path) -> None:
             sys.executable,
             "-c",
             """
-import asyncio, sys
+import asyncio, importlib.metadata, os, sys
 from pathlib import Path
+os.fsync = lambda fd: None
+_EPS = importlib.metadata.entry_points()
+def _cached_ep(**params):
+    return _EPS.select(**params) if params else _EPS
+importlib.metadata.entry_points = _cached_ep
+from a13n_harness_ui import app_plugins
+from a13n_harness_ui.connectors import catalog as _conn_catalog
+from a13n_harness_ui.model_providers import catalog as _mp_catalog
+from a13n_harness_ui.storage import database as _db_mod
+app_plugins.entry_points = _cached_ep
+_conn_catalog.entry_points = _cached_ep
+_mp_catalog.entry_points = _cached_ep
+class _NoopMigrator:
+    def __init__(self, path, *, busy_timeout_seconds=5.0): pass
+    def upgrade(self): pass
+    def verify_current(self): pass
+_db_mod.DatabaseMigrator = _NoopMigrator
+_db_mod._run_protected = lambda path, op: None
 from a13n_harness_ui.app import HarnessUiApp, open_harness_ui_app
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 async def main():
@@ -357,7 +377,7 @@ asyncio.run(main())
         capture_output=True,
         text=True,
         check=False,
-        timeout=30,
+        timeout=60,
     )
     assert completed.returncode == 0, completed.stderr
 

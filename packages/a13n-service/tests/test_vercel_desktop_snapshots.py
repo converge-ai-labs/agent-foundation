@@ -1,6 +1,7 @@
 """Vercel preparation: reuse, lost outcomes, account isolation and confirmed cleanup."""
 
 import asyncio
+import shutil
 from dataclasses import replace
 from datetime import timedelta
 from types import SimpleNamespace
@@ -13,14 +14,25 @@ from a13n_harness.environment.errors import EnvironmentProviderOutcomeCertainty 
 from a13n_harness.providers.environment.native.errors import failure
 from a13n_service.infra.db import now, transaction
 from a13n_service.providers.environment.vercel_build import BuildTarget, Snapshot
+from a13n_service.resources.environment_templates.routes import router as templates_router
+from a13n_service.resources.providers.routes import router as providers_router
 from a13n_service.resources.providers.tables import EnvironmentProviderRow
 from a13n_service.runs.environments import lifecycle, maintenance
 from a13n_service.runs.environments import vercel_snapshots as builds
+from a13n_service.runs.environments.routes import router as environments_router
 from a13n_service.runs.environments.schemas import Handle
 from a13n_service.runs.environments.tables import EnvironmentRow
 from sqlalchemy import select
 
+from .conftest import domain_http
+
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+async def service(runtime):
+    async with domain_http(runtime, providers_router, templates_router, environments_router) as served:
+        yield served
 
 
 class Cloud:
@@ -80,8 +92,7 @@ class Cloud:
 
 
 @pytest.fixture
-async def setup(service, monkeypatch, runs_kit):
-    await runs_kit.pause_sweeps(service)
+async def setup(service, monkeypatch):
     cloud = Cloud()
     monkeypatch.setattr(builds, "_builder", lambda *_: cloud)
     p = await service.client.post(
@@ -447,6 +458,7 @@ async def test_orphan_changed_account_is_retained_and_rotates_behind_other_work(
     assert not cloud.calls
 
 
+@pytest.mark.skipif(shutil.which("flock") is None, reason="authored startup job dispatch requires flock")
 @pytest.mark.parametrize(("phase", "action"), [("creating", "retry"), ("starting", "delete")])
 async def test_authored_startup_lost_reply_then_failure_allows_explicit_recovery(
     setup, monkeypatch, tmp_path, phase, action
