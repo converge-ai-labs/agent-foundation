@@ -901,9 +901,9 @@ async def test_retained_shell_survives_worker_replacement(
         A13N_PROVIDERS__REQUIRE_HTTPS="false",
         A13N_SERVER__HOST="127.0.0.1",
         A13N_SERVER__READINESS_TIMEOUT="30",
-        A13N_WORKER__LEASE_SECONDS="3",
+        A13N_WORKER__LEASE_SECONDS="6",
         A13N_WORKER__SCAN_SECONDS="0.05",
-        A13N_WORKER__AUTHORITY_SECONDS="0.05",
+        A13N_WORKER__AUTHORITY_SECONDS="0.5",
     )
     admitted = tmp_path / "native.json"
     # Stop between native admission and persistence of its response. The successor
