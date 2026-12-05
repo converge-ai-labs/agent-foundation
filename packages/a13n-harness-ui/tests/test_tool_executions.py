@@ -731,6 +731,11 @@ async def test_child_completion_keeps_lane_and_admitted_authority(tmp_path, monk
             if change is None:
                 await resumed.wait()
                 await app.wait_child_executions(parent_thread_id=thread.thread_id, timeout_seconds=10)
+            elif change in {"stop_checkpoint", "stop_deferred"}:
+                # Rejected tool delivery can precede the child's durable cancellation.
+                await app._subagent_operator.wait_executions(
+                    parent_thread_id=thread.thread_id, execution_id=first.execution_id, timeout_seconds=10
+                )
         page = await app.query_child_executions(parent_thread_id=thread.thread_id)
         if change is None:
             assert accepted == [True]
