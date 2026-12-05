@@ -20,6 +20,7 @@ pytestmark = pytest.mark.anyio
 
 
 async def test_run_credentials_admit_only_internal_platform_transport(service, scripted_model, runs_kit):
+    await runs_kit.pause_sweeps(service)
     lease, _, _ = await lease_for(service, scripted_model, runs_kit)
     token = await issue(service.runtime, lease, frozenset(PLATFORM_GROUPS))
     async with client(service, {"secret": token}) as http:
@@ -52,6 +53,7 @@ async def test_run_credentials_admit_only_internal_platform_transport(service, s
 
 
 async def test_invalid_tool_calls_fail_before_business_effects(service, scripted_model, runs_kit):
+    await runs_kit.pause_sweeps(service)
     lease, agent, _ = await lease_for(service, scripted_model, runs_kit)
     token = await issue(service.runtime, lease, frozenset(PLATFORM_GROUPS))
     async with client(service, {"secret": token}) as http:

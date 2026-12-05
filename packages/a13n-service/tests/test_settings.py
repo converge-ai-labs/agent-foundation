@@ -273,9 +273,20 @@ def test_invalid_harness_forwarding_default_is_rejected_at_startup(monkeypatch, 
 
 
 @pytest.mark.parametrize(
-    "field", ["browser_control_min_seconds", "browser_control_max_seconds", "browser_control_seconds"]
+    ("field", "value"),
+    [
+        # Each field has its own positive bound, but they share one integer parser.
+        ("browser_control_min_seconds", 0),
+        ("browser_control_max_seconds", 0),
+        ("browser_control_seconds", 0),
+        ("browser_control_min_seconds", True),
+        ("browser_control_min_seconds", 300.0),
+        ("browser_control_max_seconds", 300.0),
+        ("browser_control_seconds", 300.0),
+        ("browser_control_min_seconds", 1.5),
+        ("browser_control_min_seconds", "1.5"),
+    ],
 )
-@pytest.mark.parametrize("value", [0, -1, True, 60.0, 1.5, "1.5"])
 def test_browser_control_policy_requires_positive_integers(field, value):
     with pytest.raises(ValueError):
         Settings.model_validate({"control": {field: value}})

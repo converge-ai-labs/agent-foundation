@@ -114,15 +114,16 @@ async def test_steering_retains_or_matches_the_accepted_configuration(
     skill_service, scripted_model, runs_kit, use_regex
 ):
     service = skill_service
-    agent = await runs_kit.create_agent(service, scripted_model, **runs_kit.LOOKUP)
+    await runs_kit.pause_sweeps(service)
+    agent = await runs_kit.create_agent(service, scripted_model, execution={"steering": "boundary"}, **runs_kit.LOOKUP)
     host = urlsplit(scripted_model.url).hostname
     rule = f"regex:{re.escape(host)}" if use_regex else host
     configuration = {"allowed_hosts": [rule], "extensions": {"example.filter": {"images": ["keep"]}}}
     gate = asyncio.Event()
-    # Every native request stays open while configuration is checked; immediate steering may
-    # cancel either of the first two requests before the equal-config entry is incorporated.
-    for _ in range(3):
-        scripted_model.say("Done", gate=gate)
+    # Keep the first turn open for submissions, then let its tool call create the
+    # boundary where the worker picks up the equal-config steer.
+    runs_kit.lookup(scripted_model, call_id="lookup", gate=gate)
+    scripted_model.say("Done")
     started = await runs_kit.start_thread(service, agent, "start", options={"configuration": configuration})
     thread_id = started["thread"]["id"]
     run_id = started["run"]["id"]
@@ -142,24 +143,33 @@ async def test_steering_retains_or_matches_the_accepted_configuration(
     assert "steer_incompatible" in edited.text
 
     running = await runs_kit.attempt(service)
-    await scripted_model.request()
-    for value in ({"allowed_hosts": []}, {"allowed_hosts": None}, {"allowed_hosts": ["different.test"]}):
-        body = runs_kit.message(agent, "change", options={"configuration": value})
-        response = await runs_kit.submit(service, thread_id, body)
-        assert response.status_code == 409, response.text
-        assert "steer_incompatible" in response.text
-    equal = await runs_kit.submit(
-        service, thread_id, runs_kit.message(agent, "same config", options={"configuration": configuration})
-    )
-    assert equal.status_code == 201, equal.text
-    while "same config" not in str(runs_kit.user_texts(await scripted_model.request())):
-        pass
-    gate.set()
-    await running
+    try:
+        await scripted_model.request()
+        for value in ({"allowed_hosts": []}, {"allowed_hosts": None}, {"allowed_hosts": ["different.test"]}):
+            body = runs_kit.message(agent, "change", options={"configuration": value})
+            response = await runs_kit.submit(service, thread_id, body)
+            assert response.status_code == 409, response.text
+            assert "steer_incompatible" in response.text
+        equal = await runs_kit.submit(
+            service, thread_id, runs_kit.message(agent, "same config", options={"configuration": configuration})
+        )
+        assert equal.status_code == 201, equal.text
+        gate.set()
+        following = runs_kit.user_texts(await scripted_model.request())
+        assert "omitted config" in str(following) and "same config" in str(following)
+        await running
+    finally:
+        gate.set()
+        if not running.done():
+            running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
     entries = {entry["id"]: entry for entry in await runs_kit.inbox(service, thread_id)}
-    assert entries[omitted.json()["entry"]["id"]]["assigned_run_id"] == run_id
-    assert entries[equal.json()["entry"]["id"]]["assigned_run_id"] == run_id
-    assert (await runs_kit.get_run(service, run_id))["options"]["configuration"] == configuration
+    for submitted in (omitted, equal):
+        entry = entries[submitted.json()["entry"]["id"]]
+        assert (entry["status"], entry["assigned_run_id"]) == ("consumed", run_id)
+    run = await runs_kit.get_run(service, run_id)
+    assert run["status"] == "completed"
+    assert run["options"]["configuration"] == configuration
 
 
 async def test_async_child_inherits_the_parent_configuration(service, scripted_model, runs_kit):

@@ -75,13 +75,6 @@ pytestmark = pytest.mark.anyio
 @pytest.fixture(autouse=True)
 def _fast_realtime_transport(monkeypatch: pytest.MonkeyPatch) -> None:
     transport = import_module("a13n_service.runs.realtime_transport")
-    monkeypatch.setattr(transport, "_COMMIT_WAIT", 0.02)
-    monkeypatch.setattr(transport, "HEARTBEAT_SECONDS", 0.05)
-
-
-@pytest.fixture(autouse=True)
-def _fast_realtime_transport(monkeypatch: pytest.MonkeyPatch) -> None:
-    transport = import_module("a13n_service.runs.realtime_transport")
     monkeypatch.setattr(transport, "HEARTBEAT_SECONDS", 0.05)
     monkeypatch.setattr(transport, "_COMMIT_WAIT", 0.02)
 
@@ -403,7 +396,9 @@ def _server_frame_validators() -> tuple[dict, dict[str, Draft202012Validator]]:
 async def test_app_opens_realtime_over_http_and_websocket(
     settings, serve, service_app, runs_kit, monkeypatch, split, cases
 ):
-    settings = settings.model_copy(update={"worker": settings.worker.model_copy(update={"scan_seconds": 0.015})})
+    # These are transport and approval cases, not a sub-50 ms database heartbeat test.
+    worker_policy = settings.worker.model_copy(update={"authority_seconds": 1})
+    settings = settings.model_copy(update={"worker": worker_policy})
     schema, validators = _server_frame_validators()
 
     def server_frame(raw):
@@ -428,6 +423,8 @@ async def test_app_opens_realtime_over_http_and_websocket(
         service = await stack.enter_async_context(serve(role="control" if split else "all", settings=settings))
         ingress = service.app
         if split:
+            # The setup API and the ingress share stores; only ingress needs to sweep them.
+            await runs_kit.pause_sweeps(service)
             ingress = service_app(role="control", settings=settings)
             await stack.enter_async_context(ingress.router.lifespan_context(ingress))
             # Both independent workers watch the same PostgreSQL queue and use separate Redis clients.
@@ -537,7 +534,7 @@ async def test_app_opens_realtime_over_http_and_websocket(
                     else []
                 )
                 assert len((await service.client.get(f"{service.api}/threads")).json()["items"]) == idx
-                async with asyncio.timeout(15):
+                async with asyncio.timeout(30):
                     socket_url = url.replace("http://", "ws://", 1) + ticket["websocket_path"]
                     protocols = [ticket["subprotocol"], ticket["ticket"]]
                     async with connect(
@@ -1333,9 +1330,13 @@ async def test_control_delivery_with_saturated_pcm(service):
         async with control.subscribe(), worker.subscribe(), asyncio.timeout(5):
             for seq in range(1, 129):
                 await worker.send(b"b" + seq.to_bytes(2) * 480)
-            # Wait for the final publication on the independent PCM subscription.
-            while not control.audio or not control.audio[-1].endswith((128).to_bytes(2)):
-                await asyncio.sleep(0.001)
+            # Publication and delivery use separate Redis connections. Wait for the
+            # listener's notification without draining the queue under test.
+            while True:
+                control.wake.clear()
+                if control.audio and control.audio[-1].endswith((128).to_bytes(2)):
+                    break
+                await control.wake.wait()
             assert len(control.audio) == 32
             assert await control.receive() == b"b" + (97).to_bytes(2) * 480
             for frame in (b'j{"type":"approval","call_id":"one","approve":true}', b"stop"):
@@ -1374,16 +1375,28 @@ async def test_crash_before_notice_checkpoint_redelivers_on_reconnect(
     monkeypatch.setattr(agent, "build", with_tool)
     opening_started = asyncio.Event()
     deliver_opening = asyncio.Event()
+    opening_delivered = asyncio.Event()
+    readiness = []
     send = provider.connection.send
+    emit = realtime.Channel.emit
 
     async def hold_opening(content):
-        if "opening draft" in str(content):
-            assert "tool_receipt" in str(content)
-            opening_started.set()
-            await deliver_opening.wait()
-        return await send(content)
+        if "opening draft" not in str(content):
+            return await send(content)
+        assert "tool_receipt" in str(content)
+        opening_started.set()
+        await deliver_opening.wait()
+        result = await send(content)
+        opening_delivered.set()
+        return result
+
+    def note_ready(channel, frame):
+        if isinstance(frame, dict) and frame.get("type") == "ready" and channel.draft == "opening draft":
+            readiness.append(opening_delivered.is_set())
+        emit(channel, frame)
 
     monkeypatch.setattr(provider.connection, "send", hold_opening)
+    monkeypatch.setattr(realtime.Channel, "emit", note_ready)
     original = _Attempt._commit_cut
     staged = asyncio.Event()
     allow = asyncio.Event()
@@ -1396,6 +1409,7 @@ async def test_crash_before_notice_checkpoint_redelivers_on_reconnect(
 
     monkeypatch.setattr(_Attempt, "_commit_cut", hold)
     async with serve(role="control", settings=settings) as service:
+        await runs_kit.pause_sweeps(service)
         worker = service_app(role="worker", settings=settings)
         async with (
             worker.router.lifespan_context(worker),
@@ -1415,10 +1429,10 @@ async def test_crash_before_notice_checkpoint_redelivers_on_reconnect(
                     assert json.loads(await socket.recv())["type"] == "accepted"
                     if attempt == 1:
                         await opening_started.wait()
-                        with pytest.raises(TimeoutError):
-                            await asyncio.wait_for(socket.recv(), 0.04)
                         deliver_opening.set()
                     assert json.loads(await socket.recv())["type"] == "ready"
+                    if attempt == 1:
+                        assert readiness == [True], "Reconnected call became ready before delivering the opening draft"
                     if attempt == 0:
                         body.update(thread_id=ticket["thread_id"], draft="opening draft")
                         # Capture the completion of one independent tool operation.

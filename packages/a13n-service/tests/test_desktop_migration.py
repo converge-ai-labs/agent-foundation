@@ -65,29 +65,34 @@ async def legacy(database, serve, scripted_model, runs_kit, monkeypatch):
         engine.dispose()
 
 
-@pytest.mark.parametrize(
-    "mutation",
-    [
-        "UPDATE desktop_assistance_requests SET state = 'human_control'",
-        "UPDATE desktop_viewers SET revoked = false",
-    ],
-)
-async def test_cutover_refuses_unsettled_legacy_state(database, legacy, mutation):
-    with legacy.begin() as connection:
-        connection.execute(text("SET LOCAL session_replication_role = replica"))
-        connection.execute(text(mutation))
-    before = rows(database, "SELECT to_jsonb(r)::text FROM desktop_assistance_requests r")
-    with pytest.raises(DBAPIError, match="Desktop cutover requires verified legacy"):
-        upgrade_desktop(database)
-    assert rows(database, "SELECT version_num FROM alembic_version") == [(OLD_HEAD,)]
-    assert rows(database, "SELECT to_regclass('desktop_controls')::text") == [(None,)]
-    assert rows(database, "SELECT to_jsonb(r)::text FROM desktop_assistance_requests r") == before
+async def test_cutover_retries_after_settling_each_legacy_blocker(database, legacy):
+    requests = "SELECT to_jsonb(r)::text FROM desktop_assistance_requests r"
+    viewers = "SELECT to_jsonb(v)::text FROM desktop_viewers v"
+    runs = "SELECT to_jsonb(r)::text FROM runs r"
+    original = rows(database, requests), rows(database, viewers), rows(database, runs)
+    for unsettled, settled in (
+        (
+            "UPDATE desktop_assistance_requests SET state = 'human_control'",
+            "UPDATE desktop_assistance_requests SET state = 'consumed'",
+        ),
+        ("UPDATE desktop_viewers SET revoked = false", "UPDATE desktop_viewers SET revoked = true"),
+    ):
+        with legacy.begin() as connection:
+            connection.execute(text("SET LOCAL session_replication_role = replica"))
+            connection.execute(text(unsettled))
+        before = rows(database, requests), rows(database, viewers), rows(database, runs)
+        with pytest.raises(DBAPIError, match="Desktop cutover requires verified legacy"):
+            upgrade_desktop(database)
+        assert rows(database, "SELECT version_num FROM alembic_version") == [(OLD_HEAD,)]
+        assert rows(database, "SELECT to_regclass('desktop_controls')::text") == [(None,)]
+        assert (rows(database, requests), rows(database, viewers), rows(database, runs)) == before
+        with legacy.begin() as connection:
+            connection.execute(text("SET LOCAL session_replication_role = replica"))
+            connection.execute(text(settled))
+        assert (rows(database, requests), rows(database, viewers), rows(database, runs)) == original
 
-
-async def test_cutover_accepts_revoked_records_without_rewriting_run_selection(database, legacy):
-    before = rows(database, "SELECT to_jsonb(r)::text FROM runs r")
     upgrade_desktop(database)
-    assert rows(database, "SELECT to_jsonb(r)::text FROM runs r") == before
+    assert rows(database, runs) == original[2]
     assert rows(database, "SELECT version_num FROM alembic_version") == [(NEW_HEAD,)]
 
 
