@@ -69,6 +69,7 @@ TEST_INPUTS: dict[str, tuple[str, ...]] = {
         ".github/scripts/envd-size-comment.cjs",
         ".github/workflows/envd-size-report.yml",
         ".github/workflows/ci-a13n-envd.yml",
+        ".github/workflows/ci-envd-size-build.yml",
     ),
     "test_envd_ci_workflow.py": (
         ".github/workflows/ci-a13n-envd.yml",

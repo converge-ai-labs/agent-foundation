@@ -2,6 +2,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const marker = '<!-- a13n-envd-size -->';
+// ci-a13n-envd.yml produces five independent measurements and two Linux slim/VM pairs.
+const expectedBuilds = 9;
 const targets = new Map([
   ['x86_64-unknown-linux-gnu', 'Linux x86_64'],
   ['aarch64-unknown-linux-gnu', 'Linux ARM64'],
@@ -49,7 +51,7 @@ function render(reports, run, repo) {
   return [marker, '## Envd release size', '', summary, '',
     '| Platform | Build | Binary (MiB) | Archive (MiB) | Result |',
     '| --- | --- | ---: | ---: | --- |', ...rows, '',
-    ...(rows.length < 9 ? [`${rows.length}/9 build reports available for this attempt; see CI for missing measurements. Successful jobs from earlier attempts are not remeasured by a failed-jobs-only rerun.`, ''] : []),
+    ...(rows.length < expectedBuilds ? [`${rows.length}/${expectedBuilds} build reports available for this attempt; see CI for missing measurements. Successful jobs from earlier attempts are not remeasured by a failed-jobs-only rerun.`, ''] : []),
     '<details>', '<summary>Budgets and build details</summary>', '',
     `Limits (binary / archive): ${[...budgets].sort().join('; ')}.`, '',
     'Measured from production release binaries, built independently of unoptimized behavior tests. VM builds must contain exactly one embedded Microsandbox runtime archive and, when built with a slim guest worker, exactly one guest worker archive.', '',
