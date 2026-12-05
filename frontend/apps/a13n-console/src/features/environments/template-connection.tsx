@@ -12,6 +12,7 @@ import {
   PageEmptyAction,
 } from "../../shared/page/page-actions";
 import styles from "./environments.module.css";
+import { cloudflareProvisioningStep } from "./template-selection";
 
 /** Manage providers without discarding the surrounding template draft. */
 export function TemplateConnection({
@@ -58,25 +59,28 @@ export function TemplateConnection({
       return t(
         "Automatic Cloudflare Containers deployment is disabled on this Service. Open Manage providers to review existing providers or deployments.",
       );
-    if (existing.some((item) => item.status === "deploying"))
-      return t(
-        "A Cloudflare Containers deployment is in progress. Open Manage providers to view its progress.",
-      );
-    if (existing.some((item) => item.status === "needs_attention"))
-      return t(
-        "A Cloudflare Containers deployment needs attention. Open Manage providers to review and retry it.",
-      );
-    if (existing.some((item) => item.status === "retiring"))
-      return t(
-        "A Cloudflare Containers deployment is being removed. Open Manage providers to view its progress.",
-      );
-    if (matching.length)
-      return t(
-        "No enabled Cloudflare Containers provider. Open Manage providers to review existing providers.",
-      );
-    return t(
-      "Open Manage providers to deploy Cloudflare Containers with your Cloudflare Account ID and API token.",
-    );
+    switch (cloudflareProvisioningStep(existing, matching.length > 0)) {
+      case "deploying":
+        return t(
+          "A Cloudflare Containers deployment is in progress. Open Manage providers to view its progress.",
+        );
+      case "needs_attention":
+        return t(
+          "A Cloudflare Containers deployment needs attention. Open Manage providers to review and retry it.",
+        );
+      case "retiring":
+        return t(
+          "A Cloudflare Containers deployment is being removed. Open Manage providers to view its progress.",
+        );
+      case "review_providers":
+        return t(
+          "No enabled Cloudflare Containers provider. Open Manage providers to review existing providers.",
+        );
+      case "deploy":
+        return t(
+          "Open Manage providers to deploy Cloudflare Containers with your Cloudflare Account ID and API token.",
+        );
+    }
   }
   return (
     <div className={styles.connectionBlock}>

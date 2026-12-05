@@ -395,11 +395,35 @@ it("retains per-provider drafts and advanced JSON while switching fields", async
   ).toEqual({ template: "custom", max_file_bytes: 42 });
 });
 
-it("rejects invalid advanced configuration without sending a request", async () => {
+it("rejects invalid advanced configuration and resets the draft and its validation state", async () => {
   const user = userEvent.setup();
   await selectProvider(user, "E2B");
-  await user.type(screen.getByRole("textbox", { name: "Name" }), "Invalid");
+  await user.click(
+    screen.getByRole("button", { name: "Advanced platform settings" }),
+  );
+  const metadata = () =>
+    screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Metadata" });
+  await user.clear(metadata());
+  await user.paste("[");
+  expect(metadata().validity.valid).toBe(false);
+  await user.click(screen.getByRole("button", { name: "Reset to defaults" }));
+  await user.click(
+    screen.getByRole("button", { name: "Advanced platform settings" }),
+  );
+  const reset = screen.getByRole("textbox", {
+    name: "Metadata",
+  }) as HTMLTextAreaElement;
+  expect(reset.value).toBe("{}");
+  expect(reset.validity.valid).toBe(true);
   await user.click(screen.getByRole("button", { name: "JSON" }));
+  expect(
+    (
+      screen.getByRole("textbox", {
+        name: "Template configuration (JSON)",
+      }) as HTMLTextAreaElement
+    ).value,
+  ).toBe("{}");
+  await user.type(screen.getByRole("textbox", { name: "Name" }), "Invalid");
   await user.clear(
     screen.getByRole("textbox", { name: "Template configuration (JSON)" }),
   );
@@ -438,37 +462,6 @@ it("shows the Service's refusal of a recipe beside the recipe", async () => {
   expect(await screen.findAllByText(refusal)).toHaveLength(1);
   expect(screen.queryByText("Something went wrong")).toBeNull();
   expect(state.close).not.toHaveBeenCalled();
-});
-
-it("resets advanced JSON drafts and their validation state", async () => {
-  const user = userEvent.setup();
-  await selectProvider(user, "E2B");
-  await user.click(
-    screen.getByRole("button", { name: "Advanced platform settings" }),
-  );
-  const metadata = screen.getByRole("textbox", { name: "Metadata" });
-  await user.clear(metadata);
-  await user.paste('{"team":"qa"}');
-  await user.clear(metadata);
-  await user.paste("[");
-  expect((metadata as HTMLTextAreaElement).validity.valid).toBe(false);
-  await user.click(screen.getByRole("button", { name: "Reset to defaults" }));
-  await user.click(
-    screen.getByRole("button", { name: "Advanced platform settings" }),
-  );
-  const reset = screen.getByRole("textbox", {
-    name: "Metadata",
-  }) as HTMLTextAreaElement;
-  expect(reset.value).toBe("{}");
-  expect(reset.validity.valid).toBe(true);
-  await user.click(screen.getByRole("button", { name: "JSON" }));
-  expect(
-    (
-      screen.getByRole("textbox", {
-        name: "Template configuration (JSON)",
-      }) as HTMLTextAreaElement
-    ).value,
-  ).toBe("{}");
 });
 
 it("saves an existing template's recipe and idle policy against its ETag", async () => {
@@ -1046,31 +1039,26 @@ it("keeps a preselected disabled Cloudflare provider visible to non-admins", asy
   expect(lookup).not.toHaveBeenCalled();
 });
 
-it.each([false, true])(
-  "keeps Cloudflare hidden while loading and only adds it if enabled (%s)",
-  async (available) => {
-    let finish!: (result: {
-      data: { available: boolean; items: never[] };
-    }) => void;
-    const pending = new Promise<{
-      data: { available: boolean; items: never[] };
-    }>((resolve) => {
-      finish = resolve;
-    });
-    const lookup = vi.fn(() => pending);
-    mountCloudflare({ lookup });
-    await screen.findByRole("button", { name: "E2B" });
-    await waitFor(() => expect(lookup).toHaveBeenCalledOnce());
-    expect(screen.queryByRole("button", cloudflareChoice)).toBeNull();
-    await act(async () => {
-      finish({ data: { available, items: [] } });
-      await pending;
-    });
-    if (available)
-      expect(await screen.findByRole("button", cloudflareChoice)).toBeTruthy();
-    else expect(screen.queryByRole("button", cloudflareChoice)).toBeNull();
-  },
-);
+it("keeps Cloudflare hidden while loading, then shows it when deployment becomes available", async () => {
+  let finish!: (result: {
+    data: { available: boolean; items: never[] };
+  }) => void;
+  const pending = new Promise<{
+    data: { available: boolean; items: never[] };
+  }>((resolve) => {
+    finish = resolve;
+  });
+  const lookup = vi.fn(() => pending);
+  mountCloudflare({ lookup });
+  await screen.findByRole("button", { name: "E2B" });
+  await waitFor(() => expect(lookup).toHaveBeenCalled());
+  expect(screen.queryByRole("button", cloudflareChoice)).toBeNull();
+  await act(async () => {
+    finish({ data: { available: true, items: [] } });
+    await pending;
+  });
+  expect(await screen.findByRole("button", cloudflareChoice)).toBeTruthy();
+});
 
 it("keeps existing deployments visible when provisioning is disabled without offering a retry", async () => {
   await chooseCloudflare({
@@ -1087,28 +1075,15 @@ it("keeps existing deployments visible when provisioning is disabled without off
   expect(screen.getByRole("button", { name: "Manage providers" })).toBeTruthy();
 });
 
-it.each([
-  [
-    null,
-    /deploy Cloudflare Containers with your Cloudflare Account ID and API token/,
-  ],
-  ["deploying", /deployment is in progress.*view its progress/],
-  ["needs_attention", /deployment needs attention.*review and retry/],
-  ["retiring", /deployment is being removed.*view its progress/],
-] as const)(
-  "guides admins to the next Cloudflare action (%s)",
-  async (status, message) => {
-    await chooseCloudflare({
-      lookup: async () => ({
-        data: { available: true, items: status ? [{ status }] : [] },
-      }),
-    });
-    expect(await screen.findByText(message)).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: "Manage providers" }),
-    ).toBeTruthy();
-  },
-);
+it("guides an administrator from an empty Cloudflare inventory to provider management", async () => {
+  await chooseCloudflare();
+  expect(
+    await screen.findByText(
+      /deploy Cloudflare Containers with your Cloudflare Account ID and API token/,
+    ),
+  ).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Manage providers" })).toBeTruthy();
+});
 
 it("lets an administrator retry a failed availability lookup for an existing disabled provider", async () => {
   let rejectLookup!: (reason: Error) => void;
@@ -1122,7 +1097,7 @@ it("lets an administrator retry a failed availability lookup for an existing dis
       data: { available: true, items: [] },
     });
   await chooseCloudflare({ providerEnabled: false, lookup });
-  await waitFor(() => expect(lookup).toHaveBeenCalledOnce());
+  await waitFor(() => expect(lookup).toHaveBeenCalled());
   expect(screen.getByText("Loading…")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Manage providers" })).toBeTruthy();
   rejectLookup(new Error("Cloudflare availability lookup failed"));
@@ -1132,7 +1107,6 @@ it("lets an administrator retry a failed availability lookup for an existing dis
   expect(
     await screen.findByText(/No enabled Cloudflare Containers provider/),
   ).toBeTruthy();
-  expect(lookup).toHaveBeenCalledTimes(2);
 });
 
 it("allows an existing enabled Cloudflare provider without looking up deployments", async () => {

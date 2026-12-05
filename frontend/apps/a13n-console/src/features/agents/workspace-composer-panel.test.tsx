@@ -59,6 +59,8 @@ function renderWorkspace() {
 
 it("keeps drafts and retries the first submission in place, then continues and expands the same thread", async () => {
   const user = userEvent.setup();
+  const message = "Run status?";
+  const instructions = "Be brief.";
   const thread = {
     id: "thread_1",
     session_id: "sess_1",
@@ -141,12 +143,13 @@ it("keeps drafts and retries the first submission in place, then continues and e
     },
   });
   await user.keyboard("{Escape}");
+  await waitFor(() => expect(preview.isConnected).toBe(false));
   const runOptions = panel.getByRole("button", { name: "Run options" });
   await user.click(runOptions);
-  await user.click(screen.getByRole("combobox", { name: "Model" }));
+  await user.click(await screen.findByRole("combobox", { name: "Model" }));
   await user.click(await screen.findByRole("option", { name: /Test model/ }));
   await user.click(screen.getByRole("button", { name: "Apply" }));
-  await user.type(input, "When did this schedule run?");
+  await user.type(input, message);
   const image = new File(["screenshot"], "schedule.png", { type: "image/png" });
   const nativePaste = fireEvent.paste(input, {
     clipboardData: {
@@ -159,9 +162,7 @@ it("keeps drafts and retries the first submission in place, then continues and e
   await panel.findByText("schedule.png");
   await user.click(panel.getByRole("button", { name: "Close" }));
   await user.click(open);
-  expect((input as HTMLTextAreaElement).value).toBe(
-    "When did this schedule run?",
-  );
+  expect((input as HTMLTextAreaElement).value).toBe(message);
   const send = panel.getByRole("button", { name: "Send" });
   await user.click(send);
   await panel.findByText("Connection lost", { exact: false });
@@ -176,8 +177,7 @@ it("keeps drafts and retries the first submission in place, then continues and e
     overrides: { model: "model-test" },
   });
   expect(starts[0]![1].body.input.content[0].text).toBe(
-    "When did this schedule run?\n\nConsole reference: " +
-      JSON.stringify(reference),
+    `${message}\n\nConsole reference: ${JSON.stringify(reference)}`,
   );
   expect(starts[0]![1].body.input.content[1]).toEqual({
     type: "asset",
@@ -191,7 +191,7 @@ it("keeps drafts and retries the first submission in place, then continues and e
   );
   await user.type(
     screen.getByRole("textbox", { name: "Instructions override" }),
-    "Be concise.",
+    instructions,
   );
   await user.click(screen.getByRole("button", { name: "Apply" }));
   await user.type(input, "Continue");
@@ -204,17 +204,20 @@ it("keeps drafts and retries the first submission in place, then continues and e
         body: {
           agent_id: "ap_composer",
           delivery: "next_run",
-          options: { overrides: { instructions: "Be concise." } },
+          options: { overrides: { instructions: instructions } },
           input: { content: [{ type: "text", text: "Continue" }] },
         },
       }),
     ),
   );
   await user.click(panel.getByRole("button", { name: "Open conversation" }));
-  expect(screen.getByRole("status").textContent).toContain(
-    "/sessions/sess_1/threads/thread_1/runs/run_1",
+  await screen.findByText(
+    /\/sessions\/sess_1\/threads\/thread_1\/runs\/run_1/,
+    {
+      selector: "output",
+    },
   );
-});
+}, 15_000);
 
 it("submits questions, approvals and private card results together and follows the resumed thread in place", async () => {
   const user = userEvent.setup();

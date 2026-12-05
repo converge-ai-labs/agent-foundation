@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import {
   cloudflareEligible,
+  cloudflareProvisioningStep,
   providerForRuntime,
   recipeDraftKey,
 } from "./template-selection";
@@ -18,6 +19,21 @@ it.each([
     expect(cloudflareEligible(count, admin, deployments)).toBe(expected);
   },
 );
+
+it("chooses the Cloudflare provisioning step in deployment priority order", () => {
+  const retiring = { status: "retiring" };
+  const failed = { status: "needs_attention" };
+  const deploying = { status: "deploying" };
+  expect(cloudflareProvisioningStep([retiring], false)).toBe("retiring");
+  expect(cloudflareProvisioningStep([retiring, failed], false)).toBe(
+    "needs_attention",
+  );
+  expect(cloudflareProvisioningStep([retiring, failed, deploying], true)).toBe(
+    "deploying",
+  );
+  expect(cloudflareProvisioningStep([], true)).toBe("review_providers");
+  expect(cloudflareProvisioningStep([], false)).toBe("deploy");
+});
 
 it("retains an enabled runtime connection or auto-selects only an unambiguous match", () => {
   const providers = [

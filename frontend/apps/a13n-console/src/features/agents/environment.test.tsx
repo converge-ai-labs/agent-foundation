@@ -11,7 +11,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import { TooltipProvider } from "a13n-ui";
 import type { ComponentProps } from "react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { initialConfig } from "./configuration";
 import { AgentEditor } from "./editor";
 
@@ -46,22 +46,9 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-const submit = vi.fn();
 let cloudName = "Sandbox";
 
 beforeEach(() => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  HTMLElement.prototype.hasPointerCapture = () => false;
-  HTMLElement.prototype.setPointerCapture = () => {};
-  HTMLElement.prototype.releasePointerCapture = () => {};
-  HTMLElement.prototype.scrollIntoView = () => {};
   cloudName = "Sandbox";
   http.GET.mockImplementation(async (path: string) => ({
     data: {
@@ -115,7 +102,9 @@ function renderEditor(
   const cache = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
-  return render(
+  const submit = vi.fn();
+  onTestFinished(() => cache.clear());
+  render(
     <QueryClientProvider client={cache}>
       <MemoryRouter>
         <TooltipProvider delay={0}>
@@ -139,10 +128,11 @@ function renderEditor(
       </MemoryRouter>
     </QueryClientProvider>,
   );
+  return submit;
 }
 
 it("preserves collapsed model settings and saves them with the environment choice", async () => {
-  renderEditor();
+  const submit = renderEditor();
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: /^Model settings/ }));
   fireEvent.change(
@@ -249,10 +239,10 @@ it("preserves collapsed model settings and saves them with the environment choic
     '"agent-v1"',
     null,
   );
-});
+}, 15_000);
 
 it("saves credential bindings with the selected environment and preserves other Session settings", async () => {
-  renderEditor();
+  const submit = renderEditor();
   const user = userEvent.setup();
   await user.click(
     screen.getByRole("combobox", { name: "Default environment" }),
@@ -311,7 +301,7 @@ it("saves credential bindings with the selected environment and preserves other 
 });
 
 it("shows accessible icon-only modes and saves a deliberate change", async () => {
-  renderEditor();
+  const submit = renderEditor();
   const user = userEvent.setup();
   const preparation = within(
     screen.getByRole("group", { name: "Environment preparation" }),

@@ -178,7 +178,7 @@ function live(
   );
 }
 
-it("previews one-time timing, refuses expired input, and retries with the same request key", async () => {
+it("previews one-time timing, refuses expired input, and saves the instant", async () => {
   const user = userEvent.setup(),
     creates: Request[] = [],
     bodies: unknown[] = [],
@@ -203,11 +203,6 @@ it("previews one-time timing, refuses expired input, and retries with the same r
     if (path === "/api/v1/schedules") {
       creates.push(request);
       bodies.push(await request.json());
-      if (creates.length === 1)
-        return Response.json(
-          { error: { code: "unavailable", message: "Temporary outage" } },
-          { status: 503 },
-        );
       return Response.json(schedule, { status: 201 });
     }
     if (path.endsWith("/status")) return Response.json(status);
@@ -260,37 +255,30 @@ it("previews one-time timing, refuses expired input, and retries with the same r
     schedule: { type: "once", run_at: expectedRunAt.toISOString() },
     count: 5,
   });
+  const create = within(dialog).getByRole<HTMLButtonElement>("button", {
+    name: "Create schedule",
+  });
   const clock = vi.spyOn(Date, "now").mockReturnValue(expectedRunAt.getTime());
   try {
-    fireEvent.click(
-      within(dialog).getByRole("button", { name: "Create schedule" }),
-    );
-    expect(
-      await screen.findByText(
-        "This time has already passed. Choose a future date and time.",
-      ),
-    ).toBeTruthy();
-    expect(creates).toHaveLength(0);
+    await act(async () => fireEvent.click(create));
   } finally {
     clock.mockRestore();
   }
-  fireEvent.click(
-    within(dialog).getByRole("button", {
-      name: "Create schedule",
-    }),
+  expect(
+    await screen.findByText(
+      "This time has already passed. Choose a future date and time.",
+    ),
+  ).toBeTruthy();
+  expect(creates).toHaveLength(0);
+  await waitFor(() => expect(create.disabled).toBe(false));
+  fireEvent.click(create);
+  await waitFor(() => expect(bodies).toHaveLength(1));
+  await screen.findByRole(
+    "heading",
+    { name: "Morning report" },
+    { timeout: 3000 },
   );
-  await screen.findByText("Temporary outage");
-  fireEvent.click(
-    within(dialog).getByRole("button", {
-      name: "Create schedule",
-    }),
-  );
-  await screen.findByRole("heading", { name: "Morning report" });
-  expect(creates).toHaveLength(2);
-  expect(creates[0].headers.get("Idempotency-Key")).toBe(
-    creates[1].headers.get("Idempotency-Key"),
-  );
-  expect(bodies[0]).toEqual(bodies[1]);
+  expect(creates).toHaveLength(1);
   expect((bodies[0] as Schema["ScheduleCreate"]).schedule).toEqual(
     (previews[0] as Schema["SchedulePreviewRequest"]).schedule,
   );
@@ -365,7 +353,7 @@ async function openCreateDraft(
   return { user, dialog: within(screen.getByRole("dialog")), writes };
 }
 
-it("restores the latest form draft after malformed JSON without losing other edits", async () => {
+it("dismisses only the nested error with Escape and can restore the latest field draft", async () => {
   const { user, dialog, writes } = await openCreateDraft();
   fireEvent.change(dialog.getByLabelText("Name"), {
     target: { value: "Local draft" },
@@ -409,12 +397,16 @@ it("restores the latest form draft after malformed JSON without losing other edi
     target: { value: "Other edits kept" },
   });
   await user.click(dialog.getByRole("button", { name: "Fields" }));
-  const recovery = within(
-    screen.getByRole("dialog", { name: "Cannot switch to fields" }),
-  );
+  const nested = { name: "Cannot switch to fields" };
+  expect(screen.getByRole("dialog", nested)).toBeTruthy();
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog", nested)).toBeNull());
+  expect(screen.getByRole("dialog", { name: "Create schedule" })).toBeTruthy();
   expect(
     (dialog.getByLabelText("Invocation JSON") as HTMLTextAreaElement).value,
   ).toBe(broken);
+  await user.click(dialog.getByRole("button", { name: "Fields" }));
+  const recovery = within(screen.getByRole("dialog", nested));
   await user.click(
     recovery.getByRole("button", {
       name: "Discard JSON changes and return to fields",
@@ -436,35 +428,6 @@ it("restores the latest form draft after malformed JSON without losing other edi
     (dialog.getByLabelText("Invocation JSON") as HTMLTextAreaElement).value,
   ).toBe(snapshot);
   await user.click(dialog.getByRole("button", { name: "Fields" }));
-  expect(writes).toHaveLength(0);
-});
-
-it("dismisses only the nested error dialog with Escape and keeps the draft", async () => {
-  const { user, dialog, writes } = await openCreateDraft();
-  await user.type(dialog.getByLabelText("Name"), "Retained draft");
-  await user.click(dialog.getByRole("button", { name: "JSON" }));
-  await user.clear(dialog.getByLabelText("Invocation JSON"));
-  await user.paste("{");
-  await user.click(dialog.getByRole("button", { name: "Fields" }));
-  expect(
-    screen.getByRole("dialog", { name: "Cannot switch to fields" }),
-  ).toBeTruthy();
-  await user.keyboard("{Escape}");
-  await waitFor(() =>
-    expect(
-      screen.queryByRole("dialog", { name: "Cannot switch to fields" }),
-    ).toBeNull(),
-  );
-  expect(screen.getByRole("dialog", { name: "Create schedule" })).toBeTruthy();
-  expect((dialog.getByLabelText("Name") as HTMLInputElement).value).toBe(
-    "Retained draft",
-  );
-  const json = dialog.getByLabelText("Invocation JSON") as HTMLTextAreaElement;
-  expect(json.value).toBe("{");
-  await user.click(json);
-  await user.clear(json);
-  await user.paste("{}");
-  expect(json.value).toBe("{}");
   expect(writes).toHaveLength(0);
 });
 

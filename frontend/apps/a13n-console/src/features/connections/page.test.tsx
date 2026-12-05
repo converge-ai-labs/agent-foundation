@@ -219,14 +219,19 @@ it("shows a revoked connection as not authorized and filters authorization progr
       "a13n has stopped using this connection. Its settings are kept so you can authorize again.",
     ),
   ).toBeTruthy();
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  await new Promise<void>((resolve) =>
-    window.requestAnimationFrame(() => resolve()),
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { hidden: true })).toBeNull(),
   );
   const refreshedRow = (await screen.findByText("Notion")).closest("tr")!;
-  await user.click(
-    within(refreshedRow).getByRole("button", { name: "Connection actions" }),
+  const refreshedActions = within(refreshedRow).getByRole("button", {
+    name: "Connection actions",
+  });
+  refreshedActions.focus();
+  await user.keyboard("{Escape}");
+  await waitFor(() =>
+    expect(refreshedActions.getAttribute("aria-expanded")).toBe("false"),
   );
+  await user.click(refreshedActions);
   expect(await screen.findByRole("menuitem", { name: "Details" })).toBeTruthy();
   expect(
     screen.queryByRole("menuitem", { name: "Revoke authorization" }),

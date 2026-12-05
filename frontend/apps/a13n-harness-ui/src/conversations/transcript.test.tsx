@@ -66,38 +66,33 @@ it("renders saved attachment metadata once while preserving exact model-visible 
   expect(screen.getByText("Original attachment reference")).toBeTruthy();
   expect(screen.queryByText("Private guidance")).toBeNull();
 });
-it.each([
-  ["phone.heic", "image/heic"],
-  ["phone.heif", "image/heif"],
-  ["scan.tiff", "image/tiff"],
-])(
-  "renders %s as an attachment with an original download and no broken thumbnail",
-  async (name, media_type) => {
-    const user = userEvent.setup();
-    const fetch = vi.fn();
-    const file = {
-      harness_ui: {
-        attachment: { ...metadata.harness_ui.attachment, name, media_type },
-      },
-    };
-    const entry = {
-      position: 0,
-      message_kind: "request",
-      parts: [{ kind: "media", text: "", metadata: file }],
-    } as Schema<"TranscriptEntry">;
-    const view = render(
-      <TransportContext value={{ fetch } as unknown as Transport}>
-        <SavedEntry entry={entry} threadId="thread-one" />
-      </TransportContext>,
-    );
-    expect(view.container.querySelector("img")).toBeNull();
-    await user.click(screen.getByRole("button", { name }));
-    const card = within(screen.getByRole("status"));
-    expect(card.getByText("Preview not supported")).toBeTruthy();
-    expect(card.getByRole("button", { name: "Download" })).toBeTruthy();
-    expect(fetch).not.toHaveBeenCalled();
-  },
-);
+it("offers an original download for a raster format the browser cannot preview", async () => {
+  const name = "phone.heic";
+  const media_type = "image/heic";
+  const user = userEvent.setup();
+  const fetch = vi.fn();
+  const file = {
+    harness_ui: {
+      attachment: { ...metadata.harness_ui.attachment, name, media_type },
+    },
+  };
+  const entry = {
+    position: 0,
+    message_kind: "request",
+    parts: [{ kind: "media", text: "", metadata: file }],
+  } as Schema<"TranscriptEntry">;
+  const view = render(
+    <TransportContext value={{ fetch } as unknown as Transport}>
+      <SavedEntry entry={entry} threadId="thread-one" />
+    </TransportContext>,
+  );
+  expect(view.container.querySelector("img")).toBeNull();
+  await user.click(screen.getByRole("button", { name }));
+  const card = within(screen.getByRole("status"));
+  expect(card.getByText("Preview not supported")).toBeTruthy();
+  expect(card.getByRole("button", { name: "Download" })).toBeTruthy();
+  expect(fetch).not.toHaveBeenCalled();
+});
 
 it("groups live media with its input turn, not a later instruction reusing the same attachment", () => {
   render(

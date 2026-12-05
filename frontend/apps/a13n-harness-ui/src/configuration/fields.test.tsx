@@ -1007,24 +1007,21 @@ it("selects sync question mode and preserves it when questions are disabled", as
   });
 });
 
-it("keeps Inbox posting enabled by default and writes the opt-out", () => {
+it("defaults Inbox posting and automatic reads on and writes their independent opt-outs", () => {
   renderFields('schema_version: "1"\n');
   const inbox = screen.getByRole("switch", {
     name: "Let agents post to Inbox",
   });
   expect(inbox.getAttribute("aria-checked")).toBe("true");
+  const automatic = screen.getByRole("switch", {
+    name: "Automatically mark Inbox items as read in chats",
+  });
+  expect(automatic.getAttribute("aria-checked")).toBe("true");
   fireEvent.click(inbox);
   expect(parse(screen.getByTestId("source").textContent!)).toMatchObject({
     inbox: { enabled: false },
   });
   expect(inbox.getAttribute("aria-checked")).toBe("false");
-});
-
-it("toggles automatic Inbox reads independently of agent posting", () => {
-  renderFields('schema_version: "1"\ninbox: {enabled: false}\n');
-  const automatic = screen.getByRole("switch", {
-    name: "Automatically mark Inbox items as read in chats",
-  });
   expect(automatic.getAttribute("aria-checked")).toBe("true");
   fireEvent.click(automatic);
   expect(parse(screen.getByTestId("source").textContent!)).toMatchObject({
