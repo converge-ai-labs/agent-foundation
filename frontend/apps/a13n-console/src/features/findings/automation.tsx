@@ -8,7 +8,7 @@ import {
   SearchPicker,
 } from "a13n-ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { useClient } from "../../auth/context";
@@ -59,6 +59,7 @@ export function AutomaticAnalysis({ canEdit }: { canEdit: boolean }) {
         .GET("/api/v1/finding-automation", { signal })
         .then(representation),
   });
+  const policy = config.data?.value;
   const status = useQuery({
     queryKey: ["finding-automation-status", workspace.id],
     queryFn: ({ signal }) =>
@@ -71,17 +72,26 @@ export function AutomaticAnalysis({ canEdit }: { canEdit: boolean }) {
       const run = query.state.data?.last_analysis;
       return run && ["accepted", "running"].includes(run.run_status)
         ? 3000
-        : 10000;
+        : policy?.enabled
+          ? 15000
+          : false;
     },
   });
   const latest = status.data?.last_analysis;
   const active =
     !!latest && ["accepted", "running"].includes(latest.run_status);
-  const progress =
-    latest &&
-    `${latest.id}:${latest.run_status}:${latest.finding_count}:${latest.recurrence_count}:${latest.cited_trace_count}`;
+  const progress = latest
+    ? `${latest.id}:${latest.run_status}:${latest.finding_count}:${latest.recurrence_count}:${latest.cited_trace_count}`
+    : status.data
+      ? ""
+      : undefined;
+  const previous = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!progress) return;
+    if (progress === undefined) return;
+    const changed =
+      previous.current !== undefined && previous.current !== progress;
+    previous.current = progress;
+    if (!changed) return;
     void cache.invalidateQueries({
       queryKey: ["finding-analyses", workspace.id],
     });
@@ -105,7 +115,6 @@ export function AutomaticAnalysis({ canEdit }: { canEdit: boolean }) {
       void status.refetch();
     },
   });
-  const policy = config.data?.value;
   const outcome = status.data?.last_dispatch_outcome ?? commandOutcome;
   const details = [
     status.data?.next_due_at && policy?.enabled ? (

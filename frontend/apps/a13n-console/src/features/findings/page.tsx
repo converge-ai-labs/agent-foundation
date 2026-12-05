@@ -113,7 +113,7 @@ export function FindingsPage() {
       )}
       actions={start}
     >
-      <AutomaticAnalysis canEdit={canStart} />
+      <AutomaticAnalysis key={workspace.id} canEdit={canStart} />
       <ActiveAnalyses />
       <Tabs
         value={tab}

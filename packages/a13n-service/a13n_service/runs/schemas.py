@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
@@ -32,6 +32,7 @@ from a13n_service.infra.reads import ReadView, UnavailableConfiguration, tool_re
 from a13n_service.resources.agents.schemas import AgentConfig, AgentOverride, AgentRevision
 from a13n_service.resources.connections.headers import normalize_headers
 from a13n_service.resources.memories.schemas import MemoryMount, MemoryMounts, SessionMemorySettings
+from a13n_service.runs import MAX_READ_WINDOW
 from a13n_service.runs.browsers.schemas import BrowserBinding
 from a13n_service.runs.display import Item
 from a13n_service.runs.environments.schemas import (
@@ -762,8 +763,11 @@ class RunSummaryQuery(_Frozen):
 
     @model_validator(mode="after")
     def ordered_time_range(self) -> Self:
-        if self.sealed_before is not None and self.sealed_after >= self.sealed_before:
-            raise ValueError("sealed_after must precede sealed_before")
+        if (
+            self.sealed_before is not None
+            and not timedelta(0) < self.sealed_before - self.sealed_after <= MAX_READ_WINDOW
+        ):
+            raise ValueError("the window must end after it starts and span at most 31 days")
         return self
 
 

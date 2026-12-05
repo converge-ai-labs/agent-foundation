@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import event, text
@@ -37,6 +38,26 @@ async def test_statements_excludes_other_tasks(service):
         await asyncio.create_task(query(background))
         await query(foreground)
     assert sql == [foreground]
+
+
+@pytest.mark.parametrize(
+    ("explicit", "days", "status"), [(True, 31, 200), (True, 32, 400), (False, 32, 400), (False, -1, 400)]
+)
+async def test_run_summary_bounds_explicit_and_defaulted_windows(service, explicit, days, status):
+    before = datetime.now(UTC)
+    params = {"sealed_after": (before - timedelta(days=days)).isoformat()}
+    if explicit:
+        params["sealed_before"] = before.isoformat()
+    response = await service.client.get(f"{service.api}/runs/summary", params=params)
+    assert response.status_code == status, response.text
+    if status == 400:
+        error = response.json()["error"]
+        assert error["code"] == "invalid_argument"
+        if not explicit:
+            assert error["details"] == {
+                "field": "sealed_after",
+                "reason": "the window must end after it starts and span at most 31 days",
+            }
 
 
 async def test_input_previews_are_unicode_bounded_pg_projections(service, scripted_model, runs_kit, monkeypatch):

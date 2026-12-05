@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from functools import partial
 from typing import cast
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.infra.audit import record as audit
@@ -28,7 +28,7 @@ from a13n_service.runs.findings.schemas import (
 from a13n_service.runs.findings.tables import AnalysisRow, FindingAutomationRow, FindingDispatchRow
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.tables import RunRow
-from a13n_service.tenancy.access import lock_organization, principal_for, require_active_workspace, workspace_scope
+from a13n_service.tenancy.access import principal_for, require_active_workspace, workspace_scope
 from a13n_service.tenancy.authorize import (
     ExecutionAuthority,
     Principal,
@@ -163,8 +163,7 @@ async def _dispatch(
         scope = WorkspaceScope(ceiling.organization_id, row.workspace_id)
         try:
             await require_active_workspace(session, scope.workspace_id)
-            await lock_organization(session, scope.organization_id)
-            actor = await principal_for(session, runtime.access, ceiling.principal_id, confinement=scope, share=True)
+            actor = await principal_for(session, runtime.access, ceiling.principal_id, confinement=scope)
             _authorize(actor, scope, ceiling)
             authority = ceiling.model_copy(update={"verbs": ceiling.verbs & allowed_verbs(actor, scope)})
         except ServiceError as error:
@@ -264,33 +263,42 @@ async def run_now(
 
 
 async def sweep(runtime: Runtime) -> None:
+    batch = runtime.settings.control.sweep_batch
     async with short_session(runtime.storage) as session:
-        # Disabled policies can still settle their already accepted Run. Archived workspaces cannot dispatch.
-        candidates = list(
-            await session.scalars(
-                select(FindingAutomationRow.workspace_id)
-                .join(WorkspaceRow, WorkspaceRow.id == FindingAutomationRow.workspace_id)
-                .outerjoin(AnalysisRow, AnalysisRow.id == FindingAutomationRow.last_analysis_id)
-                .outerjoin(RunRow, RunRow.id == AnalysisRow.run_id)
-                .where(
-                    or_(
-                        and_(
-                            RunRow.status == "completed",
-                            FindingAutomationRow.last_successful_analysis_id.is_distinct_from(AnalysisRow.id),
-                        ),
-                        and_(
-                            FindingAutomationRow.enabled,
-                            WorkspaceRow.archived_at.is_(None),
-                            FindingAutomationRow.next_due_at <= func.clock_timestamp(),
-                            or_(RunRow.id.is_(None), RunRow.status.not_in(("accepted", "running"))),
-                        ),
-                    )
-                )
-                .order_by(FindingAutomationRow.next_due_at.asc().nullsfirst(), FindingAutomationRow.workspace_id)
-                .limit(runtime.settings.control.sweep_batch)
+        policies = select(FindingAutomationRow.workspace_id, FindingAutomationRow.next_due_at)
+        # Disabled policies can still settle their already accepted Run.
+        unsettled = await session.execute(
+            policies.join(AnalysisRow, AnalysisRow.id == FindingAutomationRow.last_analysis_id)
+            .join(RunRow, RunRow.id == AnalysisRow.run_id)
+            .where(
+                FindingAutomationRow.last_analysis_id.is_not(None),
+                FindingAutomationRow.last_successful_analysis_id.is_distinct_from(
+                    FindingAutomationRow.last_analysis_id
+                ),
+                RunRow.status == "completed",
             )
+            .order_by(FindingAutomationRow.next_due_at.asc().nullsfirst(), FindingAutomationRow.workspace_id)
+            .limit(batch)
         )
-    for workspace_id in candidates:
+        # Sample the volatile clock once so the due index can use its value as a range bound.
+        cutoff = select(func.clock_timestamp()).scalar_subquery()
+        due = await session.execute(
+            policies.join(WorkspaceRow, WorkspaceRow.id == FindingAutomationRow.workspace_id)
+            .outerjoin(AnalysisRow, AnalysisRow.id == FindingAutomationRow.last_analysis_id)
+            .outerjoin(RunRow, RunRow.id == AnalysisRow.run_id)
+            .where(
+                FindingAutomationRow.enabled,
+                WorkspaceRow.archived_at.is_(None),
+                FindingAutomationRow.next_due_at <= cutoff,
+                or_(RunRow.id.is_(None), RunRow.status.not_in(("accepted", "running"))),
+            )
+            .order_by(FindingAutomationRow.next_due_at, FindingAutomationRow.workspace_id)
+            .limit(batch)
+        )
+        candidates = dict((*unsettled.tuples(), *due.tuples()))
+        # Keep the original NULLS FIRST order across both paths within the shared batch.
+        ordered = sorted(candidates.items(), key=lambda item: (item[1] is not None, item[1], item[0]))[:batch]
+    for workspace_id, _ in ordered:
         async with transaction(runtime.storage) as session:
             row = await session.get(FindingAutomationRow, workspace_id, with_for_update={"skip_locked": True})
             if row is None or await _settle(session, row):

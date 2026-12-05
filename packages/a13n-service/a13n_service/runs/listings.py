@@ -1,7 +1,7 @@
 """Run discovery: narrow PostgreSQL reads with bounded, bidirectional history pages."""
 
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from sqlalchemy import ColumnElement, Select, case, func, literal, select, true, tuple_
@@ -13,6 +13,7 @@ from a13n_service.infra import cursors, reads
 from a13n_service.infra.db import Storage, short_session
 from a13n_service.infra.errors import ServiceError, invalid, not_found
 from a13n_service.resources.agents.tables import AgentRow
+from a13n_service.runs import MAX_READ_WINDOW
 from a13n_service.runs.previews import input_text
 from a13n_service.runs.schemas import (
     RunInputPreview,
@@ -125,6 +126,9 @@ async def summarize_runs(storage: Storage, actor: Principal, workspace_id: str, 
     cap = 12
     async with short_session(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "read")
+        before = filters.sealed_before or datetime.now(UTC)
+        if not timedelta(0) < before - filters.sealed_after <= MAX_READ_WINDOW:
+            raise invalid("sealed_after", "the window must end after it starts and span at most 31 days")
         priority = case(
             (RunRow.status == "failed", 0),
             ((RunRow.status == "completed") & (RunRow.attempts > 1), 1),
@@ -151,7 +155,7 @@ async def summarize_runs(storage: Storage, actor: Principal, workspace_id: str, 
             .where(
                 *investigable_runs(scope.workspace_id, filters.agent_id),
                 RunRow.sealed_at > filters.sealed_after,
-                RunRow.sealed_at <= (filters.sealed_before or datetime.now(UTC)),
+                RunRow.sealed_at <= before,
             )
         )
         if filters.agent_revision_id is not None:

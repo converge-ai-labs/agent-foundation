@@ -775,6 +775,41 @@ async def test_automation_watermark_single_active_and_quiet_replay(service, scri
     assert (await run_now("quiet-after")).json()["outcome"] == "no_new_runs"
 
 
+async def test_sweep_keeps_earliest_due_policy_ahead_of_future_settlement(service, scripted_model, runs_kit):
+    from a13n_service.infra.db import now, transaction
+    from a13n_service.runs.findings import automation
+    from a13n_service.runs.findings.schemas import AutomationPolicy
+    from a13n_service.runs.findings.tables import FindingAutomationRow
+
+    await runs_kit.pause_sweeps(service)
+    _, ordinary = await target(service, scripted_model, runs_kit)
+    runtime = replace(service.runtime, traces=Backend(service, ordinary["id"]))
+    control = runtime.settings.control.model_copy(update={"sweep_batch": 1})
+    runtime = replace(runtime, settings=runtime.settings.model_copy(update={"control": control}))
+    principal, workspace = actor(service), service.tenant.workspace_id
+    await enable_automation(service)
+    accepted = await automation.run_now(runtime, principal, workspace, request_key="settle-later")
+    assert accepted.analysis is not None
+    scripted_model.say("Inspection complete.")
+    async with runs_kit.platform_runtime(service, runtime) as served:
+        await (await runs_kit.attempt(service, runtime=served))
+
+    other = await service.client.post(f"{service.organization}/workspaces", json={"name": "Earlier due"})
+    assert other.status_code == 201, other.text
+    earlier = other.json()["id"]
+    await automation.configure(runtime, principal, earlier, AutomationPolicy(enabled=True), if_match=f'"{earlier}:0"')
+    async with transaction(runtime.storage) as session:
+        (await session.get_one(FindingAutomationRow, earlier)).next_due_at = await now(session) - timedelta(seconds=1)
+
+    await automation.sweep(runtime)
+    assert (await automation.get_status(runtime, principal, earlier)).last_dispatch_outcome == "no_new_runs"
+    assert (await automation.get_status(runtime, principal, workspace)).last_successful_analysis_id is None
+    await automation.sweep(runtime)
+    assert (
+        await automation.get_status(runtime, principal, workspace)
+    ).last_successful_analysis_id == accepted.analysis.id
+
+
 async def test_run_now_uses_callers_authority_and_preserves_cadence_on_failure(
     service, scripted_model, runs_kit, monkeypatch
 ):

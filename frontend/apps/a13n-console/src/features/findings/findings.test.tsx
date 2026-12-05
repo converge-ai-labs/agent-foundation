@@ -956,6 +956,45 @@ it("shows coverage without repeating a stale admission beside a completed analys
   expect(within(bar).queryByText("Analysis started")).toBeNull();
 });
 
+it("refreshes findings when automatic analysis settles, then stops polling while off", async () => {
+  const original = http.GET.getMockImplementation()!;
+  let runStatus = "running";
+  let statusReads = 0;
+  http.GET.mockImplementation(async (path, options) => {
+    if (path !== "/api/v1/finding-automation/status")
+      return original(path, options);
+    statusReads++;
+    return { data: { last_analysis: { ...analysis, run_status: runStatus } } };
+  });
+  const cache = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const invalidate = vi.spyOn(cache, "invalidateQueries");
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    mount(undefined, cache);
+    await screen.findByRole("link", { name: "Active analysis run: Running" });
+    expect(invalidate).not.toHaveBeenCalled();
+    expect(statusReads).toBe(1);
+
+    runStatus = "completed";
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    await screen.findByRole("link", { name: "Latest analysis run: Completed" });
+    expect(invalidate.mock.calls).toEqual([
+      [{ queryKey: ["finding-analyses", "ws_test"] }],
+      [{ queryKey: ["findings", "ws_test"] }],
+    ]);
+    expect(statusReads).toBe(2);
+
+    await act(async () => vi.advanceTimersByTimeAsync(30000));
+    expect(statusReads).toBe(2);
+  } finally {
+    cleanup();
+    cache.clear();
+    vi.useRealTimers();
+  }
+});
+
 it("omits the recurrences section when the query returns no evidence", async () => {
   const original = http.GET.getMockImplementation()!;
   const getRecurrences = vi.fn(() => ({
