@@ -60,6 +60,7 @@ async def main() -> None:
                 session_id="conversation-42",
                 labels=("interactive", "support"),
                 metadata={"channel": "web"},
+                root_attributes={"business.order_id": "order:123"},
             )
         )
         result = await executable.run("Check observation", bindings=bindings)
@@ -84,6 +85,9 @@ if __name__ == "__main__":
 | `none`     | 省略               | 省略       | 省略               |
 | `standard` | 包含（默认）       | 省略       | 省略               |
 | `full`     | 包含               | 包含       | 包含               |
+
+- 渠道等需要随运行传到部分子 Span 的信息，放在 `metadata` 中。订单号等需要保留原值、只记录在本次运行的 `harness.run` Span 上的业务标识，放在 `root_attributes` 中。
+- 最多可设置 32 个属性，属性名为 1–128 个字符，字符串值最多占 256 个 UTF-8 字节。即使设置 `trace_content="none"`，这些属性仍会导出；请在宿主中先对敏感值脱敏，再传给 Harness。
 
 追踪链路在根 `harness.run`（或 `instrumentation.get_tracer("agent-host")` 创建的宿主父 Span）下依次嵌套 `harness.prepare`、`harness.skills.resolve`、原生 Agent/Model/Tool Span、`harness.operation`（恢复、委派、Handoff、压缩、工具风险审查）以及 `harness.finalize`。指标在 `a13n-harness` 作用域下导出：
 

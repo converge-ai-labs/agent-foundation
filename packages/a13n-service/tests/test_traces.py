@@ -32,6 +32,7 @@ from a13n_service.runs.claim import claim, start
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.schemas import NewThread
 from a13n_service.runs.submit import create_thread
+from a13n_service.runs.tables import RunRow
 from a13n_service.runs.trace_routes import router as traces_router
 from a13n_service.settings import Telemetry
 from a13n_service.tenancy.authorize import BUILT_IN_ROLES, Grant, Principal
@@ -242,7 +243,15 @@ async def test_every_span_an_attempt_exports_carries_its_correlation(service, sc
     traced = replace(service.runtime, instrumentation=HarnessInstrumentation(tracer_provider=provider))
     agent = await runs_kit.create_agent(service, scripted_model)
     scripted_model.say("done")
-    run_id = (await runs_kit.start_thread(service, agent, "hello"))["run"]["id"]
+    run_id = (
+        await runs_kit.start_thread(
+            service, agent, "hello", options={"labels": {"order_id": "order:123", "password": "secret"}}
+        )
+    )["run"]["id"]
+    # Later edits to the Run's mutable labels must not rewrite acceptance-time telemetry.
+    async with transaction(service.runtime.storage) as session:
+        saved_run = await session.get_one(RunRow, run_id)
+        saved_run.labels = {"order_id": "edited-after-acceptance"}
     revision = (
         await service.client.get(f"{service.api}/agents/{agent['id']}/revisions/{agent['default_revision_id']}")
     ).json()
@@ -272,6 +281,10 @@ async def test_every_span_an_attempt_exports_carries_its_correlation(service, sc
     )
     spans = exporter.get_finished_spans()
     assert len(spans) > 1
+    root = next(span for span in spans if span.parent is None)
+    assert root.attributes["run.label.order_id"] == "order:123"
+    assert all("run.label.order_id" not in (span.attributes or {}) for span in spans if span is not root)
+    assert all("run.label.password" not in span.attributes for span in spans)
     for span in spans:
         assert expected.items() <= dict(span.attributes or {}).items(), span.name
 
@@ -1056,3 +1069,38 @@ async def test_trace_queries_use_host_owned_endpoint_and_proxy(
     page = await configured.query(query)
     assert page.items == []
     assert len(backend.requests) == 1
+
+
+@pytest.mark.parametrize("provider_kind", ["langfuse", "logfire"])
+async def test_business_label_filter_uses_provider_and_independent_scope_checks(api, backend, provider_kind):
+    from a13n_service.infra.telemetry import attempt_observation
+
+    context = attempt_observation(
+        organization_id=api.tenant.organization_id,
+        workspace_id=api.tenant.workspace_id,
+        session_id=SESSION,
+        thread_id=THREAD,
+        run_id="run_" + "1" * 27,
+        run_attempt_id="att_" + "1" * 27,
+        agent_id="ap_" + "1" * 27,
+        agent_revision_id=None,
+        labels={"order_id": "order:123"},
+    )
+    own = {**scope(api), **context.root_attributes}
+    values = [own, {**own, "run.label.order_id": "other"}, {**own, ORGANIZATION: "org_foreign"}]
+    rows = [
+        langfuse_row(f"{i:016x}", {"attributes": attributes})
+        if provider_kind == "langfuse"
+        else logfire_row(f"{i:016x}", attributes)
+        for i, attributes in enumerate(values, 1)
+    ]
+    backend.answer(httpx2.Response(200, json={"data": rows, "meta": {}}))
+    query_through(api, getattr(backend, provider_kind)())
+    result = await api.client.get(f"{api.api}/traces", params={"attribute": "run.label.order_id:order:123"})
+    assert result.status_code == 200, result.text
+    assert [item["id"] for item in result.json()["items"]] == ["0000000000000001"]
+    if provider_kind == "langfuse":
+        filters = json.loads(backend.requests[0].url.params["filter"])
+        assert any(f.get("key") == "attributes.run.label.order_id" and f["value"] == "order:123" for f in filters)
+    else:
+        assert "attributes->>'run.label.order_id' = 'order:123'" in json.loads(backend.requests[0].content)["sql"]

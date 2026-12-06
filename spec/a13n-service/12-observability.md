@@ -159,6 +159,14 @@ These fields are additive on newly exported spans. Previously retained traces ma
 
 The Service adds no spans of its own. HTTP, database and delivery failures are located by request logs and metrics, since the Service is one process over one database, and a Service root span around an attempt would take the trace name, session and tags the Harness root span owns. The `run_id` and `attempt_id` of the attempt's log records are the `service_run_id` and `run_attempt_id` of its trace.
 
+### Run business labels
+
+Each attempt projects eligible labels from the accepted `RunOptions.labels` snapshot as `run.label.<key>` attributes on its root Harness logical-run span. Inline child runs and model and tool spans do not inherit these attributes. Session and thread labels are separate from the projection.
+
+The projection retains up to 32 eligible entries with their exact values; omitted entries do not count toward the limit. Label keys must be non-empty; the full attribute key must be UTF-8 encodable, contain at most 128 characters, and exclude colons and ASCII controls. Values may be empty and must contain at most 256 UTF-8 bytes with no ASCII controls. Invalid and oversized entries, and entries that trace redaction would change, are omitted without truncation.
+
+Exact root-attribute selectors can query these attributes before provider pagination, including on traces exported with `telemetry.trace_content=none`. The `run.label.` namespace is separate from reserved correlation; business labels confer no authority and are not metric labels. Retained historical traces are not backfilled.
+
 ## Invariants
 
 - Logs and metrics never carry credentials, bodies, URLs or query strings.

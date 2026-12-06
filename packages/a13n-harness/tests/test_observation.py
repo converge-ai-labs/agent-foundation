@@ -424,12 +424,27 @@ def test_observation_context_validates_and_freezes_bounded_values() -> None:
         metadata=metadata,
     )
     metadata["scenario"] = "changed"
+    attributes = {"business.order_id": "order:123", "business.empty": ""}
+    rooted = HarnessObservationContext(root_attributes=attributes)
+    attributes["business.order_id"] = "changed"
+    assert rooted.root_attributes["business.order_id"] == "order:123"
+    with pytest.raises(TypeError):
+        rooted.root_attributes["business.order_id"] = "changed"  # type: ignore[index]
 
     assert context.metadata == {"scenario": "summary", "synthetic": True}
     with pytest.raises(TypeError):
         context.metadata["scenario"] = "changed"  # type: ignore[index]
 
     invalid_values = (
+        {"root_attributes": []},
+        {"root_attributes": {"a13n.run.id": "spoofed"}},
+        {"root_attributes": {"langfuse.trace.name": "spoofed"}},
+        {"root_attributes": {"bad\nkey": "value"}},
+        {"root_attributes": {"x" * 129: "value"}},
+        {"root_attributes": {"key": "界" * 86}},
+        {"root_attributes": {"key": None}},
+        {"root_attributes": {"key": "bad\x00value"}},
+        {"root_attributes": {str(i): "value" for i in range(33)}},
         {"labels": "profile:summary"},
         {"labels": {"profile:summary"}},
         {"labels": ("duplicate", "duplicate")},
@@ -445,11 +460,29 @@ def test_observation_context_validates_and_freezes_bounded_values() -> None:
         assert invalid.value.code == "observation_context_invalid"
 
 
-async def test_observation_context_enriches_native_descendants_without_a_provider_processor() -> None:
+@pytest.mark.parametrize(
+    ("attributes", "message"),
+    [
+        ({"\ud800": "value"}, "Harness root attributes contain an invalid or reserved key."),
+        ({"key": "\ud800"}, "Harness root attributes require strings of at most 256 UTF-8 bytes."),
+    ],
+    ids=["invalid-key", "invalid-value"],
+)
+def test_root_attributes_reject_unpaired_surrogates(attributes: dict[str, str], message: str) -> None:
+    with pytest.raises(DefinitionError) as invalid:
+        HarnessObservationContext(root_attributes=attributes)
+    assert str(invalid.value) == message
+    assert invalid.value.code == "observation_context_invalid"
+    assert invalid.value.details == {"field": "root_attributes"}
+
+
+@pytest.mark.parametrize("trace_content", [HarnessTraceContent.NONE, HarnessTraceContent.STANDARD])
+async def test_observation_context_enriches_native_descendants_without_a_provider_processor(trace_content) -> None:
     tracer_provider, exporter, _, _ = _providers()
     executable = _build(
         HarnessInstrumentation(
             tracer_provider=tracer_provider,
+            trace_content=trace_content,
         )
     )
     observation = HarnessObservationContext(
@@ -457,6 +490,7 @@ async def test_observation_context_enriches_native_descendants_without_a_provide
         session_id="observation-summary-session",
         labels=("a13n-harness", "profile:summary"),
         metadata={"scenario": "summary", "synthetic": True, "sequence": 4},
+        root_attributes={"business.order_id": "order:123"},
     )
 
     result = await executable.run(
@@ -468,6 +502,8 @@ async def test_observation_context_enriches_native_descendants_without_a_provide
     spans = exporter.get_finished_spans()
     run_span = next(span for span in spans if span.name == "harness.run")
     assert run_span.parent is None
+    assert run_span.attributes["business.order_id"] == "order:123"
+    assert all("business.order_id" not in span.attributes for span in spans if span is not run_span)
     assert run_span.attributes["a13n.observation.name"] == "observation-summary"
     assert run_span.attributes["a13n.observation.session.id"] == "observation-summary-session"
     assert run_span.attributes["a13n.observation.labels"] == ("a13n-harness", "profile:summary")

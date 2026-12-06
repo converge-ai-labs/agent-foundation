@@ -185,6 +185,7 @@ class _Plan:
     """What an attempt runs and where it continues from, read and restored before anything is delivered."""
 
     session_id: str
+    run_labels: dict[str, str]
     app_activation: AppActivation
     app_id: str | None
     retain_tools: bool
@@ -517,6 +518,7 @@ async def _plan(runtime: Runtime, lease: Lease) -> _Plan:
     compaction = await runtime.compactions.inspect(lease.thread_id) if root_compaction else None
     return _Plan(
         session_id=session_id,
+        run_labels=dict(options.labels),
         app_activation=app_activation,
         app_id=app_id,
         background_compaction=background_compaction,
@@ -1919,5 +1921,6 @@ class _Attempt:
                 run_attempt_id=lease.attempt_id,
                 agent_id=self.plan.agent.agent_id,
                 agent_revision_id=self.plan.agent.revision_id,
+                labels=self.plan.run_labels,
             ),
         )

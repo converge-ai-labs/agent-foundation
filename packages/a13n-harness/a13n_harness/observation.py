@@ -66,6 +66,9 @@ _MAX_OBSERVATION_METADATA_ENTRIES = 16
 _MAX_OBSERVATION_METADATA_KEY_LENGTH = 64
 _MAX_OBSERVATION_METADATA_STRING_BYTES = 256
 _OBSERVATION_METADATA_KEY_PATTERN = r"[a-z][a-z0-9_.-]*"
+_MAX_ROOT_ATTRIBUTES = 32
+_MAX_ROOT_ATTRIBUTE_KEY_CHARS = 128
+_MAX_ROOT_ATTRIBUTE_VALUE_BYTES = 256
 # Durations are in seconds; the OpenTelemetry default buckets are sized for milliseconds.
 _RUN_SECONDS_BUCKETS = (1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1200, 1800, 3600)
 _OPERATION_SECONDS_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300)
@@ -90,6 +93,7 @@ class HarnessObservationContext:
     session_id: str | None = None
     labels: tuple[str, ...] = ()
     metadata: Mapping[str, str | bool | int | float] = field(default_factory=dict)
+    root_attributes: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         _validate_observation_text("name", self.name, _MAX_OBSERVATION_NAME_BYTES)
@@ -145,6 +149,42 @@ class HarnessObservationContext:
 
         object.__setattr__(self, "labels", labels)
         object.__setattr__(self, "metadata", MappingProxyType(metadata))
+        if not isinstance(self.root_attributes, Mapping) or len(self.root_attributes) > _MAX_ROOT_ATTRIBUTES:
+            raise DefinitionError(
+                "Harness root attributes must be a mapping of at most 32 entries.",
+                code="observation_context_invalid",
+                details={"field": "root_attributes"},
+            )
+        attributes = dict(self.root_attributes)
+        for key, value in attributes.items():
+            valid_key = (
+                isinstance(key, str)
+                and 1 <= len(key) <= _MAX_ROOT_ATTRIBUTE_KEY_CHARS
+                and not key.startswith(("a13n.", "langfuse."))
+                and not any(ord(char) < 32 or ord(char) == 127 for char in key)
+            )
+            try:
+                valid_key = valid_key and bool(key.encode("utf-8"))
+            except UnicodeEncodeError:
+                valid_key = False
+            if not valid_key:
+                raise DefinitionError(
+                    "Harness root attributes contain an invalid or reserved key.",
+                    code="observation_context_invalid",
+                    details={"field": "root_attributes"},
+                )
+            valid = isinstance(value, str) and "\x00" not in value
+            try:
+                valid = valid and len(value.encode("utf-8")) <= _MAX_ROOT_ATTRIBUTE_VALUE_BYTES
+            except UnicodeEncodeError:
+                valid = False
+            if not valid:
+                raise DefinitionError(
+                    "Harness root attributes require strings of at most 256 UTF-8 bytes.",
+                    code="observation_context_invalid",
+                    details={"field": "root_attributes"},
+                )
+        object.__setattr__(self, "root_attributes", MappingProxyType(attributes))
 
 
 def _validate_observation_text(field_name: str, value: str | None, max_bytes: int, *, required: bool = False) -> None:
@@ -607,6 +647,7 @@ class _ObservationRuntime:
             **_agent_instance_attributes(instance),
         }
         if observation_context is not None:
+            attributes.update(observation_context.root_attributes)
             if observation_context.name is not None:
                 attributes["a13n.observation.name"] = observation_context.name
             if observation_context.session_id is not None:

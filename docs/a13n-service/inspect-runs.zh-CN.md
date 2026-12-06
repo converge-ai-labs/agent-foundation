@@ -28,7 +28,13 @@ description: 在 Console 中深入分析 Token 消耗、首字延迟（TTFT）�
 
 调用 `/traces/search` 时，提供明确的 `started_after`、`started_before`、`order_by` 和 `direction`。使用 keyset 游标时保持筛选条件不变。查询有收集上限和 30 秒截止时间，超限时缩小范围或增加 ID 条件。结果受后端采样、入库和保留期影响，分页不会冻结变化的数据。Trace、span 和尝试端点见 [API 参考](api-reference/index.md)。
 
-通过 API 及对应的 MCP/平台工具调用 `/traces` 和 `/traces/search` 时，可传入 `agent_id`，按所属 Service Run 记录的 Agent 身份筛选，并与其他条件组合使用。设置此条件后，缺少 Agent 关联的 trace（包括旧记录）不会匹配。调查历史 trace 时，可省略它，继续按运行、线程或会话查询。发现项分析仍沿用下文的独立选择规则。
+通过 API 或对应的 MCP 和平台工具调用 `/traces` 或 `/traces/search` 时，可以用 `agent_id` 筛选所属 Service 运行记录的 Agent，并与其他筛选条件一起使用。缺少 Agent 关联信息的 trace（包括旧记录）不会匹配此条件。排查历史 trace 时，可省略 `agent_id`，改用运行、线程或会话筛选。发现分析的筛选规则见下文。
+
+要按业务标识查找 trace，可在线程中提交首条消息或后续输入时设置 `options.labels`。例如，提交 `{"options":{"labels":{"order_id":"order:123"}}}` 后，查询 `/traces` 或 `/traces/search` 时传入 `attribute=run.label.order_id:order:123`。筛选条件按原值精确匹配，也可以在「发现」中设置同样的条件。
+
+- Service 在受理运行时保存标签。每次新的执行尝试都会把符合条件的标签以 `run.label.<key>` 的形式写入根 span。会话和线程有各自的标签，不参与导出。
+- 最多导出 32 个标签。键不能为空，完整属性名最多 128 个字符，且不能含冒号；值最多占 256 个 UTF-8 字节。键或值含 ASCII 控制字符、无法用 UTF-8 编码，或疑似包含凭据时，Service 会跳过该标签。
+- 即使关闭 trace 内容采集，也会导出这些标签。已导出的 trace 保留原有属性。
 
 ## 发现并改进执行问题
 
@@ -41,14 +47,14 @@ description: 在 Console 中深入分析 Token 消耗、首字延迟（TTFT）�
 
 如需定期排查，打开**自动分析 → 配置**，启用策略、选择频率，必要时限定到一个 Agent。**立即运行**按已保存的设置执行，并使用你的工作区权限。没有新的已结束运行时会跳过。点击最近一次分析的链接查看结果；**已覆盖至**显示下一轮检查的起点。启用自动重开时，关闭之后新出现并核实的证据可以重开已确认的发现项，原审阅结论和备注会保留。
 
-API 的 `attribute` 最多接受八个精确匹配条件，只能查询不以 `a13n.` 开头的根 span 属性，且所有条件都须匹配。请把 `order.id` 等业务属性记录在根 span 上。
+API 的 `attribute` 最多接受八个筛选条件，每个条件都必须精确匹配根 span 上的一个属性。查询通过 `options.labels` 设置的业务标签时，使用 `run.label.<key>`；也可以查询 `deployment` 等不以保留前缀 `a13n.` 开头的自定义根 span 属性。
 
 ```sh
 curl -fsS "${A13N_SERVICE_URL%/}/api/v1/finding-analyses" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: analyze-order-123' \
-  -d '{"attribute":["order.id:123","deployment:production"]}'
+  -d '{"attribute":["run.label.order_id:order:123","deployment:production"]}'
 ```
 
 Finding Agent 会在调查时查询当前运行、trace 和评审记录。即使时间范围内没有匹配 trace，也可以手动启动分析。如果不确定请求是否已受理，请用相同的请求键和请求体重试。外部提交方可调用 `POST /findings`，提供稳定的 `source_key` 和对应 Agent 修订版本的证据。
