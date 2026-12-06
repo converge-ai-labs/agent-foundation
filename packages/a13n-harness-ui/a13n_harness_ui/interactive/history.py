@@ -8,21 +8,34 @@ from typing import TYPE_CHECKING
 
 from a13n_harness_ui.background_input import ACTIVITY_SOURCES
 from a13n_harness_ui.question_receipts import format_tui_question_receipt, question_receipts_from_metadata
-from a13n_harness_ui.surfaces import TranscriptFailure
+from a13n_harness_ui.surfaces import TranscriptFailure, TranscriptPart
 
 from .citations import cited_text
 from .input_display import composer_history
 from .panels import tool_arguments, tool_preview, tool_result
+from .peer_display import peer_observation_text, peer_tool_text
 from .rendering import Status, StreamRenderer, skill_ranges, terminal_text
 from .transcript import TranscriptControl, bounded_text
 
 if TYPE_CHECKING:
-    from a13n_harness_ui.surfaces import TranscriptPage, TranscriptPart
+    from a13n_harness_ui.surfaces import TranscriptPage
 
 
 _HISTORY_BYTES = 256 * 1024
 _HISTORY_PARTS = 100
 _PART_BYTES = 32 * 1024
+
+
+def _peer_part(part: TranscriptPart) -> str | None:
+    metadata = part.metadata.model_extra or {}
+    name = metadata.get("a13n.acp.observation")
+    if name == "a13n.acp.compaction":
+        return peer_observation_text(name, {"status": metadata.get("a13n.context.state"), "summary": part.text})
+    if name:
+        return peer_observation_text(name, part.value)
+    if metadata.get("a13n.acp.role") and part.text:
+        return f"Peer session · {part.text}"
+    return None
 
 
 def restore_transcript(renderer: StreamRenderer, page: TranscriptPage) -> None:
@@ -36,10 +49,15 @@ def restore_transcript(renderer: StreamRenderer, page: TranscriptPage) -> None:
         part for entry in reversed(page.entries) for part in reversed((*composer_history(entry.parts), *entry.failures))
     )
     for part in parts:
+        peer = _peer_part(part) if isinstance(part, TranscriptPart) else None
         receipts = () if isinstance(part, TranscriptFailure) else question_receipts_from_metadata(part.metadata)
         if not isinstance(part, TranscriptFailure) and not receipts:
             recovery_warning = (part.metadata.model_extra or {}).get("a13n.recovery") == "context_recovery"
-            if not part.metadata.display or part.kind == "system" or (part.kind == "other" and not recovery_warning):
+            if (
+                not part.metadata.display
+                or part.kind == "system"
+                or (part.kind == "other" and not (recovery_warning or peer))
+            ):
                 continue
         if receipts:
             budget_exhausted = False
@@ -76,7 +94,9 @@ def restore_transcript(renderer: StreamRenderer, page: TranscriptPage) -> None:
                 )
             )
         )
-        if not isinstance(part, TranscriptFailure) and part.kind == "assistant":
+        if peer is not None:
+            text = peer
+        elif not isinstance(part, TranscriptFailure) and part.kind == "assistant":
             text = cited_text(text, part.citations)
         safe = terminal_text(text)
         bounded = bounded_text(safe, min(_PART_BYTES, _HISTORY_BYTES - size))
@@ -94,12 +114,16 @@ def restore_transcript(renderer: StreamRenderer, page: TranscriptPage) -> None:
             renderer.render_async_question_receipts((part,))
         elif isinstance(part, TranscriptFailure):
             renderer.append(f"Error: {text}\n", kind="notice")
+        elif _peer_part(part) is not None:
+            renderer.append(f"{text}\n", kind="notice", collapsed_lines=5)
         elif part.kind == "other":
             renderer.append(f"Warning: {text}\n", kind="notice")
         elif part.kind == "tool_call":
             name = part.tool_name or "tool"
             block = renderer.transcript.append(f"{name}\n{tool_arguments(name, text)}", kind="tool")
             renderer.transcript.preview(block, f"{name} · {tool_preview(text)}", 2)
+            if details := peer_tool_text((part.metadata.model_extra or {}).get("acp")):
+                renderer.append(details, kind="tool", collapsed_lines=5)
         elif part.kind == "tool_result":
             name = part.tool_name or "tool"
             renderer.append(

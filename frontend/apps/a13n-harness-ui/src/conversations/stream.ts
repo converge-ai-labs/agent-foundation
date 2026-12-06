@@ -66,6 +66,7 @@ export type DisplayBlock = {
   resultParts?: ContentPart[];
   resultOmitted?: boolean;
   subagentRunId?: string;
+  acpSessionId?: string;
   done?: boolean;
   outcome?: ToolView["outcome"];
   progress?: ToolView["progress"];
@@ -186,6 +187,8 @@ export class FocusDisplay {
   terminalFailureCode?: string;
   contextUsage?: { tokens: number; ordinal: number; recordId?: string };
   acpContext?: { used: number; size: number } | null;
+  acpCost?: Schema<"PeerSessionCost">;
+  acpUsageCoverage?: Schema<"PeerUsageCoverage">;
   readonly checkpoints = new Map<string, number>();
   private readonly savedBlocks = new Map<string, number>();
   blocksAfter(continuation: string | null | undefined) {
@@ -237,6 +240,8 @@ export class FocusDisplay {
     this.gap = false;
     this.contextUsage = undefined;
     this.acpContext = undefined;
+    this.acpCost = undefined;
+    this.acpUsageCoverage = undefined;
     this.recovery = undefined;
     this.terminalFailure = undefined;
     this.terminalFailureCode = undefined;
@@ -549,7 +554,7 @@ export class FocusDisplay {
       type.startsWith("TOOL_CALL_") ? payload.toolCallId : payload.messageId,
     );
     const scope = subagentRunId ? `${this.runId}:${subagentRunId}` : this.runId;
-    const key = `${scope}:${id}`;
+    const key = this.acpItemKey(scope, id, string(payload.acpSessionId));
     if (type === "TEXT_MESSAGE_START" || type === "REASONING_MESSAGE_START") {
       this.blocks.set(key, {
         id: key,
@@ -726,8 +731,22 @@ export class FocusDisplay {
     }
     if (subagentRunId) {
       const block = this.blocks.get(key);
-      if (block) this.blocks.set(key, { ...block, subagentRunId });
+      if (block)
+        this.blocks.set(key, {
+          ...block,
+          subagentRunId,
+          acpSessionId: string(payload.acpSessionId) || block.acpSessionId,
+        });
     }
+  }
+  private acpItemKey(
+    scope: string | undefined,
+    id: string,
+    acpSessionId?: string,
+  ) {
+    return acpSessionId
+      ? JSON.stringify([this.runId, acpSessionId, id])
+      : `${scope}:${id}`;
   }
   private stopTools(subagentRunId?: string) {
     this.processes.end(
@@ -794,7 +813,7 @@ export class FocusDisplay {
       } else if (typeof content.type === "string") {
         this.fold(content.type, content, false);
       } else {
-        this.foldCustom({ type: "CUSTOM", ...content });
+        this.foldCustom({ type: "CUSTOM", id: item.id, ...content });
       }
       for (const [id, block] of this.blocks) {
         if (previous.get(id) !== block) this.savedBlocks.set(id, sequence);
@@ -835,6 +854,7 @@ export class FocusDisplay {
           : undefined,
       inputGroup: string(content.input_group) || undefined,
       subagentRunId: string(content.subagentRunId) || undefined,
+      acpSessionId: string(content.acpSessionId) || undefined,
       done: item.state !== "in_progress",
     };
     if (item.kind === "tool_call") {
@@ -959,6 +979,7 @@ export class FocusDisplay {
       return;
     }
     const subagentRunId = string(event.subagentRunId) || undefined;
+    const acpSessionId = string(event.acpSessionId) || undefined;
     const scope = subagentRunId ? `${this.runId}:${subagentRunId}` : this.runId;
     const setBlock = (key: string, block: DisplayBlock) =>
       this.blocks.set(key, {
@@ -969,19 +990,27 @@ export class FocusDisplay {
           block.text,
         ),
         ...(subagentRunId ? { subagentRunId } : {}),
+        ...(acpSessionId ? { acpSessionId } : {}),
       });
     const value = object(event.value) ? event.value : {};
     const source = object(value.event) ? value.event : {};
     const payload = object(source.payload) ? source.payload : {};
     if (name === "a13n.text_citations") {
-      const key = `${scope}:${string(source.message_id)}`;
+      const key = this.acpItemKey(
+        scope,
+        string(source.message_id),
+        acpSessionId,
+      );
       const block = this.blocks.get(key);
       const citations = readCitations(source.citations);
-      if (block?.kind === "assistant" && citations)
+      if (block?.kind === "assistant" && Array.isArray(source.citations))
         this.blocks.set(key, {
           ...block,
           citations: mergeCitations(
-            [...(block.citations ?? []), ...citations],
+            [
+              ...(source.replace === true ? [] : (block.citations ?? [])),
+              ...(citations ?? []),
+            ],
             block.text,
           ),
         });
@@ -989,20 +1018,43 @@ export class FocusDisplay {
     }
     if (name === "a13n.acp.tool") {
       const id = string(value.toolCallId);
-      const key = `${scope}:${id}`;
+      const key = this.acpItemKey(scope, id, acpSessionId);
       const block = this.blocks.get(key);
       if (id && block?.kind === "tool") {
         const acp = { ...block.acp, ...value };
+        const name = string(acp.name || acp.fallbackName) || block.name;
+        const text =
+          "rawInput" in value ? JSON.stringify(value.rawInput) : block.text;
         setBlock(key, {
           ...block,
+          name,
+          text,
           acp,
-          edit: acpEdit(acp, block.name, block.text) ?? block.edit,
+          ...("rawOutput" in value
+            ? {
+                result:
+                  typeof value.rawOutput === "string"
+                    ? value.rawOutput
+                    : JSON.stringify(value.rawOutput),
+              }
+            : {}),
+          edit: acpEdit(acp, name, text) ?? block.edit,
         });
       }
       return;
     }
     if (name === "a13n.acp.usage") {
       if (!subagentRunId) {
+        const cost = value.cost;
+        if (
+          object(cost) &&
+          typeof cost.amount === "number" &&
+          Number.isFinite(cost.amount) &&
+          cost.amount >= 0 &&
+          typeof cost.currency === "string" &&
+          cost.currency.trim()
+        )
+          this.acpCost = { amount: cost.amount, currency: cost.currency };
         if (value.cleared === true) {
           this.acpContext = null;
         } else if (
@@ -1013,6 +1065,11 @@ export class FocusDisplay {
           this.acpContext = { used: value.used, size: value.size };
         }
       }
+      return;
+    }
+    if (name === "a13n.acp.usage_report") {
+      if (!subagentRunId)
+        this.acpUsageCoverage = value as Schema<"PeerUsageCoverage">;
       return;
     }
     if (name === "a13n.acp.compaction") {
@@ -1041,14 +1098,50 @@ export class FocusDisplay {
       });
       return;
     }
-    if (name === "a13n.acp.plan") {
-      const key = `${scope}:${name}`;
+    if (
+      name === "a13n.acp.plan" ||
+      name === "a13n.acp.notice" ||
+      name === "a13n.acp.subagent" ||
+      name === "a13n.acp.session_message" ||
+      name === "a13n.acp.session_message_chunk"
+    ) {
+      const eventName =
+        name === "a13n.acp.session_message_chunk"
+          ? "a13n.acp.session_message"
+          : name;
+      const id =
+        name === "a13n.acp.plan"
+          ? value.planId
+          : name === "a13n.acp.subagent"
+            ? value.sessionId
+            : name === "a13n.acp.notice"
+              ? (event.id ?? event.timestamp ?? this.blocks.size)
+              : value.messageId;
+      const key = JSON.stringify([scope, eventName, id ?? null]);
+      if (value.type === "removed" || value.omitted === true) {
+        this.blocks.delete(key);
+        return;
+      }
+      const previous = this.blocks.get(key)?.value;
+      const details =
+        (eventName === "a13n.acp.subagent" ||
+          eventName === "a13n.acp.session_message") &&
+        object(previous)
+          ? { ...previous, ...value }
+          : { ...value };
+      if (typeof value.textDelta === "string") {
+        details.text = (string(details.text) + value.textDelta).slice(
+          0,
+          16 * 1024,
+        );
+        delete details.textDelta;
+      }
       setBlock(key, {
         id: key,
         kind: "activity",
         text: "",
-        metadata: { "a13n.acp.observation": name },
-        value,
+        metadata: { "a13n.acp.observation": eventName },
+        value: details,
       });
       return;
     }

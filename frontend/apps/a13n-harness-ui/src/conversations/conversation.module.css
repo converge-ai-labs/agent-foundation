@@ -2981,3 +2981,59 @@ div:has(+ .execution) > .assistantMessage {
 :global([data-keyboard-open]) .asyncQuestionBody {
   max-height: min(148px, calc(var(--visible-height, 100dvh) * 0.28));
 }
+
+.acpNotice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 4px 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--a13n-surface);
+  font-size: var(--interface-size, 14px);
+  overflow-wrap: anywhere;
+}
+.acpNotice small,
+.acpSession summary small {
+  color: var(--a13n-secondary);
+}
+.acpNotice[data-severity="warning"] small {
+  color: var(--a13n-warning-foreground, var(--a13n-secondary));
+}
+.acpNotice[data-severity="error"] small {
+  color: var(--destructive);
+}
+.acpNotice span {
+  grid-column: 2 / -1;
+  white-space: pre-wrap;
+}
+.acpNotice button {
+  color: var(--a13n-secondary);
+  min-inline-size: 28px;
+  min-block-size: 28px;
+}
+@media (pointer: coarse) {
+  .acpNotice button {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
+}
+.acpSession,
+.acpNestedTool {
+  margin-inline-start: 4px;
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--a13n-border-soft);
+}
+.acpSession > summary {
+  color: var(--a13n-secondary);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.acpSession > summary small {
+  margin-inline-start: 8px;
+}
+.acpSession > p {
+  margin: 4px 0 8px;
+  color: var(--a13n-secondary);
+  white-space: pre-wrap;
+}

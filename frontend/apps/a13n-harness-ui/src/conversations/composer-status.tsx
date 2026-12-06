@@ -4,7 +4,7 @@ import { speedLabel } from "./speed-label";
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useGuestAccess, useTransport } from "../transport/context";
-import { result } from "../transport/client";
+import { result, type Schema } from "../transport/client";
 import {
   Button,
   Popover,
@@ -40,6 +40,8 @@ export function ComposerStatus({
   liveTokens,
   liveRecordId,
   acpContext,
+  acpCost,
+  acpUsageCoverage,
   external = false,
 }: {
   threadId: string;
@@ -48,6 +50,8 @@ export function ComposerStatus({
   liveTokens?: number;
   liveRecordId?: string;
   acpContext?: { used: number; size: number } | null;
+  acpCost?: Schema<"PeerSessionCost">;
+  acpUsageCoverage?: Schema<"PeerUsageCoverage">;
   external?: boolean;
 }) {
   const { t, i18n } = useTranslation();
@@ -140,11 +144,25 @@ export function ComposerStatus({
     usage.data,
     contextData ? { ...contextData, latest_request_tokens: tokens } : undefined,
   );
+  const peerCost =
+    !guest && external
+      ? (acpCost ?? context.data?.peer_reported_session_cost)
+      : undefined;
+  const peerCoverage =
+    !guest && external
+      ? (acpUsageCoverage ?? context.data?.peer_usage_coverage)
+      : undefined;
+  const peerTier = !guest && external ? context.data?.peer_tier : undefined;
+  const peerAmount = peerCost
+    ? `${Intl.NumberFormat(i18n.resolvedLanguage, { maximumSignificantDigits: 8 }).format(peerCost.amount)} ${peerCost.currency}`
+    : undefined;
   const hideExternalContext =
     external &&
     !debug &&
     tokens == null &&
     contextData?.context_window == null &&
+    !peerCoverage?.context_breakdown &&
+    !peerTier &&
     summary.cache == null;
   const percent = summary.contextPercent;
   const contextLabel = percent == null ? "—" : `${Math.round(percent)}%`;
@@ -164,6 +182,15 @@ export function ComposerStatus({
             title={`${mainAccount.group_id} - ${mainAccount.reason.replaceAll("_", " ")}`}
           >
             {t("Account")} <strong>{mainAccount.account_name}</strong>
+          </span>
+        )}
+        {peerAmount && (
+          <span
+            className={styles.metric}
+            title={t("Peer-reported session cost")}
+            aria-label={`${t("Peer-reported session cost")}: ${peerAmount}`}
+          >
+            {t("Peer cost")} <strong>{peerAmount}</strong>
           </span>
         )}
         {(
@@ -298,17 +325,29 @@ export function ComposerStatus({
                   <div className={styles.popupBody}>
                     {label === "Context" ? (
                       <div className={styles.contextStats}>
+                        {peerTier && (
+                          <p>{t("Peer tier: {{tier}}", { tier: peerTier })}</p>
+                        )}
                         <ContextDetails
                           request={
-                            acpContext === null || external
-                              ? undefined
-                              : liveTokens == null ||
-                                  (liveRecordId != null &&
-                                    liveRecordId === context.data?.record_id &&
-                                    liveTokens ===
-                                      context.data?.latest_request_tokens)
-                                ? context.data
+                            external
+                              ? peerCoverage?.context_breakdown
+                                ? {
+                                    thread_id: threadId,
+                                    context_breakdown:
+                                      peerCoverage.context_breakdown,
+                                  }
                                 : undefined
+                              : acpContext === null
+                                ? undefined
+                                : liveTokens == null ||
+                                    (liveRecordId != null &&
+                                      liveRecordId ===
+                                        context.data?.record_id &&
+                                      liveTokens ===
+                                        context.data?.latest_request_tokens)
+                                  ? context.data
+                                  : undefined
                           }
                           used={tokens}
                           capacity={contextData?.context_window}
@@ -324,7 +363,27 @@ export function ComposerStatus({
                         />
                       </div>
                     ) : (
-                      <UsageDetails usage={usage.data} />
+                      <>
+                        <UsageDetails usage={usage.data} />
+                        {(peerAmount ||
+                          peerCoverage?.unknown_model_costs != null ||
+                          peerCoverage?.cost_partial) && (
+                          <section>
+                            <strong>{t("Peer-reported session cost")}</strong>
+                            {peerAmount && <p>{peerAmount}</p>}
+                            {peerCoverage?.cost_partial && (
+                              <p>{t("Peer cost is partial")}</p>
+                            )}
+                            {peerCoverage?.unknown_model_costs != null && (
+                              <p>
+                                {t("Unpriced peer model requests: {{count}}", {
+                                  count: peerCoverage.unknown_model_costs,
+                                })}
+                              </p>
+                            )}
+                          </section>
+                        )}
+                      </>
                     )}
                     <ErrorNotice
                       inline

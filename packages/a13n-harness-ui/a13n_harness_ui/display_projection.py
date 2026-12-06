@@ -61,6 +61,8 @@ def _parts(item: Item) -> list[dict[str, Any]]:
     if item.kind == "tool_call":
         if isinstance(acp := content.get("acp"), dict):
             metadata = {**metadata, "acp": acp}
+        if content.get("acpPeerTool"):
+            metadata = {**metadata, "a13n.acp.peer_tool": True}
         common = {
             "metadata": metadata,
             "tool_name": content.get("toolCallName"),
@@ -97,8 +99,10 @@ def _parts(item: Item) -> list[dict[str, Any]]:
         if card is not None:
             return [{"kind": "app_card", "display_id": item.id, "app_card": card, "text": "App card"}]
         return []
-    if name == "a13n.acp.plan":
-        return [{"kind": "other", "value": value, "metadata": {"a13n.acp.observation": name}}]
+    if name in {"a13n.acp.plan", "a13n.acp.notice", "a13n.acp.subagent", "a13n.acp.session_message"}:
+        if not isinstance(value, dict) or value.get("type") == "removed" or value.get("omitted") is True:
+            return []
+        return [{"kind": "other", "display_id": item.id, "value": value, "metadata": {"a13n.acp.observation": name}}]
     if name == "a13n.acp.compaction" and isinstance(value, dict):
         compaction_id = value.get("compactionId")
         raw_status = value.get("status")
@@ -163,7 +167,8 @@ def _rows(display: DisplayHistory) -> list[_Row]:
     run_id: str | None = None
     for item in display.items:
         content = item.content
-        if content.get("subagentRunId"):
+        scope = content.get("acpSessionId")
+        if content.get("subagentRunId") and not isinstance(scope, str):
             continue
         if content.get("type") == "RUN_STARTED":
             value = content.get("runId")
@@ -191,6 +196,12 @@ def _rows(display: DisplayHistory) -> list[_Row]:
         parts = _parts(item)
         if not parts:
             continue
+        if isinstance(scope, str):
+            for part in parts:
+                part["metadata"] = {**part.get("metadata", {}), "a13n.acp.scope": scope}
+                if part["kind"] in {"assistant", "thinking", "user"}:
+                    part["metadata"]["a13n.acp.role"] = part["kind"]
+                    part["kind"] = "other"
         group = str(content.get("input_group") or content.get("responseGroup") or item.id)
         # Input and response identifiers are separate identity domains.
         user = item.kind == "text_message" and content.get("role") == "user"
@@ -302,6 +313,7 @@ def display_turns(display: DisplayHistory) -> tuple[TranscriptTurn, ...]:
                 for position in range(end - 1, start, -1)
                 if not all(
                     (part.get("metadata") or {}).get("a13n.acp.observation")
+                    or (part.get("metadata") or {}).get("a13n.acp.scope")
                     or (part.get("metadata") or {}).get("source_id") == TOOL_COMPLETION_SOURCE
                     for part in rows[position].parts
                 )

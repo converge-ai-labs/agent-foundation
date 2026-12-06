@@ -22,6 +22,7 @@ from .citations import cited_text
 from .context_activity import ContextActivity
 from .input_display import composer_piece
 from .panels import capability_panel, shell_outcome, shell_result_preview, tool_arguments, tool_preview, tool_result
+from .peer_display import peer_observation_text, peer_tool_text
 from .tool_rows import (
     CONTEXT_TOOLS,
     ToolActivityGroup,
@@ -42,7 +43,7 @@ if TYPE_CHECKING:
     from a13n_harness_ui.goal import GoalView
     from a13n_harness_ui.model_accounts.models import MainAccountSelection
     from a13n_harness_ui.storage.usage import UsageTotals
-    from a13n_harness_ui.surfaces import NotePage, StructuredQuestionRequestView
+    from a13n_harness_ui.surfaces import NotePage, PeerSessionCost, StructuredQuestionRequestView
 
     from .local_shell import LocalShellEvent
 
@@ -90,6 +91,8 @@ class Status:
     directory: Path | None = None
     context_window: int | None = None
     context_tokens: int | None = None
+    peer_cost: PeerSessionCost | None = None
+    peer_tier: str | None = None
     mode: str = "concise"
     mode_explicit: bool = False
     show_status: bool = True
@@ -164,9 +167,18 @@ class Status:
     def cache_write_text(self) -> str:
         return "unknown" if self.usage is None or self.unknown_cache_writes else f"{self.usage.cache_write_tokens:,}"
 
+    @property
+    def peer_cost_text(self) -> str:
+        return (
+            f"{self.peer_cost.amount:.8g} {terminal_text(self.peer_cost.currency)}"
+            if self.peer_cost is not None
+            else ""
+        )
+
     def usage_details(self) -> str:
+        peer = f"\nPeer-reported session cost: {self.peer_cost_text}" if self.peer_cost_text else ""
         if self.usage is None:
-            return "Conversation usage: unavailable (no observed model response)."
+            return "Conversation usage: unavailable (no observed model response)." + peer
         usage = self.usage
         cost = (
             "unknown"
@@ -178,6 +190,7 @@ class Status:
             f"Cache read {self.cache_read_text} · cache write {self.cache_write_text} (provider-reported counters)\n"
             f"Cache rate: {self.cache_rate_text} of input + output. "
             f"Cost: {cost}. {self.unknown_costs} unknown-cost responses. Root, subagents and auxiliary models included; non-model usage separate."
+            + peer
         )
 
     @property
@@ -259,6 +272,7 @@ class Status:
             f"ctx {context}",
             f"cache {self.cache_rate_text}",
             cost,
+            *((f"Peer cost {self.peer_cost_text}",) if self.peer_cost_text else ()),
             f"{'think' if compact else 'Thinking'} {self.thinking}",
             *((f"Mode {self.reasoning_mode_label}",) if self.reasoning_mode != "pro" else ()),
             self.model.split(":")[-1],
@@ -766,6 +780,15 @@ class StreamRenderer:
                 self.append("[Output display limit reached; remaining output was drained and discarded.]\n")
             self.boundary = True
 
+    def _peer_block(self, key: str, text: str, *, kind: str = "notice") -> None:
+        safe = terminal_text(text)
+        block = self._display_blocks.get(key)
+        if block is not None and self.transcript.replace(block, safe):
+            return
+        if safe:
+            self.finish()
+            self._display_blocks[key] = self.transcript.append(safe, kind=kind, collapsed_lines=5)
+
     def _display_rows(self, items: Sequence[Item], *, run_id: str) -> None:
         for item in items:
             key = item.id
@@ -786,6 +809,20 @@ class StreamRenderer:
             if child and self.status.mode != "detailed":
                 continue
             if item.kind == "observation":
+                name, value = content.get("name"), content.get("value")
+                if name == "a13n.acp.usage" and not child and isinstance(value, dict):
+                    if value.get("cleared") is True:
+                        self.status.context_tokens = self.status.context_window = None
+                    elif type(used := value.get("used")) is int and type(size := value.get("size")) is int and size > 0:
+                        self.status.context_tokens, self.status.context_window = used, size
+                    if isinstance(cost := value.get("cost"), dict):
+                        from a13n_harness_ui.surfaces import PeerSessionCost
+
+                        self.status.peer_cost = PeerSessionCost.model_validate(cost)
+                    continue
+                if (text := peer_observation_text(name, value)) is not None:
+                    self._peer_block(key, text)
+                    continue
                 event: dict[str, Any] = dict(content)
                 event.setdefault("type", "CUSTOM")
                 self.ingest(str(event["type"]), event, run_id=identity, child=child)
@@ -798,16 +835,35 @@ class StreamRenderer:
                 # Do not invent a running invocation or an unknown-name preview.
                 if before is None and (item.state == "in_progress" or "arguments" in content):
                     self.ingest("TOOL_CALL_START", common, run_id=identity, child=child)
+                if (acp := content.get("acp")) and (before is None or before.content.get("acp") != acp):
+                    self._peer_block(f"{key}:peer", peer_tool_text(acp), kind="tool")
                 args = str(content.get("arguments", ""))
                 old_args = str(before.content.get("arguments", "")) if before is not None else ""
-                if args != old_args:
+                before_name = before.content.get("toolCallName") if before is not None else None
+                peer = bool(content.get("acpPeerTool"))
+                preview = self._tools.get((identity, str(call_id)))
+                renamed = peer and preview is not None and before_name != common["toolCallName"]
+                if renamed and preview is not None and isinstance(tool_name := common["toolCallName"], str):
+                    preview.name = tool_name[:60]
+                changed = args != old_args
+                already_complete = before is not None and bool(before.content.get("arguments_complete"))
+                if (
+                    preview is not None
+                    and (changed or renamed)
+                    and peer
+                    and (already_complete or not args.startswith(old_args))
+                ):
+                    preview.arguments = ""
+                    preview.parts = None
+                    preview.size = 0
+                    preview.truncated = False
+                    old_args = ""
+                if changed or renamed:
                     self.ingest(
                         "TOOL_CALL_ARGS", {**common, "delta": args[len(old_args) :]}, run_id=identity, child=child
                     )
-                if content.get("arguments_complete") and (
-                    before is None or not before.content.get("arguments_complete")
-                ):
-                    self.ingest("TOOL_CALL_END", common, run_id=identity, child=child)
+                if content.get("arguments_complete") and (not already_complete or (peer and (changed or renamed))):
+                    self.ingest("TOOL_CALL_END", {**common, "acpPeerTool": peer}, run_id=identity, child=child)
                 edit = content.get("applied_edit")
                 if isinstance(edit, dict) and (before is None or before.content.get("applied_edit") != edit):
                     self.ingest(
@@ -1351,7 +1407,7 @@ class StreamRenderer:
                 if preview:
                     preview.arguments = "".join(preview.parts or ())
                     preview.parts = None
-                    if preview.name == "ask_user_question" and not child:
+                    if preview.name == "ask_user_question" and not child and not payload.get("acpPeerTool"):
                         self._register_question_arguments(raw_call_id, preview)
                     preview.semantic, preview.read_path = semantic_tool_row(
                         preview.name, preview.arguments, self.status.directory

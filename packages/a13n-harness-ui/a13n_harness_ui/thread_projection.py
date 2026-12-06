@@ -84,6 +84,8 @@ from a13n_harness_ui.surfaces import (
     DeferredRequestView,
     NotePage,
     NoteView,
+    PeerSessionCost,
+    PeerUsageCoverage,
     ProjectSummary,
     RootActivityState,
     RootActivityView,
@@ -428,7 +430,12 @@ class ThreadProjectionService:
             ]
         )
 
-    async def detail(self, thread_id: str) -> ThreadDetail:
+    async def detail(
+        self,
+        thread_id: str,
+        *,
+        acp_live_peer: tuple[PeerSessionCost | None, PeerUsageCoverage | None, str | None] = (None, None, None),
+    ) -> ThreadDetail:
         from a13n_harness_ui.bot_models import BOT_THREAD_ID
 
         thread, owner, coordinator, worker_count = await self._required_thread_with_roles(thread_id)
@@ -470,8 +477,14 @@ class ThreadProjectionService:
             actions.extend(summary.root_activity.available_actions)
         if thread_id == BOT_THREAD_ID:
             actions = [action for action in actions if action in {"respond", "wait", "cancel"}]
+        is_acp = thread.configuration.agent_source.kind == "acp_agent"
+        saved = await self._acp_session_state(thread_id) if is_acp else None
         return ThreadDetail(
             thread=summary,
+            peer_reported_session_cost=(acp_live_peer[0] or (saved.peer_reported_session_cost if saved else None))
+            if is_acp
+            else None,
+            peer_tier=acp_live_peer[2] if is_acp else None,
             continuation_id=continuation_id,
             deferred_requests=requests,
             available_actions=() if thread.memory_scope is not None else tuple(actions),
@@ -868,6 +881,10 @@ class ThreadProjectionService:
             goal=goal,
         )
 
+    async def _acp_session_state(self, thread_id: str) -> AcpSessionState | None:
+        raw = await self._store.threads.acp_state(thread_id)
+        return AcpSessionState.model_validate_json(raw) if raw is not None else None
+
     async def context_usage(
         self,
         thread_id: str,
@@ -875,6 +892,7 @@ class ThreadProjectionService:
         active_composition: ResolvedRunComposition | None = None,
         active_run_id: str | None = None,
         acp_live_context: tuple[bool, tuple[int, int] | None] = (False, None),
+        acp_live_peer: tuple[PeerSessionCost | None, PeerUsageCoverage | None, str | None] = (None, None, None),
     ) -> ContextUsageView:
         thread = await self._store.threads.get(thread_id)
         if thread is None:
@@ -901,17 +919,18 @@ class ThreadProjectionService:
         )
         if acp_agent:
             live_authoritative, live_window = acp_live_context
-            if live_authoritative:
-                if live_window is None:
-                    return ContextUsageView(thread_id=thread_id)
-                used, size = live_window
-                return ContextUsageView(thread_id=thread_id, latest_request_tokens=used, context_window=size)
-            raw = await self._store.threads.acp_state(thread_id)
-            saved = AcpSessionState.model_validate_json(raw) if raw is not None else None
-            if saved is not None and saved.context_window is not None:
-                used, size = saved.context_window
-                return ContextUsageView(thread_id=thread_id, latest_request_tokens=used, context_window=size)
-            return ContextUsageView(thread_id=thread_id)
+            cost, coverage, tier = acp_live_peer
+            saved = await self._acp_session_state(thread_id)
+            window = live_window if live_authoritative else (saved.context_window if saved else None)
+            used, size = window if window is not None else (None, None)
+            return ContextUsageView(
+                thread_id=thread_id,
+                latest_request_tokens=used,
+                context_window=size,
+                peer_reported_session_cost=cost or (saved.peer_reported_session_cost if saved else None),
+                peer_usage_coverage=coverage or (saved.peer_usage_coverage if saved else None),
+                peer_tier=tier,
+            )
         if composition is None:
             return ContextUsageView(thread_id=thread_id)
         if observed is not None:

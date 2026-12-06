@@ -3311,8 +3311,15 @@ def create_webui(
         methods=["GET"],
         response_model=SavedChildOutputPage,
     )
+
+    async def guest_context_usage(thread_id: str) -> ContextUsageView:
+        view = await context_usage(thread_id)
+        return view.model_copy(
+            update={"peer_reported_session_cost": None, "peer_usage_coverage": None, "peer_tier": None}
+        )
+
     guest.add_api_route(
-        "/threads/{thread_id}/context-usage", context_usage, methods=["GET"], response_model=ContextUsageView
+        "/threads/{thread_id}/context-usage", guest_context_usage, methods=["GET"], response_model=ContextUsageView
     )
     guest.add_api_route("/threads/{thread_id}/usage", usage, methods=["GET"], response_model=ThreadUsageView)
     guest.add_api_route("/threads/{thread_id}/work", work, methods=["GET"], response_model=ThreadWork)

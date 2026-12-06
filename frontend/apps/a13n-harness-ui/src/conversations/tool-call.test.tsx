@@ -859,3 +859,51 @@ it("only links known guest chats in tool actions and lists, without host file ac
   expect(screen.queryByRole("link", { name: "Open chat" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Open on host" })).toBeNull();
 });
+
+it("renders all ACP diffs, links to the reported source line, and shows read-only terminal output", () => {
+  const open = vi.fn();
+  render(
+    <OpenHostFile value={open}>
+      <ToolCall
+        tool={{
+          id: "peer-edit",
+          name: "edit_file",
+          result: "",
+          outcome: "success",
+          acp: {
+            locations: [{ path: "/project/first.txt", line: 5 }],
+            content: [
+              {
+                type: "diff",
+                path: "/project/first.txt",
+                oldText: null,
+                newText: "new file contents",
+              },
+              {
+                type: "diff",
+                path: "/project/second.txt",
+                oldText: "old line",
+                newText: "changed line",
+              },
+            ],
+            terminalPreview: {
+              text: "checked both files",
+              exited: true,
+              exitCode: 2,
+              signal: "SIGTERM",
+            },
+          },
+        }}
+      />
+    </OpenHostFile>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: /^Edit / }));
+  expect(screen.getByText("+new file contents")).toBeTruthy();
+  expect(screen.getByText("+changed line")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /first\.txt:5/ }));
+  expect(open).toHaveBeenCalledWith("/project/first.txt", 5);
+  const preview = screen.getByRole("region", { name: "Peer terminal output" });
+  expect(preview.textContent).toContain("checked both files");
+  expect(preview.textContent).toContain("SIGTERM");
+  expect(within(preview).queryByRole("textbox")).toBeNull();
+});

@@ -60,6 +60,8 @@ import {
   describeTool,
   MAX_ACTIVITY_TOOLS,
   savedToolGroups,
+  acpContent,
+  record,
   type ToolView,
 } from "./tool-presentation";
 import { AnnotatedReply } from "./annotated-reply";
@@ -102,61 +104,131 @@ function systemNotice(metadata?: Record<string, unknown> | null) {
 function acpActivity(
   metadata: Record<string, unknown> | null | undefined,
   value: unknown,
+  text?: string | null,
 ) {
   const name = metadata?.["a13n.acp.observation"];
-  if (!value || typeof value !== "object") return undefined;
-  if (
-    name === "a13n.acp.plan" &&
-    "entries" in value &&
-    Array.isArray(value.entries)
-  )
+  if (typeof metadata?.["a13n.acp.role"] === "string")
+    return { kind: "session-message" as const, text: text ?? "" };
+  if (!record(value)) return;
+  if (name === "a13n.acp.notice" && typeof value.title === "string")
+    return {
+      kind: "notice" as const,
+      title: value.title,
+      description:
+        typeof value.description === "string" ? value.description : undefined,
+      severity:
+        value.severity === "error" || value.severity === "warning"
+          ? value.severity
+          : ("info" as const),
+    };
+  if (name === "a13n.acp.subagent" && typeof value.sessionId === "string")
+    return {
+      kind: "session" as const,
+      id: value.sessionId,
+      title: typeof value.title === "string" ? value.title : undefined,
+      description:
+        typeof value.description === "string" ? value.description : undefined,
+      state:
+        record(value.state) && typeof value.state.state === "string"
+          ? value.state.state
+          : undefined,
+    };
+  if (name === "a13n.acp.session_message")
+    return {
+      kind: "session-message" as const,
+      text: typeof value.text === "string" ? value.text : "",
+    };
+  if (name === "a13n.acp.plan" && value.type !== "removed")
     return {
       kind: "plan" as const,
-      entries: value.entries.flatMap((entry: unknown) => {
-        if (
-          !entry ||
-          typeof entry !== "object" ||
-          !("content" in entry) ||
-          typeof entry.content !== "string" ||
-          !("status" in entry)
-        )
-          return [];
-        return [{ content: entry.content, status: entry.status }];
-      }),
+      id: typeof value.planId === "string" ? value.planId : undefined,
+      markdown:
+        value.type === "markdown" && typeof value.content === "string"
+          ? value.content
+          : undefined,
+      entries: (Array.isArray(value.entries) ? value.entries : []).flatMap(
+        (entry: unknown) => {
+          if (
+            !entry ||
+            typeof entry !== "object" ||
+            !("content" in entry) ||
+            typeof entry.content !== "string" ||
+            !("status" in entry)
+          )
+            return [];
+          return [{ content: entry.content, status: entry.status }];
+        },
+      ),
     };
   return undefined;
 }
 
 function ActivityRow({ row }: { row: Extract<Row, { kind: "activity" }> }) {
   const { t } = useTranslation();
+  const [dismissed, setDismissed] = useState(false);
+  if (row.acp?.kind === "notice") {
+    if (dismissed) return null;
+    const { severity, title, description } = row.acp;
+    return (
+      <aside className={styles.acpNotice} data-severity={severity}>
+        <small>
+          {severity === "error"
+            ? t("Error")
+            : severity === "warning"
+              ? t("Warning")
+              : t("Information")}
+        </small>
+        <strong>{title}</strong>
+        <button
+          type="button"
+          aria-label={t("Dismiss notice")}
+          onClick={() => setDismissed(true)}
+        >
+          ×
+        </button>
+        {description && <span>{description}</span>}
+      </aside>
+    );
+  }
+  if (row.acp?.kind === "session-message")
+    return (
+      row.acp.text && <MessageText text={row.acp.text} previewHtml={false} />
+    );
   if (row.acp?.kind === "plan")
     return (
       <details open className={styles.acpPlan}>
-        <summary>{t("Agent plan")}</summary>
-        <ul>
-          {row.acp.entries.map((entry, index) => {
-            const StatusIcon =
-              entry.status === "completed"
-                ? CheckCircle
-                : entry.status === "in_progress"
-                  ? CircleHalf
-                  : Circle;
-            const status =
-              entry.status === "completed"
-                ? t("Completed")
-                : entry.status === "in_progress"
-                  ? t("In progress")
-                  : t("Pending");
-            return (
-              <li key={index} data-status={String(entry.status)}>
-                <span role="img" aria-label={status} title={status}>
-                  <StatusIcon aria-hidden="true" />
-                </span>
-                {entry.content}
-              </li>
-            );
-          })}
-        </ul>
+        <summary>
+          {t("Agent plan")}
+          {row.acp.id && <small> · {row.acp.id}</small>}
+        </summary>
+        {row.acp.markdown !== undefined ? (
+          <MessageText text={row.acp.markdown} previewHtml={false} />
+        ) : (
+          <ul>
+            {row.acp.entries.map((entry, index) => {
+              const StatusIcon =
+                entry.status === "completed"
+                  ? CheckCircle
+                  : entry.status === "in_progress"
+                    ? CircleHalf
+                    : Circle;
+              const status =
+                entry.status === "completed"
+                  ? t("Completed")
+                  : entry.status === "in_progress"
+                    ? t("In progress")
+                    : t("Pending");
+              return (
+                <li key={index} data-status={String(entry.status)}>
+                  <span role="img" aria-label={status} title={status}>
+                    <StatusIcon aria-hidden="true" />
+                  </span>
+                  {entry.content}
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </details>
     );
   const title = row.execution
@@ -207,6 +279,7 @@ type Row = {
   timestamp?: number;
   id: string;
   subagentRunId?: string;
+  acpScope?: string;
   anchor?: string;
   position?: number;
   readingAnchor?: string;
@@ -224,7 +297,15 @@ type Row = {
         running?: boolean;
       }[];
     }
-  | { kind: "tools"; tools: ToolView[] }
+  | { kind: "tools"; tools: ToolView[]; nested?: boolean }
+  | {
+      kind: "acp-session";
+      sessionId: string;
+      title?: string;
+      description?: string;
+      state?: string;
+      children: Row[];
+    }
   | { kind: "origin"; childId: string }
   | { kind: "app"; reference: Schema<"AppReference">; live?: boolean }
   | { kind: "question"; tool?: ToolView; content?: ReactNode }
@@ -388,6 +469,8 @@ function savedRows(
         : undefined;
     const start = rows.length;
     entry.parts.forEach((part, index) => {
+      const partStart = rows.length;
+      const acpScope = part.metadata?.["a13n.acp.scope"];
       if (part.kind === "app_card") {
         const card = part.app_card;
         if (card) {
@@ -509,13 +592,16 @@ function savedRows(
             part.metadata?.["a13n.acp.observation"] === "a13n.acp.plan"
               ? "Agent plan"
               : part.kind,
-          acp: acpActivity(part.metadata, part.value),
+          acp: acpActivity(part.metadata, part.value, part.text),
           text: part.text ?? JSON.stringify(part.value, null, 2),
           omitted: part.value_omitted ?? undefined,
         });
       for (const reference of part.mcp_apps ?? []) {
         rows.push({ id: reference.app_id, kind: "app", reference });
       }
+      if (typeof acpScope === "string")
+        for (let index = partStart; index < rows.length; index++)
+          rows[index].acpScope = acpScope;
     });
     for (const failure of entry.failures ?? []) {
       if (currentFailureRunId && failure.run_id === currentFailureRunId)
@@ -588,7 +674,11 @@ function liveRows(
     )
       continue;
     const firstRow = rows.length;
-    if (block.subagentRunId && block.subagentRunId !== previousChild) {
+    if (
+      !block.acpSessionId &&
+      block.subagentRunId &&
+      block.subagentRunId !== previousChild
+    ) {
       rows.push({
         id: `${block.id}:origin`,
         kind: "origin",
@@ -641,6 +731,7 @@ function liveRows(
         tools: [
           {
             ...block,
+            subagentRunId: block.acpSessionId ? undefined : block.subagentRunId,
             live: running,
             name: block.name || "Tool",
             input: block.text || undefined,
@@ -689,6 +780,7 @@ function liveRows(
     }
     for (let index = firstRow; index < rows.length; index++) {
       rows[index].subagentRunId = block.subagentRunId;
+      rows[index].acpScope = block.acpSessionId;
       rows[index].timestamp = timestampMilliseconds(block.timestamp);
     }
   }
@@ -777,6 +869,77 @@ function questionRows(rows: Row[], pending?: PendingInteraction): Row[] {
 
 // Group only adjacent visible items. Separate Markdown documents remain separate:
 // an unfinished fence in one reasoning part cannot consume the next part.
+function groupAcpRows(rows: Row[]): Row[] {
+  type Session = Extract<Row, { kind: "acp-session" }>;
+  const cards = new Map<string, Session>();
+  const rootTools = new Set(
+    rows.flatMap((row) =>
+      !row.acpScope && row.kind === "tools"
+        ? row.tools.map((tool) => tool.toolCallId)
+        : [],
+    ),
+  );
+  const output: Row[] = [];
+  const parents = new Map<string, string>();
+  for (const row of rows)
+    if (
+      row.kind === "activity" &&
+      row.acp?.kind === "session" &&
+      row.acpScope &&
+      row.acpScope !== row.acp.id &&
+      !parents.has(row.acp.id)
+    )
+      parents.set(row.acp.id, row.acpScope);
+  const card = (id: string, row: Row, parent = parents.get(id)): Session => {
+    let entry = cards.get(id);
+    if (!entry) {
+      entry = {
+        id: `acp-session:${id}`,
+        kind: "acp-session",
+        sessionId: id,
+        position: row.position,
+        children: [],
+      };
+      cards.set(id, entry);
+      const seen = new Set([id]);
+      let ancestor = parent;
+      while (ancestor && !seen.has(ancestor)) {
+        seen.add(ancestor);
+        ancestor = parents.get(ancestor);
+      }
+      (parent && !ancestor ? card(parent, row).children : output).push(entry);
+    }
+    return entry;
+  };
+  for (const row of rows) {
+    if (row.kind === "activity" && row.acp?.kind === "session") {
+      const entry = card(row.acp.id, row, row.acpScope);
+      Object.assign(entry, {
+        title: row.acp.title,
+        description: row.acp.description,
+        state: row.acp.state,
+      });
+      continue;
+    }
+    const target = row.acpScope ? card(row.acpScope, row).children : output;
+    if (row.kind === "tools") {
+      const nested =
+        !row.acpScope &&
+        row.tools.some(
+          (tool) =>
+            typeof tool.acp?.parentToolUseId === "string" &&
+            rootTools.has(tool.acp.parentToolUseId),
+        );
+      target.push(nested ? { ...row, nested: true } : row);
+      for (const tool of row.tools)
+        for (const item of acpContent(tool.acp))
+          if (item.type === "session" && typeof item.sessionId === "string")
+            card(item.sessionId, row, row.acpScope);
+    } else target.push(row);
+  }
+  return output;
+}
+
 function groupRows(rows: Row[]) {
   const grouped: Row[] = [];
   for (const row of rows) {
@@ -801,6 +964,7 @@ function groupRows(rows: Row[]) {
     } else if (
       row.kind === "tools" &&
       previous?.kind === "tools" &&
+      previous.nested === row.nested &&
       previous.tools.length + row.tools.length <= MAX_ACTIVITY_TOOLS &&
       activityKind(row.tools[0]) &&
       activityKind(row.tools[0]) === activityKind(previous.tools[0])
@@ -1014,7 +1178,10 @@ function Rows({
         row.kind === "input" ? row.id : (row.readingAnchor ?? row.id)
       }
       data-message-id={row.kind === "input" ? row.id : undefined}
-      data-subagent-run-id={row.subagentRunId}
+      data-subagent-run-id={row.acpScope ? undefined : row.subagentRunId}
+      className={
+        row.kind === "tools" && row.nested ? styles.acpNestedTool : undefined
+      }
     >
       {row.kind === "input" ? (
         <InputContent
@@ -1062,6 +1229,24 @@ function Rows({
         <AppCard reference={row.reference} live={row.live} />
       ) : row.kind === "tools" ? (
         <ToolActivity tools={row.tools} />
+      ) : row.kind === "acp-session" ? (
+        <details
+          className={styles.acpSession}
+          data-acp-session-id={row.sessionId}
+        >
+          <summary>
+            {row.title || t("Peer session")}
+            {row.state && <small>{row.state}</small>}
+          </summary>
+          {row.description && <p>{row.description}</p>}
+          <Rows rows={row.children} />
+        </details>
+      ) : row.kind === "assistant" && row.acpScope ? (
+        <MessageText
+          text={row.text}
+          citations={row.citations}
+          previewHtml={false}
+        />
       ) : row.kind === "assistant" ? (
         <section className={styles.assistantMessage}>
           <AnnotatedReply
@@ -1173,14 +1358,20 @@ export const SavedEntry = memo(function SavedEntry({
         }
       : entry;
   return (
-    <article className={styles.entry} data-position={entry.position}>
+    <article
+      className={styles.entry}
+      data-position={entry.position}
+      data-acp-display-scope
+    >
       <Rows
-        rows={savedRows(
-          [visibleEntry],
-          toolGroups ?? savedToolGroups([visibleEntry]),
-          undefined,
-          currentFailureRunId,
-          threadId,
+        rows={groupAcpRows(
+          savedRows(
+            [visibleEntry],
+            toolGroups ?? savedToolGroups([visibleEntry]),
+            undefined,
+            currentFailureRunId,
+            threadId,
+          ),
         )}
         threadId={threadId}
         continuation={continuation}
@@ -1800,7 +1991,7 @@ function TurnSegments({
   const { owns } = useConnectivity();
   const rows = usePresentedRows(
     questionRows(
-      sourceRows.map((row) =>
+      groupAcpRows(sourceRows).map((row) =>
         row.kind === "input" &&
         row.position === turn?.input_position &&
         turn &&
@@ -2325,9 +2516,10 @@ export function LiveOutput({
   threadId?: string;
 }) {
   const { t } = useTranslation();
-  const rows = liveRows(blocks, running, threadId);
+  const rows = groupAcpRows(liveRows(blocks, running, threadId));
   return (
     <section
+      data-acp-display-scope
       className={styles.liveOutput}
       aria-label={t("Current unsaved output")}
     >

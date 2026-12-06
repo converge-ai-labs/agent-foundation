@@ -257,6 +257,9 @@ for line in sys.stdin.buffer:
         client_session = client_caps.get("session") if isinstance(client_caps, dict) else None
         if "require-compaction-cap" in FLAGS:
             assert isinstance(client_session, dict) and client_session.get("compaction") is not None, client_caps
+        if "session-meta" in FLAGS:
+            assert client_caps.get("plan") == {}, client_caps
+            assert client_caps.get("_meta") == {"fixture": True}, client_caps
         prompt_caps = {}
         if "prompt-image" in FLAGS:
             prompt_caps["image"] = True
@@ -368,6 +371,8 @@ for line in sys.stdin.buffer:
         if method == "session/new" and "unique-session" in sys.argv[2:]:
             SESSION = f"fixture-session-{os.getpid()}-{next(IDS)}"
         response = {"sessionId": SESSION} if method == "session/new" else {}
+        if "session-meta" in FLAGS:
+            response["_meta"] = {"fixture": {"method": method}}
         if MODE == "ui" or (MODE not in {"legacy", "update"} and MODEL_ON_OPEN):
             if MODEL_ON_OPEN and (MODEL_GATE is None or MODEL_GATE.exists()) and MODEL not in CONFIG_OPTIONS:
                 CONFIG_OPTIONS.append(MODEL)
@@ -423,6 +428,9 @@ for line in sys.stdin.buffer:
         if not any(choice["value"] == "c" for choice in MODEL["options"]):
             MODEL["options"].append({"value": "c", "name": "Model C"})
         update("config_option_update", configOptions=CONFIG_OPTIONS)
+        send(id=ident, result={})
+    elif method == "_fixture/notify":
+        send(method="_fixture/observation", params={"sessionId": SESSION, "flag": True})
         send(id=ident, result={})
     elif method == "_fixture/exit":
         break
@@ -686,7 +694,7 @@ for line in sys.stdin.buffer:
             send(id=ident, result={"stopReason": "end_turn"})
             continue
         if MODE == "ui" and message == "compact-live":
-            update("usage_update", used=800, size=1000)
+            update("usage_update", used=800, size=1000, cost={"amount": 2.5, "currency": "credits"})
             update("compaction_update", compactionId="c-1", status="in_progress")
             update("compaction_summary_chunk", compactionId="c-1", content={"type": "text", "text": "Part 1. "})
             update("compaction_summary_chunk", compactionId="c-1", content={"type": "text", "text": "Part 2."})
@@ -707,7 +715,7 @@ for line in sys.stdin.buffer:
             send(id=ident, result={"stopReason": "end_turn"})
             continue
         if MODE == "ui" and message == "usage-then-fail":
-            update("usage_update", used=420, size=1000)
+            update("usage_update", used=420, size=1000, cost={"amount": 3.5, "currency": "credits"})
             send(id=ident, error={"code": -32603, "message": "Failed after usage"})
             continue
         if MODE == "ui" and "acp_compaction" in message:

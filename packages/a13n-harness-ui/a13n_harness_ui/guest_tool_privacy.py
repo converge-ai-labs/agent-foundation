@@ -34,7 +34,9 @@ def private_tool_payload(value: JsonValue) -> bool:
 def uncorrelated_tool_observation(payload: dict[str, JsonValue]) -> bool:
     """Raw argument deltas may precede a tool's stable presentation identity."""
     name, value = payload.get("name"), payload.get("value")
-    if name in {"a13n.stream.fragment", APP_CARD_EVENT}:
+    if name in {"a13n.stream.fragment", APP_CARD_EVENT} or (
+        isinstance(name, str) and name.startswith("a13n.acp.") and name != "a13n.acp.compaction"
+    ):
         return True
     if name in {
         "a13n.pydantic_ai.part_start",
@@ -54,9 +56,13 @@ def uncorrelated_tool_observation(payload: dict[str, JsonValue]) -> bool:
 def guest_item(item: Item) -> Item | None:
     """Strip private fields before a compact snapshot is serialized or fragmented."""
     content = item.content
+    if "acpSessionId" in content:
+        return None
     if item.kind == "tool_call":
         if (
-            private_tool_name(content.get("toolCallName"))
+            content.get("acpPeerTool")
+            or "acp" in content
+            or private_tool_name(content.get("toolCallName"))
             or private_tool_payload(content.get("arguments"))
             or content.get("truncated")
             # Forwarded targets are identified by the complete arguments, not a partial delta.
@@ -97,13 +103,17 @@ def guest_append_patch(base: Item | None, patch: ItemPatch) -> tuple[bool, ItemP
     ):
         return False, None
     if base.kind in {"text_message", "reasoning_message"} and all(item.path == ("text",) for item in change.append):
-        return True, None if private_tool_payload(base.content.get("metadata")) else patch
+        return True, None if "acpSessionId" in base.content or private_tool_payload(
+            base.content.get("metadata")
+        ) else patch
     if (
         base.kind == "tool_call"
         and not base.content.get("arguments_complete")
         and all(item.path == ("arguments",) for item in change.append)
     ):
         # The visible row advances even when arguments are private until completion.
+        if "acpSessionId" in base.content:
+            return True, None
         return True, ItemPatch(changes=(change.model_copy(update={"append": ()}),)) if change.fields else None
     return False, None
 

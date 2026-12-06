@@ -36,23 +36,34 @@ export type ToolView = {
 export function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+export function acpContent(acp?: Record<string, unknown>) {
+  return Array.isArray(acp?.content) ? acp.content.filter(record) : [];
+}
+
+export function acpDiffs(acp?: Record<string, unknown>) {
+  return acpContent(acp).flatMap((diff) =>
+    diff.type === "diff" &&
+    typeof diff.path === "string" &&
+    typeof diff.newText === "string"
+      ? [
+          {
+            file_path: diff.path,
+            before: typeof diff.oldText === "string" ? diff.oldText : "",
+            after: diff.newText,
+            newFile: diff.oldText === null,
+          },
+        ]
+      : [],
+  );
+}
+
 export function acpEdit(
   acp?: Record<string, unknown>,
   name?: string,
   input?: unknown,
 ): AppliedEdit | undefined {
-  const diff = Array.isArray(acp?.content)
-    ? acp.content.find(
-        (item) =>
-          record(item) && item.type === "diff" && typeof item.path === "string",
-      )
-    : undefined;
-  if (diff)
-    return {
-      file_path: diff.path,
-      before: typeof diff.oldText === "string" ? diff.oldText : "",
-      after: typeof diff.newText === "string" ? diff.newText : "",
-    };
+  const [diff] = acpDiffs(acp);
+  if (diff) return diff;
   if (acp?.status !== "completed") return;
   const args = parsed(input);
   if (!record(args) || typeof args.Path !== "string") return;
@@ -70,18 +81,28 @@ export function acpEdit(
     return { file_path: args.Path, before: "", after: args.Content };
 }
 
-export function acpPaths(acp?: Record<string, unknown>): string[] {
+export function acpLocations(acp?: Record<string, unknown>) {
   return Array.isArray(acp?.locations)
-    ? [
-        ...new Set(
-          acp.locations.flatMap((location) =>
-            record(location) && typeof location.path === "string"
-              ? [location.path]
-              : [],
-          ),
-        ),
-      ]
+    ? acp.locations.flatMap((location) =>
+        record(location) && typeof location.path === "string"
+          ? [
+              {
+                path: location.path,
+                line:
+                  typeof location.line === "number" &&
+                  Number.isSafeInteger(location.line) &&
+                  location.line > 0
+                    ? location.line
+                    : undefined,
+              },
+            ]
+          : [],
+      )
     : [];
+}
+
+export function acpPaths(acp?: Record<string, unknown>): string[] {
+  return [...new Set(acpLocations(acp).map(({ path }) => path))];
 }
 
 export function parsed(value: unknown): unknown {
@@ -774,7 +795,11 @@ export function savedTools(entries: Schema<"TranscriptEntry">[]) {
   const views = new Map<Part, ToolView | null>();
   const pending = new Map<string, Part>();
   const identity = (part: Part) =>
-    `${part.provider ?? "function"}:${part.tool_call_id}`;
+    JSON.stringify([
+      part.metadata?.["a13n.acp.scope"] ?? null,
+      part.provider ?? "function",
+      part.tool_call_id,
+    ]);
   for (const entry of entries)
     for (const [index, part] of entry.parts.entries()) {
       if (part.metadata?.display === false) continue;
@@ -981,7 +1006,14 @@ export function activitySummary(tools: ToolView[]) {
   const shellStatus = kind === "shell" ? shellGroupStatus(tools, infos) : "";
   const count = (n: number, noun: string) =>
     `${n} ${noun}${n === 1 ? "" : "s"}`;
-  const files = new Set(infos.map((info) => info.path).filter(Boolean)).size;
+  const files = new Set(
+    tools
+      .flatMap((tool, index) => [
+        infos[index].path,
+        ...acpDiffs(tool.acp).map((diff) => diff.file_path),
+      ])
+      .filter(Boolean),
+  ).size;
   const pending = tools.some(
     (tool) =>
       tool.result === undefined &&

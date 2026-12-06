@@ -280,3 +280,155 @@ def test_acp_prompt_boundary_closes_unfinished_items_and_keeps_run_open():
     assert stream.last_text == "follow-up"
     assert sum(event["type"] == "TOOL_CALL_END" for event in events) == 1
     assert events[-1]["type"] == "RUN_FINISHED"
+
+
+def test_scoped_acp_citations_envelope_and_empty_replace():
+    events = []
+    fold = DisplayFold("run-test")
+    root = AcpRunStream("thread-test", "run-test", events.append)
+    child = AcpRunStream("thread-test", "run-test", events.append, child_session_id="child")
+    citation = {"sources": [{"kind": "web", "url": "https://example.com/reference", "title": "Reference"}]}
+
+    def patch(scope, citations, *, replace):
+        scope.update(
+            schema.AgentMessageChunk(
+                message_id="shared",
+                content=schema.TextContentBlock(text=""),
+                field_meta={"dev.a13n.harness-ui": {"citations": citations, "replace": replace}},
+            )
+        )
+
+    for scope, text in ((root, "root answer"), (child, "child answer")):
+        scope.update(schema.AgentMessageChunk(message_id="shared", content=schema.TextContentBlock(text=text)))
+        patch(scope, [citation], replace=False)
+    additions = [event for event in events if event.get("name") == "a13n.text_citations"]
+    assert len(additions) == 2
+    assert additions[1]["subagentRunId"] == "child"
+    assert additions[0]["value"]["event"]["citations"][0]["sources"][0]["url"] == "https://example.com/reference"
+    fold.fold(events)
+    assert len([item for item in fold.export().items if item.content.get("citations")]) == 2
+
+    patch(child, [{"sources": []}], replace=True)
+    assert events[-1] is additions[-1]
+    patch(child, [], replace=True)
+    assert sum(event.get("name") == "a13n.text_citations" for event in events) == 3
+    assert events[-1]["value"]["event"]["citations"] == []
+    fold.fold(events[-1:])
+    root_message, child_message = [item for item in fold.export().items if item.kind == "text_message"]
+    assert root_message.content["citations"]
+    assert not child_message.content.get("citations")
+
+
+@pytest.mark.parametrize("root_id", ["shared", "child:shared"])
+def test_acp_scoped_tools_keep_refinements_content_and_explicit_null_diff(root_id):
+    events = []
+    root = AcpRunStream("thread-test", "run-test", events.append)
+    child = AcpRunStream("thread-test", "run-test", events.append, child_session_id="child")
+    for scope, name, call_id in ((root, "root", root_id), (child, "child", "shared")):
+        scope.update(schema.ToolCallStart(tool_call_id=call_id, title=name, raw_input={"draft": name}))
+        scope.update(
+            schema.ToolCallProgress(
+                tool_call_id=call_id,
+                name=f"{name}_edited",
+                status="completed",
+                locations=[schema.ToolCallLocation(path=f"/{name}/a", line=6)],
+                raw_input={"refined": name},
+                raw_output={"ok": True, "who": name},
+                content=[
+                    schema.FileEditToolCallContent(path=f"/{name}/a", old_text=None, new_text="new"),
+                    schema.FileEditToolCallContent(path=f"/{name}/b", old_text="old", new_text="changed"),
+                    schema.ContentToolCallContent(content=schema.TextContentBlock(text="note")),
+                    schema.TerminalToolCallContent(terminal_id="terminal"),
+                    schema.ToolCallContentSession(session_id="delegated"),
+                ],
+            )
+        )
+    fold = DisplayFold("run-test")
+    fold.fold(events)
+    tools = [item for item in fold.export().items if item.kind == "tool_call"]
+    assert len(tools) == 2
+    for item, name in zip(tools, ("root", "child"), strict=True):
+        assert item.content["toolCallName"] == f"{name}_edited"
+        assert item.content["arguments"] == f'{{"refined": "{name}"}}'
+        assert name in item.content["result"]
+        acp = item.content["acp"]
+        assert acp["locations"] == [{"path": f"/{name}/a", "line": 6}]
+        assert [entry["type"] for entry in acp["content"]] == ["diff", "diff", "content", "terminal", "session"]
+        assert acp["content"][0]["oldText"] is None
+        assert acp["content"][4]["sessionId"] == "delegated"
+
+
+def test_acp_plans_replace_by_scope_and_removed_plan_leaves_other_plans_intact():
+    events = []
+    root = AcpRunStream("thread-test", "run-test", events.append)
+    child = AcpRunStream("thread-test", "run-test", events.append, child_session_id="child")
+    entry = schema.PlanEntry(content="Check changes", priority="high", status="pending")
+    root.update(schema.AgentPlanUpdate(entries=[entry]))
+    root.update(schema.AgentPlanContentUpdate(plan=schema.PlanUpdateItems(plan_id="same", entries=[entry])))
+    root.update(schema.AgentPlanContentUpdate(plan=schema.PlanUpdateMarkdown(plan_id="same", content="Revised")))
+    child.update(schema.AgentPlanContentUpdate(plan=schema.PlanUpdateMarkdown(plan_id="same", content="Child")))
+    fold = DisplayFold("run-test")
+    fold.fold(events)
+    plans = [item.content["value"] for item in fold.export().items if item.content.get("name") == "a13n.acp.plan"]
+    assert [(item["type"], item.get("content")) for item in plans] == [
+        ("items", None),
+        ("markdown", "Revised"),
+        ("markdown", "Child"),
+    ]
+    root.update(schema.AgentPlanRemovedUpdate(plan_id="same"))
+    fold.fold(events[-1:])
+    assert [
+        item.content["value"]["type"] for item in fold.export().items if item.content.get("name") == "a13n.acp.plan"
+    ] == ["items", "removed", "markdown"]
+
+
+def test_acp_session_message_and_subagent_patches_are_not_root_prose():
+    events = []
+    root = AcpRunStream("thread-test", "run-test", events.append)
+    child = AcpRunStream("thread-test", "run-test", events.append, child_session_id="child")
+    root.update(
+        schema.SessionUpdateSubagentUpdate(
+            session_id="child", title="Scan", description="Initial", state=schema.StateUpdate1()
+        )
+    )
+    root.update(schema.SessionUpdateSubagentUpdate(session_id="child", description=None))
+    child.update(
+        schema.SessionUpdateSessionMessage(
+            message_id="note", sender_session_id="root", content=[schema.TextContentBlock(text="One")]
+        )
+    )
+    child.update(
+        schema.SessionUpdateSessionMessageChunk(message_id="note", content=schema.TextContentBlock(text=" two"))
+    )
+    root.update(schema.AgentMessageChunk(content=schema.TextContentBlock(text="Done")))
+    fold = DisplayFold("run-test")
+    fold.fold(events)
+    subagent, message, reply = [
+        item for item in fold.export().items if item.kind == "text_message" or "name" in item.content
+    ]
+    assert subagent.content["value"] == {
+        "sessionId": "child",
+        "title": "Scan",
+        "state": {"state": "running"},
+        "description": None,
+    }
+    assert message.content["acpSessionId"] == "child"
+    assert message.content["value"] == {"messageId": "note", "senderSessionId": "root", "text": "One two"}
+    assert reply.content["text"] == root.final_text == "Done"
+
+
+def test_peer_cost_survives_compaction_and_invalid_updates():
+    events = []
+    stream = AcpRunStream("thread-test", "run-test", events.append)
+    stream.update(schema.UsageUpdate(used=11, size=20, cost=schema.Cost(amount=2.5, currency="credits")))
+    stream.update(schema.UsageUpdate(used=14, size=20, cost=schema.Cost(amount=-1, currency="USD")))
+    stream.update(schema.UsageUpdate(used=0, size=0, cost=schema.Cost(amount=3, currency="credits")))
+    fold = DisplayFold("run-test")
+    fold.fold(events)
+    usage = next(item for item in fold.export().items if item.content.get("name") == "a13n.acp.usage")
+    assert usage.content["value"] == {"used": 14, "size": 20, "cost": {"amount": 3, "currency": "credits"}}
+
+    stream.update(schema.SessionUpdateCompactionUpdate(compaction_id="cmp", status="completed"))
+    fold.fold(events[-1:])
+    usage = next(item for item in fold.export().items if item.content.get("name") == "a13n.acp.usage")
+    assert usage.content["value"] == {"cleared": True, "cost": {"amount": 3, "currency": "credits"}}

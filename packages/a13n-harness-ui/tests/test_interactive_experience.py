@@ -21,7 +21,7 @@ from a13n_harness_ui.interactive.rendering import Status, StreamRenderer
 from a13n_harness_ui.interactive.shell import CliShell
 from a13n_harness_ui.interactive.tasks import TaskPanel
 from a13n_harness_ui.storage.usage import UsageTotals
-from a13n_harness_ui.surfaces import RootOperationStatus, SkillCatalogView, TaskPage
+from a13n_harness_ui.surfaces import ContextUsageView, RootOperationStatus, SkillCatalogView, TaskPage
 from prompt_toolkit.application import create_app_session
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
@@ -368,7 +368,7 @@ async def test_live_cost_and_zero_context_are_projected_before_completion(
         submit_thread=submit,
         wait_root_operation=wait,
         get_root_operation=AsyncMock(return_value=SimpleNamespace(goal=None, main_account=None)),
-        context_usage=AsyncMock(return_value=SimpleNamespace(latest_request_tokens=0, context_window=None)),
+        context_usage=AsyncMock(return_value=ContextUsageView(thread_id="thread-one", latest_request_tokens=0)),
         thread_usage=AsyncMock(
             side_effect=[
                 SimpleNamespace(combined=_usage_totals()),
@@ -446,7 +446,7 @@ async def test_recovered_final_answer_keeps_markdown_separate_from_notices(
                 status=RootOperationStatus.completed, outcome=outcome, failure=None, goal=None, main_account=None
             )
         ),
-        context_usage=AsyncMock(return_value=SimpleNamespace(latest_request_tokens=0, context_window=None)),
+        context_usage=AsyncMock(return_value=ContextUsageView(thread_id="thread-one", latest_request_tokens=0)),
         thread_usage=AsyncMock(return_value=SimpleNamespace(combined=_usage_totals())),
     )
     backend = SessionBackend(app, CliRequest(), tmp_path, renderer.status)
@@ -502,7 +502,7 @@ async def test_subscription_close_invalidates_outliving_child_process_observatio
                 status=RootOperationStatus.cancelled, outcome=None, failure=None, goal=None, main_account=None
             )
         ),
-        context_usage=AsyncMock(return_value=SimpleNamespace(latest_request_tokens=0, context_window=None)),
+        context_usage=AsyncMock(return_value=ContextUsageView(thread_id="thread-one", latest_request_tokens=0)),
         thread_usage=AsyncMock(return_value=SimpleNamespace(combined=_usage_totals(requests=0))),
     )
     backend = SessionBackend(app, CliRequest(), tmp_path, renderer.status)

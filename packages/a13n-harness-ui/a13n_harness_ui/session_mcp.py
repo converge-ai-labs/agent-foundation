@@ -49,7 +49,9 @@ class SessionMcpServer:
             return start
 
         def project(toolset: MCPToolset[AgentContext]) -> MCP[AgentContext]:
-            return MCP(id=capability_id, native=False, local=toolset)
+            # The connecting Harness UI and this agent can both offer the same native tool.
+            prefix = "mcp_harness-host" if self.name == "harness-host" else None
+            return MCP(id=capability_id, native=False, local=toolset, tool_prefix=prefix)
 
         return MCPServer(id=capability_id, prepare=prepare, project=project, on_error="raise")
 

@@ -1938,6 +1938,8 @@ async def test_acp_compaction_negotiation_projection_goal_semantics_and_context_
         assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
         usage = await app.context_usage(thread.thread_id)
         assert (usage.latest_request_tokens, usage.context_window) == (24, 1000)
+        assert usage.peer_reported_session_cost is None
+        ledger_before = (await app.thread_usage(thread_id=thread.thread_id)).combined
 
         # Completed compaction without a newer usage_update invalidates stale occupancy and projects cleanly.
         receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="compact-live")
@@ -1947,6 +1949,9 @@ async def test_acp_compaction_negotiation_projection_goal_semantics_and_context_
 
         transcript = await app.get_thread_transcript(thread_id=thread.thread_id)
         assert transcript.turns[-1].output_preview == "Done after compact."
+        assert usage.peer_reported_session_cost is not None
+        assert usage.peer_reported_session_cost.model_dump() == {"amount": 2.5, "currency": "credits"}
+        assert (await app.thread_usage(thread_id=thread.thread_id)).combined == ledger_before
         compaction_entry, compaction_index, compaction_part = next(
             (entry, idx, part)
             for entry in transcript.entries
@@ -2003,6 +2008,11 @@ async def test_acp_compaction_negotiation_projection_goal_semantics_and_context_
         # Session was retired on failure, so context_usage reads persisted DB state.
         usage = await app.context_usage(thread.thread_id)
         assert (usage.latest_request_tokens, usage.context_window) == (420, 1000)
+        assert usage.peer_reported_session_cost is not None and usage.peer_reported_session_cost.amount == 3.5
+
+        detail = await app.get_thread(thread.thread_id)
+        await app.clear_thread_context(thread_id=thread.thread_id, expected_continuation_id=detail.continuation_id)
+        assert (await app.context_usage(thread.thread_id)).peer_reported_session_cost is None
 
 
 @pytest.mark.parametrize("refresh_on_model_change", [False, True])
@@ -3002,3 +3012,166 @@ async def test_idle_acp_retains_selected_prewarm_and_reopens_recoverable_session
         await app._root_runs._prune_idle_acp()
         assert not app._acp_sessions.options(first)
         assert app._acp_sessions.options(pinned)[0].value == "plan"
+
+
+async def test_peer_child_and_notice_in_live_reconnect_saved_and_guest_projections(tmp_path, monkeypatch):
+    import json
+
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+    from a13n_harness_ui.sharing import GuestToolEvents, guest_transcript
+
+    prompt_ids = []
+    config = _ui_peer_config(tmp_path, "peer-rich-test")
+    args = (str(_PEER), "ui", "use-http", "peer-rich-test")
+
+    def notify(update_type, *, session="peer-root", **fields):
+        return {
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": session,
+                "update": {"sessionUpdate": update_type, **fields},
+            },
+        }
+
+    def reply(frame):
+        method = frame["method"]
+        frame_id = frame.get("id")
+        if frame_id is None:
+            return []
+        if method == "initialize":
+            caps = frame["params"]["clientCapabilities"]
+            assert caps["plan"] == {} and caps["session"]["notices"] == {} and caps["subagents"] == {}
+            result = {"protocolVersion": 1}
+        elif method == "session/new":
+            result = {"sessionId": "peer-root"}
+        else:
+            assert method == "session/prompt", method
+            prompt_ids.append(frame_id)
+            return [
+                notify("notice", severity="warning", title="Peer warning", description="Owner notice"),
+                notify(
+                    "subagent_update",
+                    sessionId="peer-child",
+                    title="Review helper",
+                    description="Review the patch",
+                    state={"state": "running"},
+                ),
+                notify(
+                    "tool_call",
+                    toolCallId="same",
+                    name="delegate",
+                    title="Delegate",
+                    status="completed",
+                    content=[{"type": "session", "sessionId": "peer-child"}],
+                ),
+                notify(
+                    "tool_call",
+                    session="peer-child",
+                    toolCallId="same",
+                    name="child_scan",
+                    title="Scan",
+                    status="completed",
+                    rawInput={"token": "private-argument"},
+                    rawOutput="Private tool result",
+                ),
+                notify(
+                    "session_message",
+                    session="peer-child",
+                    messageId="msg",
+                    content=[{"type": "text", "text": "Child message"}],
+                ),
+                notify(
+                    "session_message_chunk",
+                    session="peer-child",
+                    messageId="msg",
+                    content={"type": "text", "text": " with suffix"},
+                ),
+                notify(
+                    "subagent_update",
+                    sessionId="peer-child",
+                    description=None,
+                    state={"state": "idle", "stopReason": "end_turn"},
+                ),
+                notify("agent_message_chunk", messageId="reply", content={"type": "text", "text": "Root reply"}),
+                notify(
+                    "agent_message_chunk",
+                    messageId="reply",
+                    content={"type": "text", "text": ""},
+                    _meta={
+                        "dev.a13n.harness-ui": {
+                            "citations": [{"sources": [{"kind": "web", "url": "https://example.test/canonical"}]}],
+                            "replace": True,
+                        }
+                    },
+                ),
+                {
+                    "jsonrpc": "2.0",
+                    "method": "_a13n/event",
+                    "params": {
+                        "version": 2,
+                        "event": "citations",
+                        "data": {
+                            "messageId": "reply",
+                            "citations": [{"sources": [{"kind": "web", "url": "https://example.test/legacy"}]}],
+                            "replace": True,
+                        },
+                    },
+                },
+            ]
+        return [{"jsonrpc": "2.0", "id": frame_id, "result": result}]
+
+    peer = FramePeer(reply)
+    script_local_peer(monkeypatch, args, lambda: peer)
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    async with open_harness_ui_app(settings, configuration_path=config, instrumentation=None) as app:
+        thread = await app.create_thread()
+        async with app.watch_thread(root_thread_id=thread.thread_id) as watch:
+            receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Review")
+            live = []
+            async with asyncio.timeout(12):
+                while not any("Root reply" in repr(event.item) for event in live):
+                    live.append(await watch.events.receive())
+            assert "Owner notice" in repr(live)
+            assert "with suffix" in repr(live)
+            assert "Root reply" in repr(live)
+            async with (
+                app.watch_thread(root_thread_id=thread.thread_id) as reconnect,
+                app.watch_thread(root_thread_id=thread.thread_id, guest=True) as guest,
+            ):
+                assert reconnect.root_stream is not None and guest.root_stream is not None
+                snapshot = json.dumps(
+                    [frame.model_dump(mode="json") for batch in reconnect.root_stream.batches() for frame in batch]
+                )
+                assert "Owner notice" in snapshot
+                assert "Child message with suffix" in snapshot
+                assert "Review helper" in snapshot and "peer-child" in snapshot
+                assert "child_scan" in snapshot and "delegate" in snapshot
+                projection = GuestToolEvents()
+                guest_live = [projection.event(event.run_id, event) for event in live]
+                guest_snapshot = repr(list(guest.root_stream.batches()))
+                for private in (
+                    "Owner notice",
+                    "peer-child",
+                    "Child message",
+                    "Private tool result",
+                    "private-argument",
+                ):
+                    assert private not in repr(guest_live)
+                    assert private not in guest_snapshot
+                assert "Root reply" in guest_snapshot
+            await peer.incoming.put({"jsonrpc": "2.0", "id": prompt_ids[0], "result": {"stopReason": "end_turn"}})
+            assert (await app.wait_root_operation(receipt.receipt_id)).status == "completed"
+        page = await app.get_thread_transcript(thread_id=thread.thread_id)
+        assert page.turns[-1].output_preview == "Root reply"
+        retained = page.model_dump_json()
+        assert retained.count("https://example.test/canonical") == 1
+        assert "https://example.test/legacy" not in retained
+        assert "Child message with suffix" in retained and "Owner notice" in retained
+        assert "peer-child" in retained and "child_scan" in retained
+        visible = guest_transcript(page).model_dump_json()
+        assert "Root reply" in visible
+        assert not any(
+            value in visible for value in ("Child message", "Owner notice", "peer-child", "private-argument")
+        )

@@ -1,0 +1,9 @@
+[
+  {"sessionUpdate":"tool_call","toolCallId":"read","title":"Read file","name":"read_file","kind":"read","status":"pending","rawInput":{"Path":"/workspace/notes.txt"}},
+  {"sessionUpdate":"tool_call_update","toolCallId":"read","status":"completed","content":[{"type":"content","content":{"type":"text","text":"Original note"}}]},
+  {"sessionUpdate":"tool_call","toolCallId":"edit","title":"Edit file","name":"edit_file","kind":"edit","status":"pending","rawInput":{"Path":"/workspace/notes.txt","Target":"Original note","Replacement":"Updated note"}},
+  {"sessionUpdate":"tool_call_update","toolCallId":"edit","status":"completed","content":[{"type":"diff","path":"/workspace/notes.txt","oldText":"Original note","newText":"Updated note"}]},
+  {"sessionUpdate":"tool_call","toolCallId":"run","title":"Run command","name":"run_command","kind":"execute","status":"pending","rawInput":{"CommandLine":"printf 'check\\n'","WaitMsBeforeAsync":1000,"toolSummary":"Check notes"}},
+  {"sessionUpdate":"tool_call_update","toolCallId":"run","status":"completed","rawOutput":{"output":"check\n","exit_code":0}},
+  {"sessionUpdate":"usage_update","used":1661,"size":128000}
+]

@@ -28,6 +28,7 @@ from a13n_harness.acp import (
     acp_host_tool_name,
     acp_host_tool_turn_id,
 )
+from a13n_harness.acp.profile import PROFILE, PROFILE_VERSION
 from a13n_harness.capabilities import AsyncUserInteractionCapability
 from a13n_harness.capabilities.context import restored_history_summary
 from a13n_harness.capabilities.skills import BoundSkillCatalog, SkillManager
@@ -68,6 +69,7 @@ from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
 from pydantic_ai.usage import RunUsage
 
 from a13n_harness_ui.acp_inputs import AcpInputs
+from a13n_harness_ui.acp_peer_display import PeerToolDisplay, peer_cost, profile_enabled, usage_coverage
 from a13n_harness_ui.acp_sessions import (
     MODEL_OPTION_GRACE_SECONDS,
     AcpSessions,
@@ -1102,11 +1104,28 @@ class AcpTurn(AbstractHarnessPlugin):
                         else ()
                     ),
                     context_window=initial_context_window,
+                    peer_reported_session_cost=peer_cost(runtime)
+                    or (
+                        saved.peer_reported_session_cost
+                        if saved and saved.session_id == session_id and not opened_fresh_session
+                        else None
+                    ),
+                    peer_usage_coverage=resident.usage_coverage
+                    or (
+                        saved.peer_usage_coverage
+                        if saved and saved.session_id == session_id and not opened_fresh_session
+                        else None
+                    ),
                     options=options,
                 )
                 if self.persist is not None and active != saved:
                     await self.persist(active)
-                persisted_context_window = active.context_window
+                resident.usage_coverage = active.peer_usage_coverage
+
+                def peer_usage_state() -> tuple:
+                    return active.context_window, active.peer_reported_session_cost, active.peer_usage_coverage
+
+                persisted_usage = peer_usage_state()
                 if self.prewarm:
                     if self.persist is not None and not active.prompted:
                         resident.settled = True
@@ -1156,6 +1175,31 @@ class AcpTurn(AbstractHarnessPlugin):
                     finally:
                         done.set()
 
+                root_tools = PeerToolDisplay()
+                negotiated_profile = profile_enabled(runtime)
+
+                def observe_coverage(payload: object) -> bool:
+                    nonlocal active
+                    coverage = usage_coverage(payload, active.peer_usage_coverage)
+                    if coverage == active.peer_usage_coverage or coverage is None:
+                        return False
+                    active = active.model_copy(update={"peer_usage_coverage": coverage})
+                    resident.usage_coverage = coverage
+                    transcript.usage_metadata(coverage.model_dump(mode="json"))
+                    return True
+
+                async def observe_extension(method: str, params: dict[str, Any]) -> None:
+                    if (
+                        method != "a13n/usage_report"
+                        or type(params.get("version")) is not int
+                        or params["version"] != PROFILE_VERSION
+                    ):
+                        return
+                    await wait_for_input_display()
+                    await wait_for_deferred_display()
+                    if observe_coverage(params):
+                        await publish()
+
                 async def observe(update: AcpUpdate) -> None:
                     nonlocal compacted, active
                     await wait_for_input_display()
@@ -1176,11 +1220,21 @@ class AcpTurn(AbstractHarnessPlugin):
                             self.silent_exit = False
                     if isinstance(update, schema.SessionUpdateCompactionUpdate) and update.status == "completed":
                         compacted = True
-                        runtime.client.clear_context_window()
                         active = active.model_copy(update={"context_window": None})
-                    elif isinstance(update, schema.UsageUpdate) and update.size > 0:
-                        active = active.model_copy(update={"context_window": (update.used, update.size)})
-                    transcript.update(update)
+                        if active.peer_usage_coverage is not None:
+                            observe_coverage({"context": {"contextBreakdown": None}})
+                    elif isinstance(update, schema.UsageUpdate):
+                        active = active.model_copy(
+                            update={
+                                "context_window": (update.used, update.size)
+                                if update.size > 0
+                                else active.context_window,
+                                "peer_reported_session_cost": peer_cost(runtime) or active.peer_reported_session_cost,
+                            }
+                        )
+                        if negotiated_profile:
+                            observe_coverage((update.field_meta or {}).get(PROFILE))
+                    root_tools.update(transcript, update)
                     if (
                         isinstance(update, schema.SessionInfoUpdate)
                         and runtime.client.session_title
@@ -1202,6 +1256,7 @@ class AcpTurn(AbstractHarnessPlugin):
                     await publish()
 
                 child_transcripts: dict[str, AcpRunStream] = {}
+                child_tools: dict[str, PeerToolDisplay] = {}
 
                 async def observe_child(session_id: str, update: AcpUpdate) -> None:
                     await wait_for_input_display()
@@ -1213,9 +1268,11 @@ class AcpTurn(AbstractHarnessPlugin):
                             self.emit or pending.append,
                             child_session_id=session_id,
                         )
-                    child_transcript.update(update)
+                        child_tools[session_id] = PeerToolDisplay()
+                    child_tools[session_id].update(child_transcript, update)
                     await publish()
 
+                resident.observe_extension = observe_extension
                 binding.on_update = observe
                 binding.on_child_update = observe_child
                 if exchange.input.value is not None and not completion_input:
@@ -1282,7 +1339,7 @@ class AcpTurn(AbstractHarnessPlugin):
                     return True
 
                 async def prompt_until_settled() -> schema.PromptResponse:
-                    nonlocal active, compacted, persisted_context_window, prior_conversation
+                    nonlocal active, compacted, persisted_usage, prior_conversation
                     nonlocal prompted_this_turn, restart_paused, pending_user_input, first_prompt_pending, input_display
                     prompt: Sequence[PromptBlock] = (
                         restart_state.pending_prompt or () if restart_state is not None else blocks
@@ -1413,7 +1470,7 @@ class AcpTurn(AbstractHarnessPlugin):
                             active = active.model_copy(update={"prompted": True, "explicit_options": frozenset()})
                             if self.persist is not None:
                                 await self.persist(active)
-                                persisted_context_window = active.context_window
+                                persisted_usage = peer_usage_state()
                         if prompted_this_turn:
                             transcript.settle_prompt()
                             await publish()
@@ -1431,7 +1488,7 @@ class AcpTurn(AbstractHarnessPlugin):
                                 active = active.model_copy(update={"prompted": False, "explicit_options": explicit})
                                 if self.persist is not None:
                                     await self.persist(active)
-                                    persisted_context_window = active.context_window
+                                    persisted_usage = peer_usage_state()
                             raise
                         if not dispatched:
                             self._accepting_steer = False
@@ -1522,7 +1579,7 @@ class AcpTurn(AbstractHarnessPlugin):
                         active = active.model_copy(update={"prompted": True})
                     if self.persist is not None:
                         await self.persist(active)
-                        persisted_context_window = active.context_window
+                        persisted_usage = peer_usage_state()
                     persisted_final = True
                     checkpoint_session = (
                         _AcpRestartState(
@@ -1546,15 +1603,11 @@ class AcpTurn(AbstractHarnessPlugin):
                     ):
                         await restart.checkpoint(context.thread_id, state)
                 finally:
-                    if (
-                        not persisted_final
-                        and self.persist is not None
-                        and active.context_window != persisted_context_window
-                    ):
+                    if not persisted_final and self.persist is not None and peer_usage_state() != persisted_usage:
                         try:
                             with CancelScope(shield=True):
                                 await self.persist(active)
-                                persisted_context_window = active.context_window
+                                persisted_usage = peer_usage_state()
                         except Exception:
                             pass
                 resident.settled = self.persist is not None and not cancelled and not restart_paused

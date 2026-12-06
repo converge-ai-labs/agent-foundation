@@ -815,3 +815,29 @@
 .tool [data-slot="disclosure-heading"] > [data-slot="collapsible-trigger"] {
   flex: none;
 }
+
+.peerTerminal {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  color: var(--a13n-secondary);
+}
+.peerTerminal header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+.peerTerminal header small {
+  font-variant-numeric: tabular-nums;
+}
+.peerTerminal pre {
+  margin: 0;
+  padding: 8px 12px;
+  max-height: 220px;
+  overflow: auto;
+  background: var(--a13n-surface);
+  color: var(--a13n-text);
+  border-radius: 8px;
+  font-size: var(--terminal-size, 13px);
+}

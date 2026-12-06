@@ -8,6 +8,7 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from functools import wraps
 from inspect import isawaitable
+from math import isfinite
 from typing import Any, Concatenate
 from uuid import uuid4
 
@@ -114,9 +115,15 @@ def _scoped_environment_callback[**P, T](
 class AcpEnvironmentClient:
     """The session may outlive each binding; callbacks never reuse a stale binding."""
 
-    def __init__(self, on_config_options_change: Callable[[], None] | None = None) -> None:
+    def __init__(
+        self,
+        on_config_options_change: Callable[[], None] | None = None,
+        *,
+        on_ext_notification: Callable[[str, dict[str, Any]], Awaitable[None] | None] | None = None,
+    ) -> None:
         self.session_id: str | None = None
         self._on_config_options_change = on_config_options_change
+        self._on_ext_notification = on_ext_notification
         self.opening_updates: dict[tuple[str, str], AcpUpdate] | None = None
         self.binding: AcpRunBinding | None = None
         self.config_options: list[ConfigOption] = []
@@ -146,12 +153,21 @@ class AcpEnvironmentClient:
             raise RequestError.invalid_request({"code": "acp_environment_unavailable"})
         return environment
 
+    async def ext_notification(self, method: str, params: dict[str, Any]) -> None:
+        if self._on_ext_notification is not None:
+            try:
+                result = self._on_ext_notification(method, params)
+                if isawaitable(result):
+                    await result
+            except Exception:
+                get_logger(__name__).exception("ACP extension notification callback failed")
+
     async def session_update(self, session_id: str, update: AcpUpdate, **_: Any) -> None:
         root = self.session_id
         if root is not None and (session_id == root or session_id in self._child_sessions):
             if isinstance(update, schema.SessionUpdateSubagentUpdate):
                 child = update.session_id
-                if child != root and child != session_id and len(self._child_sessions) < 256:
+                if child and child != root and child != session_id and len(self._child_sessions) < 256:
                     self._child_sessions.setdefault(child, session_id)
         if session_id != root:
             if (
@@ -229,8 +245,13 @@ class AcpEnvironmentClient:
         elif isinstance(update, schema.SessionInfoUpdate) and update.title and update.title.strip():
             self.session_title = update.title.strip()
         elif isinstance(update, schema.UsageUpdate):
-            if update.cost is not None:
-                self.reported_session_cost = update.cost
+            if (
+                (cost := update.cost) is not None
+                and isfinite(cost.amount)
+                and cost.amount >= 0
+                and cost.currency.strip()
+            ):
+                self.reported_session_cost = cost
             if update.size > 0:
                 self.context_window = (update.used, update.size)
                 self.context_window_version += 1

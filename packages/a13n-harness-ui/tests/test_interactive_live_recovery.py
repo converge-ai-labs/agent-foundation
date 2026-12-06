@@ -12,7 +12,7 @@ from a13n_harness_ui.display_history import DisplayPublication
 from a13n_harness_ui.interactive.backend import SessionBackend
 from a13n_harness_ui.interactive.rendering import Status, StreamRenderer
 from a13n_harness_ui.live import HarnessUiLiveHub
-from a13n_harness_ui.surfaces import RootOperationStatus
+from a13n_harness_ui.surfaces import ContextUsageView, RootOperationStatus
 from a13n_stream_protocol.display import DisplayFold
 from ag_ui.core import CustomEvent, ToolCallResultEvent, ToolCallStartEvent
 
@@ -78,7 +78,7 @@ async def test_root_display_recovers_tool_results_and_keeps_streaming_before_com
         submit_thread=AsyncMock(side_effect=submit),
         get_root_operation=AsyncMock(return_value=SimpleNamespace(goal=None, main_account=None)),
         wait_root_operation=wait,
-        context_usage=AsyncMock(return_value=SimpleNamespace(latest_request_tokens=0, context_window=None)),
+        context_usage=AsyncMock(return_value=ContextUsageView(thread_id="thread-one", latest_request_tokens=0)),
         thread_usage=AsyncMock(return_value=SimpleNamespace(combined=_usage_totals())),
     )
     backend = SessionBackend(app, CliRequest(), tmp_path, renderer.status)

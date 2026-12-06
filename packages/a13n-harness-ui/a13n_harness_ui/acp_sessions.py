@@ -26,10 +26,17 @@ from acp import RequestError, schema
 from anyio import CancelScope
 from pydantic import BaseModel, Field
 
+from a13n_harness_ui.acp_peer_display import (
+    PeerExtensionObserver,
+    client_metadata,
+    peer_cost,
+    peer_tier,
+    profile_enabled,
+)
 from a13n_harness_ui.configuration import canonical_digest
 from a13n_harness_ui.configuration.models import ACP_AGENT_PRESETS, AcpAgentPreset, AcpAgentResource
 from a13n_harness_ui.errors import HarnessUiError, ThreadError
-from a13n_harness_ui.surfaces import SurfaceModel, ThreadRole
+from a13n_harness_ui.surfaces import PeerSessionCost, PeerUsageCoverage, SurfaceModel, ThreadRole
 
 if TYPE_CHECKING:
     from a13n_harness_ui.composition.models import ResolvedAcpNode
@@ -66,6 +73,8 @@ class AcpSessionState(BaseModel):
     session_id: str | None = None
     prompted: bool = True
     context_window: tuple[int, int] | None = None
+    peer_reported_session_cost: PeerSessionCost | None = None
+    peer_usage_coverage: PeerUsageCoverage | None = None
     peer_title: str | None = None
     commands: tuple[AcpCommand, ...] = ()
     options: dict[str, str | bool] = Field(default_factory=dict)
@@ -318,6 +327,8 @@ class _Resident:
     resources: AsyncExitStack
     unrestored_options: frozenset[str] = frozenset()
     settled: bool = False
+    observe_extension: PeerExtensionObserver | None = None
+    usage_coverage: PeerUsageCoverage | None = None
 
     @property
     def recoverable(self) -> bool:
@@ -605,9 +616,25 @@ class AcpSessions:
                     ):
                         self._on_options_change(thread_id)
 
-                client = AcpEnvironmentClient(on_config_options_change=options_changed)
+                async def extension_received(method: str, params: dict) -> None:
+                    current = entry.resident
+                    if (
+                        current is not None
+                        and current.runtime.client is client
+                        and current.observe_extension is not None
+                        and client.binding is not None
+                        and params.get("sessionId") == client.session_id
+                        and profile_enabled(current.runtime)
+                    ):
+                        await current.observe_extension(method, params)
+
+                client = AcpEnvironmentClient(
+                    on_config_options_change=options_changed, on_ext_notification=extension_received
+                )
                 async with AsyncExitStack() as resources:
                     capabilities = schema.ClientCapabilities(
+                        field_meta=client_metadata(),
+                        plan=schema.PlanCapabilities(),
                         fs=schema.FileSystemCapabilities(read_text_file=True, write_text_file=True),
                         terminal=True,
                         session=schema.ClientSessionCapabilities(
@@ -644,6 +671,7 @@ class AcpSessions:
                     await entry.retire()
                 raise
             finally:
+                resident.observe_extension = None
                 entry.last_used = monotonic()
 
     def idle_candidates(self) -> list[str]:
@@ -719,6 +747,13 @@ class AcpSessions:
         if client.context_window_version == 0 and client.context_window is None:
             return False, None
         return True, client.context_window
+
+    def live_peer_usage(self, thread_id: str) -> tuple[PeerSessionCost | None, PeerUsageCoverage | None, str | None]:
+        entry = self._threads.get(thread_id)
+        resident = entry.resident if entry is not None else None
+        if resident is None or not resident.runtime.connected or resident.runtime.session_id is None:
+            return None, None, None
+        return peer_cost(resident.runtime), resident.usage_coverage, peer_tier(resident.runtime)
 
     async def set_option(self, thread_id: str, change: AcpOptionChange) -> tuple[tuple[AcpOption, ...], frozenset[str]]:
         entry = self._threads.get(thread_id)

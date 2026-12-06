@@ -522,3 +522,51 @@ async def test_truncated_tool_result_hydrates_redacted_pages_in_its_session(tmp_
         foreign = (await rpc.response(6))[0]["result"]["sessionId"]
         await rpc.send("_a13n/inspect", id=7, sessionId=foreign, savedOutput={"target": target})
         assert "error" in (await rpc.response(7))[0]
+
+
+@pytest.mark.anyio
+async def test_outbound_app_consumes_own_v2_usage_over_the_acp_loopback(tmp_path, monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from a13n_harness.acp import LocalStdioTransport
+    from a13n_harness.acp.transport import StreamChannel
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+
+    from .test_acp_execution import _ui_peer_config
+
+    server_dir = tmp_path / "peer"
+    server_dir.mkdir()
+    path = await _seed(server_dir, monkeypatch)
+    original = HarnessUiApp.thread_usage
+
+    async def thread_usage(self, *, thread_id):
+        view = await original(self, thread_id=thread_id)
+        if view.combined.model_requests != 0 and self is not host:
+            fields = {"model_requests": 2, "unknown_model_costs": 1, "model_cost_usd": Decimal("0.125")}
+            return replace(view, root=replace(view.root, **fields), combined=replace(view.combined, **fields))
+        return view
+
+    @asynccontextmanager
+    async def open_peer(self):
+        async with _in_process_agent(path, server_dir, monkeypatch, initialize=False) as rpc:
+            assert rpc.writer is not None
+            yield StreamChannel(rpc.reader, rpc.writer)
+
+    monkeypatch.setattr(HarnessUiApp, "thread_usage", thread_usage)
+    monkeypatch.setattr(LocalStdioTransport, "open", open_peer)
+    config = _ui_peer_config(tmp_path)
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "host-data"), pricing_auto_update=False)
+    async with open_harness_ui_app(settings, configuration_path=config, instrumentation=None) as host:
+        thread = await host.create_thread()
+        receipt = await host.submit_thread(thread_id=thread.thread_id, prompt="hello")
+        result = await host.wait_root_operation(receipt.receipt_id)
+        assert result.status == "completed", result
+        usage = await host.context_usage(thread.thread_id)
+        assert usage.peer_reported_session_cost is not None
+        assert usage.peer_reported_session_cost.model_dump() == {"amount": 0.125, "currency": "USD"}
+        assert usage.peer_usage_coverage is not None
+        assert usage.peer_usage_coverage.cost_partial is True
+        assert usage.peer_usage_coverage.unknown_model_costs == 1
+        assert usage.peer_usage_coverage.context_breakdown is not None
+        assert (await host.thread_usage(thread_id=thread.thread_id)).combined.model_cost_usd == 0
