@@ -26,7 +26,9 @@ import {
   parsed,
   record,
   sourceText,
-  acpPaths,
+  acpContent,
+  acpDiffs,
+  acpLocations,
   type AppliedEdit,
   type ToolView,
 } from "./tool-presentation";
@@ -208,12 +210,18 @@ export function editPatch(edit: AppliedEdit) {
 const EditDiff = memo(function EditDiff({
   edit,
   applied = true,
+  peer = false,
 }: {
-  edit: AppliedEdit;
+  edit: AppliedEdit & { newFile?: boolean };
   applied?: boolean;
+  peer?: boolean;
 }) {
   const { t } = useTranslation();
-  const title = applied ? t("Applied edit") : t("Requested replacement");
+  const title = edit.newFile
+    ? t("New file")
+    : applied
+      ? t("Applied edit")
+      : t("Requested replacement");
   const patch = useMemo(() => editPatch(edit), [edit]);
   const lines = patch?.hunks.flatMap((hunk) => [
     `@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`,
@@ -230,7 +238,7 @@ const EditDiff = memo(function EditDiff({
   return (
     <section className={styles.diff} aria-label={title}>
       <header>
-        <span>{title}</span>
+        <span>{peer ? `${title} · ${edit.file_path}` : title}</span>
         {patch && (
           <span>
             <span className={styles.addCount}>+{added}</span>{" "}
@@ -449,6 +457,10 @@ function ToolDetails({ tool }: { tool: ToolView }) {
   const { t } = useTranslation();
   const info = describeTool(tool);
   const textResult = parsed(tool.result);
+  const peerDiffs = acpDiffs(tool.acp);
+  const terminal = record(tool.acp?.terminalPreview)
+    ? tool.acp.terminalPreview
+    : undefined;
   const replacements =
     tool.name === "multi_edit" && Array.isArray(info.args.edits)
       ? info.args.edits.filter(record)
@@ -510,8 +522,40 @@ function ToolDetails({ tool }: { tool: ToolView }) {
           )}
         </p>
       )}
-      {tool.edit && tool.name !== "write" && <EditDiff edit={tool.edit} />}
-      {tool.edit && tool.name === "write" && (
+      {peerDiffs.map((edit, index) => (
+        <EditDiff key={`${edit.file_path}:${index}`} edit={edit} peer />
+      ))}
+      {terminal && (
+        <section
+          aria-label={t("Peer terminal output")}
+          className={styles.peerTerminal}
+        >
+          <header>
+            {t("Peer terminal output")}
+            {typeof terminal.exitCode === "number" && (
+              <small>
+                {t("Exit code: {{code}}", { code: terminal.exitCode })}
+              </small>
+            )}
+            {typeof terminal.signal === "string" && (
+              <small>
+                {t("Signal: {{signal}}", { signal: terminal.signal })}
+              </small>
+            )}
+            {terminal.truncated === true && (
+              <small>{t("Showing the end of the output")}</small>
+            )}
+          </header>
+          {typeof terminal.cwd === "string" && <small>{terminal.cwd}</small>}
+          {typeof terminal.text === "string" && terminal.text && (
+            <pre tabIndex={0}>{terminal.text}</pre>
+          )}
+        </section>
+      )}
+      {!peerDiffs.length && tool.edit && tool.name !== "write" && (
+        <EditDiff edit={tool.edit} />
+      )}
+      {!peerDiffs.length && tool.edit && tool.name === "write" && (
         <CodeContent
           title={t("Written content")}
           value={tool.edit.after}
@@ -585,7 +629,9 @@ function ToolDetails({ tool }: { tool: ToolView }) {
 function ToolOperation({ tool }: { tool: ToolView }) {
   const { t } = useTranslation();
   const detail = describeTool(tool);
-  const handoff = useBackgroundHandoff(tool);
+  const handoff = useBackgroundHandoff(
+    !tool.acp || tool.acp.hostTool === true ? tool : undefined,
+  );
   return (
     <section
       className={styles.operation}
@@ -623,15 +669,29 @@ function ToolActions({ tool }: { tool: ToolView }) {
   const hostFile = useContext(OpenHostFile);
   const openFile = guest ? undefined : hostFile;
   const threadId =
-    info.threadId && canLink(info.threadId) ? info.threadId : undefined;
-  const paths = [
-    ...new Set(
-      [info.path, ...acpPaths(tool.acp)]
-        .map(hostLookupPath)
-        .filter((path): path is string => !!path),
-    ),
-  ];
-  if (!threadId && !(openFile && paths.length)) return null;
+    (!tool.acp || tool.acp.hostTool === true) &&
+    info.threadId &&
+    canLink(info.threadId)
+      ? info.threadId
+      : undefined;
+  const paths = new Map<string, { path: string; line?: number }>();
+  const locations = acpLocations(tool.acp);
+  for (const { path, line } of [
+    ...locations,
+    ...(!locations.some((location) => location.path === info.path)
+      ? [{ path: info.path, line: undefined }]
+      : []),
+  ]) {
+    const mapped = hostLookupPath(path);
+    if (mapped)
+      paths.set(JSON.stringify([mapped, line]), { path: mapped, line });
+  }
+  const sessions = acpContent(tool.acp).flatMap((item) =>
+    item.type === "session" && typeof item.sessionId === "string"
+      ? [item.sessionId]
+      : [],
+  );
+  if (!threadId && !(openFile && paths.size) && !sessions.length) return null;
   return (
     <div className={styles.actions}>
       {threadId && (
@@ -644,20 +704,52 @@ function ToolActions({ tool }: { tool: ToolView }) {
           {info.threadTitle || t("Open chat")}
         </Link>
       )}
+      {sessions.map((id) => (
+        <Button
+          key={id}
+          variant="ghost"
+          size="sm"
+          onClick={(event) => {
+            const turn = event.currentTarget.closest(
+              "[data-turn-id],[data-acp-display-scope]",
+            );
+            if (!turn) return;
+            const target = Array.from(
+              turn.querySelectorAll<HTMLDetailsElement>(
+                "details[data-acp-session-id]",
+              ),
+            ).find((card) => card.dataset.acpSessionId === id);
+            if (target) {
+              target.open = true;
+              target.querySelector("summary")?.focus();
+              target.scrollIntoView({ block: "nearest" });
+            }
+          }}
+        >
+          <ArrowSquareOut />
+          {t("View peer session")}
+        </Button>
+      ))}
       {openFile &&
-        paths.map((path) => (
+        Array.from(paths, ([key, { path, line }]) => (
           <Button
-            key={path}
+            key={key}
             className={styles.fileLink}
             size="sm"
             variant="ghost"
             title={t(
               "Opens the server's copy of this file, or your unsaved draft. This may differ from the agent's copy.",
             )}
-            onClick={() => openFile(path)}
+            onClick={() =>
+              line === undefined ? openFile(path) : openFile(path, line)
+            }
           >
             <ArrowSquareOut />
-            {paths.length === 1 ? t("Open on host") : path}
+            {line !== undefined
+              ? `${path}:${line}`
+              : paths.size === 1
+                ? t("Open on host")
+                : path}
           </Button>
         ))}
     </div>
@@ -799,7 +891,9 @@ export const ToolCall = memo(function ToolCall({ tool }: { tool: ToolView }) {
   const { t } = useTranslation();
   const info = describeTool(tool);
   const bg = useBackground();
-  const handoff = useBackgroundHandoff(tool);
+  const handoff = useBackgroundHandoff(
+    !tool.acp || tool.acp.hostTool === true ? tool : undefined,
+  );
   const child = tool.name === "spawn_subagent" &&
     bg.threadId &&
     typeof info.result.thread_id === "string" &&
@@ -963,7 +1057,11 @@ export const ToolActivity = memo(function ToolActivity({
     ? undefined
     : activityKind(tools[0]);
   const handoff = useBackgroundHandoff(
-    kind && tools.length === 1 ? tools[0] : undefined,
+    kind &&
+      tools.length === 1 &&
+      (!tools[0].acp || tools[0].acp.hostTool === true)
+      ? tools[0]
+      : undefined,
   );
   if (!kind)
     return (

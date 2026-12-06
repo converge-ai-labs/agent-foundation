@@ -1630,18 +1630,24 @@ class HarnessUiApp:
         """Last reported root request footprint, not accumulated Run usage."""
         async with self._operation():
             acp_live = self._acp_sessions.live_context_window(thread_id)
+            acp_peer = self._acp_sessions.live_peer_usage(thread_id)
             active = await self._root_runs.active(thread_id)
             if active is None:
-                return await self._projections.context_usage(thread_id, acp_live_context=acp_live)
+                return await self._projections.context_usage(
+                    thread_id, acp_live_context=acp_live, acp_live_peer=acp_peer
+                )
             reference = await self._root_runs.composition_reference(active.receipt.receipt_id)
             if reference is None:
-                return await self._projections.context_usage(thread_id, acp_live_context=acp_live)
+                return await self._projections.context_usage(
+                    thread_id, acp_live_context=acp_live, acp_live_peer=acp_peer
+                )
             composition = await self._store.objects.read_model(reference, ResolvedRunComposition)
             return await self._projections.context_usage(
                 thread_id,
                 active_composition=composition,
                 active_run_id=active.run_id,
                 acp_live_context=acp_live,
+                acp_live_peer=acp_peer,
             )
 
     async def resolve_launch_project(
@@ -2475,7 +2481,9 @@ class HarnessUiApp:
 
     async def get_thread(self, thread_id: str) -> ThreadDetail:
         async with self._operation():
-            return await self._projections.detail(thread_id)
+            return await self._projections.detail(
+                thread_id, acp_live_peer=self._acp_sessions.live_peer_usage(thread_id)
+            )
 
     async def list_threads(
         self,

@@ -508,3 +508,85 @@ it("renders saved ACP compaction states and diagnostics accurately even without 
   expect(screen.getByText("Cancelled")).toBeTruthy();
   expect(screen.queryByText("In progress")).toBeNull();
 });
+
+it("dismisses a peer notice and reveals the linked child's messages without moving the root reply", async () => {
+  const user = userEvent.setup();
+  const scrollIntoView = vi.fn();
+  const view = render(
+    <LiveOutput
+      gap={false}
+      blocks={[
+        {
+          id: "notice",
+          kind: "activity",
+          text: "",
+          metadata: { "a13n.acp.observation": "a13n.acp.notice" },
+          value: {
+            title: "Peer is retrying",
+            severity: "warning",
+            description: "Attempt two",
+          },
+        },
+        {
+          id: "plan",
+          kind: "activity",
+          text: "",
+          metadata: { "a13n.acp.observation": "a13n.acp.plan" },
+          value: {
+            planId: "review",
+            type: "markdown",
+            content: "**Verify** the patch",
+          },
+        },
+        {
+          id: "tool",
+          toolCallId: "call",
+          kind: "tool",
+          name: "delegate_review",
+          text: "{}",
+          done: true,
+          outcome: "success",
+          acp: { content: [{ type: "session", sessionId: "peer-child" }] },
+        },
+        {
+          id: "child",
+          kind: "activity",
+          text: "",
+          metadata: { "a13n.acp.observation": "a13n.acp.subagent" },
+          value: {
+            sessionId: "peer-child",
+            title: "Review helper",
+            description: "Check new paths",
+            state: { state: "running" },
+          },
+        },
+        {
+          id: "message",
+          kind: "activity",
+          text: "",
+          subagentRunId: "peer-child",
+          acpSessionId: "peer-child",
+          metadata: { "a13n.acp.observation": "a13n.acp.session_message" },
+          value: { text: "Child found two locations." },
+        },
+        { id: "root", kind: "assistant", text: "Root answer." },
+      ]}
+    />,
+  );
+  expect(screen.getByText("Attempt two")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Dismiss notice" }));
+  expect(screen.queryByText("Attempt two")).toBeNull();
+  expect(screen.getByText("Verify")).toBeTruthy();
+  const card = view.container.querySelector<HTMLDetailsElement>(
+    "[data-acp-session-id='peer-child']",
+  )!;
+  expect(card.open).toBe(false);
+  card.scrollIntoView = scrollIntoView;
+  await user.click(screen.getByRole("button", { name: /delegate.review/i }));
+  await user.click(screen.getByRole("button", { name: "View peer session" }));
+  expect(card.open).toBe(true);
+  expect(scrollIntoView).toHaveBeenCalledOnce();
+  expect(within(card).getByText("Child found two locations.")).toBeTruthy();
+  expect(within(card).queryByText("Root answer.")).toBeNull();
+  expect(screen.getByText("Root answer.")).toBeTruthy();
+});

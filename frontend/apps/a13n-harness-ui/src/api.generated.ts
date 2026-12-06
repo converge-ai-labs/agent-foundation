@@ -3743,8 +3743,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Context Usage */
-        get: operations["context_usage_api_shared__share_id__threads__thread_id__context_usage_get"];
+        /** Guest Context Usage */
+        get: operations["guest_context_usage_api_shared__share_id__threads__thread_id__context_usage_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -5941,6 +5941,10 @@ export interface components {
             thinking?: string | boolean | null;
             /** Thinking Summary */
             thinking_summary?: string | null;
+            peer_reported_session_cost?: components["schemas"]["PeerSessionCost"] | null;
+            peer_usage_coverage?: components["schemas"]["PeerUsageCoverage"] | null;
+            /** Peer Tier */
+            peer_tier?: string | null;
         };
         /** ContinuationSelectionView */
         ContinuationSelectionView: {
@@ -8428,6 +8432,21 @@ export interface components {
              */
             unavailable_reason?: string | null;
         };
+        /** PeerSessionCost */
+        PeerSessionCost: {
+            /** Amount */
+            amount: number;
+            /** Currency */
+            currency: string;
+        };
+        /** PeerUsageCoverage */
+        PeerUsageCoverage: {
+            /** Cost Partial */
+            cost_partial?: boolean | null;
+            /** Unknown Model Costs */
+            unknown_model_costs?: number | null;
+            context_breakdown?: components["schemas"]["ContextBreakdown"] | null;
+        };
         /** PendingDecisionSummary */
         PendingDecisionSummary: {
             /**
@@ -10275,6 +10294,13 @@ export interface components {
             available_actions?: ("run" | "respond" | "wait" | "steer" | "cancel" | "archive" | "clear_context")[];
             /** @default null */
             model_display?: components["schemas"]["ThreadModelDisplay"] | null;
+            /** @default null */
+            peer_reported_session_cost?: components["schemas"]["PeerSessionCost"] | null;
+            /**
+             * Peer Tier
+             * @default null
+             */
+            peer_tier?: string | null;
         };
         /**
          * ThreadExecution
@@ -20812,7 +20838,7 @@ export interface operations {
             };
         };
     };
-    context_usage_api_shared__share_id__threads__thread_id__context_usage_get: {
+    guest_context_usage_api_shared__share_id__threads__thread_id__context_usage_get: {
         parameters: {
             query?: never;
             header?: never;

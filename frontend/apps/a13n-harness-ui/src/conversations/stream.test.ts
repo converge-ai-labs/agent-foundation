@@ -3167,3 +3167,107 @@ it("keeps a matching warm focus snapshot without HTTP reconciliation", () => {
     transport.close();
   }
 });
+
+it("folds scoped ACP citations, tool refinements, plans and peer cost without collisions", () => {
+  const display = new FocusDisplay();
+  display.accept(snapshot(15));
+  const child = { subagentRunId: "child", acpSessionId: "child" };
+  const source = {
+    kind: "web",
+    url: "https://example.com/reference",
+    title: "Reference",
+  };
+  const custom = (name: string, value: unknown, scope = {}) => ({
+    type: "CUSTOM",
+    name,
+    value,
+    ...scope,
+  });
+  const citation = (message_id: string, citations: unknown[], scope = {}) =>
+    custom(
+      "a13n.text_citations",
+      { event: { message_id, citations, replace: true } },
+      scope,
+    );
+  const payloads = [
+    { type: "TEXT_MESSAGE_START", messageId: "child:reply" },
+    {
+      type: "TEXT_MESSAGE_CONTENT",
+      messageId: "child:reply",
+      delta: "Root reply",
+    },
+    citation("child:reply", [{ sources: [source] }]),
+    { type: "TEXT_MESSAGE_START", messageId: "reply", ...child },
+    {
+      type: "TEXT_MESSAGE_CONTENT",
+      messageId: "reply",
+      delta: "Child reply",
+      ...child,
+    },
+    citation("reply", [{ sources: [source] }], child),
+    citation("reply", [], child),
+    { type: "TOOL_CALL_START", toolCallId: "child:call", toolCallName: "root" },
+    {
+      type: "TOOL_CALL_START",
+      toolCallId: "call",
+      toolCallName: "child",
+      ...child,
+    },
+    custom(
+      "a13n.acp.tool",
+      { toolCallId: "call", name: "revised", rawInput: { path: "/demo" } },
+      child,
+    ),
+    custom("a13n.acp.plan", { planId: "p", type: "markdown", content: "Old" }),
+    custom("a13n.acp.plan", {
+      planId: "p",
+      type: "markdown",
+      content: "Updated",
+    }),
+    custom(
+      "a13n.acp.plan",
+      { planId: "p", type: "markdown", content: "Child plan" },
+      child,
+    ),
+    custom("a13n.acp.plan", { planId: "p", type: "removed" }),
+    custom("a13n.acp.usage", {
+      used: 60,
+      size: 100,
+      cost: { amount: 3, currency: "credits" },
+    }),
+    custom("a13n.acp.usage", { cleared: true }),
+  ];
+  display.accept(
+    focusFrame({
+      kind: "root_stream",
+      run_id: "run-one",
+      events: payloads.map((payload, index) => ({
+        index,
+        event_type: payload.type,
+        payload,
+        payload_omitted: false,
+      })),
+    }),
+  );
+  const blocks = [...display.blocks.values()];
+  expect(
+    blocks
+      .filter((block) => block.kind === "tool")
+      .map((block) => [block.name, block.text]),
+  ).toEqual([
+    ["root", ""],
+    ["revised", '{"path":"/demo"}'],
+  ]);
+  expect(
+    blocks.find((block) => block.text === "Root reply")?.citations?.[0]
+      .sources[0],
+  ).toMatchObject(source);
+  expect(
+    blocks.find((block) => block.text === "Child reply")?.citations ?? [],
+  ).toHaveLength(0);
+  expect(blocks.filter((block) => block.kind === "activity")).toMatchObject([
+    { acpSessionId: "child", value: { content: "Child plan" } },
+  ]);
+  expect(display.acpContext).toBeNull();
+  expect(display.acpCost).toEqual({ amount: 3, currency: "credits" });
+});

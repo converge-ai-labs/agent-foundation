@@ -543,6 +543,7 @@ class SessionBackend:
         self.thread_id = None
         self.status.session_id = None
         self.status.context_tokens = None
+        self.status.peer_cost = self.status.peer_tier = None
         self.status.reset_usage()
         await self.refresh()
         return "New session."
@@ -617,6 +618,8 @@ class SessionBackend:
         self.thread_id = selected
         self.status.restore_usage(totals.combined)
         self.status.context_tokens = usage.latest_request_tokens
+        self.status.peer_cost = usage.peer_reported_session_cost
+        self.status.peer_tier = usage.peer_tier
         agent = configuration.agents.get(thread.configuration.agent_source.id)
         self.agent_id = thread.configuration.agent_source.id
         if self.overrides.model_id is None:
@@ -1178,6 +1181,8 @@ class SessionBackend:
                 self.status.restore_usage(totals.combined)
         usage = await self.app.context_usage(thread_id)
         self.status.context_tokens = usage.latest_request_tokens
+        self.status.peer_cost = usage.peer_reported_session_cost
+        self.status.peer_tier = usage.peer_tier
         if usage.context_window is not None:
             self.status.context_window = usage.context_window
         elif self._uses_acp:

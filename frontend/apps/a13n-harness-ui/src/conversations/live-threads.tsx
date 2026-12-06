@@ -46,6 +46,8 @@ class LiveThread {
       checkpoints: display.checkpoints.size,
       contextUsage: display.contextUsage,
       acpContext: display.acpContext,
+      acpCost: display.acpCost,
+      acpUsageCoverage: display.acpUsageCoverage,
       terminalFailure: display.terminalFailure,
       terminalFailureCode: display.terminalFailureCode,
       browserActivityRunId: display.browserActivityRunId,

@@ -1497,6 +1497,10 @@ function ConversationContent({
                     showLive ? display.contextUsage?.recordId : undefined
                   }
                   acpContext={showLive ? display.acpContext : undefined}
+                  acpCost={showLive ? display.acpCost : undefined}
+                  acpUsageCoverage={
+                    showLive ? display.acpUsageCoverage : undefined
+                  }
                   external={!!acpAgent}
                   liveTokens={
                     showLive ? display.contextUsage?.tokens : undefined

@@ -757,3 +757,35 @@ async def test_side_fork_only_uses_advertised_capability_on_a_distinct_connectio
                 assert await side.close_session()
                 assert side.session_id is None
         assert parent.session_id == parent_id
+
+
+@pytest.mark.parametrize(
+    ("mode", "saved", "method"),
+    [("ui", None, "new"), ("remote", "fixture-session", "resume"), ("load", "fixture-session", "load")],
+)
+async def test_session_response_metadata_and_extension_notifications(tmp_path, mode, saved, method):
+    observed = asyncio.Queue()
+
+    async def notification(name, params):
+        observed.put_nowait((name, params))
+
+    client = AcpEnvironmentClient(on_ext_notification=notification)
+    caps = schema.ClientCapabilities(plan=schema.PlanCapabilities(), field_meta={"fixture": True})
+    async with (
+        asyncio.timeout(10),
+        peer_diagnostics(tmp_path),
+        AcpSessionRuntime.open(
+            local(tmp_path, mode, "session-meta", "close-session"), client=client, capabilities=caps
+        ) as runtime,
+    ):
+        assert runtime.session_meta is None
+        session = await runtime.open_session(setup(tmp_path), saved_session_id=saved)
+        metadata = runtime.session_meta
+        assert metadata == {"fixture": {"method": f"session/{method}"}}
+        metadata["fixture"]["method"] = "mutated"
+        assert runtime.session_meta == {"fixture": {"method": f"session/{method}"}}
+        await runtime.connection.ext_method("fixture/notify", {})
+        assert await observed.get() == ("fixture/observation", {"sessionId": session, "flag": True})
+        if await runtime.close_session():
+            assert runtime.session_meta is None
+    assert runtime.session_meta is None

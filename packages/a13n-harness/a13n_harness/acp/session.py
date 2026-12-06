@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 from uuid import uuid4
@@ -308,6 +309,7 @@ class AcpSessionRuntime:
             isinstance(profile, dict) and type(profile.get("version")) is int and profile["version"] == PROFILE_VERSION
         )
         self._host_server: McpServer | None = None
+        self._session_meta: dict[str, Any] | None = None
 
     @classmethod
     @asynccontextmanager
@@ -354,6 +356,7 @@ class AcpSessionRuntime:
                     try:
                         yield runtime
                     finally:
+                        runtime._session_meta = None
                         client._bridge = None
 
     @property
@@ -363,6 +366,11 @@ class AcpSessionRuntime:
     @property
     def session_id(self) -> str | None:
         return self.client.session_id
+
+    @property
+    def session_meta(self) -> dict[str, Any] | None:
+        """Return a detached copy of the current peer session response metadata."""
+        return deepcopy(self._session_meta)
 
     @property
     def connected(self) -> bool:
@@ -446,6 +454,7 @@ class AcpSessionRuntime:
             else:
                 raise AcpError("acp_resume_unsupported", "This agent cannot recover its saved ACP session.")
             self._wire.session_id = self.client.session_id = session_id
+            self._session_meta = deepcopy(response.field_meta) if response is not None else None
             self.client.config_options = list(response.config_options or ()) if response is not None else []
             if response is not None and (modes := response.modes) is not None:
                 self._wire.legacy_mode = schema.SessionConfigOptionSelect(
@@ -516,6 +525,7 @@ class AcpSessionRuntime:
         finally:
             self._initializing = False
         self._wire.session_id = self.client.session_id = None
+        self._session_meta = None
         self._wire.legacy_model = None
         self._wire.legacy_mode = None
         self._wire._options_request = object()

@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, TypedDict, cast
 
 from a13n_harness import HarnessEvent, HarnessStreamEvent
+from a13n_harness.acp import acp_host_tool_name
 from a13n_harness.events import ToolProgressPayload
 from a13n_harness.tools._output import tool_execution_value
 from a13n_harness.tools.diagnostics import SYSTEM_FAILURE_METADATA_KEY
@@ -61,6 +62,8 @@ _COPIED = (
     "parentMessageId",
     "metadata",
     "subagentRunId",
+    "acpSessionId",
+    "acpPeerTool",
     "responseGroup",
 )
 _ACCUMULATED = {
@@ -357,6 +360,15 @@ def item_id(run_id: str, kind: ItemKind, source_id: str) -> str:
     return "itm_" + hashlib.sha256(f"{run_id}\0{kind}\0{source_id}".encode()).hexdigest()[:32]
 
 
+def _event_item_id(run_id: str, kind: ItemKind, source_id: str, event: Mapping[str, object]) -> str:
+    if isinstance(session := event.get("acpSessionId"), str):
+        # The kind namespace separates peer children from every possible root ID.
+        identity = json.dumps([session, source_id], separators=(",", ":"))
+        return "itm_" + hashlib.sha256(f"{run_id}\0{kind}:acp\0{identity}".encode()).hexdigest()[:32]
+    scope = event.get("subagentRunId")
+    return item_id(run_id, kind, f"{scope}:{source_id}" if scope else source_id)
+
+
 def open_tool_calls(messages: Sequence[ModelMessage]) -> frozenset[str]:
     """The tool calls of the latest model response that no later request answers."""
     answered: set[str] = set()
@@ -611,8 +623,7 @@ class DisplayFold:
         else:
             kind = _MESSAGE_KINDS[event_type]
             source_id = payload["messageId"]
-        subagent_run_id = payload.get("subagentRunId")
-        key = item_id(self.run_id, kind, f"{subagent_run_id}:{source_id}" if subagent_run_id else source_id)
+        key = _event_item_id(self.run_id, kind, source_id, payload)
         previous = self._items.get(key)
         if previous is None or previous.kind != kind or previous.state in _FINISHED or key in self._progress:
             return None
@@ -764,9 +775,7 @@ class DisplayFold:
             kind, source_id = "tool_call", payload["toolCallId"]
         else:
             return None
-        key = item_id(
-            self.run_id, kind, f"{payload['subagentRunId']}:{source_id}" if payload.get("subagentRunId") else source_id
-        )
+        key = _event_item_id(self.run_id, kind, source_id, payload)
         self._flush_item(key)
         previous = self._items.get(key)
         content: dict[str, JsonValue] = dict(previous.content) if previous is not None else {}
@@ -828,17 +837,34 @@ class DisplayFold:
         # The assembler preserves a JSON payload or decodes it from validated wire frames.
         value = cast(JsonValue, assembled.get("value"))
         if assembled.get("name") == "a13n.acp.tool" and isinstance(value, dict):
-            key = item_id(self.run_id, "tool_call", str(value.get("toolCallId")))
+            if not isinstance(call_id := value.get("toolCallId"), str):
+                return None
+            scope = assembled.get("subagentRunId")
+            key = _event_item_id(self.run_id, "tool_call", call_id, assembled)
             self._flush_item(key)
             previous = self._items.get(key)
-            if previous is None:
+            if previous is None or previous.content.get("subagentRunId") != scope:
                 return None
-            details: JsonValue = value
-            if not self.retain_content and _json_size(details) > MAX_OBSERVATION_BYTES:
-                details = {name: value[name] for name in ("title", "kind", "status") if name in value}
-            return self._put(
-                key, "tool_call", previous.state, {**previous.content, "acp": details}, at=_occurred(payload)
-            )
+            content = dict(previous.content)
+            prior = content.get("acp")
+            details: dict[str, JsonValue] = {
+                **(prior if isinstance(prior, dict) else {}),
+                **{name: field for name, field in value.items() if name not in {"rawInput", "rawOutput"}},
+            }
+            if isinstance(name := details.get("name") or details.get("fallbackName"), str):
+                content["toolCallName"] = acp_host_tool_name(name)
+            if "rawInput" in value:
+                self._bounded(content, "arguments", json.dumps(value["rawInput"], ensure_ascii=False))
+            if "rawOutput" in value:
+                raw = value["rawOutput"]
+                self._bounded(content, "result", raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False))
+            if not (self.full_content or self.retain_content) and _json_size(details) > MAX_OBSERVATION_BYTES:
+                details = {
+                    name: details[name]
+                    for name in ("title", "kind", "status", "hostTool", "parentToolUseId", "terminalPreview")
+                    if name in details
+                }
+            return self._put(key, "tool_call", previous.state, {**content, "acp": details}, at=_occurred(payload))
         input_event = value.get("event") if isinstance(value, dict) else None
         if assembled.get("name") == REALTIME_TRANSCRIPT_EVENT and isinstance(input_event, dict):
             message_id = str(input_event["message_id"])
@@ -903,6 +929,10 @@ class DisplayFold:
         }:
             return None
         name = str(assembled.get("name"))
+        if name.startswith("a13n.acp.") and isinstance(value, dict):
+            folded = self._acp_observation(assembled, name, value)
+            if folded is not None:
+                return folded
         compaction_id = (
             value.get("compactionId")
             if name == "a13n.acp.compaction" and isinstance(value, dict) and isinstance(value.get("compactionId"), str)
@@ -927,8 +957,6 @@ class DisplayFold:
             identity = f"{scope}:{name}:{card_id}"
         elif compaction_id:
             identity = f"{scope}:{name}:{compaction_id}"
-        elif name in {"a13n.acp.plan", "a13n.acp.usage"}:
-            identity = f"{scope}:{name}"
         else:
             identity = f"{self.attempt}:{self.sequence}"
         key = item_id(self.run_id, "observation", identity)
@@ -937,14 +965,59 @@ class DisplayFold:
             content["metadata"] = cast(JsonValue, assembled["metadata"])
         if "subagentRunId" in assembled:
             content["subagentRunId"] = cast(JsonValue, assembled["subagentRunId"])
+        if "acpSessionId" in assembled:
+            content["acpSessionId"] = cast(JsonValue, assembled["acpSessionId"])
         return self._put(key, "observation", "completed", content, at=_occurred(payload))
+
+    def _acp_observation(self, event: Mapping[str, object], name: str, value: dict[str, JsonValue]) -> Item | None:
+        scope = event.get("subagentRunId")
+        if name == "a13n.acp.session_message_chunk":
+            name = "a13n.acp.session_message"
+        if name == "a13n.acp.plan":
+            subject = value.get("planId")
+        elif name == "a13n.acp.subagent":
+            subject = value.get("sessionId")
+        elif name == "a13n.acp.session_message":
+            subject = value.get("messageId")
+        elif name in {"a13n.acp.usage", "a13n.acp.usage_report"}:
+            subject = None
+        else:
+            return None
+        key = item_id(self.run_id, "observation", json.dumps([scope, name, subject]))
+        previous = self._items.get(key)
+        base = previous.content.get("value") if previous else None
+        if not isinstance(base, dict):
+            base = {}
+        if name == "a13n.acp.usage":
+            # Occupancy is replaced or cleared independently of cumulative cost.
+            if value.get("cleared") is True:
+                value = {**({"cost": base["cost"]} if "cost" in base else {}), **value}
+            else:
+                has_occupancy = "used" in value and "size" in value
+                value = {**base, **value}
+                if has_occupancy:
+                    value.pop("cleared", None)
+        elif name in {"a13n.acp.subagent", "a13n.acp.session_message", "a13n.acp.usage_report"}:
+            value = {**base, **value}
+            if isinstance(delta := value.pop("textDelta", None), str):
+                value["text"] = (str(value.get("text", "")) + delta)[: MAX_OBSERVATION_BYTES // 2]
+        if not (self.full_content or self.retain_content) and _json_size(value) > MAX_OBSERVATION_BYTES:
+            value = {
+                "omitted": True,
+                **{field: value[field] for field in ("planId", "sessionId", "messageId") if field in value},
+            }
+        content: dict[str, JsonValue] = {"name": name, "value": value}
+        if isinstance(scope, str):
+            content["subagentRunId"] = scope
+        if isinstance(acp_session := event.get("acpSessionId"), str):
+            content["acpSessionId"] = acp_session
+        return self._put(key, "observation", "completed", content, at=_occurred(event))
 
     def _citations(self, event: Mapping[str, object], value: dict[str, JsonValue]) -> Item | None:
         message_id, additions = value.get("message_id"), value.get("citations")
         if not isinstance(message_id, str) or not isinstance(additions, list):
             return None
-        scope = event.get("subagentRunId")
-        key = item_id(self.run_id, "text_message", f"{scope}:{message_id}" if scope else message_id)
+        key = _event_item_id(self.run_id, "text_message", message_id, event)
         self._flush_item(key)
         previous = self._items.get(key)
         if previous is None or previous.content.get("role") != "assistant":

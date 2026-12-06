@@ -63,6 +63,17 @@ class RunModelOverrides(ModelControlSelection):
         return self
 
 
+class PeerSessionCost(SurfaceModel):
+    amount: float = Field(ge=0, allow_inf_nan=False)
+    currency: str = Field(min_length=1)
+
+
+class PeerUsageCoverage(SurfaceModel):
+    cost_partial: bool | None = None
+    unknown_model_costs: int | None = Field(default=None, ge=0)
+    context_breakdown: ContextBreakdown | None = None
+
+
 class ContextUsageView(SurfaceModel):
     thread_id: str
     record_id: str | None = None
@@ -75,6 +86,9 @@ class ContextUsageView(SurfaceModel):
     model_id: str | None = None
     thinking: str | bool | None = None
     thinking_summary: str | None = None
+    peer_reported_session_cost: PeerSessionCost | None = None
+    peer_usage_coverage: PeerUsageCoverage | None = None
+    peer_tier: str | None = None
 
 
 class AgentSourceView(SurfaceModel):
@@ -293,6 +307,8 @@ class ThreadDetail(SurfaceModel):
     deferred_requests: tuple[DeferredRequestView, ...] = ()
     available_actions: tuple[Literal["run", "respond", "wait", "steer", "cancel", "archive", "clear_context"], ...] = ()
     model_display: ThreadModelDisplay | None = None
+    peer_reported_session_cost: PeerSessionCost | None = None
+    peer_tier: str | None = None
 
 
 class AppliedEditView(SurfaceModel):

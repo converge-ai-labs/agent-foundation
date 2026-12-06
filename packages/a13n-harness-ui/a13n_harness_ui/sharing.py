@@ -49,10 +49,17 @@ def guest_transcript(page: TranscriptPage) -> TranscriptPage:
                 part.kind == "app_card"
                 or part.app_card is not None
                 or part.metadata.source_id == "tool_execution.completion"
+                or "a13n.acp.scope" in (part.metadata.model_extra or {})
+                or uncorrelated_tool_observation(
+                    {"name": (part.metadata.model_extra or {}).get("a13n.acp.observation")}
+                )
             ):
                 continue
             if part.kind in {"tool_call", "tool_result", "retry"} and (
-                calls.get((part.tool_name, part.tool_call_id), True) or private_tool_payload(part.value)
+                calls.get((part.tool_name, part.tool_call_id), True)
+                or private_tool_payload(part.value)
+                or (part.metadata.model_extra or {}).get("a13n.acp.peer_tool")
+                or "acp" in (part.metadata.model_extra or {})
             ):
                 part = part.model_copy(
                     update={
@@ -100,6 +107,10 @@ class GuestToolEvents:
             if event.event_type == "TOOL_CALL_ARGS":
                 # An oversized invocation can conceal a forwarded target.
                 self._public_calls = {key for key in self._public_calls if key[0] != run_id}
+            return omit()
+        if "acpSessionId" in payload or (
+            payload.get("acpPeerTool") and event.event_type in {"TOOL_CALL_ARGS", "TOOL_CALL_RESULT"}
+        ):
             return omit()
         if (message_id := payload.get("messageId")) and isinstance(message_id, str):
             message = (run_id, message_id)
@@ -226,7 +237,13 @@ class Sharing:
         elif thread.configuration.agent_source.kind != "acp_agent":
             model_display = await self._model_display(thread_id, thread)
         return detail.model_copy(
-            update={"thread": thread, "available_actions": actions, "model_display": model_display}
+            update={
+                "thread": thread,
+                "available_actions": actions,
+                "model_display": model_display,
+                "peer_reported_session_cost": None,
+                "peer_tier": None,
+            }
         )
 
     async def _model_display(self, thread_id: str, thread: ThreadSummary) -> ThreadModelDisplay | None:

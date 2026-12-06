@@ -4,6 +4,7 @@ import json
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from math import isfinite
 from typing import Any
 
 from a13n_harness._json import redact_json
@@ -11,6 +12,7 @@ from a13n_harness.acp import AcpUpdate, acp_host_tool_name
 from a13n_harness.acp.profile import PROFILE
 from a13n_harness.tools.diagnostics import SYSTEM_FAILURE_METADATA_KEY
 from acp import schema
+from pydantic import JsonValue
 
 from .citations import TEXT_CITATIONS_EVENT, project_citations
 
@@ -24,6 +26,15 @@ def _bound_utf8(text: str, limit: int = MAX_COMPACTION_SUMMARY_BYTES) -> str:
     if len(encoded) <= limit:
         return text
     return encoded[:limit].decode("utf-8", errors="ignore")
+
+
+def _without_meta(value: Any) -> Any:
+    """Exclude extension payloads embedded in otherwise standard ACP model fields."""
+    if isinstance(value, dict):
+        return {key: _without_meta(child) for key, child in value.items() if key != "_meta"}
+    if isinstance(value, list):
+        return [_without_meta(child) for child in value]
+    return value
 
 
 def _content_block_text(block: object) -> str:
@@ -80,6 +91,9 @@ class AcpRunStream:
     def _event(self, event_type: str, **fields: Any) -> None:
         if self.child_session_id is not None:
             fields.setdefault("subagentRunId", self.child_session_id)
+            fields.setdefault("acpSessionId", self.child_session_id)
+        if event_type.startswith("TOOL_CALL_"):
+            fields["acpPeerTool"] = True
         self.emit({"type": event_type, "timestamp": round(time.time() * 1000), **fields})
 
     def start(self) -> None:
@@ -128,7 +142,14 @@ class AcpRunStream:
             self._event(f"{kind}_START", messageId=message_id, role=role)
         self._event(f"{kind}_CONTENT", messageId=self._message[1], delta=text)
 
-    def update(self, update: AcpUpdate) -> None:
+    def update(
+        self,
+        update: AcpUpdate,
+        *,
+        fallback_tool_name: str | None = None,
+        tool_display: dict[str, Any] | None = None,
+    ) -> None:
+        """Project a standard update and optional Host-normalized display-only tool data."""
         if self._finished:
             return
         self.start()
@@ -149,33 +170,26 @@ class AcpRunStream:
                     update.message_id is not None
                     and (message_id := self._peer_messages.get(update.message_id)) is not None
                 ):
-                    citations = project_citations(items)
-                    replace = extension.get("replace") is True
-                    if citations or (replace and not items):
-                        self._event(
-                            "CUSTOM",
-                            name=TEXT_CITATIONS_EVENT,
-                            value={
-                                "event": {
-                                    "message_id": message_id,
-                                    "citations": [item.model_dump(mode="json") for item in citations],
-                                    "replace": replace,
-                                },
-                            },
-                        )
+                    self.citations(message_id, items, replace=extension.get("replace") is True)
         elif isinstance(update, schema.AgentThoughtChunk) and isinstance(update.content, schema.TextContentBlock):
             self._chunk("REASONING_MESSAGE", update.content.text, update.message_id)
         elif isinstance(update, schema.ToolCallStart | schema.ToolCallProgress):
-            self._tool(update)
+            self._tool(update, fallback_name=fallback_tool_name, display=tool_display)
         elif isinstance(update, schema.AgentPlanUpdate | schema.AgentPlanContentUpdate | schema.AgentPlanRemovedUpdate):
-            self._event(
-                "CUSTOM", name="a13n.acp.plan", value=update.model_dump(mode="json", by_alias=True, exclude_none=True)
-            )
+            self._plan(update)
         elif isinstance(update, schema.UsageUpdate):
-            value: dict[str, Any] = {"used": update.used, "size": update.size}
-            if update.cost is not None:
-                value["cost"] = update.cost.model_dump(mode="json", include={"amount", "currency"})
-            self._event("CUSTOM", name="a13n.acp.usage", value=value)
+            value: dict[str, Any] = (
+                {"used": update.used, "size": update.size} if update.used >= 0 and update.size > 0 else {}
+            )
+            if (
+                (cost := update.cost) is not None
+                and isfinite(cost.amount)
+                and cost.amount >= 0
+                and cost.currency.strip()
+            ):
+                value["cost"] = cost.model_dump(mode="json", include={"amount", "currency"})
+            if value:
+                self._event("CUSTOM", name="a13n.acp.usage", value=value)
         elif isinstance(update, schema.SessionUpdateNotice):
             self._event(
                 "CUSTOM",
@@ -190,24 +204,28 @@ class AcpRunStream:
                     }
                 ),
             )
-        elif isinstance(update, schema.SessionUpdateSubagentUpdate):
+        elif isinstance(update, schema.SessionUpdateSubagentUpdate) and update.session_id:
             self._event(
                 "CUSTOM",
                 name="a13n.acp.subagent",
-                value=update.model_dump(
-                    mode="json",
-                    by_alias=True,
-                    include={"session_id", "title", "state"},
-                    exclude_none=True,
+                value=redact_json(
+                    _without_meta(
+                        update.model_dump(
+                            mode="json",
+                            by_alias=True,
+                            include={"session_id", "title", "description", "state"},
+                            exclude_unset=True,
+                        )
+                    )
                 ),
             )
+        elif isinstance(update, schema.SessionUpdateSessionMessage | schema.SessionUpdateSessionMessageChunk):
+            self._session_message(update)
         elif isinstance(
             update,
             (
                 schema.SessionUpdatePromptSuggestionsUpdate,
                 schema.SessionUpdateCursorUpdate,
-                schema.SessionUpdateSessionMessage,
-                schema.SessionUpdateSessionMessageChunk,
             ),
         ):
             value = update.model_dump(mode="json", by_alias=True, exclude={"field_meta"}, exclude_none=True)
@@ -218,6 +236,69 @@ class AcpRunStream:
         elif isinstance(update, schema.SessionUpdateCompactionSummaryChunk):
             self._compaction_chunk(update)
         # Authored input comes from the host. ACP user chunks may echo hidden context.
+
+    def usage_metadata(self, value: dict[str, Any]) -> None:
+        """Publish optional Host-normalized peer usage coverage, separate from occupancy and cost."""
+        self._event("CUSTOM", name="a13n.acp.usage_report", value=value)
+
+    def citations(self, message_id: str, items: list[Any], *, replace: bool) -> None:
+        """Attach already-scoped citations; a replacing empty list explicitly clears them."""
+        citations = project_citations(items)
+        if citations or replace:
+            self._event(
+                "CUSTOM",
+                name=TEXT_CITATIONS_EVENT,
+                value={
+                    "event": {
+                        "message_id": message_id,
+                        "citations": [item.model_dump(mode="json") for item in citations],
+                        "replace": replace,
+                    }
+                },
+            )
+
+    def peer_citations(self, peer_message_id: str, items: list[Any], *, replace: bool) -> None:
+        if (message_id := self._peer_messages.get(peer_message_id)) is not None:
+            self.citations(message_id, items, replace=replace)
+
+    def _plan(
+        self, update: schema.AgentPlanUpdate | schema.AgentPlanContentUpdate | schema.AgentPlanRemovedUpdate
+    ) -> None:
+        value: dict[str, Any]
+        if isinstance(update, schema.AgentPlanRemovedUpdate):
+            value = {"planId": update.plan_id, "type": "removed"}
+        elif isinstance(update, schema.AgentPlanUpdate):
+            value = {
+                "type": "items",
+                "entries": [entry.model_dump(mode="json", exclude={"field_meta"}) for entry in update.entries],
+            }
+        else:
+            value = _without_meta(update.plan.model_dump(mode="json", by_alias=True, exclude_none=True))
+            if isinstance(update.plan, schema.PlanUpdateMarkdown):
+                value["content"] = _bound_utf8(update.plan.content, 16 * 1024)
+        self._event("CUSTOM", name="a13n.acp.plan", value=redact_json(value))
+
+    def _session_message(
+        self, update: schema.SessionUpdateSessionMessage | schema.SessionUpdateSessionMessageChunk
+    ) -> None:
+        value: dict[str, JsonValue]
+        if isinstance(update, schema.SessionUpdateSessionMessageChunk):
+            text = _content_block_text(update.content)
+            if not text:
+                return
+            value = {"messageId": update.message_id, "textDelta": _bound_utf8(text)}
+            name = "a13n.acp.session_message_chunk"
+        else:
+            value = update.model_dump(
+                mode="json",
+                by_alias=True,
+                exclude_unset=True,
+                exclude={"field_meta", "session_update", "content"},
+            )
+            if "content" in update.model_fields_set:
+                value["text"] = _bound_utf8("\n".join(filter(None, map(_content_block_text, update.content or ()))))
+            name = "a13n.acp.session_message"
+        self._event("CUSTOM", name=name, value=redact_json(value))
 
     def _emit_compaction(self, compaction_id: str, state: _Compaction) -> None:
         payload: dict[str, Any] = {"compactionId": compaction_id, "status": state.status}
@@ -257,27 +338,57 @@ class AcpRunStream:
             tool.metadata["hostTool"] = True
             self._event("CUSTOM", name="a13n.acp.tool", value={"toolCallId": call_id, **tool.metadata})
 
-    def _tool(self, update: schema.ToolCallStart | schema.ToolCallProgress) -> None:
+    def _tool(
+        self,
+        update: schema.ToolCallStart | schema.ToolCallProgress,
+        *,
+        fallback_name: str | None,
+        display: dict[str, Any] | None,
+    ) -> None:
         self._close_message()
         call_id = update.tool_call_id
-        if call_id in self._completed:
-            return
-        new = call_id not in self._tools
-        tool = self._tools.setdefault(call_id, _Tool())
+        completed = call_id in self._completed
+        new = not completed and call_id not in self._tools
+        tool = _Tool() if completed else self._tools.setdefault(call_id, _Tool())
         values = update.model_dump(mode="json", by_alias=True, exclude_none=True)
-        tool.metadata.update(
-            {key: values[key] for key in ("title", "kind", "status", "locations", "content") if key in values}
-        )
+        tool.metadata.update({key: values[key] for key in ("title", "kind", "status") if key in values})
+        if update.locations is not None:
+            tool.metadata["locations"] = [_without_meta(location) for location in values["locations"]]
+        if update.content is not None:
+            tool.metadata["content"] = [
+                _without_meta(
+                    item.model_dump(
+                        mode="json", by_alias=True, exclude_none=not isinstance(item, schema.FileEditToolCallContent)
+                    )
+                )
+                for item in update.content
+            ]
+        if update.name:
+            tool.metadata["name"] = update.name
+            tool.metadata.pop("fallbackName", None)
+        elif fallback_name and "name" not in tool.metadata:
+            tool.metadata["fallbackName"] = fallback_name
+        if update.raw_input is not None:
+            tool.metadata["rawInput"] = values["rawInput"]
+        if display:
+            tool.metadata.update(display)
+        if completed:
+            tool.metadata.pop("status", None)
+            if update.raw_output is not None:
+                tool.metadata["rawOutput"] = values["rawOutput"]
+            if tool.metadata:
+                self._event("CUSTOM", name="a13n.acp.tool", value={"toolCallId": call_id, **tool.metadata})
+            return
+        title = update.title or "Tool"
+        name = update.name or fallback_name or title.removeprefix("Run ")
+        canonical = acp_host_tool_name(name)
+        if canonical != name or call_id in self._host_tools:
+            tool.metadata["hostTool"] = True
         if new:
-            title = update.title or "Tool"
-            name = update.name or title.removeprefix("Run ")
-            canonical = acp_host_tool_name(name)
-            if canonical != name or call_id in self._host_tools:
-                tool.metadata["hostTool"] = True
             self._event(
                 "TOOL_CALL_START",
                 toolCallId=call_id,
-                toolCallName=canonical if canonical != name else update.name or title,
+                toolCallName=canonical if canonical != name else update.name or fallback_name or title,
             )
         if not tool.arguments_sent and update.raw_input is not None:
             tool.arguments_sent = True

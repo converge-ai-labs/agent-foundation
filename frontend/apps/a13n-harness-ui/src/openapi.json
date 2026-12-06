@@ -11255,8 +11255,8 @@
     },
     "/api/shared/{share_id}/threads/{thread_id}/context-usage": {
       "get": {
-        "summary": "Context Usage",
-        "operationId": "context_usage_api_shared__share_id__threads__thread_id__context_usage_get",
+        "summary": "Guest Context Usage",
+        "operationId": "guest_context_usage_api_shared__share_id__threads__thread_id__context_usage_get",
         "parameters": [
           {
             "name": "thread_id",
@@ -17434,6 +17434,37 @@
               }
             ],
             "title": "Thinking Summary"
+          },
+          "peer_reported_session_cost": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PeerSessionCost"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "peer_usage_coverage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PeerUsageCoverage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "peer_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peer Tier"
           }
         },
         "additionalProperties": false,
@@ -24551,6 +24582,67 @@
         "title": "ParticipantPresence",
         "type": "object"
       },
+      "PeerSessionCost": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "minimum": 0,
+            "title": "Amount",
+            "type": "number"
+          },
+          "currency": {
+            "minLength": 1,
+            "title": "Currency",
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount",
+          "currency"
+        ],
+        "title": "PeerSessionCost",
+        "type": "object"
+      },
+      "PeerUsageCoverage": {
+        "properties": {
+          "cost_partial": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Partial"
+          },
+          "unknown_model_costs": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unknown Model Costs"
+          },
+          "context_breakdown": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextBreakdown"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "PeerUsageCoverage"
+      },
       "PendingDecisionSummary": {
         "properties": {
           "kind": {
@@ -29757,6 +29849,29 @@
               }
             ],
             "default": null
+          },
+          "peer_reported_session_cost": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PeerSessionCost"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "peer_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Peer Tier"
           }
         },
         "required": [

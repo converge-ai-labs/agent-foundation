@@ -2738,6 +2738,8 @@ class CliShell:
                 + f"Mode         {self.status.reasoning_mode_description} (requested)\n"
                 + f"Service tier {self.status.service_tier_text} (requested)\n"
                 + f"Context      {tokens} / {window} tokens\n"
+                + (f"Peer-reported session cost: {self.status.peer_cost_text}\n" if self.status.peer_cost_text else "")
+                + (f"Peer tier    {self.status.peer_tier}\n" if self.status.peer_tier else "")
                 + f"Cache rate   {self.status.cache_rate_text}\n"
                 + f"Cache read   {self.status.cache_read_text}\nCache write  {self.status.cache_write_text}\n"
                 + f"Environment  {self.status.environment}\nWorking dirs {directories}\nInvoked from {self.directory}\n"
