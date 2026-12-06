@@ -237,7 +237,6 @@ class AcpHostToolBridge:
         self._tool_catalog: list[dict[str, Any]] = []
         self._token: str | None = None
         self._server_id: str | None = None
-        self._connections: set[str] = set()
 
     @asynccontextmanager
     async def prepare(
@@ -297,7 +296,6 @@ class AcpHostToolBridge:
         finally:
             self._token = None
             self._server_id = None
-            self._connections.clear()
             self._tool_catalog = []
 
     def _require_scope(self, scope: AcpHostToolScope) -> None:
@@ -380,23 +378,19 @@ class AcpHostToolBridge:
         self._server_id = secrets.token_urlsafe(24)
         return schema.AcpMcpServer(name=_SERVER_NAME, server_id=self._server_id)
 
-    def _connect(self, server_id: str) -> schema.ConnectMcpResponse:
+    async def _message(
+        self,
+        server_id: str,
+        method: str,
+        params: dict[str, Any],
+        tool_call_id: str | None,
+    ) -> schema.MessageMcpResponse:
         if self._server_id is None or server_id != self._server_id:
             raise RequestError.resource_not_found()
-        connection_id = secrets.token_urlsafe(24)
-        self._connections.add(connection_id)
-        return schema.ConnectMcpResponse(connection_id=connection_id)
-
-    def _disconnect(self, connection_id: str) -> None:
-        self._connections.discard(connection_id)
-
-    async def _message(
-        self, connection_id: str, method: str, params: dict[str, Any], metadata: dict[str, Any]
-    ) -> dict[str, Any]:
-        if connection_id not in self._connections:
-            raise RequestError.resource_not_found()
-        call_id = metadata.get("toolCallId")
-        return await self._dispatch(method, params, call_id if isinstance(call_id, str) and call_id else None)
+        try:
+            return schema.McpResultResponse(result=await self._dispatch(method, params, tool_call_id or None))
+        except RequestError as error:
+            return schema.McpErrorResponse(error=schema.McpError.model_validate(error.to_error_obj()))
 
     @asynccontextmanager
     async def _loopback(self, *, http: bool) -> AsyncIterator[schema.HttpMcpServer | schema.McpServerStdio]:

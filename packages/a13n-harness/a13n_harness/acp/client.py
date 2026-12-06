@@ -45,6 +45,11 @@ type AcpUpdate = (
     | schema.SessionUpdateNotice
     | schema.SessionUpdateCompactionUpdate
     | schema.SessionUpdateCompactionSummaryChunk
+    | schema.SessionUpdatePromptSuggestionsUpdate
+    | schema.SessionUpdateCursorUpdate
+    | schema.SessionUpdateSubagentUpdate
+    | schema.SessionUpdateSessionMessage
+    | schema.SessionUpdateSessionMessageChunk
 )
 type ConfigOption = schema.SessionConfigOptionSelect | schema.SessionConfigOptionBoolean
 
@@ -60,6 +65,7 @@ class AcpRunBinding:
     elicitation: Callable[[str, str, dict[str, Any]], Awaitable[schema.CreateElicitationResponse]] | None = None
     review_command: Callable[[CommandRequest], Awaitable[bool]] | None = None
     on_update: Callable[[AcpUpdate], Awaitable[None] | None] | None = None
+    on_child_update: Callable[[str, AcpUpdate], Awaitable[None] | None] | None = None
     terminal_alias: str | None = None
     files_enabled: bool = True
     terminals_enabled: bool = True
@@ -119,6 +125,8 @@ class AcpEnvironmentClient:
         self.session_title: str | None = None
         self.context_window: tuple[int, int] | None = None
         self.context_window_version: int = 0
+        self.reported_session_cost: schema.Cost | None = None
+        self._child_sessions: dict[str, str] = {}
         self._terminals: dict[str, _Terminal] = {}
         self._tool_calls: dict[str, schema.ToolCallUpdate] = {}
         self._update_error: Exception | None = None
@@ -139,7 +147,25 @@ class AcpEnvironmentClient:
         return environment
 
     async def session_update(self, session_id: str, update: AcpUpdate, **_: Any) -> None:
-        if session_id != self.session_id:
+        root = self.session_id
+        if root is not None and (session_id == root or session_id in self._child_sessions):
+            if isinstance(update, schema.SessionUpdateSubagentUpdate):
+                child = update.session_id
+                if child != root and child != session_id and len(self._child_sessions) < 256:
+                    self._child_sessions.setdefault(child, session_id)
+        if session_id != root:
+            if (
+                session_id in self._child_sessions
+                and self.binding is not None
+                and self.binding.on_child_update is not None
+            ):
+                try:
+                    result = self.binding.on_child_update(session_id, update)
+                    if isawaitable(result):
+                        await result
+                except Exception as exc:
+                    self._update_error = exc
+                return
             if (
                 self.opening_updates is not None
                 and isinstance(
@@ -202,9 +228,12 @@ class AcpEnvironmentClient:
             self.available_commands = tuple(update.available_commands)
         elif isinstance(update, schema.SessionInfoUpdate) and update.title and update.title.strip():
             self.session_title = update.title.strip()
-        elif isinstance(update, schema.UsageUpdate) and update.size > 0:
-            self.context_window = (update.used, update.size)
-            self.context_window_version += 1
+        elif isinstance(update, schema.UsageUpdate):
+            if update.cost is not None:
+                self.reported_session_cost = update.cost
+            if update.size > 0:
+                self.context_window = (update.used, update.size)
+                self.context_window_version += 1
         elif isinstance(update, schema.SessionUpdateCompactionUpdate) and update.status == "completed":
             self.clear_context_window()
 
@@ -287,22 +316,21 @@ class AcpEnvironmentClient:
             raise RequestError.resource_not_found()
         return self._bridge
 
-    async def connect_mcp(self, server_id: str, **_: Any) -> schema.ConnectMcpResponse:
-        return self._mcp()._connect(server_id)
-
-    async def disconnect_mcp(self, connection_id: str, **_: Any) -> None:
-        self._mcp()._disconnect(connection_id)
-
     async def mcp_message(
-        self, connection_id: str, method: str, params: dict[str, Any] | None = None, **metadata: Any
-    ) -> dict[str, Any]:
-        return await self._mcp()._message(connection_id, method, params or {}, metadata)
-
-    async def notify_mcp(
-        self, connection_id: str, method: str, params: dict[str, Any] | None = None, **metadata: Any
-    ) -> None:
-        if method == "notifications/initialized":
-            await self.mcp_message(connection_id, method, params, **metadata)
+        self,
+        server_id: str,
+        request_id: str,
+        method: str,
+        params: dict[str, Any] | None = None,
+        session_id: str | None = None,
+        tool_call_id: str | None = None,
+        **_: Any,
+    ) -> schema.MessageMcpResponse:
+        if (session_id is not None and session_id != self.session_id) or (
+            session_id is None and (tool_call_id is not None or method == "tools/call")
+        ):
+            raise RequestError.invalid_params({"code": "acp_mcp_session_invalid"})
+        return await self._mcp()._message(server_id, method, params or {}, tool_call_id)
 
     @_scoped_environment_callback
     async def read_text_file(

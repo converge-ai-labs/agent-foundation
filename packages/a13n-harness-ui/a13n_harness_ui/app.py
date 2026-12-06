@@ -355,7 +355,13 @@ from a13n_harness_ui.root_execution import RootRunAdmission, RootRunExecutor
 from a13n_harness_ui.root_input import detach_input
 from a13n_harness_ui.root_inputs import InputDelivery, StrictRootInputs
 from a13n_harness_ui.root_run import _DELETE_STOP_SECONDS, MessageEditAdmission, RootRunCoordinator
-from a13n_harness_ui.saved_output_models import SavedChildOutputPage, SavedOutputTarget, SavedOutputView
+from a13n_harness_ui.saved_output_models import (
+    SavedChildOutputPage,
+    SavedOutputTarget,
+    SavedOutputView,
+    SavedToolOutputTarget,
+    SavedToolOutputView,
+)
 from a13n_harness_ui.saved_outputs import SavedOutputs
 from a13n_harness_ui.settings import HarnessUiSettings
 from a13n_harness_ui.setup import (
@@ -2514,6 +2520,18 @@ class HarnessUiApp:
     ) -> SavedOutputView:
         async with self._operation():
             return await self._saved_outputs.output(thread_id, target, offset=offset, limit=limit)
+
+    async def read_saved_tool_output(
+        self, thread_id: str, target: SavedToolOutputTarget, *, offset: int = 0, limit: int = 64 * 1024
+    ) -> SavedToolOutputView:
+        async with self._operation():
+            return await self._saved_outputs.output(thread_id, target, offset=offset, limit=limit)
+
+    async def saved_tool_output_targets(
+        self, thread_id: str, continuation_id: str, display_ids: tuple[str, ...]
+    ) -> tuple[SavedToolOutputTarget, ...]:
+        async with self._operation():
+            return await self._saved_outputs.tool_targets(thread_id, continuation_id, display_ids)
 
     async def saved_child_outputs(
         self, parent_thread_id: str, execution_id: str, *, cursor: str | None = None, limit: int = 20

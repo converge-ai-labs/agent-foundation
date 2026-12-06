@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
+from datetime import datetime
 from importlib.metadata import version
+from math import isfinite
 from pathlib import Path
 from typing import Any, cast
+from uuid import uuid4
 
 from a13n_harness.context import AgentContext
-from a13n_harness.events import TaskChangedPayload, UsageReportPayload
+from a13n_harness.events import FilesystemChangedValue, TaskChangedPayload, ToolProgressPayload, UsageReportPayload
 from a13n_harness.models.codex import CodexRequestModel
+from a13n_harness.tools.approval import APPROVAL_PRESENTATION_KEY, ApprovalPresentation
+from a13n_harness.tools.diagnostics import SYSTEM_FAILURE_METADATA_KEY
+from a13n_harness.tools.metadata import HARNESS_TOOL_METADATA_KEY, HarnessToolMetadata
 from a13n_stream_protocol import CustomEventAssembler
 from a13n_stream_protocol.display import ItemCreation
 from acp import Client, RequestError
@@ -21,7 +27,10 @@ from acp.schema import (
     AgentMessageChunk,
     AgentPlanUpdate,
     AgentThoughtChunk,
+    AvailableCommandsUpdate,
     ClientCapabilities,
+    ConfigOptionUpdate,
+    Cost,
     Implementation,
     InitializeResponse,
     NewSessionResponse,
@@ -33,31 +42,44 @@ from acp.schema import (
     SessionCapabilities,
     SessionConfigOptionSelect,
     SessionConfigSelectOption,
+    SessionInfoUpdate,
     SessionResumeCapabilities,
     SessionUpdateCompactionUpdate,
+    SessionUpdateSubagentUpdate,
     SetSessionConfigOptionResponse,
+    StateUpdate1,
+    StateUpdate210,
+    StateUpdate214,
+    StateUpdate217,
     TerminalAuthMethod,
     TextContentBlock,
     ToolCallProgress,
-    ToolCallStart,
-    ToolCallUpdate,
     UsageUpdate,
 )
+from pydantic import ValidationError
 from pydantic_ai import DeferredToolRequests, DeferredToolResults, RunContext, ToolFailed
-from pydantic_ai.capabilities import AbstractCapability, HandleDeferredToolCalls
+from pydantic_ai.capabilities import AbstractCapability, HandleDeferredToolCalls, ValidatedToolArgs
 from pydantic_ai.messages import AgentStreamEvent, PartEndEvent, ThinkingPart, ToolCallPart
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.models.openai import OpenAIResponsesModel
 from pydantic_ai.models.wrapper import WrapperModel
-from pydantic_ai.tools import ToolApproved, ToolDenied
+from pydantic_ai.tools import ToolApproved, ToolDefinition, ToolDenied
 
+from a13n_harness_ui.acp_events import citation_data, diagnostic, notice
+from a13n_harness_ui.acp_inspect import AcpInspection, available_commands, context_data, slash_command, usage_data
+from a13n_harness_ui.acp_tools import AcpTool, json_preview
+from a13n_harness_ui.acp_usage import AcpTurnUsage, report_data
 from a13n_harness_ui.app import HarnessUiApp
 from a13n_harness_ui.errors import HarnessUiError, LivePresentationError
-from a13n_harness_ui.live import LiveEvent, LiveSubscription
-from a13n_harness_ui.model_thinking import ThinkingSelection, describe_thinking
+from a13n_harness_ui.live import LiveCursor, LiveEvent, LiveSubscription
+from a13n_harness_ui.model_controls import describe_model_controls
+from a13n_harness_ui.model_fast import FastSelection
+from a13n_harness_ui.model_reasoning_mode import ReasoningMode
+from a13n_harness_ui.model_thinking import ThinkingSelection
 from a13n_harness_ui.root_inputs import StrictRootInputs
-from a13n_harness_ui.session_mcp import PROFILE, SessionMcpServer, select_session_mcp
+from a13n_harness_ui.session_mcp import PROFILE, PROFILE_VERSION, SessionMcpServer, select_session_mcp
 from a13n_harness_ui.surfaces import (
+    ContextUsageView,
     NewThreadDefaults,
     RootOperationStatus,
     RootOperationView,
@@ -70,7 +92,23 @@ def _profile(kwargs: dict[str, Any]) -> dict[str, Any] | None:
     profile = kwargs.get(PROFILE)
     if profile is not None and not isinstance(profile, dict):
         raise RequestError.invalid_params({"message": "Invalid a13n request metadata."})
+    if (
+        profile is not None
+        and "version" in profile
+        and (type(profile["version"]) is not int or profile["version"] != PROFILE_VERSION)
+    ):
+        raise RequestError.invalid_params({"message": f"Use a13n profile version {PROFILE_VERSION}."})
     return profile
+
+
+async def _finish_read_on_cancel[T](operation: Coroutine[Any, Any, T]) -> T:
+    # Surface observers may be stopped while an App read owns DB cleanup.
+    reader = asyncio.create_task(operation)
+    try:
+        return await asyncio.shield(reader)
+    except asyncio.CancelledError:
+        await asyncio.gather(reader, return_exceptions=True)
+        raise
 
 
 class _PromptCancelled(Exception):
@@ -81,6 +119,27 @@ class _PromptCancelled(Exception):
 class _Approval:
     call: ToolCallPart
     answer: asyncio.Future[ToolApproved | ToolDenied]
+    metadata: dict[str, Any]
+
+
+@dataclass(slots=True)
+class _ToolRunning:
+    call: ToolCallPart
+    tool_id: str | None
+
+
+type _TurnNotice = AgentThoughtChunk | str | _Approval | _ToolRunning
+
+
+@dataclass(slots=True)
+class _AcpChild:
+    session_id: str
+    parent_session_id: str
+    title: str | None
+    run_id: str
+    execution_id: str | None = None
+    thread_id: str | None = None
+    finished: bool = False
 
 
 @dataclass(slots=True)
@@ -89,13 +148,20 @@ class _Turn:
     receipt: RootRunReceipt | None = None
     cancel_requested: bool = False
     stopping: asyncio.Task[None] | None = None
-    notifications: asyncio.Queue[AgentThoughtChunk | str | _Approval] = field(default_factory=asyncio.Queue)
+    notifications: asyncio.Queue[_TurnNotice] = field(default_factory=asyncio.Queue)
     plan: dict[str, PlanEntry] = field(default_factory=dict)
+    usage: AcpTurnUsage = field(default_factory=AcpTurnUsage)
+    reported_usage: tuple[int, int, str | None] | None = None
+    peer_context: ContextUsageView | None = None
     compactions: dict[str, str] = field(default_factory=dict)
     custom_events: CustomEventAssembler = field(default_factory=CustomEventAssembler)
     run_id: str | None = None
-    tool_calls: dict[str, str] = field(default_factory=dict)
-    open_calls: set[str] = field(default_factory=set)
+    tools: dict[tuple[str, str], AcpTool] = field(default_factory=dict)
+    tool_items: dict[str, AcpTool] = field(default_factory=dict)
+    children: dict[str, _AcpChild] = field(default_factory=dict)
+    cursor: LiveCursor | None = None
+    path_root: Path | None = None
+    path_root_checked: bool = False
     approvals: set[asyncio.Future[ToolApproved | ToolDenied]] = field(default_factory=set)
 
     def cancel(self) -> None:
@@ -105,13 +171,17 @@ class _Turn:
                 answer.set_result(ToolDenied())
 
 
-def _client_supports_compaction(capabilities: object) -> bool:
-    if isinstance(capabilities, ClientCapabilities):
-        return capabilities.session is not None and capabilities.session.compaction is not None
-    if isinstance(capabilities, dict):
-        session = capabilities.get("session")
-        return isinstance(session, dict) and session.get("compaction") is not None
-    return False
+_FEATURES = (
+    "inspect",
+    "events",
+    "context_breakdown",
+    "slash_commands",
+    "steer",
+    "inventory",
+    "subagents",
+    "notices",
+    "compaction",
+)
 
 
 def _client_supports_terminal_auth(capabilities: ClientCapabilities | dict[str, Any] | None) -> bool:
@@ -134,6 +204,11 @@ class AcpAgent:
         self.client: Client
         self.initialized = False
         self.client_supports_compaction = False
+        self.client_supports_notices = False
+        self.client_supports_subagents = False
+        self.profile_events = False
+        self.profile_breakdown = False
+        self.slash_commands = not unattended
         self.terminal_auth_advertised = False
         self.disconnected = False
         self.resuming: set[str] = set()
@@ -142,6 +217,12 @@ class AcpAgent:
         self.model_overrides: dict[str, RunModelOverrides] = {}
         self.omitted_servers: dict[str, list[dict[str, Any]]] = {}
         self.tool_exclusions: dict[str, dict[str, str]] = {}
+        self.session_directories: dict[str, Path] = {}
+        self.session_titles: dict[str, str | None] = {}
+        self._session_setup: dict[str, SessionInfoUpdate] = {}
+        self.session_options: dict[str, list[SessionConfigOptionSelect]] = {}
+        self._session_updates = asyncio.Lock()
+        self._child_observers: set[asyncio.Task[None]] = set()
 
     def on_connect(self, conn: Client) -> None:
         self.client = conn
@@ -150,10 +231,15 @@ class AcpAgent:
         self.disconnected = True
         # Only the App owns Runs. Stop waiting for their settlement in the
         # transport when no peer remains to receive the result.
+        for observer in self._child_observers:
+            observer.cancel()
         for turn in self.turns.values():
             turn.cancel()
             if turn.stopping is not None:
                 turn.stopping.cancel()
+
+    async def join_child_observers(self) -> None:
+        await asyncio.gather(*tuple(self._child_observers), return_exceptions=True)
 
     async def initialize(
         self,
@@ -161,9 +247,17 @@ class AcpAgent:
         client_capabilities: ClientCapabilities | dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> InitializeResponse:
+        capabilities = ClientCapabilities.model_validate(client_capabilities or {})
+        session = capabilities.session
+        profile = _profile(capabilities.field_meta or {}) or {}
         self.initialized = True
-        self.client_supports_compaction = _client_supports_compaction(client_capabilities)
-        self.terminal_auth_advertised = not self.unattended and _client_supports_terminal_auth(client_capabilities)
+        self.client_supports_compaction = session is not None and session.compaction is not None
+        self.client_supports_notices = session is not None and session.notices is not None
+        self.client_supports_subagents = capabilities.subagents is not None
+        self.profile_events = profile.get("events") is True
+        self.profile_breakdown = profile.get("contextBreakdown") is True
+        self.slash_commands = profile.get("slashCommands", not self.unattended) is True
+        self.terminal_auth_advertised = not self.unattended and _client_supports_terminal_auth(capabilities)
         return InitializeResponse(
             auth_methods=[
                 TerminalAuthMethod(
@@ -172,7 +266,9 @@ class AcpAgent:
             ]
             if self.terminal_auth_advertised
             else None,
-            field_meta={PROFILE: {"version": 1, "unattended": self.unattended}},
+            field_meta={
+                PROFILE: {"version": PROFILE_VERSION, "unattended": self.unattended, "features": list(_FEATURES)}
+            },
             protocol_version=1,
             agent_info=Implementation(name="a13n-harness-ui", title="Harness UI", version=version("a13n-harness-ui")),
             agent_capabilities=AgentCapabilities(
@@ -204,11 +300,15 @@ class AcpAgent:
             thread = await self.app.create_thread(defaults=NewThreadDefaults(project_id=project_id))
         except HarnessUiError as exc:
             raise _app_error(exc) from exc
+        options = await self._options(thread.thread_id)
         self.sessions[thread.thread_id] = servers
-        self.omitted_servers[thread.thread_id] = meta[PROFILE]["omittedMcpServers"] if meta else []
-        return NewSessionResponse(
-            session_id=thread.thread_id, field_meta=meta, config_options=[*await self._options(thread.thread_id)]
+        self.session_directories[thread.thread_id] = directory
+        self.session_options[thread.thread_id] = options
+        self._session_setup[thread.thread_id] = SessionInfoUpdate(
+            title=thread.title, updated_at=thread.updated_at.isoformat()
         )
+        self.omitted_servers[thread.thread_id] = meta[PROFILE]["omittedMcpServers"] if meta else []
+        return NewSessionResponse(session_id=thread.thread_id, field_meta=meta, config_options=[*options])
 
     async def resume_session(
         self, session_id: str, cwd: str, mcp_servers: Sequence[object] | None = None, **kwargs: Any
@@ -250,6 +350,11 @@ class AcpAgent:
                     self.model_overrides[session_id] = override
                 raise
             self.sessions[session_id] = servers
+            self.session_directories[session_id] = directory
+            self.session_options[session_id] = options
+            self._session_setup[session_id] = SessionInfoUpdate(
+                title=thread.title, updated_at=thread.updated_at.isoformat()
+            )
             self.omitted_servers[session_id] = meta[PROFILE]["omittedMcpServers"] if meta else []
             self.tool_exclusions.pop(session_id, None)
             return ResumeSessionResponse(field_meta=meta, config_options=[*options])
@@ -260,6 +365,8 @@ class AcpAgent:
 
     async def prompt(self, session_id: str, prompt: Sequence[object], **kwargs: Any) -> PromptResponse:
         self._require_session(session_id)
+        if self.slash_commands and (command := slash_command(prompt)) is not None:
+            return await self._prompt_command(session_id, *command)
         parts = _prompt_parts(prompt)
         profile = _profile(kwargs)
         turn_id = None if profile is None or "turnId" not in profile else _identifier(profile["turnId"])
@@ -308,19 +415,57 @@ class AcpAgent:
                 if turn.cancel_requested and not self.disconnected:
                     self._request_stop(turn)
                 result = await self._stream(session_id, turn, watch.events)
-            for call_id in turn.open_calls:
-                await self.client.session_update(session_id, ToolCallProgress(tool_call_id=call_id, status="failed"))
+            if self.client_supports_subagents and turn.cursor is not None and self._has_live_children(turn):
+                observer = asyncio.create_task(self._watch_children(session_id, turn, turn.cursor))
+                self._child_observers.add(observer)
+                observer.add_done_callback(self._child_observers.discard)
+            for (tool_session, _), tool in tuple(turn.tools.items()):
+                if tool_session == session_id and tool.status in {"pending", "in_progress"}:
+                    tool.finish(None, outcome="interrupted")
+                    await self.client.session_update(tool_session, ToolCallProgress(**tool.fields(only_status=True)))
             if result.status is RootOperationStatus.cancelled:
-                return PromptResponse(stop_reason="cancelled")
+                usage, turn_data = turn.usage.aggregate()
+                return PromptResponse(
+                    stop_reason="cancelled",
+                    usage=usage,
+                    field_meta={
+                        PROFILE: {
+                            "runId": turn.run_id,
+                            "turnUsage": turn_data,
+                        }
+                    },
+                )
             if result.status is not RootOperationStatus.completed or result.outcome is None:
                 failure = result.failure or (result.outcome.execution.failure if result.outcome is not None else None)
                 raise RequestError.internal_error({"code": failure.code if failure else result.status.value})
             run = result.outcome.execution
-            final: dict[str, Any] = {"finalOutput": run.output, "finalOutputOmitted": run.output_omitted}
+            final_output, clipped = json_preview(run.output)
+            if clipped:
+                final_output = None
+            final: dict[str, Any] = {
+                "runId": result.run_id,
+                "finalOutput": final_output,
+                "finalOutputOmitted": run.output_omitted or clipped,
+            }
             continuation = result.outcome.continuation
             if continuation.status != "selected" or continuation.continuation_id is None:
                 failure = continuation.failure
                 raise RequestError.internal_error({"code": failure.code if failure else "continuation_not_selected"})
+            truncated_tools = {
+                tool.display_id: tool
+                for (owner, _), tool in turn.tools.items()
+                if owner == session_id and tool.output_truncated and tool.display_id is not None
+            }
+            if truncated_tools:
+                targets = await self.app.saved_tool_output_targets(
+                    session_id,
+                    continuation.continuation_id,
+                    tuple(truncated_tools)[:32],
+                )
+                for target in targets:
+                    tool = truncated_tools[target.location.display_id]
+                    tool.saved_output_target = target.model_dump(mode="json")
+                    await self.client.session_update(session_id, ToolCallProgress(**tool.fields(only_status=True)))
             page = await self.app.get_thread_transcript(
                 thread_id=session_id, expected_continuation_id=continuation.continuation_id, limit=1
             )
@@ -329,7 +474,14 @@ class AcpAgent:
                     "continuationId": continuation.continuation_id,
                     "position": page.entries[-1].position,
                 }
-            return PromptResponse(stop_reason="end_turn", field_meta={PROFILE: final})
+            native_usage, turn_data = turn.usage.aggregate()
+            context = await self._turn_context(session_id, turn)
+            final.update(
+                turnUsage=turn_data,
+                threadUsage=usage_data(await self.app.thread_usage(thread_id=session_id)),
+                contextUsage=context_data(context, breakdown=self.profile_breakdown),
+            )
+            return PromptResponse(stop_reason="end_turn", usage=native_usage, field_meta={PROFILE: final})
         except _PromptCancelled:
             return PromptResponse(stop_reason="cancelled")
         except LivePresentationError as exc:
@@ -347,6 +499,90 @@ class AcpAgent:
             finally:
                 del self.turns[session_id]
 
+    async def _prompt_command(self, session_id: str, name: str, args: list[str]) -> PromptResponse:
+        if session_id in self.turns or session_id in self.resuming:
+            raise RequestError.invalid_request({"message": "The session already has an open turn or resume request."})
+        turn = self.turns[session_id] = _Turn(None)
+        try:
+            data, markdown = await self._inspection(session_id).command(name, args)
+            if turn.cancel_requested or self.disconnected:
+                return PromptResponse(stop_reason="cancelled")
+            message_id = f"inspect-{uuid4().hex}"
+            for offset in range(0, len(markdown), 8192):
+                if turn.cancel_requested or self.disconnected:
+                    return PromptResponse(stop_reason="cancelled")
+                await self.client.session_update(
+                    session_id,
+                    AgentMessageChunk(
+                        content=TextContentBlock(type="text", text=markdown[offset : offset + 8192]),
+                        message_id=message_id,
+                    ),
+                )
+            return PromptResponse(
+                stop_reason="end_turn",
+                field_meta={PROFILE: {"ephemeral": True, "command": name, "data": data}},
+            )
+        except HarnessUiError as exc:
+            raise _app_error(exc) from exc
+        finally:
+            del self.turns[session_id]
+
+    async def publish_session_setup(self, session_id: str) -> None:
+        if self.disconnected or session_id not in self.sessions:
+            return
+        if self.slash_commands:
+            await self.client.session_update(
+                session_id, AvailableCommandsUpdate(available_commands=available_commands())
+            )
+        if (info := self._session_setup.pop(session_id, None)) is not None:
+            await self.client.session_update(session_id, info)
+            self.session_titles[session_id] = info.title
+
+    async def watch_session_info(self) -> None:
+        while not self.disconnected:
+            try:
+                async with self.app.summary_events() as subscription:
+                    async for event in subscription:
+                        if event.kind == "thread" and event.thread_id in self.session_titles:
+                            await self._refresh_session(event.thread_id)
+                        elif event.kind == "configuration":
+                            for session_id in tuple(self.session_titles):
+                                await self._refresh_session(session_id)
+            except LivePresentationError:
+                # Summary hints can be coalesced; refresh directly after a gap.
+                for session_id in tuple(self.session_titles):
+                    await self._refresh_session(session_id)
+            else:
+                break
+
+    async def _session_snapshot(self, session_id: str):
+        return (await self.app.get_thread(session_id)).thread, await self._options(session_id)
+
+    async def _refresh_session(self, session_id: str) -> None:
+        async with self._session_updates:
+            if self.disconnected:
+                return
+            try:
+                thread, options = await _finish_read_on_cancel(self._session_snapshot(session_id))
+                missing_or_changed = (
+                    session_id not in self.session_titles or self.session_titles[session_id] != thread.title
+                )
+                if missing_or_changed:
+                    await self.client.session_update(
+                        session_id,
+                        SessionInfoUpdate(
+                            title=thread.title,
+                            updated_at=thread.updated_at.isoformat(),
+                        ),
+                    )
+                    self.session_titles[session_id] = thread.title
+                if self.session_options.get(session_id) != options:
+                    await self.client.session_update(session_id, ConfigOptionUpdate(config_options=[*options]))
+                    self.session_options[session_id] = options
+            except HarnessUiError:
+                # A Thread may cease to exist while a summary hint is queued.
+                return
+
     def _permission_handler(self, turn: _Turn):
         async def handle(ctx: RunContext[AgentContext], requests: DeferredToolRequests) -> DeferredToolResults:
             approvals = {}
@@ -355,7 +591,7 @@ class AcpAgent:
                     break
                 answer: asyncio.Future[ToolApproved | ToolDenied] = asyncio.get_running_loop().create_future()
                 turn.approvals.add(answer)
-                turn.notifications.put_nowait(_Approval(call, answer))
+                turn.notifications.put_nowait(_Approval(call, answer, requests.metadata.get(call.tool_call_id, {})))
                 try:
                     decision = await answer
                 except asyncio.CancelledError:
@@ -387,12 +623,9 @@ class AcpAgent:
         async def ask() -> ToolApproved | ToolDenied:
             if turn.cancel_requested:
                 return ToolDenied()
-            raw_input = call.args
-            with suppress(ValueError, TypeError, AssertionError):
-                raw_input = call.args_as_dict()
             response = await self.client.request_permission(
                 session_id,
-                ToolCallUpdate(tool_call_id=call.tool_call_id, title=call.tool_name, raw_input=raw_input),
+                tool.approval(metadata),
                 [
                     PermissionOption(option_id="allow-once", name="Allow once", kind="allow_once"),
                     PermissionOption(option_id="reject-once", name="Reject once", kind="reject_once"),
@@ -405,7 +638,19 @@ class AcpAgent:
 
         try:
             # Publish the start before the approval, even if the live event is still queued.
-            await self._start_tool_call(session_id, turn, call.tool_call_id, call.tool_name)
+            tool = await self._tool(session_id, turn, call.tool_call_id, call.tool_name)
+            tool.argument(_call_args(call))
+            metadata: dict[str, Any] = {}
+            if isinstance(review := request.metadata.get("a13n.harness.tool-review"), dict):
+                metadata["toolReview"], _ = json_preview(
+                    {key: review[key] for key in ("risk", "reason") if key in review}
+                )
+            if (presentation := request.metadata.get(APPROVAL_PRESENTATION_KEY)) is not None:
+                with suppress(ValidationError):
+                    view = ApprovalPresentation.model_validate(presentation)
+                    tool.tool_id = view.tool_id or tool.tool_id
+                    metadata["approvalPresentation"] = view.model_dump(mode="json", exclude_none=True)
+            await self._send_tool(session_id, tool)
             if turn.cancel_requested:
                 return
             pending = asyncio.create_task(ask())
@@ -461,40 +706,17 @@ class AcpAgent:
         if cancelled:
             raise asyncio.CancelledError
 
+    def _inspection(self, session_id: str) -> AcpInspection:
+        return AcpInspection(
+            self.app,
+            session_id,
+            servers=self.sessions[session_id],
+            omitted_servers=self.omitted_servers[session_id],
+            tool_exclusions=self.tool_exclusions.get(session_id),
+        )
+
     async def _inventory(self, session_id: str) -> dict[str, Any]:
-        source = await self.app.current_configuration()
-        inspection = await self.app.inspect_thread_configuration(session_id)
-        config = inspection.next_run.configuration
-        models = []
-        if source is not None:
-            for model_id, model in source.models.items():
-                thinking = describe_thinking(model.route, model.settings)
-                models.append(
-                    {
-                        "id": model_id,
-                        "name": model.name,
-                        "defaultEffort": thinking.default_summary,
-                        "efforts": [
-                            {"id": option.command, "name": option.label}
-                            for option in thinking.options
-                            if option.disabled_reason is None
-                        ],
-                    }
-                )
-        skills = await self.app.skill_catalog(thread_id=session_id) if inspection.next_model_id is not None else None
-        return {
-            "defaultModel": inspection.next_model_id,
-            "models": models,
-            "skills": [{"name": item.name, "description": item.description} for item in skills.items] if skills else [],
-            "mcpServers": [{"name": name, "source": "configuration"} for name in config.mcp_server_ids]
-            + [{"name": entry.name, "source": "session"} for entry in self.sessions[session_id]],
-            "omittedMcpServers": self.omitted_servers[session_id],
-            **(
-                {"omittedTools": [{"name": name, "reason": reason} for name, reason in sorted(hidden.items())]}
-                if (hidden := self.tool_exclusions.get(session_id)) is not None
-                else {}
-            ),
-        }
+        return await self._inspection(session_id).inventory()
 
     async def _options(self, session_id: str) -> list[SessionConfigOptionSelect]:
         source = await self.app.current_configuration()
@@ -513,7 +735,8 @@ class AcpAgent:
             )
         ]
         if current is not None and (model := source.models.get(current)) is not None:
-            thinking = describe_thinking(model.route, model.settings)
+            controls = describe_model_controls(model.route, model.settings)
+            thinking = controls.thinking
             if thinking.status == "supported":
                 selected = override.thinking if override else None
                 if selected is None:
@@ -530,6 +753,23 @@ class AcpAgent:
                             for option in thinking.options
                             if option.disabled_reason is None
                         ],
+                    )
+                )
+            if controls.fast.supported:
+                fast = override.fast if override else None
+                speed = ("on" if fast else "off") if isinstance(fast, bool) else fast or controls.fast.state
+                speeds = {"default": "Model default", "off": "Off", "on": "Fast"}
+                if controls.fast.ultrafast_supported:
+                    speeds["ultrafast"] = "Ultrafast"
+                result.append(_select_option("fast", "Speed", speed, speeds))
+            if controls.reasoning_mode.supported:
+                mode = override.reasoning_mode if override else None
+                result.append(
+                    _select_option(
+                        "reasoning_mode",
+                        "Reasoning mode",
+                        mode or controls.reasoning_mode.state,
+                        {"default": "Model default", "standard": "Standard", "pro": "Pro"},
                     )
                 )
         return result
@@ -550,19 +790,34 @@ class AcpAgent:
         override = self.model_overrides.get(session_id) or RunModelOverrides(carry_forward=False)
         if config_id == "model":
             override = RunModelOverrides(model_id=None if value == "default" else value, carry_forward=False)
-        else:
-            # The option list above validates the selected thinking command.
+        elif config_id == "thought_level":
             thinking = {"default": None, "on": True, "off": False}.get(value, cast(ThinkingSelection, value))
-            override = RunModelOverrides(model_id=override.model_id, thinking=thinking, carry_forward=False)
+            override = override.model_copy(update={"thinking": thinking})
+        elif config_id == "fast":
+            fast = {"default": None, "on": True, "off": False}.get(value, cast(FastSelection, value))
+            override = override.model_copy(update={"fast": fast})
+        elif config_id == "reasoning_mode":
+            override = override.model_copy(
+                update={"reasoning_mode": None if value == "default" else cast(ReasoningMode, value)}
+            )
         self.model_overrides[session_id] = override
         self.tool_exclusions.pop(session_id, None)
-        return SetSessionConfigOptionResponse(config_options=[*await self._options(session_id)])
+        new_options = await self._options(session_id)
+        if self.session_options.get(session_id) != new_options:
+            self.session_options[session_id] = new_options
+            await self.client.session_update(session_id, ConfigOptionUpdate(config_options=[*new_options]))
+        return SetSessionConfigOptionResponse(config_options=[*new_options])
 
     async def ext_method(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
-        if method == "a13n/inventory":
+        if method in {"a13n/inventory", "a13n/inspect"}:
             session_id = _identifier(params.get("sessionId"))
             self._require_session(session_id)
-            return await self._inventory(session_id)
+            try:
+                if method == "a13n/inventory":
+                    return await self._inventory(session_id)
+                return await self._inspection(session_id).inspect(params)
+            except HarnessUiError as exc:
+                raise _app_error(exc) from exc
         if method != "a13n/steer":
             raise RequestError.method_not_found(f"_{method}")
         session_id = _identifier(params.get("sessionId"))
@@ -597,10 +852,13 @@ class AcpAgent:
                     for reader in (receive, notify):
                         if not reader.done():
                             reader.cancel()
+                notice = notify.result() if notify in ready else None
+                if isinstance(notice, _ToolRunning):
+                    await self._notify(session_id, turn, notice)
                 if receive in ready:
                     await self._update(session_id, receive.result())
-                if notify in ready:
-                    await self._notify(session_id, turn, notify.result())
+                if notice is not None and not isinstance(notice, _ToolRunning):
+                    await self._notify(session_id, turn, notice)
                 if done in ready:
                     break
                 if receive in ready:
@@ -619,9 +877,19 @@ class AcpAgent:
                     task.cancel()
             await asyncio.gather(done, receive, notify, return_exceptions=True)
 
-    async def _notify(self, session_id: str, turn: _Turn, update: AgentThoughtChunk | str | _Approval) -> None:
+    async def _notify(self, session_id: str, turn: _Turn, update: _TurnNotice) -> None:
         if isinstance(update, _Approval):
             await self._ask_approval(session_id, turn, update)
+        elif isinstance(update, _ToolRunning):
+            call = update.call
+            tool = await self._tool(session_id, turn, call.tool_call_id, call.tool_name)
+            if tool.status == "pending":
+                tool.tool_id = update.tool_id or tool.tool_id
+                tool.argument(_call_args(call))
+                if not tool.sent:
+                    await self._send_tool(session_id, tool)
+                tool.status = "in_progress"
+                await self._send_tool(session_id, tool)
         elif isinstance(update, str):
             await self.client.ext_notification(
                 "a13n/input_accepted", {"sessionId": session_id, "turnId": turn.turn_id, "inputId": update}
@@ -629,49 +897,277 @@ class AcpAgent:
         else:
             await self.client.session_update(session_id, update)
 
-    async def _start_tool_call(self, session_id: str, turn: _Turn, call_id: str, name: str) -> None:
-        if call_id not in turn.open_calls:
-            await self.client.session_update(
-                session_id, ToolCallStart(tool_call_id=call_id, title=name, status="in_progress")
+    async def _tool(self, session_id: str, turn: _Turn, call_id: str, name: str) -> AcpTool:
+        if (tool := turn.tools.get((session_id, call_id))) is None:
+            if turn.receipt is not None and session_id in self.session_directories and not turn.path_root_checked:
+                capture = await self.app.inspect_operation_configuration(turn.receipt.receipt_id)
+                if capture is not None:
+                    turn.path_root_checked = True
+                    if capture.environment_adapter == "a13n.native-project-root" and not capture.environment_bindings:
+                        turn.path_root = self.session_directories[session_id]
+            tool = turn.tools[session_id, call_id] = AcpTool(
+                call_id,
+                name,
+                turn.path_root if session_id in self.session_directories else None,
             )
-            turn.open_calls.add(call_id)
+        return tool
+
+    async def _send_tool(self, session_id: str, tool: AcpTool, *, metadata: dict[str, Any] | None = None) -> None:
+        if tool.sent:
+            await self.client.session_update(session_id, ToolCallProgress(**tool.fields(metadata=metadata)))
+        else:
+            await self.client.session_update(session_id, tool.start())
+            tool.sent = True
 
     async def _update(self, session_id: str, event: LiveEvent) -> None:
-        if event.run_kind != "root":
-            return
         turn = self.turns[session_id]
+        turn.cursor = LiveCursor(epoch=event.epoch, sequence=event.sequence)
         assert turn.receipt is not None
         if turn.run_id is None:
             turn.run_id = (await self.app.get_root_operation(turn.receipt.receipt_id)).run_id
+        if event.run_kind == "child":
+            await self._async_child_update(session_id, turn, event)
+            return
         if event.run_id != turn.run_id:
             return
+        payload = event.payload or {}
+        if event.event_type == "CUSTOM" and payload.get("name") == "a13n.display.reset":
+            raise RequestError.internal_error({"code": "live_display_reset"})
         if event.payload_omitted:
             raise RequestError.internal_error({"code": "live_payload_omitted"})
-        payload = event.payload or {}
+        await self._scoped_update(session_id, turn, event, payload)
+
+    async def _scoped_update(self, session_id: str, turn: _Turn, event: LiveEvent, payload: dict[str, Any]) -> None:
+        child_run = payload.get("subagentRunId")
+        if isinstance(child_run, str) and event.event_type == "SUBAGENT_STARTED":
+            parent_run = payload.get("parentSubagentRunId")
+            parent = turn.children.get(parent_run) if isinstance(parent_run, str) else None
+            if parent_run is not None and parent is None:
+                return
+            parent_session = parent.session_id if parent is not None else session_id
+            title = payload.get("name")
+            child = _AcpChild(
+                f"inline-{uuid4().hex}", parent_session, title if isinstance(title, str) else None, child_run
+            )
+            turn.children[child_run] = child
+            call_id = payload.get("parentToolCallId")
+            tool = turn.tools.get((parent_session, call_id)) if isinstance(call_id, str) else None
+            await self._announce_child(child, tool)
+            return
+        if isinstance(child_run, str):
+            if not self.client_supports_subagents or (child := turn.children.get(child_run)) is None or child.finished:
+                return
+            if event.event_type in {"SUBAGENT_FINISHED", "SUBAGENT_ERROR"}:
+                await self._finish_child(
+                    turn, child, "succeeded" if event.event_type == "SUBAGENT_FINISHED" else "failed"
+                )
+                return
+            session_id = child.session_id
+        await self._project_update(session_id, turn, event, payload)
+
+    async def _announce_child(self, child: _AcpChild, tool: AcpTool | None) -> None:
+        if self.client_supports_subagents:
+            await self.client.session_update(
+                child.parent_session_id,
+                SessionUpdateSubagentUpdate(
+                    session_id=child.session_id,
+                    title=child.title,
+                    state=StateUpdate1(),
+                    field_meta={
+                        PROFILE: {
+                            "childRunId": child.run_id,
+                            "childThreadId": child.thread_id,
+                            "subagentExecutionId": child.execution_id,
+                        }
+                    },
+                ),
+            )
+        if tool is not None:
+            tool.child_session_id = child.session_id
+            tool.subagent_execution_id = child.execution_id
+            tool.link_child = self.client_supports_subagents
+            await self._send_tool(child.parent_session_id, tool)
+
+    async def _finish_child(self, turn: _Turn, child: _AcpChild, outcome: str) -> None:
+        child.finished = True
+        for (session_id, _), tool in tuple(turn.tools.items()):
+            if session_id == child.session_id and tool.status in {"pending", "in_progress"}:
+                tool.finish(None, outcome="interrupted")
+                await self._send_tool(session_id, tool)
+        state = (
+            StateUpdate210()
+            if outcome == "succeeded"
+            else StateUpdate214()
+            if outcome == "cancelled"
+            else StateUpdate217()
+        )
+        await self.client.session_update(
+            child.parent_session_id,
+            SessionUpdateSubagentUpdate(
+                session_id=child.session_id,
+                state=state,
+                field_meta={
+                    PROFILE: {
+                        "outcome": outcome,
+                        "childRunId": child.run_id,
+                        "subagentExecutionId": child.execution_id,
+                    }
+                },
+            ),
+        )
+
+    async def _async_child_update(self, session_id: str, turn: _Turn, event: LiveEvent) -> None:
+        origin, execution_id = event.child_origin, event.execution_id
+        if origin is None or execution_id is None or event.root_thread_id != session_id:
+            return
+        child = turn.children.get(execution_id)
+        if child is None:
+            parent_run = origin.parent_run_id
+            parent = next((child for child in turn.children.values() if child.run_id == parent_run), None)
+            if parent_run != turn.run_id and parent is None:
+                return
+            parent_session = parent.session_id if parent is not None else session_id
+            tool = None
+            if origin.tool_call_id is not None and origin.tool_name is not None:
+                tool = await self._tool(parent_session, turn, origin.tool_call_id, origin.tool_name)
+            view = await _finish_read_on_cancel(
+                self.app.query_child_executions(
+                    parent_thread_id=event.parent_thread_id or session_id,
+                    execution_id=execution_id,
+                )
+            )
+            title = view.executions[0].subagent_name if view.executions else None
+            child = _AcpChild(
+                f"child-{execution_id}", parent_session, title, event.run_id, execution_id, event.thread_id
+            )
+            turn.children[execution_id] = child
+            await self._announce_child(child, tool)
+        if child.finished or not self.client_supports_subagents:
+            return
+        child.run_id = event.run_id
+        if event.payload_omitted or (
+            event.event_type == "CUSTOM" and (event.payload or {}).get("name") == "a13n.display.reset"
+        ):
+            await self._finish_child(turn, child, "observation_lost")
+            return
+        if event.event_type in {"RUN_FINISHED", "RUN_ERROR"}:
+            page = await _finish_read_on_cancel(
+                self.app.query_child_executions(
+                    parent_thread_id=event.parent_thread_id or session_id,
+                    execution_id=execution_id,
+                )
+            )
+            status = page.executions[0].persisted_status if page.executions else "lost"
+            if status != "running":
+                await self._finish_child(turn, child, status)
+            return
+        await self._scoped_update(child.session_id, turn, event, event.payload or {})
+
+    @staticmethod
+    def _has_live_children(turn: _Turn) -> bool:
+        return any(child.execution_id is not None and not child.finished for child in turn.children.values())
+
+    async def _watch_children(self, session_id: str, turn: _Turn, after: LiveCursor) -> None:
+        try:
+            async with self.app.live_events(root_thread_id=session_id, after=after) as events:
+                async for event in events:
+                    if event.run_kind == "child":
+                        await self._async_child_update(session_id, turn, event)
+                    if not self._has_live_children(turn):
+                        return
+        except LivePresentationError:
+            # A child is an independent operation. Surface the loss without
+            # reporting successful completion or cancelling the child's Run.
+            for child in turn.children.values():
+                if child.execution_id is not None and not child.finished:
+                    await self._finish_child(turn, child, "observation_lost")
+        except (ConnectionError, HarnessUiError, RequestError):
+            return
+
+    async def _project_update(self, session_id: str, turn: _Turn, event: LiveEvent, payload: dict[str, Any]) -> None:
         for change in event.item.changes if event.item is not None else ():
             if isinstance(change, ItemCreation):
                 item = change.item
-                if item.kind != "tool_call" or event.event_type != "TOOL_CALL_START":
+                if item.kind != "tool_call":
                     continue
                 call_id, name = item.content.get("toolCallId"), item.content.get("toolCallName")
-                if isinstance(call_id, str) and isinstance(name, str) and item.id not in turn.tool_calls:
-                    turn.tool_calls[item.id] = call_id
-                    await self._start_tool_call(session_id, turn, call_id, name)
-            elif (state := change.fields.get("state")) in {"completed", "failed", "interrupted"}:
-                if (call_id := turn.tool_calls.pop(change.id, None)) is not None:
-                    turn.open_calls.discard(call_id)
-                    status = "completed" if state == "completed" else "failed"
-                    await self.client.session_update(session_id, ToolCallProgress(tool_call_id=call_id, status=status))
+                if not isinstance(call_id, str) or not isinstance(name, str):
+                    continue
+                tool = await self._tool(session_id, turn, call_id, name)
+                tool.display_id = item.id
+                tool.started_at = item.started_at
+                turn.tool_items[item.id] = tool
+                await self._apply_tool_patch(session_id, tool, item.content, item.state, item.ended_at)
+            elif (tool := turn.tool_items.get(change.id)) is not None:
+                await self._apply_tool_patch(
+                    session_id,
+                    tool,
+                    change.set,
+                    change.fields.get("state"),
+                    change.fields.get("ended_at"),
+                )
+        # Detached child publications carry raw observations without ItemPatch.
+        if event.item is None and isinstance(call_id := payload.get("toolCallId"), str):
+            if (tool := turn.tools.get((session_id, call_id))) is not None and tool.status in {
+                "pending",
+                "in_progress",
+            }:
+                if event.event_type == "TOOL_CALL_ARGS" and isinstance(delta := payload.get("delta"), str):
+                    tool.append_argument(delta)
+                elif event.event_type == "TOOL_CALL_END":
+                    tool.complete_arguments()
+                    await self._send_tool(session_id, tool)
+                elif event.event_type == "TOOL_CALL_RESULT":
+                    meta = payload.get("metadata")
+                    failed = isinstance(meta, dict) and meta.get(SYSTEM_FAILURE_METADATA_KEY) is True
+                    tool.finish(payload.get("content"), outcome="failed" if failed else "success")
+                    await self._send_tool(session_id, tool)
         if event.event_type == "CUSTOM":
+            if self.profile_events and event.app_card is not None:
+                card, _ = json_preview(event.app_card.model_dump(mode="json"), limit=16 * 1024)
+                if isinstance(card, dict):
+                    await self._event(session_id, turn, "app_card", card)
             await self._custom_update(session_id, turn, payload)
+        elif event.event_type == "TOOL_CALL_START" and isinstance(call_id := payload.get("toolCallId"), str):
+            name = payload.get("toolCallName")
+            if isinstance(name, str) and (session_id, call_id) not in turn.tools:
+                await self._send_tool(session_id, await self._tool(session_id, turn, call_id, name))
         elif event.event_type == "TEXT_MESSAGE_CONTENT" and isinstance(delta := payload.get("delta"), str):
+            message_id = payload.get("messageId")
             await self.client.session_update(
                 session_id,
                 AgentMessageChunk(
                     content=TextContentBlock(type="text", text=delta),
-                    field_meta={PROFILE: {"messageId": payload.get("messageId")}},
+                    message_id=message_id if isinstance(message_id, str) else None,
+                    field_meta={PROFILE: {"messageId": message_id}},
                 ),
             )
+
+    async def _apply_tool_patch(
+        self,
+        session_id: str,
+        tool: AcpTool,
+        content: dict[str, Any],
+        state: str | None,
+        ended_at: datetime | None,
+    ) -> None:
+        if "arguments" in content and content.get("arguments_complete") is True:
+            tool.argument(content["arguments"])
+        if isinstance(edit := content.get("applied_edit"), dict):
+            tool.applied_edit(edit)
+        tool.truncated |= content.get("truncated") is True
+        if state in {"completed", "failed", "interrupted"}:
+            outcome = content.get("outcome")
+            if outcome not in {"success", "failed", "denied", "interrupted", "retried"}:
+                outcome = "success" if state == "completed" else state
+            tool.finish(
+                content.get("value", content.get("result_parts", content.get("result"))),
+                outcome=outcome,
+                ended_at=ended_at,
+            )
+        elif tool.sent and not ("applied_edit" in content or content.get("arguments_complete") is True):
+            return
+        await self._send_tool(session_id, tool)
 
     async def _custom_update(self, session_id: str, turn: _Turn, payload: dict[str, Any]) -> None:
         assembled = turn.custom_events.accept(payload)
@@ -679,7 +1175,51 @@ class AcpAgent:
             return
         name = assembled.get("name")
         value = assembled.get("value")
+        if session_id in self.sessions and isinstance(value, dict):
+            if name == "a13n.acp.usage":
+                used, size = value.get("used"), value.get("size")
+                if type(used) is int and type(size) is int and used >= 0 and size > 0:
+                    turn.peer_context = ContextUsageView(
+                        thread_id=session_id, latest_request_tokens=used, context_window=size
+                    )
+                    usage = usage_data(await self.app.thread_usage(thread_id=session_id))
+                    await self._publish_usage(session_id, turn, turn.peer_context, usage, None)
+                return
+            if name == "a13n.acp.compaction" and value.get("status") in {"in_progress", "completed"}:
+                turn.peer_context = None
+                turn.reported_usage = None
+                if self.profile_events:
+                    await self._event(session_id, turn, "context_invalidated", {"reason": "compaction"})
+                return
         event = value.get("event") if isinstance(value, dict) else None
+        if name == "a13n.text_citations" and (citations := citation_data(event)) is not None:
+            # A citation patch can follow the last text delta. Use the same
+            # native message identity without repeating text already sent.
+            if self.profile_events:
+                await self.client.session_update(
+                    session_id,
+                    AgentMessageChunk(
+                        content=TextContentBlock(type="text", text=""),
+                        message_id=citations["messageId"],
+                        field_meta={PROFILE: citations},
+                    ),
+                )
+                await self._event(session_id, turn, "citations", citations)
+            return
+        if name in {"a13n.pydantic_ai.function_tool_result", "a13n.pydantic_ai.output_tool_result"} and isinstance(
+            event, dict
+        ):
+            part = event.get("part")
+            if isinstance(part, dict) and isinstance(call_id := part.get("tool_call_id"), str):
+                tool = turn.tools.get((session_id, call_id))
+                if tool is not None and tool.status in {"pending", "in_progress"}:
+                    outcome = part.get("outcome")
+                    if part.get("part_kind") == "retry-prompt":
+                        outcome = "retried"
+                    if outcome in {"failed", "denied", "interrupted", "retried"}:
+                        tool.finish(part.get("content"), outcome=outcome)
+                        await self._send_tool(session_id, tool)
+            return
         if name == "a13n.context.compaction_summary" and isinstance(event, dict):
             if not self.client_supports_compaction:
                 return
@@ -699,10 +1239,52 @@ class AcpAgent:
         native = event.get("payload") if isinstance(event, dict) else None
         if not isinstance(native, dict):
             return
+        if (record := diagnostic(name, native)) is not None:
+            kind, data = record
+            if self.client_supports_notices and (update := notice(kind, data)) is not None:
+                await self.client.session_update(session_id, update)
+            if self.profile_events:
+                await self._event(session_id, turn, kind, data)
+        if name in {"a13n.harness.context", "a13n.harness.state"} and any(
+            child.session_id == session_id for child in turn.children.values()
+        ):
+            return
+        if name == "a13n.harness.tool_progress":
+            with suppress(ValidationError):
+                progress = ToolProgressPayload.model_validate(native)
+                if (tool := turn.tools.get((session_id, progress.tool_call_id))) is not None and tool.status in {
+                    "pending",
+                    "in_progress",
+                }:
+                    tool.status = "in_progress"
+                    public, _ = json_preview(progress.model_dump(mode="json", exclude_none=True), limit=4096)
+                    await self._send_tool(
+                        session_id, tool, metadata={"progress": public} if public is not None else None
+                    )
+            return
+        if name == "a13n.harness.tool.filesystem.changed":
+            call_id = native.get("tool_call_id")
+            if isinstance(call_id, str) and (tool := turn.tools.get((session_id, call_id))) is not None:
+                with suppress(ValidationError):
+                    changes = FilesystemChangedValue.model_validate(native.get("value"))
+                    for change in changes.changes:
+                        tool.add_location(change.path)
+                        tool.add_location(change.destination)
+                    await self._send_tool(session_id, tool)
+            return
         if name == "a13n.harness.context":
+            event_type = native.get("type")
+            if event_type in {"compaction_started", "compaction_completed"}:
+                turn.usage.invalidate_context()
+                turn.reported_usage = None
+                if self.profile_events:
+                    await self._event(session_id, turn, "context_invalidated", {"reason": "compaction"})
+            if event_type == "environment_changed":
+                turn.path_root = None
+                for tool in turn.tools.values():
+                    tool.cwd = None
             if not self.client_supports_compaction:
                 return
-            event_type = native.get("type")
             operation_id = native.get("operation_id")
             if isinstance(operation_id, str) and operation_id:
                 if event_type == "compaction_started":
@@ -740,22 +1322,75 @@ class AcpAgent:
             )
             await self.client.session_update(session_id, AgentPlanUpdate(entries=list(turn.plan.values())))
         elif native.get("type") == "usage_report" and name == "a13n.harness.usage":
-            usage = UsageReportPayload.model_validate(native)
-            context = await self.app.context_usage(session_id)
-            report = usage.model_dump(mode="json")
-            if context.context_window is not None and context.latest_request_tokens is not None:
-                await self.client.session_update(
-                    session_id,
-                    UsageUpdate(
-                        used=context.latest_request_tokens,
-                        size=context.context_window,
-                        field_meta={PROFILE: {"usageReport": report}},
-                    ),
-                )
-            else:
-                await self.client.ext_notification(
-                    "a13n/usage_report", {"sessionId": session_id, "version": 1, "usageReport": report}
-                )
+            if session_id in self.sessions:
+                await self._usage_report(session_id, turn, UsageReportPayload.model_validate(native))
+
+    async def _event(self, session_id: str, turn: _Turn, kind: str, data: dict[str, Any]) -> None:
+        await self.client.ext_notification(
+            "a13n/event",
+            {
+                "version": PROFILE_VERSION,
+                "sessionId": session_id,
+                "runId": turn.run_id,
+                "event": kind,
+                "data": data,
+            },
+        )
+
+    async def _turn_context(self, session_id: str, turn: _Turn) -> ContextUsageView:
+        if turn.peer_context is not None:
+            return turn.peer_context
+        context = await self.app.context_usage(session_id)
+        if not turn.usage.accepts_context(context):
+            return ContextUsageView(
+                thread_id=session_id, model_id=context.model_id, thinking_summary=context.thinking_summary
+            )
+        return context
+
+    async def _usage_report(self, session_id: str, turn: _Turn, report: UsageReportPayload) -> None:
+        turn.usage.observe(report, turn.run_id)
+        context = await self._turn_context(session_id, turn)
+        rich = self.profile_events or self.profile_breakdown
+        report_view = report_data(report, breakdown=self.profile_breakdown) if rich else None
+        # Changes are persisted before their report. Read cumulative totals once
+        # per report, at the final chunk, without summing overlapping chunks.
+        usage = None
+        if report.chunk_index + 1 == report.chunk_count:
+            usage = usage_data(await self.app.thread_usage(thread_id=session_id))
+        await self._publish_usage(session_id, turn, context, usage, report_view)
+
+    async def _publish_usage(
+        self,
+        session_id: str,
+        turn: _Turn,
+        context: ContextUsageView,
+        usage: dict[str, Any] | None,
+        report_view: dict[str, Any] | None,
+    ) -> None:
+        amount = usage["combined"]["modelCostUsd"] if usage is not None else None
+        meta = {"context": context_data(context, breakdown=self.profile_breakdown)}
+        if usage is not None:
+            meta["usage"] = usage
+        if report_view is not None:
+            meta["usageReport"] = report_view
+        used, size = context.latest_request_tokens, context.context_window
+        if (
+            used is not None
+            and size is not None
+            and usage is not None
+            and (report_view is not None or turn.reported_usage != (used, size, amount))
+        ):
+            number = float(amount) if amount is not None else None
+            cost = Cost(amount=number, currency="USD") if number is not None and isfinite(number) else None
+            await self.client.session_update(
+                session_id, UsageUpdate(used=used, size=size, cost=cost, field_meta={PROFILE: meta})
+            )
+            turn.usage.reported_context = context.record_id
+            turn.reported_usage = used, size, amount
+        elif report_view is not None:
+            await self.client.ext_notification(
+                "a13n/usage_report", {"sessionId": session_id, "version": PROFILE_VERSION, **meta}
+            )
 
 
 class _TurnCapability(AbstractCapability[AgentContext]):
@@ -768,7 +1403,7 @@ class _TurnCapability(AbstractCapability[AgentContext]):
 
     def __init__(
         self,
-        notifications: asyncio.Queue[AgentThoughtChunk | str | _Approval],
+        notifications: asyncio.Queue[_TurnNotice],
         *,
         snapshot: Callable[[dict[str, str]], None],
     ) -> None:
@@ -781,6 +1416,25 @@ class _TurnCapability(AbstractCapability[AgentContext]):
         self.snapshot(dict(ctx.deps.unattended_tool_exclusions))
         return request_context
 
+    async def before_tool_execute(
+        self,
+        ctx: RunContext[AgentContext],
+        *,
+        call: ToolCallPart,
+        tool_def: ToolDefinition,
+        args: ValidatedToolArgs,
+    ) -> ValidatedToolArgs:
+        raw = (tool_def.metadata or {}).get(HARNESS_TOOL_METADATA_KEY)
+        tool_id = (
+            raw.tool_id
+            if isinstance(raw, HarnessToolMetadata)
+            else raw.get("tool_id")
+            if isinstance(raw, dict)
+            else None
+        )
+        self.notifications.put_nowait(_ToolRunning(call, tool_id if isinstance(tool_id, str) else None))
+        return args
+
     async def on_event(self, ctx: RunContext[AgentContext], *, event: AgentStreamEvent) -> None:
         # The SDK requires an async hook. This producer never awaits I/O.
         if not isinstance(event, PartEndEvent) or not isinstance(event.part, ThinkingPart) or not event.part.content:
@@ -790,8 +1444,26 @@ class _TurnCapability(AbstractCapability[AgentContext]):
             model = model.wrapped
         if isinstance(model, (CodexRequestModel, OpenAIResponsesModel)):
             self.notifications.put_nowait(
-                AgentThoughtChunk(content=TextContentBlock(type="text", text=event.part.content))
+                AgentThoughtChunk(
+                    content=TextContentBlock(type="text", text=event.part.content),
+                    message_id=f"thought-{uuid4().hex}",
+                )
             )
+
+
+def _select_option(id: str, name: str, current: str, choices: dict[str, str]) -> SessionConfigOptionSelect:
+    return SessionConfigOptionSelect(
+        id=id,
+        name=name,
+        current_value=current if current in choices else "default",
+        options=[SessionConfigSelectOption(value=value, name=label) for value, label in choices.items()],
+    )
+
+
+def _call_args(call: ToolCallPart) -> Any:
+    with suppress(ValueError, TypeError, AssertionError):
+        return call.args_as_dict()
+    return call.args
 
 
 def _cwd(value: str) -> Path:

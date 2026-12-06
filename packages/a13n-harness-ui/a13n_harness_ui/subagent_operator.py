@@ -111,7 +111,7 @@ from a13n_harness_ui.errors import (
     StoreError,
 )
 from a13n_harness_ui.external_context import ExternalContext
-from a13n_harness_ui.live import HarnessUiLiveHub, HarnessUiSummaryHub
+from a13n_harness_ui.live import ChildLiveOrigin, HarnessUiLiveHub, HarnessUiSummaryHub
 from a13n_harness_ui.mcp_apps.models import AppReference
 from a13n_harness_ui.mcp_apps.snapshots import METADATA_KEY, AppSnapshots
 from a13n_harness_ui.model_runtime import SubscriptionSource
@@ -276,6 +276,7 @@ class _PreparedSegment:
     external_context: ExternalContext
     agent_instance_id: str
     display: CompactChildDisplay
+    tool_call: SubagentToolCallContext | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -496,7 +497,6 @@ class HarnessUiSubagentOperator(SubagentOperator):
         *,
         tool_call: SubagentToolCallContext | None = None,
     ) -> AsyncExecutionView:
-        del tool_call
         scope = await self._require_parent(plan.parent)
         parent_root = scope.composition.require_native_root()
         edge = _require_edge(parent_root, request.subagent_name)
@@ -527,6 +527,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
                 input=plan.context.input,
                 identity_policy=plan.child.declaration.identity,
                 usage_limits=plan.usage_limits,
+                tool_call=tool_call,
             )
 
     @asynccontextmanager
@@ -556,6 +557,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
         input: RunInputValue,
         identity_policy: SubagentIdentityPolicy,
         usage_limits: UsageLimits | None,
+        tool_call: SubagentToolCallContext | None = None,
     ) -> AsyncExecutionView:
         reconstructed = await self._reconstruct_child(composition)
         initial = await self._store.objects.publish_model(
@@ -617,6 +619,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
             external_context=external_context,
             agent_instance_id=agent_instance_id,
             display=CompactChildDisplay(),
+            tool_call=tool_call,
         )
         try:
             await self._start_segment(prepared)
@@ -1122,7 +1125,6 @@ class HarnessUiSubagentOperator(SubagentOperator):
         *,
         tool_call: SubagentToolCallContext | None = None,
     ) -> AsyncExecutionView:
-        del tool_call
         scope = await self._require_parent(plan.parent)
         previous = await self._require_execution(scope, request.execution_id)
         subagent_name = (await self._execution_identity(previous)).name
@@ -1141,6 +1143,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
             input=plan.context.input,
             identity=identity,
             usage_limits=plan.usage_limits,
+            tool_call=tool_call,
         )
 
     async def _restore_completion_continuation(self, thread_id: str) -> _CompletionContinuation | None:
@@ -1260,6 +1263,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
         usage_limits: UsageLimits | None,
         before_accept: Callable[[], None] | None = None,
         automatic_completion: ChildCompletionGuard | None = None,
+        tool_call: SubagentToolCallContext | None = None,
     ) -> AsyncExecutionView:
         async with self._admission(scope):
             subagent_name = (await self._execution_identity(previous)).name
@@ -1325,6 +1329,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
                 external_context=external_context,
                 agent_instance_id=agent_instance_id,
                 display=checkpoint.display,
+                tool_call=tool_call,
             )
             try:
                 await self._start_segment(prepared)
@@ -1600,6 +1605,9 @@ class HarnessUiSubagentOperator(SubagentOperator):
                     self._completion_continuations[prepared.state.thread_id] = previous
                 done.set()
                 raise
+        # Publish admission before returning to the parent tool. Child model
+        # output can start after the parent turn has already completed.
+        await self._publish_live(prepared, (CustomEvent(name="a13n.harness-ui.child_admitted", value={}),))
 
     async def _run_segment(self, prepared: _PreparedSegment, active: _ActiveSegment) -> None:
         with self._observation.operation(
@@ -1686,6 +1694,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
                         external_context=external_context,
                         agent_instance_id=current.agent_instance_id,
                         display=display,
+                        tool_call=current.tool_call,
                     )
                     continue
                 record_output(result.output, status=result.status)
@@ -1743,18 +1752,23 @@ class HarnessUiSubagentOperator(SubagentOperator):
                         type(checkpoint_error).__name__,
                     )
                 if isinstance(exc, get_cancelled_exc_class()):
-                    await self._lose_after_acceptance(
+                    if await self._lose_after_acceptance(
                         current.head.execution_id,
                         expected_checkpoint=active.checkpoint,
                         checkpoint=checkpoint,
-                    )
+                    ):
+                        failure = SafeFailure(code="subagent_execution_lost", message="The child execution was lost.")
+                    else:
+                        failure = None
                 else:
-                    await self._fail_after_acceptance(
+                    failure = await self._fail_after_acceptance(
                         current.head.execution_id,
                         exc,
                         expected_checkpoint=active.checkpoint,
                         checkpoint=checkpoint,
                     )
+                if failure is not None:
+                    await self._publish_live(current, (_child_run_error(current.head, current.stream.run_id, failure),))
         finally:
             with CancelScope(shield=True):
                 try:
@@ -2001,7 +2015,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
                     exc,
                     expected_checkpoint=expected,
                 )
-                return (_terminal_persistence_error(head, result.run_id, failure),)
+                return (_child_run_error(head, result.run_id, failure),)
             return terminal_events
 
         if result.status == "failed":
@@ -2210,7 +2224,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
         *,
         expected_checkpoint: ObjectRef | None,
         checkpoint: ObjectRef | None = None,
-    ) -> None:
+    ) -> SafeFailure | None:
         failure = _safe_failure(exc, fallback_code="subagent_execution_failed")
         try:
             await self._store.child_executions.finish(
@@ -2221,8 +2235,9 @@ class HarnessUiSubagentOperator(SubagentOperator):
                 failure=failure,
             )
         except StoreError:
-            return
+            return None
         await self._publish_summary_by_execution(execution_id)
+        return failure
 
     async def _lose_after_acceptance(
         self,
@@ -2230,7 +2245,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
         *,
         expected_checkpoint: ObjectRef | None,
         checkpoint: ObjectRef | None = None,
-    ) -> None:
+    ) -> bool:
         try:
             await self._store.child_executions.finish(
                 execution_id=execution_id,
@@ -2239,8 +2254,9 @@ class HarnessUiSubagentOperator(SubagentOperator):
                 checkpoint=checkpoint,
             )
         except StoreError:
-            return
+            return False
         await self._publish_summary_by_execution(execution_id)
+        return True
 
     async def _publish_summary_by_execution(self, execution_id: str) -> None:
         head = await self._store.child_executions.get(execution_id)
@@ -2278,6 +2294,11 @@ class HarnessUiSubagentOperator(SubagentOperator):
                 thread_id=prepared.stream.thread_id,
                 run_id=prepared.stream.run_id,
                 execution_id=prepared.head.execution_id,
+                child_origin=ChildLiveOrigin(
+                    parent_run_id=prepared.scope.run_id,
+                    tool_call_id=prepared.tool_call.tool_call_id if prepared.tool_call else None,
+                    tool_name=prepared.tool_call.tool_name if prepared.tool_call else None,
+                ),
                 events=events,
             )
         except Exception:
@@ -2860,7 +2881,7 @@ def _redact_text(value: str) -> str:
     )
 
 
-def _terminal_persistence_error(
+def _child_run_error(
     head: ChildExecutionHead,
     run_id: str,
     failure: SafeFailure,

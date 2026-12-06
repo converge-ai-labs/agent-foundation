@@ -14,6 +14,7 @@ from typing import IO, SupportsIndex, cast
 
 from acp import Agent
 from acp.agent import AgentSideConnection
+from acp.connection import StreamDirection, StreamEvent
 
 from a13n_harness_ui.acp_server import AcpAgent
 from a13n_harness_ui.app import HarnessUiApp
@@ -203,6 +204,37 @@ async def _stdio_with_disconnect(
             yield reader, writer, lambda: reader.wait_disconnected(sys.stdin.fileno())
 
 
+class _SessionSetupObserver:
+    """Publish initial updates only after the SDK has written a successful response."""
+
+    def __init__(self, agent: AcpAgent) -> None:
+        self.agent = agent
+        self.pending: dict[int | str | None, str | None] = {}
+
+    def __call__(self, event: StreamEvent) -> Coroutine[object, object, None] | None:
+        frame = event.message
+        if "id" not in frame or not isinstance(frame["id"], (int, str, type(None))):
+            return None
+        request_id = frame["id"]
+        if event.direction is StreamDirection.INCOMING:
+            if frame.get("method") == "session/new":
+                self.pending[request_id] = None
+            elif frame.get("method") == "session/resume" and isinstance(params := frame.get("params"), dict):
+                if isinstance(session_id := params.get("sessionId"), str):
+                    self.pending[request_id] = session_id
+            return None
+        if "method" in frame or request_id not in self.pending:
+            return None
+        session_id = self.pending.pop(request_id)
+        if not isinstance(result := frame.get("result"), dict):
+            return None
+        if session_id is None:
+            session_id = result.get("sessionId")
+        if isinstance(session_id, str):
+            return self.agent.publish_session_setup(session_id)
+        return None
+
+
 async def serve(app_factory: AbstractAsyncContextManager[HarnessUiApp], *, unattended: bool = False) -> None:
     """Keep even subprocess and extension diagnostics away from the protocol descriptor."""
     sys.stdout.flush()
@@ -216,14 +248,24 @@ async def serve(app_factory: AbstractAsyncContextManager[HarnessUiApp], *, unatt
                         async with app_factory as app:
                             agent = AcpAgent(app, unattended=unattended)
                             # Own the listen/close boundary without changing SDK routing.
-                            connection = AgentSideConnection(cast(Agent, agent), writer, reader, listening=False)
+                            connection = AgentSideConnection(
+                                cast(Agent, agent),
+                                writer,
+                                reader,
+                                listening=False,
+                                observers=[_SessionSetupObserver(agent)],
+                            )
+                            session_info = asyncio.create_task(agent.watch_session_info())
                             try:
                                 await _listen(connection, wait_disconnected())
                             finally:
                                 agent.disconnect()
+                                session_info.cancel()
                                 if not writer.is_closing():
                                     writer.transport.abort()
-                                # Exit the App context without waiting for SDK handlers.
+                                await asyncio.gather(session_info, return_exceptions=True)
+                                await agent.join_child_observers()
+                                # Handlers must release independently of App Run settlement.
                                 closing = asyncio.create_task(connection.close())
                     finally:
                         if closing is not None:

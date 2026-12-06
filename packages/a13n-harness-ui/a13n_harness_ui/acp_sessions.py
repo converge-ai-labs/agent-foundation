@@ -610,7 +610,11 @@ class AcpSessions:
                     capabilities = schema.ClientCapabilities(
                         fs=schema.FileSystemCapabilities(read_text_file=True, write_text_file=True),
                         terminal=True,
-                        session=schema.ClientSessionCapabilities(compaction=schema.CompactionCapabilities()),
+                        session=schema.ClientSessionCapabilities(
+                            compaction=schema.CompactionCapabilities(),
+                            notices=schema.NoticeCapabilities(),
+                        ),
+                        subagents=schema.SubagentCapabilities(),
                         elicitation=(
                             schema.ElicitationCapabilities(
                                 form=schema.ElicitationFormCapabilities(), url=schema.ElicitationUrlCapabilities()

@@ -202,7 +202,9 @@ async def _initialize(rpc: Rpc, *, unattended: bool, init_meta: dict[str, str] |
     result, frames = await rpc.response(1)
     assert not frames
     assert result["result"]["protocolVersion"] == 1
-    assert result["result"]["_meta"][PROFILE] == {"version": 1, "unattended": unattended}
+    profile = result["result"]["_meta"][PROFILE]
+    assert profile["version"] == 2 and profile["unattended"] is unattended
+    assert "inspect" in profile["features"]
     assert "resume" in result["result"]["agentCapabilities"]["sessionCapabilities"]
 
 
@@ -214,6 +216,7 @@ async def _in_process_agent(
     from typing import cast
 
     from a13n_harness_ui.acp_server import AcpAgent
+    from a13n_harness_ui.acp_stdio import _SessionSetupObserver
     from a13n_harness_ui.app import open_harness_ui_app
     from a13n_harness_ui.settings_loader import load_harness_ui_settings
     from acp import Agent
@@ -233,13 +236,22 @@ async def _in_process_agent(
                 source.settings, configuration_path=source.path, unattended=unattended
             ) as app:
                 agent = AcpAgent(app, unattended=unattended)
-                connection = AgentSideConnection(cast(Agent, agent), server_writer, server_reader, listening=False)
+                connection = AgentSideConnection(
+                    cast(Agent, agent),
+                    server_writer,
+                    server_reader,
+                    listening=False,
+                    observers=[_SessionSetupObserver(agent)],
+                )
+                info = asyncio.create_task(agent.watch_session_info())
                 try:
                     await connection.listen()
                 finally:
                     agent.disconnect()
                     server_writer.transport.abort()
-                    # Match stdio: App shutdown must not wait for SDK handlers.
+                    info.cancel()
+                    await asyncio.gather(info, return_exceptions=True)
+                    await agent.join_child_observers()
                     closing = asyncio.create_task(connection.close())
         finally:
             if closing is not None:

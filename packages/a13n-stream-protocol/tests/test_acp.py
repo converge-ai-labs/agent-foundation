@@ -43,6 +43,31 @@ def test_acp_projection_owns_tool_cards_and_ignores_hidden_echoes():
     assert stream.final_text == "answer"
 
 
+def test_acp_projects_sdk_usage_cost_notice_and_scoped_child_updates():
+    root_events, child_events = [], []
+    root = AcpRunStream("thread-test", "run-test", root_events.append)
+    child = AcpRunStream("thread-test", "run-test", child_events.append, child_session_id="peer-child")
+    root.update(schema.UsageUpdate(used=20, size=100, cost=schema.Cost(amount=0.125, currency="USD")))
+    root.update(schema.SessionUpdateNotice(severity="warning", title="Retrying", description="Attempt 2."))
+    root.update(
+        schema.SessionUpdateSubagentUpdate(session_id="peer-child", title="Research", state=schema.StateUpdate1())
+    )
+    root.update(schema.AgentMessageChunk(content=schema.TextContentBlock(text="root")))
+    child.update(schema.AgentMessageChunk(content=schema.TextContentBlock(text="child")))
+    root.finish()
+    child.finish()
+
+    observations = {event["name"]: event["value"] for event in root_events if event["type"] == "CUSTOM"}
+    assert observations == {
+        "a13n.acp.usage": {"used": 20, "size": 100, "cost": {"amount": 0.125, "currency": "USD"}},
+        "a13n.acp.notice": {"severity": "warning", "title": "Retrying", "description": "Attempt 2."},
+        "a13n.acp.subagent": {"sessionId": "peer-child", "title": "Research", "state": {"state": "running"}},
+    }
+    assert root.final_text == "root" and child.final_text == "child"
+    assert all(event["subagentRunId"] == "peer-child" for event in child_events)
+    assert not any(event["type"].startswith("RUN_") for event in child_events)
+
+
 @pytest.mark.parametrize("mark_first", [True, False])
 def test_acp_host_tool_marker_survives_either_order(mark_first):
     events = []

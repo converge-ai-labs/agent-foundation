@@ -35,7 +35,7 @@ pytestmark = pytest.mark.usefixtures("migrated_databases")
 
 
 @asynccontextmanager
-async def _posix_stdio_agent(path, tmp_path, monkeypatch, *, use_socket=False, init_meta=None):
+async def _posix_stdio_agent(path, tmp_path, monkeypatch, *, use_socket=False, init_meta=None, output_high_water=None):
     """Run production stdio over test-owned descriptors without touching the worker's stdio."""
     from a13n_harness_ui import acp_stdio
     from a13n_harness_ui.app import open_harness_ui_app
@@ -43,6 +43,16 @@ async def _posix_stdio_agent(path, tmp_path, monkeypatch, *, use_socket=False, i
 
     monkeypatch.setattr(codex, "SubscriptionCodexModel", lambda name, **kwargs: _model(name, workspace=tmp_path))
     monkeypatch.setattr(ToolPermissionsCapability, "review", review)
+    if output_high_water is not None:
+        original_stdio = acp_stdio._stdio
+
+        @asynccontextmanager
+        async def stdio(protocol):
+            async with original_stdio(protocol) as (reader, writer):
+                writer.transport.set_write_buffer_limits(high=output_high_water)
+                yield reader, writer
+
+        monkeypatch.setattr(acp_stdio, "_stdio", stdio)
     source = await load_harness_ui_settings(path, data_root=tmp_path / "data")
     loop = asyncio.get_running_loop()
     with ExitStack() as files:
@@ -185,6 +195,9 @@ async def test_large_initialize_and_input_burst_keep_connection(tmp_path, monkey
         await rpc.send("session/new", id=2, cwd=str(tmp_path), mcpServers=[])
         reply, _ = await rpc.response(2)
         session_id = reply["result"]["sessionId"]
+        for expected in ("available_commands_update", "session_info_update"):
+            frame = await rpc.receive()
+            assert frame["params"]["update"]["sessionUpdate"] == expected
         await rpc.send("_a13n/inventory", id=3, sessionId=session_id)
         await asyncio.wait_for(handler_waiting.wait(), 20)
         ids = set(range(4, 12))
@@ -341,12 +354,12 @@ async def test_run_progress_with_summary_backpressure(tmp_path, monkeypatch):
             checkpoint_emitted.set()
 
         async def thinking(messages, info):
-            yield {0: DeltaThinkingPart(content="public summary" + "x" * (256 * 1024), signature="private signature")}
+            yield {0: DeltaThinkingPart(content="public summary" + "x" * (40 * 1024), signature="private signature")}
             yield "final answer"
             model_finished.set()
 
         monkeypatch.setattr(RootCheckpointCapability, "_checkpoint", checkpoint)
-        async with _posix_stdio_agent(path, tmp_path, monkeypatch) as (rpc, _):
+        async with _posix_stdio_agent(path, tmp_path, monkeypatch, output_high_water=4096) as (rpc, _):
             monkeypatch.setattr(
                 codex,
                 "SubscriptionCodexModel",
@@ -391,7 +404,7 @@ async def checkpoint(self, ctx, state):
     report(b'checkpoint-emitted')
 
 async def thinking(messages, info):
-    yield {0: DeltaThinkingPart(content='public summary' + 'x' * (256 * 1024), signature='private signature')}
+    yield {0: DeltaThinkingPart(content='public summary' + 'x' * (40 * 1024), signature='private signature')}
     yield 'final answer'
     report(b'model-finished')
 
@@ -457,12 +470,14 @@ async def test_wrapped_model_transmits_only_the_public_summary(tmp_path, monkeyp
         )
         reply, frames = await rpc.response(3)
         assert reply["result"]["stopReason"] == "end_turn", reply
-        summaries = [
-            update["content"]["text"]
+        (summary,) = [
+            update
             for frame in frames
             if (update := frame.get("params", {}).get("update", {})).get("sessionUpdate") == "agent_thought_chunk"
         ]
-        assert summaries == ["public summary"]
+        assert summary["content"]["text"] == "public summary"
+        assert summary["messageId"]
+        assert "private signature" not in json.dumps(frames)
 
 
 @pytest.mark.anyio

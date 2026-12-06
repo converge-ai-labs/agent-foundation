@@ -174,11 +174,16 @@ def mcp(method, params=None, *, notification=False, expect_error=False, **meta):
     params = params or {}
     frame = {"method": method, "params": params}
     if MCP["type"] == "acp":
-        fields = dict(connectionId=MCP["connectionId"], **frame, _meta=meta)
+        fields = dict(serverId=MCP["serverId"], requestId=str(next(IDS)), **frame)
+        if method == "tools/call":
+            fields["sessionId"] = SESSION
+        if not notification and (tool_call_id := meta.pop("toolCallId", None)) is not None:
+            fields["toolCallId"] = tool_call_id
+        if meta:
+            fields["_meta"] = meta
         if notification:
-            send(method="mcp/message", params=fields)
-            return None
-        answer = callback("mcp/message", **fields)
+            return None  # No inner response is expected for initialized.
+        answer = result("mcp/message", **fields)
         return answer["error"] if expect_error else answer["result"]
     if not notification:
         frame["id"] = 7
@@ -294,7 +299,7 @@ for line in sys.stdin.buffer:
                 else [],
                 "_meta": {"steering": {"supported": True}}
                 if MODE == "standard-steer" or "standard-steer" in FLAGS
-                else {"dev.a13n.harness-ui": {"version": 1}}
+                else {"dev.a13n.harness-ui": {"version": 2}}
                 if STEERING and "no-steering" not in FLAGS
                 else {},
             },
@@ -333,9 +338,7 @@ for line in sys.stdin.buffer:
         if params.get("mcpServers"):
             (MCP,) = params["mcpServers"]
             MCP.setdefault("type", "stdio")
-            if MCP["type"] == "acp":
-                MCP.update(result("mcp/connect", serverId=MCP["serverId"]))
-            elif MCP["type"] == "stdio":
+            if MCP["type"] == "stdio":
                 TERMINAL = subprocess.Popen(
                     [MCP["command"], *MCP["args"]],
                     stdin=subprocess.PIPE,
@@ -348,7 +351,20 @@ for line in sys.stdin.buffer:
             if MODE != "ui":
                 assert set(catalog) == set(CATALOG)
             inactive_tool = "finish_silently" if "quiet-catalog" in FLAGS else "identify"
-            assert mcp("tools/call", {"name": inactive_tool}, expect_error=True)["data"]["code"] == "acp_run_inactive"
+            if MCP["type"] == "acp":
+                # An opening connection can list schemas, but has no admitted tool session.
+                denied = callback(
+                    "mcp/message",
+                    serverId=MCP["serverId"],
+                    requestId=str(next(IDS)),
+                    method="tools/call",
+                    params={"name": inactive_tool},
+                )
+                assert denied["error"]["data"]["code"] == "acp_mcp_session_invalid", denied
+            else:
+                assert (
+                    mcp("tools/call", {"name": inactive_tool}, expect_error=True)["data"]["code"] == "acp_run_inactive"
+                )
         if method == "session/new" and "unique-session" in sys.argv[2:]:
             SESSION = f"fixture-session-{os.getpid()}-{next(IDS)}"
         response = {"sessionId": SESSION} if method == "session/new" else {}

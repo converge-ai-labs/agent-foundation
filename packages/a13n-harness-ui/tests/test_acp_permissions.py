@@ -532,7 +532,7 @@ async def test_unattended_session_mcp_is_explicit_ephemeral_and_reported(tmp_pat
             id=2,
             cwd=str(tmp_path),
             mcpServers=entries,
-            _meta={PROFILE: {"version": 1, "unattendedSafeMcpServers": ["unknown"]}},
+            _meta={PROFILE: {"version": 2, "unattendedSafeMcpServers": ["unknown"]}},
         )
         reply, _ = await rpc.response(2)
         assert reply["error"]["code"] == -32602
@@ -541,7 +541,7 @@ async def test_unattended_session_mcp_is_explicit_ephemeral_and_reported(tmp_pat
             id=99,
             cwd=str(tmp_path),
             mcpServers=entries,
-            _meta={PROFILE: {"version": 1, "unattendedSafeMcpServers": ["opted", "opted"]}},
+            _meta={PROFILE: {"version": 2, "unattendedSafeMcpServers": ["opted", "opted"]}},
         )
         reply, _ = await rpc.response(99)
         assert reply["error"]["code"] == -32602
@@ -550,7 +550,7 @@ async def test_unattended_session_mcp_is_explicit_ephemeral_and_reported(tmp_pat
             id=3,
             cwd=str(tmp_path),
             mcpServers=entries,
-            _meta={PROFILE: {"version": 1, "unattendedSafeMcpServers": ["opted"]}},
+            _meta={PROFILE: {"version": 2, "unattendedSafeMcpServers": ["opted"]}},
         )
         reply, _ = await rpc.response(3)
         assert reply["result"]["_meta"][PROFILE]["omittedMcpServers"] == [
@@ -568,7 +568,7 @@ async def test_unattended_session_mcp_is_explicit_ephemeral_and_reported(tmp_pat
         assert reply.get("result", {}).get("stopReason") == "end_turn", reply
         assert reply["result"]["_meta"][PROFILE]["finalOutput"] == "MCP worked"
         updates = [frame["params"]["update"] for frame in frames if frame.get("method") == "session/update"]
-        call = next(update for update in updates if update.get("title") == "opt_echo")
+        call = next(update for update in updates if update.get("name") == "opt_echo")
         assert any(
             update.get("toolCallId") == call["toolCallId"] and update.get("status") == "completed" for update in updates
         )
@@ -587,6 +587,6 @@ async def test_unattended_session_mcp_is_explicit_ephemeral_and_reported(tmp_pat
         await rpc.send("session/prompt", id=3, sessionId=session_id, prompt=[{"type": "text", "text": "show tools"}])
         reply, frames = await rpc.response(3)
         assert reply.get("result", {}).get("stopReason") == "end_turn", reply
-        assert not any(frame.get("params", {}).get("update", {}).get("title") == "opt_echo" for frame in frames)
+        assert not any(frame.get("params", {}).get("update", {}).get("name") == "opt_echo" for frame in frames)
     assert not started.exists() and not skipped.exists()
     assert all(b"transient-token" not in file.read_bytes() for file in (tmp_path / "data").rglob("*") if file.is_file())

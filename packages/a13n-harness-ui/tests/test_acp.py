@@ -80,7 +80,9 @@ async def test_initialize_terminal_auth(capabilities, unattended, offered):
 
     agent = AcpAgent(cast(HarnessUiApp, None), unattended=unattended)
     response = await agent.initialize(1, ClientCapabilities.model_validate(capabilities))
-    assert response.field_meta == {PROFILE: {"version": 1, "unattended": unattended}}
+    profile = response.field_meta[PROFILE]
+    assert profile["version"] == 2 and profile["unattended"] is unattended
+    assert set(profile["features"]) >= {"inspect", "events", "slash_commands"}
     if offered:
         assert response.auth_methods is not None
         (method,) = response.auth_methods
@@ -283,7 +285,9 @@ async def test_unknown_usage_window_reports_in_extension_notification(tmp_path, 
         return context.model_copy(update={"context_window": None})
 
     monkeypatch.setattr(HarnessUiApp, "context_usage", context_usage)
-    async with _in_process_agent(path, tmp_path, monkeypatch) as rpc:
+    async with _in_process_agent(path, tmp_path, monkeypatch, initialize=False) as rpc:
+        await rpc.send("initialize", id=1, protocolVersion=1, clientCapabilities={"_meta": {PROFILE: {"events": True}}})
+        assert "result" in (await rpc.response(1))[0]
         await rpc.send("session/new", id=2, cwd=str(tmp_path), mcpServers=[])
         reply, _ = await rpc.response(2)
         session_id = reply["result"]["sessionId"]
@@ -297,7 +301,7 @@ async def test_unknown_usage_window_reports_in_extension_notification(tmp_path, 
         reports = [frame["params"] for frame in frames if frame.get("method") == "_a13n/usage_report"]
         assert reports
         for report in reports:
-            assert report["version"] == 1 and report["sessionId"] == session_id and report["usageReport"]["records"]
+            assert report["version"] == 2 and report["sessionId"] == session_id and report["usageReport"]["records"]
 
 
 @pytest.mark.anyio
@@ -310,7 +314,14 @@ async def test_new_prompt_acceptance_stream_and_resume(tmp_path, monkeypatch):
     (model_path.parent / "second.yaml").write_text(
         model_source.replace("model-codex", "model-second").replace("gpt-5.6-sol", "gpt-5.6-luna")
     )
-    async with _in_process_agent(path, tmp_path, monkeypatch) as rpc:
+    async with _in_process_agent(path, tmp_path, monkeypatch, initialize=False) as rpc:
+        await rpc.send(
+            "initialize",
+            id=1,
+            protocolVersion=1,
+            clientCapabilities={"_meta": {PROFILE: {"version": 2, "events": True}}},
+        )
+        assert "result" in (await rpc.response(1))[0]
         await rpc.send("session/new", id=2, cwd=str(tmp_path), mcpServers=[])
         reply, _ = await rpc.response(2)
         session_id = reply["result"]["sessionId"]
@@ -360,7 +371,11 @@ async def test_new_prompt_acceptance_stream_and_resume(tmp_path, monkeypatch):
         await rpc.send("session/resume", id=3, sessionId=session_id, cwd=str(tmp_path), mcpServers=[])
         reply, frames = await rpc.response(3)
         assert "result" in reply and not frames
-        assert {option["id"]: option["currentValue"] for option in reply["result"]["configOptions"]} == {
+        assert {
+            option["id"]: option["currentValue"]
+            for option in reply["result"]["configOptions"]
+            if option["id"] in {"model", "thought_level"}
+        } == {
             "model": "model-codex",
             "thought_level": "high",
         }

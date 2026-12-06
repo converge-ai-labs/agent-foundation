@@ -17,6 +17,7 @@ from a13n_harness.environment.models import EnvironmentError
 
 from .client import AcpEnvironmentClient, AcpRunBinding, ConfigOption
 from .mcp import AcpHostToolBridge, AcpHostToolScope
+from .profile import PROFILE, PROFILE_VERSION
 from .transport import AcpChannel, AcpError, AcpTransport, LocalStdioTransport, StreamChannel
 
 type McpServer = schema.HttpMcpServer | schema.SseMcpServer | schema.AcpMcpServer | schema.McpServerStdio
@@ -300,10 +301,12 @@ class AcpSessionRuntime:
         self.prompt_rejected_before_progress = False
         self._initial_instructions: tuple[str, ...] = ()
         metadata = initialization.field_meta or {}
-        profile = metadata.get("dev.a13n.harness-ui")
+        profile = metadata.get(PROFILE)
         steering = metadata.get("steering")
         self._session_steering = isinstance(steering, dict) and steering.get("supported") is True
-        self._a13n_steering = isinstance(profile, dict) and profile.get("version") == 1
+        self._a13n_steering = (
+            isinstance(profile, dict) and type(profile.get("version")) is int and profile["version"] == PROFILE_VERSION
+        )
         self._host_server: McpServer | None = None
 
     @classmethod
@@ -525,6 +528,8 @@ class AcpSessionRuntime:
         self.client.session_title = None
         self.client.context_window = None
         self.client.context_window_version = 0
+        self.client.reported_session_cost = None
+        self.client._child_sessions.clear()
         return True
 
     async def restore_options(self, values: dict[str, str | bool], *, strict: frozenset[str] = frozenset()) -> None:
@@ -649,7 +654,7 @@ class AcpSessionRuntime:
         self._initial_instructions = ()
         prompt_blocks = _separate_text_blocks([*blocks, *content])
         if self._a13n_steering:
-            metadata: dict[str, Any] = {"dev.a13n.harness-ui": {"version": 1, "turnId": self._turn}}
+            metadata: dict[str, Any] = {PROFILE: {"version": PROFILE_VERSION, "turnId": self._turn}}
         else:
             metadata = {}
         try:

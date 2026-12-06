@@ -58,20 +58,36 @@ Unattended mode hides tools that need external input or have an effective `ask` 
 
 ## Use the a13n profile
 
-The `initialize` response advertises `dev.a13n.harness-ui` (`version: 1`) under `_meta`. Standard ACP clients can ignore this namespace; profile-aware clients gain inventory discovery, usage reporting, strict steering, and unattended session MCP declarations:
+A standard ACP client can render tool progress, file diffs that map to the local workspace, session titles, available commands, and observed usage. Clients that support ACP notices, compaction, and subagents can request those features during `initialize`.
 
-| Message / method                          | Placement / direction                              | Fields and behavior                                                                                                                                                                      |
-| ----------------------------------------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `initialize`                              | Response `_meta["dev.a13n.harness-ui"]`            | Reports `version: 1` and whether the agent is `unattended`.                                                                                                                              |
-| `_a13n/inventory`                         | `sessionId`                                        | Lists models, reasoning options, Skills, selected MCP server names, and omitted entries with reasons. Tool omissions reflect the last prepared Run, when available.                      |
-| `session/set_config_option`               | Standard ACP request (between turns)               | Sets connection-local `model` and `thought_level` overrides without modifying saved defaults (cleared on resume).                                                                        |
-| `session/prompt`                          | Request `_meta["dev.a13n.harness-ui"]`             | Optional fresh `turnId` (enables `_a13n/steer`) and `inputIds` (one unique ID per content block).                                                                                        |
-| `_a13n/input_accepted`                    | Server notification                                | `{"sessionId", "turnId", "inputId"}` emitted when the input enters the primary model-request checkpoint.                                                                                 |
-| `_a13n/steer`                             | Request (`sessionId`, `turnId`, `inputId`, `text`) | Returns `{"delivery": "accepted" \| "not_delivered" \| "unknown"}`. `not_delivered` means that turn did not receive the input; on `unknown` or connection loss, do not replay the input. |
-| `session/update` and `_a13n/usage_report` | Server notifications                               | `usage_update` carries `usageReport` when context size and occupancy are known. Otherwise the server sends `_a13n/usage_report`. Standard ACP clients may ignore the extension.          |
-| `session/prompt` result                   | Response `_meta["dev.a13n.harness-ui"]`            | Carries `finalOutput`, `finalOutputOmitted`, and committed `finalMessage` (`continuationId`, `position`), separating the committed final answer from earlier live commentary.            |
+### Inspect the current session
 
-Use a new `turnId` for each prompt where you supply an ID in the same session and connection. The server only tracks the open turn, so the client must prevent reuse.
+Type `/status`, `/context`, `/usage`, `/tools`, `/work`, `/subagents`, `/executions`, or `/config` in an interactive ACP session. These commands read the current Thread without calling a model or adding a message to its history. `/usage root` limits the totals to the root Agent; `/usage subagents` shows descendants. Unattended sessions require explicit slash-command opt-in.
+
+For programmatic inspection, call `_a13n/inspect` with the admitted `sessionId`. For example, use `sections: ["context", "usage", "inventory"]` to get current context occupancy, observed cumulative Thread usage, and the inventory. The same request accepts `transcript`, `savedOutput`, and `childOutput` reads. Use the cursors and saved-output targets the server returns. You can inspect a Thread while a prompt is running.
+
+### Negotiate structured updates
+
+The `initialize` response advertises `dev.a13n.harness-ui` (`version: 2`) and its features. Standard ACP stays on `protocolVersion: 1`. Profile-aware clients can send the following `clientCapabilities` on `initialize`:
+
+```json
+{
+  "_meta": {
+    "dev.a13n.harness-ui": {
+      "version": 2,
+      "events": true,
+      "contextBreakdown": true,
+      "slashCommands": true
+    }
+  }
+}
+```
+
+`events` enables `_a13n/event` and detailed usage reports. `contextBreakdown` adds the optional text-character breakdown. `slashCommands` enables local commands in unattended sessions. Without these options, a client can still use standard ACP updates and read `_a13n/inspect`.
+
+Use `usage_update` to render the current context window and known cumulative USD cost. The prompt result's `usage` measures the current turn. Thread totals in profile metadata distinguish root and descendant usage and identify unknown model costs. Usage report chunks describe changes, so use the reported Thread totals for aggregate displays.
+
+For identified steering, supply a fresh `turnId` and per-block `inputIds` under the profile namespace in prompt `_meta`. `_a13n/input_accepted` confirms that an input entered the primary request; `_a13n/steer` addresses the open turn with `sessionId`, `turnId`, `inputId`, and `text`. Do not replay a steering input after a connection loss or `delivery: "unknown"`. On success, the prompt result's profile metadata identifies the committed answer with `finalMessage` when available.
 
 ### Pass session-scoped stdio MCP servers
 
@@ -85,7 +101,7 @@ Pass stdio MCP entries in `mcpServers` on `session/new` or `session/resume` (the
   ],
   "_meta": {
     "dev.a13n.harness-ui": {
-      "version": 1,
+      "version": 2,
       "unattendedSafeMcpServers": ["repo-tools"]
     }
   }
