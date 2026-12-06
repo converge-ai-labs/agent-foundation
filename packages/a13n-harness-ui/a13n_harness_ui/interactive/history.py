@@ -9,11 +9,11 @@ from typing import TYPE_CHECKING
 from a13n_harness_ui.background_input import ACTIVITY_SOURCES
 from a13n_harness_ui.question_receipts import format_tui_question_receipt, question_receipts_from_metadata
 from a13n_harness_ui.surfaces import TranscriptFailure, TranscriptPart
-from a13n_harness_ui.terminal_projection import peer_observation_text, peer_tool_text
 
 from .citations import cited_text
 from .input_display import composer_history
 from .panels import tool_arguments, tool_preview, tool_result
+from .peer_display import peer_observation_text, peer_tool_text
 from .rendering import Status, StreamRenderer, skill_ranges, terminal_text
 from .transcript import TranscriptControl, bounded_text
 

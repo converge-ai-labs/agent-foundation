@@ -327,8 +327,8 @@ async def test_app_handback_waits_for_real_approval_resolution(tmp_path, monkeyp
         if suspend_during_delivery:
             original_detail = app._projections.detail
 
-            async def stale_detail(thread_id):
-                snapshot = await original_detail(thread_id)
+            async def stale_detail(thread_id, **kwargs):
+                snapshot = await original_detail(thread_id, **kwargs)
                 if not proceed.is_set():
                     assert not snapshot.deferred_requests
                     proceed.set()

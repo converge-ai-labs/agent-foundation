@@ -17,13 +17,12 @@ from a13n_harness_ui.question_receipts import (
     question_receipts_from_metadata,
 )
 from a13n_harness_ui.skill_input import retained_skill_spans
-from a13n_harness_ui.surfaces import PeerSessionCost
-from a13n_harness_ui.terminal_projection import peer_observation_text, peer_tool_text
 
 from .citations import cited_text
 from .context_activity import ContextActivity
 from .input_display import composer_piece
 from .panels import capability_panel, shell_outcome, shell_result_preview, tool_arguments, tool_preview, tool_result
+from .peer_display import peer_observation_text, peer_tool_text
 from .tool_rows import (
     CONTEXT_TOOLS,
     ToolActivityGroup,
@@ -44,7 +43,7 @@ if TYPE_CHECKING:
     from a13n_harness_ui.goal import GoalView
     from a13n_harness_ui.model_accounts.models import MainAccountSelection
     from a13n_harness_ui.storage.usage import UsageTotals
-    from a13n_harness_ui.surfaces import NotePage, StructuredQuestionRequestView
+    from a13n_harness_ui.surfaces import NotePage, PeerSessionCost, StructuredQuestionRequestView
 
     from .local_shell import LocalShellEvent
 
@@ -817,6 +816,8 @@ class StreamRenderer:
                     elif type(used := value.get("used")) is int and type(size := value.get("size")) is int and size > 0:
                         self.status.context_tokens, self.status.context_window = used, size
                     if isinstance(cost := value.get("cost"), dict):
+                        from a13n_harness_ui.surfaces import PeerSessionCost
+
                         self.status.peer_cost = PeerSessionCost.model_validate(cost)
                     continue
                 if (text := peer_observation_text(name, value)) is not None:

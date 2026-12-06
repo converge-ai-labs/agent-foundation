@@ -150,9 +150,9 @@ def test_guest_hides_child_text_whenever_the_peer_scope_marker_is_present():
 
 
 def test_terminal_peer_display_formats_notice_plan_compaction_cost_and_tool_details():
+    from a13n_harness_ui.interactive.peer_display import peer_observation_text, peer_tool_text
     from a13n_harness_ui.interactive.rendering import Status
     from a13n_harness_ui.surfaces import PeerSessionCost
-    from a13n_harness_ui.terminal_projection import peer_observation_text, peer_tool_text
 
     assert (
         peer_observation_text("a13n.acp.notice", {"title": "Retrying", "severity": "warning"})
