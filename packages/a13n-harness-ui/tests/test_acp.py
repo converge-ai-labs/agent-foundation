@@ -353,10 +353,10 @@ async def test_new_prompt_acceptance_stream_and_resume(tmp_path, monkeypatch):
         await rpc.send("_a13n/steer", id=4, sessionId=session_id, turnId="first", inputId="late", text="too late")
         reply, _ = await rpc.response(4)
         assert reply["result"]["delivery"] == "not_delivered"
-        await rpc.send("_a13n/inventory", id=5, sessionId=session_id)
+        await rpc.send("_a13n/inspect", id=5, sessionId=session_id, sections=["inventory"])
         reply, _ = await rpc.response(5)
-        assert reply["result"]["defaultModel"] == "model-codex"
-        assert {model["id"] for model in reply["result"]["models"]} == {"model-codex", "model-second"}
+        assert reply["result"]["inventory"]["defaultModel"] == "model-codex"
+        assert {model["id"] for model in reply["result"]["inventory"]["models"]} == {"model-codex", "model-second"}
         for id, option, value in [(6, "model", "model-second"), (7, "thought_level", "low")]:
             await rpc.send("session/set_config_option", id=id, sessionId=session_id, configId=option, value=value)
             reply, _ = await rpc.response(id)

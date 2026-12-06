@@ -363,6 +363,7 @@ def observe_backpressured_eof(set_attribute, announce: Callable[[str], None]) ->
     from a13n_harness_ui.app import HarnessUiApp
 
     original_drain = asyncio.StreamWriter.drain
+    original_ext_method = AcpAgent.ext_method
     original_readuntil = _StdinReader.readuntil
     original_feed_data = _StdinReader.feed_data
     original_stop = HarnessUiApp._stop
@@ -379,8 +380,10 @@ def observe_backpressured_eof(set_attribute, announce: Callable[[str], None]) ->
             notify("stdout-blocked")
         await original_drain(self)
 
-    async def inventory(self, session_id):
-        return {"fixture": "x" * (1024 * 1024)}
+    async def ext_method(self, method, params):
+        if method == "a13n/inspect":
+            return {"fixture": "x" * (1024 * 1024)}
+        return await original_ext_method(self, method, params)
 
     async def readuntil(self, separator):
         line = await original_readuntil(self, separator)
@@ -398,7 +401,7 @@ def observe_backpressured_eof(set_attribute, announce: Callable[[str], None]) ->
         await original_stop(self, **kwargs)
 
     set_attribute(asyncio.StreamWriter, "drain", drain)
-    set_attribute(AcpAgent, "_inventory", inventory)
+    set_attribute(AcpAgent, "ext_method", ext_method)
     set_attribute(_StdinReader, "readuntil", readuntil)
     set_attribute(_StdinReader, "feed_data", feed_data)
     set_attribute(HarnessUiApp, "_stop", stop)

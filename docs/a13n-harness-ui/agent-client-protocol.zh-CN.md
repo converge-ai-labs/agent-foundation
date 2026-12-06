@@ -83,7 +83,7 @@ description: 在 Zed 或 JetBrains 中使用 Harness UI 的 ACP v1 Agent，或�
 }
 ```
 
-`events` 启用 `_a13n/event` 和详细用量报告；`contextBreakdown` 补充按文本字符计量的上下文明细；`slashCommands` 可为无人值守会话开启本地命令。未启用这些选项时，客户端仍可接收标准 ACP 更新并调用 `_a13n/inspect`。
+请求可以省略 `version`；如果提供，值必须为 `2`。`events` 启用 `_a13n/event`、详细用量报告和引用更新。引用更新通过空的 `agent_message_chunk` 发送，使用原文的标准 `messageId`。`contextBreakdown` 补充按文本字符计量的上下文明细；`slashCommands` 可为无人值守会话开启本地命令。未启用这些选项时，客户端仍可接收标准 ACP 更新并调用 `_a13n/inspect`。
 
 `usage_update` 提供当前上下文窗口和已知累计美元费用。提示响应的 `usage` 统计本轮用量；扩展元数据中的 Thread 用量区分根 Agent、子代理和未知费用记录。用量报告分块传送变动记录，展示累计用量时请读取 Thread 合计值。
 

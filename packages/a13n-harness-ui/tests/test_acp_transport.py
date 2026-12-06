@@ -150,7 +150,7 @@ async def test_large_initialize_and_input_burst_keep_connection(tmp_path, monkey
     from a13n_harness_ui.root_run import RootRunCoordinator
 
     original_start = RootRunCoordinator.start
-    original_inventory = AcpAgent._inventory
+    original_ext_method = AcpAgent.ext_method
     original_readuntil = _StdinReader.readuntil
     original_feed_data = _StdinReader.feed_data
     handler_waiting = asyncio.Event()
@@ -179,14 +179,14 @@ async def test_large_initialize_and_input_burst_keep_connection(tmp_path, monkey
         await asyncio.wait_for(startup_input_paused.wait(), 10)
         return await original_start(self)
 
-    async def inventory(self, session_id):
-        if not handler_waiting.is_set():
+    async def ext_method(self, method, params):
+        if method == "a13n/inspect" and not handler_waiting.is_set():
             handler_waiting.set()
             await handler_gate.wait()
-        return await original_inventory(self, session_id)
+        return await original_ext_method(self, method, params)
 
     monkeypatch.setattr(RootRunCoordinator, "start", start)
-    monkeypatch.setattr(AcpAgent, "_inventory", inventory)
+    monkeypatch.setattr(AcpAgent, "ext_method", ext_method)
     monkeypatch.setattr(_StdinReader, "readuntil", readuntil)
     monkeypatch.setattr(_StdinReader, "feed_data", feed_data)
     async with _posix_stdio_agent(
@@ -198,7 +198,7 @@ async def test_large_initialize_and_input_burst_keep_connection(tmp_path, monkey
         for expected in ("available_commands_update", "session_info_update"):
             frame = await rpc.receive()
             assert frame["params"]["update"]["sessionUpdate"] == expected
-        await rpc.send("_a13n/inventory", id=3, sessionId=session_id)
+        await rpc.send("_a13n/inspect", id=3, sessionId=session_id, sections=["inventory"])
         await asyncio.wait_for(handler_waiting.wait(), 20)
         ids = set(range(4, 12))
         burst = b"".join(
@@ -206,13 +206,14 @@ async def test_large_initialize_and_input_burst_keep_connection(tmp_path, monkey
                 {
                     "jsonrpc": "2.0",
                     "id": id,
-                    "method": "_a13n/inventory",
+                    "method": "_a13n/inspect",
                     "params": {
                         "sessionId": session_id,
-                        "_meta": {"workspaceContext": "x" * (320 * 1024)},
+                        "sections": ["inventory"],
                     },
                 }
             ).encode()
+            + b" " * (320 * 1024)
             + b"\n"
             for id in sorted(ids)
         )
@@ -280,7 +281,7 @@ async def _pipe_eof_agent(path, tmp_path):
 async def _assert_backpressured_eof(rpc, cwd, expect):
     await rpc.send("session/new", id=2, cwd=str(cwd), mcpServers=[])
     reply, _ = await rpc.response(2)
-    await rpc.send("_a13n/inventory", id=3, sessionId=reply["result"]["sessionId"])
+    await rpc.send("_a13n/inspect", id=3, sessionId=reply["result"]["sessionId"], sections=["inventory"])
     await expect("stdout-blocked")
     # Pause stdin while the SDK waits to write its parse error.
     await rpc.send_bytes(b"not JSON\n")

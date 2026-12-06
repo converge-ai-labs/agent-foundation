@@ -150,14 +150,17 @@ class AcpRunStream:
                     and (message_id := self._peer_messages.get(update.message_id)) is not None
                 ):
                     citations = project_citations(items)
-                    if citations:
+                    replace = extension.get("replace") is True
+                    if citations or (replace and not items):
                         self._event(
                             "CUSTOM",
                             name=TEXT_CITATIONS_EVENT,
                             value={
-                                "message_id": message_id,
-                                "citations": [item.model_dump(mode="json") for item in citations],
-                                "replace": extension.get("replace") is True,
+                                "event": {
+                                    "message_id": message_id,
+                                    "citations": [item.model_dump(mode="json") for item in citations],
+                                    "replace": replace,
+                                },
                             },
                         )
         elif isinstance(update, schema.AgentThoughtChunk) and isinstance(update.content, schema.TextContentBlock):

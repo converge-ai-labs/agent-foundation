@@ -115,6 +115,7 @@ async def test_all_slash_commands_are_ephemeral_and_inspection_can_read_during_m
             assert meta["data"] == snapshots[section] or name in {"usage", "executions"}
             chunks = _updates(frames, "agent_message_chunk")
             assert chunks and all(chunk["messageId"] for chunk in chunks)
+            assert all("messageId" not in chunk.get("_meta", {}).get(PROFILE, {}) for chunk in chunks)
             assert "".join(chunk["content"]["text"] for chunk in chunks).strip()
         assert not prompts
         await rpc.send("_a13n/inspect", id=12, sessionId=session_id, sections=["status"], transcript={"limit": 1})

@@ -7,7 +7,7 @@ from typing import Any
 from a13n_stream_protocol.citations import project_citations
 from acp.schema import SessionUpdateNotice
 
-from a13n_harness_ui.acp_tools import json_preview
+from a13n_harness_ui.acp_tools import json_preview, json_size
 from a13n_harness_ui.session_mcp import PROFILE
 
 # Keyed by the actual Harness source as well as its typed discriminator.
@@ -91,8 +91,15 @@ def notice(kind: str, data: dict[str, Any]) -> SessionUpdateNotice | None:
 def citation_data(value: object) -> dict[str, Any] | None:
     if not isinstance(value, dict) or not isinstance(message_id := value.get("message_id"), str):
         return None
-    citations = project_citations(value.get("citations"))
-    # URLs have already passed the citation schema's scheme and credential rules.
-    items = [citation.model_dump(mode="json") for citation in citations[:16]]
-    projected, _ = json_preview(items, limit=16 * 1024)
-    return {"messageId": message_id, "citations": projected or [], "replace": value.get("replace") is True}
+    raw = value.get("citations")
+    if not isinstance(raw, list):
+        return None
+    items = []
+    for citation in project_citations(raw)[:16]:
+        item = citation.model_dump(mode="json")
+        if json_size([*items, item]) > 16 * 1024:
+            break
+        items.append(item)
+    if raw and not items:
+        return None
+    return {"messageId": message_id, "citations": items, "replace": value.get("replace") is True}

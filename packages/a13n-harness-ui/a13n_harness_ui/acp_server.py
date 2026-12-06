@@ -177,7 +177,6 @@ _FEATURES = (
     "context_breakdown",
     "slash_commands",
     "steer",
-    "inventory",
     "subagents",
     "notices",
     "compaction",
@@ -715,9 +714,6 @@ class AcpAgent:
             tool_exclusions=self.tool_exclusions.get(session_id),
         )
 
-    async def _inventory(self, session_id: str) -> dict[str, Any]:
-        return await self._inspection(session_id).inventory()
-
     async def _options(self, session_id: str) -> list[SessionConfigOptionSelect]:
         source = await self.app.current_configuration()
         if source is None or not source.models:
@@ -809,12 +805,10 @@ class AcpAgent:
         return SetSessionConfigOptionResponse(config_options=[*new_options])
 
     async def ext_method(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
-        if method in {"a13n/inventory", "a13n/inspect"}:
+        if method == "a13n/inspect":
             session_id = _identifier(params.get("sessionId"))
             self._require_session(session_id)
             try:
-                if method == "a13n/inventory":
-                    return await self._inventory(session_id)
                 return await self._inspection(session_id).inspect(params)
             except HarnessUiError as exc:
                 raise _app_error(exc) from exc
@@ -1139,7 +1133,6 @@ class AcpAgent:
                 AgentMessageChunk(
                     content=TextContentBlock(type="text", text=delta),
                     message_id=message_id if isinstance(message_id, str) else None,
-                    field_meta={PROFILE: {"messageId": message_id}},
                 ),
             )
 
@@ -1192,10 +1185,10 @@ class AcpAgent:
                     await self._event(session_id, turn, "context_invalidated", {"reason": "compaction"})
                 return
         event = value.get("event") if isinstance(value, dict) else None
-        if name == "a13n.text_citations" and (citations := citation_data(event)) is not None:
+        if name == "a13n.text_citations":
             # A citation patch can follow the last text delta. Use the same
             # native message identity without repeating text already sent.
-            if self.profile_events:
+            if self.profile_events and (citations := citation_data(event)) is not None:
                 await self.client.session_update(
                     session_id,
                     AgentMessageChunk(
@@ -1204,7 +1197,6 @@ class AcpAgent:
                         field_meta={PROFILE: citations},
                     ),
                 )
-                await self._event(session_id, turn, "citations", citations)
             return
         if name in {"a13n.pydantic_ai.function_tool_result", "a13n.pydantic_ai.output_tool_result"} and isinstance(
             event, dict

@@ -384,9 +384,9 @@ async def test_default_unattended_surface_and_shell_review(tmp_path, monkeypatch
             )
             reply, _ = await rpc.response(3)
             assert reply["result"]["_meta"][PROFILE]["finalOutput"] == "denied automatically"
-            await rpc.send("_a13n/inventory", id=4, sessionId=session_id)
+            await rpc.send("_a13n/inspect", id=4, sessionId=session_id, sections=["inventory"])
             reply, _ = await rpc.response(4)
-            assert isinstance(reply["result"]["omittedTools"], list)
+            assert isinstance(reply["result"]["inventory"]["omittedTools"], list)
     else:
         await _one_shot_shell_check(path, tmp_path, monkeypatch, capsys)
     names = set(json.loads((tmp_path / "shell-tool-surface").read_text()))
@@ -557,10 +557,10 @@ async def test_unattended_session_mcp_is_explicit_ephemeral_and_reported(tmp_pat
             {"name": "skipped", "reason": "unattended_safety_not_declared"}
         ]
         session_id = reply["result"]["sessionId"]
-        await rpc.send("_a13n/inventory", id=5, sessionId=session_id)
+        await rpc.send("_a13n/inspect", id=5, sessionId=session_id, sections=["inventory"])
         inventory, _ = await rpc.response(5)
-        assert inventory["result"]["mcpServers"] == [{"name": "opted", "source": "session"}]
-        assert inventory["result"]["omittedMcpServers"] == [
+        assert inventory["result"]["inventory"]["mcpServers"] == [{"name": "opted", "source": "session"}]
+        assert inventory["result"]["inventory"]["omittedMcpServers"] == [
             {"name": "skipped", "reason": "unattended_safety_not_declared"}
         ]
         await rpc.send("session/prompt", id=4, sessionId=session_id, prompt=[{"type": "text", "text": "show tools"}])
@@ -581,9 +581,9 @@ async def test_unattended_session_mcp_is_explicit_ephemeral_and_reported(tmp_pat
         assert reply["result"]["_meta"][PROFILE]["omittedMcpServers"] == [
             {"name": entry["name"], "reason": "unattended_safety_not_declared"} for entry in entries
         ]
-        await rpc.send("_a13n/inventory", id=4, sessionId=session_id)
+        await rpc.send("_a13n/inspect", id=4, sessionId=session_id, sections=["inventory"])
         inventory, _ = await rpc.response(4)
-        assert inventory["result"]["mcpServers"] == []
+        assert inventory["result"]["inventory"]["mcpServers"] == []
         await rpc.send("session/prompt", id=3, sessionId=session_id, prompt=[{"type": "text", "text": "show tools"}])
         reply, frames = await rpc.response(3)
         assert reply.get("result", {}).get("stopReason") == "end_turn", reply

@@ -83,7 +83,7 @@ The `initialize` response advertises `dev.a13n.harness-ui` (`version: 2`) and it
 }
 ```
 
-`events` enables `_a13n/event` and detailed usage reports. `contextBreakdown` adds the optional text-character breakdown. `slashCommands` enables local commands in unattended sessions. Without these options, a client can still use standard ACP updates and read `_a13n/inspect`.
+The `version` field is optional in requests; if supplied, it must be `2`. `events` enables `_a13n/event`, detailed usage reports, and citation patches. A citation patch is an empty `agent_message_chunk` with the native `messageId` of the text it annotates. `contextBreakdown` adds the optional text-character breakdown. `slashCommands` enables local commands in unattended sessions. Without these options, a client can still use standard ACP updates and read `_a13n/inspect`.
 
 Use `usage_update` to render the current context window and known cumulative USD cost. The prompt result's `usage` measures the current turn. Thread totals in profile metadata distinguish root and descendant usage and identify unknown model costs. Usage report chunks describe changes, so use the reported Thread totals for aggregate displays.
 

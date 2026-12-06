@@ -8,29 +8,19 @@ from typing import Any
 from urllib.parse import unquote_plus, urlsplit, urlunsplit
 
 from a13n_harness._json import is_sensitive_key, redact_bearer
+from pydantic.alias_generators import to_snake
 
-_SECRET_FIELDS = frozenset(
-    {
-        "access_token",
-        "accesstoken",
-        "api_key",
-        "apikey",
-        "authorization",
-        "client_secret",
-        "clientsecret",
-        "cookie",
-        "credentials",
-        "environment",
-        "env",
-        "password",
-        "private_key",
-        "privatekey",
-        "refresh_token",
-        "refreshtoken",
-        "secret",
-        "token",
-    }
-)
+_SECRET_FIELDS = {
+    "cookie",
+    "env",
+    "environment",
+    "private_key",
+    "privatekey",
+    "apikey",
+    "accesstoken",
+    "clientsecret",
+    "refreshtoken",
+}
 
 
 _URL = re.compile(r"https?://[^\s<>\"'\\]+", re.IGNORECASE)
@@ -53,7 +43,7 @@ def _safe_url(value: str, *, structured: bool) -> str:
 
 
 def public_tool_value(value: Any, *, key: str = "", embedded_depth: int = 0) -> Any:
-    key = key.lower().replace("-", "_")
+    key = to_snake(key)
     if key in _SECRET_FIELDS or is_sensitive_key(key, value=value):
         return "[REDACTED]"
     if isinstance(value, dict):

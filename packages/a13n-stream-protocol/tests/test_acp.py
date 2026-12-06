@@ -4,6 +4,27 @@ from a13n_stream_protocol.display import DisplayFold
 from acp import schema
 
 
+def test_acp_citation_patch_and_empty_replacement_fold_into_the_native_message():
+    events = []
+    stream = AcpRunStream("thread-test", "run-test", events.append)
+    fold = DisplayFold("run-test")
+    url = "https://example.test/source?q=term#anchor"
+    profile = "dev.a13n.harness-ui"
+    stream.update(schema.AgentMessageChunk(message_id="peer-message", content=schema.TextContentBlock(text="answer")))
+    for citations, expected in [([{"sources": [{"kind": "web", "url": url}]}], [url]), ([], [])]:
+        stream.update(
+            schema.AgentMessageChunk(
+                message_id="peer-message",
+                content=schema.TextContentBlock(text=""),
+                field_meta={profile: {"citations": citations, "replace": True}},
+            )
+        )
+        fold.fold(events)
+        events.clear()
+        (message,) = [item for item in fold.items.values() if item.kind == "text_message"]
+        assert [item["sources"][0]["url"] for item in message.content["citations"]] == expected
+
+
 def test_acp_projection_owns_tool_cards_and_ignores_hidden_echoes():
     events = []
     stream = AcpRunStream("thread-test", "run-test", events.append)

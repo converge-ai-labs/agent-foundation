@@ -41,9 +41,8 @@ def json_preview(value: Any, *, limit: int = _INLINE_BYTES, decode_json_text: bo
         value = public_tool_value(value)
         if json_size(value) <= limit:
             return value, False
-        if isinstance(value, str):
-            # Each encoded byte costs at most six bytes after JSON escaping.
-            return value.encode("utf-8")[: (limit - 2) // 6].decode("utf-8", errors="ignore"), True
+        if isinstance(value, str) and limit >= 2:
+            return _json_string_prefix(value, limit), True
         return None, True
     except (TypeError, ValueError, RecursionError):
         return None, True
@@ -51,6 +50,17 @@ def json_preview(value: Any, *, limit: int = _INLINE_BYTES, decode_json_text: bo
 
 def json_size(value: Any) -> int:
     return len(json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode())
+
+
+def _json_string_prefix(value: str, limit: int) -> str:
+    low, high = 0, min(len(value), limit - 2)
+    while low < high:
+        mid = (low + high + 1) // 2
+        if json_size(value[:mid]) <= limit:
+            low = mid
+        else:
+            high = mid - 1
+    return value[:low]
 
 
 def tool_kind(name: str, tool_id: str | None = None) -> ToolKind:
