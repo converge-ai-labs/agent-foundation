@@ -3,6 +3,11 @@ import { Check, Info, Terminal } from "@phosphor-icons/react";
 import { acpPresetBrand, ModelIcon } from "../shell/model-identity";
 import { AcpAuth } from "../configuration/acp-auth";
 import {
+  acpAvailabilityLabel,
+  type AcpPreset,
+} from "../configuration/acp-presets";
+import { ErrorNotice } from "../shell/ui";
+import {
   ModelEditor,
   type ModelEditorDraft,
 } from "../configuration/model-editor";
@@ -14,7 +19,6 @@ import styles from "./wizard.module.css";
 
 export type SetupTrack = "subscription" | "api";
 type Candidate = Schema<"AcpAgentCandidate">;
-type Preset = Schema<"AcpPresetView">;
 type Recipe = Schema<"ModelRecipe">;
 type Connection = Schema<"ModelConnection">;
 const COMMON_API = [
@@ -25,14 +29,14 @@ const COMMON_API = [
   "deepseek",
   "moonshotai",
 ];
-const MAJOR_ACP = ["antigravity", "claude_code", "gemini_cli"];
+const MAJOR_ACP = ["antigravity", "claude_code", "codex"];
 const NATIVE_ACP: Record<string, string> = {
   codex_subscription: "codex",
   copilot_subscription: "github_copilot",
 };
 
 export function importablePresets(
-  presets: readonly Preset[],
+  presets: readonly AcpPreset[],
   status: Schema<"SetupStatus">,
   candidate?: Candidate | null,
   authentication?: string,
@@ -43,7 +47,7 @@ export function importablePresets(
     ...(authentication ? [NATIVE_ACP[authentication]] : []),
   ]);
   return presets.filter(
-    (preset) => preset.detected_path && !excluded.has(preset.id),
+    (preset) => preset.availability === "installed" && !excluded.has(preset.id),
   );
 }
 
@@ -52,6 +56,10 @@ export function SetupConnections({
   engine,
   connections,
   presets,
+  acpOpen,
+  onAcpOpen,
+  presetsPending,
+  presetsError,
   detectedEnvKeys,
   draft,
   recipe,
@@ -65,7 +73,11 @@ export function SetupConnections({
   track: SetupTrack;
   engine: string;
   connections: readonly Connection[];
-  presets: readonly Preset[];
+  presets: readonly AcpPreset[];
+  acpOpen: boolean;
+  onAcpOpen: () => void;
+  presetsPending: boolean;
+  presetsError: unknown;
   detectedEnvKeys: readonly string[];
   draft?: ModelEditorDraft;
   recipe: Recipe | null;
@@ -176,9 +188,9 @@ export function SetupConnections({
   const chatgpt = native.find(
     ({ authentication }) => authentication === "chatgpt_subscription",
   );
-  const major = presets
-    .filter(({ id }) => MAJOR_ACP.includes(id))
-    .sort((a, b) => Number(!!b.detected_path) - Number(!!a.detected_path));
+  const major = MAJOR_ACP.flatMap((id) =>
+    presets.filter((item) => item.id === id),
+  );
   const more = presets.filter(
     ({ id }) => !MAJOR_ACP.includes(id) && id !== "custom",
   );
@@ -189,14 +201,14 @@ export function SetupConnections({
       item.account?.provider ?? item.provider,
       t("Native subscription"),
     );
-  const acpOption = (item: Preset) =>
+  const acpOption = (item: AcpPreset) =>
     option(
       `acp:${item.id}`,
       ["codex", "github_copilot"].includes(item.id)
         ? `${item.name} CLI (ACP)`
         : item.name,
       acpPresetBrand(item.id) ?? item.id,
-      item.detected_path ? t("Local CLI · Installed") : t("Local CLI"),
+      acpAvailabilityLabel(item, t),
       item.id,
     );
   const compareCodex =
@@ -238,24 +250,16 @@ export function SetupConnections({
         </button>
       )}
       <div className={styles.sectionGroup}>
-        <h3 className={styles.sectionHeading}>
-          {t("Other subscriptions & local CLIs")}
-        </h3>
+        <h3 className={styles.sectionHeading}>{t("Other subscriptions")}</h3>
         <div className={styles.engineGrid}>
           {native
             .filter((item) => item !== featured && item !== chatgpt)
             .map(nativeOption)}
-          {major.map(acpOption)}
         </div>
       </div>
       <details
         className={styles.advanced}
-        open={
-          engine === chatgpt?.id ||
-          custom ||
-          more.some(({ id }) => engine === `acp:${id}`) ||
-          undefined
-        }
+        open={engine === chatgpt?.id || undefined}
       >
         <summary>{t("More options")}</summary>
         <div className={styles.engineGrid}>
@@ -266,8 +270,31 @@ export function SetupConnections({
               "openai",
               t("Native subscription"),
             )}
+        </div>
+      </details>
+      <details className={styles.advanced} open={acpOpen}>
+        <summary
+          onClick={(event) => {
+            event.preventDefault();
+            onAcpOpen();
+          }}
+        >
+          {t("External CLI agents (ACP)")}
+        </summary>
+        {presetsPending && (
+          <p role="status">{t("Checking which CLIs are available…")}</p>
+        )}
+        <ErrorNotice error={presetsError} />
+        <div className={styles.engineGrid}>
+          {major.map(acpOption)}
           {more.map(acpOption)}
-          {option("acp:custom", t("Custom ACP"), "", t("Local CLI"), "custom")}
+          {option(
+            "acp:custom",
+            t("Custom ACP"),
+            "",
+            t("Enter a command"),
+            "custom",
+          )}
         </div>
       </details>
       {compareCodex && (
@@ -318,8 +345,7 @@ export function SetupConnections({
             <AcpAuth
               key={JSON.stringify(selectedCandidate)}
               candidate={selectedCandidate}
-              detected={!!external?.detected_path}
-              installUrl={external?.install_url}
+              preset={external}
               onReady={onReady}
             />
           )}

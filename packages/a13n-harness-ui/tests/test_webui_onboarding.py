@@ -402,3 +402,73 @@ async def test_preset_auth_http_probes_and_handles_login_without_saving_configur
             assert results[0].json()["state"] == "login_completed"
     assert not configuration.exists()
     assert not (tmp_path / "acp_agents").exists()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("method", "suffix", "document", "handler"),
+    [
+        ("POST", "auth", {"action": "probe"}, "acp_auth"),
+        ("GET", "options", None, "acp_agent_options"),
+        ("POST", "options", {"selection": {"scope": "test", "values": {}}}, "acp_agent_options"),
+    ],
+)
+async def test_disconnecting_saved_acp_request_cancels_host_work(
+    tmp_path, monkeypatch, method, suffix, document, handler
+):
+    import json
+
+    from a13n_harness_ui.app import HarnessUiApp
+    from a13n_harness_ui.webui import create_webui
+    from anyio import Event, fail_after, sleep_forever
+
+    began = Event()
+    cancelled = Event()
+
+    async def stalled(*args, **kwargs):
+        try:
+            began.set()
+            await sleep_forever()
+        finally:
+            cancelled.set()
+
+    monkeypatch.setattr(HarnessUiApp, handler, stalled)
+    server = create_webui(
+        lambda: open_harness_ui_app(
+            HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False),
+            configuration_path=tmp_path / "config.yaml",
+        ),
+        api_key="fixture-acp-disconnect",
+    )
+    path = f"/api/acp-agents/acp-fixture/{suffix}"
+    body_sent = False
+
+    async def receive():
+        nonlocal body_sent
+        if not body_sent:
+            body_sent = True
+            return {"type": "http.request", "body": json.dumps(document).encode() if document else b""}
+        await began.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(_event):
+        pass
+
+    async with server.router.lifespan_context(server):
+        with fail_after(5):
+            await server(
+                {
+                    "type": "http",
+                    "http_version": "1.1",
+                    "method": method,
+                    "scheme": "http",
+                    "path": path,
+                    "query_string": b"",
+                    "headers": [(b"authorization", b"Bearer fixture-acp-disconnect")],
+                    "client": ("127.0.0.1", 1234),
+                    "server": ("localhost", 80),
+                },
+                receive,
+                send,
+            )
+    assert cancelled.is_set()

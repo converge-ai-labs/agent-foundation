@@ -398,7 +398,7 @@ async def _login_acp(
     method: AcpAuthMethod,
     ask_user: Ask,
     emit: Callable[[str], None],
-) -> None:
+) -> bool:
     from a13n_harness_ui.acp_auth import AcpPresetAuthRequest
     from a13n_harness_ui.mcp_runtime.inputs import McpInputResponse
 
@@ -433,7 +433,7 @@ async def _login_acp(
                             emit(str(exc))
                 await app.respond_acp_preset_auth_input(item.request_id, response)
             await asyncio.wait({operation}, timeout=0.2)
-        await operation
+        return (await operation).state == "login_completed"
     finally:
         if not operation.done():
             operation.cancel()
@@ -441,60 +441,79 @@ async def _login_acp(
                 await operation
 
 
-async def _ensure_acp(app: HarnessUiApp, wizard: SetupWizard, ask_user: Ask, emit: Callable[[str], None]) -> None:
+async def _ensure_acp(app: HarnessUiApp, wizard: SetupWizard, ask_user: Ask, emit: Callable[[str], None]) -> bool:
     from a13n_harness_ui.acp_auth import AcpPresetAuthRequest
+    from a13n_harness_ui.acp_sessions import acp_presets
 
     candidate = wizard.acp_candidate()
+    wizard.acp_presets = acp_presets()
     preset = next((item for item in wizard.acp_presets if item.id == candidate.preset), None)
+    allow_fallback = preset is not None and preset.availability == "npx_fallback"
+    if allow_fallback:
+        assert preset is not None
+        emit("Can run with npx. The first check downloads the adapter and may take a few minutes.")
+        if preset.install_command:
+            emit(f"To install on this Host yourself: {preset.install_command}")
+        await _choose(ask_user, "Check this ACP connection?", (Choice("check", "Check connection"),))
+    if candidate.preset == "custom":
+        await _choose(ask_user, "Check this ACP connection?", (Choice("check", "Check connection"),))
     while True:
         emit("Checking the local ACP connection…")
         try:
             status = await app.acp_preset_auth(
-                AcpPresetAuthRequest.model_validate({**candidate.model_dump(), "action": "probe"})
+                AcpPresetAuthRequest.model_validate(
+                    {**candidate.model_dump(), "action": "probe", "installed_only": not allow_fallback}
+                )
             )
         except HarnessUiError as exc:
             emit(str(exc))
             await _choose(ask_user, "ACP check failed", (Choice("retry", "Check again"),))
             continue
         if status.state == "ready":
-            emit("Ready · Signed in")
-            return
+            emit("Ready")
+            return True
         if status.state == "executable_missing":
+            if preset and preset.install_command:
+                emit(f"Run on this Host: {preset.install_command}")
             if preset and preset.install_url:
-                emit(f"Executable not found. Install: {preset.install_url}")
+                emit(f"Installation instructions: {preset.install_url}")
             await _choose(
                 ask_user,
                 "Executable not found. Install it, then check again, or press Esc.",
                 (Choice("retry", "Check again"),),
             )
             continue
+        if not status.methods:
+            emit("Sign in with the CLI or configure its credentials on this Host, then check again.")
         choices = tuple(
             Choice(f"login:{index}", item.name, f"{item.kind.title()} login")
             for index, item in enumerate(status.methods)
         )
-        action = await _choose(
-            ask_user,
-            "Sign in to this local CLI",
-            (*choices, Choice("retry", "Check again"), Choice("later", "Continue without signing in")),
-        )
-        if action == "later":
-            return
-        if action.startswith("login:"):
+        while True:
+            action = await _choose(
+                ask_user,
+                "Sign in to this local CLI",
+                (*choices, Choice("retry", "Check again"), Choice("later", "Continue without signing in")),
+            )
+            if action == "later":
+                return False
+            if action == "retry":
+                break
             method = status.methods[int(action.removeprefix("login:"))]
             if method.kind == "terminal":
                 emit(f"Run on this Host: {method.terminal_command or shlex.join(method.argv)}")
-                if method.environment_keys:
-                    emit(f"Environment variables: {', '.join(method.environment_keys)}")
                 await _choose(
                     ask_user,
                     "Run the command in another terminal, then check again.",
                     (Choice("retry", "Check again"),),
                 )
-            else:
-                try:
-                    await _login_acp(app, candidate, method, ask_user, emit)
-                except HarnessUiError as exc:
-                    emit(str(exc))
+                break
+            try:
+                if await _login_acp(app, candidate, method, ask_user, emit):
+                    break
+                emit("Sign-in cancelled. Check again to verify the CLI's current sign-in state.")
+            except HarnessUiError as exc:
+                emit(str(exc))
 
 
 async def run_setup(
@@ -541,7 +560,7 @@ async def run_setup(
         values={"model_source": existing_model_id} if existing_model_id is not None else {},
         advanced=advanced,
         connections=connections,
-        acp_presets=() if add_model else acp_presets(),
+        acp_presets=() if add_model else acp_presets(check_npx=False),
         configured_presets=frozenset(status.acp_presets.values()),
         detected_env_keys=status.detected_env_keys,
         detected_accounts=tuple(
@@ -559,6 +578,7 @@ async def run_setup(
         provider_descriptions=_describe_accounts(status),
         existing_agent_ids=frozenset(status.agents),
     )
+    acp_ready = False
     try:
         while True:
             try:
@@ -602,7 +622,7 @@ async def run_setup(
                         and wizard.question.key != "subscription_more"
                     )
                     if (picked_engine and wizard.selected_preset not in {None, "custom"}) or question.key == "acp_args":
-                        await _ensure_acp(app, wizard, ask_user, emit)
+                        acp_ready = await _ensure_acp(app, wizard, ask_user, emit)
                         if add_agent:
                             wizard.suggested_name = next(
                                 (item.name for item in wizard.acp_presets if item.id == wizard.selected_preset),
@@ -669,7 +689,9 @@ async def run_setup(
                 if not publication.completed:
                     raise ValueError(publication.error_message or "Setup publication is incomplete.")
                 emit(
-                    f"Added {selection.new_agent_name}. Select it with /agent {selection.new_agent_id}."
+                    "Saved · Not signed in yet. Sign in with the CLI on this Host before using the Agent."
+                    if selection.primary_acp_agent is not None and not acp_ready
+                    else f"Added {selection.new_agent_name}. Select it with /agent {selection.new_agent_id}."
                     if add_agent
                     else f"Added Model {selection.new_model_name} ({selection.new_model_id}). Use it when adding an agent."
                     if add_model

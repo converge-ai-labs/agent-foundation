@@ -261,8 +261,12 @@ class SetupWizard:
                 Choice(
                     f"acp:{item.id}",
                     item.name + (" CLI (ACP)" if item.id in {"codex", "github_copilot"} else ""),
-                    "Local CLI"
-                    + (" · Installed" if item.detected_path else "")
+                    {
+                        "installed": "Installed",
+                        "npx_fallback": "Can run with npx",
+                        "missing": "Local CLI" if item.install_command else "Install required",
+                        None: "Enter a command",
+                    }[item.availability]
                     + (f". {recommendation}" if item.id == "codex" else ""),
                 )
                 for item in presets
@@ -274,7 +278,7 @@ class SetupWizard:
             if not more
             else ()
             if self.add_model
-            else (Choice("acp:custom", "Custom ACP", "Local executable"),)
+            else (Choice("acp:custom", "Custom ACP", "Enter a command"),)
         )
         return (*native, *external, *trailing)
 

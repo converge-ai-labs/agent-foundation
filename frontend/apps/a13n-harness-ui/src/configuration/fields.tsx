@@ -28,6 +28,11 @@ import {
   AcpDefaultOptions,
   type AcpOptionsSource,
 } from "./acp-default-options";
+import {
+  AcpInstallHint,
+  acpAvailabilityLabel,
+  useAcpPresets,
+} from "./acp-presets";
 import { Button, FormField, Switch, Textarea } from "a13n-ui";
 import { ResourceChoice } from "./resource-choice";
 import { useQuery } from "@tanstack/react-query";
@@ -78,12 +83,9 @@ export function ResourceFields({
     queryKey: ["catalog"],
     queryFn: ({ signal }) => result(client.GET("/api/catalog", { signal })),
   });
-  const presets = useQuery({
-    queryKey: ["acp-presets"],
-    enabled: readDocument(source)?.get("kind") === "acp_agent",
-    queryFn: ({ signal }) =>
-      result(client.GET("/api/acp-agents/presets", { signal })),
-  });
+  const presets = useAcpPresets(
+    readDocument(source)?.get("kind") === "acp_agent",
+  );
   const root = useRootConfiguration(
     ["agent", "acp_agent"].includes(String(readDocument(source)?.get("kind"))),
   );
@@ -263,7 +265,7 @@ export function ResourceFields({
           const presetFallbackArgs =
             presetValue === "antigravity" ? ["acp"] : [];
           const resolvedArgs: readonly string[] =
-            !explicitCommand && selectedPreset?.executable === "npx"
+            !explicitCommand && selectedPreset?.availability === "npx_fallback"
               ? [...(selectedPreset.args ?? []), ...(explicitArgs ?? [])]
               : (explicitArgs ?? selectedPreset?.args ?? presetFallbackArgs);
           const commandPreview = [
@@ -358,11 +360,7 @@ export function ResourceFields({
                       label: !item.executable
                         ? t("Custom ACP Agent")
                         : item.name,
-                      badge: !item.executable
-                        ? undefined
-                        : item.detected_path
-                          ? t("Detected")
-                          : t("Not installed"),
+                      badge: acpAvailabilityLabel(item, t),
                       icon: brand ? (
                         <ModelIcon modelIdentity={brand} />
                       ) : undefined,
@@ -378,26 +376,22 @@ export function ResourceFields({
                       </code>
                     }
                   >
-                    {!explicitCommand &&
-                      selectedPreset &&
-                      (!selectedPreset.detected_path &&
-                      selectedPreset.install_url ? (
-                        <a
-                          target="_blank"
-                          rel="noreferrer"
-                          href={selectedPreset.install_url}
-                        >
-                          {t("Installation instructions")}
-                        </a>
-                      ) : (
-                        <span>
-                          {selectedPreset.detected_path
-                            ? t("Detected")
-                            : t("Not installed")}
-                        </span>
-                      ))}
+                    {!explicitCommand && selectedPreset && (
+                      <span>{acpAvailabilityLabel(selectedPreset, t)}</span>
+                    )}
                   </SettingsRow>
                 )}
+                {!explicitCommand &&
+                  selectedPreset &&
+                  (selectedPreset.availability === "missing" ||
+                    selectedPreset.availability === "npx_fallback") && (
+                    <SettingsRow
+                      label={t("Install on the Host")}
+                      description={<AcpInstallHint preset={selectedPreset} />}
+                    >
+                      {null}
+                    </SettingsRow>
+                  )}
                 {presetValue === "antigravity" && (
                   <SettingsToggle
                     label={t("Skip permission prompts")}

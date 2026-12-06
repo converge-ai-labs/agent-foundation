@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "a13n-ui";
 import { isMap } from "yaml";
+import { useState } from "react";
 import { useTranslation } from "../i18n";
 import { acpModelIdentity, ModelIcon } from "../shell/model-identity";
 import { SettingsRow, SettingsSection } from "../shell/settings";
@@ -58,10 +59,13 @@ export function AcpDefaultOptions({
   const savedEntries = new Map<string, unknown>(
     isMap(savedMapping) ? Object.entries(savedMapping.toJSON()) : [],
   );
-  const editable =
+  const canLoad =
     !!saved &&
     !saved.executableDirty &&
-    (saved.status === "ready" || saved.status === "auth_required");
+    saved.status !== "checking" &&
+    saved.status !== "executable_missing";
+  const [loadedAgent, setLoadedAgent] = useState<string>();
+  const editable = canLoad && loadedAgent === saved.agentId;
   const params = { path: { agent_id: saved?.agentId ?? "" } };
   const queryKey = [
     "acp-agent-options",
@@ -141,13 +145,17 @@ export function AcpDefaultOptions({
           ? t("Checking whether the Agent is ready…")
           : base.isError && saved.status === "auth_required"
             ? t("Sign in to discover session options.")
-            : !editable || active.isError
-              ? t("Could not read the Agent’s session options.")
-              : active.isFetching
-                ? t("Loading Agent options…")
-                : !options.length
-                  ? t("This Agent exposes no session options.")
-                  : undefined;
+            : !editable
+              ? t(
+                  "Discover the session options available in the default project.",
+                )
+              : active.isError
+                ? t("Could not read the Agent’s session options.")
+                : active.isFetching
+                  ? t("Loading Agent options…")
+                  : !options.length
+                    ? t("This Agent exposes no session options.")
+                    : undefined;
 
   const showInlineStatus =
     statusMessage !== undefined && (!options.length || active.isError);
@@ -203,6 +211,14 @@ export function AcpDefaultOptions({
               onClick={() => void active.refetch()}
             >
               {t("Refresh")}
+            </Button>
+          ) : canLoad ? (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setLoadedAgent(saved.agentId)}
+            >
+              {t("Load options")}
             </Button>
           ) : null}
         </SettingsRow>

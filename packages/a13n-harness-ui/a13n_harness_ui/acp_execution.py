@@ -78,6 +78,7 @@ from a13n_harness_ui.acp_sessions import (
     acp_commands,
     acp_current_model_id,
     acp_options_scope,
+    acp_session_deadline,
     apply_acp_options,
 )
 from a13n_harness_ui.background_input import TOOL_COMPLETION_SOURCE, completion_input_ids
@@ -1036,27 +1037,28 @@ class AcpTurn(AbstractHarnessPlugin):
                         # Some peers receive setup guidance only with the first
                         # prompt. That prompt was never sent on the old connection.
                         resume_instructions = session_instructions
-                    await runtime.open_session(
-                        AcpSessionSetup(
-                            cwd=self.setup.cwd,
-                            instructions=session_instructions,
-                            mcp_servers=self.setup.mcp_servers,
-                            additional_directories=self.setup.additional_directories,
-                        ),
-                        saved_session_id=recovering,
-                        discovery=scope,
-                    )
-                    # Antigravity can announce its model after session/new. Other fresh peers need
-                    # not advertise one, so only wait for them on prewarm or option restoration.
-                    if (
-                        self.prewarm
-                        or (saved is not None and saved.options)
-                        or (
-                            opened_fresh_session
-                            and (self.resource.default_options or self.resource.preset == "antigravity")
+                    async with acp_session_deadline(enabled=self.channel is None):
+                        await runtime.open_session(
+                            AcpSessionSetup(
+                                cwd=self.setup.cwd,
+                                instructions=session_instructions,
+                                mcp_servers=self.setup.mcp_servers,
+                                additional_directories=self.setup.additional_directories,
+                            ),
+                            saved_session_id=recovering,
+                            discovery=scope,
                         )
-                    ):
-                        await runtime.wait_for_model_option(MODEL_OPTION_GRACE_SECONDS)
+                        # Antigravity can announce its model after session/new. Other fresh peers need
+                        # not advertise one, so only wait for them on prewarm or option restoration.
+                        if (
+                            self.prewarm
+                            or (saved is not None and saved.options)
+                            or (
+                                opened_fresh_session
+                                and (self.resource.default_options or self.resource.preset == "antigravity")
+                            )
+                        ):
+                            await runtime.wait_for_model_option(MODEL_OPTION_GRACE_SECONDS)
                     strict = saved.explicit_options if saved is not None and not self.prewarm else frozenset()
                     if opened_fresh_session and (saved is None or not saved.prompted):
                         await apply_acp_options(
@@ -1068,7 +1070,10 @@ class AcpTurn(AbstractHarnessPlugin):
                     elif saved is not None:
                         if resuming:
                             strict |= frozenset(key for key, value in saved.options.items() if value != "")
-                        await runtime.restore_options(saved.options, strict=strict)
+                        if self.channel is None:
+                            await apply_acp_options(runtime, defaults={}, overrides=saved.options, strict=strict)
+                        else:
+                            await runtime.restore_options(saved.options, strict=strict)
                 elif not self.prewarm and saved is not None:
                     # Replay choices that prewarm could not apply, plus explicit first-turn selections.
                     keys = resident.unrestored_options | saved.explicit_options

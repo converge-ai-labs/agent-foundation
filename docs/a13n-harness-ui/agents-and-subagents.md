@@ -53,20 +53,22 @@ To make it the default Agent, set `defaults: {agent: agent-coder}` in `a13n-harn
 
 ## Add an external ACP Agent
 
-In WebUI, open **Settings → Agents** and add an ACP Agent using the Claude Code or Codex preset. Harness UI runs the adapter found on its host's `PATH`, or launches the package with `npx` when the adapter is not installed. Both packages include their underlying CLI; a separate Claude Code or Codex install is optional. The Claude Code npm adapter requires Node.js 22 or later.
+In the WebUI Setup Wizard, open **External CLI agents (ACP)** and choose Antigravity, Claude Code, Codex, or another preset. You can also add an ACP Agent from **Settings → Agents** or run `a13n-harness-ui setup` in a terminal. Install [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli) on the Harness UI Host to use `agy acp`.
+
+For Claude Code and Codex, an installed adapter on the Host’s `PATH` takes precedence. When you see **Can run with npx**, choose **Check connection** to launch the adapter. The first check may download the package and take a few minutes. Both adapters include their underlying CLI; the Claude Code adapter requires Node.js 22 or later.
 
 | Preset                                                                 | Install the adapter on the Harness UI host             | ACP executable     |
 | ---------------------------------------------------------------------- | ------------------------------------------------------ | ------------------ |
 | [Claude Code](https://github.com/agentclientprotocol/claude-agent-acp) | `npm install -g @agentclientprotocol/claude-agent-acp` | `claude-agent-acp` |
 | [Codex](https://github.com/agentclientprotocol/codex-acp)              | `npm install -g @agentclientprotocol/codex-acp`        | `codex-acp`        |
 
-If you installed an older `@zed-industries` adapter, replace it with the package above. Both maintain the same executable names, so an older adapter on `PATH` still takes precedence over `npx`. If your resource sets a custom command for the old package, update it or clear it to return to preset discovery. Open the saved Agent to check the connection and follow its sign-in guidance when needed. Run terminal sign-in commands on the Harness UI host, using PowerShell on Windows. If the adapter's terminal login requires additional environment variables, use the adapter's own sign-in instructions.
+If you installed an older `@zed-industries` adapter, replace it with the package above. Both maintain the same executable names, so an older adapter on `PATH` still takes precedence over `npx`. If your resource sets a custom command for the old package, update it or clear it to return to preset discovery. Follow the connection check’s sign-in guidance. If a check or sign-in is taking too long, choose **Cancel**, then **Check again** to see the CLI’s current state. Run terminal sign-in commands on the Harness UI host, using PowerShell on Windows. If the adapter's terminal login requires additional environment variables, use the adapter's own sign-in instructions.
 
 The current Claude Code adapter follows Claude's own project instruction settings. If a project has both files and you want Claude to use `AGENTS.md` alongside `CLAUDE.md`, add `@AGENTS.md` to `CLAUDE.md`.
 
 ## Set defaults for an external ACP Agent
 
-In WebUI, open **Settings → Agents**, select the saved ACP Agent, and wait for its connection check. The options preview uses the default project's workspace, which can supply its own credentials. Under **Default options**, choose from the Agent's live catalog. Changing the model refreshes dependent options such as thinking levels. Choose **Agent default** to remove a setting, then save changes.
+In WebUI, open **Settings → Agents**, select the saved ACP Agent, and choose **Load options** under **Default options**. The catalog uses the default project’s workspace, which can supply its own credentials even when the Host-level check asks you to sign in. Changing the model refreshes dependent options such as thinking levels. Choose **Agent default** to remove a setting, then save changes.
 
 You can also edit `default_options` in the resource under `acp_agents/`. Use IDs and values reported by your Agent, for example:
 

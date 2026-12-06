@@ -2256,9 +2256,11 @@ def create_webui(
 
     @server.get("/api/acp-agents/{agent_id}/options", response_model=AcpOptionsPreview)
     async def acp_agent_options(
-        agent_id: str, project_id: str | None = None, coordinator_thread_id: str | None = None
+        agent_id: str, request: Request, project_id: str | None = None, coordinator_thread_id: str | None = None
     ) -> AcpOptionsPreview:
-        return await app().acp_agent_options(agent_id, project_id, coordinator_thread_id=coordinator_thread_id)
+        return await while_connected(
+            request, lambda: app().acp_agent_options(agent_id, project_id, coordinator_thread_id=coordinator_thread_id)
+        )
 
     @server.post(
         "/api/acp-agents/{agent_id}/options",
@@ -2268,16 +2270,18 @@ def create_webui(
     async def preview_acp_agent_options(
         agent_id: str, request: Request, project_id: str | None = None, coordinator_thread_id: str | None = None
     ) -> AcpOptionsPreview:
-        return await app().acp_agent_options(
-            agent_id,
-            project_id,
-            await _document(request, AcpOptionPreviewChange),
-            coordinator_thread_id=coordinator_thread_id,
+        document = await _document(request, AcpOptionPreviewChange)
+        return await while_connected(
+            request,
+            lambda: app().acp_agent_options(
+                agent_id, project_id, document, coordinator_thread_id=coordinator_thread_id
+            ),
         )
 
     @server.post("/api/acp-agents/{agent_id}/auth", response_model=AcpAuthStatus, openapi_extra=_body(AcpAuthRequest))
     async def acp_auth(agent_id: str, request: Request) -> AcpAuthStatus:
-        return await app().acp_auth(agent_id, await _document(request, AcpAuthRequest))
+        document = await _document(request, AcpAuthRequest)
+        return await while_connected(request, lambda: app().acp_auth(agent_id, document))
 
     @server.get("/api/acp-agents/{agent_id}/auth/inputs", response_model=tuple[McpInputRequestView, ...])
     async def acp_auth_inputs(agent_id: str) -> tuple[McpInputRequestView, ...]:

@@ -19,7 +19,7 @@ pytestmark = pytest.mark.usefixtures("migrated_databases")
 
 @pytest.fixture(autouse=True)
 def isolate_acp_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("a13n_harness_ui.acp_sessions.acp_presets", lambda: ())
+    monkeypatch.setattr("a13n_harness_ui.acp_sessions.acp_presets", lambda **_: ())
 
 
 def _codex_login_file(expiry: datetime) -> Path:
@@ -786,7 +786,7 @@ async def test_cli_acp_authentication_and_optional_import(
         AcpPresetView(id="codex", name="Codex", detected_path="/usr/bin/codex"),
         AcpPresetView(id="claude_code", name="Claude Code", detected_path="/usr/bin/claude"),
     )
-    monkeypatch.setattr("a13n_harness_ui.acp_sessions.acp_presets", lambda: presets)
+    monkeypatch.setattr("a13n_harness_ui.acp_sessions.acp_presets", lambda **_: presets)
     auth_calls: list[tuple[str, str | None]] = []
     method = AcpAuthMethod(id="browser", name="Browser login", kind="agent")
 
@@ -844,7 +844,7 @@ async def test_cli_acp_authentication_and_optional_import(
         assert await run_setup(app, tmp_path, ask_user=ask, emit=messages.append)
         assert ("set_default" in asked) == reentry
         assert auth_calls == [("probe", None), ("login", "browser"), ("probe", None)]
-        assert "Ready · Signed in" in messages
+        assert "Ready" in messages
         assert any("Choose local CLI numbers or IDs" in message for message in messages)
         configuration = await load_harness_ui_configuration(path)
         assert set(configuration.acp_agents) == {"acp-codex", "acp-claude-code"}

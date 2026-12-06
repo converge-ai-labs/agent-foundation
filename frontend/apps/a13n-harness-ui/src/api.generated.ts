@@ -3996,7 +3996,7 @@ export interface components {
              * State
              * @enum {string}
              */
-            state: "executable_missing" | "ready" | "auth_required" | "login_completed" | "logout_completed";
+            state: "executable_missing" | "ready" | "auth_required" | "login_completed" | "logout_completed" | "cancelled";
             /** Agent Name */
             agent_name?: string | null;
             /** Agent Version */
@@ -4081,8 +4081,12 @@ export interface components {
              * @default []
              */
             args?: string[];
+            /** Availability */
+            availability?: ("installed" | "npx_fallback" | "missing") | null;
             /** Install Url */
             install_url?: string | null;
+            /** Install Command */
+            install_command?: string | null;
         };
         /** ActivitySummary */
         ActivitySummary: {
@@ -12913,6 +12917,11 @@ export interface components {
             action: "probe" | "login" | "logout";
             /** Method Id */
             method_id?: string | null;
+            /**
+             * Installed Only
+             * @default false
+             */
+            installed_only?: boolean;
             preset: components["schemas"]["AcpAgentPreset"];
             /** Command */
             command?: string | null;
@@ -12951,6 +12960,11 @@ export interface components {
             action: "probe" | "login" | "logout";
             /** Method Id */
             method_id?: string | null;
+            /**
+             * Installed Only
+             * @default false
+             */
+            installed_only?: boolean;
         };
         /**
          * ResourceMutationRequest

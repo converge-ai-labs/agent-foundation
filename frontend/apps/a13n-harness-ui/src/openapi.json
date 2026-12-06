@@ -11991,7 +11991,8 @@
               "ready",
               "auth_required",
               "login_completed",
-              "logout_completed"
+              "logout_completed",
+              "cancelled"
             ],
             "title": "State"
           },
@@ -12262,6 +12263,22 @@
             "title": "Args",
             "default": []
           },
+          "availability": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "installed",
+                  "npx_fallback",
+                  "missing"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Availability"
+          },
           "install_url": {
             "anyOf": [
               {
@@ -12272,6 +12289,17 @@
               }
             ],
             "title": "Install Url"
+          },
+          "install_command": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Install Command"
           }
         },
         "additionalProperties": false,
@@ -36576,6 +36604,11 @@
             ],
             "title": "Method Id"
           },
+          "installed_only": {
+            "type": "boolean",
+            "title": "Installed Only",
+            "default": false
+          },
           "preset": {
             "$ref": "#/components/schemas/AcpAgentPreset"
           },
@@ -36730,6 +36763,11 @@
               }
             ],
             "title": "Method Id"
+          },
+          "installed_only": {
+            "default": false,
+            "title": "Installed Only",
+            "type": "boolean"
           }
         },
         "required": [

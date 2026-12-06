@@ -2,6 +2,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -134,6 +135,8 @@ it("loads the ready catalog, sorts by category, and previews dependent options w
   const { updateStatus } = editor(header, { ...saved, status: "checking" });
   expect(get).not.toHaveBeenCalled();
   updateStatus(saved);
+  expect(get).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Load options" }));
   await screen.findByRole("combobox", { name: "Model" });
   const section = within(
     screen.getByRole("region", { name: "Default options" }),
@@ -178,6 +181,7 @@ it("leaves booleans unset until chosen and removes the empty YAML mapping on res
   get.mockResolvedValue({ data: catalog });
   const user = userEvent.setup();
   editor();
+  fireEvent.click(screen.getByRole("button", { name: "Load options" }));
   const control = await screen.findByRole("combobox", { name: "Streaming" });
   expect(control.textContent).toContain("Agent default");
   expect(yaml().default_options).toBeUndefined();
@@ -195,6 +199,7 @@ it("keeps unavailable choices and unknown defaults visible and removable", async
   editor(
     `${header}default_options:\n  reasoning_effort: obsolete\n  unsupported: false\n`,
   );
+  fireEvent.click(screen.getByRole("button", { name: "Load options" }));
   expect(await screen.findByText("obsolete (unavailable)")).toBeTruthy();
   expect(
     screen.getByText(
@@ -211,6 +216,8 @@ it("keeps unavailable choices and unknown defaults visible and removable", async
 it("uses the project catalog even when the Host-level connection requests sign-in", async () => {
   get.mockResolvedValue({ data: catalog });
   editor(header, { ...saved, status: "auth_required" });
+  expect(get).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Load options" }));
   expect(await screen.findByRole("combobox", { name: "Model" })).toBeTruthy();
   expect(screen.queryByText("Sign in to discover session options.")).toBeNull();
 });
@@ -218,6 +225,8 @@ it("uses the project catalog even when the Host-level connection requests sign-i
 it("still offers sign-in guidance when the project catalog fails", async () => {
   get.mockRejectedValue(new Error("Authentication required"));
   editor(header, { ...saved, status: "auth_required" });
+  expect(get).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Load options" }));
   expect(
     await screen.findByText("Sign in to discover session options."),
   ).toBeTruthy();

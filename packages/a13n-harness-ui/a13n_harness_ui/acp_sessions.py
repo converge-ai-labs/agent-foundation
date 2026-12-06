@@ -10,7 +10,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from a13n_harness.acp import (
     AcpChannel,
@@ -43,6 +43,11 @@ if TYPE_CHECKING:
 
 # A short grace period for peers that publish their model selector after session setup.
 MODEL_OPTION_GRACE_SECONDS = 0.5
+ACP_LOCAL_START_SECONDS = 30
+ACP_NPX_START_SECONDS = 180
+ACP_SESSION_SETUP_SECONDS = 60
+ACP_RPC_SECONDS = 15
+ACP_CLOSE_SECONDS = 2
 IDLE_SESSION_LIMIT = 16
 PREVIEW_SESSION_LIMIT = 2
 _IDLE_SESSION_SECONDS = 300.0
@@ -171,35 +176,48 @@ _ACP_NPX_ADAPTERS: dict[AcpAgentPreset, str] = {
 }
 
 
+AcpAvailability = Literal["installed", "npx_fallback", "missing"]
+
+
 class AcpPresetView(SurfaceModel):
     id: AcpAgentPreset
     name: str
     executable: str | None = None
     detected_path: str | None = None
     args: tuple[str, ...] = ()
+    availability: AcpAvailability | None = None
     install_url: str | None = None
+    install_command: str | None = None
 
 
-def _resolve_preset_command(preset: AcpAgentPreset, *, path: str) -> tuple[str, tuple[str, ...], str | None]:
-    command, default_args = ACP_AGENT_PRESETS[preset]
-    detected = shutil.which(command, path=path)
-    if detected is None and (adapter := _ACP_NPX_ADAPTERS.get(preset)) is not None:
-        if shutil.which("npx", path=path) is not None:
-            return "npx", ("-y", adapter), None
-    return command, default_args, detected
+def _resolve_preset_command(
+    preset: AcpAgentPreset, *, path: str, check_npx: bool = True
+) -> tuple[tuple[str, ...], AcpAvailability, str | None]:
+    executable, args = ACP_AGENT_PRESETS[preset]
+    if detected := shutil.which(executable, path=path):
+        return (executable, *args), "installed", detected
+    if check_npx and (adapter := _ACP_NPX_ADAPTERS.get(preset)) is not None and (npx := shutil.which("npx", path=path)):
+        return ("npx", "-y", adapter), "npx_fallback", npx
+    return (executable, *args), "missing", None
+
+
+def _resolve_resource_command(
+    resource: AcpAgentResource, *, path: str, check_npx: bool = True
+) -> tuple[tuple[str, ...], AcpAvailability | None, str | None]:
+    if resource.command is not None or resource.preset == "custom":
+        return resource.argv(), None, None
+    argv, availability, resolved = _resolve_preset_command(resource.preset, path=path, check_npx=check_npx)
+    if resource.args is not None:
+        argv = (*argv, *resource.args) if availability == "npx_fallback" else (argv[0], *resource.args)
+    return argv, availability, resolved
 
 
 def resolve_acp_argv(resource: AcpAgentResource, *, path: str | None = None) -> tuple[str, ...]:
-    if resource.command is not None or resource.preset == "custom":
-        return resource.argv()
     search_path = local_environment().get("PATH", os.defpath) if path is None else path
-    executable, preset_args, _ = _resolve_preset_command(resource.preset, path=search_path)
-    if executable == "npx":
-        return (executable, *preset_args, *(resource.args or ()))
-    return (executable, *(preset_args if resource.args is None else resource.args))
+    return _resolve_resource_command(resource, path=search_path)[0]
 
 
-def acp_presets() -> tuple[AcpPresetView, ...]:
+def acp_presets(*, check_npx: bool = True) -> tuple[AcpPresetView, ...]:
     path = local_environment().get("PATH", os.defpath)
     metadata: dict[AcpAgentPreset, tuple[str, str]] = {
         "antigravity": ("Antigravity", "https://antigravity.google/docs/getting-started?tab=cli"),
@@ -213,30 +231,96 @@ def acp_presets() -> tuple[AcpPresetView, ...]:
     }
     views: list[AcpPresetView] = []
     for key in ACP_AGENT_PRESETS:
-        executable, preset_args, detected = _resolve_preset_command(key, path=path)
+        (executable, *preset_args), availability, resolved = _resolve_preset_command(
+            key, path=path, check_npx=check_npx
+        )
+        adapter = _ACP_NPX_ADAPTERS.get(key)
         views.append(
             AcpPresetView(
                 id=key,
                 name=metadata[key][0],
                 executable=executable,
-                detected_path=detected,
-                args=preset_args,
+                detected_path=resolved if availability == "installed" else None,
+                args=tuple(preset_args),
+                availability=availability,
                 install_url=metadata[key][1],
+                install_command=f"npm install -g {adapter}" if adapter else None,
             )
         )
     views.append(AcpPresetView(id="custom", name="Custom ACP Agent"))
     return tuple(views)
 
 
+def resolve_local_transport(
+    resource: AcpAgentResource,
+    cwd: str,
+    *,
+    environ: Mapping[str, str] | None = None,
+    check_npx: bool = True,
+) -> tuple[LocalStdioTransport, AcpAvailability]:
+    environment = local_environment(environ)
+    search_path = environment.get("PATH", os.defpath)
+    (executable, *arguments), availability, resolved = _resolve_resource_command(
+        resource, path=search_path, check_npx=check_npx
+    )
+    if availability is None:
+        candidate = str(Path(cwd) / executable) if os.path.dirname(executable) else executable
+        resolved = shutil.which(candidate, path=search_path)
+        availability = "installed" if resolved else "missing"
+    return LocalStdioTransport(resolved or executable, cwd, tuple(arguments), environment=environment), availability
+
+
 def local_transport(
     resource: AcpAgentResource, cwd: str, *, environ: Mapping[str, str] | None = None
 ) -> LocalStdioTransport:
-    environment = local_environment(environ)
-    search_path = environment.get("PATH", os.defpath)
-    executable, *arguments = resolve_acp_argv(resource, path=search_path)
-    candidate = str(Path(cwd) / executable) if os.path.dirname(executable) else executable
-    resolved = shutil.which(candidate, path=search_path)
-    return LocalStdioTransport(resolved or executable, cwd, tuple(arguments), environment=environment)
+    return resolve_local_transport(resource, cwd, environ=environ)[0]
+
+
+async def open_local_acp(
+    resources: AsyncExitStack,
+    transport: LocalStdioTransport,
+    availability: AcpAvailability,
+    *,
+    client: AcpEnvironmentClient | None = None,
+    host_tools: AcpHostToolBridge | None = None,
+    capabilities: schema.ClientCapabilities | None = None,
+) -> AcpSessionRuntime:
+    if availability == "missing":
+        raise AcpError(
+            "acp_executable_missing",
+            "The ACP executable was not found on the Host. Check the command or install the CLI.",
+        )
+    npx = availability == "npx_fallback"
+    try:
+        async with asyncio.timeout(ACP_NPX_START_SECONDS if npx else ACP_LOCAL_START_SECONDS):
+            return await resources.enter_async_context(
+                AcpSessionRuntime.open(transport, client=client, host_tools=host_tools, capabilities=capabilities)
+            )
+    except TimeoutError as exc:
+        raise AcpError(
+            "acp_start_timeout",
+            "The ACP adapter did not start in time. Check the Host's npm registry connection or install the adapter on the Host."
+            if npx
+            else "The ACP Agent did not start in time. Check the command on the Host and try again.",
+        ) from exc
+    except (OSError, RequestError) as exc:
+        raise AcpError(
+            "acp_launch_failed", "The ACP Agent could not start. Check the executable and arguments on the Host."
+        ) from exc
+
+
+@asynccontextmanager
+async def acp_session_deadline(*, enabled: bool = True) -> AsyncIterator[None]:
+    if not enabled:
+        yield
+        return
+    try:
+        async with asyncio.timeout(ACP_SESSION_SETUP_SECONDS):
+            yield
+    except TimeoutError as exc:
+        raise AcpError(
+            "acp_session_setup_timeout", "The ACP Agent started but did not open a session in time. Try again."
+        ) from exc
 
 
 def acp_current_model_id(runtime: AcpSessionRuntime) -> str | None:
@@ -290,7 +374,8 @@ async def apply_acp_options(
             if option.value == value:
                 continue
             try:
-                await runtime.set_config_option(key, value)
+                async with asyncio.timeout(ACP_RPC_SECONDS):
+                    await runtime.set_config_option(key, value)
             except (AcpError, RequestError, TimeoutError) as exc:
                 if not runtime.connected:
                     raise ConnectionError("The ACP option connection closed.") from exc
@@ -360,13 +445,17 @@ class _PreviewResident:
 
     async def reset(self, setup: AcpSessionSetup) -> bool:
         try:
-            async with asyncio.timeout(15):
+            async with asyncio.timeout(ACP_CLOSE_SECONDS):
                 if not await self.runtime.close_session():
                     return False
+        except (AcpError, RequestError, OSError):
+            return False
+        async with acp_session_deadline():
+            try:
                 await self.runtime.open_session(setup)
                 await self.runtime.wait_for_model_option(MODEL_OPTION_GRACE_SECONDS)
-        except (AcpError, RequestError, ConnectionError, OSError, TimeoutError):
-            return False
+            except (AcpError, RequestError, OSError):
+                return False
         self.applied.clear()
         self.peer_model = _peer_model(self.runtime)
         self.needs_reset = False
@@ -501,51 +590,45 @@ class AcpSessions:
                     resident = None
             reused = resident is not None
             try:
-                async with asyncio.timeout(15):
-                    if resident is None:
-                        async with AsyncExitStack() as resources:
-                            runtime = await resources.enter_async_context(
-                                AcpSessionRuntime.open(
-                                    local_transport(resource, setup.cwd),
-                                    client=make_client(),
-                                )
-                            )
+                if resident is None:
+                    async with AsyncExitStack() as resources:
+                        transport, availability = resolve_local_transport(resource, setup.cwd)
+                        runtime = await open_local_acp(resources, transport, availability, client=make_client())
+                        async with acp_session_deadline():
                             await runtime.open_session(setup)
                             await runtime.wait_for_model_option(MODEL_OPTION_GRACE_SECONDS)
-                            resident = entry.resident = _PreviewResident(
-                                runtime, resources.pop_all(), peer_model=_peer_model(runtime)
-                            )
-                    runtime = resident.runtime
-                    if desired:
-                        model = next((option for option in acp_options(runtime) if option.is_model), None)
-                        strict = (
-                            frozenset({change.id}) if change and model and change.id == model.id else frozenset(target)
+                        resident = entry.resident = _PreviewResident(
+                            runtime, resources.pop_all(), peer_model=_peer_model(runtime)
                         )
-                        resident.needs_reset = True
-                        try:
-                            await apply_acp_options(runtime, defaults=defaults, overrides=target, strict=strict)
-                        except AcpError as exc:
-                            # A cold catalog may still be discovering a saved option.
-                            options = acp_options(runtime)
-                            if (
-                                exc.code != "acp_option_invalid"
-                                or change is not None
-                                or any(option.is_model for option in options)
-                                or target.keys() <= {option.id for option in options}
-                            ):
-                                raise
-                    if not runtime.connected:
-                        raise ConnectionError("The ACP preview connection closed.")
-                    options = acp_options(runtime)
-                    resident.applied = {item.id: item.value for item in options if desired.get(item.id) == item.value}
-                    resident.needs_reset = False
-                    return AcpOptionsPreview(
-                        scope=scope,
-                        options=options,
-                        commands=acp_commands(runtime) or (),
-                        selections={key: value for key, value in resident.applied.items() if key in target},
-                        peer_model=resident.peer_model,
-                    )
+                runtime = resident.runtime
+                if desired:
+                    model = next((option for option in acp_options(runtime) if option.is_model), None)
+                    strict = frozenset({change.id}) if change and model and change.id == model.id else frozenset(target)
+                    resident.needs_reset = True
+                    try:
+                        await apply_acp_options(runtime, defaults=defaults, overrides=target, strict=strict)
+                    except AcpError as exc:
+                        # A cold catalog may still be discovering a saved option.
+                        options = acp_options(runtime)
+                        if (
+                            exc.code != "acp_option_invalid"
+                            or change is not None
+                            or any(option.is_model for option in options)
+                            or target.keys() <= {option.id for option in options}
+                        ):
+                            raise
+                if not runtime.connected:
+                    raise ConnectionError("The ACP preview connection closed.")
+                options = acp_options(runtime)
+                resident.applied = {item.id: item.value for item in options if desired.get(item.id) == item.value}
+                resident.needs_reset = False
+                return AcpOptionsPreview(
+                    scope=scope,
+                    options=options,
+                    commands=acp_commands(runtime) or (),
+                    selections={key: value for key, value in resident.applied.items() if key in target},
+                    peer_model=resident.peer_model,
+                )
             except (RequestError, ConnectionError, OSError, TimeoutError) as exc:
                 await entry.retire()
                 if not reused:
@@ -603,7 +686,6 @@ class AcpSessions:
                 resident = None
             if resident is None:
                 bridge = AcpHostToolBridge(())
-                transport = local_transport(resource, cwd) if channel is None else channel
 
                 def options_changed() -> None:
                     current = entry.resident
@@ -649,15 +731,22 @@ class AcpSessions:
                             else None
                         ),
                     )
-                    runtime = await resources.enter_async_context(
-                        AcpSessionRuntime.open(
+                    if channel is None:
+                        transport, availability = resolve_local_transport(resource, cwd)
+                        runtime = await open_local_acp(
+                            resources,
                             transport,
+                            availability,
                             client=client,
                             host_tools=bridge,
-                            same_network=channel is None,
                             capabilities=capabilities,
                         )
-                    )
+                    else:
+                        runtime = await resources.enter_async_context(
+                            AcpSessionRuntime.open(
+                                channel, client=client, host_tools=bridge, same_network=False, capabilities=capabilities
+                            )
+                        )
                     resident = entry.resident = _Resident(
                         digest, acp_options_scope(resource, cwd), runtime, bridge, resources.pop_all()
                     )
@@ -773,7 +862,7 @@ class AcpSessions:
             settled, resident.settled = resident.settled, False
             usage_version = resident.runtime.client.context_window_version
             try:
-                async with asyncio.timeout(15):
+                async with asyncio.timeout(ACP_RPC_SECONDS):
                     await resident.runtime.set_config_option(change.id, change.value)
             except (AcpError, RequestError, ConnectionError, TimeoutError) as error:
                 raise ThreadError(
