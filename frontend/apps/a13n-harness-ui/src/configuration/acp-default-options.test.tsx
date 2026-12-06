@@ -208,10 +208,24 @@ it("keeps unavailable choices and unknown defaults visible and removable", async
   expect(yaml().default_options).toBeUndefined();
 });
 
+it("uses the project catalog even when the Host-level connection requests sign-in", async () => {
+  get.mockResolvedValue({ data: catalog });
+  editor(header, { ...saved, status: "auth_required" });
+  expect(await screen.findByRole("combobox", { name: "Model" })).toBeTruthy();
+  expect(screen.queryByText("Sign in to discover session options.")).toBeNull();
+});
+
+it("still offers sign-in guidance when the project catalog fails", async () => {
+  get.mockRejectedValue(new Error("Authentication required"));
+  editor(header, { ...saved, status: "auth_required" });
+  expect(
+    await screen.findByText("Sign in to discover session options."),
+  ).toBeTruthy();
+});
+
 it.each([
   [null, "Save this Agent"],
   [{ ...saved, executableDirty: true }, "Save the executable changes"],
-  [{ ...saved, status: "auth_required" } as const, "Sign in"],
   [
     { ...saved, status: "executable_missing" } as const,
     "The configured executable was not found",

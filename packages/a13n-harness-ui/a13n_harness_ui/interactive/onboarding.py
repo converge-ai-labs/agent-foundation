@@ -482,7 +482,7 @@ async def _ensure_acp(app: HarnessUiApp, wizard: SetupWizard, ask_user: Ask, emi
         if action.startswith("login:"):
             method = status.methods[int(action.removeprefix("login:"))]
             if method.kind == "terminal":
-                emit(f"Run on this Host: {shlex.join(method.argv)}")
+                emit(f"Run on this Host: {method.terminal_command or shlex.join(method.argv)}")
                 if method.environment_keys:
                     emit(f"Environment variables: {', '.join(method.environment_keys)}")
                 await _choose(

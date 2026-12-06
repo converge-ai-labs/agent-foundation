@@ -3982,6 +3982,8 @@ export interface components {
              * @default []
              */
             argv?: string[];
+            /** Terminal Command */
+            terminal_command?: string | null;
             /**
              * Environment Keys
              * @default []

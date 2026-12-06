@@ -37,10 +37,9 @@ const get = vi.hoisted(() =>
                 id: "claude_code",
                 name: "Claude Code",
                 executable: "npx",
-                detected_path: "/usr/local/bin/npx",
-                args: ["-y", "@zed-industries/claude-agent-acp"],
+                args: ["-y", "@agentclientprotocol/claude-agent-acp"],
                 install_url:
-                  "https://github.com/zed-industries/claude-agent-acp",
+                  "https://github.com/agentclientprotocol/claude-agent-acp",
               },
               { id: "custom", name: "Custom ACP Agent" },
             ]

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import shlex
 import signal
 from contextlib import suppress
 from pathlib import Path
@@ -46,6 +47,7 @@ class AcpAuthMethod(BaseModel):
     description: str | None = None
     kind: Literal["agent", "terminal", "browser"]
     argv: tuple[str, ...] = ()
+    terminal_command: str | None = None
     environment_keys: tuple[str, ...] = ()
 
 
@@ -56,6 +58,29 @@ class AcpAuthStatus(BaseModel):
     default_model: str | None = None
     methods: tuple[AcpAuthMethod, ...] = ()
     logout_supported: bool = False
+
+
+def _terminal_command(argv: tuple[str, ...], *, windows: bool) -> str:
+    if windows:
+        return "& " + " ".join("'" + argument.replace("'", "''") + "'" for argument in argv)
+    return shlex.join(argv)
+
+
+def _terminal_auth_method(
+    method_id: str,
+    name: str,
+    argv: tuple[str, ...],
+    *,
+    description: str | None = None,
+) -> AcpAuthMethod:
+    return AcpAuthMethod(
+        id=method_id,
+        name=name,
+        description=description,
+        kind="terminal",
+        argv=argv,
+        terminal_command=_terminal_command(argv, windows=os.name == "nt"),
+    )
 
 
 def auth_input_scope(agent_id: str) -> str:
@@ -151,29 +176,30 @@ async def acp_auth(
         return AcpAuthStatus(state="executable_missing")
 
     capabilities = schema.ClientCapabilities(
+        auth=schema.AuthCapabilities(terminal=True),
         elicitation=(
             schema.ElicitationCapabilities(
                 form=schema.ElicitationFormCapabilities(), url=schema.ElicitationUrlCapabilities()
             )
             if inputs
             else None
-        )
+        ),
     )
     try:
         async with asyncio.timeout(310 if request.action == "login" else 15):
             async with AcpSessionRuntime.open(transport, capabilities=capabilities) as runtime:
+                auth_methods = runtime.initialization.auth_methods or ()
                 methods = {
-                    method.id: AcpAuthMethod(
-                        id=method.id,
-                        name=method.name,
+                    method.id: _terminal_auth_method(
+                        method.id,
+                        method.name,
+                        (transport.executable, *transport.arguments, *(method.args or ())),
                         description=method.description,
-                        kind="terminal",
-                        argv=(transport.executable, *transport.arguments, *(method.args or ())),
-                        environment_keys=tuple(sorted(method.env or {})),
                     )
                     if isinstance(method, schema.AuthMethodTerminal)
                     else AcpAuthMethod(id=method.id, name=method.name, description=method.description, kind="agent")
-                    for method in runtime.initialization.auth_methods or ()
+                    for method in auth_methods
+                    if not (isinstance(method, schema.AuthMethodTerminal) and method.env)
                 }
                 info = runtime.initialization.agent_info
                 if info is not None and info.name == _AGY and inputs is not None and os.name == "posix":
@@ -181,13 +207,10 @@ async def acp_auth(
                 if (
                     info is not None
                     and info.name == _AGY
-                    and not any(method.kind == "terminal" for method in methods.values())
+                    and not any(isinstance(method, schema.AuthMethodTerminal) for method in auth_methods)
                 ):
-                    methods["agy-terminal"] = AcpAuthMethod(
-                        id="agy-terminal",
-                        name="Terminal login",
-                        kind="terminal",
-                        argv=(transport.executable, *transport.arguments, "--login"),
+                    methods["agy-terminal"] = _terminal_auth_method(
+                        "agy-terminal", "Terminal login", (transport.executable, *transport.arguments, "--login")
                     )
                 status = AcpAuthStatus(
                     state="auth_required",
@@ -198,6 +221,15 @@ async def acp_auth(
                     and runtime.capabilities.auth.logout is not None,
                 )
                 if request.action == "probe":
+                    auth = runtime.capabilities.auth
+                    if auth is not None and auth.status is not None:
+                        # Some peers create sessions before they require credentials for a prompt.
+                        try:
+                            if (await runtime.connection.auth_status()).state == "unauthenticated":
+                                return status
+                        except RequestError as exc:
+                            if exc.code != RequestError.method_not_found("auth/status").code:
+                                raise
                     try:
                         await runtime.open_session(AcpSessionSetup(cwd=str(cwd)))
                     except AcpError as exc:

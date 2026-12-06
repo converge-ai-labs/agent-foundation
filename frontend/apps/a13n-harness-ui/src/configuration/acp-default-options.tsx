@@ -59,7 +59,9 @@ export function AcpDefaultOptions({
     isMap(savedMapping) ? Object.entries(savedMapping.toJSON()) : [],
   );
   const editable =
-    !!saved && !saved.executableDirty && saved.status === "ready";
+    !!saved &&
+    !saved.executableDirty &&
+    (saved.status === "ready" || saved.status === "auth_required");
   const params = { path: { agent_id: saved?.agentId ?? "" } };
   const queryKey = [
     "acp-agent-options",
@@ -135,10 +137,10 @@ export function AcpDefaultOptions({
       ? t("Save the executable changes to discover session options.")
       : saved.status === "executable_missing"
         ? t("The configured executable was not found.")
-        : saved.status === "auth_required"
-          ? t("Sign in to discover session options.")
-          : saved.status === "checking"
-            ? t("Checking whether the Agent is ready…")
+        : saved.status === "checking"
+          ? t("Checking whether the Agent is ready…")
+          : base.isError && saved.status === "auth_required"
+            ? t("Sign in to discover session options.")
             : !editable || active.isError
               ? t("Could not read the Agent’s session options.")
               : active.isFetching

@@ -165,9 +165,9 @@ def local_environment(environ: Mapping[str, str] | None = None) -> dict[str, str
     return environment
 
 
-_ACP_NPX_ADAPTERS: dict[AcpAgentPreset, tuple[str, str]] = {
-    "claude_code": ("claude", "@zed-industries/claude-agent-acp"),
-    "codex": ("codex", "@zed-industries/codex-acp"),
+_ACP_NPX_ADAPTERS: dict[AcpAgentPreset, str] = {
+    "claude_code": "@agentclientprotocol/claude-agent-acp",
+    "codex": "@agentclientprotocol/codex-acp",
 }
 
 
@@ -184,9 +184,8 @@ def _resolve_preset_command(preset: AcpAgentPreset, *, path: str) -> tuple[str, 
     command, default_args = ACP_AGENT_PRESETS[preset]
     detected = shutil.which(command, path=path)
     if detected is None and (adapter := _ACP_NPX_ADAPTERS.get(preset)) is not None:
-        npx = shutil.which("npx", path=path)
-        if npx is not None and shutil.which(adapter[0], path=path) is not None:
-            return "npx", ("-y", adapter[1]), npx
+        if shutil.which("npx", path=path) is not None:
+            return "npx", ("-y", adapter), None
     return command, default_args, detected
 
 
@@ -204,13 +203,13 @@ def acp_presets() -> tuple[AcpPresetView, ...]:
     path = local_environment().get("PATH", os.defpath)
     metadata: dict[AcpAgentPreset, tuple[str, str]] = {
         "antigravity": ("Antigravity", "https://antigravity.google/docs/getting-started?tab=cli"),
-        "claude_code": ("Claude Code", "https://github.com/zed-industries/claude-agent-acp"),
-        "codex": ("Codex", "https://github.com/zed-industries/codex-acp"),
+        "claude_code": ("Claude Code", "https://github.com/agentclientprotocol/claude-agent-acp"),
+        "codex": ("Codex", "https://github.com/agentclientprotocol/codex-acp"),
         "gemini_cli": ("Gemini CLI", "https://github.com/google-gemini/gemini-cli"),
         "github_copilot": ("GitHub Copilot", "https://docs.github.com/en/copilot/how-tos/copilot-cli"),
         "opencode": ("OpenCode", "https://opencode.ai/docs/"),
-        "goose": ("Goose", "https://block.github.io/goose/"),
-        "kimi_cli": ("Kimi CLI", "https://github.com/MoonshotAI/kimi-cli"),
+        "goose": ("Goose", "https://goose-docs.ai/"),
+        "kimi_cli": ("Kimi CLI", "https://github.com/MoonshotAI/kimi-code"),
     }
     views: list[AcpPresetView] = []
     for key in ACP_AGENT_PRESETS:

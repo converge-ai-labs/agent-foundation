@@ -11954,6 +11954,17 @@
             "title": "Argv",
             "default": []
           },
+          "terminal_command": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Terminal Command"
+          },
           "environment_keys": {
             "items": {
               "type": "string"
