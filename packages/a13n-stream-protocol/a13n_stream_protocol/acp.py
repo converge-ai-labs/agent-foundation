@@ -170,7 +170,20 @@ class AcpRunStream:
                     update.message_id is not None
                     and (message_id := self._peer_messages.get(update.message_id)) is not None
                 ):
-                    self.citations(message_id, items, replace=extension.get("replace") is True)
+                    citations = project_citations(items)
+                    replace = extension.get("replace") is True
+                    if citations or (replace and not items):
+                        self._event(
+                            "CUSTOM",
+                            name=TEXT_CITATIONS_EVENT,
+                            value={
+                                "event": {
+                                    "message_id": message_id,
+                                    "citations": [item.model_dump(mode="json") for item in citations],
+                                    "replace": replace,
+                                },
+                            },
+                        )
         elif isinstance(update, schema.AgentThoughtChunk) and isinstance(update.content, schema.TextContentBlock):
             self._chunk("REASONING_MESSAGE", update.content.text, update.message_id)
         elif isinstance(update, schema.ToolCallStart | schema.ToolCallProgress):
@@ -240,26 +253,6 @@ class AcpRunStream:
     def usage_metadata(self, value: dict[str, Any]) -> None:
         """Publish optional Host-normalized peer usage coverage, separate from occupancy and cost."""
         self._event("CUSTOM", name="a13n.acp.usage_report", value=value)
-
-    def citations(self, message_id: str, items: list[Any], *, replace: bool) -> None:
-        """Attach already-scoped citations; a replacing empty list explicitly clears them."""
-        citations = project_citations(items)
-        if citations or replace:
-            self._event(
-                "CUSTOM",
-                name=TEXT_CITATIONS_EVENT,
-                value={
-                    "event": {
-                        "message_id": message_id,
-                        "citations": [item.model_dump(mode="json") for item in citations],
-                        "replace": replace,
-                    }
-                },
-            )
-
-    def peer_citations(self, peer_message_id: str, items: list[Any], *, replace: bool) -> None:
-        if (message_id := self._peer_messages.get(peer_message_id)) is not None:
-            self.citations(message_id, items, replace=replace)
 
     def _plan(
         self, update: schema.AgentPlanUpdate | schema.AgentPlanContentUpdate | schema.AgentPlanRemovedUpdate

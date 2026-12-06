@@ -3094,7 +3094,31 @@ async def test_peer_child_and_notice_in_live_reconnect_saved_and_guest_projectio
                     description=None,
                     state={"state": "idle", "stopReason": "end_turn"},
                 ),
-                notify("agent_message_chunk", content={"type": "text", "text": "Root reply"}),
+                notify("agent_message_chunk", messageId="reply", content={"type": "text", "text": "Root reply"}),
+                notify(
+                    "agent_message_chunk",
+                    messageId="reply",
+                    content={"type": "text", "text": ""},
+                    _meta={
+                        "dev.a13n.harness-ui": {
+                            "citations": [{"sources": [{"kind": "web", "url": "https://example.test/canonical"}]}],
+                            "replace": True,
+                        }
+                    },
+                ),
+                {
+                    "jsonrpc": "2.0",
+                    "method": "_a13n/event",
+                    "params": {
+                        "version": 2,
+                        "event": "citations",
+                        "data": {
+                            "messageId": "reply",
+                            "citations": [{"sources": [{"kind": "web", "url": "https://example.test/legacy"}]}],
+                            "replace": True,
+                        },
+                    },
+                },
             ]
         return [{"jsonrpc": "2.0", "id": frame_id, "result": result}]
 
@@ -3142,6 +3166,8 @@ async def test_peer_child_and_notice_in_live_reconnect_saved_and_guest_projectio
         page = await app.get_thread_transcript(thread_id=thread.thread_id)
         assert page.turns[-1].output_preview == "Root reply"
         retained = page.model_dump_json()
+        assert retained.count("https://example.test/canonical") == 1
+        assert "https://example.test/legacy" not in retained
         assert "Child message with suffix" in retained and "Owner notice" in retained
         assert "peer-child" in retained and "child_scan" in retained
         visible = guest_transcript(page).model_dump_json()

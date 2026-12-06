@@ -288,9 +288,19 @@ def test_scoped_acp_citations_envelope_and_empty_replace():
     root = AcpRunStream("thread-test", "run-test", events.append)
     child = AcpRunStream("thread-test", "run-test", events.append, child_session_id="child")
     citation = {"sources": [{"kind": "web", "url": "https://example.com/reference", "title": "Reference"}]}
+
+    def patch(scope, citations, *, replace):
+        scope.update(
+            schema.AgentMessageChunk(
+                message_id="shared",
+                content=schema.TextContentBlock(text=""),
+                field_meta={"dev.a13n.harness-ui": {"citations": citations, "replace": replace}},
+            )
+        )
+
     for scope, text in ((root, "root answer"), (child, "child answer")):
         scope.update(schema.AgentMessageChunk(message_id="shared", content=schema.TextContentBlock(text=text)))
-        scope.peer_citations("shared", [citation], replace=False)
+        patch(scope, [citation], replace=False)
     additions = [event for event in events if event.get("name") == "a13n.text_citations"]
     assert len(additions) == 2
     assert additions[1]["subagentRunId"] == "child"
@@ -298,7 +308,10 @@ def test_scoped_acp_citations_envelope_and_empty_replace():
     fold.fold(events)
     assert len([item for item in fold.export().items if item.content.get("citations")]) == 2
 
-    child.peer_citations("shared", [], replace=True)
+    patch(child, [{"sources": []}], replace=True)
+    assert events[-1] is additions[-1]
+    patch(child, [], replace=True)
+    assert sum(event.get("name") == "a13n.text_citations" for event in events) == 3
     assert events[-1]["value"]["event"]["citations"] == []
     fold.fold(events[-1:])
     root_message, child_message = [item for item in fold.export().items if item.kind == "text_message"]

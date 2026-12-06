@@ -1189,21 +1189,16 @@ class AcpTurn(AbstractHarnessPlugin):
                     return True
 
                 async def observe_extension(method: str, params: dict[str, Any]) -> None:
-                    if type(params.get("version")) is not int or params["version"] != PROFILE_VERSION:
+                    if (
+                        method != "a13n/usage_report"
+                        or type(params.get("version")) is not int
+                        or params["version"] != PROFILE_VERSION
+                    ):
                         return
                     await wait_for_input_display()
                     await wait_for_deferred_display()
-                    if method == "a13n/usage_report" and observe_coverage(params):
+                    if observe_coverage(params):
                         await publish()
-                    elif method == "a13n/event" and params.get("event") == "citations" and not self.silent_exit:
-                        data = params.get("data")
-                        if (
-                            isinstance(data, dict)
-                            and isinstance(message_id := data.get("messageId"), str)
-                            and isinstance(citations := data.get("citations"), list)
-                        ):
-                            transcript.peer_citations(message_id, citations, replace=data.get("replace") is True)
-                            await publish()
 
                 async def observe(update: AcpUpdate) -> None:
                     nonlocal compacted, active

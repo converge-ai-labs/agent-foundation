@@ -13,11 +13,12 @@ from a13n_harness.acp.profile import PROFILE, PROFILE_VERSION
 from a13n_harness.context_breakdown import ContextBreakdown
 from a13n_stream_protocol.acp import AcpRunStream
 from acp import schema
-from pydantic import ValidationError
 
 from a13n_harness_ui.surfaces import PeerSessionCost, PeerUsageCoverage
 
 TERMINAL_PREVIEW_BYTES = 8 * 1024
+# The canonical measure_context producer budgets 24 KiB for entries, before the envelope.
+_CONTEXT_BREAKDOWN_BYTES = 48 * 1024
 
 
 def client_metadata() -> dict[str, Any]:
@@ -58,12 +59,12 @@ def usage_coverage(value: object, previous: PeerUsageCoverage | None) -> PeerUsa
     context = value.get("context")
     if isinstance(context, dict) and "contextBreakdown" in context:
         raw = context["contextBreakdown"]
-        if raw is None:
-            fields["context_breakdown"] = None
-        elif isinstance(raw, dict) and len(json.dumps(raw, ensure_ascii=False).encode()) <= 16 * 1024:
+        fields["context_breakdown"] = None
+        if isinstance(raw, dict):
             try:
-                fields["context_breakdown"] = ContextBreakdown.model_validate(raw)
-            except ValidationError:
+                if len(json.dumps(raw, ensure_ascii=False).encode()) <= _CONTEXT_BREAKDOWN_BYTES:
+                    fields["context_breakdown"] = ContextBreakdown.model_validate(raw)
+            except ValueError:
                 pass
     if not fields:
         return previous
@@ -115,6 +116,7 @@ class _TerminalPreview:
                 self.escape = "string"
             elif char in "\t\n" or (char >= " " and not "\x7f" <= char <= "\x9f"):
                 plain.append(char)
+        # Bearer masking is best effort on the retained text, not a streaming credential boundary.
         encoded = redact_bearer(self.text + "".join(plain)).encode("utf-8", errors="replace")
         if len(encoded) > TERMINAL_PREVIEW_BYTES:
             self.truncated = True
