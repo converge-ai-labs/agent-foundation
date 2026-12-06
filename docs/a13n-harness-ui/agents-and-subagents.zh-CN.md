@@ -60,7 +60,7 @@ a13n-harness-ui --agent agent-coder
 | [Claude Code](https://github.com/agentclientprotocol/claude-agent-acp) | `npm install -g @agentclientprotocol/claude-agent-acp` | `claude-agent-acp` |
 | [Codex](https://github.com/agentclientprotocol/codex-acp)              | `npm install -g @agentclientprotocol/codex-acp`        | `codex-acp`        |
 
-如已安装 `@zed-industries` 旧版适配器，请替换为上表中的包。新旧版本的可执行文件同名，`PATH` 上的旧版本仍会优先于 `npx`。如果资源通过自定义命令启动旧包，可以更新该命令，或清除它以恢复预设发现。打开已保存的 Agent 检查连接，按需跟随提示登录。终端登录命令应在运行 Harness UI 的宿主机上执行；Windows 上请使用 PowerShell。
+如已安装 `@zed-industries` 旧版适配器，请替换为上表中的包。新旧版本的可执行文件同名，`PATH` 上的旧版本仍会优先于 `npx`。如果资源通过自定义命令启动旧包，可以更新该命令，或清除它以恢复预设发现。打开已保存的 Agent 检查连接，按需跟随提示登录。终端登录命令应在运行 Harness UI 的宿主机上执行；Windows 上请使用 PowerShell。如果适配器的终端登录需要额外的环境变量，请按适配器自己的指引登录。
 
 新版 Claude Code 适配器遵循 Claude 自身的项目指令设置。如果项目同时有 `CLAUDE.md` 和 `AGENTS.md`，可在 `CLAUDE.md` 中添加 `@AGENTS.md`，让 Claude 同时读取两份指令。
 

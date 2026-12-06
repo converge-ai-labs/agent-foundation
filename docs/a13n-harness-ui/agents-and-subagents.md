@@ -60,7 +60,7 @@ In WebUI, open **Settings → Agents** and add an ACP Agent using the Claude Cod
 | [Claude Code](https://github.com/agentclientprotocol/claude-agent-acp) | `npm install -g @agentclientprotocol/claude-agent-acp` | `claude-agent-acp` |
 | [Codex](https://github.com/agentclientprotocol/codex-acp)              | `npm install -g @agentclientprotocol/codex-acp`        | `codex-acp`        |
 
-If you installed an older `@zed-industries` adapter, replace it with the package above. Both maintain the same executable names, so an older adapter on `PATH` still takes precedence over `npx`. If your resource sets a custom command for the old package, update it or clear it to return to preset discovery. Open the saved Agent to check the connection and follow its sign-in guidance when needed. Run terminal sign-in commands on the Harness UI host, using PowerShell on Windows.
+If you installed an older `@zed-industries` adapter, replace it with the package above. Both maintain the same executable names, so an older adapter on `PATH` still takes precedence over `npx`. If your resource sets a custom command for the old package, update it or clear it to return to preset discovery. Open the saved Agent to check the connection and follow its sign-in guidance when needed. Run terminal sign-in commands on the Harness UI host, using PowerShell on Windows. If the adapter's terminal login requires additional environment variables, use the adapter's own sign-in instructions.
 
 The current Claude Code adapter follows Claude's own project instruction settings. If a project has both files and you want Claude to use `AGENTS.md` alongside `CLAUDE.md`, add `@AGENTS.md` to `CLAUDE.md`.
 

@@ -72,7 +72,6 @@ def _terminal_auth_method(
     argv: tuple[str, ...],
     *,
     description: str | None = None,
-    environment_keys: tuple[str, ...] = (),
 ) -> AcpAuthMethod:
     return AcpAuthMethod(
         id=method_id,
@@ -81,7 +80,6 @@ def _terminal_auth_method(
         kind="terminal",
         argv=argv,
         terminal_command=_terminal_command(argv, windows=os.name == "nt"),
-        environment_keys=environment_keys,
     )
 
 
@@ -190,17 +188,18 @@ async def acp_auth(
     try:
         async with asyncio.timeout(310 if request.action == "login" else 15):
             async with AcpSessionRuntime.open(transport, capabilities=capabilities) as runtime:
+                auth_methods = runtime.initialization.auth_methods or ()
                 methods = {
                     method.id: _terminal_auth_method(
                         method.id,
                         method.name,
                         (transport.executable, *transport.arguments, *(method.args or ())),
                         description=method.description,
-                        environment_keys=tuple(sorted(method.env or {})),
                     )
                     if isinstance(method, schema.AuthMethodTerminal)
                     else AcpAuthMethod(id=method.id, name=method.name, description=method.description, kind="agent")
-                    for method in runtime.initialization.auth_methods or ()
+                    for method in auth_methods
+                    if not (isinstance(method, schema.AuthMethodTerminal) and method.env)
                 }
                 info = runtime.initialization.agent_info
                 if info is not None and info.name == _AGY and inputs is not None and os.name == "posix":
@@ -208,7 +207,7 @@ async def acp_auth(
                 if (
                     info is not None
                     and info.name == _AGY
-                    and not any(method.kind == "terminal" for method in methods.values())
+                    and not any(isinstance(method, schema.AuthMethodTerminal) for method in auth_methods)
                 ):
                     methods["agy-terminal"] = _terminal_auth_method(
                         "agy-terminal", "Terminal login", (transport.executable, *transport.arguments, "--login")

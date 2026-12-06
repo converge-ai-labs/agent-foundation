@@ -146,11 +146,12 @@ async def test_acp_auth_probe_and_browser_login(tmp_path: Path) -> None:
     status = await acp_auth(resource, tmp_path, AcpAuthRequest(action="probe"), inputs)
     assert status.state == "ready" and status.logout_supported
     logged_out = resource.model_copy(update={"args": (str(_PEER), "auth-required")})
-    assert (await acp_auth(logged_out, tmp_path, AcpAuthRequest(action="probe"), inputs)).state == "auth_required"
-    browser, terminal = status.methods
+    auth_required = await acp_auth(logged_out, tmp_path, AcpAuthRequest(action="probe"), inputs)
+    assert auth_required.state == "auth_required"
+    (browser,) = auth_required.methods
     assert browser.id == "browser" and browser.kind == "agent"
-    assert terminal.kind == "terminal" and terminal.argv == (sys.executable, str(_PEER), "auth", "--login")
-    assert terminal.environment_keys == ("FIXTURE_LOGIN",) and "fixture-secret" not in status.model_dump_json()
+    assert browser.terminal_command is None
+    assert "top-secret" not in auth_required.model_dump_json()
     with pytest.raises(HarnessUiError, match="protocol login method"):
         await acp_auth(resource, tmp_path, AcpAuthRequest(action="login", method_id="terminal"), inputs)
     try:
@@ -2188,6 +2189,7 @@ def test_acp_workspace_agents_md_policy_by_preset(tmp_path: Path) -> None:
     for native_preset in ("antigravity", "codex", "opencode", "github_copilot", "goose", "kimi_cli"):
         assert workspace_agents_instructions(native_preset, str(primary), (str(extra),)) == native_sections
 
+    # The current adapter owns instruction discovery; older peers still receive the file contents.
     current = schema.Implementation(name="@agentclientprotocol/claude-agent-acp", version="0.115.0")
     assert (
         workspace_agents_instructions("claude_code", str(primary), (str(extra),), agent_info=current) == native_sections

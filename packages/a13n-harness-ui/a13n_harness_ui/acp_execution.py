@@ -137,7 +137,8 @@ def _read_bounded_utf8(path: Path, max_bytes: int) -> str | None:
     return text
 
 
-def _claude_loads_agents_md(agent_info: schema.Implementation | None) -> bool:
+def _claude_owns_project_instructions(agent_info: schema.Implementation | None) -> bool:
+    """Delegate project instruction discovery to the official Claude adapter from 0.115.0 onward."""
     if agent_info is None or agent_info.name != "@agentclientprotocol/claude-agent-acp":
         return False
     try:
@@ -156,7 +157,7 @@ def workspace_agents_instructions(
     sections: list[str] = []
     cwd_agents = Path(cwd) / "AGENTS.md"
     if _is_readable_regular_file(cwd_agents):
-        if preset == "gemini_cli" or (preset == "claude_code" and not _claude_loads_agents_md(agent_info)):
+        if preset == "gemini_cli" or (preset == "claude_code" and not _claude_owns_project_instructions(agent_info)):
             content = _read_bounded_utf8(cwd_agents, _MAX_AGENTS_MD_BYTES)
             if content is not None:
                 sections.append(

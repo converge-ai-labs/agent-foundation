@@ -294,7 +294,7 @@ for line in sys.stdin.buffer:
                         "name": "Terminal login",
                         "type": "terminal",
                         "args": ["--login"],
-                        "env": {"FIXTURE_LOGIN": "fixture-secret"},
+                        "env": {"SECRET_TOKEN": "top-secret"},
                     },
                     {"id": "unknown", "name": "Unknown flow", "type": "env"},
                 ]
