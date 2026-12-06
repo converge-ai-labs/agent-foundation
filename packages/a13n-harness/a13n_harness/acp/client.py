@@ -162,6 +162,10 @@ class AcpEnvironmentClient:
             except Exception:
                 get_logger(__name__).exception("ACP extension notification callback failed")
 
+    async def auth_status_update(self, state: str, accounts: list[schema.AuthAccount] | None = None, **_: Any) -> None:
+        # Authentication checks query the peer directly. Unsolicited account metadata is not retained.
+        return
+
     async def session_update(self, session_id: str, update: AcpUpdate, **_: Any) -> None:
         root = self.session_id
         if root is not None and (session_id == root or session_id in self._child_sessions):

@@ -172,6 +172,96 @@ async def test_acp_auth_probe_and_browser_login(tmp_path: Path) -> None:
         await inputs.close()
 
 
+@pytest.mark.parametrize(
+    ("peer_name", "version", "auth_state"),
+    [
+        ("claude-agent-acp", "0.115.0", "unauthenticated"),
+        ("codex-acp", "2.13.0", "unknown"),
+        ("codex-acp", "2.13.0", "method_not_found"),
+    ],
+)
+async def test_acp_probe_handles_current_adapter_auth_shapes(
+    peer_name: str,
+    version: str,
+    auth_state: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    claude = peer_name == "claude-agent-acp"
+    methods = (
+        [
+            {
+                "id": "console-login",
+                "name": "Anthropic Console",
+                "type": "terminal",
+                "args": ["--cli", "auth", "login", "--console"],
+            }
+        ]
+        if claude
+        else [{"id": "chat-gpt-device-code", "name": "ChatGPT (device code)"}]
+    )
+    calls = []
+
+    def reply(request: dict[str, Any]) -> list[dict[str, Any]]:
+        method = request["method"]
+        calls.append(method)
+        if method == "initialize":
+            assert request["params"]["clientCapabilities"]["auth"]["terminal"] is True
+            result = {
+                "protocolVersion": 1,
+                "agentInfo": {"name": f"@agentclientprotocol/{peer_name}", "version": version},
+                "agentCapabilities": {"auth": {"status": {}, "logout": {}}},
+                "authMethods": methods,
+            }
+            return [
+                {"jsonrpc": "2.0", "id": request["id"], "result": result},
+                {"jsonrpc": "2.0", "method": "auth/status_update", "params": {"state": "unknown"}},
+            ]
+        elif method == "auth/status":
+            if auth_state == "method_not_found":
+                return [
+                    {"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32601, "message": "Method not found"}}
+                ]
+            result = {"state": auth_state}
+        elif method == "session/new" and not claude:
+            return [
+                {"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32000, "message": "Authentication required"}}
+            ]
+        else:
+            raise AssertionError(method)
+        return [{"jsonrpc": "2.0", "id": request["id"], "result": result}]
+
+    args = ("fixture-peer-auth",)
+    script_local_peer(monkeypatch, args, lambda: FramePeer(reply))
+    resource = _resource().model_copy(update={"args": args})
+    status = await acp_auth(resource, tmp_path, AcpAuthRequest(action="probe"), None)
+    assert "Unhandled error while handling notification" not in caplog.text
+    assert status.state == "auth_required" and status.logout_supported
+    assert (status.agent_name, status.agent_version) == (f"@agentclientprotocol/{peer_name}", version)
+    (method,) = status.methods
+    if claude:
+        assert calls == ["initialize", "auth/status"]
+        assert method.kind == "terminal"
+        assert method.argv == (sys.executable, *args, "--cli", "auth", "login", "--console")
+        assert method.terminal_command and "--console" in method.terminal_command
+    else:
+        assert calls == ["initialize", "auth/status", "session/new"]
+        assert method.kind == "agent" and method.id == "chat-gpt-device-code"
+
+
+def test_acp_terminal_auth_command_targets_host_shell() -> None:
+    from a13n_harness_ui.acp_auth import _terminal_command
+
+    argv = ("path/O'Brien tools/claude-agent-acp", "--cli", "auth", "login", "--console")
+    assert _terminal_command(argv, windows=True) == (
+        "& 'path/O''Brien tools/claude-agent-acp' '--cli' 'auth' 'login' '--console'"
+    )
+    assert _terminal_command(argv, windows=False) == (
+        "'path/O'\"'\"'Brien tools/claude-agent-acp' --cli auth login --console"
+    )
+
+
 def _preview_resource(*flags: str) -> AcpAgentResource:
     return _resource().model_copy(update={"args": (str(_PEER), "ui", "null-model", "unique-session", *flags)})
 
@@ -1774,9 +1864,7 @@ def test_acp_presets_choose_discovered_executables(tmp_path: Path, monkeypatch: 
 
     fake_bin = str(tmp_path / "bin")
     suffix = ".cmd" if os.name == "nt" else ""
-    installed = {
-        name: str(Path(fake_bin) / f"{name}{suffix}") for name in ("claude", "npx", "copilot", "goose", "kimi")
-    }
+    installed = {name: str(Path(fake_bin) / f"{name}{suffix}") for name in ("npx", "copilot", "goose", "kimi")}
 
     def which(command: str, *, path: str | None = None) -> str | None:
         assert path == fake_bin
@@ -1796,22 +1884,35 @@ def test_acp_presets_choose_discovered_executables(tmp_path: Path, monkeypatch: 
         "kimi_cli",
     } <= presets.keys()
     assert presets["antigravity"].args == ("acp",)
-    assert presets["claude_code"].detected_path == installed["npx"]
-    assert presets["claude_code"].executable == "npx"
-    assert presets["claude_code"].args == ("-y", "@zed-industries/claude-agent-acp")
-    assert presets["codex"].detected_path is None
     assert presets["github_copilot"].detected_path == installed["copilot"]
-    claude = AcpAgentResource(
-        schema_version="1",
-        kind="acp_agent",
-        id="acp-claude",
-        name="Claude Code",
-        preset="claude_code",
-        args=("--verbose",),
-    )
-    assert resolve_acp_argv(claude, path=fake_bin) == ("npx", "-y", "@zed-industries/claude-agent-acp", "--verbose")
-    codex = AcpAgentResource(schema_version="1", kind="acp_agent", id="acp-codex", name="Codex", preset="codex")
-    assert resolve_acp_argv(codex, path=fake_bin) == ("codex-acp",)
+    assert presets["goose"].install_url == "https://goose-docs.ai/"
+    assert presets["kimi_cli"].install_url == "https://github.com/MoonshotAI/kimi-code"
+    for preset, binary in (("claude_code", "claude-agent-acp"), ("codex", "codex-acp")):
+        adapter_package = f"@agentclientprotocol/{binary}"
+        fallback_args = ("-y", adapter_package)
+        assert presets[preset].detected_path is None
+        assert presets[preset].executable == "npx"
+        assert presets[preset].args == fallback_args
+        assert presets[preset].install_url == f"https://github.com/agentclientprotocol/{binary}"
+        resource = AcpAgentResource(
+            schema_version="1", kind="acp_agent", id=f"acp-{binary}", name=binary, preset=preset
+        )
+        assert resolve_acp_argv(resource, path=fake_bin) == ("npx", *fallback_args)
+        assert resolve_acp_argv(resource.model_copy(update={"args": ("--verbose",)}), path=fake_bin) == (
+            "npx",
+            *fallback_args,
+            "--verbose",
+        )
+        assert resolve_acp_argv(resource.model_copy(update={"command": "my-adapter"}), path=fake_bin) == ("my-adapter",)
+
+        installed[binary] = str(Path(fake_bin) / f"{binary}{suffix}")
+        detected = {item.id: item for item in acp_presets()}[preset]
+        assert (detected.executable, detected.args, detected.detected_path) == (binary, (), installed[binary])
+        assert resolve_acp_argv(resource, path=fake_bin) == (binary,)
+        del installed[binary]
+
+    del installed["npx"]
+    assert all(item.detected_path is None for item in acp_presets() if item.id in {"codex", "claude_code"})
 
 
 async def test_acp_peer_updates_preserve_order_when_title_save_fails(
@@ -2074,6 +2175,7 @@ async def test_tui_backend_syncs_acp_context_window_on_run_and_resume(tmp_path: 
 
 def test_acp_workspace_agents_md_policy_by_preset(tmp_path: Path) -> None:
     from a13n_harness_ui.acp_execution import workspace_agents_instructions
+    from acp import schema
 
     primary = tmp_path / "primary"
     extra = tmp_path / "extra"
@@ -2082,16 +2184,23 @@ def test_acp_workspace_agents_md_policy_by_preset(tmp_path: Path) -> None:
     (primary / "AGENTS.md").write_text("Primary workspace rules.\n", encoding="utf-8")
     (extra / "AGENTS.md").write_text("Extra root rules.\n", encoding="utf-8")
 
+    native_sections = (f"Additional project root AGENTS.md files: {extra / 'AGENTS.md'}.",)
     for native_preset in ("antigravity", "codex", "opencode", "github_copilot", "goose", "kimi_cli"):
-        sections = workspace_agents_instructions(native_preset, str(primary), (str(extra),))
-        assert not any("Primary workspace rules." in section for section in sections)
-        assert sections == (f"Additional project root AGENTS.md files: {extra / 'AGENTS.md'}.",)
+        assert workspace_agents_instructions(native_preset, str(primary), (str(extra),)) == native_sections
 
-    for inject_preset in ("claude_code", "gemini_cli"):
-        sections = workspace_agents_instructions(inject_preset, str(primary), (str(extra),))
-        assert len(sections) == 2
+    current = schema.Implementation(name="@agentclientprotocol/claude-agent-acp", version="0.115.0")
+    assert (
+        workspace_agents_instructions("claude_code", str(primary), (str(extra),), agent_info=current) == native_sections
+    )
+    for info in (None, current.model_copy(update={"version": "0.114.0"}), current.model_copy(update={"name": "old"})):
+        sections = workspace_agents_instructions("claude_code", str(primary), (str(extra),), agent_info=info)
         assert "Primary workspace rules." in sections[0]
-        assert str(extra / "AGENTS.md") in sections[1]
+        assert sections[1:] == native_sections
+
+    sections = workspace_agents_instructions("gemini_cli", str(primary), (str(extra),))
+    assert len(sections) == 2
+    assert "Primary workspace rules." in sections[0]
+    assert str(extra / "AGENTS.md") in sections[1]
 
     custom_sections = workspace_agents_instructions("custom", str(primary), (str(extra),))
     assert len(custom_sections) == 2
@@ -2101,7 +2210,7 @@ def test_acp_workspace_agents_md_policy_by_preset(tmp_path: Path) -> None:
 
     # Oversized AGENTS.md is bounded at 32 KiB for injected presets.
     (primary / "AGENTS.md").write_text("x" * (40 * 1024), encoding="utf-8")
-    bounded = workspace_agents_instructions("claude_code", str(primary), ())
+    bounded = workspace_agents_instructions("gemini_cli", str(primary), ())
     assert len(bounded) == 1
     assert "[Truncated at 32 KiB;" in bounded[0]
     assert len(bounded[0].encode("utf-8")) < 34 * 1024

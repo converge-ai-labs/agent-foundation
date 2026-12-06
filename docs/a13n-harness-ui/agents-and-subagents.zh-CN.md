@@ -51,9 +51,22 @@ a13n-harness-ui --agent agent-coder
 
 如需设为默认智能体，在 `a13n-harness-ui.yaml` 中设置 `defaults: {agent: agent-coder}`。
 
+## 添加外部 ACP Agent
+
+在 WebUI 的 **设置 → 智能体** 中添加 ACP Agent，并选择 Claude Code 或 Codex 预设。Harness UI 优先运行其宿主机 `PATH` 上的适配器，未安装适配器时通过 `npx` 启动对应的包。两个包都自带底层 CLI，无需单独安装 Claude Code 或 Codex。Claude Code 的 npm 适配器需要 Node.js 22 或更高版本。
+
+| 预设                                                                   | 在 Harness UI 宿主机上安装适配器                       | ACP 可执行文件     |
+| ---------------------------------------------------------------------- | ------------------------------------------------------ | ------------------ |
+| [Claude Code](https://github.com/agentclientprotocol/claude-agent-acp) | `npm install -g @agentclientprotocol/claude-agent-acp` | `claude-agent-acp` |
+| [Codex](https://github.com/agentclientprotocol/codex-acp)              | `npm install -g @agentclientprotocol/codex-acp`        | `codex-acp`        |
+
+如已安装 `@zed-industries` 旧版适配器，请替换为上表中的包。新旧版本的可执行文件同名，`PATH` 上的旧版本仍会优先于 `npx`。如果资源通过自定义命令启动旧包，可以更新该命令，或清除它以恢复预设发现。打开已保存的 Agent 检查连接，按需跟随提示登录。终端登录命令应在运行 Harness UI 的宿主机上执行；Windows 上请使用 PowerShell。
+
+新版 Claude Code 适配器遵循 Claude 自身的项目指令设置。如果项目同时有 `CLAUDE.md` 和 `AGENTS.md`，可在 `CLAUDE.md` 中添加 `@AGENTS.md`，让 Claude 同时读取两份指令。
+
 ## 设置外部 ACP Agent 的默认选项
 
-在 WebUI 的 **设置 → 智能体** 中打开已保存的 ACP Agent，等待连接检查完成。在**默认选项**中，可以从 Agent 实时提供的选项中选择。切换模型后，思考级别等依赖该模型的选项会随之刷新。选择 **Agent 默认值**可清除对应设置，最后保存更改。
+在 WebUI 的 **设置 → 智能体** 中打开已保存的 ACP Agent，等待连接检查完成。选项预览使用默认项目的工作目录，也可以使用该项目配置的凭证。在**默认选项**中，可以从 Agent 实时提供的选项中选择。切换模型后，思考级别等依赖该模型的选项会随之刷新。选择 **Agent 默认值**可清除对应设置，最后保存更改。
 
 也可以直接编辑 `acp_agents/` 下资源文件中的 `default_options`。键和值都使用 Agent 提供的标识符，例如：
 

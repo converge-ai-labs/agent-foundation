@@ -146,9 +146,11 @@ export function AcpAuth(target: AcpAuthTarget) {
           ),
   });
   const terminalCommand =
+    method?.terminal_command ??
     method?.argv
       ?.map((argument) => `'${argument.replaceAll("'", "'\\''")}'`)
-      .join(" ") ?? "";
+      .join(" ") ??
+    "";
   const missing =
     status?.state === "executable_missing" ||
     !!(target.candidate && !target.detected && !status && target.installUrl);

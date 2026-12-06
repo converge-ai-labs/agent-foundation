@@ -51,6 +51,7 @@ from a13n_stream_protocol.acp import AcpRunStream
 from acp import RequestError, schema
 from anyio import CancelScope, Event, create_task_group, current_time, move_on_after, to_thread
 from anyio.abc import TaskGroup
+from packaging.version import InvalidVersion, Version
 from pydantic import BaseModel, ConfigDict, ValidationError
 from pydantic_ai import BinaryContent, RunContext, TextContent
 from pydantic_ai.capabilities import AbstractCapability
@@ -89,8 +90,8 @@ from a13n_harness_ui.mcp_runtime.inputs import Inputs
 from a13n_harness_ui.restart import GracefulRestart
 from a13n_harness_ui.skill_input import format_skill_selection
 
-_NATIVE_AGENTS_MD_PRESETS = frozenset({"antigravity", "codex", "opencode", "github_copilot", "goose", "kimi_cli"})
-_INJECT_AGENTS_MD_PRESETS = frozenset({"claude_code", "gemini_cli"})
+# This adapter release ships Claude Code 2.1.333 with native project AGENTS.md discovery.
+_CLAUDE_NATIVE_AGENTS_MD = Version("0.115.0")
 _MAX_AGENTS_MD_BYTES = 32 * 1024
 _MAX_EMBEDDED_ATTACHMENT_BYTES = 64 * 1024
 _STEER_CANCEL_GRACE_SECONDS = 5.0
@@ -136,14 +137,26 @@ def _read_bounded_utf8(path: Path, max_bytes: int) -> str | None:
     return text
 
 
+def _claude_loads_agents_md(agent_info: schema.Implementation | None) -> bool:
+    if agent_info is None or agent_info.name != "@agentclientprotocol/claude-agent-acp":
+        return False
+    try:
+        return Version(agent_info.version) >= _CLAUDE_NATIVE_AGENTS_MD
+    except InvalidVersion:
+        return False
+
+
 def workspace_agents_instructions(
-    preset: AcpAgentPreset, cwd: str, additional_directories: tuple[str, ...]
+    preset: AcpAgentPreset,
+    cwd: str,
+    additional_directories: tuple[str, ...],
+    agent_info: schema.Implementation | None = None,
 ) -> tuple[str, ...]:
     """Resolve preset-aware workspace AGENTS.md instructions for an ACP session."""
     sections: list[str] = []
     cwd_agents = Path(cwd) / "AGENTS.md"
     if _is_readable_regular_file(cwd_agents):
-        if preset in _INJECT_AGENTS_MD_PRESETS:
+        if preset == "gemini_cli" or (preset == "claude_code" and not _claude_loads_agents_md(agent_info)):
             content = _read_bounded_utf8(cwd_agents, _MAX_AGENTS_MD_BYTES)
             if content is not None:
                 sections.append(
@@ -1007,6 +1020,7 @@ class AcpTurn(AbstractHarnessPlugin):
                         self.resource.preset,
                         self.setup.cwd,
                         self.setup.additional_directories,
+                        runtime.initialization.agent_info,
                     )
                     skills_index = _format_acp_skills_index(skill_catalog)
                     tool_hint = _host_tool_hint(await scope.tool_names())
