@@ -28,29 +28,33 @@ For example, minimum duration `60` and minimum cost `0.01`, sorted by descending
 
 Use `/traces/search` with explicit `started_after`, `started_before`, `order_by` and `direction`. Keep filters unchanged when following its keyset cursor. Searches have bounded collection and a 30-second deadline; narrow the range or add an ID filter when limits are exceeded. Results depend on backend sampling, ingestion and retention, and pagination does not freeze changing data. The [API reference](api-reference/index.md) lists trace, span and attempt endpoints.
 
-Both `/traces` and `/traces/search` accept an optional `agent_id` through the API and corresponding MCP/platform tools. It matches the owning Service Run's recorded Agent identity and combines with the other filters. Traces without Agent correlation, including older records, are excluded when it is set. Omit it and use run, thread or session filters to investigate historical traces. Findings analysis keeps its separate selection rules below.
+Both `/traces` and `/traces/search` accept an optional `agent_id` through the API and corresponding MCP/platform tools. It matches the agent recorded on the owning Service run and combines with the other filters. Traces without agent correlation, including older records, are excluded when it is set. Omit it and use run, thread or session filters to investigate historical traces. Findings analysis keeps its separate selection rules below.
 
-Tag an execution with `options.labels`, for example `{"options":{"labels":{"order_id":"order:123"}}}` when submitting a Thread's first message or a later input. New attempt traces expose eligible labels as `run.label.<key>`. Query `/traces` or `/traces/search` with `attribute=run.label.order_id:order:123`, or enter that root attribute in Findings investigation scope. Values match exactly. The projection uses the accepted Run labels; Session/Thread labels are separate. Credential-like labels and labels outside the trace bounds are omitted: the full key is at most 128 characters with no colon or ASCII controls, and values are at most 256 UTF-8 bytes with no ASCII controls. These metadata attributes are exported even when trace content is disabled; historical traces are not backfilled.
+To find traces for a business ID, set `options.labels` when submitting the first message or a later input in a thread. For example, send `{"options":{"labels":{"order_id":"order:123"}}}` and filter `/traces` or `/traces/search` with `attribute=run.label.order_id:order:123`. The value matches exactly; you can use the same selector in Findings.
+
+- Each new attempt adds eligible labels saved when the run was accepted to its root span as `run.label.<key>`. Session and thread labels are separate.
+- Up to 32 labels are exported. Use non-empty keys; the full attribute name can contain up to 128 characters and no colons. Values can contain up to 256 UTF-8 bytes. ASCII controls in keys or values, invalid UTF-8, and credential-like entries cause the label to be skipped.
+- Labels are exported even when trace content is disabled. Existing traces keep the attributes they had when first exported.
 
 ## Find and improve execution issues
 
 Use **Insights → Findings** to investigate a time window, review trace evidence and track when an issue recurs. Analysis requires a trace query backend.
 
-1. Select **Analyze traces** and choose a workspace, Agent or set of Sessions. Set a time range and checks; add trace attributes or investigation instructions if needed. On an ended trace, use **Analyze trace** to investigate that trace directly.
-2. In **Analysis history**, open the analysis details to see its scope, actual trace reads and citations, new findings and recurrences. Open the Run for the analyst's conclusions and coverage limits.
+1. Select **Analyze traces** and choose a workspace, agent or set of sessions. Set a time range and checks; add trace attributes or investigation instructions if needed. On an ended trace, use **Analyze trace** to investigate that trace directly.
+2. In **Analysis history**, open the analysis details to see its scope, actual trace reads and citations, new findings and recurrences. Open the run for the analyst's conclusions and coverage limits.
 3. Open a finding and check the cited spans before you edit its assessment. **Recurrences** lists subsequent evidence for the same issue without changing the original diagnosis or review note.
 4. To investigate a fix, choose **Review with Composer**, send the proposed message, and review any configuration change before approving it.
 
-To run this regularly, open **Automatic analysis → Configure**. Enable it, choose a cadence and optionally narrow the scope to one Agent. **Run now** applies the saved settings using your workspace permissions. It skips a quiet window without starting a Run. Open the latest analysis link for the result; **Last covered** shows the cutoff the next check starts from. With automatic reopening enabled, newly verified post-close evidence can reopen a confirmed finding; assessments and notes remain unchanged.
+To run this regularly, open **Automatic analysis → Configure**. Enable it, choose a cadence and optionally narrow the scope to one agent. **Run now** applies the saved settings using your workspace permissions. It skips a quiet window without starting a run. Open the latest analysis link for the result; **Last covered** shows the cutoff the next check starts from. With automatic reopening enabled, newly verified post-close evidence can reopen a confirmed finding; assessments and notes remain unchanged.
 
-On the API you can pass up to eight `attribute` selectors for exact, non-`a13n.` root span attributes. Every selector must match. Record business properties such as `order.id` on the root span.
+Pass up to eight `attribute` selectors to the API. Every selector must exactly match an attribute on the root span. Use `run.label.<key>` for business labels set through `options.labels`; you can also filter on custom root span attributes such as `deployment` outside the reserved `a13n.` namespace.
 
 ```sh
 curl -fsS "${A13N_SERVICE_URL%/}/api/v1/finding-analyses" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: analyze-order-123' \
-  -d '{"attribute":["order.id:123","deployment:production"]}'
+  -d '{"attribute":["run.label.order_id:order:123","deployment:production"]}'
 ```
 
-The Finding Agent queries current Runs, traces and reviews as it investigates. A manual request can start an analysis even when no traces match its window. If acceptance is uncertain, retry with the same request key and unchanged body. External producers can submit `POST /findings` with a stable `source_key` and evidence from the named Agent revision.
+The Finding Agent queries current runs, traces and reviews as it investigates. A manual request can start an analysis even when no traces match its window. If acceptance is uncertain, retry with the same request key and unchanged body. External producers can submit `POST /findings` with a stable `source_key` and evidence from the named agent revision.

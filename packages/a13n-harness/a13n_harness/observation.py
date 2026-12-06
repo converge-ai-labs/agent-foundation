@@ -157,18 +157,22 @@ class HarnessObservationContext:
             )
         attributes = dict(self.root_attributes)
         for key, value in attributes.items():
-            if (
-                not isinstance(key, str)
-                or not 1 <= len(key) <= _MAX_ROOT_ATTRIBUTE_KEY_CHARS
-                or key.startswith(("a13n.", "langfuse."))
-                or any(ord(char) < 32 or ord(char) == 127 for char in key)
-            ):
+            valid_key = (
+                isinstance(key, str)
+                and 1 <= len(key) <= _MAX_ROOT_ATTRIBUTE_KEY_CHARS
+                and not key.startswith(("a13n.", "langfuse."))
+                and not any(ord(char) < 32 or ord(char) == 127 for char in key)
+            )
+            try:
+                valid_key = valid_key and bool(key.encode("utf-8"))
+            except UnicodeEncodeError:
+                valid_key = False
+            if not valid_key:
                 raise DefinitionError(
                     "Harness root attributes contain an invalid or reserved key.",
                     code="observation_context_invalid",
                     details={"field": "root_attributes"},
                 )
-            _validate_observation_text("root_attributes", key, 4 * _MAX_ROOT_ATTRIBUTE_KEY_CHARS, required=True)
             valid = isinstance(value, str) and "\x00" not in value
             try:
                 valid = valid and len(value.encode("utf-8")) <= _MAX_ROOT_ATTRIBUTE_VALUE_BYTES

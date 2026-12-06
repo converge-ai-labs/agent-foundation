@@ -157,11 +157,15 @@ Agent correlation comes from the accepted execution source, including on retry o
 
 These fields are additive on newly exported spans. Previously retained traces may lack them and remain readable through the existing query paths. Agent identities remain trace attributes, outside metric labels. Arbitrary `attribute` selectors retain the reserved `a13n.` namespace restriction; these correlation fields do not grant query or execution authority.
 
-Each attempt supplies the accepted `RunOptions.labels` snapshot as `run.label.<key>` attributes on its Harness logical-run spans. The projection exports at most 32 exact values. The complete attribute key must be at most 128 characters, exclude colon and ASCII controls, and be valid UTF-8; values exclude ASCII controls and are at most 256 UTF-8 bytes. Labels whose projected key/value would be changed by the trace redaction rules are omitted. Oversized or invalid labels are omitted without truncation. Empty values are retained. Current Session/Thread labels are not inherited into this projection.
-
-Business attributes remain available with `telemetry.trace_content=none`, never become metric labels or authorization facts, and cannot overwrite reserved correlation. Existing exact root-attribute selectors can query them before provider pagination. Retained historical traces are not backfilled.
-
 The Service adds no spans of its own. HTTP, database and delivery failures are located by request logs and metrics, since the Service is one process over one database, and a Service root span around an attempt would take the trace name, session and tags the Harness root span owns. The `run_id` and `attempt_id` of the attempt's log records are the `service_run_id` and `run_attempt_id` of its trace.
+
+### Run business labels
+
+Each attempt projects eligible labels from the accepted `RunOptions.labels` snapshot as `run.label.<key>` attributes on its root Harness logical-run span. Inline child runs and model and tool spans do not inherit these attributes. Session and thread labels are separate from the projection.
+
+The projection retains up to 32 eligible entries with their exact values; omitted entries do not count toward the limit. Label keys must be non-empty; the full attribute key must be UTF-8 encodable, contain at most 128 characters, and exclude colons and ASCII controls. Values may be empty and must contain at most 256 UTF-8 bytes with no ASCII controls. Invalid and oversized entries, and entries that trace redaction would change, are omitted without truncation.
+
+Exact root-attribute selectors can query these attributes before provider pagination, including on traces exported with `telemetry.trace_content=none`. The `run.label.` namespace is separate from reserved correlation; business labels confer no authority and are not metric labels. Retained historical traces are not backfilled.
 
 ## Invariants
 

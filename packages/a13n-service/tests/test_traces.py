@@ -283,6 +283,7 @@ async def test_every_span_an_attempt_exports_carries_its_correlation(service, sc
     assert len(spans) > 1
     root = next(span for span in spans if span.parent is None)
     assert root.attributes["run.label.order_id"] == "order:123"
+    assert all("run.label.order_id" not in (span.attributes or {}) for span in spans if span is not root)
     assert all("run.label.password" not in span.attributes for span in spans)
     for span in spans:
         assert expected.items() <= dict(span.attributes or {}).items(), span.name

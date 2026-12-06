@@ -5,8 +5,6 @@ description: 从 Harness 运行中导出结构化 OpenTelemetry 链路追踪、S
 
 宿主进程在启动时统一初始化 OpenTelemetry Provider 与导出器；Harness 通过 `HarnessInstrumentation` 自动为每次运行、模型请求、工具调用、恢复步骤及子智能体生成埋点（请勿在同一智能体上重复叠加 `logfire.instrument_pydantic_ai()` 或 `InstrumentedModel`）。
 
-可通过 `RunBindings.observation` 传入 `HarnessObservationContext(root_attributes={"business.order_id": "order:123"})`，为逻辑 Run span 添加精确的自定义属性。映射会被复制并冻结，最多包含 32 个字符串值，每个值最多 256 个 UTF-8 字节；属性名为 1–128 个字符，不含 ASCII 控制字符，也不能使用保留的 `a13n.` / `langfuse.` 前缀。关闭内容捕获后仍会记录这些属性。Host 负责脱敏；属性只属于逻辑 Run span，不传播到模型/工具 span 或指标。
-
 ## 在 Python 中配置 OpenTelemetry
 
 安装 `opentelemetry-sdk`，保存 `observe.py` 并运行 `uv run python observe.py`：
@@ -62,6 +60,7 @@ async def main() -> None:
                 session_id="conversation-42",
                 labels=("interactive", "support"),
                 metadata={"channel": "web"},
+                root_attributes={"business.order_id": "order:123"},
             )
         )
         result = await executable.run("Check observation", bindings=bindings)
@@ -86,6 +85,9 @@ if __name__ == "__main__":
 | `none`     | 省略               | 省略       | 省略               |
 | `standard` | 包含（默认）       | 省略       | 省略               |
 | `full`     | 包含               | 包含       | 包含               |
+
+- 渠道等需要随运行传到部分子 Span 的信息，放在 `metadata` 中。订单号等需要保留原值、只记录在本次运行的 `harness.run` Span 上的业务标识，放在 `root_attributes` 中。
+- 最多可设置 32 个属性，属性名为 1–128 个字符，字符串值最多占 256 个 UTF-8 字节。即使设置 `trace_content="none"`，这些属性仍会导出；请在宿主中先对敏感值脱敏，再传给 Harness。
 
 追踪链路在根 `harness.run`（或 `instrumentation.get_tracer("agent-host")` 创建的宿主父 Span）下依次嵌套 `harness.prepare`、`harness.skills.resolve`、原生 Agent/Model/Tool Span、`harness.operation`（恢复、委派、Handoff、压缩、工具风险审查）以及 `harness.finalize`。指标在 `a13n-harness` 作用域下导出：
 

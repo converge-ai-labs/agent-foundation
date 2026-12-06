@@ -460,6 +460,22 @@ def test_observation_context_validates_and_freezes_bounded_values() -> None:
         assert invalid.value.code == "observation_context_invalid"
 
 
+@pytest.mark.parametrize(
+    ("attributes", "message"),
+    [
+        ({"\ud800": "value"}, "Harness root attributes contain an invalid or reserved key."),
+        ({"key": "\ud800"}, "Harness root attributes require strings of at most 256 UTF-8 bytes."),
+    ],
+    ids=["invalid-key", "invalid-value"],
+)
+def test_root_attributes_reject_unpaired_surrogates(attributes: dict[str, str], message: str) -> None:
+    with pytest.raises(DefinitionError) as invalid:
+        HarnessObservationContext(root_attributes=attributes)
+    assert str(invalid.value) == message
+    assert invalid.value.code == "observation_context_invalid"
+    assert invalid.value.details == {"field": "root_attributes"}
+
+
 @pytest.mark.parametrize("trace_content", [HarnessTraceContent.NONE, HarnessTraceContent.STANDARD])
 async def test_observation_context_enriches_native_descendants_without_a_provider_processor(trace_content) -> None:
     tracer_provider, exporter, _, _ = _providers()

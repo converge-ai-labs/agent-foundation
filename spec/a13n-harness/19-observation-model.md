@@ -213,8 +213,6 @@ The Host may create that parent with the OpenTelemetry API or with one OpenTelem
 
 For an incoming distributed request, the Host validates and extracts W3C Trace Context under its trust and sampling policy, then starts or activates the Host-owned current span. The Harness never treats an arbitrary incoming trace ID as an accepted parent. Context detachment at public stream yields applies only to the Harness-owned current context; the Host's outer span remains under Host lifecycle control.
 
-`HarnessObservationContext.root_attributes` supplies up to 32 Host-selected string attributes on each logical-run span only. Keys contain 1–128 characters, exclude ASCII control characters and the reserved `a13n.` and `langfuse.` namespaces, and must be valid UTF-8. Values are strings of at most 256 UTF-8 bytes without NUL; empty strings are allowed. The context copies and freezes the mapping. These attributes do not propagate to model/tool descendants or metrics; Hosts own their naming and pre-export redaction. They remain present independently of trace-content capture policy.
-
 ### Inline Children
 
 A blocking inline child logical Run remains inside the active trace and receives one nested logical-run Observation with its own Pydantic descendants. Its parent is normally the Pydantic delegation tool-execution span. The Harness does not force reparenting, and the same inline invocation does not also receive a sibling dispatch span.
@@ -256,7 +254,13 @@ The Host places process and deployment facts on the OpenTelemetry `Resource`, in
 
 These identifiers grant no authority, durability, provider access, or lifecycle truth. Only the conventional `agent_id` and `user_id` claims are projected from `AgentIdentityRef.claims`; arbitrary claims and `AgentInstanceContext.host_refs` are never flattened into telemetry. Each projected identity or lineage value must contain no NUL, be UTF-8 encodable, and encode to at most 1024 bytes. An unsafe or over-limit value is omitted rather than truncated, so Observation cannot create a false correlation collision or change execution. The Harness never projects arbitrary `RunBindings.metadata`, credentials, grants, provider-native state, prompt-cache selectors, opaque handles, native paths, raw URLs, content, or unbounded values into `a13n.*` attributes.
 
-`HarnessObservationContext` is a separate fresh run input rather than an alias for `RunBindings.metadata`. Its optional name and session ID are non-empty UTF-8 strings of at most 256 bytes. It accepts at most 16 unique non-empty labels of at most 64 UTF-8 bytes and at most 16 metadata entries. Metadata keys match `[a-z][a-z0-9_.-]*` and contain at most 64 characters; values are finite OpenTelemetry scalar strings, booleans, signed 64-bit integers, or finite floats, and strings contain no NUL and encode to at most 256 bytes. Invalid context fails before execution. The logical-run span and Harness-selected descendants receive this vendor-neutral projection; the context is not continuation state, model context, event data, usage, or authority.
+`HarnessObservationContext` is a fresh input to each logical Run, separate from `RunBindings.metadata`. Its `name`, `session_id`, `labels`, and `metadata` attach to the logical-run span and propagate to Harness-selected descendants, with [automatic vendor aliases](#automatic-correlation-and-presentation). The context is not continuation state, model context, event data, usage, or authority.
+
+The optional name and session ID are non-empty UTF-8 strings of at most 256 bytes. The context accepts up to 16 unique non-empty labels of at most 64 UTF-8 bytes and up to 16 metadata entries. Metadata keys match `[a-z][a-z0-9_.-]*` and contain at most 64 characters. Values are strings of at most 256 UTF-8 bytes without NUL, booleans, signed 64-bit integers, or finite floats.
+
+`root_attributes` attaches up to 32 Host-selected string attributes only to the logical-run span. These attributes remain present independently of trace-content capture, and do not propagate to descendants, appear in metrics, or receive automatic vendor aliases. The Host owns naming and pre-export redaction.
+
+Root attribute keys contain 1–128 UTF-8 encodable characters, exclude ASCII controls, and cannot start with the reserved `a13n.` or `langfuse.` prefixes. Values are strings of at most 256 UTF-8 bytes without NUL; empty strings are allowed. The context copies and freezes the mapping. Invalid context fails before execution.
 
 ### Automatic Correlation and Presentation
 

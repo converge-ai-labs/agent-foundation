@@ -8,6 +8,7 @@ from a13n_service.runs.traces import parse_attribute_selectors
 def test_labels_project_only_exact_safe_queryable_values():
     labels = {
         "order_id": "order:123",
+        "": "empty-key",
         "empty": "",
         "password": "keep-private",
         "note": "Bearer secret-credential",
@@ -44,8 +45,10 @@ def test_labels_project_only_exact_safe_queryable_values():
     assert context.root_attributes["run.label.order_id"] == "order:123"
 
 
-@pytest.mark.parametrize("count", [0, 32])
-def test_label_bounds_fit_harness_context(count):
+@pytest.mark.parametrize(("count", "skip_entries"), [(0, False), (32, False), (34, False), (34, True)])
+def test_label_bounds_fit_harness_context(count: int, skip_entries: bool) -> None:
+    labels = {"bad:key": "unselectable", "password": "keep-private"} if skip_entries else {}
+    labels.update({f"key{i}": "value" for i in range(count)})
     context = attempt_observation(
         organization_id="org",
         workspace_id="ws",
@@ -55,6 +58,6 @@ def test_label_bounds_fit_harness_context(count):
         run_attempt_id="att",
         agent_id="ap",
         agent_revision_id="apr",
-        labels={f"key{i}": "value" for i in range(count)},
+        labels=labels,
     )
-    assert len(context.root_attributes) == count
+    assert context.root_attributes == {f"run.label.key{i}": "value" for i in range(min(count, 32))}

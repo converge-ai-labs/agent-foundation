@@ -14,7 +14,7 @@ from importlib.metadata import version
 from typing import Protocol
 
 from a13n_harness import HarnessInstrumentation, HarnessObservationContext, HarnessTraceContent
-from a13n_harness._json import redact_json
+from a13n_harness.observation import redact_json
 from a13n_logging import exception_details, get_logger
 from anyio import CancelScope, move_on_after, to_thread
 from opentelemetry import metrics
@@ -138,7 +138,7 @@ def attempt_observation(
     run_attempt_id: str,
     agent_id: str,
     agent_revision_id: str | None,
-    labels: Mapping[str, str] = {},
+    labels: Mapping[str, str] | None = None,
 ) -> HarnessObservationContext:
     """The Harness observation context of one attempt; pass it as `RunBindings.observation`."""
     metadata = correlation_attributes(
@@ -151,7 +151,11 @@ def attempt_observation(
         agent_revision_id=agent_revision_id,
     )
     attributes = {}
-    for key, value in labels.items():
+    for key, value in (labels or {}).items():
+        if len(attributes) == 32:
+            break
+        if not key:
+            continue
         attribute = f"run.label.{key}"
         try:
             attribute.encode("utf-8")
@@ -159,8 +163,7 @@ def attempt_observation(
         except UnicodeEncodeError:
             continue
         if (
-            len(attributes) < 32
-            and len(attribute) <= 128
+            len(attribute) <= 128
             and ":" not in key
             and not any(ord(char) < 32 or ord(char) == 127 for char in key + value)
             and value_bytes <= 256
