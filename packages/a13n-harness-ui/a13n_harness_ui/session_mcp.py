@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from a13n_harness.acp.profile import PROFILE as PROFILE
+from a13n_harness.acp.profile import PROFILE_VERSION as PROFILE_VERSION
 from a13n_harness.context import AgentContext
 from a13n_harness.mcp import InitializationRetryClient, MCPServer, ProgressMCPToolset, ToolsetFactory
 from a13n_logging import get_logger
@@ -18,8 +20,6 @@ from fastmcp.client.transports import StdioTransport
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import MCP
 from pydantic_ai.mcp import MCPToolset
-
-PROFILE = "dev.a13n.harness-ui"
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,8 +68,12 @@ def select_session_mcp(
     opted = [] if profile is None else profile.get("unattendedSafeMcpServers", [])
     if not isinstance(opted, list) or any(not isinstance(name, str) for name in opted) or len(set(opted)) != len(opted):
         raise RequestError.invalid_params({"message": "List unique names in unattendedSafeMcpServers."})
-    if profile is not None and opted and (type(profile.get("version")) is not int or profile["version"] != 1):
-        raise RequestError.invalid_params({"message": "MCP opt-in requires a13n profile version 1."})
+    if (
+        profile is not None
+        and opted
+        and (type(profile.get("version")) is not int or profile["version"] != PROFILE_VERSION)
+    ):
+        raise RequestError.invalid_params({"message": f"MCP opt-in requires a13n profile version {PROFILE_VERSION}."})
     servers = []
     omitted = []
     names = set()

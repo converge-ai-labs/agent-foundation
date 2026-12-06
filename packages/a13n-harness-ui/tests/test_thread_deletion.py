@@ -649,9 +649,14 @@ async def test_delete_waits_for_child_completion_delivery_and_resumed_run(tmp_pa
         with fail_after(15):
             try:
                 assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
-                child_id = (
-                    (await app.query_child_executions(parent_thread_id=thread.thread_id)).executions[0].child_thread_id
-                )
+                (child,) = (await app.query_child_executions(parent_thread_id=thread.thread_id)).executions
+                child_id = child.child_thread_id
+                # A saved child result can be visible before its local Run finishes cleanup.
+                # Release the retained tool only after the original segment retires so this
+                # assertion isolates deletion fencing on delivery, not the old Run.
+                segment = app._subagent_operator._active.get(child.execution_id)
+                if segment is not None:
+                    await segment.done.wait()
                 finish.set()
                 await delivery_entered.wait()
                 while app._tool_executions.runtime.active:

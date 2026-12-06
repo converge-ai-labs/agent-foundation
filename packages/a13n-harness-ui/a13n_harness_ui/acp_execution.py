@@ -1201,7 +1201,23 @@ class AcpTurn(AbstractHarnessPlugin):
                                 get_logger(__name__).warning("Could not publish ACP command hint", exc_info=True)
                     await publish()
 
+                child_transcripts: dict[str, AcpRunStream] = {}
+
+                async def observe_child(session_id: str, update: AcpUpdate) -> None:
+                    await wait_for_input_display()
+                    await wait_for_deferred_display()
+                    if (child_transcript := child_transcripts.get(session_id)) is None:
+                        child_transcript = child_transcripts[session_id] = AcpRunStream(
+                            context.thread_id,
+                            context.run_id,
+                            self.emit or pending.append,
+                            child_session_id=session_id,
+                        )
+                    child_transcript.update(update)
+                    await publish()
+
                 binding.on_update = observe
+                binding.on_child_update = observe_child
                 if exchange.input.value is not None and not completion_input:
                     for event in input_events(exchange.input.value, source="user", input_id=context.run_id):
                         await context.events.emit(event)

@@ -294,8 +294,11 @@ async def test_steer_and_cancel_exact_open_turn(tmp_path, monkeypatch):
                 prompt=[{"type": "text", "text": "wait here"}],
                 _meta={PROFILE: {"turnId": turn_id}},
             )
-            while (frame := await rpc.receive()).get("method") != "session/update":
+            while True:
+                frame = await rpc.receive()
                 assert frame.get("id") != rpc_id, frame
+                if frame.get("params", {}).get("update", {}).get("sessionUpdate") == "agent_message_chunk":
+                    return
 
         await start_turn(3, "steer")
         await rpc.send("_a13n/steer", id=4, sessionId=session_id, turnId="wrong", inputId="wrong", text="wrong")

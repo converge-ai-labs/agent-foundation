@@ -9102,7 +9102,6 @@ export interface components {
         };
         /** SavedOutputView */
         SavedOutputView: {
-            target: components["schemas"]["SavedOutputTarget"];
             /** Text */
             text: string;
             /** Offset */
@@ -9111,6 +9110,7 @@ export interface components {
             total_characters: number;
             /** Next Offset */
             next_offset?: number | null;
+            target: components["schemas"]["SavedOutputTarget"];
         };
         /** SecurityAdvisory */
         SecurityAdvisory: {

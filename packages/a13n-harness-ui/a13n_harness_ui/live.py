@@ -70,6 +70,15 @@ class LiveCursor(_StreamModel):
     sequence: int = Field(ge=0)
 
 
+@dataclass(frozen=True, slots=True)
+class ChildLiveOrigin:
+    """Process-local attribution of a child segment to its admitting parent Run."""
+
+    parent_run_id: str
+    tool_call_id: str | None
+    tool_name: str | None
+
+
 class LiveEvent(_StreamModel):
     """Detached bounded AG-UI event correlated to one complete root lineage."""
 
@@ -89,6 +98,11 @@ class LiveEvent(_StreamModel):
     app_card: AppCard | None = None
     _retained_bytes: int = PrivateAttr(default=0)
     _guest_item: ItemPatch | None = PrivateAttr(default=None)
+    _child_origin: ChildLiveOrigin | None = PrivateAttr(default=None)
+
+    @property
+    def child_origin(self) -> ChildLiveOrigin | None:
+        return self._child_origin
 
     def detached(self) -> LiveEvent:
         if self.payload is None and self.item is None:
@@ -529,6 +543,7 @@ class HarnessUiLiveHub:
         run_id: str,
         events: Sequence[AguiEvent],
         execution_id: str | None = None,
+        child_origin: ChildLiveOrigin | None = None,
         display: DisplayPublication | None = None,
         base_continuation_id: str | None = None,
         supplements: Sequence[AguiEvent] = (),
@@ -631,6 +646,7 @@ class HarnessUiLiveHub:
                         if payload is not None and payload.get("name") == APP_CARD_EVENT
                         else None,
                     )
+                    event._child_origin = child_origin
                     if prior is not None and reference is not None:
                         assert publishing is not None
                         fast_handled = False

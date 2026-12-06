@@ -202,7 +202,9 @@ async def _initialize(rpc: Rpc, *, unattended: bool, init_meta: dict[str, str] |
     result, frames = await rpc.response(1)
     assert not frames
     assert result["result"]["protocolVersion"] == 1
-    assert result["result"]["_meta"][PROFILE] == {"version": 1, "unattended": unattended}
+    profile = result["result"]["_meta"][PROFILE]
+    assert profile["version"] == 2 and profile["unattended"] is unattended
+    assert "inspect" in profile["features"]
     assert "resume" in result["result"]["agentCapabilities"]["sessionCapabilities"]
 
 
@@ -214,6 +216,7 @@ async def _in_process_agent(
     from typing import cast
 
     from a13n_harness_ui.acp_server import AcpAgent
+    from a13n_harness_ui.acp_stdio import _SessionSetupObserver
     from a13n_harness_ui.app import open_harness_ui_app
     from a13n_harness_ui.settings_loader import load_harness_ui_settings
     from acp import Agent
@@ -233,13 +236,22 @@ async def _in_process_agent(
                 source.settings, configuration_path=source.path, unattended=unattended
             ) as app:
                 agent = AcpAgent(app, unattended=unattended)
-                connection = AgentSideConnection(cast(Agent, agent), server_writer, server_reader, listening=False)
+                connection = AgentSideConnection(
+                    cast(Agent, agent),
+                    server_writer,
+                    server_reader,
+                    listening=False,
+                    observers=[_SessionSetupObserver(agent)],
+                )
+                info = asyncio.create_task(agent.watch_session_info())
                 try:
                     await connection.listen()
                 finally:
                     agent.disconnect()
                     server_writer.transport.abort()
-                    # Match stdio: App shutdown must not wait for SDK handlers.
+                    info.cancel()
+                    await asyncio.gather(info, return_exceptions=True)
+                    await agent.join_child_observers()
                     closing = asyncio.create_task(connection.close())
         finally:
             if closing is not None:
@@ -351,6 +363,7 @@ def observe_backpressured_eof(set_attribute, announce: Callable[[str], None]) ->
     from a13n_harness_ui.app import HarnessUiApp
 
     original_drain = asyncio.StreamWriter.drain
+    original_ext_method = AcpAgent.ext_method
     original_readuntil = _StdinReader.readuntil
     original_feed_data = _StdinReader.feed_data
     original_stop = HarnessUiApp._stop
@@ -367,8 +380,10 @@ def observe_backpressured_eof(set_attribute, announce: Callable[[str], None]) ->
             notify("stdout-blocked")
         await original_drain(self)
 
-    async def inventory(self, session_id):
-        return {"fixture": "x" * (1024 * 1024)}
+    async def ext_method(self, method, params):
+        if method == "a13n/inspect":
+            return {"fixture": "x" * (1024 * 1024)}
+        return await original_ext_method(self, method, params)
 
     async def readuntil(self, separator):
         line = await original_readuntil(self, separator)
@@ -386,7 +401,7 @@ def observe_backpressured_eof(set_attribute, announce: Callable[[str], None]) ->
         await original_stop(self, **kwargs)
 
     set_attribute(asyncio.StreamWriter, "drain", drain)
-    set_attribute(AcpAgent, "_inventory", inventory)
+    set_attribute(AcpAgent, "ext_method", ext_method)
     set_attribute(_StdinReader, "readuntil", readuntil)
     set_attribute(_StdinReader, "feed_data", feed_data)
     set_attribute(HarnessUiApp, "_stop", stop)

@@ -4,6 +4,27 @@ from a13n_stream_protocol.display import DisplayFold
 from acp import schema
 
 
+def test_acp_citation_patch_and_empty_replacement_fold_into_the_native_message():
+    events = []
+    stream = AcpRunStream("thread-test", "run-test", events.append)
+    fold = DisplayFold("run-test")
+    url = "https://example.test/source?q=term#anchor"
+    profile = "dev.a13n.harness-ui"
+    stream.update(schema.AgentMessageChunk(message_id="peer-message", content=schema.TextContentBlock(text="answer")))
+    for citations, expected in [([{"sources": [{"kind": "web", "url": url}]}], [url]), ([], [])]:
+        stream.update(
+            schema.AgentMessageChunk(
+                message_id="peer-message",
+                content=schema.TextContentBlock(text=""),
+                field_meta={profile: {"citations": citations, "replace": True}},
+            )
+        )
+        fold.fold(events)
+        events.clear()
+        (message,) = [item for item in fold.items.values() if item.kind == "text_message"]
+        assert [item["sources"][0]["url"] for item in message.content["citations"]] == expected
+
+
 def test_acp_projection_owns_tool_cards_and_ignores_hidden_echoes():
     events = []
     stream = AcpRunStream("thread-test", "run-test", events.append)
@@ -41,6 +62,31 @@ def test_acp_projection_owns_tool_cards_and_ignores_hidden_echoes():
     }
     assert [item.content["text"] for item in items if item.kind == "text_message"] == ["answer"]
     assert stream.final_text == "answer"
+
+
+def test_acp_projects_sdk_usage_cost_notice_and_scoped_child_updates():
+    root_events, child_events = [], []
+    root = AcpRunStream("thread-test", "run-test", root_events.append)
+    child = AcpRunStream("thread-test", "run-test", child_events.append, child_session_id="peer-child")
+    root.update(schema.UsageUpdate(used=20, size=100, cost=schema.Cost(amount=0.125, currency="USD")))
+    root.update(schema.SessionUpdateNotice(severity="warning", title="Retrying", description="Attempt 2."))
+    root.update(
+        schema.SessionUpdateSubagentUpdate(session_id="peer-child", title="Research", state=schema.StateUpdate1())
+    )
+    root.update(schema.AgentMessageChunk(content=schema.TextContentBlock(text="root")))
+    child.update(schema.AgentMessageChunk(content=schema.TextContentBlock(text="child")))
+    root.finish()
+    child.finish()
+
+    observations = {event["name"]: event["value"] for event in root_events if event["type"] == "CUSTOM"}
+    assert observations == {
+        "a13n.acp.usage": {"used": 20, "size": 100, "cost": {"amount": 0.125, "currency": "USD"}},
+        "a13n.acp.notice": {"severity": "warning", "title": "Retrying", "description": "Attempt 2."},
+        "a13n.acp.subagent": {"sessionId": "peer-child", "title": "Research", "state": {"state": "running"}},
+    }
+    assert root.final_text == "root" and child.final_text == "child"
+    assert all(event["subagentRunId"] == "peer-child" for event in child_events)
+    assert not any(event["type"].startswith("RUN_") for event in child_events)
 
 
 @pytest.mark.parametrize("mark_first", [True, False])

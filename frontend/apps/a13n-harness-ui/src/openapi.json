@@ -26593,9 +26593,6 @@
       },
       "SavedOutputView": {
         "properties": {
-          "target": {
-            "$ref": "#/components/schemas/SavedOutputTarget"
-          },
           "text": {
             "type": "string",
             "maxLength": 65536,
@@ -26622,15 +26619,18 @@
               }
             ],
             "title": "Next Offset"
+          },
+          "target": {
+            "$ref": "#/components/schemas/SavedOutputTarget"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "target",
           "text",
           "offset",
-          "total_characters"
+          "total_characters",
+          "target"
         ],
         "title": "SavedOutputView"
       },

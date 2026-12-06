@@ -58,20 +58,36 @@ description: 在 Zed 或 JetBrains 中使用 Harness UI 的 ACP v1 Agent，或�
 
 ## 使用 a13n 扩展
 
-`initialize` 响应会在 `_meta` 中声明 `dev.a13n.harness-ui`（`version: 1`）。标准 ACP 客户端可忽略该命名空间；支持该扩展的客户端可使用资源清单、用量上报、严格中途引导及无人值守会话 MCP 声明：
+标准 ACP 客户端可显示工具进度、可映射到本地工作区的文件差异、会话标题、可用命令和已观测的用量。支持 ACP 通知、上下文压缩和子代理的客户端可以在 `initialize` 中声明相应能力。
 
-| 消息 / 方法                              | 位置 / 方向                                      | 字段与行为                                                                                                                                     |
-| ---------------------------------------- | ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `initialize`                             | 响应 `_meta["dev.a13n.harness-ui"]`              | 返回 `version: 1` 和 Agent 是否采用 `unattended` 模式。                                                                                        |
-| `_a13n/inventory`                        | `sessionId`                                      | 列出模型、推理选项、Skills、已选 MCP 服务名及未纳入的项目和原因。工具列表根据最近一次准备运行时的结果报告未纳入的工具。                        |
-| `session/set_config_option`              | 标准 ACP 请求（轮次之间调用）                    | 设置仅在当前连接生效的 `model` 与 `thought_level` 覆盖项，不修改已保存默认值（恢复会话时清除）。                                               |
-| `session/prompt`                         | 请求 `_meta["dev.a13n.harness-ui"]`              | 可选的全新 `turnId`（用于启用 `_a13n/steer`）和 `inputIds`（每个内容块对应一个唯一 ID）。                                                      |
-| `_a13n/input_accepted`                   | 服务端通知                                       | `{"sessionId", "turnId", "inputId"}`，表示输入已进入主模型请求检查点。                                                                         |
-| `_a13n/steer`                            | 请求（`sessionId`、`turnId`、`inputId`、`text`） | 返回 `{"delivery": "accepted" \| "not_delivered" \| "unknown"}`。`not_delivered` 表示该轮未收到该输入；返回 `unknown` 或连接中断时请勿重发。   |
-| `session/update` 与 `_a13n/usage_report` | 服务端通知                                       | 上下文容量和用量已知时，`usage_update` 携带 `usageReport`。否则，服务端发送 `_a13n/usage_report`。标准 ACP 客户端可以忽略此扩展。              |
-| `session/prompt` 响应                    | 响应 `_meta["dev.a13n.harness-ui"]`              | 携带 `finalOutput`、`finalOutputOmitted` 及已提交的 `finalMessage`（`continuationId`、`position`），用于将最终提交答案与先前的实时输出区分开。 |
+### 检查当前会话
 
-在同一连接的同一会话中，每次传入 `turnId` 时都要使用新 ID。服务端只跟踪当前轮次，由客户端保证 ID 不重复。
+在交互式 ACP 会话中输入 `/status`、`/context`、`/usage`、`/tools`、`/work`、`/subagents`、`/executions` 或 `/config`。这些命令读取当前 Thread，不调用模型，也不写入对话历史。`/usage root` 只查看根 Agent 的用量，`/usage subagents` 查看子代理用量。无人值守会话需要显式启用斜杠命令。
+
+程序可通过 `_a13n/inspect` 查询已建立会话的 `sessionId`。例如，传入 `sections: ["context", "usage", "inventory"]`，即可读取当前上下文占用、Thread 累计观测用量和资源清单。该请求也支持 `transcript`、`savedOutput` 和 `childOutput`；翻页或按需读取时，使用服务端返回的游标和输出引用。模型运行期间也可以查询。
+
+### 协商结构化更新
+
+`initialize` 响应会声明 `dev.a13n.harness-ui`（`version: 2`）及其功能。标准 ACP 仍使用 `protocolVersion: 1`。支持该扩展的客户端可在 `initialize` 中传入以下 `clientCapabilities`：
+
+```json
+{
+  "_meta": {
+    "dev.a13n.harness-ui": {
+      "version": 2,
+      "events": true,
+      "contextBreakdown": true,
+      "slashCommands": true
+    }
+  }
+}
+```
+
+请求可以省略 `version`；如果提供，值必须为 `2`。`events` 启用 `_a13n/event`、详细用量报告和引用更新。引用更新通过空的 `agent_message_chunk` 发送，使用原文的标准 `messageId`。`contextBreakdown` 补充按文本字符计量的上下文明细；`slashCommands` 可为无人值守会话开启本地命令。未启用这些选项时，客户端仍可接收标准 ACP 更新并调用 `_a13n/inspect`。
+
+`usage_update` 提供当前上下文窗口和已知累计美元费用。提示响应的 `usage` 统计本轮用量；扩展元数据中的 Thread 用量区分根 Agent、子代理和未知费用记录。用量报告分块传送变动记录，展示累计用量时请读取 Thread 合计值。
+
+需要追踪中途引导时，在提示的 `_meta` 扩展命名空间中为每轮提供新 `turnId`，并为每个内容块提供 `inputIds`。`_a13n/input_accepted` 表明输入已进入主模型请求；调用 `_a13n/steer` 时用 `sessionId`、`turnId`、`inputId` 和 `text` 指定正在运行的轮次。断线或返回 `delivery: "unknown"` 时，不要重发引导输入。提示成功后，如已提交最终回答，扩展元数据会通过 `finalMessage` 标明它的位置。
 
 ### 传入会话级 stdio MCP 服务
 
@@ -85,7 +101,7 @@ description: 在 Zed 或 JetBrains 中使用 Harness UI 的 ACP v1 Agent，或�
   ],
   "_meta": {
     "dev.a13n.harness-ui": {
-      "version": 1,
+      "version": 2,
       "unattendedSafeMcpServers": ["repo-tools"]
     }
   }
