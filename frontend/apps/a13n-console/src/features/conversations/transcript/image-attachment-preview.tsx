@@ -1,70 +1,63 @@
-import { ModalFrame, Tooltip, TooltipPopup, TooltipTrigger } from "a13n-ui";
-import { useCallback, useState, type ReactElement } from "react";
+import { ImageIcon } from "@phosphor-icons/react";
+import { ModalFrame } from "a13n-ui";
+import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import styles from "./transcript.module.css";
 
 export function ImageAttachmentPreview({
   file,
   label,
-  trigger,
+  children,
 }: {
   file: File;
   label: string;
-  trigger: ReactElement;
+  children: ReactNode;
 }) {
   const { t } = useTranslation();
-  return (
-    <Tooltip>
-      <ModalFrame
-        title={label}
-        closeLabel={t("Close")}
-        size="xl"
-        trigger={<TooltipTrigger render={trigger} />}
-      >
-        <LocalImage
-          file={file}
-          label={label}
-          className="mx-auto max-h-[75dvh] max-w-full object-contain"
-        />
-      </ModalFrame>
-      <TooltipPopup className="bg-popover p-1 text-popover-foreground dark:bg-popover">
-        <LocalImage
-          file={file}
-          label={label}
-          className="max-h-[min(16rem,45dvh)] max-w-full rounded-lg object-contain"
-        />
-      </TooltipPopup>
-    </Tooltip>
-  );
-}
-
-function LocalImage({
-  file,
-  label,
-  className,
-}: {
-  file: File;
-  label: string;
-  className: string;
-}) {
-  const { t } = useTranslation();
+  const [url, setUrl] = useState<string>();
   const [failed, setFailed] = useState(false);
-  const show = useCallback(
-    (image: HTMLImageElement | null) => {
-      if (!image) return;
-      const url = URL.createObjectURL(file);
-      image.src = url;
-      return () => URL.revokeObjectURL(url);
-    },
-    [file],
-  );
-  return failed ? (
-    <p role="status">{t("This file could not be previewed.")}</p>
-  ) : (
-    <img
-      ref={show}
-      alt={label}
-      className={className}
-      onError={() => setFailed(true)}
-    />
+  useEffect(() => {
+    const source = URL.createObjectURL(file);
+    setUrl(source);
+    setFailed(false);
+    return () => URL.revokeObjectURL(source);
+  }, [file]);
+
+  return (
+    <ModalFrame
+      title={label}
+      closeLabel={t("Close")}
+      size="xl"
+      trigger={
+        <button
+          type="button"
+          className={styles.attachmentPreview}
+          aria-label={t("Preview {{name}}", { name: label })}
+        >
+          {failed ? (
+            <ImageIcon size={16} aria-hidden="true" />
+          ) : (
+            <img
+              src={url}
+              alt=""
+              className={styles.attachmentThumbnail}
+              onError={() => setFailed(true)}
+            />
+          )}
+          {children}
+        </button>
+      }
+    >
+      {failed ? (
+        <p role="status">{t("This file could not be previewed.")}</p>
+      ) : (
+        <img
+          src={url}
+          alt={label}
+          className="mx-auto max-h-[75dvh] max-w-full object-contain"
+          onError={() => setFailed(true)}
+        />
+      )}
+    </ModalFrame>
   );
 }
