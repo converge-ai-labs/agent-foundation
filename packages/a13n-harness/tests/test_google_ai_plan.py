@@ -16,6 +16,7 @@ from a13n_harness.models.google_ai_plan import (
     GoogleAIPlanError,
     GoogleAIPlanModel,
     GoogleAIPlanProvider,
+    _payload,
 )
 from a13n_harness.providers.model.oauth.google_ai_plan import (
     JWKS_URL,
@@ -31,10 +32,16 @@ from a13n_harness.providers.model.oauth.google_ai_plan import (
 )
 from a13n_harness.providers.model.oauth.models import ModelAuthenticationError
 from cryptography.hazmat.primitives.asymmetric import rsa
+from jwt.algorithms import RSAAlgorithm
+from pydantic_ai import PydanticAIDeprecationWarning
 from pydantic_ai.messages import (
     BinaryContent,
     ModelRequest,
+    ModelResponse,
+    RetryPromptPart,
     SystemPromptPart,
+    TextContent,
+    TextPart,
     ThinkingPart,
     ToolCallPart,
     ToolReturnPart,
@@ -63,7 +70,7 @@ def proof(request: httpx2.Request) -> dict:
 async def test_google_login_pkce_oauth_proof_and_verified_subject(bad_subject):
     registration = GoogleAIPlanClient.configured("fixture-client", "fixture-secret")
     rsa_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    public_key = {**jwt.algorithms.RSAAlgorithm.to_jwk(rsa_key.public_key(), as_dict=True), "kid": "fixture"}
+    public_key = {**RSAAlgorithm.to_jwk(rsa_key.public_key(), as_dict=True), "kid": "fixture"}
     expected_challenge = base64.urlsafe_b64encode(hashlib.sha256(b"fixture-verifier").digest()).decode().rstrip("=")
     expected_jti = base64.urlsafe_b64encode(hashlib.sha256(b"fixture-code").digest()).decode().rstrip("=")
 
@@ -238,6 +245,41 @@ async def test_google_refresh_refuses_expiry_scope_downgrade_and_registration_ch
         with pytest.raises(GoogleAIPlanConsentRequired if failure == "scope" else ModelAuthenticationError):
             await refresh_google_ai_plan(current_client, client, current)
     assert len(calls) == (1 if failure == "scope" else 0)
+
+
+@pytest.mark.parametrize("value", ["", TextContent(""), ["", TextContent("")]])
+def test_google_empty_tool_result_preserves_call_without_text_blocks(value):
+    message = ModelRequest(parts=[ToolReturnPart("lookup", value, tool_call_id="call_fixture")])
+    assert _payload(MODEL, [message], {}, ModelRequestParameters())["input"] == [
+        {"type": "function_result", "call_id": "call_fixture", "name": "lookup", "result": [], "is_error": False}
+    ]
+
+
+def test_google_empty_user_text_does_not_produce_a_block_or_step():
+    message = ModelRequest(
+        parts=[UserPromptPart(""), UserPromptPart(["", TextContent("")]), UserPromptPart(["", TextContent(""), "keep"])]
+    )
+    assert _payload(MODEL, [message], {}, ModelRequestParameters())["input"] == [
+        {"type": "user_input", "content": [{"type": "text", "text": "keep"}]}
+    ]
+
+
+def test_google_empty_retry_feedback_and_signed_thought_replay():
+    with pytest.warns(PydanticAIDeprecationWarning, match="RetryPromptPart.*deprecated"):
+        retry = RetryPromptPart("")
+    messages = [
+        ModelResponse(
+            parts=[ThinkingPart("", signature="fixture-signature"), TextPart("")],
+            provider_name="google-ai-plan",
+            model_name=MODEL,
+        ),
+        ModelRequest(parts=[retry]),
+    ]
+    assert retry.model_response()
+    assert _payload(MODEL, messages, {}, ModelRequestParameters())["input"] == [
+        {"type": "thought", "signature": "fixture-signature"},
+        {"type": "user_input", "content": [{"type": "text", "text": retry.model_response()}]},
+    ]
 
 
 def _frame(kind: str, **fields) -> str:

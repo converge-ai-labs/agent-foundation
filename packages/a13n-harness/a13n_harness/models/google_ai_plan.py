@@ -7,7 +7,7 @@ import json
 import re
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, override
 
@@ -181,7 +181,8 @@ def _content(items: Sequence[object]) -> list[dict[str, Any]]:
             if item:
                 content.append({"type": "text", "text": item})
         elif isinstance(item, TextContent):
-            content.append({"type": "text", "text": item.content})
+            if item.content:
+                content.append({"type": "text", "text": item.content})
         elif isinstance(item, BinaryContent) and item.is_image:
             content.append(
                 {"type": "image", "mime_type": item.media_type, "data": base64.b64encode(item.data).decode()}
@@ -195,6 +196,17 @@ def _content(items: Sequence[object]) -> list[dict[str, Any]]:
 
 def _step(type_: str, content: list[dict[str, Any]]) -> dict[str, Any]:
     return {"type": type_, "content": content}
+
+
+def _tool_result_content(part: ToolReturnPart) -> list[dict[str, Any]]:
+    # Drop empty TextContent before the SDK turns it into nonempty JSON text.
+    items = part.content_items()
+    filtered = [item for item in items if not (isinstance(item, TextContent) and not item.content)]
+    if len(filtered) != len(items):
+        if not filtered:
+            return []
+        part = replace(part, content=filtered)
+    return _content(part.content_items(mode="str", wrap_if_error=False))
 
 
 def _payload(
@@ -215,19 +227,20 @@ def _payload(
                     if content:
                         steps.append(_step("user_input", content))
                 elif isinstance(part, RetryPromptPart) and not part.tool_name:
-                    steps.append(_step("user_input", _content([part.model_response()])))
+                    if content := _content([part.model_response()]):
+                        steps.append(_step("user_input", content))
                 elif isinstance(part, (ToolReturnPart, RetryPromptPart)):
                     result = (
-                        part.content_items(mode="str", wrap_if_error=False)
+                        _tool_result_content(part)
                         if isinstance(part, ToolReturnPart)
-                        else [part.model_response()]
+                        else _content([part.model_response()])
                     )
                     steps.append(
                         {
                             "type": "function_result",
                             "call_id": part.tool_call_id,
                             "name": part.tool_name,
-                            "result": _content(result),
+                            "result": result,
                             "is_error": isinstance(part, RetryPromptPart) or part.outcome in ERROR_OUTCOMES,
                         }
                     )
