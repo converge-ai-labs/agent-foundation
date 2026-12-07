@@ -29,7 +29,7 @@ export function pageLink(
       return target.section === "home"
         ? "/"
         : target.section === "catalog"
-          ? "/settings/capabilities"
+          ? "/settings/agents"
           : "/settings";
     case "file":
       query.set("native", "files");

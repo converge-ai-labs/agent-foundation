@@ -41,7 +41,11 @@ import {
 import { Startup } from "./shell/startup";
 import { VoiceProvider } from "./voice";
 import { TransportContext } from "./transport/context";
-import { DraftContext, type SourceDraft } from "./configuration/drafts";
+import {
+  DraftContext,
+  DraftStore,
+  hasAnyDirtyDrafts,
+} from "./configuration/drafts";
 import { Workbench } from "./shell/workbench";
 import { NotificationsProvider } from "./shell/notifications";
 import { disablePush } from "./shell/push";
@@ -138,7 +142,7 @@ function OwnerApp() {
   const [access, setAccess] = useState<"checking" | "login" | "unavailable">(
     "checking",
   );
-  const drafts = useRef(new Map<string, SourceDraft>());
+  const drafts = useRef(new DraftStore());
   const composers = useRef(new Map<string, ThreadDraft>());
   const [newConversations] = useState(() => {
     const store = new NewDraftStore();
@@ -159,6 +163,7 @@ function OwnerApp() {
       const retained = new Set(composers.current.values());
       if (current) retained.add(current);
       if (
+        hasAnyDirtyDrafts(drafts.current) ||
         [...files.current.values()].some(
           (entry) => entry.dirty || entry.uncertain || entry.saving,
         ) ||

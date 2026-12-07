@@ -90,8 +90,8 @@ export function ForgetEnvironment({
     >
       <p>
         <Trans
-          i18nKey="Remove this from <settings>General settings</settings> and project defaults first. Update any existing chats that still use it before their next run."
-          components={{ settings: <Link to="/settings" /> }}
+          i18nKey="Remove this from <settings>Defaults</settings> and project defaults first. Update any existing chats that still use it before their next run."
+          components={{ settings: <Link to="/settings/defaults" /> }}
         />
       </p>
       {references.length > 0 && (

@@ -117,7 +117,11 @@ export function SetupPage() {
               : (defaultAgent ?? t("Not selected"))
           }
         >
-          <Button variant="outline" size="sm" render={<Link to="/settings" />}>
+          <Button
+            variant="outline"
+            size="sm"
+            render={<Link to="/settings/defaults" />}
+          >
             {t("Review defaults")}
           </Button>
         </SettingsRow>
@@ -188,7 +192,7 @@ export function SetupPage() {
           <Button
             variant="outline"
             size="sm"
-            render={<Link to="/settings/runtime" />}
+            render={<Link to="/settings/environments?tab=runtime" />}
           >
             {t("Open local runtime")}
           </Button>
@@ -200,7 +204,7 @@ export function SetupPage() {
           <Button
             variant="outline"
             size="sm"
-            render={<Link to="/settings/environments" />}
+            render={<Link to="/settings/defaults" />}
           >
             {t("Review execution")}
           </Button>

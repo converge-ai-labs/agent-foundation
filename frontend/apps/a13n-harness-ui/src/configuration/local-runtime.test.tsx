@@ -322,8 +322,8 @@ it("requires confirmation before stopping shared runtimes", async () => {
 });
 
 it.each([
-  ["Restart", "Restart runtime", "/api/envd/restart"],
-  ["Reinstall…", "Reinstall & restart", "/api/envd/reinstall"],
+  ["Restart", "Restart envd", "/api/envd/restart"],
+  ["Reinstall…", "Reinstall & restart envd", "/api/envd/reinstall"],
 ])(
   "confirms %s before interrupting Sessions",
   async (trigger, confirm, path) => {

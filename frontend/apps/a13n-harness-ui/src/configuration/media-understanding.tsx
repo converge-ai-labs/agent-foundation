@@ -6,8 +6,13 @@ import { useSelectors } from "../transport/context";
 import { readDocument, updateDocument } from "./documents";
 import styles from "../shell/workbench.module.css";
 
-export const mediaKinds = ["image", "video", "audio"] as const;
-export const mediaLabels = { image: "Image", video: "Video", audio: "Audio" };
+export const mediaKinds = ["image", "video", "audio", "document"] as const;
+export const mediaLabels = {
+  image: "Image",
+  video: "Video",
+  audio: "Audio",
+  document: "Document",
+} as const;
 
 export function MediaUnderstandingFields({
   source,
@@ -22,11 +27,17 @@ export function MediaUnderstandingFields({
 }) {
   const { t } = useTranslation();
   const selectors = useSelectors();
-  const labels = { image: t("Image"), video: t("Video"), audio: t("Audio") };
+  const labels = {
+    image: t("Image"),
+    video: t("Video"),
+    audio: t("Audio"),
+    document: t("Document"),
+  };
   const understandingLabels = {
     image: t("Image understanding"),
     video: t("Video understanding"),
     audio: t("Audio understanding"),
+    document: t("Document understanding"),
   };
   const document = readDocument(source);
   return (

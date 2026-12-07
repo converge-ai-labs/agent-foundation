@@ -25,7 +25,12 @@ export function useEnvdStatus() {
   });
 }
 
-export function ExecutionDefaultsFields({ source, onChange }: FieldsProps) {
+export function ExecutionDefaultsFields({
+  source,
+  onChange,
+  title,
+  description,
+}: FieldsProps & { title?: string; description?: string }) {
   const { t } = useTranslation();
   const runtime = useEnvdStatus();
   const selectors = useSelectors();
@@ -53,7 +58,11 @@ export function ExecutionDefaultsFields({ source, onChange }: FieldsProps) {
   )?.ready;
   return (
     <>
-      <SettingsSection variant="grouped">
+      <SettingsSection
+        variant="grouped"
+        title={title}
+        description={description}
+      >
         <SettingsRow
           label={t("Runtime")}
           description={t(

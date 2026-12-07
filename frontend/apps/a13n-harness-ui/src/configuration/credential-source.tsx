@@ -33,6 +33,7 @@ export function CredentialSourceField({
   const { client } = useTransport();
   const queries = useQueryClient();
   const [secret, setSecret] = useState("");
+  const [justSavedRef, setJustSavedRef] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(
     !value || !(value.env || value.credential_ref),
   );
@@ -69,6 +70,7 @@ export function CredentialSourceField({
         return;
       setSecret("");
       setExpanded(false);
+      setJustSavedRef(attempt.reference);
       onChange({ credential_ref: attempt.reference });
       setReference(`key-${crypto.randomUUID().replaceAll("-", "")}`);
     },
@@ -103,11 +105,15 @@ export function CredentialSourceField({
         <SettingsRow
           label={t(label)}
           description={
-            selected === "env"
-              ? t("Environment - {{name}}", { name: value?.env })
-              : keys.data?.some((key) => key.credential_ref === selected)
-                ? t(generic ? "Stored credential" : "Stored API key")
-                : t(generic ? "Credential reference" : "API key reference")
+            justSavedRef && justSavedRef === selected
+              ? t(
+                  "Saved to key store. Save this configuration to keep the reference.",
+                )
+              : selected === "env"
+                ? t("Environment - {{name}}", { name: value?.env })
+                : keys.data?.some((key) => key.credential_ref === selected)
+                  ? t(generic ? "Stored credential" : "Stored API key")
+                  : t(generic ? "Credential reference" : "API key reference")
           }
         >
           <Button variant="ghost" onClick={() => setExpanded(true)}>

@@ -673,9 +673,10 @@ export function AccountsPage() {
   return (
     <div className={accountStyles.page}>
       <PageHeader
-        level={2}
-        title={t("Accounts & API keys")}
-        description={t("Connect the accounts and API keys your models use.")}
+        title={t("Accounts & keys")}
+        description={t(
+          "Connect subscription accounts, account groups, and API keys for models, devices, and web providers.",
+        )}
       />
       <nav
         className={`${accountStyles.tabs} a13n-scrollbar`}

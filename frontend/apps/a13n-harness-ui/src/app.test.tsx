@@ -1781,7 +1781,7 @@ it("restores the native account login across navigation and respects completed c
     }),
   );
   render(<BrowserApp />);
-  await screen.findByRole("heading", { name: "Accounts & API keys" });
+  await screen.findByRole("heading", { name: "Accounts & keys" });
   fireEvent.click(
     await screen.findByRole("button", { name: "Manage account" }),
   );
@@ -1795,7 +1795,7 @@ it("restores the native account login across navigation and respects completed c
   fireEvent.click(screen.getByRole("button", { name: "Done" }));
   fireEvent.click(screen.getByRole("link", { name: "Preferences" }));
   await screen.findByRole("heading", { name: "Preferences" });
-  fireEvent.click(screen.getByRole("link", { name: "Models" }));
+  fireEvent.click(screen.getByRole("link", { name: "Accounts & keys" }));
   fireEvent.click(
     await screen.findByRole("button", { name: "Manage account" }),
   );
@@ -1891,7 +1891,9 @@ it("adds a configurable capability to the chosen agent and preserves unrelated c
   render(<BrowserApp />);
   const user = userEvent.setup({ pointerEventsCheck: 0 });
   await user.click(await screen.findByText("Installed capabilities"));
-  const catalog = screen.getByText("Installed capabilities").parentElement!;
+  const catalog = screen
+    .getByText("Installed capabilities")
+    .closest("details")!;
   expect(await within(catalog).findByText("Available")).toBeTruthy();
   expect(within(catalog).getByText("Built-in")).toBeTruthy();
   expect(within(catalog).queryByText("pydantic")).toBeNull();
@@ -2213,7 +2215,7 @@ it("edits project defaults directly while preserving unknown project fields", as
 });
 
 it("shows Live entries only after enabling and saving, and hides them again without a reload", async () => {
-  window.history.replaceState(null, "", "/settings/chats");
+  window.history.replaceState(null, "", "/settings/voice");
   const rootSource = {
     ...source,
     relative_path: "custom-root.yaml",
@@ -2291,16 +2293,13 @@ it("creates a collaboration profile and restores defaults and edits across visit
     expect(generated).toMatch(/^Guest [a-f0-9]{6}$/);
     expect(name.value).toBe(generated);
     fireEvent.change(name, { target: { value: "   " } });
-    expect(
-      screen
-        .getByRole("button", { name: "Save name" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
+    fireEvent.blur(name);
+    expect(name.value).toBe(generated);
     expect(localStorage.getItem("a13n-harness-ui.display-name")).toBe(
       generated,
     );
     fireEvent.change(name, { target: { value: "  Alex  " } });
-    fireEvent.click(screen.getByRole("button", { name: "Save name" }));
+    fireEvent.blur(name);
     await user.click(color);
     await user.click(await screen.findByRole("option", { name: "Green" }));
     await waitFor(() => {
@@ -2521,8 +2520,8 @@ it("synchronizes quick rename with the mounted clean Project editor before savin
   });
 });
 
-it("shares the root draft across Chats and Environments", async () => {
-  window.history.replaceState(null, "", "/settings/chats");
+it("shares the root draft across Voice and Defaults and summarizes pending sections", async () => {
+  window.history.replaceState(null, "", "/settings/voice");
   const rootSource = {
     ...source,
     relative_path: "config.yaml",
@@ -2557,10 +2556,13 @@ it("shares the root draft across Chats and Environments", async () => {
   expect(screen.queryByRole("combobox", { name: "Codex model" })).toBeNull();
   await user.click(live);
   expect(screen.getByRole("combobox", { name: "Codex model" })).toBeTruthy();
-  await user.click(screen.getByRole("link", { name: "Environments" }));
+  await user.click(screen.getByRole("link", { name: "Defaults" }));
   await user.click(await screen.findByRole("combobox", { name: "Runtime" }));
   await user.click(await screen.findByRole("option", { name: "envd" }));
   expect(writes).toEqual([]);
+  expect(
+    screen.getByText(/Unsaved: .*Defaults.*Voice|Unsaved: .*Voice.*Defaults/),
+  ).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(writes).toHaveLength(1));
   expect(parse(content)).toMatchObject({
@@ -2569,6 +2571,7 @@ it("shares the root draft across Chats and Environments", async () => {
   });
   expect(content).toContain("# Preserve me");
   await user.click(screen.getByRole("link", { name: "Chats" }));
+  await user.click(screen.getByRole("link", { name: "Voice" }));
   expect(
     (await screen.findByRole("switch", { name: "Live" })).getAttribute(
       "aria-checked",
@@ -2578,8 +2581,10 @@ it("shares the root draft across Chats and Environments", async () => {
 });
 
 it.each([
-  ["/settings/notifications", "/settings", "#notifications"],
+  ["/settings#notifications", "/settings/notifications", ""],
   ["/settings/runtime", "/settings/environments", ""],
+  ["/settings/environments?tab=local", "/settings/defaults", ""],
+  ["/settings/people", "/settings", "#profile"],
 ])("redirects the legacy settings route %s", async (legacy, pathname, hash) => {
   window.history.replaceState(null, "", legacy);
   render(<BrowserApp />);
@@ -2589,7 +2594,7 @@ it.each([
     expect(window.location.search).toBe("?tab=runtime");
   if (legacy.endsWith("#browser"))
     expect(window.location.search).toBe("?tab=browser");
-  if (hash)
+  if (pathname === "/settings/notifications")
     await waitFor(() =>
       expect(
         within(document.getElementById("notifications")!).getByRole("switch", {
@@ -2666,7 +2671,9 @@ it("shows the sidebar update notice strip, popover, and collapsed-nav indicator 
   const settings = await screen.findByRole("menuitem", { name: "Settings" });
   expect(settings.getAttribute("aria-description")).toBe(description);
   await user.click(settings);
-  const diagnostics = await screen.findByRole("link", { name: "Diagnostics" });
+  const diagnostics = await screen.findByRole("link", {
+    name: "Health & updates",
+  });
   expect(diagnostics.getAttribute("aria-description")).toBe(description);
   await user.click(diagnostics);
 
@@ -2685,7 +2692,7 @@ it("shows the sidebar update notice strip, popover, and collapsed-nav indicator 
   ).toBeNull();
   expect(
     screen
-      .getByRole("link", { name: "Diagnostics" })
+      .getByRole("link", { name: "Health & updates" })
       .getAttribute("aria-description"),
   ).toBeNull();
   expect(

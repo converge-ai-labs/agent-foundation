@@ -302,8 +302,12 @@ export function ProjectFields({
         />
         {(
           [
-            ["mcp_servers", t("MCP servers"), "/settings/connections"],
-            ["harness_plugins", t("Plugins"), "/settings/connections"],
+            ["mcp_servers", t("MCP servers"), "/settings/connections?tab=mcp"],
+            [
+              "harness_plugins",
+              t("Plugins"),
+              "/settings/connections?tab=plugins",
+            ],
             [
               "environment_run_extensions",
               t("Run extensions"),

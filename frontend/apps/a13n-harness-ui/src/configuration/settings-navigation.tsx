@@ -4,22 +4,24 @@ import { useTranslation } from "../i18n";
 import { Link, useLocation } from "react-router";
 import {
   ArrowLeft,
-  Users,
   ChatCircle,
   Brain,
   Robot,
-  Bug,
   SlidersHorizontal,
+  Faders,
   HeadCircuit,
   Cube,
+  Key,
   Monitor,
   Plug,
   PuzzlePiece,
   FileCode,
+  Heartbeat,
 } from "@phosphor-icons/react";
 import { useSources } from "../transport/context";
-import { DraftContext } from "./drafts";
+import { DraftContext, isDraftDirty, useDraftStoreVersion } from "./drafts";
 import { readDocument } from "./documents";
+import { resourceOwnership, summarizeRootDraftChanges } from "./routes";
 import styles from "../shell/workbench.module.css";
 import layout from "./settings.module.css";
 import {
@@ -38,26 +40,36 @@ export function SettingsNavigation({
   const { t } = useTranslation();
   const groups = [
     {
-      label: t("Preferences"),
+      label: t("Personal"),
       items: [
         { path: "/settings", label: t("Preferences"), icon: SlidersHorizontal },
-        { path: "/settings/people", label: t("People & profile"), icon: Users },
       ],
     },
     {
       label: t("Workspace"),
       items: [
+        { path: "/settings/defaults", label: t("Defaults"), icon: Faders },
         { path: "/settings/chats", label: t("Chats"), icon: ChatCircle },
-        { path: "/settings/agents", label: t("Agents"), icon: HeadCircuit },
         { path: "/settings/bot", label: t("Bot"), icon: Robot },
-        { path: "/settings/models", label: t("Models"), icon: Cube },
         { path: "/settings/memory", label: t("Memory"), icon: Brain },
+      ],
+    },
+    {
+      label: t("Resources"),
+      items: [
+        { path: "/settings/agents", label: t("Agents"), icon: HeadCircuit },
+        { path: "/settings/models", label: t("Models"), icon: Cube },
+        {
+          path: "/settings/accounts",
+          label: t("Accounts & keys"),
+          icon: Key,
+        },
+        { path: "/settings/connections", label: t("Connections"), icon: Plug },
         {
           path: "/settings/environments",
           label: t("Environments"),
           icon: Monitor,
         },
-        { path: "/settings/connections", label: t("Connections"), icon: Plug },
       ],
     },
     {
@@ -68,45 +80,50 @@ export function SettingsNavigation({
       appGroup: true,
     },
     {
-      label: t("Advanced"),
+      label: t("System"),
       items: [
+        {
+          path: "/settings/diagnostics",
+          label: t("Health & updates"),
+          icon: Heartbeat,
+        },
         {
           path: "/settings/resources",
           label: t("Configuration files"),
           icon: FileCode,
         },
-        { path: "/settings/diagnostics", label: t("Diagnostics"), icon: Bug },
       ],
     },
   ];
   const location = useLocation();
   const sources = useSources();
   const drafts = useContext(DraftContext);
+  useDraftStoreVersion();
   const path = new URLSearchParams(location.search).get("path") ?? "";
   const source = sources.data?.sources.find(
     (item) => item.relative_path === path,
   );
   const sourceKind =
     source?.resource_kind ??
-    readDocument(drafts.get(path)?.content ?? "")?.get("kind");
-  const sourceSection =
-    sourceKind === "root"
-      ? "/settings/resources"
-      : sourceKind === "project"
-        ? "/projects"
-        : sourceKind === "model"
-          ? "/settings/models"
-          : sourceKind === "agent"
-            ? "/settings/agents"
-            : sourceKind === "harness_plugin" || sourceKind === "web_provider"
-              ? "/settings/connections"
-              : sourceKind === "environment_profile" ||
-                  sourceKind === "device" ||
-                  sourceKind === "environment_run_extension"
-                ? "/settings/environments"
-                : sourceKind === "mcp_server"
-                  ? "/settings/connections"
-                  : "/settings/resources";
+    String(readDocument(drafts.get(path)?.content ?? "")?.get("kind") ?? "");
+  const sourceSection = resourceOwnership(sourceKind).navPath;
+  const root = sources.data?.sources.find(
+    (item) => item.resource_kind === "root",
+  );
+  const rootDraft = root ? drafts.get(root.relative_path) : undefined;
+  const dirtyNavPaths = new Set(
+    isDraftDirty(rootDraft)
+      ? summarizeRootDraftChanges(rootDraft.base, rootDraft.content).navPaths
+      : [],
+  );
+  const activeRoutePath =
+    location.pathname === "/settings/notifications" ||
+    location.pathname === "/settings/appearance"
+      ? "/settings"
+      : location.pathname === "/settings/voice"
+        ? "/settings/chats"
+        : location.pathname;
+
   return (
     <div className={styles.settingsNavigation}>
       <Link className={styles.backToChats} to={backTo}>
@@ -122,22 +139,29 @@ export function SettingsNavigation({
             <p>{group.label}</p>
             {group.items.map(({ path, label, icon: Icon }) => {
               const active =
-                location.pathname === "/settings/source"
+                activeRoutePath === "/settings/source"
                   ? sourceSection === path
-                  : location.pathname === path ||
+                  : activeRoutePath === path ||
                     (path !== "/settings" &&
                       path !== "/settings/apps" &&
-                      location.pathname.startsWith(`${path}/`));
+                      activeRoutePath.startsWith(`${path}/`));
               const diagnostics = path === "/settings/diagnostics";
+              const hasUnsaved = dirtyNavPaths.has(path);
+              const descriptionParts = [
+                diagnostics ? updateIndicator?.description : undefined,
+                hasUnsaved ? t("Unsaved changes") : undefined,
+              ].filter(Boolean);
               return (
                 <Link
                   key={path}
                   to={path}
                   aria-current={active ? "page" : undefined}
                   aria-description={
-                    diagnostics ? updateIndicator?.description : undefined
+                    descriptionParts.length
+                      ? descriptionParts.join(". ")
+                      : undefined
                   }
-                  className={`${active ? styles.activeNav : styles.navLink}${diagnostics ? ` ${noticeStyles.indicatorRow}` : ""}`}
+                  className={`${active ? styles.activeNav : styles.navLink}${diagnostics || hasUnsaved ? ` ${noticeStyles.indicatorRow}` : ""}`}
                 >
                   <Icon
                     aria-hidden="true"
@@ -145,6 +169,9 @@ export function SettingsNavigation({
                     weight={active ? "duotone" : "regular"}
                   />
                   {label}
+                  {hasUnsaved && (
+                    <span className={layout.unsavedDot} aria-hidden="true" />
+                  )}
                   {diagnostics && (
                     <UpdateNoticeIndicator indicator={updateIndicator} />
                   )}

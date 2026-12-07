@@ -56,8 +56,8 @@ class RuntimePreparationError extends Error {
   }
 }
 const confirmationLabels = {
-  restart: "Restart runtime",
-  reinstall: "Reinstall & restart",
+  restart: "Restart envd",
+  reinstall: "Reinstall & restart envd",
   stop: "Stop all runtimes",
 };
 

@@ -325,9 +325,9 @@ The provider receives this context as reference data. Project and file names and
 
 ## Media Understanding Defaults
 
-Root `media_understanding` maps optional `image`, `video`, and `audio` fields to Model resource IDs. Omitted or null per-kind values retain Harness environment fallback; they do not disable it. Non-null references must resolve to Models declaring the corresponding native input capability. Missing references and incompatible capability edits reject the entire candidate, including deletion of a referenced Model. Validation does not initialize providers or credentials.
+Root `media_understanding` maps optional `image`, `video`, `audio`, and `document` fields to Model resource IDs. Omitted or null per-kind values retain Harness environment fallback; they do not disable it. Non-null references must resolve to Models declaring the corresponding native input capability. Missing references and incompatible capability edits reject the entire candidate, including deletion of a referenced Model. Validation does not initialize providers or credentials.
 
-These are global composition inputs, not Thread, Project, or Agent overrides. WebUI Models exposes three purpose selectors and per-Model set/clear actions through ordinary root source publication. Shortcuts preserve unrelated root fields and do not publish over an unsaved root draft. Selectors expose declared capabilities, configured IDs, and only the kinds with environment fallback configured, never ambient values or credentials. [Composition](02-agent-composition-and-snapshots.md#media-understanding-auxiliary-models) owns capture and execution precedence.
+These are global composition inputs, not Thread, Project, or Agent overrides. WebUI **Settings → Models → Caching & media** exposes purpose selectors through the unified root source draft and publication boundary, while Model list rows retain read-only default indicators and a link to that tab. Selectors expose declared capabilities, configured IDs, and only the kinds with environment fallback configured, never ambient values or credentials. [Composition](02-agent-composition-and-snapshots.md#media-understanding-auxiliary-models) owns capture and execution precedence.
 
 ## Credentials
 

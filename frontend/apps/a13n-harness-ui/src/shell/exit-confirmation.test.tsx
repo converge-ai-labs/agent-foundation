@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { PreferencesPage } from "../configuration/settings";
 import { AppearanceProvider } from "../appearance/react";
@@ -63,11 +64,13 @@ it("only shows the setting in a standalone window and updates the switch live", 
       : Object.assign(new EventTarget(), { matches: false }),
   );
   render(
-    <AppearanceProvider>
-      <LanguageProvider>
-        <PreferencesPage />
-      </LanguageProvider>
-    </AppearanceProvider>,
+    <MemoryRouter initialEntries={["/settings"]}>
+      <AppearanceProvider>
+        <LanguageProvider>
+          <PreferencesPage />
+        </LanguageProvider>
+      </AppearanceProvider>
+    </MemoryRouter>,
   );
   expect(screen.queryByRole("switch", { name: label })).toBeNull();
   act(() => {

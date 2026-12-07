@@ -54,14 +54,62 @@ import { ProjectFields } from "./project-fields";
 import { DeviceFields } from "./device-fields";
 import { McpAuthorityField } from "./mcp-authority";
 import { UnavailableSettingsRow } from "../shell/settings";
+import { ExecutionDefaultsFields } from "./envd-fields";
+import { PromptCachingFields } from "./prompt-cache-fields";
+import { MediaUnderstandingFields } from "./media-understanding";
+import type { ReactNode } from "react";
 
-export type RootSettingsGroup = "chats" | "agents" | "bot" | "memory" | "apps";
+export type RootSettingsGroup =
+  | "defaults"
+  | "chats"
+  | "voice"
+  | "shortcuts"
+  | "agents"
+  | "bot"
+  | "memory"
+  | "apps"
+  | "model-defaults";
+
+function DefaultProjectField({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (value: string | undefined) => void;
+}) {
+  const { t } = useTranslation();
+  const { client, shareId } = useTransport();
+  const projects = useQuery({
+    queryKey: ["projects"],
+    enabled: !shareId,
+    queryFn: ({ signal }) => result(client.GET("/api/projects", { signal })),
+  });
+  return (
+    <ResourceChoice
+      row
+      label={t("Default project")}
+      description={t("Selected when opening a new chat.")}
+      value={value}
+      loading={projects.isPending}
+      onValueChange={(next) => onChange(next || undefined)}
+      options={[
+        { value: "", label: t("None") },
+        ...(projects.data ?? []).map((project) => ({
+          value: project.project_id,
+          label: project.name,
+        })),
+      ]}
+    />
+  );
+}
 
 export function ResourceFields({
   source,
   onChange,
   connectionsOnly = false,
   group,
+  isRoot,
+  sourcePath,
   liveAvailable,
   onReady,
   onModelDefaultsAvailable,
@@ -72,6 +120,8 @@ export function ResourceFields({
   acpOptionsSource?: AcpOptionsSource;
   connectionsOnly?: boolean;
   group?: RootSettingsGroup;
+  isRoot?: boolean;
+  sourcePath?: string;
   liveAvailable?: boolean;
   source: string;
   onChange: (value: string) => void;
@@ -123,15 +173,35 @@ export function ResourceFields({
       icon: <ModelIcon model={model} />,
     }));
   const agentOptions =
-    selectors.data?.agents.map((agent) => ({
-      value: agent.agent_id,
-      label: agent.name,
-      metadata: acpProfileSummary(agent),
-    })) ?? [];
+    selectors.data?.agents.map((agent) => {
+      const brand =
+        agent.kind === "acp_agent" ? acpPresetBrand(agent.preset) : undefined;
+      const model =
+        agent.kind !== "acp_agent" && agent.model_id
+          ? selectors.data?.models?.find(
+              (item) => item.model_id === agent.model_id,
+            )
+          : undefined;
+      return {
+        value: agent.agent_id,
+        label: agent.name,
+        metadata: acpProfileSummary(agent),
+        icon: brand ? (
+          <ModelIcon modelIdentity={brand} />
+        ) : model ? (
+          <ModelIcon model={model} />
+        ) : undefined,
+      };
+    }) ?? [];
   const scalar = (
     label: string,
     path: string[],
-    options: { value: string; label: string; metadata?: string }[],
+    options: {
+      value: string;
+      label: string;
+      metadata?: string;
+      icon?: ReactNode;
+    }[],
     emptyLabel = t("Use default"),
   ) => (
     <ResourceChoice
@@ -170,7 +240,11 @@ export function ResourceFields({
         configureTo={
           path.at(-1) === "environment_run_extensions"
             ? "/settings/environments?tab=profiles"
-            : "/settings/connections"
+            : path.at(-1) === "mcp_servers"
+              ? "/settings/connections?tab=mcp"
+              : path.at(-1) === "harness_plugins"
+                ? "/settings/connections?tab=plugins"
+                : "/settings/connections"
         }
         loading={selectors.isPending}
         allowInherit={!!kind}
@@ -516,601 +590,763 @@ export function ResourceFields({
       {kind === "project" && (
         <ProjectFields source={source} onChange={onChange} />
       )}
-      {!kind &&
-        document.has("schema_version") &&
-        !document.has("mcpServers") && (
-          <>
-            {(!group || group === "chats") && (
-              <>
-                <SettingsSection variant="grouped" title={t("Chat input")}>
-                  <ChoiceField
-                    label={t("Send messages with")}
-                    description={t(
-                      "Applies to all browsers using this instance.",
-                    )}
-                    value={text(["webui", "send_shortcut"]) || "enter"}
-                    onValueChange={(value) =>
-                      set(["webui", "send_shortcut"], value)
-                    }
-                    options={[
-                      { value: "enter", label: t("Enter (default)") },
-                      {
-                        value: "mod-enter",
-                        label: t("{{modifier}} + Enter", {
-                          modifier: modifierLabel(),
-                        }),
-                      },
-                    ]}
+      {(isRoot ??
+        (!kind &&
+          document.has("schema_version") &&
+          !document.has("mcpServers"))) && (
+        <>
+          {(!group || group === "defaults") && (
+            <>
+              <SettingsSection variant="grouped" title={t("New chats")}>
+                {group === "defaults" && (
+                  <DefaultProjectField
+                    value={text(["defaults", "project"])}
+                    onChange={(value) => set(["defaults", "project"], value)}
                   />
-                </SettingsSection>
-                <SettingsSection title={t("Structured questions")}>
-                  <SettingsToggle
-                    label={t("Allow agents to ask questions")}
-                    checked={
-                      get(["tools", "enable_ask_user_question"]) !== false
-                    }
-                    onCheckedChange={(value) =>
-                      set(["tools", "enable_ask_user_question"], value)
-                    }
-                  />
-                  <ChoiceField
-                    label={t("Question mode")}
-                    value={text(["tools", "ask_user_question_mode"]) || "async"}
-                    disabled={
-                      get(["tools", "enable_ask_user_question"]) === false
-                    }
-                    onValueChange={(value) =>
-                      set(["tools", "ask_user_question_mode"], value)
-                    }
-                    options={[
-                      {
-                        value: "async",
-                        label: t("Async (floating, non-blocking)"),
-                      },
-                      { value: "sync", label: t("Sync (blocking)") },
-                    ]}
-                  />
-                </SettingsSection>
-                <SettingsSection
-                  variant="grouped"
-                  title={t("Keyboard shortcuts")}
-                  description={t(
-                    "Applies to all browsers using this instance.",
-                  )}
-                >
-                  {(
-                    [
-                      [
-                        "new_chat",
-                        t("New chat"),
-                        t(
-                          "Use {{inTabs}} in browser tabs. {{appOnly}} requires an installed app window or desktop shell.",
-                          {
-                            inTabs: shortcutLabel("mod-shift-o"),
-                            appOnly: shortcutLabel("mod-n"),
-                          },
-                        ),
-                      ],
-                      ["search_chats", t("Search chats")],
-                      ["toggle_sidebar", t("Toggle navigation")],
-                      ["toggle_supporting_panel", t("Toggle supporting panel")],
-                      ["open_files", t("Open files")],
-                      ["open_changes", t("Open changes")],
-                      ["terminal", t("Terminal")],
-                      [
-                        "open_settings",
-                        t("Open settings"),
-                        usesCommandKey()
-                          ? t(
-                              "macOS browsers reserve {{shortcut}} in regular tabs. Use an installed app window or desktop shell.",
-                              {
-                                shortcut: shortcutLabel("mod-comma"),
-                              },
-                            )
-                          : undefined,
-                      ],
-                    ] satisfies [ShortcutAction, string, string?][]
-                  ).map(([action, label, description]) => {
-                    const parent = ["webui", "shortcuts"];
-                    const path = [...parent, action];
-                    return (
-                      <ChoiceField
-                        key={action}
-                        label={label}
-                        description={description}
-                        value={text(path) || shortcutDefaults[action]}
-                        options={shortcutChoices[action].map((value) => ({
-                          value,
-                          label:
-                            value === "off" ? t("Off") : shortcutLabel(value),
-                        }))}
-                        onValueChange={(value) => {
-                          if (value !== shortcutDefaults[action]) {
-                            if (value === "off") {
-                              // PyYAML treats a bare `off` as a boolean.
-                              const off = new Scalar(value);
-                              off.type = Scalar.QUOTE_DOUBLE;
-                              set(path, off);
-                            } else set(path, value);
-                            return;
-                          }
-                          const shortcuts = document.getIn(parent, true);
-                          if (
-                            document.hasIn(path) &&
-                            isMap(shortcuts) &&
-                            shortcuts.items.length === 1
-                          ) {
-                            const webui = document.get("webui", true);
-                            set(
-                              isMap(webui) && webui.items.length === 1
-                                ? ["webui"]
-                                : parent,
-                              undefined,
-                            );
-                          } else set(path, undefined);
-                        }}
-                      />
-                    );
-                  })}
-                </SettingsSection>
-                <SettingsSection variant="grouped" title={t("New chats")}>
-                  {scalar(
-                    t("Default agent"),
-                    ["defaults", "agent"],
-                    agentOptions,
-                  )}
-
-                  <SettingsRow
-                    label={t("Coordinate agents by default")}
-                    controlId="coordinator-by-default"
-                    stackOnNarrow={false}
-                    description={t(
-                      "Preselect Coordinate agents for new project chats. You can turn it off before sending the first message.",
-                    )}
-                  >
-                    <Switch
-                      id="coordinator-by-default"
-                      checked={
-                        get(["webui", "coordinator_by_default"]) === true
-                      }
-                      onCheckedChange={(enabled) =>
-                        set(["webui", "coordinator_by_default"], enabled)
-                      }
-                    />
-                  </SettingsRow>
-                </SettingsSection>
-                <SettingsSection variant="grouped" title={t("Context")}>
-                  <SettingsRow
-                    label={t("Suggest summarizing before a new task")}
-                    controlId="new-run-summary-reminder"
-                    stackOnNarrow={false}
-                    description={t(
-                      "When a new run starts with a long history, let the agent decide whether to summarize it before working on the message.",
-                    )}
-                  >
-                    <Switch
-                      id="new-run-summary-reminder"
-                      checked={
-                        get(["webui", "new_run_summary_reminder"]) === true
-                      }
-                      onCheckedChange={(enabled) =>
-                        set(["webui", "new_run_summary_reminder"], enabled)
-                      }
-                    />
-                  </SettingsRow>
-                </SettingsSection>
-                <SettingsSection variant="grouped" title={t("Chat titles")}>
-                  <SettingsRow
-                    label={t("Automatically generate chat titles")}
-                    controlId="auto-chat-title"
-                    stackOnNarrow={false}
-                    description={t(
-                      "Use an extra model request to name new chats. You can still generate a title manually when this is off.",
-                    )}
-                  >
-                    <Switch
-                      id="auto-chat-title"
-                      checked={get(["auto_chat_title"]) !== false}
-                      onCheckedChange={(enabled) =>
-                        set(["auto_chat_title"], enabled)
-                      }
-                    />
-                  </SettingsRow>
-                  <ResourceChoice
-                    label={t("Title generation model")}
-                    value={text(["chat_title_model"])}
-                    options={[
-                      { value: "", label: t("Current chat model") },
-                      ...models,
-                    ]}
-                    onValueChange={(value) =>
-                      set(["chat_title_model"], value || undefined)
-                    }
-                  />
-                  <div className={styles.fieldGroup}>
-                    <FormField
-                      label={t("Title instructions")}
-                      description={t(
-                        "Set the language, style, or format for automatic and manual titles.",
-                      )}
-                    >
-                      <Textarea
-                        variant="soft"
-                        rows={3}
-                        value={text(["chat_title_instructions"])}
-                        onChange={(event) => {
-                          const value = event.currentTarget.value;
-                          set(["chat_title_instructions"], value || undefined);
-                        }}
-                      />
-                    </FormField>
-                  </div>
-                </SettingsSection>
-                <SettingsSection
-                  variant="grouped"
-                  title={t("Input predictions")}
-                >
-                  <SettingsRow
-                    label={t("Suggest follow-ups")}
-                    controlId="input-prediction-enabled"
-                    stackOnNarrow={false}
-                    description={t(
-                      "An empty composer can use one extra request to the chat’s model after a reply. Accept a suggestion to fill the composer; nothing is sent automatically.",
-                    )}
-                  >
-                    <Switch
-                      id="input-prediction-enabled"
-                      checked={get(["input_prediction", "enabled"]) === true}
-                      onCheckedChange={(enabled) =>
-                        set(["input_prediction", "enabled"], enabled)
-                      }
-                    />
-                  </SettingsRow>
-                </SettingsSection>
-                <SettingsSection variant="grouped" title={t("Inbox")}>
-                  <SettingsRow
-                    label={t("Let agents post to Inbox")}
-                    controlId="inbox-enabled"
-                    stackOnNarrow={false}
-                    description={t(
-                      "Agents post results, questions and milestones to your Inbox and are reminded to do so. When this is off, new runs get no Inbox tool or reminders; existing items stay.",
-                    )}
-                  >
-                    <Switch
-                      id="inbox-enabled"
-                      checked={get(["inbox", "enabled"]) !== false}
-                      onCheckedChange={(enabled) =>
-                        set(["inbox", "enabled"], enabled)
-                      }
-                    />
-                  </SettingsRow>
-                  <SettingsRow
-                    label={t("Automatically mark Inbox items as read in chats")}
-                    controlId="inbox-auto-mark-read"
-                    stackOnNarrow={false}
-                    description={t(
-                      "Mark Inbox items as read when you view the latest messages in a focused chat, send a message, or respond to a decision. You can always open or mark an item yourself.",
-                    )}
-                  >
-                    <Switch
-                      id="inbox-auto-mark-read"
-                      checked={get(["inbox", "auto_mark_read"]) !== false}
-                      onCheckedChange={(enabled) =>
-                        set(["inbox", "auto_mark_read"], enabled)
-                      }
-                    />
-                  </SettingsRow>
-                </SettingsSection>
-                <DictationFields source={source} onChange={onChange} />
-                {group === "chats" && (
-                  <SettingsSection title={t("Archived chats")}>
-                    <Link to="/archived">{t("View archived chats")}</Link>
-                  </SettingsSection>
                 )}
-                <section id="live">
-                  <SettingsSection variant="grouped" title={t("Live voice")}>
+                {scalar(
+                  t("Default agent for new chats"),
+                  ["defaults", "agent"],
+                  agentOptions,
+                )}
+                <SettingsRow
+                  label={t("Coordinate agents by default")}
+                  controlId="coordinator-by-default"
+                  stackOnNarrow={false}
+                  description={t(
+                    "Preselect Coordinate agents for new project chats. You can turn it off before sending the first message.",
+                  )}
+                >
+                  <Switch
+                    id="coordinator-by-default"
+                    checked={get(["webui", "coordinator_by_default"]) === true}
+                    onCheckedChange={(enabled) =>
+                      set(["webui", "coordinator_by_default"], enabled)
+                    }
+                  />
+                </SettingsRow>
+              </SettingsSection>
+              {group === "defaults" && (
+                <>
+                  <ExecutionDefaultsFields
+                    title={t("Execution defaults")}
+                    description={t(
+                      "Used by new chats unless the project sets its own defaults.",
+                    )}
+                    source={source}
+                    onChange={onChange}
+                  />
+                  <p className={layout.hint}>
+                    {t(
+                      "Choose folders and project-specific overrides in each project's settings.",
+                    )}
+                  </p>
+                  <SettingsSection
+                    variant="grouped"
+                    title={t("Default connections & extensions")}
+                    description={t(
+                      "Connections and extensions inherited by new chats.",
+                    )}
+                  >
+                    {referenceLists(["defaults"])}
+                  </SettingsSection>
+                </>
+              )}
+            </>
+          )}
+          {(!group || group === "chats") && (
+            <>
+              <SettingsSection variant="grouped" title={t("Chat input")}>
+                <ChoiceField
+                  label={t("Send messages with")}
+                  description={t(
+                    "Applies to all browsers and shared views using this instance.",
+                  )}
+                  value={text(["webui", "send_shortcut"]) || "enter"}
+                  onValueChange={(value) =>
+                    set(["webui", "send_shortcut"], value)
+                  }
+                  options={[
+                    { value: "enter", label: t("Enter (default)") },
+                    {
+                      value: "mod-enter",
+                      label: t("{{modifier}} + Enter", {
+                        modifier: modifierLabel(),
+                      }),
+                    },
+                  ]}
+                />
+              </SettingsSection>
+              <SettingsSection title={t("Structured questions")}>
+                <SettingsToggle
+                  label={t("Allow agents to ask questions")}
+                  checked={get(["tools", "enable_ask_user_question"]) !== false}
+                  onCheckedChange={(value) =>
+                    set(["tools", "enable_ask_user_question"], value)
+                  }
+                />
+                <ChoiceField
+                  label={t("Question mode")}
+                  value={text(["tools", "ask_user_question_mode"]) || "async"}
+                  disabled={
+                    get(["tools", "enable_ask_user_question"]) === false
+                  }
+                  onValueChange={(value) =>
+                    set(["tools", "ask_user_question_mode"], value)
+                  }
+                  options={[
+                    {
+                      value: "async",
+                      label: t("Async (floating, non-blocking)"),
+                    },
+                    { value: "sync", label: t("Sync (blocking)") },
+                  ]}
+                />
+              </SettingsSection>
+              <SettingsSection
+                variant="grouped"
+                title={t("Context & follow-ups")}
+              >
+                <SettingsRow
+                  label={t("Suggest summarizing before a new task")}
+                  controlId="new-run-summary-reminder"
+                  stackOnNarrow={false}
+                  description={t(
+                    "When a new run starts with a long history, let the agent decide whether to summarize it before working on the message.",
+                  )}
+                >
+                  <Switch
+                    id="new-run-summary-reminder"
+                    checked={
+                      get(["webui", "new_run_summary_reminder"]) === true
+                    }
+                    onCheckedChange={(enabled) =>
+                      set(["webui", "new_run_summary_reminder"], enabled)
+                    }
+                  />
+                </SettingsRow>
+                <SettingsRow
+                  label={t("Suggest follow-ups")}
+                  controlId="input-prediction-enabled"
+                  stackOnNarrow={false}
+                  description={t(
+                    "An empty composer can use one extra request to the chat’s model after a reply. Accept a suggestion to fill the composer; nothing is sent automatically.",
+                  )}
+                >
+                  <Switch
+                    id="input-prediction-enabled"
+                    checked={get(["input_prediction", "enabled"]) === true}
+                    onCheckedChange={(enabled) =>
+                      set(["input_prediction", "enabled"], enabled)
+                    }
+                  />
+                </SettingsRow>
+                <details className={layout.groupDisclosure}>
+                  <summary>{t("Advanced")}</summary>
+                  <div>
+                    <ChoiceField
+                      label={t("Message steering")}
+                      description={t(
+                        "Controls how messages sent during an active run are delivered. Applies to future steers immediately after saving.",
+                      )}
+                      value={text(["input", "steering_mode"]) || "immediate"}
+                      onValueChange={(value) =>
+                        set(
+                          ["input", "steering_mode"],
+                          value === "immediate" ? undefined : value,
+                        )
+                      }
+                      options={[
+                        {
+                          value: "immediate",
+                          label: t("Immediate (default)"),
+                        },
+                        { value: "queued", label: t("Queued") },
+                      ]}
+                    />
                     <SettingsRow
-                      label={t("Live")}
-                      controlId="live-enabled"
+                      label={t("Background compaction")}
+                      controlId="background-compaction-enabled"
                       stackOnNarrow={false}
                       description={t(
-                        "Talk to your agent using your Codex subscription.",
+                        "Run context compaction in the background for native agents. Turning this off keeps synchronous compaction available.",
                       )}
                     >
                       <Switch
-                        id="live-enabled"
-                        checked={get(["live", "enabled"]) === true}
-                        onCheckedChange={(enabled) =>
-                          set(["live", "enabled"], enabled)
+                        id="background-compaction-enabled"
+                        checked={
+                          get(["background_compaction"]) === false
+                            ? false
+                            : get(["background_compaction", "enabled"]) !==
+                              false
                         }
-                      />
-                    </SettingsRow>
-                    {get(["live", "enabled"]) === true && (
-                      <>
-                        {group === "chats" && liveAvailable && (
-                          <Link to="/live">{t("Open Live")}</Link>
-                        )}
-                        <div className={styles.stack}>
-                          <div>
-                            <ResourceChoice
-                              label={t("Codex model")}
-                              value={text(["live", "model"])}
-                              loading={selectors.isPending || sources.isPending}
-                              onValueChange={(value) =>
-                                set(["live", "model"], value || undefined)
-                              }
-                              options={[
-                                {
-                                  value: "",
-                                  label: codexModels.length
-                                    ? t("Choose a Codex model")
-                                    : t("Not configured"),
-                                },
-                                ...codexModels,
-                              ]}
-                              description={
-                                !selectors.isPending && !codexModels.length ? (
-                                  <Trans
-                                    i18nKey="Add a Codex subscription model in <models>Models</models> to use live voice."
-                                    components={{
-                                      models: (
-                                        <Link
-                                          className="underline underline-offset-2"
-                                          to="/settings/models"
-                                        />
-                                      ),
-                                    }}
-                                  />
-                                ) : undefined
-                              }
-                            />
-                            <SettingsRow label={t("Voice")}>
-                              <ChoiceField
-                                label={t("Voice")}
-                                hideLabel
-                                value={text(["live", "voice"]) || "cove"}
-                                options={[
-                                  "cove",
-                                  "juniper",
-                                  "maple",
-                                  "spruce",
-                                  "ember",
-                                  "vale",
-                                  "breeze",
-                                  "arbor",
-                                  "sol",
-                                  "aube",
-                                  "bubbie",
-                                  "haetsal",
-                                  "hanul",
-                                  "himari",
-                                  "leher",
-                                  "miko",
-                                  "neer",
-                                  "porto",
-                                  "rindo",
-                                  "rio",
-                                  "rivage",
-                                  "selva",
-                                  "sonna",
-                                  "tinta",
-                                  "viola",
-                                ].map((value) => ({
-                                  value,
-                                  label:
-                                    value[0]!.toUpperCase() + value.slice(1),
-                                }))}
-                                onValueChange={(value) =>
-                                  set(["live", "voice"], value)
-                                }
-                              />
-                            </SettingsRow>
-                            <SettingsRow
-                              label={t("Workspace files")}
-                              description={t(
-                                "Let Live read and edit files in its workspace.",
-                              )}
-                            >
-                              <ChoiceField
-                                label={t("Live file access")}
-                                hideLabel
-                                value={
-                                  get(["live", "files_enabled"]) === false
-                                    ? "disabled"
-                                    : "enabled"
-                                }
-                                options={[
-                                  { value: "enabled", label: t("Enabled") },
-                                  { value: "disabled", label: t("Disabled") },
-                                ]}
-                                onValueChange={(value) =>
-                                  set(
-                                    ["live", "files_enabled"],
-                                    value === "enabled",
-                                  )
-                                }
-                              />
-                            </SettingsRow>
-                            <div className={styles.fieldGroup}>
-                              <FormField label={t("Live instructions")}>
-                                <Textarea
-                                  variant="soft"
-                                  value={text(["live", "instructions"])}
-                                  onChange={(event) =>
-                                    set(
-                                      ["live", "instructions"],
-                                      event.target.value,
-                                    )
-                                  }
-                                  rows={3}
-                                />
-                              </FormField>
-                            </div>
-                          </div>
-                        </div>
-                      </>
-                    )}
-                  </SettingsSection>
-                </section>
-              </>
-            )}
-            {(!group || group === "agents") && (
-              <>
-                <AgentPolicyFields source={source} onChange={onChange} />
-                <section id="tool-execution">
-                  <SettingsSection
-                    variant="grouped"
-                    title={t("Tool execution")}
-                  >
-                    <ChoiceField
-                      label={t("Automatic background execution")}
-                      value={text(["tools", "execution", "mode"]) || "inline"}
-                      options={[
-                        { value: "inline", label: t("Shell only") },
-                        { value: "auto", label: t("All eligible tools") },
-                      ]}
-                      onValueChange={(value) =>
-                        set(["tools", "execution", "mode"], value)
-                      }
-                    />
-                    <SettingsRow
-                      label={t("Foreground wait")}
-                      controlId="tool-foreground-wait"
-                      description={t(
-                        "Tools still running after this wait continue in the background if eligible.",
-                      )}
-                    >
-                      <DurationInput
-                        id="tool-foreground-wait"
-                        label={t("Foreground wait")}
-                        aria-describedby="tool-foreground-wait-description"
-                        className="w-32 max-w-full"
-                        min={0}
-                        units={["s", "min"]}
-                        allowFloat
-                        required
-                        validValuesOnly
-                        value={Number(
-                          get([
-                            "tools",
-                            "execution",
-                            "foreground_wait_seconds",
-                          ]) ?? 5,
-                        )}
-                        onValueChange={(seconds) => {
-                          if (seconds !== undefined)
+                        onCheckedChange={(enabled) => {
+                          const node = document.get(
+                            "background_compaction",
+                            true,
+                          );
+                          if (isMap(node))
+                            set(["background_compaction", "enabled"], enabled);
+                          else
                             set(
-                              ["tools", "execution", "foreground_wait_seconds"],
-                              seconds,
+                              ["background_compaction"],
+                              enabled ? undefined : false,
                             );
                         }}
                       />
                     </SettingsRow>
-                  </SettingsSection>
-                </section>
-              </>
-            )}
-            {(!group || group === "bot") && (
-              <BotFields
-                source={source}
-                onChange={onChange}
-                showHeading={!group}
-              />
-            )}
-            {group === "apps" && (
-              <>
-                <AppModelProfiles source={source} onChange={onChange} />
-                <AppSurfaceFields source={source} onChange={onChange} />
-              </>
-            )}
-            {(!group || group === "memory") && (
-              <>
-                <SettingsSection variant="grouped" title={t("Memory")}>
+                  </div>
+                </details>
+              </SettingsSection>
+              <SettingsSection variant="grouped" title={t("Chat titles")}>
+                <SettingsRow
+                  label={t("Automatically generate chat titles")}
+                  controlId="auto-chat-title"
+                  stackOnNarrow={false}
+                  description={t(
+                    "Use an extra model request to name new chats. You can still generate a title manually when this is off.",
+                  )}
+                >
+                  <Switch
+                    id="auto-chat-title"
+                    checked={get(["auto_chat_title"]) !== false}
+                    onCheckedChange={(enabled) =>
+                      set(["auto_chat_title"], enabled)
+                    }
+                  />
+                </SettingsRow>
+                <ResourceChoice
+                  label={t("Title generation model")}
+                  value={text(["chat_title_model"])}
+                  options={[
+                    { value: "", label: t("Current chat model") },
+                    ...models,
+                  ]}
+                  onValueChange={(value) =>
+                    set(["chat_title_model"], value || undefined)
+                  }
+                />
+                <div className={styles.fieldGroup}>
+                  <FormField
+                    label={t("Title instructions")}
+                    description={t(
+                      "Set the language, style, or format for automatic and manual titles.",
+                    )}
+                  >
+                    <Textarea
+                      variant="soft"
+                      rows={3}
+                      value={text(["chat_title_instructions"])}
+                      onChange={(event) => {
+                        const value = event.currentTarget.value;
+                        set(["chat_title_instructions"], value || undefined);
+                      }}
+                    />
+                  </FormField>
+                </div>
+              </SettingsSection>
+              <SettingsSection variant="grouped" title={t("Inbox")}>
+                <SettingsRow
+                  label={t("Let agents post to Inbox")}
+                  controlId="inbox-enabled"
+                  stackOnNarrow={false}
+                  description={t(
+                    "Agents post results, questions and milestones to your Inbox and are reminded to do so. When this is off, new runs get no Inbox tool or reminders; existing items stay.",
+                  )}
+                >
+                  <Switch
+                    id="inbox-enabled"
+                    checked={get(["inbox", "enabled"]) !== false}
+                    onCheckedChange={(enabled) =>
+                      set(["inbox", "enabled"], enabled)
+                    }
+                  />
+                </SettingsRow>
+                <SettingsRow
+                  label={t("Automatically mark Inbox items as read in chats")}
+                  controlId="inbox-auto-mark-read"
+                  stackOnNarrow={false}
+                  description={t(
+                    "Mark Inbox items as read when you view the latest messages in a focused chat, send a message, or respond to a decision. You can always open or mark an item yourself.",
+                  )}
+                >
+                  <Switch
+                    id="inbox-auto-mark-read"
+                    checked={get(["inbox", "auto_mark_read"]) !== false}
+                    onCheckedChange={(enabled) =>
+                      set(["inbox", "auto_mark_read"], enabled)
+                    }
+                  />
+                </SettingsRow>
+              </SettingsSection>
+              {group === "chats" && (
+                <p className={layout.hint}>
+                  <Link to="/archived">{t("View archived chats")}</Link>
+                </p>
+              )}
+            </>
+          )}
+          {(!group || group === "shortcuts") && (
+            <SettingsSection
+              variant="grouped"
+              title={t("Keyboard shortcuts")}
+              description={t("Applies to all browsers using this instance.")}
+            >
+              {(
+                [
+                  [
+                    "new_chat",
+                    t("New chat"),
+                    t(
+                      "Use {{inTabs}} in browser tabs. {{appOnly}} requires an installed app window or desktop shell.",
+                      {
+                        inTabs: shortcutLabel("mod-shift-o"),
+                        appOnly: shortcutLabel("mod-n"),
+                      },
+                    ),
+                  ],
+                  ["search_chats", t("Search chats")],
+                  ["toggle_sidebar", t("Toggle navigation")],
+                  ["toggle_supporting_panel", t("Toggle supporting panel")],
+                  ["open_files", t("Open files")],
+                  ["open_changes", t("Open changes")],
+                  ["terminal", t("Terminal")],
+                  [
+                    "open_settings",
+                    t("Open settings"),
+                    usesCommandKey()
+                      ? t(
+                          "macOS browsers reserve {{shortcut}} in regular tabs. Use an installed app window or desktop shell.",
+                          {
+                            shortcut: shortcutLabel("mod-comma"),
+                          },
+                        )
+                      : undefined,
+                  ],
+                ] satisfies [ShortcutAction, string, string?][]
+              ).map(([action, label, description]) => {
+                const parent = ["webui", "shortcuts"];
+                const path = [...parent, action];
+                return (
+                  <ChoiceField
+                    key={action}
+                    label={label}
+                    description={description}
+                    value={text(path) || shortcutDefaults[action]}
+                    options={shortcutChoices[action].map((value) => ({
+                      value,
+                      label: value === "off" ? t("Off") : shortcutLabel(value),
+                    }))}
+                    onValueChange={(value) => {
+                      if (value !== shortcutDefaults[action]) {
+                        if (value === "off") {
+                          // PyYAML treats a bare `off` as a boolean.
+                          const off = new Scalar(value);
+                          off.type = Scalar.QUOTE_DOUBLE;
+                          set(path, off);
+                        } else set(path, value);
+                        return;
+                      }
+                      const shortcuts = document.getIn(parent, true);
+                      if (
+                        document.hasIn(path) &&
+                        isMap(shortcuts) &&
+                        shortcuts.items.length === 1
+                      ) {
+                        const webui = document.get("webui", true);
+                        set(
+                          isMap(webui) && webui.items.length === 1
+                            ? ["webui"]
+                            : parent,
+                          undefined,
+                        );
+                      } else set(path, undefined);
+                    }}
+                  />
+                );
+              })}
+            </SettingsSection>
+          )}
+          {(!group || group === "voice") && (
+            <>
+              <DictationFields source={source} onChange={onChange} />
+              <section id="live">
+                <SettingsSection variant="grouped" title={t("Live voice")}>
                   <SettingsRow
-                    label={t("File memory")}
-                    controlId="memory-enabled"
+                    label={t("Live")}
+                    controlId="live-enabled"
                     stackOnNarrow={false}
                     description={t(
-                      "Remember preferences and keep knowledge for each project.",
+                      "Talk to your agent using your Codex subscription.",
                     )}
                   >
                     <Switch
-                      id="memory-enabled"
-                      checked={get(["memory", "enabled"]) !== false}
+                      id="live-enabled"
+                      checked={get(["live", "enabled"]) === true}
                       onCheckedChange={(enabled) =>
-                        set(["memory", "enabled"], enabled)
+                        set(["live", "enabled"], enabled)
                       }
                     />
                   </SettingsRow>
-                  {get(["memory", "enabled"]) !== false && (
+                  {get(["live", "enabled"]) === true && (
                     <>
-                      <SettingsRow
-                        label={t("Automatic organization")}
-                        controlId="memory-organization-enabled"
-                        stackOnNarrow={false}
-                        description={t(
-                          "Use extra model requests to keep memory files organized.",
-                        )}
-                      >
-                        <Switch
-                          id="memory-organization-enabled"
-                          checked={
-                            get(["memory", "auto_organize", "enabled"]) !==
-                            false
-                          }
-                          onCheckedChange={(enabled) =>
-                            set(["memory", "auto_organize", "enabled"], enabled)
-                          }
-                        />
-                      </SettingsRow>
-                      {get(["memory", "auto_organize", "enabled"]) !==
-                        false && (
-                        <div className={styles.stack}>
-                          <div>
-                            {scalar(
-                              t("Update model"),
-                              ["memory", "auto_organize", "model"],
-                              models,
-                              t("Use default agent model"),
-                            )}
-                            <div className={styles.fieldGroup}>
-                              <FormField
-                                label={t("Update instructions")}
-                                description={t(
-                                  "How to update and organize memory files.",
-                                )}
-                              >
-                                <Textarea
-                                  variant="soft"
-                                  value={text([
-                                    "memory",
-                                    "auto_organize",
-                                    "instructions",
-                                  ])}
-                                  rows={4}
-                                  onChange={(event) =>
-                                    set(
-                                      [
-                                        "memory",
-                                        "auto_organize",
-                                        "instructions",
-                                      ],
-                                      event.target.value,
-                                    )
-                                  }
+                      {group === "voice" && liveAvailable && (
+                        <Link to="/live">{t("Open Live")}</Link>
+                      )}
+                      <div className={styles.stack}>
+                        <div>
+                          <ResourceChoice
+                            label={t("Codex model")}
+                            value={text(["live", "model"])}
+                            loading={selectors.isPending || sources.isPending}
+                            onValueChange={(value) =>
+                              set(["live", "model"], value || undefined)
+                            }
+                            options={[
+                              {
+                                value: "",
+                                label: codexModels.length
+                                  ? t("Choose a Codex model")
+                                  : t("Not configured"),
+                              },
+                              ...codexModels,
+                            ]}
+                            description={
+                              !selectors.isPending && !codexModels.length ? (
+                                <Trans
+                                  i18nKey="Add a Codex subscription model in <models>Models</models> to use live voice."
+                                  components={{
+                                    models: (
+                                      <Link
+                                        className="underline underline-offset-2"
+                                        to="/settings/models"
+                                      />
+                                    ),
+                                  }}
                                 />
-                              </FormField>
-                            </div>
+                              ) : undefined
+                            }
+                          />
+                          <SettingsRow label={t("Voice")}>
+                            <ChoiceField
+                              label={t("Voice")}
+                              hideLabel
+                              value={text(["live", "voice"]) || "cove"}
+                              options={[
+                                "cove",
+                                "juniper",
+                                "maple",
+                                "spruce",
+                                "ember",
+                                "vale",
+                                "breeze",
+                                "arbor",
+                                "sol",
+                                "aube",
+                                "bubbie",
+                                "haetsal",
+                                "hanul",
+                                "himari",
+                                "leher",
+                                "miko",
+                                "neer",
+                                "porto",
+                                "rindo",
+                                "rio",
+                                "rivage",
+                                "selva",
+                                "sonna",
+                                "tinta",
+                                "viola",
+                              ].map((value) => ({
+                                value,
+                                label: value[0]!.toUpperCase() + value.slice(1),
+                              }))}
+                              onValueChange={(value) =>
+                                set(["live", "voice"], value)
+                              }
+                            />
+                          </SettingsRow>
+                          <SettingsRow
+                            label={t("Workspace files")}
+                            description={t(
+                              "Let Live read and edit files in its workspace.",
+                            )}
+                          >
+                            <ChoiceField
+                              label={t("Live file access")}
+                              hideLabel
+                              value={
+                                get(["live", "files_enabled"]) === false
+                                  ? "disabled"
+                                  : "enabled"
+                              }
+                              options={[
+                                { value: "enabled", label: t("Enabled") },
+                                { value: "disabled", label: t("Disabled") },
+                              ]}
+                              onValueChange={(value) =>
+                                set(
+                                  ["live", "files_enabled"],
+                                  value === "enabled",
+                                )
+                              }
+                            />
+                          </SettingsRow>
+                          <div className={styles.fieldGroup}>
+                            <FormField label={t("Live instructions")}>
+                              <Textarea
+                                variant="soft"
+                                value={text(["live", "instructions"])}
+                                onChange={(event) =>
+                                  set(
+                                    ["live", "instructions"],
+                                    event.target.value,
+                                  )
+                                }
+                                rows={3}
+                              />
+                            </FormField>
                           </div>
                         </div>
-                      )}
+                      </div>
                     </>
                   )}
                 </SettingsSection>
-              </>
-            )}
-          </>
-        )}
+              </section>
+            </>
+          )}
+          {(!group || group === "agents") && (
+            <>
+              <AgentPolicyFields source={source} onChange={onChange} />
+              <section id="tool-execution">
+                <SettingsSection variant="grouped" title={t("Tool execution")}>
+                  <ChoiceField
+                    label={t("Automatic background execution")}
+                    value={text(["tools", "execution", "mode"]) || "inline"}
+                    options={[
+                      { value: "inline", label: t("Shell only") },
+                      { value: "auto", label: t("All eligible tools") },
+                    ]}
+                    onValueChange={(value) =>
+                      set(["tools", "execution", "mode"], value)
+                    }
+                  />
+                  <SettingsRow
+                    label={t("Foreground wait")}
+                    controlId="tool-foreground-wait"
+                    description={t(
+                      "Tools still running after this wait continue in the background if eligible.",
+                    )}
+                  >
+                    <DurationInput
+                      id="tool-foreground-wait"
+                      label={t("Foreground wait")}
+                      aria-describedby="tool-foreground-wait-description"
+                      className="w-32 max-w-full"
+                      min={0}
+                      units={["s", "min"]}
+                      allowFloat
+                      required
+                      validValuesOnly
+                      value={Number(
+                        get([
+                          "tools",
+                          "execution",
+                          "foreground_wait_seconds",
+                        ]) ?? 5,
+                      )}
+                      onValueChange={(seconds) => {
+                        if (seconds !== undefined)
+                          set(
+                            ["tools", "execution", "foreground_wait_seconds"],
+                            seconds,
+                          );
+                      }}
+                    />
+                  </SettingsRow>
+                  <details className={layout.groupDisclosure}>
+                    <summary>{t("Advanced")}</summary>
+                    <div>
+                      <SettingsRow
+                        label={t("CodeAct execution")}
+                        controlId="tools-enable-codeact"
+                        stackOnNarrow={false}
+                        description={t(
+                          "Allow native agents to use CodeAct tools such as run_code. Turning this off disables CodeAct even for agents that enable it.",
+                        )}
+                      >
+                        <Switch
+                          id="tools-enable-codeact"
+                          checked={get(["tools", "enable_codeact"]) !== false}
+                          onCheckedChange={(enabled) =>
+                            set(
+                              ["tools", "enable_codeact"],
+                              enabled ? undefined : false,
+                            )
+                          }
+                        />
+                      </SettingsRow>
+                      <SettingsRow
+                        label={t("Instance shell review override")}
+                        description={
+                          get(["security", "shell_review", "enable"]) === true
+                            ? get([
+                                "security",
+                                "shell_review",
+                                "guardian_credits",
+                              ]) === true
+                              ? t(
+                                  "Enabled (Guardian configured for compatible models). Overrides per-agent shell review rules.",
+                                )
+                              : text(["security", "shell_review", "model"])
+                                ? t(
+                                    "Enabled using reviewer {{model}}. Overrides per-agent shell review rules.",
+                                    {
+                                      model: text([
+                                        "security",
+                                        "shell_review",
+                                        "model",
+                                      ]),
+                                    },
+                                  )
+                                : t(
+                                    "Enabled. Overrides per-agent shell review rules.",
+                                  )
+                            : t(
+                                "Off. Individual agents keep their own shell review rules.",
+                              )
+                        }
+                      >
+                        {sourcePath ? (
+                          <Link
+                            to={`/settings/source?path=${encodeURIComponent(sourcePath)}&view=yaml`}
+                          >
+                            {t("Edit in YAML")}
+                          </Link>
+                        ) : (
+                          <span>
+                            {get(["security", "shell_review", "enable"]) ===
+                            true
+                              ? t("Enabled")
+                              : t("Off")}
+                          </span>
+                        )}
+                      </SettingsRow>
+                    </div>
+                  </details>
+                </SettingsSection>
+              </section>
+            </>
+          )}
+          {group === "model-defaults" && (
+            <>
+              <PromptCachingFields source={source} onChange={onChange} />
+              <MediaUnderstandingFields
+                title={t("Media understanding")}
+                description={t(
+                  "Used when your main model can't read this media.",
+                )}
+                source={source}
+                onChange={onChange}
+              />
+            </>
+          )}
+          {(!group || group === "bot") && (
+            <BotFields
+              source={source}
+              onChange={onChange}
+              showHeading={!group}
+            />
+          )}
+          {group === "apps" && (
+            <>
+              <AppModelProfiles source={source} onChange={onChange} />
+              <AppSurfaceFields source={source} onChange={onChange} />
+            </>
+          )}
+          {(!group || group === "memory") && (
+            <>
+              <SettingsSection variant="grouped" title={t("Memory")}>
+                <SettingsRow
+                  label={t("File memory")}
+                  controlId="memory-enabled"
+                  stackOnNarrow={false}
+                  description={t(
+                    "Remember preferences and keep knowledge for each project.",
+                  )}
+                >
+                  <Switch
+                    id="memory-enabled"
+                    checked={get(["memory", "enabled"]) !== false}
+                    onCheckedChange={(enabled) =>
+                      set(["memory", "enabled"], enabled)
+                    }
+                  />
+                </SettingsRow>
+                {get(["memory", "enabled"]) !== false && (
+                  <>
+                    <SettingsRow
+                      label={t("Automatic organization")}
+                      controlId="memory-organization-enabled"
+                      stackOnNarrow={false}
+                      description={t(
+                        "Use extra model requests to keep memory files organized.",
+                      )}
+                    >
+                      <Switch
+                        id="memory-organization-enabled"
+                        checked={
+                          get(["memory", "auto_organize", "enabled"]) !== false
+                        }
+                        onCheckedChange={(enabled) =>
+                          set(["memory", "auto_organize", "enabled"], enabled)
+                        }
+                      />
+                    </SettingsRow>
+                    {get(["memory", "auto_organize", "enabled"]) !== false && (
+                      <div className={styles.stack}>
+                        <div>
+                          {scalar(
+                            t("Update model"),
+                            ["memory", "auto_organize", "model"],
+                            models,
+                            t("Use default agent model"),
+                          )}
+                          <div className={styles.fieldGroup}>
+                            <FormField
+                              label={t("Update instructions")}
+                              description={t(
+                                "How to update and organize memory files.",
+                              )}
+                            >
+                              <Textarea
+                                variant="soft"
+                                value={text([
+                                  "memory",
+                                  "auto_organize",
+                                  "instructions",
+                                ])}
+                                rows={4}
+                                onChange={(event) =>
+                                  set(
+                                    ["memory", "auto_organize", "instructions"],
+                                    event.target.value,
+                                  )
+                                }
+                              />
+                            </FormField>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </SettingsSection>
+            </>
+          )}
+        </>
+      )}
       {[
         "harness_plugin",
         "environment_run_extension",

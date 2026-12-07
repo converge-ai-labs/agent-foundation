@@ -1910,7 +1910,7 @@ function ConversationContent({
             leadingControls={
               guest ? undefined : thread?.configuration.agent_source.kind ===
                 "live" ? (
-                <Link to="/settings#live">{t("Live settings")}</Link>
+                <Link to="/settings/voice">{t("Live settings")}</Link>
               ) : thread?.app_id ? (
                 <Link to="/settings/apps">{t("App Plugins")}</Link>
               ) : (

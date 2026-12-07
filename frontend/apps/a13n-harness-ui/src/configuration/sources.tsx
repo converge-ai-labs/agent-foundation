@@ -1,8 +1,8 @@
 import { useTranslation } from "../i18n";
 import { acpPresetBrand, ModelIdentity } from "../shell/model-identity";
-import { useCallback, useContext, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { Link, useNavigate, useSearchParams } from "react-router";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import {
   Button,
   Menu,
@@ -37,7 +37,11 @@ import {
   useWorkbenchKeydown,
 } from "../shell/workbench-shortcuts";
 import { useSourceDocument } from "./use-source-document";
-import { SettingsSaveDock } from "./settings-save-dock";
+import {
+  SettingsHeaderActions,
+  SettingsSaveDock,
+  SettingsSaveDockContext,
+} from "./settings-save-dock";
 import {
   ResourceEditorShell,
   ResourceEditorTabs,
@@ -73,8 +77,9 @@ import {
   SettingsTextField as TextField,
 } from "../shell/settings";
 
-import { DraftContext, type SourceDraft } from "./drafts";
+import { DraftContext, useDraftStoreVersion, type SourceDraft } from "./drafts";
 import { acpProfileSummary } from "./acp-profile-summary";
+import { resourceOwnership, summarizeRootDraftChanges } from "./routes";
 
 function resourceLocation(kind: ResourceKind, suffix: string) {
   const choice = resourceKinds.find((item) => item.value === kind)!;
@@ -145,6 +150,7 @@ export function DraftLinks({
 }) {
   const { t } = useTranslation();
   const drafts = useContext(DraftContext);
+  useDraftStoreVersion();
   const sources = useSources();
   return (
     <div className={styles.resourceList}>
@@ -199,6 +205,7 @@ export function SourcesPage({
   extraAction?: React.ReactNode;
 }) {
   const { t } = useTranslation();
+  useDraftStoreVersion();
   const sources = useSources();
   const selectors = useSelectors();
   const root = useRootConfiguration(kinds?.includes("agent"));
@@ -509,15 +516,25 @@ export function SourcesPage({
 }
 
 export function SourcePage() {
+  const location = useLocation();
   const [params] = useSearchParams();
   const path = params.get("path") ?? "";
+  const initialTab = params.get("view") === "yaml" ? "yaml" : undefined;
   return (
-    <SourceDocument key={path} path={path} isNew={params.get("new") === "1"} />
+    <SourceDocument
+      key={path}
+      path={path}
+      isNew={params.get("new") === "1"}
+      initialTab={initialTab}
+      initialTabKey={location.key}
+    />
   );
 }
 export function SourceDocument({
   path,
   isNew = false,
+  initialTab,
+  initialTabKey,
   title,
   mediaOnly = false,
   embedded = false,
@@ -527,6 +544,8 @@ export function SourceDocument({
 }: {
   path: string;
   isNew?: boolean;
+  initialTab?: string;
+  initialTabKey?: string;
   title?: string | null;
   mediaOnly?: boolean;
   embedded?: boolean;
@@ -539,7 +558,10 @@ export function SourceDocument({
   const navigate = useNavigate();
   const narrow = useMediaQuery("(max-width: 600px)");
   const drafts = useContext(DraftContext);
-  const [tab, setTab] = useState<string | null>(null);
+  const [tab, setTab] = useState<string | null>(initialTab ?? null);
+  useEffect(() => {
+    if (initialTab) setTab(initialTab);
+  }, [initialTab, initialTabKey]);
   const [modelReady, setModelReady] = useState(false);
   const [modelDefaultsAvailable, setModelDefaultsAvailable] = useState(false);
   const [editorRevision, setEditorRevision] = useState(0);
@@ -566,40 +588,23 @@ export function SourceDocument({
   const directory = resourceKinds.find(({ directory }) =>
     path.startsWith(`${directory}/`),
   );
-  const backItems: Record<string, [string, string]> = {
-    project: ["/projects", "Projects"],
-    agent: ["/settings/agents", "Agents"],
-    acp_agent: ["/settings/agents", "Agents"],
-    model: ["/settings/models", "Models"],
-    device: ["/settings/environments?tab=devices", "Devices"],
-    environment_profile: [
-      "/settings/environments?tab=profiles",
-      "Environments",
-    ],
-    environment_run_extension: [
-      "/settings/environments?tab=profiles",
-      "Environments",
-    ],
-    mcp_server: ["/settings/connections", "Connections"],
-    harness_plugin: ["/settings/connections", "Connections"],
-    web_provider: ["/settings/connections", "Connections"],
+  const backFor = (resourceKind: string): [string, string] => {
+    const owner = resourceOwnership(resourceKind, projectId);
+    return [owner.backPath, owner.backLabel];
   };
-  const backFor = (kind: string) =>
-    backItems[projectId ? "project" : kind] ?? [
-      "/settings/resources",
-      "Configuration files",
-    ];
   const {
     draft,
     source,
     writable,
     canEdit,
     dirty,
-    external,
+    conflict,
+    overwriteDigest,
     notice,
+    saving,
+    saveError,
     update,
     validate,
-    save,
     submit,
     discard,
     remove,
@@ -654,7 +659,8 @@ export function SourceDocument({
       flushSync(() => folder.blur());
     return true;
   };
-  const saveDocument = () => submit(ready, checkFields);
+  const saveDocument = (options?: { overwrite?: boolean }) =>
+    submit(ready, checkFields, options);
   const modalOpen = () => document.querySelector('[aria-modal="true"]');
   const saveFromSource = () => {
     if (!modalOpen()) saveDocument();
@@ -740,7 +746,7 @@ export function SourceDocument({
         ));
   const deleteAllowed =
     !!sourceInfo?.writable && sourceInfo.resource_kind !== "root";
-  const documentError = validate.error || save.error;
+  const documentError = validate.error || saveError;
   const localEdits = dirty || invalidQuantity || folderEdited;
   const savedKind = sourceInfo?.resource_kind;
   const duplicateKind =
@@ -777,17 +783,47 @@ export function SourceDocument({
     if (content !== null)
       openResourceDraft(drafts, navigate, location.path, content);
   };
-  const actionsDocked = embedded || narrow;
-  const status = localEdits ? t("Unsaved changes") : notice ? t(notice) : "";
+  const saveSlots = useContext(SettingsSaveDockContext);
+  const useHeaderActions = embedded && !narrow && !!saveSlots?.headerSlot;
+  const actionsDocked = narrow || (embedded && !useHeaderActions);
+  const rootSummary =
+    kind === "root" && dirty && draft
+      ? summarizeRootDraftChanges(draft.base, draft.content)
+      : null;
+  const status = localEdits
+    ? rootSummary
+      ? rootSummary.invalidYaml
+        ? t("Fix YAML syntax before saving")
+        : rootSummary.restartSections.length
+          ? t("Unsaved: {{sections}} · Restart required: {{restart}}", {
+              sections: rootSummary.sections.map((item) => t(item)).join(", "),
+              restart: rootSummary.restartSections
+                .map((item) => t(item))
+                .join(", "),
+            })
+          : rootSummary.sections.length
+            ? t("Unsaved: {{sections}}", {
+                sections: rootSummary.sections
+                  .map((item) => t(item))
+                  .join(", "),
+              })
+            : t("Unsaved changes")
+      : t("Unsaved changes")
+    : notice
+      ? t(notice)
+      : "";
   const saveActions = canEdit && (
     <>
       {status && (
         <span className={editorStyles.status} role="status">
+          {localEdits && (
+            <span className={editorStyles.statusDot} aria-hidden="true" />
+          )}
           {status}
         </span>
       )}
       <div className={editorStyles.actions}>
-        {!actionsDocked && documentError && (
+        {!actionsDocked && !!documentError && (
           <Button
             variant="ghost"
             size="sm"
@@ -810,9 +846,9 @@ export function SourceDocument({
           </Button>
         )}
         <Button
-          loading={save.isPending}
+          loading={saving}
           disabled={pending || (!invalidQuantity && (!localEdits || !ready))}
-          onClick={saveDocument}
+          onClick={() => saveDocument()}
           aria-keyshortcuts="Control+S Meta+S"
         >
           {isNew ? t("Create") : t("Save")}
@@ -955,8 +991,10 @@ export function SourceDocument({
         ) : (
           <ResourceFields
             group={group}
+            isRoot={kind === "root"}
+            sourcePath={path}
             liveAvailable={
-              group === "chats" &&
+              (group === "voice" || group === "chats") &&
               readDocument(source.data?.content ?? "")?.getIn([
                 "live",
                 "enabled",
@@ -999,23 +1037,34 @@ export function SourceDocument({
   const contents = (
     <>
       <ErrorNotice error={source.error} />
-      {external && (
+      {conflict && (
         <div className={styles.notice}>
           <p>
             {t(
-              "This file changed elsewhere. Your edits are kept. Saving will replace the newer file.",
+              "This file changed elsewhere. Your edits are kept. Reload the saved file or overwrite it intentionally.",
             )}
           </p>
-          <Button
-            variant="outline"
-            disabled={pending}
-            onClick={() => setReplacing("reload")}
-          >
-            {t("Reload saved")}
-          </Button>
+          <div className={editorStyles.actions}>
+            <Button
+              variant="outline"
+              disabled={pending}
+              onClick={() => setReplacing("reload")}
+            >
+              {t("Reload saved")}
+            </Button>
+            {canEdit && localEdits && (
+              <Button
+                variant="outline"
+                disabled={pending || !ready || !overwriteDigest}
+                onClick={() => saveDocument({ overwrite: true })}
+              >
+                {t("Overwrite")}
+              </Button>
+            )}
+          </div>
         </div>
       )}
-      {!actionsDocked && documentError && (
+      {!actionsDocked && !!documentError && (
         <div
           className={editorStyles.documentError}
           ref={errorNotice}
@@ -1126,6 +1175,23 @@ export function SourceDocument({
           />
         </Panel>
       )}
+      {useHeaderActions &&
+        canEdit &&
+        (localEdits || isNew || !!documentError) && (
+          <SettingsHeaderActions active>{saveActions}</SettingsHeaderActions>
+        )}
+      {useHeaderActions &&
+        canEdit &&
+        !localEdits &&
+        !isNew &&
+        !documentError &&
+        notice && (
+          <SettingsHeaderActions>
+            <span className={editorStyles.status} role="status">
+              {t(notice)}
+            </span>
+          </SettingsHeaderActions>
+        )}
       {actionsDocked && canEdit && (localEdits || isNew || !!documentError) && (
         <SettingsSaveDock>
           {!!documentError && (
@@ -1136,7 +1202,7 @@ export function SourceDocument({
           {saveActions}
         </SettingsSaveDock>
       )}
-      {embedded && !dirty && !documentError && notice && (
+      {embedded && !useHeaderActions && !dirty && !documentError && notice && (
         <p role="status">{t(notice)}</p>
       )}
       <ModalFrame

@@ -2,13 +2,28 @@ import { useContext, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router";
 import { useTransport } from "../transport/context";
-import { result, type Schema } from "../transport/client";
-import { DraftContext, type SourceDraft } from "./drafts";
+import { ApiError, result, type Schema } from "../transport/client";
+import {
+  clearSourcePublishState,
+  DraftContext,
+  getSourcePublishState,
+  isDraftDirty,
+  setSourcePublishState,
+  useDraftStoreVersion,
+  type SourceDraft,
+} from "./drafts";
 import {
   applyAgentCapabilityUpgrade,
   normalizeModelSourceForSave,
   readDocument,
 } from "./documents";
+
+export function isSourceConflictError(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    (error.code === "configuration_source_conflict" || error.status === 409)
+  );
+}
 
 export function acceptedDraft(
   source: Schema<"ConfigurationSourceView">,
@@ -35,11 +50,20 @@ export function useSourceDocument(
   const { client } = useTransport();
   const queries = useQueryClient();
   const drafts = useContext(DraftContext);
+  const storeVersion = useDraftStoreVersion();
   const navigate = useNavigate();
   const [draft, setDraft] = useState<SourceDraft | null>(
     () => drafts.get(path) ?? null,
   );
-  const [notice, setNotice] = useState("");
+  const [localNotice, setLocalNotice] = useState("");
+  const [localRejectedDigest, setLocalRejectedDigest] = useState<string | null>(
+    null,
+  );
+  const sharedPublish = getSourcePublishState(drafts, path);
+  const setNotice = (nextNotice: string) => {
+    setLocalNotice(nextNotice);
+    setSourcePublishState(drafts, path, { notice: nextNotice });
+  };
   const source = useQuery({
     queryKey: ["source", path],
     queryFn: ({ signal }) =>
@@ -51,20 +75,14 @@ export function useSourceDocument(
       ),
     enabled: !!path && !isNew,
   });
-  // Hidden MCP connections have an empty placeholder with no editable base.
-  // Only an explicit replacement turns that placeholder into a source draft.
   const isDirty = (
     candidate: SourceDraft | null | undefined,
-  ): candidate is SourceDraft =>
-    !!candidate &&
-    (isNew || candidate.replacement || candidate.base !== null) &&
-    candidate.content !== candidate.base;
+  ): candidate is SourceDraft => isDraftDirty(candidate, isNew);
   const dirty = isDirty(draft);
   const sharedDraft = drafts.get(path);
   useEffect(() => {
-    // Quick actions can publish this source while its clean editor stays mounted.
-    if (!dirty && sharedDraft && sharedDraft !== draft) setDraft(sharedDraft);
-  }, [dirty, sharedDraft, draft]);
+    if (sharedDraft && sharedDraft !== draft) setDraft(sharedDraft);
+  }, [sharedDraft, draft, storeVersion]);
   const external =
     !!source.data &&
     !!draft?.digest &&
@@ -107,14 +125,22 @@ export function useSourceDocument(
     onSuccess: () => setNotice("Configuration valid - not saved"),
   });
   const save = useMutation({
-    mutationFn: (content: string) =>
+    mutationFn: ({
+      content,
+      expectedDigest,
+    }: {
+      content: string;
+      expectedDigest?: string | null;
+    }) =>
       result(
         client.PUT("/api/configuration/sources/{relative_path}", {
           params: { path: { relative_path: path } },
-          body: { content },
+          body: expectedDigest
+            ? { content, expected_source_digest: expectedDigest }
+            : { content },
         }),
       ),
-    onSuccess: async (publication, submitted) => {
+    onSuccess: async (publication, { content: submitted }) => {
       const key = ["source", path];
       const digest = publication.source_digest;
       await queries.cancelQueries({ queryKey: key, exact: true });
@@ -133,14 +159,25 @@ export function useSourceDocument(
               }
             : previous,
       );
-      const current = drafts.get(path)!;
-      update({
-        ...current,
-        base: submitted,
-        digest: publication.source_digest,
-        replacement: false,
+      const current = drafts.get(path);
+      if (current) {
+        const next: SourceDraft = {
+          ...current,
+          base: submitted,
+          digest: publication.source_digest,
+          replacement: false,
+        };
+        drafts.set(path, next);
+        setDraft(next);
+      }
+      setLocalNotice("Saved");
+      setLocalRejectedDigest(null);
+      setSourcePublishState(drafts, path, {
+        pending: false,
+        error: null,
+        notice: "Saved",
+        rejectedDigest: null,
       });
-      setNotice("Saved");
       const savingAcp = readDocument(submitted)?.get("kind") === "acp_agent";
       void queries.invalidateQueries({
         // The new ACP source revision refreshes auth first, then its Settings catalog.
@@ -153,6 +190,25 @@ export function useSourceDocument(
         navigate(`/settings/source?path=${encodeURIComponent(path)}`, {
           replace: true,
         });
+    },
+    onError: (error, { expectedDigest }) => {
+      const conflictDigest = isSourceConflictError(error)
+        ? (expectedDigest ?? null)
+        : null;
+      setLocalNotice("");
+      setLocalRejectedDigest(conflictDigest);
+      setSourcePublishState(drafts, path, {
+        pending: false,
+        error,
+        notice: "",
+        rejectedDigest: conflictDigest,
+      });
+      if (isSourceConflictError(error)) {
+        void queries.invalidateQueries({
+          queryKey: ["source", path],
+          exact: true,
+        });
+      }
     },
   });
   const remove = useMutation({
@@ -172,23 +228,59 @@ export function useSourceDocument(
     !!draft &&
     !!writable &&
     (source.data?.content_available || isNew || draft.replacement);
-  const pending = save.isPending || validate.isPending || remove.isPending;
-  const submit = (ready: boolean, checkFields: () => boolean) => {
+  const saving = sharedPublish?.pending ?? save.isPending;
+  const saveError = sharedPublish ? sharedPublish.error : save.error;
+  const notice = sharedPublish ? sharedPublish.notice : localNotice;
+  const rejectedDigest = sharedPublish
+    ? sharedPublish.rejectedDigest
+    : localRejectedDigest;
+  const pending = saving || validate.isPending || remove.isPending;
+  const conflict = external || isSourceConflictError(saveError);
+  const latestDigest = source.data?.source_digest ?? null;
+  const overwriteDigest =
+    !isNew &&
+    conflict &&
+    !source.isFetching &&
+    latestDigest &&
+    latestDigest !== draft?.digest &&
+    latestDigest !== rejectedDigest
+      ? latestDigest
+      : null;
+  const submit = (
+    ready: boolean,
+    checkFields: () => boolean,
+    options?: { overwrite?: boolean },
+  ) => {
     if (!canEdit || pending || !checkFields() || !ready) return;
-    const draft = drafts.get(path);
-    if (!isDirty(draft)) return;
+    if (options?.overwrite && !overwriteDigest) return;
+    const current = drafts.get(path);
+    if (!isDirty(current)) return;
     const content =
-      readDocument(draft.content)?.get("kind") === "model"
-        ? normalizeModelSourceForSave(draft.content)
-        : draft.content;
-    if (content !== draft.content) update({ ...draft, content });
-    save.mutate(content);
+      readDocument(current.content)?.get("kind") === "model"
+        ? normalizeModelSourceForSave(current.content)
+        : current.content;
+    if (content !== current.content) update({ ...current, content });
+    const expectedDigest = options?.overwrite
+      ? overwriteDigest
+      : !isNew && current.digest
+        ? current.digest
+        : null;
+    setLocalNotice("");
+    setSourcePublishState(drafts, path, {
+      pending: true,
+      error: null,
+      notice: "",
+    });
+    save.mutate({ content, expectedDigest });
   };
   const discard = async (reload: boolean) => {
     const saved = reload ? await source.refetch() : null;
     if (saved?.isError) return false;
     validate.reset();
     save.reset();
+    setLocalNotice("");
+    setLocalRejectedDigest(null);
+    clearSourcePublishState(drafts, path);
     if (isNew) {
       drafts.delete(path);
       navigate(back);
@@ -211,7 +303,11 @@ export function useSourceDocument(
     writable,
     dirty,
     external,
+    conflict,
+    overwriteDigest,
     notice,
+    saving,
+    saveError,
     update,
     validate,
     save,

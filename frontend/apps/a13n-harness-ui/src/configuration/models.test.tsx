@@ -2,16 +2,19 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router";
+import { Link, MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import { ModelsPage } from "./models";
 import { readAutoPromptCache } from "./prompt-cache";
-import { DraftContext, type SourceDraft } from "./drafts";
+import { DraftContext, DraftStore, type SourceDraft } from "./drafts";
+
+vi.mock("./editor", () => ({ SourceEditor: () => null }));
 
 const mocks = vi.hoisted(() => ({
   path: "a13n-harness-ui.yaml",
   content: "",
+  digest: "saved",
   get: vi.fn(async () => ({
     data: {
       content: mocks.content,
@@ -19,12 +22,12 @@ const mocks = vi.hoisted(() => ({
       resource_ids: [],
       content_available: true,
       writable: true,
-      source_digest: "saved",
+      source_digest: mocks.digest,
     },
   })),
   put: vi.fn(async (_path: string, input: { body: { content: string } }) => {
     mocks.content = input.body.content;
-    return { data: { source_digest: "saved" } };
+    return { data: { source_digest: mocks.digest } };
   }),
 }));
 
@@ -42,7 +45,7 @@ vi.mock("../transport/context", () => ({
       ],
     },
   }),
-  useSelectors: () => ({ data: { models: [] } }),
+  useSelectors: () => ({ data: { models: [], agents: [] } }),
 }));
 
 afterEach(() => {
@@ -50,10 +53,14 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function mount(content: string, drafts = new Map<string, SourceDraft>()) {
+function mount(
+  content: string,
+  drafts: Map<string, SourceDraft> = new DraftStore(),
+  entry = "/settings/models?tab=defaults",
+) {
   mocks.content = content;
   render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[entry]}>
       <QueryClientProvider client={new QueryClient()}>
         <DraftContext.Provider value={drafts}>
           <ModelsPage />
@@ -95,7 +102,13 @@ async function setCaching(
   await waitFor(() => expect(choice.textContent).toBe(label));
 }
 
-it("saves independent retention and compacts off and default policies without touching other settings", async () => {
+async function saveDraft(user: ReturnType<typeof userEvent.setup>) {
+  const before = mocks.put.mock.calls.length;
+  await user.click(await screen.findByRole("button", { name: "Save" }));
+  await waitFor(() => expect(mocks.put.mock.calls.length).toBe(before + 1));
+}
+
+it("saves independent retention and compacts off and default policies through the shared root draft", async () => {
   const user = userEvent.setup();
   mount(
     "# Keep root comment\nauto_prompt_cache: false # Keep cache comment\nauto_chat_title: false\n",
@@ -111,24 +124,30 @@ it("saves independent retention and compacts off and default policies without to
 
   await setCaching(user, anthropic, "5 min");
   await setCaching(user, openai, "12 hours");
+  expect(mocks.put).not.toHaveBeenCalled();
+  await saveDraft(user);
   expect(parse(mocks.content)).toEqual({
     auto_prompt_cache: { default: false, anthropic: "5m", openai: "12h" },
     auto_chat_title: false,
   });
   await setCaching(user, defaults, "Provider default");
+  await saveDraft(user);
   expect(parse(mocks.content)).toEqual({
     auto_prompt_cache: { anthropic: "5m", openai: "12h" },
     auto_chat_title: false,
   });
   await setCaching(user, anthropic, "Follow default (5 min)");
+  await saveDraft(user);
   expect(parse(mocks.content).auto_prompt_cache).toEqual({ openai: "12h" });
   await setCaching(user, defaults, "Off");
   await setCaching(user, openai, "Follow default (Off)");
+  await saveDraft(user);
   expect(parse(mocks.content)).toEqual({
     auto_prompt_cache: false,
     auto_chat_title: false,
   });
   await setCaching(user, defaults, "Provider default");
+  await saveDraft(user);
   expect(parse(mocks.content)).toEqual({ auto_chat_title: false });
   expect(mocks.content).toContain("# Keep root comment");
   expect(mocks.content).toContain("# Keep cache comment");
@@ -146,6 +165,7 @@ it("preserves an authored global retention and comments while editing another sl
   await waitFor(() => expect(defaults.textContent).toBe("1 hour"));
   expect(openai.textContent).toBe("Follow default (30 min)");
   await setCaching(user, openai, "30 min");
+  await saveDraft(user);
   expect(parse(mocks.content).auto_prompt_cache).toEqual({
     default: "1h",
     anthropic: "5m",
@@ -170,6 +190,7 @@ it.each(["no", "OFF"])(
     await waitFor(() => expect(defaults.textContent).toBe("Off"));
     expect(openai.textContent).toBe("Follow default (Off)");
     await setCaching(user, openai, "12 hours");
+    await saveDraft(user);
     expect(parse(mocks.content).auto_prompt_cache).toEqual({
       default: false,
       anthropic: "5m",
@@ -178,10 +199,10 @@ it.each(["no", "OFF"])(
   },
 );
 
-it("does not overwrite a dirty global settings draft", async () => {
+it("stages caching edits into an existing dirty root draft and summarizes both sections", async () => {
   const user = userEvent.setup();
   const saved = "auto_prompt_cache: all\n";
-  const drafts = new Map([
+  const drafts = new DraftStore([
     [
       mocks.path,
       {
@@ -197,13 +218,36 @@ it("does not overwrite a dirty global settings draft", async () => {
     name: "Default for supported models",
   });
   await waitFor(() => expect(select.textContent).toBe("Provider default"));
-  await user.click(select);
-  await user.click(await screen.findByRole("option", { name: "Off" }));
-  expect(
-    await screen.findByText(
-      "Save or discard your global settings changes first.",
-    ),
-  ).toBeTruthy();
+  await setCaching(user, select, "Off");
   expect(mocks.put).not.toHaveBeenCalled();
   expect(drafts.get(mocks.path)?.content).toContain("auto_chat_title: false");
+  expect(drafts.get(mocks.path)?.content).toContain("auto_prompt_cache: false");
+  expect(
+    screen.getByText(
+      /Unsaved: .*Caching & media.*Chats|Unsaved: .*Chats.*Caching & media/,
+    ),
+  ).toBeTruthy();
+});
+
+it("redirects mounted /settings/models to /settings/accounts when #accounts is appended without breaking hooks", async () => {
+  const user = userEvent.setup();
+  render(
+    <MemoryRouter initialEntries={["/settings/models"]}>
+      <QueryClientProvider client={new QueryClient()}>
+        <DraftContext.Provider value={new DraftStore()}>
+          <Link to="/settings/models#accounts">Legacy accounts link</Link>
+          <Routes>
+            <Route path="/settings/models" element={<ModelsPage />} />
+            <Route
+              path="/settings/accounts"
+              element={<div>Accounts destination</div>}
+            />
+          </Routes>
+        </DraftContext.Provider>
+      </QueryClientProvider>
+    </MemoryRouter>,
+  );
+  await screen.findByRole("heading", { name: "Models" });
+  await user.click(screen.getByRole("link", { name: "Legacy accounts link" }));
+  expect(await screen.findByText("Accounts destination")).toBeTruthy();
 });

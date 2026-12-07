@@ -14,10 +14,13 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { TransportContext } from "../transport/context";
-import type { Transport } from "../transport/client";
+import { ApiError, type Transport } from "../transport/client";
 import { SourceDocument, SourcePage, SourcesPage } from "./sources";
+import { SettingsLayout } from "./settings";
+import { SettingsNavigation } from "./settings-navigation";
+import { PageHeader } from "../shell/ui";
 import { i18n } from "../i18n";
-import { DraftContext, type SourceDraft } from "./drafts";
+import { DraftContext, DraftStore, type SourceDraft } from "./drafts";
 
 vi.mock(import("./editor"), () => ({
   SourceEditor: ({ value, onChange, readOnly }) => (
@@ -37,7 +40,8 @@ vi.mock(import("./fields"), async (importOriginal) => {
       useEffect(() => onReady?.(true), [onReady]);
       return props.group === "agents" ||
         props.source.includes("kind: acp_agent") ||
-        props.source.includes("kind: project") ? (
+        props.source.includes("kind: project") ||
+        props.source.includes("shell_review:") ? (
         <ResourceFields {...props} />
       ) : (
         <></>
@@ -778,4 +782,457 @@ it("shows and searches saved ACP profiles with the same name and preset", async 
   expect(
     screen.getByRole("link", { name: /Antigravity.*claude-sonnet/ }),
   ).toBeTruthy();
+});
+
+it("sends expected_source_digest on Save, binds Overwrite to each refreshed conflicting digest, and keeps the draft on a second 409", async () => {
+  const { client, user } = mountSavedAgent({ kind: "agent" });
+  const putCalls: Array<{ content: string; expected_source_digest?: string }> =
+    [];
+  let releaseConflictRefresh!: () => void;
+  const rev2Refresh = new Promise<void>((resolve) => {
+    releaseConflictRefresh = resolve;
+  });
+  let serverDigest = "saved";
+  const originalGet = client.GET.getMockImplementation()!;
+  client.GET.mockImplementation(async (endpoint: string, options?: unknown) => {
+    if (
+      endpoint === "/api/configuration/sources/{relative_path}" &&
+      serverDigest === "rev-2"
+    ) {
+      await rev2Refresh;
+      return {
+        data: {
+          relative_path: "agents/agent-existing.yaml",
+          content:
+            'schema_version: "1"\nkind: agent\nid: agent-existing\nname: Saved externally\n',
+          resource_ids: ["agent-existing"],
+          source_digest: "rev-2",
+          writable: true,
+          content_available: true,
+          resource_kind: "agent",
+        },
+      };
+    }
+    if (
+      endpoint === "/api/configuration/sources/{relative_path}" &&
+      serverDigest === "rev-3"
+    ) {
+      return {
+        data: {
+          relative_path: "agents/agent-existing.yaml",
+          content:
+            'schema_version: "1"\nkind: agent\nid: agent-existing\nname: Saved third time\n',
+          resource_ids: ["agent-existing"],
+          source_digest: "rev-3",
+          writable: true,
+          content_available: true,
+          resource_kind: "agent",
+        },
+      };
+    }
+    return originalGet(endpoint, options as never);
+  });
+  client.PUT.mockImplementationOnce(
+    async (
+      _endpoint: string,
+      options: {
+        body: { content: string; expected_source_digest?: string };
+      },
+    ) => {
+      putCalls.push(options.body);
+      serverDigest = "rev-2";
+      throw new ApiError(
+        "This configuration source changed.",
+        409,
+        "configuration_source_conflict",
+      );
+    },
+  );
+  client.PUT.mockImplementationOnce(
+    async (
+      _endpoint: string,
+      options: {
+        body: { content: string; expected_source_digest?: string };
+      },
+    ) => {
+      putCalls.push(options.body);
+      serverDigest = "rev-3";
+      throw new ApiError(
+        "This configuration source changed again.",
+        409,
+        "configuration_source_conflict",
+      );
+    },
+  );
+  client.PUT.mockImplementationOnce(async (_endpoint, options) => {
+    putCalls.push(
+      options.body as { content: string; expected_source_digest?: string },
+    );
+    return {
+      data: {
+        relative_path: "agents/agent-existing.yaml",
+        content: options.body.content,
+        resource_ids: ["agent-existing"],
+        source_digest: "overwritten",
+        writable: true,
+        content_available: true,
+        resource_kind: "agent",
+      },
+    };
+  });
+  await user.click(await screen.findByRole("tab", { name: "YAML" }));
+  const updatedYaml =
+    'schema_version: "1"\nkind: agent\nid: agent-existing\nname: Updated\n';
+  fireEvent.change(screen.getByRole("textbox", { name: "YAML source" }), {
+    target: { value: updatedYaml },
+  });
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await screen.findByText(/This file changed elsewhere/);
+  expect(putCalls).toHaveLength(1);
+  expect(putCalls[0]!.expected_source_digest).toBe("saved");
+  expect(screen.getByRole("button", { name: "Reload saved" })).toBeTruthy();
+
+  // Overwrite stays disabled until the post-conflict revision has been fetched.
+  const overwriteButton = screen.getByRole("button", {
+    name: "Overwrite",
+  }) as HTMLButtonElement;
+  expect(overwriteButton.disabled).toBe(true);
+  releaseConflictRefresh();
+  await waitFor(() => expect(overwriteButton.disabled).toBe(false));
+
+  // First Overwrite binds to rev-2; a second writer (rev-3) triggers another 409 and keeps the draft.
+  await user.click(overwriteButton);
+  await waitFor(() => expect(putCalls).toHaveLength(2));
+  expect(putCalls[1]!.expected_source_digest).toBe("rev-2");
+  expect(
+    (
+      screen.getByRole("textbox", {
+        name: "YAML source",
+      }) as HTMLTextAreaElement
+    ).value,
+  ).toBe(updatedYaml);
+  await waitFor(() => expect(overwriteButton.disabled).toBe(false));
+
+  // Second Overwrite binds to rev-3 and succeeds.
+  await user.click(overwriteButton);
+  await waitFor(() => expect(putCalls).toHaveLength(3));
+  expect(putCalls[2]!.expected_source_digest).toBe("rev-3");
+});
+
+it("highlights Agents for acp_agent sources and marks affected nav items for unsaved root drafts", async () => {
+  const queries = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  queries.setQueryData(["sources"], {
+    sources: [
+      {
+        relative_path: "config.yaml",
+        resource_kind: "root",
+        resource_ids: [],
+        writable: true,
+        content_available: true,
+      },
+      {
+        relative_path: "acp_agents/acp-one.yaml",
+        resource_kind: "acp_agent",
+        resource_ids: ["acp-one"],
+        writable: true,
+        content_available: true,
+      },
+    ],
+  });
+  const drafts = new DraftStore([
+    [
+      "config.yaml",
+      {
+        base: 'schema_version: "1"\nwebui:\n  bot:\n    enabled: false\n',
+        content: 'schema_version: "1"\nwebui:\n  bot:\n    enabled: true\n',
+        digest: "d1",
+        replacement: false,
+      },
+    ],
+  ]);
+  render(
+    <QueryClientProvider client={queries}>
+      <TransportContext value={{ client: {} } as Transport}>
+        <DraftContext value={drafts}>
+          <MemoryRouter
+            initialEntries={["/settings/source?path=acp_agents%2Facp-one.yaml"]}
+          >
+            <SettingsNavigation backTo="/" updateIndicator={null} />
+          </MemoryRouter>
+        </DraftContext>
+      </TransportContext>
+    </QueryClientProvider>,
+  );
+  expect(
+    screen.getByRole("link", { name: "Agents" }).getAttribute("aria-current"),
+  ).toBe("page");
+  expect(
+    screen.getByRole("link", { name: "Bot" }).getAttribute("aria-description"),
+  ).toBe("Unsaved changes");
+  expect(
+    screen
+      .getByRole("link", { name: "Memory" })
+      .getAttribute("aria-description"),
+  ).toBeNull();
+});
+
+it("switches an already-mounted root SourcePage to YAML when Edit in YAML is clicked while preserving the draft", async () => {
+  const user = userEvent.setup();
+  const rootYaml =
+    'schema_version: "1"\nsecurity:\n  shell_review:\n    enable: true\n';
+  const drafts = new DraftStore([
+    [
+      "config.yaml",
+      {
+        base: rootYaml,
+        content: rootYaml + "auto_chat_title: false\n",
+        digest: "root-d1",
+        replacement: false,
+      },
+    ],
+  ]);
+  const queries = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const client = {
+    GET: vi.fn(async (endpoint: string) =>
+      endpoint === "/api/configuration/sources/{relative_path}"
+        ? {
+            data: {
+              relative_path: "config.yaml",
+              content: rootYaml,
+              resource_ids: [],
+              source_digest: "root-d1",
+              writable: true,
+              content_available: true,
+              resource_kind: "root",
+            },
+          }
+        : endpoint === "/api/configuration/sources"
+          ? {
+              data: {
+                sources: [
+                  {
+                    relative_path: "config.yaml",
+                    resource_kind: "root",
+                    resource_ids: [],
+                    writable: true,
+                    content_available: true,
+                  },
+                ],
+              },
+            }
+          : {
+              data: {
+                agents: [],
+                models: [],
+                projects: [],
+                mcp_servers: [],
+                harness_plugins: [],
+                environment_run_extensions: [],
+                environments: [],
+              },
+            },
+    ),
+    POST: vi.fn(),
+    PUT: vi.fn(),
+    DELETE: vi.fn(),
+  };
+  render(
+    <QueryClientProvider client={queries}>
+      <TransportContext value={{ client } as unknown as Transport}>
+        <DraftContext value={drafts}>
+          <MemoryRouter initialEntries={["/settings/source?path=config.yaml"]}>
+            <Routes>
+              <Route path="/settings/source" element={<SourcePage />} />
+            </Routes>
+          </MemoryRouter>
+        </DraftContext>
+      </TransportContext>
+    </QueryClientProvider>,
+  );
+  const advancedSummaries = await screen.findAllByText("Advanced");
+  await user.click(advancedSummaries.at(-1)!);
+  const editYaml = await screen.findByRole("link", { name: "Edit in YAML" });
+  await user.click(editYaml);
+  const editor = (await screen.findByRole("textbox", {
+    name: "YAML source",
+  })) as HTMLTextAreaElement;
+  expect(editor.value).toContain("auto_chat_title: false");
+  await user.click(screen.getByRole("tab", { name: "Settings" }));
+  await user.click(screen.getByRole("link", { name: "Edit in YAML" }));
+  expect(
+    (
+      (await screen.findByRole("textbox", {
+        name: "YAML source",
+      })) as HTMLTextAreaElement
+    ).value,
+  ).toContain("auto_chat_title: false");
+});
+
+it("shares per-source publish state across mounted views so in-flight saves cannot duplicate and errors surface", async () => {
+  const user = userEvent.setup();
+  const baseYaml = 'schema_version: "1"\nauto_chat_title: true\n';
+  const drafts = new DraftStore([
+    [
+      "config.yaml",
+      {
+        base: baseYaml,
+        content: 'schema_version: "1"\nauto_chat_title: false\n',
+        digest: "root-d1",
+        replacement: false,
+      },
+    ],
+  ]);
+  let rejectPut!: (reason: unknown) => void;
+  const putMock = vi.fn(
+    () =>
+      new Promise((_resolve, reject) => {
+        rejectPut = reject;
+      }),
+  );
+  const queries = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const client = {
+    GET: vi.fn(async () => ({
+      data: {
+        relative_path: "config.yaml",
+        content: baseYaml,
+        resource_ids: [],
+        source_digest: "root-d1",
+        writable: true,
+        content_available: true,
+        resource_kind: "root",
+      },
+    })),
+    POST: vi.fn(),
+    PUT: putMock,
+    DELETE: vi.fn(),
+  };
+  const view = render(
+    <QueryClientProvider client={queries}>
+      <TransportContext value={{ client } as unknown as Transport}>
+        <DraftContext value={drafts}>
+          <MemoryRouter initialEntries={["/settings/bot"]}>
+            <SourceDocument key="bot" path="config.yaml" group="bot" embedded />
+          </MemoryRouter>
+        </DraftContext>
+      </TransportContext>
+    </QueryClientProvider>,
+  );
+  await user.click(await screen.findByRole("button", { name: "Save" }));
+  expect(putMock).toHaveBeenCalledTimes(1);
+
+  view.rerender(
+    <QueryClientProvider client={queries}>
+      <TransportContext value={{ client } as unknown as Transport}>
+        <DraftContext value={drafts}>
+          <MemoryRouter initialEntries={["/settings/memory"]}>
+            <SourceDocument
+              key="memory"
+              path="config.yaml"
+              group="memory"
+              embedded
+            />
+          </MemoryRouter>
+        </DraftContext>
+      </TransportContext>
+    </QueryClientProvider>,
+  );
+  const saveOnMemory = await screen.findByRole("button", { name: "Save" });
+  expect((saveOnMemory as HTMLButtonElement).disabled).toBe(true);
+  await user.click(saveOnMemory);
+  expect(putMock).toHaveBeenCalledTimes(1);
+
+  rejectPut(new ApiError("Save failed remotely.", 500, "internal_error"));
+  expect(await screen.findByText(/Save failed remotely\./)).toBeTruthy();
+});
+
+it("places embedded save actions in the page header on desktop and in the bottom dock on narrow viewports", async () => {
+  const baseYaml = 'schema_version: "1"\nwebui:\n  bot:\n    enabled: false\n';
+  const dirtyYaml = 'schema_version: "1"\nwebui:\n  bot:\n    enabled: true\n';
+  const renderInLayout = (narrow: boolean) => {
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: narrow && query.includes("max-width: 600px"),
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+    const drafts = new DraftStore([
+      [
+        "config.yaml",
+        {
+          base: baseYaml,
+          content: dirtyYaml,
+          digest: "root-d1",
+          replacement: false,
+        },
+      ],
+    ]);
+    const queries = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const client = {
+      GET: vi.fn(async () => ({
+        data: {
+          relative_path: "config.yaml",
+          content: baseYaml,
+          resource_ids: [],
+          source_digest: "root-d1",
+          writable: true,
+          content_available: true,
+          resource_kind: "root",
+        },
+      })),
+      POST: vi.fn(),
+      PUT: vi.fn(),
+      DELETE: vi.fn(),
+    };
+    return render(
+      <QueryClientProvider client={queries}>
+        <TransportContext value={{ client } as unknown as Transport}>
+          <DraftContext value={drafts}>
+            <MemoryRouter initialEntries={["/settings/bot"]}>
+              <Routes>
+                <Route element={<SettingsLayout />}>
+                  <Route
+                    path="/settings/bot"
+                    element={
+                      <div>
+                        <PageHeader title="Bot" />
+                        <SourceDocument
+                          path="config.yaml"
+                          group="bot"
+                          embedded
+                        />
+                      </div>
+                    }
+                  />
+                </Route>
+              </Routes>
+            </MemoryRouter>
+          </DraftContext>
+        </TransportContext>
+      </QueryClientProvider>,
+    );
+  };
+
+  renderInLayout(false);
+  const desktopSave = await screen.findByRole("button", { name: "Save" });
+  expect(desktopSave.closest("header")).not.toBeNull();
+  expect(
+    within(desktopSave.closest("header")!).getByText(/Unsaved: Bot/),
+  ).toBeTruthy();
+
+  cleanup();
+  renderInLayout(true);
+  const mobileSave = await screen.findByRole("button", { name: "Save" });
+  expect(mobileSave.closest("header")).toBeNull();
 });
