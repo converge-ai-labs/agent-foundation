@@ -452,6 +452,11 @@ def test_websocket_side_late_join_stream_detach_and_explicit_close(tmp_path, mon
 @pytest.mark.parametrize("busy", [False, True])
 async def test_terminal_viewport_does_not_replace_main_draft_or_session(tmp_path, busy):
     path = _write_configuration(tmp_path)
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        await _assert_terminal_viewport_preserves_parent(path, tmp_path, busy)
+
+
+async def _assert_terminal_viewport_preserves_parent(path, tmp_path, busy):
     async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=path) as app:
         root = (await app.create_thread(title="Parent")).thread_id
         shell = CliShell(CliRequest(), directory=tmp_path)

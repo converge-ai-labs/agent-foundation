@@ -1101,7 +1101,7 @@ async def test_sway_resize_checks_the_lease_after_connecting(monkeypatch):
     def validate():
         raise BrowserError("Human control has expired.")
 
-    monkeypatch.setattr(asyncio, "open_unix_connection", connect)
+    monkeypatch.setattr(asyncio, "open_unix_connection", connect, raising=False)
     pending = asyncio.create_task(
         sway_command({"SWAYSOCK": "/private/sway.sock"}, 1, "fullscreen enable", authorize_write=validate)
     )
