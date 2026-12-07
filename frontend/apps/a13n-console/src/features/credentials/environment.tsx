@@ -17,7 +17,7 @@ export function EnvironmentCredentials({
       open={open}
       onOpenChange={setOpen}
     >
-      {open && <CredentialSessions target={{ environmentId }} />}
+      {open && <CredentialSessions environmentId={environmentId} />}
     </DisclosureSection>
   );
 }

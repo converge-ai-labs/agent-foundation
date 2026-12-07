@@ -1,4 +1,13 @@
 {
+  "Credential synchronization": "Credential synchronization",
+  "Binding status": "Binding status",
+  "Binding versions": "Binding versions",
+  "Session references": "Session references",
+  "Variable / domains": "Variable / domains",
+  "Status counts appear after the first reference.": "Status counts appear after the first reference.",
+  "Active Sessions update asynchronously. Idle Sessions update before their next command.": "Active Sessions update asynchronously. Idle Sessions update before their next command.",
+  "No references on this page": "No references on this page",
+  "Return to the previous page to see other references.": "Return to the previous page to see other references.",
   "Connection access": "Connection access",
   "Allow this account to call all tools exposed by the selected connections.": "Allow this account to call all tools exposed by the selected connections.",
   "Configured tools only": "Configured tools only",

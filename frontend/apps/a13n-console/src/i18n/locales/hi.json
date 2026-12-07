@@ -1,4 +1,13 @@
 {
+  "Credential synchronization": "क्रेडेंशियल सिंक",
+  "Binding status": "बाइंडिंग की स्थिति",
+  "Binding versions": "बाइंडिंग संस्करण",
+  "Session references": "Session संदर्भ",
+  "Variable / domains": "वेरिएबल / डोमेन",
+  "Status counts appear after the first reference.": "पहला संदर्भ जुड़ने पर स्थिति के अनुसार गिनती दिखेगी।",
+  "Active Sessions update asynchronously. Idle Sessions update before their next command.": "सक्रिय Session एसिंक्रोनस रूप से अपडेट होते हैं। निष्क्रिय Session अपने अगले कमांड से पहले अपडेट होते हैं।",
+  "No references on this page": "इस पेज पर कोई संदर्भ नहीं है",
+  "Return to the previous page to see other references.": "अन्य संदर्भ देखने के लिए पिछले पेज पर जाएँ।",
   "Connection access": "कनेक्शन का ऐक्सेस",
   "Allow this account to call all tools exposed by the selected connections.": "इस खाते को चुने गए कनेक्शन के सभी उपलब्ध टूल इस्तेमाल करने दें।",
   "Configured tools only": "केवल कॉन्फ़िगर किए गए टूल",
