@@ -162,8 +162,12 @@ it("detaches an archived failed Thread without losing text or reusing its attach
   old.composer.doc.getText("text").insert(0, "Keep this");
   const attachment = old.composer.addAttachment("attachment-one");
   old.composer.submission = { kind: "rejected", message: "Admission rejected" };
-  owner.detachArchived(old.threadId);
-  const next = owner.get(composers);
+  const next = owner.detachArchived(old.threadId, composers)!;
+  expect(composers.has(old.threadId)).toBe(false);
+  expect(composers.get(next.threadId)).toBe(next.composer);
+  expect(
+    next.composer.hasUnrecoverableInput(owner.isSavedLocally(next.composer)),
+  ).toBe(false);
   expect(next.threadId).not.toBe(old.threadId);
   expect(next.created).toBe(false);
   expect(next.attempted).toBe(false);
@@ -182,10 +186,15 @@ it("does not treat archiving as acknowledgement of an unknown submission", () =>
   const owner = store();
   const old = owner.get(composers);
   old.composer.submission = { kind: "pending", action: "send" };
-  owner.detachArchived("another-thread");
+  owner.detachArchived("another-thread", composers);
   expect(owner.current).toBe(old);
-  owner.detachArchived(old.threadId);
+  owner.detachArchived(old.threadId, composers);
   expect(owner.current!.composer.submission.kind).toBe("unknown");
+  expect(
+    owner.current!.composer.hasUnrecoverableInput(
+      owner.isSavedLocally(owner.current!.composer),
+    ),
+  ).toBe(false);
 });
 
 it("restores old Thread identities and trailing attachments without replaying an unknown send", () => {

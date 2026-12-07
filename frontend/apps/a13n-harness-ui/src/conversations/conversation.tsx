@@ -48,6 +48,7 @@ import type { Profile } from "../shell/presence";
 import { readPreference, writePreference } from "../shell/preferences";
 import {
   Composer,
+  ComposerDrafts,
   ReadOnlyComposer,
   submitContinuation,
   useDraft,
@@ -94,6 +95,7 @@ import {
   useThread,
 } from "./queries";
 import { NewConversationDrafts } from "./new-conversation";
+import { useUnsentStore } from "./unsent";
 import { refreshThread, scheduleRefresh } from "./refresh";
 import { refreshActivity } from "./activity-updates";
 import { applyThreadMutation } from "./thread-updates";
@@ -266,6 +268,8 @@ function ConversationContent({
   const { canSubmit, canSubmitNow, owns, recoveryEpoch } = useConnectivity();
   const disconnected = !canSubmit;
   const newDrafts = useContext(NewConversationDrafts);
+  const composers = useContext(ComposerDrafts);
+  const unsent = useUnsentStore();
   const appContexts = useAppContextSelection();
   const queries = useQueryClient();
   const detail = useThread(
@@ -1027,7 +1031,8 @@ function ConversationContent({
       applyThreadMutation(queries, updated);
       if (patch.archived !== undefined) {
         if (patch.archived) {
-          newDrafts.detachArchived(threadId);
+          if (newDrafts.detachArchived(threadId, composers))
+            unsent?.forget(threadId);
           setInspection(false);
         }
         void refreshThreadLists(queries);

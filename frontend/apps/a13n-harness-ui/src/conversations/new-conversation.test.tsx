@@ -585,6 +585,22 @@ it.each([true])(
   },
 );
 
+it("moves a mounted New chat composer to its successor after archive handoff", async () => {
+  mount();
+  await fill();
+  const old = creations.current!;
+  old.created = true;
+  act(() => {
+    creations.detachArchived(old.threadId, drafts);
+  });
+  const next = creations.current!;
+  expect(next.threadId).not.toBe(old.threadId);
+  expect(drafts.has(old.threadId)).toBe(false);
+  expect(drafts.get(next.threadId)).toBe(next.composer);
+  const editor = await screen.findByRole("textbox", { name: "Message" });
+  expect(editor.textContent).toContain(values(next.composer.doc).prompt);
+});
+
 it("keeps the blank composer and files local, then creates, uploads, synchronizes and sends exactly once", async () => {
   paused = new Promise<void>((resolve) => {
     releaseUpload = resolve;

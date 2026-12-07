@@ -325,7 +325,11 @@ export class ThreadDraft {
       // Quotations are tab-scoped; draft saves also omit local file bytes.
       this.annotations.length > 0 ||
       attachmentSelections(this.doc).some(({ key }) => this.uploads.has(key)) ||
-      (!savedInBrowser && this.hasUnsentInput && this.hasUnacknowledgedEdits)
+      (!savedInBrowser &&
+        (this.submission.kind === "pending" ||
+          this.submission.kind === "unknown" ||
+          (this.hasUnsentInput &&
+            (!!this.replacement || this.hasUnacknowledgedEdits))))
     );
   }
   get synchronized() {
@@ -438,6 +442,17 @@ export class ThreadDraft {
     const oldAttachments = [
       ...this.doc.getMap<string>("attachments").entries(),
     ];
+    if (restore) {
+      for (const { key, id } of attachmentSelections(this.doc)) {
+        const upload = this.uploads.get(key);
+        if (id === "pending" && upload?.status === "pending") {
+          // Upload completion targets the old document. Keep the bytes retryable.
+          upload.status = "failed";
+        }
+      }
+    } else {
+      this.uploads.clear();
+    }
     this.doc.off("update", this.documentChanged);
     this.undo.destroy();
     this.doc.destroy();
@@ -463,7 +478,14 @@ export class ThreadDraft {
           .getText("text")
           .insert(this.doc.getText("text").length, oldText);
         for (const [key, id] of oldAttachments)
-          this.doc.getMap("attachments").set(key, id);
+          this.doc
+            .getMap("attachments")
+            .set(
+              key,
+              id === "pending" && this.uploads.get(key)?.status === "failed"
+                ? "failed"
+                : id,
+            );
       });
     if (restore && this.sharedOptions)
       this.optionsDoc.transact(() => {

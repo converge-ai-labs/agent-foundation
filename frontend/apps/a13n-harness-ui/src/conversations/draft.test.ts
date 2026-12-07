@@ -80,11 +80,50 @@ it("requires explicit recovery after an incarnation change and never sends an ol
   draft.receive(frame(replacement, "draft-two"));
   expect(values(draft.doc).prompt).toBe("old text");
   expect(draft.synchronized).toBe(false);
+  expect(draft.hasUnacknowledgedEdits).toBe(false);
+  expect(draft.hasUnrecoverableInput(false)).toBe(true);
+  expect(draft.hasUnrecoverableInput(true)).toBe(false);
   draft.joinReplacement(true);
   draft.clear(capture);
   expect(values(draft.doc).prompt).toBe("new shared text old text");
   expect(draft.synchronized).toBe(false);
 });
+it.each(["pending", "unknown"] as const)(
+  "protects a %s submission independently of the synchronized input",
+  (kind) => {
+    const draft = new ThreadDraft();
+    draft.receive(frame(draft.doc));
+    draft.submission =
+      kind === "pending"
+        ? { kind, action: "send" }
+        : { kind, action: "send", message: "Check the chat" };
+    expect(draft.hasUnrecoverableInput(false)).toBe(true);
+    expect(draft.hasUnrecoverableInput(true)).toBe(false);
+    draft.submission = { kind: "rejected", message: "Rejected" };
+    expect(draft.hasUnrecoverableInput(false)).toBe(false);
+  },
+);
+
+it.each([true, false])(
+  "rejoins a replaced room with restore=%s during upload",
+  (restore) => {
+    const draft = new ThreadDraft();
+    draft.receive(frame(draft.doc));
+    const key = draft.addAttachment("pending");
+    draft.uploads.set(key, {
+      file: new File(["data"], "local.txt"),
+      status: "pending",
+    });
+    draft.receive(frame(replica(), "draft-two"));
+    draft.joinReplacement(restore);
+    expect(draft.uploads.get(key)?.status).toBe(restore ? "failed" : undefined);
+    expect(draft.doc.getMap("attachments").get(key)).toBe(
+      restore ? "failed" : undefined,
+    );
+    expect(draft.hasUnrecoverableInput(false)).toBe(restore);
+  },
+);
+
 it("compares deletion coverage rather than visible text equality", () => {
   const a = replica(),
     b = replica();

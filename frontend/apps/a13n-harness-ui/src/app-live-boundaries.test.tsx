@@ -8,6 +8,7 @@ import * as Y from "yjs";
 import { ComposerDrafts } from "./conversations/composer";
 import { encode, ThreadDraft } from "./conversations/draft";
 import { FileBuffer, FileBuffers } from "./native/buffer";
+import { setConfirmCloseInAppWindow } from "./shell/exit-confirmation";
 
 // Keep the real application lifetime and buffer ownership, without mounting the
 // native file editor. Route changes must not remove its unload protection.
@@ -108,22 +109,28 @@ function unloadPrevented() {
   return event.defaultPrevented;
 }
 
-function renderApp() {
+function renderApp({ standalone = false, authenticated = true } = {}) {
   window.history.replaceState(null, "", "/");
-  localStorage.setItem("a13n-harness-ui.api-key", "test");
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: standalone && query === "(display-mode: standalone)",
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  if (authenticated) localStorage.setItem("a13n-harness-ui.api-key", "test");
   vi.stubGlobal(
     "fetch",
-    vi.fn(
-      async () =>
-        new Response(
-          JSON.stringify({
-            api_version: "1",
-            version: "1",
-            app: { state: "ready" },
-            features: {},
-          }),
-          { headers: { "Content-Type": "application/json" } },
-        ),
+    vi.fn(async () =>
+      !authenticated
+        ? new Response("{}", { status: 401 })
+        : new Response(
+            JSON.stringify({
+              api_version: "1",
+              version: "1",
+              app: { state: "ready" },
+              features: {},
+            }),
+            { headers: { "Content-Type": "application/json" } },
+          ),
     ),
   );
   render(<BrowserApp />);
@@ -157,5 +164,28 @@ it("warns only while a meaningful composer edit would be lost on unload", async 
   click("Edit draft");
   expect(unloadPrevented()).toBe(true);
   click("Clear draft");
+  expect(unloadPrevented()).toBe(false);
+});
+
+it("confirms standalone exits by default without weakening draft and file protection when disabled", async () => {
+  renderApp({ standalone: true });
+  await screen.findByRole("button", { name: "Write draft" });
+  expect(unloadPrevented()).toBe(true);
+  setConfirmCloseInAppWindow(false);
+  expect(unloadPrevented()).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Write draft" }));
+  expect(unloadPrevented()).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+  fireEvent.click(screen.getByRole("link", { name: "Live" }));
+  await screen.findByRole("heading", { name: "Live route" });
+  fireEvent.click(screen.getByRole("button", { name: "Acknowledge draft" }));
+  expect(unloadPrevented()).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Discard buffer" }));
+  expect(unloadPrevented()).toBe(false);
+});
+
+it("does not request habitual confirmation on the standalone login screen", async () => {
+  renderApp({ standalone: true, authenticated: false });
+  await screen.findByRole("heading", { name: "Log in to Harness UI" });
   expect(unloadPrevented()).toBe(false);
 });

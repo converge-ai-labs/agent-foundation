@@ -14,6 +14,10 @@ Harness WebUI owns its i18next runtime and catalogs; shared UI receives applicat
 - **Live switching:** Switching updates UI text and document `lang` immediately without reloading, refetching, mutating config, or losing drafts, undo history, attachments, open panels/dialogs, Browser leases, or pending/uncertain receipts. Embedded MCP Apps receive the resolved locale via Host-context updates without remounting.
 - **Verbatim values:** User/model content, authored titles, Project/resource names, identifiers, paths, commands, logs, currency codes, recorded amounts, and unknown backend/provider diagnostics stay verbatim.
 
+## App Window
+
+Settings → Preferences → App window shows **Confirm before closing or reloading** in the standalone app window. This browser-local preference is on by default and takes effect immediately in the authenticated owner workbench. It requests the browser's native confirmation for document exits, including reloads. The browser controls whether it shows a dialog and may require prior interaction; the browser and operating system determine which Quit actions reach the page. The WebUI's programmatic logout reload skips this preference. File and composer data-loss protections apply independently.
+
 ## Appearance
 
 Settings → Preferences → Appearance controls browser-local theme (Light default, Dark, or System), independent terminal theme (Follow theme default, Light, or Dark), and six integer font sizes applied before initial render across login, owner, and guest views:
