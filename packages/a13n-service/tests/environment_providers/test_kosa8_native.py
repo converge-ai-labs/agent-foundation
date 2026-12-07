@@ -38,6 +38,14 @@ class Fake:
         self.lose_create_response = False
         self.exec_frames: list[dict] | None = None
         self.count = 0
+        # Idempotency-Key -> (body, response); the same key and body replay the first answer.
+        self.keys: dict[str, tuple[dict, dict]] = {}
+        self.key_sent: list[str | None] = []
+        self.in_progress = False
+        # Label lookups that do not see a new sandbox yet (delayed visibility).
+        self.hidden_lookups = 0
+        self.probes: list[list[str]] = []
+        self.probe_exit = 0
 
     def view(self, sandbox: dict) -> dict:
         return {key: sandbox[key] for key in ("id", "state", "name", "labels")}
@@ -53,9 +61,21 @@ class Fake:
                 for item in self.sandboxes.values()
                 if all(item["labels"].get(f.split("=", 1)[0]) == f.split("=", 1)[1] for f in wanted)
             ]
+            if self.hidden_lookups:
+                self.hidden_lookups -= 1
+                found = []
             return httpx2.Response(200, json={"sandboxes": found, "next_cursor": None})
         if path == "/v1/sandboxes" and request.method == "POST":
             body = json.loads(request.content)
+            key = request.headers.get("idempotency-key")
+            self.key_sent.append(key)
+            if self.in_progress:
+                return httpx2.Response(409, json={"error": "idempotency_in_progress", "message": "in progress"})
+            if key in self.keys:
+                first_body, first_answer = self.keys[key]
+                if first_body != body:
+                    return httpx2.Response(422, json={"error": "idempotency_mismatch", "message": "mismatch"})
+                return httpx2.Response(202, json=first_answer, headers={"idempotent-replayed": "true"})
             self.created.append(body)
             self.count += 1
             sandbox_id = f"sbx-{self.count}"
@@ -66,6 +86,8 @@ class Fake:
                 "labels": body.get("labels", {}),
                 "polls": self.boot_polls,
             }
+            if key is not None:
+                self.keys[key] = (body, {"sandbox": self.view(self.sandboxes[sandbox_id])})
             if self.lose_create_response:
                 self.lose_create_response = False
                 raise httpx2.ReadTimeout("fixture lost response")
@@ -106,7 +128,8 @@ class Fake:
                 if self.starting:
                     self.starting -= 1
                     return httpx2.Response(409, json={"error": "starting", "message": "starting"})
-                return httpx2.Response(200, json={"exit_code": 0, "stdout": "", "stderr": ""})
+                self.probes.append(argv)
+                return httpx2.Response(200, json={"exit": self.probe_exit, "stdout": "", "stderr": ""})
             self.argv.append(argv)
             if self.exec_frames is not None:
                 frames = self.exec_frames
@@ -155,14 +178,17 @@ def setup(tmp_path, **recipe):
 
 def test_kosa8_roundtrip_lifecycle_and_reconstruction(tmp_path, fake):
     async def scenario():
-        definition, config = setup(tmp_path, size="4x8", disk_gb=64, environment={"APP_MODE": "agent"})
+        definition, config = setup(
+            tmp_path, size="4x8", image="ghcr.io/example/python:3.13", disk_gb=64, environment={"APP_MODE": "agent"}
+        )
         assert definition.supports_stop and definition.supports_destroy and not definition.requires_keepalive
         provider = await definition.open_provider(configuration=ACCOUNT, credential=CREDENTIAL)
         state = await provider.create(config, environment_id="env-test", operation_id="op-create")
         [created] = fake.created
         assert created["size"] == "4x8" and created["disk_gb"] == 64 and created["region"] == "eu"
         assert created["persistent"] is True and created["sleep_after_s"] == 0
-        assert "image" not in created and "docker" not in created and "ttl_s" not in created
+        assert created["image"] == "ghcr.io/example/python:3.13" and "template" not in created
+        assert "docker" not in created and "ttl_s" not in created and "on_timeout" not in created
         # Recipe defaults reach commands through the guest helper, never the create call.
         assert "env" not in created
         assert created["labels"] == {"a13n_environment": "env-test", "a13n_configuration": config.fingerprint}
@@ -230,9 +256,11 @@ def test_kosa8_recipe_options_reach_the_create_call(tmp_path, fake):
         assert created["size"] == "2x4"
         assert created["image"] == "kosa8-template/universal-24.04"
         assert created["docker"] is True and created["ttl_s"] == 3600
+        # ttl_s alone would sleep the sandbox at the organization default; the recipe promises deletion.
+        assert created["on_timeout"] == "delete"
         assert "region" not in created and "disk_gb" not in created
         await provider.close()
-        for invalid in ({"size": "1x2"}, {"disk_gb": 4}, {"ttl_seconds": 30}):
+        for invalid in ({"size": "1x2"}, {"disk_gb": 4}, {"ttl_seconds": 30}, {"disk_gb": 64}, {"docker": True}):
             with pytest.raises(EnvironmentProviderError):
                 definition.validate_environment({"root": str(tmp_path), **invalid})
         assert definition.validate_environment({}).root == "/workspace"
@@ -375,6 +403,81 @@ def test_kosa8_stream_without_an_exit_status_is_an_unknown_outcome(tmp_path, fak
         # A dispatched command is never resent.
         assert len(fake.argv) == dispatched + 1
         await execution.close()
+        await provider.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("recipe", [{"disk_gb": 64}, {"docker": True}], ids=["disk_gb", "docker"])
+def test_kosa8_sized_create_requires_an_explicit_image(tmp_path, fake, recipe):
+    definition = ProviderCatalog(BUILT_IN_ENVIRONMENT_PROVIDERS)["kosa8"]
+    # A sized create boots kosa8's minimal image, which has no python3 for the guest helper.
+    with pytest.raises(EnvironmentProviderError):
+        definition.validate_environment(recipe)
+    config = definition.validate_environment({**recipe, "image": "ghcr.io/example/python:3.13"})
+    assert config.image == "ghcr.io/example/python:3.13"
+
+
+def test_kosa8_readiness_runs_python3_and_rejects_an_image_without_it(tmp_path, fake):
+    async def scenario():
+        definition, config = setup(tmp_path, image="alpine:3", disk_gb=16)
+        provider = await definition.open_provider(configuration=ACCOUNT, credential=CREDENTIAL)
+        fake.probe_exit = 127
+        with pytest.raises(EnvironmentProviderError) as rejected:
+            await provider.create(config, environment_id="env-nopy", operation_id="op-create")
+        assert rejected.value.code == "provider_spec_invalid"
+        # A recipe problem fails at once instead of polling until the request timeout.
+        assert fake.probes == [["python3", "-c", "pass"]]
+        await provider.close()
+
+    asyncio.run(scenario())
+
+
+def test_kosa8_create_sends_a_stable_idempotency_key_per_operation(tmp_path, fake):
+    async def scenario():
+        definition, config = setup(tmp_path)
+        provider = await definition.open_provider(configuration=ACCOUNT, credential=CREDENTIAL)
+        state = await provider.create(config, environment_id="env-key", operation_id="op-1")
+        await provider.destroy(config, environment_id="env-key", state=state, operation_id="op-2")
+        await provider.create(config, environment_id="env-key", operation_id="op-3")
+        assert fake.key_sent == ["a13n-env-key-op-1", "a13n-env-key-op-3"]
+        # A later operation gets a new key, so re-creating never replays the deleted sandbox.
+        assert len(fake.created) == 2 and len(fake.sandboxes) == 1
+        await provider.close()
+
+    asyncio.run(scenario())
+
+
+def test_kosa8_lost_create_with_delayed_visibility_replays_the_same_sandbox(tmp_path, fake):
+    async def scenario():
+        definition, config = setup(tmp_path)
+        provider = await definition.open_provider(configuration=ACCOUNT, credential=CREDENTIAL)
+        fake.lose_create_response = True
+        with pytest.raises(EnvironmentProviderError) as lost:
+            await provider.create(config, environment_id="env-late", operation_id="op-create")
+        assert lost.value.certainty.value == "unknown"
+        [sandbox_id] = fake.sandboxes
+        # The accepted allocation is not visible to the next label lookup, so create posts again.
+        fake.hidden_lookups = 1
+        state = await provider.create(config, environment_id="env-late", operation_id="op-create")
+        assert fake.key_sent == ["a13n-env-late-op-create"] * 2
+        assert state.state["target_id"] == sandbox_id
+        assert fake.count == 1 and list(fake.sandboxes) == [sandbox_id]
+        await provider.close()
+
+    asyncio.run(scenario())
+
+
+def test_kosa8_create_still_in_progress_is_an_unknown_outcome(tmp_path, fake):
+    async def scenario():
+        definition, config = setup(tmp_path)
+        provider = await definition.open_provider(configuration=ACCOUNT, credential=CREDENTIAL)
+        fake.in_progress = True
+        with pytest.raises(EnvironmentProviderError) as pending:
+            await provider.create(config, environment_id="env-wait", operation_id="op-create")
+        # The first create may still finish: the same operation reconciles it, never a new create.
+        assert pending.value.certainty.value == "unknown"
+        assert not fake.created
         await provider.close()
 
     asyncio.run(scenario())

@@ -1,8 +1,8 @@
 """kosa8 shared implementation over the kosa8 Cloud REST API."""
 
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from a13n_harness.environment.errors import EnvironmentProviderErrorCategory as Category
 from a13n_harness.environment.errors import EnvironmentProviderOutcomeCertainty as Certainty
@@ -40,8 +40,8 @@ class Kosa8EnvironmentConfiguration(CommandConfiguration):
         min_length=1,
         max_length=256,
         description=(
-            "Boot image; it needs python3. Omitted: kosa8's universal Ubuntu template of the size,"
-            " or, with disk_gb or docker, kosa8's default image."
+            "Boot image; it needs python3 (and dockerd with docker). Omitted: kosa8's universal Ubuntu"
+            " template of the size. Required with disk_gb or docker."
         ),
     )
     disk_gb: int | None = Field(default=None, ge=8, le=200, description="Data disk in GB. Omitted: 32.")
@@ -53,6 +53,14 @@ class Kosa8EnvironmentConfiguration(CommandConfiguration):
         description="kosa8 deletes the sandbox this long after creation. Omitted: no expiry.",
     )
 
+    @model_validator(mode="after")
+    def _image_for_sized_create(self) -> Self:
+        # Only the universal template of a size is known to have python3 without an image. disk_gb and docker
+        # need a sized create, which boots kosa8's minimal default image (no python3) unless one is named.
+        if self.image is None and (self.disk_gb is not None or self.docker):
+            raise ValueError("image is required with disk_gb or docker; it needs python3 (and dockerd for docker)")
+        return self
+
 
 class Sandbox(BaseModel):
     id: str = Field(min_length=1, max_length=256)
@@ -63,6 +71,10 @@ class Sandbox(BaseModel):
 
 class SandboxResponse(BaseModel):
     sandbox: Sandbox
+
+
+class ExecResult(BaseModel):
+    exit: int
 
 
 class Sandboxes(BaseModel):

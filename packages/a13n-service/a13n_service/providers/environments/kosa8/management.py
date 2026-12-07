@@ -4,8 +4,10 @@ import asyncio
 
 from a13n_harness.environment.errors import EnvironmentProviderError
 from a13n_harness.environment.errors import EnvironmentProviderErrorCategory as Category
+from a13n_harness.environment.errors import EnvironmentProviderOutcomeCertainty as Certainty
 from a13n_harness.environment.models import EnvironmentState
 from a13n_harness.providers.environment.kosa8.shared import (
+    ExecResult,
     Kosa8EnvironmentConfiguration,
     Kosa8Reference,
     Sandbox,
@@ -59,13 +61,13 @@ class Kosa8Management(Kosa8Reference, NativeManagement[Kosa8EnvironmentConfigura
                 # Idle sleep is off: a sleeping sandbox is a stopped Environment that only start() wakes.
                 "sleep_after_s": 0,
             }
-            if config.image is None and config.disk_gb is None and not config.docker:
+            if config.image is None:
                 # kosa8's universal template of this size: Ubuntu with python3, which the guest helper needs,
-                # restored from a snapshot. A bare size boots kosa8's minimal default image, without python3.
+                # restored from a snapshot. Recipe validation requires an image with disk_gb or docker, since
+                # those need a sized create, and a bare size boots kosa8's minimal image without python3.
                 body["template"] = f"universal-{config.size}"
             else:
                 body["size"] = config.size
-            if config.image is not None:
                 body["image"] = config.image
             if config.disk_gb is not None:
                 body["disk_gb"] = config.disk_gb
@@ -73,10 +75,29 @@ class Kosa8Management(Kosa8Reference, NativeManagement[Kosa8EnvironmentConfigura
                 body["docker"] = True
             if config.ttl_seconds is not None:
                 body["ttl_s"] = config.ttl_seconds
+                # Without on_timeout the organization default applies, which sleeps rather than deletes.
+                body["on_timeout"] = "delete"
             if self.backend.region is not None:
                 body["region"] = self.backend.region
             # Recipe environment defaults reach every command through the guest helper, not the create call.
-            raw = await self.transport().request("POST", "/v1/sandboxes", body=body)
+            # The key is stable for this operation, which a continuing dispatcher keeps, and the body is
+            # deterministic for it. kosa8 returns the first answer to a repeated key and body for 24 hours
+            # (Idempotent-Replayed: true), so a create retried after a lost response returns the same sandbox even
+            # when the label lookup above does not see it yet. A new operation gets a new key, so a destroyed
+            # Environment that is created again never replays a deleted sandbox.
+            key = f"a13n-{self.environment_id}-{self.operation_id}"[:255]
+            try:
+                raw = await self.transport().request(
+                    "POST", "/v1/sandboxes", body=body, headers={"Idempotency-Key": key}
+                )
+            except EnvironmentProviderError as error:
+                if error.code != "provider_target_conflict":
+                    raise
+                # 409 idempotency_in_progress: the first create with this key is still running. Its outcome is
+                # unknown, never refused, so the same operation reconciles it later instead of creating again.
+                raise failure(
+                    self.provider_key, "provider_target_conflict", Category.CONFLICT, certainty=Certainty.UNKNOWN
+                ) from None
             created = decode_response(SandboxResponse, raw, self.provider_key, mutation=True).sandbox
             # The ID is this operation's own allocation, so it is recorded before any further read.
             # start() then reads the sandbox back and validates its ownership labels on that read.
@@ -94,13 +115,22 @@ class Kosa8Management(Kosa8Reference, NativeManagement[Kosa8EnvironmentConfigura
         await self.wait_until_ready(sandbox.id)
 
     async def wait_until_ready(self, sandbox_id: str) -> None:
-        """Readiness covers the first command, not only the scheduler's running state."""
+        """Readiness covers the first command, run by the python3 the guest helper needs."""
         async with asyncio.timeout(self.config.request_timeout_seconds):
             while True:
                 try:
-                    await self.transport().request(
-                        "POST", f"/v1/sandboxes/{sandbox_id}/exec", body={"cmd": ["true"], "timeout_s": 30}
+                    raw = await self.transport().request(
+                        "POST",
+                        f"/v1/sandboxes/{sandbox_id}/exec",
+                        body={"cmd": ["python3", "-c", "pass"], "timeout_s": 30},
                     )
+                    result = decode_response(ExecResult, raw, self.provider_key, mutation=True)
+                    if result.exit != 0:
+                        # The image has no working python3, so Files & Shell would fail on first use. This is
+                        # a recipe problem that retrying cannot fix.
+                        raise failure(
+                            self.provider_key, "provider_spec_invalid", Category.INVALID, certainty=Certainty.KNOWN
+                        )
                     return
                 except EnvironmentProviderError as error:
                     # 409 starting: the guest has not taken a command yet.
