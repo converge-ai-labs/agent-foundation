@@ -38,34 +38,26 @@ export function AttachmentChip({
   previewLabel?: string;
   previewContent?: ReactNode;
 }) {
-  const { t } = useTranslation();
+  const copy = (
+    <span className={styles.attachmentCopy}>
+      <strong title={previewContent || image ? undefined : label}>
+        {label}
+      </strong>
+      {secondary && <small>{secondary}</small>}
+    </span>
+  );
   const content = (
     <>
       {icon ?? <PaperclipIcon size={13} aria-hidden="true" />}
-      <span className={styles.attachmentCopy}>
-        <strong title={previewContent || image ? undefined : label}>
-          {label}
-        </strong>
-        {secondary && <small>{secondary}</small>}
-      </span>
+      {copy}
     </>
   );
   return (
     <span className={styles.attachment}>
       {image ? (
-        <ImageAttachmentPreview
-          file={image}
-          label={label}
-          trigger={
-            <button
-              type="button"
-              className={styles.attachmentPreview}
-              aria-label={t("Preview {{name}}", { name: label })}
-            >
-              {content}
-            </button>
-          }
-        />
+        <ImageAttachmentPreview file={image} label={label}>
+          {copy}
+        </ImageAttachmentPreview>
       ) : previewContent ? (
         <Popover>
           <PopoverTrigger

@@ -158,7 +158,7 @@ it("uploads pasted images in order and retries only the unfinished files", async
   ]);
 });
 
-it("previews a pasted image on hover and opens it from the keyboard without sending", async () => {
+it("shows a pasted image inline and opens it from the keyboard without sending", async () => {
   const file = new File(["image"], "chart.png", { type: "image/png" });
   const create = vi.fn(() => "blob:chart");
   const revoke = vi.fn();
@@ -183,15 +183,11 @@ it("previews a pasted image on hover and opens it from the keyboard without send
     const chip = await screen.findByRole("button", {
       name: "Preview {{name}}",
     });
-    expect(create).not.toHaveBeenCalled();
-    const user = userEvent.setup();
-    await user.hover(chip);
-    const thumbnail = await screen.findByRole("img", { name: file.name });
-    expect(thumbnail.getAttribute("src")).toBe("blob:chart");
-    await user.unhover(chip);
+    const thumbnail = within(chip).getByRole("presentation");
     await waitFor(() =>
-      expect(screen.queryByRole("img", { name: file.name })).toBeNull(),
+      expect(thumbnail.getAttribute("src")).toBe("blob:chart"),
     );
+    const user = userEvent.setup();
     chip.focus();
     await user.keyboard("{Enter}");
     const dialog = await screen.findByRole("dialog", { name: file.name });
