@@ -219,7 +219,13 @@ function WorkspaceNavigation({
             </div>
           )}
           <WorkspaceMenu onNavigate={close} compact={rail} />
-          <ComposerShortcut compact={rail} onClick={close} />
+          <ComposerShortcut
+            className={
+              rail ? styles.railButton : `${styles.navigationRow} h-8 text-sm`
+            }
+            compact={rail}
+            onClick={close}
+          />
         </SidebarHeader>
         <SidebarContent>
           <nav aria-label={t("Workspace navigation")}>

@@ -12,7 +12,8 @@ import "./workspace-composer-panel";
 import "../../i18n";
 import { Link, MemoryRouter, useLocation } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
-import { ToastProvider } from "a13n-ui";
+import { ToastProvider, TooltipProvider } from "a13n-ui";
+import { ComposerPanelContext } from "./panel-context";
 import { WorkspaceComposer, ComposerShortcut } from "./workspace-composer";
 
 const api = vi.hoisted(() => ({ POST: vi.fn(), GET: vi.fn() }));
@@ -56,6 +57,46 @@ function renderWorkspace() {
     </QueryClientProvider>,
   );
 }
+
+it("names the icon-only shortcut, opens its tooltip to the right, and blocks activation while pending", async () => {
+  const user = userEvent.setup();
+  const show = vi.fn();
+  const panel = {
+    available: true,
+    pending: false,
+    open: false,
+    show,
+    launch: vi.fn(),
+    setPageReference: vi.fn(),
+    setFullPage: vi.fn(),
+  };
+  const shortcut = (pending: boolean) => (
+    <TooltipProvider>
+      <ComposerPanelContext.Provider value={{ ...panel, pending }}>
+        <ComposerShortcut compact />
+      </ComposerPanelContext.Provider>
+    </TooltipProvider>
+  );
+  const { rerender } = render(shortcut(false));
+  const button = screen.getByRole("button", { name: "Ask Composer" });
+  expect(button.textContent).toBe("");
+  await user.tab();
+  expect(document.activeElement).toBe(button);
+  const tooltip = await screen.findByText("Ask Composer");
+  expect(tooltip.getAttribute("data-side")).toBe("right");
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByText("Ask Composer")).toBeNull());
+  await user.keyboard("{Enter}");
+  expect(show).toHaveBeenCalledTimes(1);
+
+  rerender(shortcut(true));
+  expect(screen.getByRole("button", { name: "Ask Composer", busy: true })).toBe(
+    button,
+  );
+  expect(button).toHaveProperty("disabled", true);
+  await user.click(button);
+  expect(show).toHaveBeenCalledTimes(1);
+});
 
 it("keeps drafts and retries the first submission in place, then continues and expands the same thread", async () => {
   const user = userEvent.setup();
@@ -110,11 +151,20 @@ it("keeps drafts and retries the first submission in place, then continues and e
     return { data: { thread, run } };
   });
   renderWorkspace();
-  const open = screen.getByRole("button", { name: "Ask Composer" });
+  const open = screen.getByRole("button", {
+    name: "Ask Composer",
+    expanded: false,
+  });
+  expect(within(open).getByText("Ask Composer")).toBeTruthy();
+  expect(open.hasAttribute("title")).toBe(false);
   await user.click(open);
   const panel = within(
     await screen.findByRole("complementary", { name: "Agent Composer" }),
   );
+  expect(
+    screen.getByRole("button", { name: "Ask Composer", expanded: true }),
+  ).toBe(open);
+  expect(open.getAttribute("data-open")).toBe("true");
   const input = await panel.findByRole("textbox", { name: "Message" });
   expect(
     api.POST.mock.calls.filter(([path]) => path.endsWith("/threads")),

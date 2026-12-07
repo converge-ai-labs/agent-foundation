@@ -117,7 +117,10 @@ export function SettingsLayout({
               {t("Back to workspace")}
             </Link>
             {scope === "workspace" && (
-              <ComposerShortcut onClick={() => setNavigationOpen(false)} />
+              <ComposerShortcut
+                className={styles.composerShortcut}
+                onClick={() => setNavigationOpen(false)}
+              />
             )}
             <FormField
               className={`min-w-0 w-full ${styles.search}`}
