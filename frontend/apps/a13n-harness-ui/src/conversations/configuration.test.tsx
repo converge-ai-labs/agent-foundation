@@ -37,7 +37,12 @@ afterEach(cleanup);
 const selectors = {
   agents: [
     { agent_id: "agent-one", kind: "agent", name: "Native assistant" },
-    { agent_id: "acp-one", kind: "acp_agent", name: "External assistant" },
+    {
+      agent_id: "acp-one",
+      kind: "acp_agent",
+      name: "External assistant",
+      default_options: { model: "claude-sonnet" },
+    },
   ],
   models: [{ model_id: "model-one", name: "Harness model" }],
   environments: [
@@ -135,7 +140,7 @@ it("repairs incompatible environments and drops the model override on a native-t
   await screen.findByRole("checkbox", { name: "Metrics plugin" });
   await choose("Default model", "Follow Agent model");
   await user.click(screen.getByRole("checkbox", { name: "Metrics plugin" }));
-  await choose("Agent", "External assistant");
+  await choose("Agent", "External assistant claude-sonnet");
   expect(screen.queryByRole("combobox", { name: "Default model" })).toBeNull();
   expect(
     screen.getByText(

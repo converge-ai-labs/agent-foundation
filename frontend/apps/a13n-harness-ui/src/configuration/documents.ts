@@ -1,4 +1,4 @@
-import { isMap, isSeq, parseDocument, stringify } from "yaml";
+import { isMap, isScalar, isSeq, parseDocument, stringify } from "yaml";
 import { isCodexRoute } from "../model-route";
 import type { Schema } from "../transport/client";
 
@@ -108,6 +108,49 @@ export function readDocument(source: string) {
   if (document.errors.length || !isMap(document.contents)) return null;
   return document;
 }
+
+export function duplicateAgentSource(
+  source: string,
+  document: NonNullable<ReturnType<typeof readDocument>>,
+  id: string,
+  copyName: (name: string) => string,
+) {
+  const idNode = document.get("id", true);
+  const nameNode = document.get("name", true);
+  if (
+    !isScalar(idNode) ||
+    !idNode.range ||
+    !isScalar(nameNode) ||
+    !nameNode.range
+  )
+    return null;
+
+  // JS and the backend interpret some plain scalars differently. Patch only
+  // the two identity values so every other field keeps its original meaning.
+  return [
+    { node: idNode, range: idNode.range, value: id },
+    {
+      node: nameNode,
+      range: nameNode.range,
+      value: copyName(nameNode.source ?? String(nameNode.value)),
+    },
+  ]
+    .sort((left, right) => right.range[0] - left.range[0])
+    .reduce((content, { node, range: [start, end], value }) => {
+      const quoted = JSON.stringify(value).replace(
+        /[\u007f-\u009f\u2028\u2029\ufffe\uffff]/gu,
+        (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+      );
+      const block =
+        node.type === "BLOCK_LITERAL" || node.type === "BLOCK_FOLDED";
+      const comment = block && node.comment ? ` #${node.comment}` : "";
+      const breaks = block
+        ? (source.slice(start, end).match(/(?:\r\n|\r|\n)+$/)?.[0] ?? "")
+        : "";
+      return `${content.slice(0, start)}${quoted}${comment}${breaks}${content.slice(end)}`;
+    }, source);
+}
+
 /** Structured controls are safe only when they can represent every entry. */
 export function editableAgentLists(raw: {
   capabilities?: unknown;

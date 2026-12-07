@@ -96,6 +96,15 @@ vi.mock("../transport/context", () => ({
           name: "Claude Code",
           kind: "acp_agent",
           preset: "claude_code",
+          default_options: { model: "claude-sonnet", mode: false },
+          description: "Review implementation changes.",
+        },
+        {
+          agent_id: "acp-other",
+          name: "Claude Code profile",
+          kind: "acp_agent",
+          preset: "claude_code",
+          default_options: { model: "claude-opus" },
         },
       ].filter((agent) => !agentCatalog.acpOnly || agent.kind === "acp_agent"),
       models: [
@@ -840,7 +849,7 @@ it("keeps saved subagent policy visible but unavailable when only ACP agents are
 it("separates all agents, selected agents and disabled creation", async () => {
   renderFields('schema_version: "1"\n', "agents");
   const user = userEvent.setup({ pointerEventsCheck: 0 });
-  await choose(user, "Default agent", /Claude Code/);
+  await choose(user, "Default agent", /claude-sonnet · false/);
   expect(savedSource().agent_creation).toEqual({ default_agent: "acp-claude" });
   await user.click(screen.getByRole("button", { name: "Selected only" }));
   expect(savedSource().agent_creation).toEqual({ default_agent: "acp-claude" });
@@ -1096,4 +1105,34 @@ it("shows Skip permission prompts unchecked when bare Antigravity preset omits a
     preset: "antigravity",
     args: ["acp", "--dangerously-skip-permissions"],
   });
+});
+
+it("shows ACP profile options alongside the policy badge and independent task guidance", async () => {
+  renderFields(
+    'schema_version: "1"\nagent_creation: {allowed_agents: [acp-claude]}\n',
+    "agents",
+  );
+  const allowed = within(screen.getByRole("list", { name: "Allowed agents" }));
+  expect(allowed.getByText("ACP")).toBeTruthy();
+  expect(allowed.getByText(/claude-sonnet · false/)).toBeTruthy();
+  expect(allowed.getByText("Review implementation changes.")).toBeTruthy();
+  await choose(
+    userEvent.setup({ pointerEventsCheck: 0 }),
+    "Add agent",
+    /claude-opus/,
+  );
+  expect(savedSource().agent_creation.allowed_agents).toEqual([
+    "acp-claude",
+    "acp-other",
+  ]);
+});
+
+it("sets the global chat default from an ACP profile option", async () => {
+  renderFields('schema_version: "1"\n', "chats");
+  await choose(
+    userEvent.setup({ pointerEventsCheck: 0 }),
+    "Default agent",
+    /claude-sonnet · false/,
+  );
+  expect(savedSource().defaults.agent).toBe("acp-claude");
 });

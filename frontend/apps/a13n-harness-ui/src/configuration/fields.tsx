@@ -23,6 +23,7 @@ import management from "./management.module.css";
 import layout from "./settings.module.css";
 import { AddModelButton } from "./models";
 import { AgentPolicyFields } from "./agent-policy-fields";
+import { acpProfileSummary } from "./acp-profile-summary";
 import { ResourceDescriptionField } from "./resource-description";
 import {
   AcpDefaultOptions,
@@ -125,11 +126,12 @@ export function ResourceFields({
     selectors.data?.agents.map((agent) => ({
       value: agent.agent_id,
       label: agent.name,
+      metadata: acpProfileSummary(agent),
     })) ?? [];
   const scalar = (
     label: string,
     path: string[],
-    options: { value: string; label: string }[],
+    options: { value: string; label: string; metadata?: string }[],
     emptyLabel = t("Use default"),
   ) => (
     <ResourceChoice

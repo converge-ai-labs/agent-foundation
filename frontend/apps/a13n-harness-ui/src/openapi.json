@@ -12568,6 +12568,20 @@
             ],
             "title": "Preset"
           },
+          "default_options": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Default Options"
+          },
           "source_path": {
             "type": "string",
             "maxLength": 4096,

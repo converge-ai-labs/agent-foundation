@@ -15,7 +15,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { TransportContext } from "../transport/context";
 import type { Transport } from "../transport/client";
-import { SourceDocument, SourcesPage } from "./sources";
+import { SourceDocument, SourcePage, SourcesPage } from "./sources";
 import { i18n } from "../i18n";
 import { DraftContext, type SourceDraft } from "./drafts";
 
@@ -36,6 +36,7 @@ vi.mock(import("./fields"), async (importOriginal) => {
     ResourceFields: ({ onReady, ...props }) => {
       useEffect(() => onReady?.(true), [onReady]);
       return props.group === "agents" ||
+        props.source.includes("kind: acp_agent") ||
         props.source.includes("kind: project") ? (
         <ResourceFields {...props} />
       ) : (
@@ -495,4 +496,286 @@ it("opens upgraded legacy Web YAML clean, discards edits, and writes the canonic
     id: "agent-one-saved",
     capabilities,
   });
+});
+
+function mountSavedAgent({
+  kind,
+  writable = true,
+  contentAvailable = true,
+  isNew = false,
+}: {
+  kind: "agent" | "acp_agent" | "model" | "project";
+  writable?: boolean;
+  contentAvailable?: boolean;
+  isNew?: boolean;
+}) {
+  const prefix = kind === "acp_agent" ? "acp" : kind;
+  const id = `${prefix}-original`;
+  const path = `${kind}s/${id}.yaml`;
+  const name =
+    kind === "acp_agent" ? "1e3" : "|- # keep name comment\n  Example";
+  const content = `schema_version: "1"\nkind: ${kind}\nid: ${id} # keep ID comment\nname: ${name}\n# Keep documentation\n${
+    kind === "acp_agent"
+      ? "preset: antigravity\ncommand: /fixture/agy\nargs: [] # CLI uses no arguments\ndefault_options:\n  model: 1e3\n  mode: false\n"
+      : "description: Review changes.\n"
+  }`;
+  const old = {
+    relative_path: path,
+    content: contentAvailable ? content : null,
+    writable,
+    content_available: contentAvailable,
+    resource_kind: kind,
+    source_digest: "saved",
+    resource_ids: [id],
+  };
+  const draft = { content, base: null, digest: null, replacement: true };
+  const drafts = new Map<string, SourceDraft>(isNew ? [[path, draft]] : []);
+  const queries = new QueryClient({
+    defaultOptions: { queries: { staleTime: Infinity, retry: false } },
+  });
+  const sources = {
+    sources: [
+      old,
+      {
+        ...old,
+        relative_path: `${kind}s/noncanonical-filename.yaml`,
+        resource_ids: [`${prefix}-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa`],
+      },
+    ],
+  };
+  queries.setQueryData(["sources"], sources);
+  if (!isNew) queries.setQueryData(["source", path], old);
+  const client = {
+    GET: vi.fn(
+      async (
+        endpoint: string,
+        options?: { params: { path: { relative_path: string } } },
+      ) => {
+        if (endpoint === "/api/configuration/sources") return { data: sources };
+        if (endpoint === "/api/configuration/sources/{relative_path}") {
+          return {
+            data: sources.sources.find(
+              (source) =>
+                source.relative_path === options?.params.path.relative_path,
+            ),
+          };
+        }
+        if (endpoint === "/api/selectors") {
+          return {
+            data: {
+              agents: [],
+              models: [],
+              environments: [],
+              mcp_servers: [],
+              harness_plugins: [],
+              environment_run_extensions: [],
+            },
+          };
+        }
+        return { data: [] };
+      },
+    ),
+    POST: vi.fn(),
+    PUT: vi.fn(
+      async (
+        _endpoint: string,
+        options: {
+          params: { path: { relative_path: string } };
+          body: { content: string };
+        },
+      ) => {
+        const created = {
+          ...old,
+          relative_path: options.params.path.relative_path,
+          content: options.body.content,
+          resource_ids: [parse(options.body.content).id],
+          source_digest: "created",
+        };
+        sources.sources.push(created);
+        return { data: created };
+      },
+    ),
+  };
+  render(
+    <QueryClientProvider client={queries}>
+      <TransportContext value={{ client } as unknown as Transport}>
+        <DraftContext value={drafts}>
+          <MemoryRouter
+            initialEntries={[
+              `/settings/source?path=${encodeURIComponent(path)}${isNew ? "&new=1" : ""}`,
+            ]}
+          >
+            <Routes>
+              <Route path="/settings/source" element={<SourcePage />} />
+            </Routes>
+          </MemoryRouter>
+        </DraftContext>
+      </TransportContext>
+    </QueryClientProvider>,
+  );
+  return { client, drafts, path, content, prefix, user: userEvent.setup() };
+}
+
+it.each(["agent", "acp_agent"] as const)(
+  "duplicates a saved %s into an independent draft before publishing",
+  async (kind) => {
+    const { client, drafts, path, content, prefix, user } = mountSavedAgent({
+      kind,
+    });
+    const dirty = kind === "acp_agent";
+    const draftCollision = `${kind}s/${prefix}-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.yaml`;
+    drafts.set(draftCollision, {
+      content: "unrelated draft",
+      base: null,
+      digest: null,
+      replacement: true,
+    });
+    const ids = vi
+      .spyOn(crypto, "randomUUID")
+      .mockReturnValueOnce("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+      .mockReturnValueOnce("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+      .mockReturnValueOnce("cccccccc-cccc-4ccc-8ccc-cccccccccccc");
+    try {
+      if (dirty) {
+        await user.click(await screen.findByRole("tab", { name: "YAML" }));
+        fireEvent.change(screen.getByRole("textbox", { name: "YAML source" }), {
+          target: { value: content.replace("/fixture/agy", "/unsaved/agy") },
+        });
+      }
+      const before = drafts.get(path);
+      await user.click(
+        screen.getByRole("button", { name: "More configuration actions" }),
+      );
+      await user.click(
+        screen.getByRole("menuitem", {
+          name: dirty ? "Duplicate saved version" : "Duplicate",
+        }),
+      );
+      const copyId = `${prefix}-cccccccc-cccc-4ccc-8ccc-cccccccccccc`;
+      const copyPath = `${kind}s/${copyId}.yaml`;
+      const copied = drafts.get(copyPath)!;
+      expect(ids).toHaveBeenCalledTimes(3);
+      expect(drafts.get(path)).toBe(before);
+      expect(drafts.get(draftCollision)?.content).toBe("unrelated draft");
+      expect(copied).toMatchObject({
+        base: null,
+        digest: null,
+        replacement: true,
+      });
+      expect(copied.content).toContain("# keep ID comment");
+      expect(copied.content).toContain("# Keep documentation");
+      expect(copied.content).toContain(
+        kind === "acp_agent"
+          ? "default_options:\n  model: 1e3\n  mode: false\n"
+          : 'name: "Example (copy)" # keep name comment\n',
+      );
+      expect(parse(copied.content)).toEqual({
+        ...parse(content),
+        id: copyId,
+        name: kind === "acp_agent" ? "1e3 (copy)" : "Example (copy)",
+      });
+      expect(client.PUT).not.toHaveBeenCalled();
+      expect(client.POST).not.toHaveBeenCalled();
+      expect(client.GET.mock.calls.map(([endpoint]) => endpoint)).not.toContain(
+        "/api/acp-agents/{agent_id}/options",
+      );
+      if (dirty) {
+        expect(
+          screen.getByText("Save this Agent to discover its session options."),
+        ).toBeTruthy();
+        expect(drafts.get(path)?.content).toContain("/unsaved/agy");
+      }
+      await user.click(screen.getByRole("button", { name: "Create" }));
+      await waitFor(() =>
+        expect(client.PUT).toHaveBeenCalledExactlyOnceWith(
+          "/api/configuration/sources/{relative_path}",
+          {
+            params: { path: { relative_path: copyPath } },
+            body: { content: copied.content },
+          },
+        ),
+      );
+    } finally {
+      ids.mockRestore();
+    }
+  },
+);
+
+it.each(["model", "project"] as const)(
+  "omits duplication for a saved %s",
+  async (kind) => {
+    const { user } = mountSavedAgent({ kind });
+    await user.click(
+      screen.getByRole("button", { name: "More configuration actions" }),
+    );
+    expect(screen.queryByRole("menuitem", { name: /Duplicate/ })).toBeNull();
+  },
+);
+
+it.each([{ writable: false }, { isNew: true }, { contentAvailable: false }])(
+  "omits duplication for an ineligible Agent source (%j)",
+  async (flags) => {
+    const { user } = mountSavedAgent({ kind: "agent", ...flags });
+    const menu = screen.queryByRole("button", {
+      name: "More configuration actions",
+    });
+    if (menu) await user.click(menu);
+    expect(screen.queryByRole("menuitem", { name: /Duplicate/ })).toBeNull();
+  },
+);
+
+it("shows and searches saved ACP profiles with the same name and preset", async () => {
+  const queries = new QueryClient({
+    defaultOptions: { queries: { staleTime: Infinity } },
+  });
+  const agents = [
+    {
+      agent_id: "acp-first",
+      name: "Antigravity",
+      kind: "acp_agent",
+      preset: "antigravity",
+      default_options: { model: "gemini-4-neon", thought_level: "high" },
+    },
+    {
+      agent_id: "acp-second",
+      name: "Antigravity",
+      kind: "acp_agent",
+      preset: "antigravity",
+      default_options: { model: "claude-sonnet" },
+    },
+  ];
+  queries.setQueryData(["selectors"], { agents });
+  queries.setQueryData(["sources"], {
+    sources: agents.map((agent) => ({
+      relative_path: `acp_agents/${agent.agent_id}.yaml`,
+      resource_kind: "acp_agent",
+      resource_ids: [agent.agent_id],
+      writable: true,
+      content_available: true,
+    })),
+  });
+  const user = userEvent.setup();
+  render(
+    <QueryClientProvider client={queries}>
+      <TransportContext value={{ client: {} } as Transport}>
+        <MemoryRouter>
+          <SourcesPage kinds={["agent", "acp_agent"]} title="Agents" />
+        </MemoryRouter>
+      </TransportContext>
+    </QueryClientProvider>,
+  );
+  expect(
+    screen.getByRole("link", { name: /Antigravity.*gemini-4-neon · high/ }),
+  ).toBeTruthy();
+  expect(
+    screen.getByRole("link", { name: /Antigravity.*claude-sonnet/ }),
+  ).toBeTruthy();
+  await user.type(
+    screen.getByRole("searchbox", { name: "Search agents" }),
+    "claude",
+  );
+  expect(screen.queryByRole("link", { name: /gemini-4-neon/ })).toBeNull();
+  expect(
+    screen.getByRole("link", { name: /Antigravity.*claude-sonnet/ }),
+  ).toBeTruthy();
 });

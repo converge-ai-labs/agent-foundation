@@ -291,7 +291,13 @@ export function SettingsChoices({
 }) {
   const [query, setQuery] = useState("");
   const filtered = options.filter((item) =>
-    [item.label, item.description, item.badge, ...(item.keywords ?? [])]
+    [
+      item.label,
+      item.metadata,
+      item.description,
+      item.badge,
+      ...(item.keywords ?? []),
+    ]
       .join(" ")
       .toLocaleLowerCase()
       .includes(query.trim().toLocaleLowerCase()),
@@ -312,7 +318,10 @@ export function SettingsChoices({
           variant="ghost"
           className={styles.choice}
           disabled={disabled || item.disabled}
-          title={item.description}
+          title={
+            [item.metadata, item.description].filter(Boolean).join(" · ") ||
+            undefined
+          }
           aria-pressed={value === item.value}
           onClick={() => onChange(item.value)}
         >
@@ -323,6 +332,9 @@ export function SettingsChoices({
                 <span>{item.label}</span>
                 {item.badge && <small>{item.badge}</small>}
               </span>
+              {item.metadata && (
+                <small className={styles.choiceMetadata}>{item.metadata}</small>
+              )}
               {item.description && <small>{item.description}</small>}
             </span>
           </span>

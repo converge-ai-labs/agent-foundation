@@ -37,7 +37,13 @@ from a13n_harness_ui.bot_models import BOT_THREAD_ID
 from a13n_harness_ui.composition import CompositionAcceptanceService, ResolvedAgentNode, ResolvedRunComposition
 from a13n_harness_ui.composition.models import creation_choice_line
 from a13n_harness_ui.configuration.discovery import ResourceKind, resource_page
-from a13n_harness_ui.configuration.models import ProjectDefaults, ProjectResource, ProjectRoot, ResourceId
+from a13n_harness_ui.configuration.models import (
+    ACP_PROFILE_OPTION_IDS,
+    ProjectDefaults,
+    ProjectResource,
+    ProjectRoot,
+    ResourceId,
+)
 from a13n_harness_ui.configuration_inspection import ThreadConfigurationInspection
 from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection
 from a13n_harness_ui.errors import ConfigurationError, HarnessUiError, ThreadError
@@ -891,6 +897,16 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
                                 if choice.kind == "acp_agent"
                                 else f"native; model: {choice.model_id or 'unbound'}"
                             )
+                            if choice.kind == "acp_agent" and choice.default_options:
+                                options = (
+                                    (key, choice.default_options[key])
+                                    for key in ACP_PROFILE_OPTION_IDS
+                                    if key in choice.default_options
+                                )
+                                detail += "; configured defaults: " + ", ".join(
+                                    f"{key}={str(value).lower() if isinstance(value, bool) else value}"
+                                    for key, value in options
+                                )
                         instructions += "\n" + creation_choice_line(
                             agent_id,
                             choice.name if choice else agent_id,
@@ -1451,7 +1467,7 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
         cursor: str | None = None,
         limit: int = Field(default=20, ge=1, le=100),
     ) -> dict[str, Any]:
-        """Discover configured root Agents and their task guidance, Model IDs and selected Capability IDs."""
+        """Discover root Agents and task guidance, with native Model and Capability IDs or configured ACP profile defaults."""
         self._require_context(ctx)
         allowed_agent_ids = self.composition.agent_creation.allowed_agents if self.composition is not None else None
         return await self._resources(

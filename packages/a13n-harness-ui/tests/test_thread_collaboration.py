@@ -666,6 +666,12 @@ async def test_create_thread_enforces_agent_creation_policy_and_filters_list_age
         "default_model": "model-secondary",
     }
     root.write_text(yaml.safe_dump(document))
+    acp_agents = tmp_path / "acp_agents"
+    acp_agents.mkdir()
+    (acp_agents / "empty.yaml").write_text(
+        'schema_version: "1"\nkind: acp_agent\nid: acp-empty\nname: Empty\npreset: antigravity\n'
+        'default_options: {model: "  ", custom: hidden}\n'
+    )
     async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
         app._root_runs._executor._agents = _CompletedReconstructor()
         source = await app.create_thread()
@@ -692,6 +698,9 @@ async def test_create_thread_enforces_agent_creation_policy_and_filters_list_age
         assert filtered["ok"] and [item["id"] for item in filtered["agents"]] == ["agent-worker"]
         source_cfg = await load_harness_ui_configuration(root)
         unfiltered_page = resource_page(source_cfg, kind="agents", query=None, cursor=None, limit=1)
+        assert "default_options" not in filtered["agents"][0]
+        assert unfiltered_page["agents"][0]["id"] == "acp-empty"
+        assert "default_options" not in unfiltered_page["agents"][0]
         with pytest.raises(ConfigurationError, match="cursor"):
             resource_page(
                 source_cfg,

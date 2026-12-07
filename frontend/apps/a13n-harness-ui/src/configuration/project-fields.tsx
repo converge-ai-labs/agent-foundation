@@ -14,6 +14,7 @@ import { readDocument, updateDocument } from "./documents";
 import { EnvironmentsEditor, type EnvironmentSelection } from "./environments";
 import { CopyableValue } from "./resource-editor-shell";
 import { ResourceChoice } from "./resource-choice";
+import { acpProfileSummary } from "./acp-profile-summary";
 import { useRootConfiguration } from "./root-configuration";
 import { ResourceMultiSelect, type InheritedSelection } from "./selection";
 
@@ -276,6 +277,7 @@ export function ProjectFields({
                 : root.loading || selectors.isPending
                   ? t("Loading defaults…")
                   : t("Defaults unavailable"),
+              metadata: acpProfileSummary(globalAgent),
             },
             ...(catalog?.agents ?? []).map((item) => {
               const brand =
@@ -288,6 +290,7 @@ export function ProjectFields({
               return {
                 value: item.agent_id,
                 label: item.name,
+                metadata: acpProfileSummary(item),
                 icon: brand ? (
                   <ModelIcon modelIdentity={brand} />
                 ) : model ? (

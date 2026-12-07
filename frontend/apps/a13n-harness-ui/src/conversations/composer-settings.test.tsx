@@ -907,3 +907,73 @@ it("refreshes draft skill preview with coordinator=true when enabling Coordinate
     ).toBeTruthy(),
   );
 });
+
+it("finds same-name ACP choices by configured defaults or ID, including the inherited choice", async () => {
+  const user = userEvent.setup();
+  const onAgentChange = vi.fn();
+  const profiles: Schema<"AgentSummary">[] = [
+    {
+      agent_id: "acp-first",
+      name: "Antigravity",
+      kind: "acp_agent",
+      preset: "antigravity",
+      source_path: "acp_agents/first.yaml",
+      default_options: { thought_level: "high", model: "gemini-4-neon" },
+    },
+    {
+      agent_id: "acp-second",
+      name: "Antigravity",
+      kind: "acp_agent",
+      preset: "antigravity",
+      source_path: "acp_agents/second.yaml",
+      default_options: { model: "claude-sonnet", mode: false },
+    },
+  ];
+  render(
+    <ThreadRunChoices
+      catalog={{
+        ...catalog,
+        agents: [
+          ...profiles,
+          ...Array.from({ length: 7 }, (_, index) => ({
+            ...catalog.agents[0],
+            agent_id: `writer-${index}`,
+          })),
+        ],
+      }}
+      agentId=""
+      defaultAgentId="acp-first"
+      disabled={false}
+      controls={{}}
+      onAgentChange={onAgentChange}
+      onModelChange={() => {}}
+      onControlsChange={() => {}}
+    />,
+  );
+  await user.click(
+    screen.getByRole("button", { name: "Agent & Model settings" }),
+  );
+  await user.click(screen.getByRole("button", { name: "Agent" }));
+  expect(
+    screen
+      .getByRole("button", {
+        name: /Antigravity.*Default.*gemini-4-neon · high.*acp-first/,
+      })
+      .getAttribute("aria-pressed"),
+  ).toBe("true");
+  const search = screen.getByRole("textbox", { name: "Search agents" });
+  await user.type(search, "acp-first");
+  expect(
+    screen.getAllByRole("button", { name: /Antigravity.*gemini-4-neon/ }),
+  ).toHaveLength(2);
+  expect(screen.queryByRole("button", { name: /claude-sonnet/ })).toBeNull();
+  await user.clear(search);
+  await user.type(search, "claude-sonnet");
+  expect(screen.queryByRole("button", { name: /gemini-4-neon/ })).toBeNull();
+  await user.click(
+    screen.getByRole("button", {
+      name: /Antigravity.*claude-sonnet · false.*acp-second/,
+    }),
+  );
+  expect(onAgentChange).toHaveBeenCalledExactlyOnceWith("acp-second");
+});

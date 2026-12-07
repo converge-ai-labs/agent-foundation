@@ -250,3 +250,19 @@ it.each([
     expect(yaml().default_options).toBeUndefined();
   },
 );
+
+it("shows copied values without offering live options or probing an unpublished Agent", () => {
+  const source =
+    header + "default_options: {model: gemini-4-neon, mode: false}\n";
+  editor(source, null);
+  expect(
+    screen.getByText("Save this Agent to discover its session options."),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Load options" })).toBeNull();
+  expect(yaml().default_options).toEqual({
+    model: "gemini-4-neon",
+    mode: false,
+  });
+  expect(get).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+});
