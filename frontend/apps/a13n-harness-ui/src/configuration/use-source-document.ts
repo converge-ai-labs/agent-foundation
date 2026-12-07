@@ -56,6 +56,9 @@ export function useSourceDocument(
     () => drafts.get(path) ?? null,
   );
   const [localNotice, setLocalNotice] = useState("");
+  const [localRejectedDigest, setLocalRejectedDigest] = useState<string | null>(
+    null,
+  );
   const sharedPublish = getSourcePublishState(drafts, path);
   const setNotice = (nextNotice: string) => {
     setLocalNotice(nextNotice);
@@ -168,10 +171,12 @@ export function useSourceDocument(
         setDraft(next);
       }
       setLocalNotice("Saved");
+      setLocalRejectedDigest(null);
       setSourcePublishState(drafts, path, {
         pending: false,
         error: null,
         notice: "Saved",
+        rejectedDigest: null,
       });
       const savingAcp = readDocument(submitted)?.get("kind") === "acp_agent";
       void queries.invalidateQueries({
@@ -186,12 +191,17 @@ export function useSourceDocument(
           replace: true,
         });
     },
-    onError: (error) => {
+    onError: (error, { expectedDigest }) => {
+      const conflictDigest = isSourceConflictError(error)
+        ? (expectedDigest ?? null)
+        : null;
       setLocalNotice("");
+      setLocalRejectedDigest(conflictDigest);
       setSourcePublishState(drafts, path, {
         pending: false,
         error,
         notice: "",
+        rejectedDigest: conflictDigest,
       });
       if (isSourceConflictError(error)) {
         void queries.invalidateQueries({
@@ -221,14 +231,28 @@ export function useSourceDocument(
   const saving = sharedPublish?.pending ?? save.isPending;
   const saveError = sharedPublish ? sharedPublish.error : save.error;
   const notice = sharedPublish ? sharedPublish.notice : localNotice;
+  const rejectedDigest = sharedPublish
+    ? sharedPublish.rejectedDigest
+    : localRejectedDigest;
   const pending = saving || validate.isPending || remove.isPending;
   const conflict = external || isSourceConflictError(saveError);
+  const latestDigest = source.data?.source_digest ?? null;
+  const overwriteDigest =
+    !isNew &&
+    conflict &&
+    !source.isFetching &&
+    latestDigest &&
+    latestDigest !== draft?.digest &&
+    latestDigest !== rejectedDigest
+      ? latestDigest
+      : null;
   const submit = (
     ready: boolean,
     checkFields: () => boolean,
     options?: { overwrite?: boolean },
   ) => {
     if (!canEdit || pending || !checkFields() || !ready) return;
+    if (options?.overwrite && !overwriteDigest) return;
     const current = drafts.get(path);
     if (!isDirty(current)) return;
     const content =
@@ -236,8 +260,11 @@ export function useSourceDocument(
         ? normalizeModelSourceForSave(current.content)
         : current.content;
     if (content !== current.content) update({ ...current, content });
-    const expectedDigest =
-      !isNew && !options?.overwrite && current.digest ? current.digest : null;
+    const expectedDigest = options?.overwrite
+      ? overwriteDigest
+      : !isNew && current.digest
+        ? current.digest
+        : null;
     setLocalNotice("");
     setSourcePublishState(drafts, path, {
       pending: true,
@@ -252,6 +279,7 @@ export function useSourceDocument(
     validate.reset();
     save.reset();
     setLocalNotice("");
+    setLocalRejectedDigest(null);
     clearSourcePublishState(drafts, path);
     if (isNew) {
       drafts.delete(path);
@@ -276,6 +304,7 @@ export function useSourceDocument(
     dirty,
     external,
     conflict,
+    overwriteDigest,
     notice,
     saving,
     saveError,

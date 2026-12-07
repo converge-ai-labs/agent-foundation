@@ -784,10 +784,54 @@ it("shows and searches saved ACP profiles with the same name and preset", async 
   ).toBeTruthy();
 });
 
-it("sends expected_source_digest on Save and recovers from a 409 conflict with Reload saved or explicit Overwrite", async () => {
+it("sends expected_source_digest on Save, binds Overwrite to each refreshed conflicting digest, and keeps the draft on a second 409", async () => {
   const { client, user } = mountSavedAgent({ kind: "agent" });
   const putCalls: Array<{ content: string; expected_source_digest?: string }> =
     [];
+  let releaseConflictRefresh!: () => void;
+  const rev2Refresh = new Promise<void>((resolve) => {
+    releaseConflictRefresh = resolve;
+  });
+  let serverDigest = "saved";
+  const originalGet = client.GET.getMockImplementation()!;
+  client.GET.mockImplementation(async (endpoint: string, options?: unknown) => {
+    if (
+      endpoint === "/api/configuration/sources/{relative_path}" &&
+      serverDigest === "rev-2"
+    ) {
+      await rev2Refresh;
+      return {
+        data: {
+          relative_path: "agents/agent-existing.yaml",
+          content:
+            'schema_version: "1"\nkind: agent\nid: agent-existing\nname: Saved externally\n',
+          resource_ids: ["agent-existing"],
+          source_digest: "rev-2",
+          writable: true,
+          content_available: true,
+          resource_kind: "agent",
+        },
+      };
+    }
+    if (
+      endpoint === "/api/configuration/sources/{relative_path}" &&
+      serverDigest === "rev-3"
+    ) {
+      return {
+        data: {
+          relative_path: "agents/agent-existing.yaml",
+          content:
+            'schema_version: "1"\nkind: agent\nid: agent-existing\nname: Saved third time\n',
+          resource_ids: ["agent-existing"],
+          source_digest: "rev-3",
+          writable: true,
+          content_available: true,
+          resource_kind: "agent",
+        },
+      };
+    }
+    return originalGet(endpoint, options as never);
+  });
   client.PUT.mockImplementationOnce(
     async (
       _endpoint: string,
@@ -796,8 +840,25 @@ it("sends expected_source_digest on Save and recovers from a 409 conflict with R
       },
     ) => {
       putCalls.push(options.body);
+      serverDigest = "rev-2";
       throw new ApiError(
         "This configuration source changed.",
+        409,
+        "configuration_source_conflict",
+      );
+    },
+  );
+  client.PUT.mockImplementationOnce(
+    async (
+      _endpoint: string,
+      options: {
+        body: { content: string; expected_source_digest?: string };
+      },
+    ) => {
+      putCalls.push(options.body);
+      serverDigest = "rev-3";
+      throw new ApiError(
+        "This configuration source changed again.",
         409,
         "configuration_source_conflict",
       );
@@ -820,20 +881,42 @@ it("sends expected_source_digest on Save and recovers from a 409 conflict with R
     };
   });
   await user.click(await screen.findByRole("tab", { name: "YAML" }));
+  const updatedYaml =
+    'schema_version: "1"\nkind: agent\nid: agent-existing\nname: Updated\n';
   fireEvent.change(screen.getByRole("textbox", { name: "YAML source" }), {
-    target: {
-      value:
-        'schema_version: "1"\nkind: agent\nid: agent-existing\nname: Updated\n',
-    },
+    target: { value: updatedYaml },
   });
   await user.click(screen.getByRole("button", { name: "Save" }));
   await screen.findByText(/This file changed elsewhere/);
   expect(putCalls).toHaveLength(1);
   expect(putCalls[0]!.expected_source_digest).toBe("saved");
   expect(screen.getByRole("button", { name: "Reload saved" })).toBeTruthy();
-  await user.click(screen.getByRole("button", { name: "Overwrite" }));
+
+  // Overwrite stays disabled until the post-conflict revision has been fetched.
+  const overwriteButton = screen.getByRole("button", {
+    name: "Overwrite",
+  }) as HTMLButtonElement;
+  expect(overwriteButton.disabled).toBe(true);
+  releaseConflictRefresh();
+  await waitFor(() => expect(overwriteButton.disabled).toBe(false));
+
+  // First Overwrite binds to rev-2; a second writer (rev-3) triggers another 409 and keeps the draft.
+  await user.click(overwriteButton);
   await waitFor(() => expect(putCalls).toHaveLength(2));
-  expect(putCalls[1]!.expected_source_digest).toBeUndefined();
+  expect(putCalls[1]!.expected_source_digest).toBe("rev-2");
+  expect(
+    (
+      screen.getByRole("textbox", {
+        name: "YAML source",
+      }) as HTMLTextAreaElement
+    ).value,
+  ).toBe(updatedYaml);
+  await waitFor(() => expect(overwriteButton.disabled).toBe(false));
+
+  // Second Overwrite binds to rev-3 and succeeds.
+  await user.click(overwriteButton);
+  await waitFor(() => expect(putCalls).toHaveLength(3));
+  expect(putCalls[2]!.expected_source_digest).toBe("rev-3");
 });
 
 it("highlights Agents for acp_agent sources and marks affected nav items for unsaved root drafts", async () => {

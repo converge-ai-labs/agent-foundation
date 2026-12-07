@@ -11,12 +11,14 @@ export type SourcePublishState = {
   pending: boolean;
   error: unknown;
   notice: string;
+  rejectedDigest: string | null;
 };
 
 const emptyPublishState: SourcePublishState = {
   pending: false,
   error: null,
   notice: "",
+  rejectedDigest: null,
 };
 
 export function isDraftDirty(
@@ -65,11 +67,16 @@ export class DraftStore extends Map<string, SourceDraft> {
       pending: patch.pending ?? prev.pending,
       error: "error" in patch ? patch.error : prev.error,
       notice: patch.notice ?? prev.notice,
+      rejectedDigest:
+        "rejectedDigest" in patch
+          ? (patch.rejectedDigest ?? null)
+          : prev.rejectedDigest,
     };
     if (
       next.pending === prev.pending &&
       next.error === prev.error &&
-      next.notice === prev.notice
+      next.notice === prev.notice &&
+      next.rejectedDigest === prev.rejectedDigest
     )
       return;
     this.publishStates.set(path, next);

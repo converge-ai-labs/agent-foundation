@@ -599,6 +599,7 @@ export function SourceDocument({
     canEdit,
     dirty,
     conflict,
+    overwriteDigest,
     notice,
     saving,
     saveError,
@@ -1054,7 +1055,7 @@ export function SourceDocument({
             {canEdit && localEdits && (
               <Button
                 variant="outline"
-                disabled={pending || !ready}
+                disabled={pending || !ready || !overwriteDigest}
                 onClick={() => saveDocument({ overwrite: true })}
               >
                 {t("Overwrite")}
