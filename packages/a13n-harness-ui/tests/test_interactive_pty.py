@@ -90,7 +90,7 @@ def _request(tmp_path: Path, **kwargs) -> CliRequest:
 async def test_setup_redraws_one_alternate_screen_and_only_launch_enters_chat(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(acp_sessions, "acp_presets", lambda: ())
+    monkeypatch.setattr(acp_sessions, "acp_presets", lambda **_: ())
     request = _request(tmp_path, no_update_check=True)
     with terminal() as (keys, output):
         async with running(run_terminal(request, directory=tmp_path)) as task:

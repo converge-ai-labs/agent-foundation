@@ -133,6 +133,22 @@ def test_native_launch_inherits_local_cli_environment(tmp_path: Path) -> None:
     }
 
 
+async def test_automatic_acp_probe_never_resolves_npx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    looked_up: list[str] = []
+
+    def which(command: str, *, path: str) -> str | None:
+        looked_up.append(command)
+        return str(tmp_path / "npx") if command == "npx" else None
+
+    monkeypatch.setattr("a13n_harness_ui.acp_sessions.shutil.which", which)
+    resource = AcpAgentResource(
+        schema_version="1", kind="acp_agent", id="acp-claude", name="Claude Code", preset="claude_code"
+    )
+    result = await acp_auth(resource, tmp_path, AcpAuthRequest(action="probe", installed_only=True), None)
+    assert result.state == "executable_missing"
+    assert looked_up == ["claude-agent-acp"]
+
+
 async def test_acp_auth_probe_and_browser_login(tmp_path: Path) -> None:
     resource = _resource().model_copy(update={"args": (str(_PEER), "auth")})
     changed = asyncio.Event()
@@ -283,6 +299,8 @@ class PreviewRuntime:
 
     async def open_session(self, setup: AcpSessionSetup) -> None:
         self.calls.append("session/new")
+        if self.config_options and "reject-reset" in self.flags:
+            raise RequestError.method_not_found("session/new")
         self.config_options = tuple(
             schema.SessionConfigOptionSelect(
                 type="select",
@@ -326,7 +344,7 @@ def scripted_preview(monkeypatch):
     pending_model = asyncio.Event()
 
     @asynccontextmanager
-    async def open_runtime(transport: LocalStdioTransport, *, client: AcpEnvironmentClient):
+    async def open_runtime(transport: LocalStdioTransport, *, client: AcpEnvironmentClient, **_):
         flags = set(transport.arguments[4:])
         runtime = PreviewRuntime(
             client, calls, flags, model_ready="wait-for-model" not in flags or pending_model.is_set()
@@ -400,6 +418,24 @@ async def test_acp_preview_reuses_connection_and_resets_dropped_or_partial_choic
         assert methods.count("initialize") == 1
         assert methods.count("session/new") == 4
         assert methods.count("session/close") == 3
+    finally:
+        await sessions.close()
+
+
+async def test_acp_preview_reconnects_if_peer_rejects_session_reset(tmp_path: Path, scripted_preview) -> None:
+    methods, _, _ = scripted_preview
+    resource = _preview_resource("close-session", "reject-reset")
+    sessions = AcpSessions()
+    cwd = str(tmp_path)
+    try:
+        base = await sessions.preview_options(resource, cwd)
+        await sessions.preview_options(
+            resource, cwd, AcpOptionPreviewChange(selection=_selection(base.scope, model="b"))
+        )
+        assert await sessions.preview_options(resource, cwd) == base
+        assert methods.count("initialize") == 2
+        assert methods.count("session/new") == 3
+        assert methods.count("session/close") == 1
     finally:
         await sessions.close()
 
@@ -1891,6 +1927,8 @@ def test_acp_presets_choose_discovered_executables(tmp_path: Path, monkeypatch: 
     for preset, binary in (("claude_code", "claude-agent-acp"), ("codex", "codex-acp")):
         adapter_package = f"@agentclientprotocol/{binary}"
         fallback_args = ("-y", adapter_package)
+        assert presets[preset].availability == "npx_fallback"
+        assert presets[preset].install_command == f"npm install -g {adapter_package}"
         assert presets[preset].detected_path is None
         assert presets[preset].executable == "npx"
         assert presets[preset].args == fallback_args
@@ -1908,12 +1946,18 @@ def test_acp_presets_choose_discovered_executables(tmp_path: Path, monkeypatch: 
 
         installed[binary] = str(Path(fake_bin) / f"{binary}{suffix}")
         detected = {item.id: item for item in acp_presets()}[preset]
+        assert detected.availability == "installed"
         assert (detected.executable, detected.args, detected.detected_path) == (binary, (), installed[binary])
         assert resolve_acp_argv(resource, path=fake_bin) == (binary,)
         del installed[binary]
 
     del installed["npx"]
-    assert all(item.detected_path is None for item in acp_presets() if item.id in {"codex", "claude_code"})
+    assert all(
+        item.availability == "missing" and item.detected_path is None
+        for item in acp_presets()
+        if item.id in {"codex", "claude_code"}
+    )
+    assert presets["custom"].availability is None
 
 
 async def test_acp_peer_updates_preserve_order_when_title_save_fails(
@@ -3286,3 +3330,57 @@ async def test_peer_child_and_notice_in_live_reconnect_saved_and_guest_projectio
         assert not any(
             value in visible for value in ("Child message", "Owner notice", "peer-child", "private-argument")
         )
+
+
+@pytest.mark.parametrize(
+    ("phase", "code"),
+    [("initialize", "acp_start_timeout"), ("session", "acp_session_setup_timeout"), ("close", None)],
+)
+async def test_acp_probe_separates_start_session_and_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str, code: str | None
+) -> None:
+    from contextlib import asynccontextmanager
+
+    from a13n_harness_ui import acp_auth as auth_module
+    from a13n_harness_ui import acp_sessions as sessions_module
+    from anyio import sleep_forever
+
+    _open = AcpSessionRuntime.open
+
+    @asynccontextmanager
+    async def open_runtime(*args, **kwargs):
+        if phase == "initialize":
+            await sleep_forever()
+        async with _open(*args, **kwargs) as runtime:
+            yield runtime
+
+    async def stall(*_args, **_kwargs):
+        await sleep_forever()
+
+    monkeypatch.setattr(AcpSessionRuntime, "open", staticmethod(open_runtime))
+    if phase == "initialize":
+        monkeypatch.setattr(sessions_module, "ACP_LOCAL_START_SECONDS", 0.01)
+    elif phase == "session":
+        monkeypatch.setattr(sessions_module, "ACP_SESSION_SETUP_SECONDS", 0.01)
+        monkeypatch.setattr(AcpSessionRuntime, "open_session", stall)
+    else:
+        monkeypatch.setattr(auth_module, "ACP_CLOSE_SECONDS", 0.01)
+        monkeypatch.setattr(AcpSessionRuntime, "close_session", stall)
+
+    async def probe():
+        resource = _resource().model_copy(update={"args": (str(_PEER), "auth")})
+        return await acp_auth(resource, tmp_path, AcpAuthRequest(action="probe"), None)
+
+    if code is None:
+        assert (await probe()).state == "ready"
+    else:
+        with pytest.raises(HarnessUiError) as failure:
+            await probe()
+        assert failure.value.code == code
+        sessions = AcpSessions()
+        try:
+            with pytest.raises(HarnessUiError) as preview:
+                await sessions.preview_options(_resource(), str(tmp_path))
+            assert preview.value.code == code
+        finally:
+            await sessions.close()

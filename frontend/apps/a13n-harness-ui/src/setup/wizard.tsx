@@ -30,6 +30,7 @@ import { envdDownloadLabel } from "../configuration/envd-download";
 import { ErrorNotice, TextField } from "../shell/ui";
 import { SettingsRow, SettingsSection } from "../shell/settings";
 import { acpPresetBrand, ModelIcon } from "../shell/model-identity";
+import { useAcpPresets } from "../configuration/acp-presets";
 import {
   connectionId,
   type ModelEditorDraft,
@@ -142,11 +143,12 @@ export function SetupWizard({
     queryFn: ({ signal }) =>
       result(client.GET("/api/models/choices", { signal })),
   });
-  const presetsQuery = useQuery({
-    queryKey: ["acp-presets"],
-    queryFn: ({ signal }) =>
-      result(client.GET("/api/acp-agents/presets", { signal })),
-  });
+  const [acpOpen, setAcpOpen] = useState(!!acp);
+  const [additionalAcpOpen, setAdditionalAcpOpen] = useState(false);
+  const findPresets =
+    (draft.step === 1 && draft.track === "subscription" && acpOpen) ||
+    (workspaceActive && (!!acp || additionalAcpOpen));
+  const presetsQuery = useAcpPresets(findPresets);
   const connections = connectionsQuery.data?.connections ?? [];
   const presets = presetsQuery.data ?? [];
   const detectedEnvKeys = status.detected_env_keys ?? [];
@@ -157,7 +159,6 @@ export function SetupWizard({
         connections.find((item) => item.account?.provider === provider)?.account
           ?.label ?? provider,
     );
-  const detectedClis = importablePresets(presets, status);
   const extraClis = importablePresets(
     presets,
     status,
@@ -614,22 +615,12 @@ export function SetupWizard({
                             : t("Connect to an API provider with a key.")}
                         </span>
                         {track === "subscription"
-                          ? (detectedAccounts.length > 0 ||
-                              detectedClis.length > 0) && (
+                          ? detectedAccounts.length > 0 && (
                               <span className={styles.detection}>
                                 {!!detectedAccounts.length && (
                                   <small>
                                     {t("Accounts found: {{names}}", {
                                       names: detectedAccounts.join(", "),
-                                    })}
-                                  </small>
-                                )}
-                                {!!detectedClis.length && (
-                                  <small>
-                                    {t("Local CLIs found: {{names}}", {
-                                      names: detectedClis
-                                        .map(({ name }) => name)
-                                        .join(", "),
                                     })}
                                   </small>
                                 )}
@@ -650,9 +641,7 @@ export function SetupWizard({
                 )}
                 {draft.step === 1 && draft.track && (
                   <>
-                    <ErrorNotice
-                      errors={[connectionsQuery.error, presetsQuery.error]}
-                    />
+                    <ErrorNotice error={connectionsQuery.error} />
                     {connectionsQuery.isPending ? (
                       <p role="status">{t("Loading model connections…")}</p>
                     ) : (
@@ -664,6 +653,10 @@ export function SetupWizard({
                         }
                         connections={connections}
                         presets={presets}
+                        acpOpen={acpOpen}
+                        onAcpOpen={() => setAcpOpen(!acpOpen)}
+                        presetsPending={acpOpen && presetsQuery.isPending}
+                        presetsError={acpOpen ? presetsQuery.error : undefined}
                         draft={draft.modelDraft}
                         recipe={selection.model ?? null}
                         candidate={acp}
@@ -807,7 +800,26 @@ export function SetupWizard({
                         ) : null}
                       </SettingsSection>
                     )}
-                    {!!extraClis.length && (
+                    {!acp && !additionalAcpOpen && (
+                      <Button
+                        variant="ghost"
+                        onClick={() => setAdditionalAcpOpen(true)}
+                      >
+                        {t("Look for installed CLI agents")}
+                      </Button>
+                    )}
+                    {additionalAcpOpen && !extraClis.length && (
+                      <>
+                        <ErrorNotice error={presetsQuery.error} />
+                        <p role="status">
+                          {presetsQuery.isPending
+                            ? t("Checking which CLIs are available…")
+                            : !presetsQuery.isError &&
+                              t("No additional installed CLI agents found.")}
+                        </p>
+                      </>
+                    )}
+                    {!!extraClis.length && (acp || additionalAcpOpen) && (
                       <SettingsSection
                         variant="grouped"
                         title={t("Also add detected local CLI agents")}

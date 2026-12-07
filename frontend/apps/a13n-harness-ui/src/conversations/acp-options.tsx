@@ -195,6 +195,32 @@ export function acpRunBlock({
           ? { label: t("Retry"), onClick: onRetryLoad }
           : undefined,
       };
+    if (
+      code === "acp_executable_missing" ||
+      code === "acp_start_timeout" ||
+      code === "acp_session_setup_timeout" ||
+      code === "acp_launch_failed"
+    )
+      return {
+        kind: "error",
+        message:
+          code === "acp_executable_missing"
+            ? t("The ACP executable was not found on the Host.")
+            : code === "acp_start_timeout"
+              ? t("The ACP Agent did not start in time.")
+              : code === "acp_session_setup_timeout"
+                ? t("The ACP Agent started but did not open a session in time.")
+                : t(
+                    "The ACP Agent could not start. Check its command on the Host.",
+                  ),
+        detail: errorMessage(error, t),
+        showWhenEmpty: true,
+        action: { label: t("Retry"), onClick: onRetryLoad },
+        secondaryAction:
+          acpAuthPath && code !== "acp_session_setup_timeout"
+            ? { label: t("Open Agent settings"), to: acpAuthPath }
+            : undefined,
+      };
     if (code === "acp_agent_missing")
       return {
         kind: "error",

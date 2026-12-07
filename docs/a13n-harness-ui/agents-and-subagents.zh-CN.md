@@ -53,20 +53,22 @@ a13n-harness-ui --agent agent-coder
 
 ## 添加外部 ACP Agent
 
-在 WebUI 的 **设置 → 智能体** 中添加 ACP Agent，并选择 Claude Code 或 Codex 预设。Harness UI 优先运行其宿主机 `PATH` 上的适配器，未安装适配器时通过 `npx` 启动对应的包。两个包都自带底层 CLI，无需单独安装 Claude Code 或 Codex。Claude Code 的 npm 适配器需要 Node.js 22 或更高版本。
+在 WebUI 设置向导中展开 **外部 CLI 智能体（ACP）**，选择 Antigravity、Claude Code、Codex 或其他预设。也可以从 **设置 → 智能体** 添加，或在终端运行 `a13n-harness-ui setup`。要使用 `agy acp`，请先在 Harness UI 主机上安装 [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli)。
+
+对于 Claude Code 和 Codex，Harness UI 优先使用主机 `PATH` 上已安装的适配器。看到 **可通过 npx 启动** 时，点击 **检查连接**。首次检查可能需要下载适配器，耗时几分钟。两个适配器都自带底层 CLI；Claude Code 适配器要求 Node.js 22 或更高版本。
 
 | 预设                                                                   | 在 Harness UI 宿主机上安装适配器                       | ACP 可执行文件     |
 | ---------------------------------------------------------------------- | ------------------------------------------------------ | ------------------ |
 | [Claude Code](https://github.com/agentclientprotocol/claude-agent-acp) | `npm install -g @agentclientprotocol/claude-agent-acp` | `claude-agent-acp` |
 | [Codex](https://github.com/agentclientprotocol/codex-acp)              | `npm install -g @agentclientprotocol/codex-acp`        | `codex-acp`        |
 
-如已安装 `@zed-industries` 旧版适配器，请替换为上表中的包。新旧版本的可执行文件同名，`PATH` 上的旧版本仍会优先于 `npx`。如果资源通过自定义命令启动旧包，可以更新该命令，或清除它以恢复预设发现。打开已保存的 Agent 检查连接，按需跟随提示登录。终端登录命令应在运行 Harness UI 的宿主机上执行；Windows 上请使用 PowerShell。如果适配器的终端登录需要额外的环境变量，请按适配器自己的指引登录。
+如已安装 `@zed-industries` 旧版适配器，请替换为上表中的包。新旧版本的可执行文件同名，`PATH` 上的旧版本仍会优先于 `npx`。如果资源通过自定义命令启动旧包，可以更新该命令，或清除它以恢复预设发现。按连接检查提示登录。检查或登录耗时过长时，可以点击 **取消**，再点击 **重新检查** 查看 CLI 当前的连接状态。终端登录命令应在运行 Harness UI 的宿主机上执行；Windows 上请使用 PowerShell。如果适配器的终端登录需要额外的环境变量，请按适配器自己的指引登录。
 
 新版 Claude Code 适配器遵循 Claude 自身的项目指令设置。如果项目同时有 `CLAUDE.md` 和 `AGENTS.md`，可在 `CLAUDE.md` 中添加 `@AGENTS.md`，让 Claude 同时读取两份指令。
 
 ## 设置外部 ACP Agent 的默认选项
 
-在 WebUI 的 **设置 → 智能体** 中打开已保存的 ACP Agent，等待连接检查完成。选项预览使用默认项目的工作目录，也可以使用该项目配置的凭证。在**默认选项**中，可以从 Agent 实时提供的选项中选择。切换模型后，思考级别等依赖该模型的选项会随之刷新。选择 **Agent 默认值**可清除对应设置，最后保存更改。
+在 WebUI 的 **设置 → 智能体** 中打开已保存的 ACP Agent，点击 **默认选项** 下的 **加载选项**。选项来自默认项目的工作目录；即使主机连接检查要求登录，项目也可以提供自己的凭据。切换模型会刷新思考级别等相关选项。选择 **Agent 默认值**可移除对应设置，然后保存。
 
 也可以直接编辑 `acp_agents/` 下资源文件中的 `default_options`。键和值都使用 Agent 提供的标识符，例如：
 

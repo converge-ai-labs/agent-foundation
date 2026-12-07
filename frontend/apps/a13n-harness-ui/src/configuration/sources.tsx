@@ -48,6 +48,7 @@ import { SharePanel } from "../sharing";
 import { SourceEditor } from "./editor";
 import { McpTools } from "./mcp-tools";
 import { AcpAuth, type AcpConnectionStatus } from "./acp-auth";
+import { useAcpPresets } from "./acp-presets";
 import { ResourceFields, type RootSettingsGroup } from "./fields";
 import { BrowserConfigurationFields } from "./browser-runtime";
 import {
@@ -663,7 +664,15 @@ export function SourceDocument({
     source.data?.resource_kind === "acp_agent"
       ? source.data.resource_ids[0]
       : undefined;
-  const acpRevision = source.data?.source_digest ?? "";
+  const acpRevision = JSON.stringify(
+    ["preset", "command", "args"].map((key) => savedDocument?.get(key, false)),
+  );
+  const acpPresets = useAcpPresets(!!acpAgentId);
+  const acpPreset = savedDocument?.get("command", false)
+    ? undefined
+    : acpPresets.data?.find(
+        (preset) => preset.id === savedDocument?.get("preset", false),
+      );
   const executableDirty =
     !!acpAgentId &&
     ["id", "preset", "command", "args"].some((key) => {
@@ -852,6 +861,7 @@ export function SourceDocument({
             key={acpKey}
             agentId={acpAgentId}
             revision={acpRevision}
+            preset={acpPreset}
             onStatus={onAcpStatus}
           />
         )}
@@ -896,11 +906,13 @@ export function SourceDocument({
               acpAgentId
                 ? {
                     agentId: acpAgentId,
-                    revision: acpRevision,
+                    revision: source.data?.source_digest ?? "",
                     content: source.data?.content ?? "",
                     executableDirty,
                     status:
-                      acpStatus?.key === acpKey ? acpStatus.status : "checking",
+                      acpStatus?.key === acpKey
+                        ? acpStatus.status
+                        : "unavailable",
                   }
                 : undefined
             }
@@ -957,6 +969,7 @@ export function SourceDocument({
             key={`${id}:${acpRevision}`}
             agentId={id}
             revision={acpRevision}
+            preset={acpPreset}
           />
         ))}
       {sourceInfo?.resource_kind === "mcp_server" &&

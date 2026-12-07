@@ -1005,7 +1005,14 @@ const detectedAcp = [
   { id: "claude_code", name: "Claude Code", detected_path: "/bin/claude" },
   { id: "gemini_cli", name: "Gemini CLI", detected_path: "/bin/gemini" },
   { id: "antigravity", name: "Antigravity", detected_path: "/bin/agy" },
-];
+].map((preset) => ({ ...preset, availability: "installed" }));
+
+async function openAcpChooser() {
+  fireEvent.click(
+    screen.getByText("External CLI agents (ACP)", { selector: "summary" }),
+  );
+  return screen.findByRole("button", { name: /Custom ACP/ });
+}
 
 it("keeps discovery inert and offers only non-redundant CLI imports for Codex", async () => {
   override = async (request) => {
@@ -1013,7 +1020,9 @@ it("keeps discovery inert and offers only non-redundant CLI imports for Codex", 
       return json(detectedAcp);
   };
   mount({ ...status, acp_presets: { "acp-claude-code": "claude_code" } });
-  await screen.findByText(/Local CLIs found:/);
+  expect(calls.some(({ path }) => path === "/api/acp-agents/presets")).toBe(
+    false,
+  );
   expect(
     calls.some(
       ({ path }) =>
@@ -1029,11 +1038,17 @@ it("keeps discovery inert and offers only non-redundant CLI imports for Codex", 
   fireEvent.click(more);
   fireEvent.click(screen.getByRole("button", { name: /Sign in with ChatGPT/ }));
   expect(screen.getByText(/choose the native Codex subscription/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: /Codex CLI \(ACP\)/ }));
+  await openAcpChooser();
+  fireEvent.click(
+    await screen.findByRole("button", { name: /Codex CLI \(ACP\)/ }),
+  );
   expect(screen.getByText(/choose the native Codex subscription/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: /Codex subscription/ }));
   await continueStep();
-  const gemini = screen.getByRole("switch", { name: "Gemini CLI" });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Look for installed CLI agents" }),
+  );
+  const gemini = await screen.findByRole("switch", { name: "Gemini CLI" });
   expect(screen.queryByRole("switch", { name: "Codex" })).toBeNull();
   expect(screen.queryByRole("switch", { name: "Claude Code" })).toBeNull();
   fireEvent.click(gemini);
@@ -1121,6 +1136,7 @@ it("signs into a detected ACP CLI before saving, then opens the published ACP ag
   };
   mount();
   await selectTrack("Subscription");
+  await openAcpChooser();
   fireEvent.click(
     await screen.findByRole("button", { name: /Antigravity.*Installed/ }),
   );
@@ -1140,7 +1156,7 @@ it("signs into a detected ACP CLI before saving, then opens the published ACP ag
     "fixture-private-callback",
   );
   fireEvent.click(screen.getByRole("button", { name: "Send response" }));
-  await screen.findByText("Ready · Signed in");
+  await screen.findByText("Ready");
   expect(calls.some(({ path }) => path === "/api/setup/apply")).toBe(false);
   await continueStep();
   expect(
@@ -1239,6 +1255,7 @@ it("preserves Sandbox when switching an ACP default choice back to a native engi
     environment_profile: "environment-sandbox",
   });
   await selectTrack("Subscription");
+  await openAcpChooser();
   fireEvent.click(
     await screen.findByRole("button", { name: /Antigravity.*Installed/ }),
   );
@@ -1280,13 +1297,12 @@ it("asks for an explicit first check of a custom ACP executable", async () => {
   };
   mount();
   await selectTrack("Subscription");
-  fireEvent.click(screen.getByText("More options", { selector: "summary" }));
-  fireEvent.click(screen.getByRole("button", { name: /Custom ACP/ }));
+  fireEvent.click(await openAcpChooser());
   fireEvent.change(screen.getByLabelText("Executable"), {
     target: { value: "fixture-acp" },
   });
   await screen.findByText("Check the executable before continuing.");
   expect(calls.some(({ path }) => path.endsWith("preset-auth"))).toBe(false);
   fireEvent.click(screen.getByRole("button", { name: "Check connection" }));
-  await screen.findByText("Ready · Signed in");
+  await screen.findByText("Ready");
 });
