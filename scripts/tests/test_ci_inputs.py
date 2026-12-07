@@ -23,7 +23,8 @@ def _failure_report_process(request: pytest.FixtureRequest, tmp_path_factory: py
     """Start the nested pytest failure-report subprocess immediately so it overlaps with earlier tests."""
     module_path = Path(__file__).resolve()
     needed = any(
-        Path(item.path).resolve() == module_path
+        isinstance(item, pytest.Function)
+        and Path(item.path).resolve() == module_path
         and item.originalname == "test_failure_report_contains_fixture_phase_and_captured_output"
         for item in request.session.items
     )
@@ -215,6 +216,7 @@ def test_routing_tests_do_not_select_product_ci_but_workflow_edits_do(workflow_n
             "test_envd_ci_workflow.py",
             "test_harness_ui_ci_workflow.py",
             "test_image_workflows.py",
+            "test_browser_image_workflows.py",
         ):
             assert not any(Path(f"scripts/tests/{test}").full_match(pattern) for pattern in patterns)
         assert any(Path(f".github/workflows/{workflow_name}").full_match(pattern) for pattern in patterns)
@@ -225,6 +227,7 @@ def test_tooling_suites_keep_one_ci_owner_and_release_manifest_inputs() -> None:
         "test_ci_inputs.py": "ci.yml",
         "test_envd_ci_workflow.py": "ci.yml",
         "test_image_workflows.py": "ci.yml",
+        "test_browser_image_workflows.py": "ci.yml",
         "test_harness_ui_ci_workflow.py": "ci.yml",
         "test_prepare_release_version.py": "ci-automation.yml",
     }
@@ -295,7 +298,7 @@ def test_examples_ci_selects_build_inputs_and_prepares_node(path: str, selected:
     assert steps.index(node) < steps.index(gate)
 
 
-def test_automation_selects_the_sandbox_and_impact_test_inputs() -> None:
+def test_automation_selects_its_test_inputs() -> None:
     workflow = _cached_yaml_load((WORKFLOWS / "ci-automation.yml").read_text())
     for event in ("pull_request", "push"):
         patterns = workflow[True][event]["paths"]
@@ -304,13 +307,15 @@ def test_automation_selects_the_sandbox_and_impact_test_inputs() -> None:
             "deploy/docker/images/sandbox/init-skills.sh",
             "scripts/sandbox_smoke.py",
             "scripts/tests/test_sandbox_init.py",
-            "scripts/tests/test_ci_inputs.py",
+            "e2e/service/deployed_kubernetes.py",
         ):
             assert any(Path(path).full_match(pattern) for pattern in patterns), path
         for path in (
+            "scripts/tests/test_ci_inputs.py",
             "scripts/tests/test_envd_ci_workflow.py",
             "scripts/tests/test_install_envd.py",
             "scripts/tests/test_image_workflows.py",
+            "scripts/tests/test_browser_image_workflows.py",
         ):
             assert not any(Path(path).full_match(pattern) for pattern in patterns), path
     steps = workflow["jobs"]["release-tooling"]["steps"]
@@ -602,7 +607,11 @@ def _ci_shell_results(
 
     tasks: list[tuple[str, str, dict, Path]] = []
     for idx, item in enumerate(request.session.items):
-        if Path(item.path).resolve() != module_path or item.originalname not in _PARALLEL_CI_SHELL_TESTS:
+        if (
+            not isinstance(item, pytest.Function)
+            or Path(item.path).resolve() != module_path
+            or item.originalname not in _PARALLEL_CI_SHELL_TESTS
+        ):
             continue
         callspec = getattr(item, "callspec", None)
         params = dict(callspec.params) if callspec is not None else {}
@@ -1039,8 +1048,11 @@ def test_service_e2e_owns_automated_scenarios(path: str, selected: bool) -> None
         ("deploy/docker/images/sandbox/Dockerfile", True),
         ("crates/a13n-envd/src/main.rs", True),
         ("packages/a13n-service/a13n_service/providers/environments/kubernetes/management.py", True),
+        ("packages/a13n-service/a13n_service/providers/environment/kubernetes.py", True),
+        ("packages/a13n-service/a13n_service/providers/environment/recipes/kubernetes.py", True),
         ("packages/a13n-harness/a13n_harness/providers/environment/kubernetes/runtime.py", True),
         ("packages/a13n-service/a13n_service/providers/browser/kubernetes.py", True),
+        ("packages/a13n-harness/a13n_harness/capabilities/browser/randr.py", True),
         ("deploy/docker/images/browser/Dockerfile", True),
         ("e2e/service/deployed_browser.py", True),
         ("scripts/tests/test_k8s_local.py", True),

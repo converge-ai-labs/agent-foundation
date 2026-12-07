@@ -9,6 +9,7 @@ on:
       - 'deploy/docker/images/browser/**'
       - 'packages/a13n-service/a13n_service/providers/browser/runtime.py'
       - 'packages/a13n-service/a13n_service/providers/environment/desktop_guest.py'
+      - 'packages/a13n-harness/a13n_harness/capabilities/browser/randr.py'
       - 'packages/a13n-service/tests/test_browser_selfhost_live.py'
       - 'LICENSE'
   schedule:
@@ -23,7 +24,7 @@ env:
   IMAGE: ghcr.io/converge-ai-labs/a13n-browser
 
 concurrency:
-  group: browser-image-${{ github.event_name == 'pull_request' && github.ref || 'publish' }}
+  group: browser-image-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -77,6 +78,9 @@ jobs:
       contents: read
       packages: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -84,14 +88,23 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Publish a manifest of the tested images
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          head="$(gh api "repos/${{ github.repository }}/commits/main" --jq .sha)"
-          if [ "$head" != "${{ github.sha }}" ]; then
-            echo "Skipping stale build; main is now $head"
-            exit 0
+          git fetch --no-tags --depth=1 origin refs/heads/main
+          # Match the push paths: unrelated main changes do not queue a replacement build.
+          if git diff --quiet "$GITHUB_SHA" FETCH_HEAD -- \
+            .github/workflows/browser-image.yml \
+            .dockerignore \
+            deploy/docker/images/browser \
+            packages/a13n-service/a13n_service/providers/browser/runtime.py \
+            packages/a13n-service/a13n_service/providers/environment/desktop_guest.py \
+            packages/a13n-harness/a13n_harness/capabilities/browser/randr.py \
+            packages/a13n-service/tests/test_browser_selfhost_live.py \
+            LICENSE; then
+            tag="build-${{ github.run_id }}-${{ github.run_attempt }}"
+            docker buildx imagetools create -t "$IMAGE:$tag" -t "$IMAGE:latest" \
+              "$IMAGE:$tag-amd64" "$IMAGE:$tag-arm64"
+          else
+            status=$?
+            if [ "$status" -ne 1 ]; then exit "$status"; fi
+            echo "Skipping stale build; browser image inputs changed on main"
           fi
-          tag="build-${{ github.run_id }}-${{ github.run_attempt }}"
-          docker buildx imagetools create -t "$IMAGE:$tag" -t "$IMAGE:latest" \
-            "$IMAGE:$tag-amd64" "$IMAGE:$tag-arm64"
