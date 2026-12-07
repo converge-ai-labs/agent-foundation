@@ -805,54 +805,75 @@ it("anchors at the downward selection end and preserves a retry past the first d
   expect(added.disabled).toBe(false);
 });
 
-it("jumps to a heading after loading, after switching from Text, and on repeat requests", async () => {
-  const path = "/code/readme.md";
-  const value = file(
-    "# Start\n\n## Target\n\n[Related](other.md)",
-    "one",
-    "/resolved/readme.md",
-  );
-  const queries = new QueryClient();
-  const buffers = new Map();
-  const GET = vi.fn(async () => ({ data: value }));
-  const open = vi.fn();
-  const scrolled: Element[] = [];
-  const descriptor = Object.getOwnPropertyDescriptor(
-    Element.prototype,
-    "scrollIntoView",
-  );
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value(this: Element) {
-      scrolled.push(this);
-    },
-  });
-  const view = () => (
-    <QueryClientProvider client={queries}>
-      <TransportContext value={{ client: { GET } } as unknown as Transport}>
-        <FileBuffers value={buffers}>
-          <FileView path={path} open={open} anchorJump={{ anchor: "target" }} />
-        </FileBuffers>
-      </TransportContext>
-    </QueryClientProvider>
-  );
-  try {
-    const rendered = render(view());
-    const target = await screen.findByRole("heading", { name: "Target" });
-    expect(scrolled).toEqual([target]);
-    expect(
-      screen.getByRole("link", { name: "Related" }).getAttribute("href"),
-    ).toContain("%2Fresolved%2Fother.md");
-    fireEvent.click(screen.getByRole("button", { name: "Text" }));
-    expect(screen.queryByRole("heading", { name: "Target" })).toBeNull();
-    rendered.rerender(view());
-    const reopened = screen.getByRole("heading", { name: "Target" });
-    expect(scrolled).toEqual([target, reopened]);
-    rendered.rerender(view());
-    expect(scrolled).toEqual([target, reopened, reopened]);
-  } finally {
-    if (descriptor)
-      Object.defineProperty(Element.prototype, "scrollIntoView", descriptor);
-    else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
-  }
-});
+it.each(["cold read", "stale buffer"])(
+  "jumps to a heading after loading (%s), after switching from Text, and on repeat requests",
+  async (initial) => {
+    const path = "/code/readme.md";
+    const value = file(
+      "# Start\n\n## Target\n\n[Related](other.md)",
+      "one",
+      "/resolved/readme.md",
+    );
+    const queries = new QueryClient();
+    const buffers = new Map<string, FileBuffer>();
+    if (initial === "stale buffer") {
+      buffers.set(path, new FileBuffer(file("# Old content", "old", path)));
+    }
+    let resolveRead!: (response: { data: typeof value }) => void;
+    const reply = new Promise<{ data: typeof value }>((resolve) => {
+      resolveRead = resolve;
+    });
+    const GET = vi.fn(() => reply);
+    const open = vi.fn();
+    const scrolled: Element[] = [];
+    const descriptor = Object.getOwnPropertyDescriptor(
+      Element.prototype,
+      "scrollIntoView",
+    );
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      value(this: Element) {
+        scrolled.push(this);
+      },
+    });
+    const view = () => (
+      <QueryClientProvider client={queries}>
+        <TransportContext value={{ client: { GET } } as unknown as Transport}>
+          <FileBuffers value={buffers}>
+            <FileView
+              path={path}
+              open={open}
+              anchorJump={{ anchor: "target" }}
+            />
+          </FileBuffers>
+        </TransportContext>
+      </QueryClientProvider>
+    );
+    try {
+      const rendered = render(view());
+      if (initial === "stale buffer") {
+        expect(
+          screen.getByRole("heading", { name: "Old content" }),
+        ).toBeTruthy();
+      }
+      expect(scrolled).toEqual([]);
+      resolveRead({ data: value });
+      const target = await screen.findByRole("heading", { name: "Target" });
+      expect(scrolled).toEqual([target]);
+      expect(
+        screen.getByRole("link", { name: "Related" }).getAttribute("href"),
+      ).toContain("%2Fresolved%2Fother.md");
+      fireEvent.click(screen.getByRole("button", { name: "Text" }));
+      expect(screen.queryByRole("heading", { name: "Target" })).toBeNull();
+      rendered.rerender(view());
+      const reopened = screen.getByRole("heading", { name: "Target" });
+      expect(scrolled).toEqual([target, reopened]);
+      rendered.rerender(view());
+      expect(scrolled).toEqual([target, reopened, reopened]);
+    } finally {
+      if (descriptor)
+        Object.defineProperty(Element.prototype, "scrollIntoView", descriptor);
+      else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    }
+  },
+);

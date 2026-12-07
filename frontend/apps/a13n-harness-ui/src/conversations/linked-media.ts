@@ -65,6 +65,9 @@ export function localFileLinks({
 export function linkedMediaPreviews({ currentHref }: { currentHref: string }) {
   return (tree: MediaNode) => {
     const seen = new Set<string>();
+    // Links may never resolve to media; reserve capacity for explicit images.
+    let linkCount = 0;
+    let imageCount = 0;
     const collect = (
       node: MediaNode,
       paths: Set<string>,
@@ -75,7 +78,8 @@ export function linkedMediaPreviews({ currentHref }: { currentHref: string }) {
         !["a", "img", "strong", "em", "del", "span"].includes(node.tagName)
       )
         return;
-      const href = node.properties?.[node.tagName === "img" ? "src" : "href"];
+      const isImage = node.tagName === "img";
+      const href = node.properties?.[isImage ? "src" : "href"];
       const path =
         typeof href === "string"
           ? linkedHostFile(href, currentHref)?.path
@@ -83,11 +87,13 @@ export function linkedMediaPreviews({ currentHref }: { currentHref: string }) {
       // Resolve MIME lazily near the viewport, including extensionless links.
       // Unknown files keep their original workbench link, not an inline embed.
       if (path) {
-        if (!seen.has(path) && seen.size < 8) {
+        if (!seen.has(path) && (isImage ? imageCount : linkCount) < 8) {
           seen.add(path);
           paths.add(path);
+          if (isImage) imageCount++;
+          else linkCount++;
         }
-        if (node.tagName === "img") {
+        if (isImage) {
           const name = String(
             node.properties?.alt || path.split(/[\\/]/).at(-1),
           );

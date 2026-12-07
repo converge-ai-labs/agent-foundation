@@ -20,13 +20,16 @@ export function markdownHeadings() {
         const base = headingText(node)
           .toLowerCase()
           .replace(/[^\p{L}\p{N}\p{M}\s_-]/gu, "")
+          .trim()
           .replace(/\s/g, "-");
-        let slug = base;
-        let suffix = nextSuffix.get(base) ?? 1;
-        while (used.has(slug)) slug = `${base}-${suffix++}`;
-        nextSuffix.set(base, suffix);
-        used.add(slug);
-        (node.properties ??= {}).dataHeadingSlug = slug;
+        if (/[^_-]/.test(base)) {
+          let slug = base;
+          let suffix = nextSuffix.get(base) ?? 1;
+          while (used.has(slug)) slug = `${base}-${suffix++}`;
+          nextSuffix.set(base, suffix);
+          used.add(slug);
+          (node.properties ??= {}).dataHeadingSlug = slug;
+        }
       }
       node.children?.forEach(visit);
     };
@@ -34,9 +37,15 @@ export function markdownHeadings() {
   };
 }
 
-export function scrollToMarkdownHeading(root: Element, anchor: string) {
+export function scrollToMarkdownHeading(
+  root: Element,
+  anchor: string,
+): boolean {
+  const target = anchor.toLowerCase();
   const heading = Array.from(root.querySelectorAll("[data-heading-slug]")).find(
-    (element) => element.getAttribute("data-heading-slug") === anchor,
+    (element) => element.getAttribute("data-heading-slug") === target,
   );
-  heading?.scrollIntoView?.({ block: "start" });
+  if (!heading?.scrollIntoView) return false;
+  heading.scrollIntoView({ block: "start" });
+  return true;
 }

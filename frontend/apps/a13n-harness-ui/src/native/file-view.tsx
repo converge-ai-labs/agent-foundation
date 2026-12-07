@@ -210,16 +210,6 @@ function FileContent({
     (svg ? "image" : !isText ? mediaKind(observed.media_type) : null);
   const mode =
     chosenMode ?? ((markdown || svg) && !lineJump ? "preview" : "text");
-  useLayoutEffect(() => {
-    if (!anchorJump) handledAnchor.current = undefined;
-    else if (markdown && anchorJump !== handledAnchor.current) {
-      if (mode !== "preview") setMode("preview");
-      else if (markdownPreview.current) {
-        scrollToMarkdownHeading(markdownPreview.current, anchorJump.anchor);
-        handledAnchor.current = anchorJump;
-      }
-    }
-  }, [anchorJump, markdown, mode]);
   const captureSource = observed && {
     file: { ...observed, entry: { ...observed.entry, path } },
   };
@@ -232,6 +222,21 @@ function FileContent({
       isText &&
       supportsLineRanges(observed.text ?? ""),
   });
+  useLayoutEffect(() => {
+    if (!anchorJump) handledAnchor.current = undefined;
+    else if (markdown && anchorJump !== handledAnchor.current) {
+      if (mode !== "preview") {
+        selection.dismiss();
+        setMode("preview");
+      } else if (
+        markdownPreview.current &&
+        scrollToMarkdownHeading(markdownPreview.current, anchorJump.anchor)
+      ) {
+        // A cached buffer may not have the target heading until the read completes.
+        handledAnchor.current = anchorJump;
+      }
+    }
+  }, [anchorJump, markdown, mode, observed?.text, selection.dismiss]);
   const download = async () => {
     if (!observed) return;
     setError(null);

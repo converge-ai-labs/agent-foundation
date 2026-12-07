@@ -607,10 +607,43 @@ it("rejects malformed relative inline links and reference definitions before Mar
     expect(screen.getByText(label)).toBeTruthy();
 });
 
-it("scopes duplicate Unicode heading slugs to the current Markdown and opens same-file line ranges", () => {
+it("reserves inline image previews after the relative link limit is reached", () => {
+  const links = Array.from({ length: 9 }, (_, i) => `[Doc ${i}](doc-${i}.md)`);
+  render(
+    <MessageText
+      basePath="/project/index.md"
+      text={[
+        ...links,
+        "![Diagram](diagram.png)",
+        "[Diagram source](diagram.png)",
+      ].join("\n\n")}
+    />,
+  );
+  expect(screen.getByLabelText("Preview /project/doc-7.md")).toBeTruthy();
+  expect(screen.queryByLabelText("Preview /project/doc-8.md")).toBeNull();
+  expect(screen.getByRole("link", { name: "Doc 8" })).toBeTruthy();
+  expect(screen.getAllByLabelText("Preview /project/diagram.png")).toHaveLength(
+    1,
+  );
+  expect(
+    screen.getByRole("link", { name: "Diagram" }).getAttribute("href"),
+  ).toContain("%2Fproject%2Fdiagram.png");
+});
+
+it("trims heading slugs and skips punctuation-only headings", () => {
+  const doc = "## ! Hello\n\n## !?\n\n## !?\n\n## ---";
+  render(<MessageText text={doc} />);
+  expect(
+    screen
+      .getAllByRole("heading")
+      .map((heading) => heading.getAttribute("data-heading-slug")),
+  ).toEqual(["hello", null, null, null]);
+});
+
+it("matches heading fragments case-insensitively within the current Markdown and opens same-file line ranges", () => {
   const open = vi.fn();
   const doc =
-    "## Hello, *世界*!\n\n### Hello, 世界!\n\n[Heading](#hello-%E4%B8%96%E7%95%8C-1) [Lines](#l10-L20)";
+    "## Hello, *世界*!\n\n### Hello, 世界!\n\n[Heading](#HELLO-%E4%B8%96%E7%95%8C-1) [Lines](#l10-L20)";
   const view = render(
     <OpenHostFile value={open}>
       <MessageText text={doc} />
