@@ -11,6 +11,8 @@ export const isStandalone = () =>
   (globalThis.navigator as (Navigator & { standalone?: boolean }) | undefined)
     ?.standalone === true;
 
+export const reloadDocument = () => window.location.reload();
+
 const visible = () => globalThis.document?.visibilityState !== "hidden";
 const online = () => globalThis.navigator?.onLine !== false;
 

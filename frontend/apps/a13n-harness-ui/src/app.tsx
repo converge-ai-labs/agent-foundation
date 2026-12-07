@@ -23,7 +23,7 @@ import {
 import { GuestApp } from "./guest-app";
 import { DebugProvider } from "./shell/debug";
 import { getConfirmCloseInAppWindow } from "./shell/exit-confirmation";
-import { isStandalone } from "./page-lifecycle";
+import { isStandalone, reloadDocument } from "./page-lifecycle";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Button, Logo } from "a13n-ui";
 import {
@@ -281,7 +281,7 @@ function OwnerApp() {
       if (appModuleLoaded.current) {
         reloadingForLogout.current = true;
         try {
-          window.location.reload();
+          reloadDocument();
         } finally {
           reloadingForLogout.current = false;
         }

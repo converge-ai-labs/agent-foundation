@@ -19,6 +19,8 @@ import type { AppContribution } from "./app-plugins/contract";
 import { NewDraftStore } from "./conversations/new-draft";
 import { FileBuffer, FileBuffers } from "./native/buffer";
 import { ThreadDraft } from "./conversations/draft";
+import { ComposerDrafts } from "./conversations/composer";
+import * as pageLifecycle from "./page-lifecycle";
 import { i18n } from "./i18n";
 import { Realtime } from "./transport/realtime";
 import * as push from "./shell/push";
@@ -1300,6 +1302,55 @@ it("allows another login and logout if unsaved files keep the App document open"
   await logout();
   expect(revocations).toEqual(["Bearer first-key", "Bearer second-key"]);
 });
+
+it.each([false, true])(
+  "standalone logout reload only requests confirmation for data loss (unsaved draft: %s)",
+  async (unsavedDraft) => {
+    vi.spyOn(pageLifecycle, "isStandalone").mockReturnValue(true);
+    const unloadPrevented = () => {
+      const event = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    const reload = vi
+      .spyOn(pageLifecycle, "reloadDocument")
+      .mockImplementation(() => expect(unloadPrevented()).toBe(unsavedDraft));
+
+    function PluginHome() {
+      const composers = useContext(ComposerDrafts);
+      useEffect(() => {
+        if (!unsavedDraft) return;
+        const draft = new ThreadDraft();
+        draft.doc.getText("text").insert(0, "Keep this unsent message");
+        composers.set("thread-unsent", draft);
+      }, [composers]);
+      return <p>Plugin home loaded</p>;
+    }
+    appLoaders.module.mockResolvedValue({ default: { home: PluginHome } });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (request: Request) => {
+        const path = new URL(request.url).pathname;
+        if (!request.headers.get("Authorization")) return json({}, 401);
+        if (path === "/api/app-plugins/") return json(appInventory());
+        return fixture(request);
+      }),
+    );
+    localStorage.setItem("a13n-harness-ui.api-key", "first-key");
+    render(<BrowserApp />);
+    await screen.findByText("Plugin home loaded");
+    expect(unloadPrevented()).toBe(true);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Workspace menu" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Log out" }),
+    );
+    await screen.findByRole("heading", { name: "Log in to Harness UI" });
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(unloadPrevented()).toBe(unsavedDraft);
+  },
+);
 
 it("keeps logout cleanup authenticated and warns when background delivery cannot be disabled", async () => {
   localStorage.setItem("a13n-harness-ui.api-key", "remembered");
