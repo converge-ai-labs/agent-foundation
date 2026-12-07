@@ -1,9 +1,11 @@
 """Native Seatbelt integration: python3 sandbox_macos.py /path/to/a13n-envd.
 
-No root, external network, Homebrew runtime, or browser is required.
+The default suite is offline. Use --https-smoke for the native DNS/TLS probe.
+No root, Homebrew runtime, or browser is required.
 """
 
 import argparse
+import base64
 import json
 import os
 import shlex
@@ -111,9 +113,14 @@ def verify_sandbox(binary, mode):
                 ("-r", openssl_config, openssl_config.is_file()),
                 ("-r", ca_bundle, ca_bundle.is_file()),
             ]:
-                if exists:
-                    quoted_path = shlex.quote(str(path))
-                    device.success(f"test {negate}{flag} {quoted_path} && test ! -w {quoted_path}")
+                if not exists:
+                    print(f"SKIP restricted+{mode}: host resource unavailable: {path}")
+                    continue
+                quoted_path = shlex.quote(str(path))
+                device.success(f"test {negate}{flag} {quoted_path}")
+                # A failed write-access check only exercises Seatbelt if the host allows it.
+                if os.access(path, os.W_OK):
+                    device.success(f"test ! -w {quoted_path}")
             device.success("test ! -r /private/etc/passwd")
             device.close()
             discovery = {
@@ -144,6 +151,67 @@ def verify_sandbox(binary, mode):
             listener.close()
             device.shutdown()
     print(f"PASS restricted+{mode}: boundary, files, grants, network, discovery, reopen, replacement")
+
+
+def verify_https(binary):
+    # Use the project's public endpoint without a proxy, custom resolver, or TLS override.
+    url = "https://a13n.dev/"
+    curl = [
+        "/usr/bin/curl",
+        "-q",
+        "--noproxy",
+        "*",
+        "--connect-timeout",
+        "5",
+        "--max-time",
+        "15",
+        "--head",
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--output",
+        "/dev/null",
+        "--write-out",
+        "%{http_code}",
+        url,
+    ]
+    if not os.access(curl[0], os.X_OK):
+        print(f"SKIP restricted+inherit HTTPS: system curl unavailable: {curl[0]}")
+        return
+    host = subprocess.run(curl, env={}, capture_output=True, text=True, check=False)
+    if host.returncode or host.stdout != "200":
+        print(
+            f"SKIP restricted+inherit HTTPS: host probe to {url} failed "
+            f"(exit {host.returncode}, HTTP {host.stdout}): {host.stderr.strip()}"
+        )
+        return
+
+    with tempfile.TemporaryDirectory(prefix="a13n-seatbelt-https-") as temporary:
+        root = Path(temporary).resolve()
+        device = Device(
+            binary,
+            root,
+            egress="inherit",
+            execution={},
+            sandbox={
+                "mode": "restricted",
+                "grants": [{"path": str(root / "workspace"), "access": "read_write"}],
+            },
+        )
+        try:
+            device.open()
+            boundary = device.call("environment.describe", {"context": context("https")})["descriptor"]["boundary"]
+            assert boundary["backend"] == "macos_seatbelt" and boundary["egress"] == "inherit", boundary
+            result = device.shell(shlex.join(curl))
+            stdout, stderr = (
+                base64.b64decode(result["output"][stream]["preview"]["data"] + "===").decode()
+                for stream in ("stdout", "stderr")
+            )
+            assert (result["status"]["exit_code"], stdout) == (0, "200"), (result["status"], stdout, stderr)
+            device.close()
+        finally:
+            device.shutdown()
+    print(f"PASS restricted+inherit HTTPS: system DNS and verified TLS to {url}")
 
 
 def verify_cleanup(binary, failure):
@@ -215,8 +283,12 @@ def main():
 
     parser = argparse.ArgumentParser()
     parser.add_argument("binary")
+    parser.add_argument("--https-smoke", action="store_true", help="run only the online DNS/TLS probe")
     args = parser.parse_args()
     binary = str(Path(args.binary).resolve())
+    if args.https_smoke:
+        verify_https(binary)
+        return
     tasks = [
         (verify_sandbox, binary, "inherit"),
         (verify_sandbox, binary, "deny"),
