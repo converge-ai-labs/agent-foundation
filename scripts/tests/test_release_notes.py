@@ -1195,6 +1195,9 @@ def test_release_cli_reads_metadata_before_rendering_and_dry_run_never_publishes
         "GITHUB_REPOSITORY": "owner/repo",
         "GITHUB_REF_NAME": "release/a13n-logging-v0.1.1",
     }
+    # The CLI mentions the tag pusher from these; a CI runner's own values must not reach the rendered notes.
+    environment.pop("GITHUB_ACTOR", None)
+    environment.pop("GITHUB_TRIGGERING_ACTOR", None)
     args = ["a13n-logging", "0.1.1", "Logging"]
     if dry_run:
         args.append("--dry-run")
