@@ -107,3 +107,42 @@
 .statusDot[data-away] {
   background: var(--a13n-secondary);
 }
+.headerRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.profileLink {
+  font-size: var(--a13n-text-body);
+  color: var(--a13n-secondary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  flex-shrink: 0;
+}
+.profileLink:hover {
+  color: var(--a13n-text);
+}
+.groups {
+  display: grid;
+  gap: 16px;
+}
+.group {
+  display: grid;
+  gap: 8px;
+}
+.groupLabel {
+  margin: 0;
+  font-size: var(--a13n-text-body);
+  font-weight: 500;
+  color: var(--a13n-secondary);
+}
+.personItem > :last-child:not(.identity) {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+}
+.empty {
+  margin: 0;
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-body);
+}

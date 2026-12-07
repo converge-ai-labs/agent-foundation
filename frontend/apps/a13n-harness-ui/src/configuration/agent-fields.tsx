@@ -280,7 +280,10 @@ export function AgentFields({
                           {t(
                             "This model is outside the allowed list. This subagent can run only when the chat uses that model.",
                           )}{" "}
-                          <Link className="underline" to="/settings/agents">
+                          <Link
+                            className="underline"
+                            to="/settings/agents?tab=policies"
+                          >
                             {t("Manage allowed models")}
                           </Link>
                         </span>
@@ -354,7 +357,7 @@ export function AgentFields({
             <small>
               {t("Appended when this Agent runs as a root.")}{" "}
               <Link
-                to="/settings/agents"
+                to="/settings/agents?tab=policies"
                 className="underline underline-offset-2"
               >
                 {t("Manage instance roles")}

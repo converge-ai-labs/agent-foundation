@@ -2,7 +2,12 @@
 import { afterEach, expect, it } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { ParticipantAvatars, threadParticipants } from "./participant-avatars";
+import { MemoryRouter } from "react-router";
+import {
+  ParticipantAvatars,
+  WorkspacePeopleMenu,
+  threadParticipants,
+} from "./participant-avatars";
 import type { Schema } from "../transport/client";
 
 afterEach(cleanup);
@@ -89,4 +94,53 @@ it("changes language without closing the presence popover or translating partici
     cleanup();
     await i18n.changeLanguage("en");
   }
+});
+
+it("keeps WorkspacePeopleMenu accessible when alone, places own participant in Here, and closes on navigation", async () => {
+  const frame: Schema<"PresenceFrame"> = {
+    participant_id: "me",
+    closed: false,
+    // Backend omits the current participant's own ID from same_page_participant_ids.
+    same_page_participant_ids: [],
+    participants: [
+      participant("me", {
+        display_name: "Alice",
+        focus: {
+          root_thread_id: null,
+          target: { kind: "workbench", section: "settings" },
+        },
+      }),
+      participant("other", {
+        display_name: "Bob",
+        color: "#059669",
+        focus: {
+          root_thread_id: "thread-1",
+          target: { kind: "conversation", thread_id: "thread-1" },
+        },
+      }),
+    ],
+  };
+
+  render(
+    <MemoryRouter>
+      <WorkspacePeopleMenu presence={frame} presenceState="Live" />
+    </MemoryRouter>,
+  );
+
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "People" }));
+  expect(await screen.findByText("Live")).toBeTruthy();
+  const hereHeading = screen.getByText("Here");
+  const elsewhereHeading = screen.getByText("Elsewhere");
+  expect(hereHeading.parentElement?.textContent).toContain("Alice");
+  expect(hereHeading.parentElement?.textContent).toContain("(you)");
+  expect(elsewhereHeading.parentElement?.textContent).toContain("Bob");
+  expect(elsewhereHeading.parentElement?.textContent).not.toContain("Alice");
+  const editProfile = screen.getByRole("link", { name: "Edit profile" });
+  expect(editProfile.getAttribute("href")).toBe("/settings#profile");
+  expect(
+    screen.getByRole("link", { name: "Open page" }).getAttribute("href"),
+  ).toBe("/threads/thread-1");
+  await user.click(editProfile);
+  expect(screen.queryByRole("link", { name: "Edit profile" })).toBeNull();
 });

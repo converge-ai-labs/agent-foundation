@@ -1,3 +1,4 @@
+import { settingsRouteTitles } from "../configuration/routes";
 import {
   OpenSideQuestion,
   SidePane,
@@ -144,21 +145,7 @@ const PAGE_TITLES: Record<string, string> = {
   "/archived": "Archived chats",
   "/setup": "Set up Harness",
   "/projects": "Projects",
-  "/settings": "Preferences",
-  "/settings/bot": "Bot",
-  "/settings/chats": "Chats",
-  "/settings/people": "People & profile",
-  "/settings/memory": "Memory",
-  "/settings/diagnostics": "Diagnostics",
-  "/settings/appearance": "Appearance",
-  "/settings/apps": "App Plugins",
-  "/settings/agents": "Agents",
-  "/settings/models": "Models",
-  "/settings/environments": "Environments",
-  "/settings/accounts": "Accounts & API keys",
-  "/settings/connections": "Connections",
-  "/settings/resources": "Configuration files",
-  "/settings/source": "Edit configuration",
+  ...settingsRouteTitles,
 };
 
 export function NativeWorkspace({

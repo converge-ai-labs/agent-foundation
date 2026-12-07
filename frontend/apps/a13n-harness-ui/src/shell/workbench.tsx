@@ -29,7 +29,6 @@ import {
 import {
   Button,
   Logo,
-  Input,
   Sheet,
   SheetPopup,
   SheetTitle,
@@ -60,12 +59,15 @@ import { SourcesPage, SourcePage } from "../configuration/sources";
 import {
   SettingsLayout,
   PreferencesPage,
+  DefaultsPage,
+  ChatsPage,
   WorkspaceSettingsPage,
   MemorySettings,
   DiagnosticsPage,
   ConnectionsPage,
   AgentsPage,
   EnvironmentsPage,
+  profileColors,
 } from "../configuration/settings";
 import { SettingsNavigation } from "../configuration/settings-navigation";
 import {
@@ -75,15 +77,10 @@ import {
 } from "../configuration/update-notices";
 import noticeStyles from "../configuration/update-notices.module.css";
 import { ProjectsPage, ProjectPage } from "../configuration/projects";
-import { ErrorNotice, PageHeader } from "./ui";
-import {
-  SettingsChoice as ChoiceField,
-  SettingsRow,
-  SettingsSection,
-} from "./settings";
+import { ErrorNotice } from "./ui";
 import { useLiveWorkbench, type Profile } from "./presence";
 import { SharedPointers } from "./shared-pointers";
-import { ParticipantAvatars, ParticipantAvatar } from "./participant-avatars";
+import { WorkspacePeopleMenu } from "./participant-avatars";
 import styles from "./workbench.module.css";
 import { ArchivedPage } from "../conversations/archived";
 import { ConversationNavigation } from "../conversations/navigation";
@@ -106,28 +103,10 @@ import { LiveThreadsProvider } from "../conversations/live-threads";
 import { UnsentProvider } from "../conversations/unsent";
 
 import { useDebug } from "./debug";
-import { pageLink } from "./page-links";
 import { readPreference, writePreference } from "./preferences";
 import { WorkbenchSidebar } from "./sidebar";
 import { useSwipeDismiss } from "./swipe-dismiss";
 import { ConnectionNotice, useConnectivity } from "./connection";
-
-const profileColors = [
-  { value: "#64748b", label: "Slate" },
-  { value: "#2563eb", label: "Blue" },
-  { value: "#7c3aed", label: "Purple" },
-  { value: "#059669", label: "Green" },
-  { value: "#d97706", label: "Amber" },
-].map((color) => ({
-  ...color,
-  icon: (
-    <span
-      aria-hidden="true"
-      className={styles.colorSwatch}
-      style={{ backgroundColor: color.value }}
-    />
-  ),
-}));
 
 export function Workbench(props: {
   status: Schema<"ListenerStatus">;
@@ -184,7 +163,6 @@ function WorkbenchContent({
     null,
   );
   const sources = useSources();
-  const [displayName, setDisplayName] = useState(profile.display_name);
   const [menu, setMenu] = useState(false);
   const swipeMenuClosed = useSwipeDismiss(() => setMenu(false));
   const mobileMenuButton = useRef<HTMLButtonElement>(null);
@@ -474,7 +452,7 @@ function WorkbenchContent({
                     <Button
                       variant="ghost"
                       size="sm"
-                      render={<Link to="/settings" />}
+                      render={<Link to="/settings/diagnostics" />}
                     >
                       {t("Settings")}
                     </Button>
@@ -492,19 +470,13 @@ function WorkbenchContent({
                     <VoiceIndicator />
                     <AppHeaderActions />
                     <AppAttentionLink />
-                    <ParticipantAvatars
-                      participants={(live.presence?.participants ?? []).filter(
-                        (participant) =>
-                          !live.presence?.closed &&
-                          participant.participant_id !==
-                            live.presence?.participant_id &&
-                          live.presence?.same_page_participant_ids?.includes(
-                            participant.participant_id,
-                          ),
-                      )}
-                      ownId={live.presence?.participant_id}
-                      threadTitle={t("this page")}
-                    />
+                    {status.features?.page_presence && (
+                      <WorkspacePeopleMenu
+                        presence={live.presence}
+                        presenceState={live.presenceState}
+                        sources={sources.data?.sources}
+                      />
+                    )}
                     {debug.enabled && (
                       <button
                         type="button"
@@ -635,162 +607,61 @@ function WorkbenchContent({
                         ) : location.hash === "#bot" ? (
                           <Navigate to="/settings/bot" replace />
                         ) : location.hash === "#live" ? (
-                          <Navigate to="/settings/chats#live" replace />
+                          <Navigate to="/settings/voice" replace />
+                        ) : location.hash === "#notifications" ? (
+                          <Navigate to="/settings/notifications" replace />
                         ) : (
-                          <PreferencesPage />
+                          <PreferencesPage
+                            profile={profile}
+                            onUpdateProfile={updateProfile}
+                            presenceState={live.presenceState}
+                          />
                         )
                       }
                     />
                     <Route
                       path="/settings/appearance"
-                      element={<Navigate to="/settings#appearance" replace />}
+                      element={
+                        <PreferencesPage
+                          initialTab="appearance"
+                          profile={profile}
+                          onUpdateProfile={updateProfile}
+                          presenceState={live.presenceState}
+                        />
+                      }
                     />
                     <Route
                       path="/settings/notifications"
                       element={
-                        <Navigate to="/settings#notifications" replace />
+                        <PreferencesPage
+                          initialTab="notifications"
+                          profile={profile}
+                          onUpdateProfile={updateProfile}
+                          presenceState={live.presenceState}
+                        />
                       }
                     />
                     <Route
                       path="/settings/people"
-                      element={
-                        <>
-                          <PageHeader title={t("People & profile")} />{" "}
-                          <div className={styles.stack}>
-                            <SettingsSection title={t("Your profile")}>
-                              <form
-                                className={styles.profileForm}
-                                onSubmit={(event) => {
-                                  event.preventDefault();
-                                  if (
-                                    !displayName.trim() ||
-                                    Array.from(displayName.trim()).length > 80
-                                  )
-                                    return;
-                                  updateProfile({
-                                    ...profile,
-                                    display_name: displayName.trim(),
-                                  });
-                                }}
-                              >
-                                <SettingsRow
-                                  label={t("Name")}
-                                  controlId="workspace-display-name"
-                                >
-                                  <div className={styles.profileNameControl}>
-                                    <Input
-                                      aria-label={t("Your display name")}
-                                      id="workspace-display-name"
-                                      value={displayName}
-                                      onChange={(event) =>
-                                        setDisplayName(event.target.value)
-                                      }
-                                    />
-                                    <Button
-                                      aria-label={t("Save name")}
-                                      type="submit"
-                                      variant="outline"
-                                      disabled={
-                                        !displayName.trim() ||
-                                        Array.from(displayName.trim()).length >
-                                          80
-                                      }
-                                    >
-                                      {t("Save")}
-                                    </Button>
-                                  </div>
-                                </SettingsRow>
-                              </form>
-                              <ChoiceField
-                                label={t("Color")}
-                                value={profile.color}
-                                onValueChange={(color) =>
-                                  updateProfile({ ...profile, color })
-                                }
-                                options={profileColors.map((color) => ({
-                                  ...color,
-                                  label: t(color.label),
-                                }))}
-                              />
-                              <SettingsRow label={t("Presence")}>
-                                <span>{t(live.presenceState)}</span>
-                              </SettingsRow>
-                            </SettingsSection>
-                            <SettingsSection title={t("People")}>
-                              {live.presence?.participants.map(
-                                (participant) => {
-                                  const own =
-                                    participant.participant_id ===
-                                    live.presence?.participant_id;
-                                  const samePage =
-                                    live.presence?.same_page_participant_ids?.includes(
-                                      participant.participant_id,
-                                    );
-                                  const href =
-                                    participant.focus &&
-                                    participant.availability === "available"
-                                      ? pageLink(
-                                          participant.focus,
-                                          sources.data?.sources,
-                                        )
-                                      : undefined;
-                                  return (
-                                    <div
-                                      className={styles.personRow}
-                                      key={participant.participant_id}
-                                    >
-                                      <ParticipantAvatar
-                                        participant={participant}
-                                      />
-                                      <div className={styles.personInfo}>
-                                        <strong>
-                                          {participant.display_name ||
-                                            t("Anonymous")}
-                                          {own && (
-                                            <span className={styles.personYou}>
-                                              {" "}
-                                              - {t("You")}
-                                            </span>
-                                          )}
-                                        </strong>
-                                        <span>
-                                          {t(
-                                            participant.foreground
-                                              ? "Active"
-                                              : "Away",
-                                          )}
-                                          {samePage
-                                            ? ` - ${t("This page")}`
-                                            : ""}
-                                        </span>
-                                        {participant.unavailable_reason && (
-                                          <span>
-                                            {participant.unavailable_reason}
-                                          </span>
-                                        )}
-                                      </div>
-                                      {href && !own && !samePage && (
-                                        <Button
-                                          variant="ghost"
-                                          size="sm"
-                                          aria-label={t("Open page")}
-                                          render={<Link to={href} />}
-                                        >
-                                          {t("Open")}
-                                        </Button>
-                                      )}
-                                    </div>
-                                  );
-                                },
-                              )}
-                            </SettingsSection>
-                          </div>
-                        </>
-                      }
+                      element={<Navigate to="/settings#profile" replace />}
+                    />
+                    <Route
+                      path="/settings/defaults"
+                      element={<DefaultsPage />}
                     />
                     <Route
                       path="/settings/chats"
-                      element={<WorkspaceSettingsPage group="chats" />}
+                      element={
+                        location.hash === "#live" ? (
+                          <Navigate to="/settings/voice" replace />
+                        ) : (
+                          <ChatsPage />
+                        )
+                      }
+                    />
+                    <Route
+                      path="/settings/voice"
+                      element={<ChatsPage initialTab="voice" />}
                     />
                     <Route
                       path="/settings/bot"
@@ -845,17 +716,7 @@ function WorkbenchContent({
                         />
                       }
                     />
-                    <Route
-                      path="/settings/models"
-                      element={
-                        <>
-                          <ModelsPage />
-                          <section id="accounts">
-                            <AccountsPage />
-                          </section>
-                        </>
-                      }
-                    />
+                    <Route path="/settings/models" element={<ModelsPage />} />
                     <Route path="/settings/agents" element={<AgentsPage />} />
                     <Route
                       path="/settings/capabilities"
@@ -903,14 +764,7 @@ function WorkbenchContent({
                     <Route path="/settings/source" element={<SourcePage />} />
                     <Route
                       path="/settings/accounts"
-                      element={
-                        <Navigate
-                          to={
-                            "/settings/models" + location.search + "#accounts"
-                          }
-                          replace
-                        />
-                      }
+                      element={<AccountsPage />}
                     />
                     <Route
                       path="/settings/catalog"

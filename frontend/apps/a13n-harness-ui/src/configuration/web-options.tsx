@@ -285,7 +285,7 @@ export function WebOptions({
                       />
                       <Link
                         className={webStyles.manageLink}
-                        to="/settings/connections"
+                        to="/settings/connections?tab=web-providers"
                       >
                         {t("Manage")}
                       </Link>

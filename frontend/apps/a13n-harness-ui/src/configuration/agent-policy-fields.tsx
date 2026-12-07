@@ -269,14 +269,14 @@ export function AgentPolicyFields({
           }
           picker={
             mode === "all" ? (
-              <FormField label={t("Default agent")}>
+              <FormField label={t("Default for agent-created chats & workers")}>
                 <SearchPicker
-                  label={t("Default agent")}
+                  label={t("Default for agent-created chats & workers")}
                   placeholder={currentAgent.label}
                   emptyMessage={t("No more options available")}
                   groups={[
                     {
-                      label: t("Default agent"),
+                      label: t("Default for agent-created chats & workers"),
                       options: [
                         currentAgent,
                         ...agentOptions,

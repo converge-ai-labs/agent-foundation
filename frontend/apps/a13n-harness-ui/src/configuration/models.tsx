@@ -3,7 +3,13 @@ import { useTranslation } from "react-i18next";
 import { ModelIdentity } from "../shell/model-identity";
 import { useContext, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate } from "react-router";
+import {
+  Link,
+  Navigate,
+  useLocation,
+  useNavigate,
+  useSearchParams,
+} from "react-router";
 import {
   Button,
   Skeleton,
@@ -17,19 +23,12 @@ import { useSelectors, useSources, useTransport } from "../transport/context";
 import { result, type Schema } from "../transport/client";
 import { EmptyList, ErrorNotice, PageHeader, SearchField } from "../shell/ui";
 import { TextField } from "../shell/ui";
-import { SettingsChoice, SettingsSection } from "../shell/settings";
-import { useRootConfiguration } from "./root-configuration";
-import {
-  editAutoPromptCache,
-  readAutoPromptCacheSource,
-  type AutoPromptCacheEdit,
-} from "./prompt-cache";
 import { DraftLinks, SourceDocument } from "./sources";
 import { DraftContext } from "./drafts";
 import { mediaKinds, mediaLabels } from "./media-understanding";
 import { ModelEditor } from "./model-editor";
 import { readDocument, updateDocument } from "./documents";
-import { DotsThree, Plus, Copy, Image } from "@phosphor-icons/react";
+import { DotsThree, Plus, Copy } from "@phosphor-icons/react";
 import management from "./management.module.css";
 import layout from "./settings.module.css";
 import styles from "../shell/workbench.module.css";
@@ -37,65 +36,33 @@ import styles from "../shell/workbench.module.css";
 class ModelLocalError extends Error {}
 
 export function ModelsPage() {
+  const location = useLocation();
+  const [params] = useSearchParams();
+  const rawTab = params.get("tab");
+  if (
+    location.hash === "#accounts" ||
+    rawTab === "accounts" ||
+    rawTab === "groups" ||
+    rawTab === "keys"
+  ) {
+    return <Navigate to={`/settings/accounts${location.search}`} replace />;
+  }
+  return <ModelsPageContent rawTab={rawTab} />;
+}
+
+function ModelsPageContent({ rawTab }: { rawTab: string | null }) {
   const { t } = useTranslation();
   const selectors = useSelectors();
   const sources = useSources();
-  const rootConfiguration = useRootConfiguration();
   const { client } = useTransport();
   const drafts = useContext(DraftContext);
   const navigate = useNavigate();
   const [search, setSearch] = useState("");
   const queries = useQueryClient();
+  const selectedTab = rawTab === "defaults" ? "defaults" : "models";
   const root = sources.data?.sources.find(
     (source) => source.resource_kind === "root",
   );
-  const updateRootSetting = useMutation({
-    mutationFn: async (
-      change:
-        | { cache: AutoPromptCacheEdit }
-        | { field: string[]; value: string | null },
-    ) => {
-      if (!root?.writable)
-        throw new ModelLocalError("Global settings are read-only.");
-      const path = root.relative_path;
-      const draft = drafts.get(path);
-      if (draft && draft.content !== draft.base)
-        throw new ModelLocalError(
-          "Save or discard your global settings changes first.",
-        );
-      const saved = await result(
-        client.GET("/api/configuration/sources/{relative_path}", {
-          params: { path: { relative_path: path } },
-        }),
-      );
-      if (!saved.content)
-        throw new ModelLocalError("Couldn't load global settings.");
-      const current = drafts.get(path);
-      if (current && current.content !== current.base)
-        throw new ModelLocalError(
-          "Save or discard your global settings changes first.",
-        );
-      const content =
-        "cache" in change
-          ? editAutoPromptCache(saved.content, change.cache)
-          : updateDocument(saved.content, change.field, change.value);
-      const publication = await result(
-        client.PUT("/api/configuration/sources/{relative_path}", {
-          params: { path: { relative_path: path } },
-          body: { content },
-        }),
-      );
-      const latest = drafts.get(path);
-      drafts.set(path, {
-        content:
-          latest && latest.content !== latest.base ? latest.content : content,
-        base: content,
-        digest: publication.source_digest,
-        replacement: false,
-      });
-    },
-    onSuccess: () => queries.invalidateQueries(),
-  });
   const clone = useMutation({
     mutationFn: async ({ path, name }: { path: string; name: string }) => {
       const saved = await result(
@@ -130,266 +97,148 @@ export function ModelsPage() {
       .toLowerCase()
       .includes(search.toLowerCase()),
   );
-  const error =
-    selectors.error ||
-    sources.error ||
-    clone.error ||
-    rootConfiguration.error ||
-    updateRootSetting.error;
-  const cache = readAutoPromptCacheSource(
-    rootConfiguration.data?.content ?? "",
-  );
-  const cacheDisabled =
-    !root?.writable ||
-    !rootConfiguration.configuration ||
-    updateRootSetting.isPending;
-  const retentionLabels = {
-    "5m": t("5 min"),
-    "30m": t("30 min"),
-    "1h": t("1 hour"),
-    "12h": t("12 hours"),
-  };
-  const defaultOptions = [
-    { value: "provider", label: t("Provider default") },
-    { value: "off", label: t("Off") },
-  ];
-  const cacheValue = (value: boolean | string | null) =>
-    value === null
-      ? "inherit"
-      : value === true
-        ? "provider"
-        : value === false
-          ? "off"
-          : value;
-  const longDefault = cache.default === "1h" || cache.default === "12h";
-  const inheritedAnthropic =
-    cache.default === false
-      ? t("Off")
-      : retentionLabels[longDefault ? "1h" : "5m"];
-  const inheritedOpenAI =
-    cache.default === false
-      ? t("Off")
-      : retentionLabels[cache.default === "12h" ? "12h" : "30m"];
-  const placeholder = t(
-    sources.isPending || rootConfiguration.isFetching
-      ? "Loading…"
-      : "Unavailable",
-  );
-  const selectedCache = (value: boolean | string | null) =>
-    rootConfiguration.configuration ? cacheValue(value) : undefined;
-  const savingCache =
-    updateRootSetting.isPending &&
-    updateRootSetting.variables &&
-    "cache" in updateRootSetting.variables;
+  const error = selectors.error || sources.error || clone.error;
   return (
     <div className={layout.collectionPage}>
       <PageHeader
         title={t("Models")}
         description={t("Choose the models your agents can use.")}
         actions={
-          <AddModelButton
-            variant="default"
-            onSaved={() => void queries.invalidateQueries()}
-          />
+          selectedTab === "models" ? (
+            <AddModelButton
+              variant="default"
+              onSaved={() => void queries.invalidateQueries()}
+            />
+          ) : undefined
         }
       />
-      <SettingsSection title={t("Prompt caching")}>
-        <SettingsChoice
-          label={t("Default for supported models")}
-          placeholder={placeholder}
-          value={selectedCache(cache.default)}
-          options={
-            typeof cache.default === "string"
-              ? [
-                  ...defaultOptions,
-                  {
-                    value: cache.default,
-                    label: retentionLabels[cache.default],
-                  },
-                ]
-              : defaultOptions
-          }
-          disabled={cacheDisabled}
-          onValueChange={(mode) => {
-            if (mode === "provider" || mode === "off")
-              updateRootSetting.mutate({
-                cache: { slot: "default", value: mode === "provider" },
-              });
-          }}
-        />
-        <SettingsChoice
-          label={t("Anthropic")}
-          description={t("Anthropic API and OpenRouter Claude routes.")}
-          placeholder={placeholder}
-          value={selectedCache(cache.anthropic)}
-          options={[
-            {
-              value: "inherit",
-              label: t("Follow default ({{retention}})", {
-                retention: inheritedAnthropic,
-              }),
-            },
-            { value: "5m", label: retentionLabels["5m"] },
-            { value: "1h", label: retentionLabels["1h"] },
-            { value: "off", label: t("Off") },
-            ...(cache.anthropic === true ? defaultOptions.slice(0, 1) : []),
-          ]}
-          disabled={cacheDisabled}
-          onValueChange={(mode) => {
-            if (
-              mode === "inherit" ||
-              mode === "off" ||
-              mode === "5m" ||
-              mode === "1h"
-            ) {
-              updateRootSetting.mutate({
-                cache: {
-                  slot: "anthropic",
-                  value:
-                    mode === "inherit" ? null : mode === "off" ? false : mode,
-                },
-              });
+      <nav
+        className={`${layout.tabs} a13n-scrollbar`}
+        aria-label={t("Model sections")}
+      >
+        {[
+          ["models", t("Models")],
+          ["defaults", t("Caching & media")],
+        ].map(([value, label]) => (
+          <Link
+            key={value}
+            to={
+              value === "models"
+                ? "/settings/models"
+                : `/settings/models?tab=${value}`
             }
-          }}
-        />
-        <SettingsChoice
-          label={t("OpenAI")}
-          description={t("OpenAI API models with explicit caching.")}
-          placeholder={placeholder}
-          value={selectedCache(cache.openai)}
-          options={[
-            {
-              value: "inherit",
-              label: t("Follow default ({{retention}})", {
-                retention: inheritedOpenAI,
-              }),
-            },
-            { value: "30m", label: retentionLabels["30m"] },
-            { value: "12h", label: retentionLabels["12h"] },
-            { value: "off", label: t("Off") },
-            ...(cache.openai === true ? defaultOptions.slice(0, 1) : []),
-          ]}
-          disabled={cacheDisabled}
-          onValueChange={(mode) => {
-            if (
-              mode === "inherit" ||
-              mode === "off" ||
-              mode === "30m" ||
-              mode === "12h"
-            ) {
-              updateRootSetting.mutate({
-                cache: {
-                  slot: "openai",
-                  value:
-                    mode === "inherit" ? null : mode === "off" ? false : mode,
-                },
-              });
-            }
-          }}
-        />
-        {savingCache && <small role="status">{t("Saving…")}</small>}
-      </SettingsSection>
+            aria-current={selectedTab === value ? "page" : undefined}
+          >
+            {label}
+          </Link>
+        ))}
+      </nav>
       <ErrorNotice
         error={error}
         message={
           error instanceof ModelLocalError ? t(error.message) : undefined
         }
       />
-      <div className={layout.collection}>
-        <div className={layout.toolbar}>
-          <SearchField
-            label={t("Search models")}
-            value={search}
-            onChange={setSearch}
-          />
-        </div>
-        <DraftLinks kinds={["model"]} search={search} />
-        {selectors.isPending && (
-          <div role="status" aria-label={t("Loading models")}>
-            <Skeleton className="h-20 w-full" />
+      {selectedTab === "models" ? (
+        <div className={layout.collection}>
+          <div className={layout.toolbar}>
+            <SearchField
+              label={t("Search models")}
+              value={search}
+              onChange={setSearch}
+            />
+            <Link className={layout.hint} to="/settings/models?tab=defaults">
+              {t("Manage caching & media")}
+            </Link>
           </div>
-        )}
-        <div className={management.modelList}>
-          {filteredModels.map((model) => {
-            const source = sources.data?.sources.find(
-              (item) =>
-                item.resource_kind === "model" &&
-                item.resource_ids.includes(model.model_id),
-            );
-            return (
-              <div
-                key={model.model_id}
-                className={`${styles.resourceRow} ${management.modelRow}`}
-              >
-                <div className={management.resourceIdentity}>
-                  <div className={management.resourceInfo}>
-                    {source ? (
-                      <Link
-                        className={management.modelLink}
-                        to={`/settings/source?path=${encodeURIComponent(source.relative_path)}`}
-                      >
+          <DraftLinks kinds={["model"]} search={search} />
+          {selectors.isPending && (
+            <div role="status" aria-label={t("Loading models")}>
+              <Skeleton className="h-20 w-full" />
+            </div>
+          )}
+          <div className={management.modelList}>
+            {filteredModels.map((model) => {
+              const source = sources.data?.sources.find(
+                (item) =>
+                  item.resource_kind === "model" &&
+                  item.resource_ids.includes(model.model_id),
+              );
+              const canClone =
+                source?.content_available && source.resource_ids.length === 1;
+              return (
+                <div
+                  key={model.model_id}
+                  className={`${styles.resourceRow} ${management.modelRow}`}
+                >
+                  <div className={management.resourceIdentity}>
+                    <div className={management.resourceInfo}>
+                      {source ? (
+                        <Link
+                          className={management.modelLink}
+                          to={`/settings/source?path=${encodeURIComponent(source.relative_path)}`}
+                        >
+                          <strong>
+                            <ModelIdentity model={model} />
+                          </strong>
+                        </Link>
+                      ) : (
                         <strong>
                           <ModelIdentity model={model} />
                         </strong>
-                      </Link>
-                    ) : (
-                      <strong>
-                        <ModelIdentity model={model} />
-                      </strong>
-                    )}
-                    <small>{model.route}</small>
-                    {mediaKinds.some(
-                      (kind) =>
-                        selectors.data?.media_understanding?.[kind] ===
-                        model.model_id,
-                    ) && (
-                      <small>
-                        {t("Default:")}{" "}
-                        {mediaKinds
-                          .filter(
-                            (kind) =>
-                              selectors.data?.media_understanding?.[kind] ===
-                              model.model_id,
-                          )
-                          .map((kind) => t(mediaLabels[kind]))
-                          .join(", ")}
-                      </small>
-                    )}
+                      )}
+                      <small>{model.route}</small>
+                      {mediaKinds.some(
+                        (kind) =>
+                          selectors.data?.media_understanding?.[kind] ===
+                          model.model_id,
+                      ) && (
+                        <small>
+                          {t("Default:")}{" "}
+                          {mediaKinds
+                            .filter(
+                              (kind) =>
+                                selectors.data?.media_understanding?.[kind] ===
+                                model.model_id,
+                            )
+                            .map((kind) => t(mediaLabels[kind]))
+                            .join(", ")}
+                        </small>
+                      )}
+                    </div>
                   </div>
-                </div>
-                <div className={management.resourceMeta}>
-                  {source?.content_available && (
-                    <ModelCredentialSummary path={source.relative_path} />
+                  <div className={management.resourceMeta}>
+                    {source?.content_available && (
+                      <ModelCredentialSummary path={source.relative_path} />
+                    )}
+                    <small className={management.metadata}>
+                      <span>
+                        {selectors.data?.agents
+                          .filter((agent) => agent.model_id === model.model_id)
+                          .map((agent) => agent.name)
+                          .join(", ") || t("No agents using this model")}
+                      </span>
+                    </small>
+                  </div>
+                  {source && !source.writable && (
+                    <span className={styles.tag}>{t("Read only")}</span>
                   )}
-                  <small className={management.metadata}>
-                    <span>
-                      {selectors.data?.agents
-                        .filter((agent) => agent.model_id === model.model_id)
-                        .map((agent) => agent.name)
-                        .join(", ") || t("No agents using this model")}
-                    </span>
-                  </small>
-                </div>
-                {source && !source.writable && (
-                  <span className={styles.tag}>{t("Read only")}</span>
-                )}
-                <Menu>
-                  <MenuTrigger
-                    render={
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        aria-label={t("Actions for {{name}}", {
-                          name: model.name,
-                        })}
-                      />
-                    }
-                  >
-                    <DotsThree />
-                  </MenuTrigger>
-                  <MenuPopup align="end">
-                    {source?.content_available &&
-                      source.resource_ids.length === 1 && (
+                  {canClone && (
+                    <Menu>
+                      <MenuTrigger
+                        render={
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label={t("Actions for {{name}}", {
+                              name: model.name,
+                            })}
+                          />
+                        }
+                      >
+                        <DotsThree />
+                      </MenuTrigger>
+                      <MenuPopup align="end">
                         <MenuItem
                           disabled={clone.isPending}
                           onClick={() =>
@@ -402,63 +251,37 @@ export function ModelsPage() {
                           <Copy aria-hidden="true" />
                           {t("Clone model")}
                         </MenuItem>
-                      )}
-                    {mediaKinds.map((kind) => (
-                      <MenuItem
-                        key={kind}
-                        disabled={
-                          !root?.writable ||
-                          updateRootSetting.isPending ||
-                          !model.media_capabilities?.includes(kind)
-                        }
-                        onClick={() =>
-                          updateRootSetting.mutate({
-                            field: ["media_understanding", kind],
-                            value:
-                              selectors.data?.media_understanding?.[kind] ===
-                              model.model_id
-                                ? null
-                                : model.model_id,
-                          })
-                        }
-                      >
-                        <Image aria-hidden="true" />
-                        {selectors.data?.media_understanding?.[kind] ===
-                        model.model_id
-                          ? t("Clear {{media}} understanding", {
-                              media: t(mediaLabels[kind]).toLocaleLowerCase(),
-                            })
-                          : t("Default {{media}} understanding", {
-                              media: t(mediaLabels[kind]).toLocaleLowerCase(),
-                            })}
-                      </MenuItem>
-                    ))}
-                  </MenuPopup>
-                </Menu>
-              </div>
-            );
-          })}
+                      </MenuPopup>
+                    </Menu>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          {!!selectors.data?.models?.length && !filteredModels.length && (
+            <EmptyList>{t("No matching models.")}</EmptyList>
+          )}
+          {selectors.data && !selectors.data.models?.length && (
+            <EmptyList>
+              {t(
+                "No models yet. Add a subscription or API connection to get started.",
+              )}
+            </EmptyList>
+          )}
         </div>
-        {!!selectors.data?.models?.length && !filteredModels.length && (
-          <EmptyList>{t("No matching models.")}</EmptyList>
-        )}
-        {selectors.data && !selectors.data.models?.length && (
-          <EmptyList>
-            {t(
-              "No models yet. Add a subscription or API connection to get started.",
-            )}
-          </EmptyList>
-        )}
-      </div>
-      {root && (
-        <SourceDocument
-          key={root.relative_path}
-          path={root.relative_path}
-          title={null}
-          mediaOnly
-          embedded
-        />
-      )}
+      ) : root ? (
+        <div className={layout.formWidth}>
+          <SourceDocument
+            key={root.relative_path}
+            path={root.relative_path}
+            title={null}
+            group="model-defaults"
+            embedded
+          />
+        </div>
+      ) : sources.isPending ? (
+        <Skeleton className="h-64 w-full" />
+      ) : null}
     </div>
   );
 }

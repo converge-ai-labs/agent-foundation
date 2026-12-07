@@ -5,12 +5,23 @@ import { ConnectorsSection } from "../connectors/connections";
 import { LanguageChoice } from "../i18n/language";
 import { WebProvidersSection } from "./web-provider-list";
 import { useTranslation } from "../i18n";
-import { SettingsRow, SettingsSection } from "../shell/settings";
+import { Trans } from "react-i18next";
+import {
+  SettingsChoice as ChoiceField,
+  SettingsRow,
+  SettingsSection,
+} from "../shell/settings";
 import { capabilityLabel } from "./capability-label";
-import { useContext, useState } from "react";
-import { Link, Outlet, useSearchParams } from "react-router";
+import { useEffect, useRef, useState } from "react";
+import {
+  Link,
+  Navigate,
+  Outlet,
+  useLocation,
+  useSearchParams,
+} from "react-router";
 import { useQuery } from "@tanstack/react-query";
-import { Button, Skeleton, Switch } from "a13n-ui";
+import { Button, Input, Skeleton, Switch } from "a13n-ui";
 import { debugShortcutLabel, useDebug } from "../shell/debug";
 import {
   useSelectors,
@@ -26,8 +37,7 @@ import {
   NewResourceButton,
   DraftLinks,
 } from "./sources";
-import { DraftContext } from "./drafts";
-import { readDocument, type ResourceKind } from "./documents";
+import type { ResourceKind } from "./documents";
 import { InstallSettings } from "../shell/install";
 import {
   setConfirmCloseInAppWindow,
@@ -38,6 +48,7 @@ import { UpdateNotices, type UpdateNoticeState } from "./update-notices";
 import { DevicesSection } from "./devices";
 import { RuntimePage } from "./envd";
 import { NotificationSettings } from "../shell/notifications";
+import type { Profile } from "../shell/presence";
 import layout from "./settings.module.css";
 import { ForgetEnvironment } from "./forget-environment";
 import styles from "../shell/workbench.module.css";
@@ -45,6 +56,23 @@ import environmentStyles from "./environments-page.module.css";
 
 import { SettingsSaveDockContext } from "./settings-save-dock";
 import editorStyles from "./resource-editor.module.css";
+
+export const profileColors = [
+  { value: "#64748b", label: "Slate" },
+  { value: "#2563eb", label: "Blue" },
+  { value: "#7c3aed", label: "Purple" },
+  { value: "#059669", label: "Green" },
+  { value: "#d97706", label: "Amber" },
+].map((color) => ({
+  ...color,
+  icon: (
+    <span
+      className={styles.colorSwatch}
+      style={{ background: color.value }}
+      aria-hidden="true"
+    />
+  ),
+}));
 
 export function SettingsLayout() {
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
@@ -64,27 +92,32 @@ function DebugModeSetting() {
   const { t } = useTranslation();
   const debug = useDebug();
   return (
-    <SettingsSection variant="grouped" title={t("Developer")}>
-      <SettingsRow
-        label={t("Debug mode")}
-        stackOnNarrow={false}
-        controlId="debug-mode"
-        description={
-          <>
-            {t(
-              "Show identifiers, raw payloads, events and token details across the app. Toggle anywhere with",
-            )}{" "}
-            <kbd className={styles.kbd}>{debugShortcutLabel()}</kbd>.
-          </>
-        }
-      >
-        <Switch
-          id="debug-mode"
-          checked={debug.enabled}
-          onCheckedChange={(checked) => debug.setEnabled(checked)}
-        />
-      </SettingsRow>
-    </SettingsSection>
+    <details className={layout.disclosure}>
+      <summary>{t("Developer")}</summary>
+      <div className={styles.stack}>
+        <SettingsSection variant="grouped">
+          <SettingsRow
+            label={t("Debug mode")}
+            stackOnNarrow={false}
+            controlId="debug-mode"
+            description={
+              <>
+                {t(
+                  "Show identifiers, raw payloads, events and token details across the app. Applies in this browser. Toggle anywhere with",
+                )}{" "}
+                <kbd className={styles.kbd}>{debugShortcutLabel()}</kbd>.
+              </>
+            }
+          >
+            <Switch
+              id="debug-mode"
+              checked={debug.enabled}
+              onCheckedChange={(checked) => debug.setEnabled(checked)}
+            />
+          </SettingsRow>
+        </SettingsSection>
+      </div>
+    </details>
   );
 }
 
@@ -111,25 +144,155 @@ function AppWindowSettings() {
   );
 }
 
-export function PreferencesPage() {
+export function PreferencesPage({
+  initialTab = "appearance",
+  profile,
+  onUpdateProfile,
+  presenceState,
+}: {
+  initialTab?: "appearance" | "notifications";
+  profile?: Profile;
+  onUpdateProfile?: (next: Profile) => void;
+  presenceState?: string;
+}) {
   const { t } = useTranslation();
+  const location = useLocation();
+  const [params] = useSearchParams();
   const standalone = useStandalone();
+  const profileSection = useRef<HTMLElement>(null);
+  const tabParam = params.get("tab");
+  const selectedTab =
+    tabParam === "notifications" || tabParam === "appearance"
+      ? tabParam
+      : initialTab;
+  const hasProfile = !!(profile && onUpdateProfile);
+  useEffect(() => {
+    if (
+      selectedTab !== "appearance" ||
+      location.hash !== "#profile" ||
+      !hasProfile
+    )
+      return;
+    profileSection.current?.scrollIntoView?.({ block: "start" });
+    profileSection.current
+      ?.querySelector<HTMLInputElement>("#workspace-display-name")
+      ?.focus({ preventScroll: true });
+  }, [selectedTab, location.hash, location.key, hasProfile]);
+  const [displayName, setDisplayName] = useState(profile?.display_name ?? "");
+  useEffect(() => {
+    if (profile?.display_name !== undefined)
+      setDisplayName(profile.display_name);
+  }, [profile?.display_name]);
+
+  const commitDisplayName = () => {
+    if (!profile || !onUpdateProfile) return;
+    const trimmed = displayName.trim();
+    if (!trimmed || Array.from(trimmed).length > 80) {
+      setDisplayName(profile.display_name);
+      return;
+    }
+    if (trimmed !== profile.display_name) {
+      onUpdateProfile({ ...profile, display_name: trimmed });
+    }
+  };
+
   return (
-    <>
-      <PageHeader title={t("Preferences")} />
-      <SettingsSection title={t("Language")}>
-        <LanguageChoice settingsRow />
-      </SettingsSection>
-      <section id="appearance">
-        <AppearanceSettings />
-      </section>
-      {standalone && <AppWindowSettings />}
-      <section id="notifications">
-        <NotificationSettings embedded />
-      </section>
-    </>
+    <div className={layout.collectionPage}>
+      <PageHeader
+        title={t("Preferences")}
+        description={t("Applies in this browser.")}
+      />
+      <nav
+        className={`${layout.tabs} a13n-scrollbar`}
+        aria-label={t("Preference sections")}
+      >
+        {[
+          ["appearance", t("Appearance & profile"), "/settings"],
+          ["notifications", t("Notifications"), "/settings/notifications"],
+        ].map(([value, label, to]) => (
+          <Link
+            key={value}
+            to={to}
+            aria-current={selectedTab === value ? "page" : undefined}
+          >
+            {label}
+          </Link>
+        ))}
+      </nav>
+      {selectedTab === "appearance" && (
+        <>
+          <SettingsSection title={t("Language")}>
+            <LanguageChoice settingsRow />
+          </SettingsSection>
+          <section id="appearance">
+            <AppearanceSettings />
+          </section>
+          {standalone && <AppWindowSettings />}
+          {profile && onUpdateProfile && (
+            <section id="profile" ref={profileSection}>
+              <SettingsSection
+                title={t("Your display identity")}
+                description={t(
+                  "Shown to other people connected to this workspace from this browser.",
+                )}
+              >
+                <form
+                  className={styles.profileForm}
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    commitDisplayName();
+                  }}
+                >
+                  <SettingsRow
+                    label={t("Name")}
+                    controlId="workspace-display-name"
+                  >
+                    <div className={styles.profileNameControl}>
+                      <Input
+                        aria-label={t("Your display name")}
+                        id="workspace-display-name"
+                        value={displayName}
+                        onChange={(event) => setDisplayName(event.target.value)}
+                        onBlur={commitDisplayName}
+                      />
+                    </div>
+                  </SettingsRow>
+                </form>
+                <ChoiceField
+                  label={t("Color")}
+                  value={profile.color}
+                  onValueChange={(color) =>
+                    onUpdateProfile({ ...profile, color })
+                  }
+                  options={profileColors.map((color) => ({
+                    ...color,
+                    label: t(color.label),
+                  }))}
+                />
+                {presenceState && (
+                  <SettingsRow label={t("Presence")}>
+                    <span>{t(presenceState)}</span>
+                  </SettingsRow>
+                )}
+              </SettingsSection>
+            </section>
+          )}
+        </>
+      )}
+      {selectedTab === "notifications" && (
+        <>
+          <section id="notifications">
+            <NotificationSettings embedded />
+          </section>
+          <section id="device-app">
+            <InstallSettings />
+          </section>
+        </>
+      )}
+    </div>
   );
 }
+
 function WorkspaceOptions({ group }: { group: RootSettingsGroup }) {
   const { t } = useTranslation();
   const sources = useSources();
@@ -160,15 +323,83 @@ function WorkspaceOptions({ group }: { group: RootSettingsGroup }) {
     </>
   );
 }
+
+export function DefaultsPage() {
+  const { t } = useTranslation();
+  return (
+    <div className={layout.collectionPage}>
+      <PageHeader
+        title={t("Defaults")}
+        description={t(
+          "Starting settings for new chats unless a project overrides them.",
+        )}
+      />
+      <WorkspaceOptions group="defaults" />
+    </div>
+  );
+}
+
+export function ChatsPage({
+  initialTab = "behavior",
+}: {
+  initialTab?: "behavior" | "voice" | "shortcuts";
+}) {
+  const { t } = useTranslation();
+  const [params] = useSearchParams();
+  const tabParam = params.get("tab");
+  const selectedTab =
+    tabParam === "behavior" || tabParam === "voice" || tabParam === "shortcuts"
+      ? tabParam
+      : initialTab;
+  const group: RootSettingsGroup =
+    selectedTab === "voice"
+      ? "voice"
+      : selectedTab === "shortcuts"
+        ? "shortcuts"
+        : "chats";
+  return (
+    <div className={layout.collectionPage}>
+      <PageHeader
+        title={t("Chats")}
+        description={t("Shared chat behavior, voice, and workbench shortcuts.")}
+      />
+      <nav
+        className={`${layout.tabs} a13n-scrollbar`}
+        aria-label={t("Chat sections")}
+      >
+        {[
+          ["behavior", t("Behavior"), "/settings/chats"],
+          ["voice", t("Voice"), "/settings/voice"],
+          [
+            "shortcuts",
+            t("Workbench shortcuts"),
+            "/settings/chats?tab=shortcuts",
+          ],
+        ].map(([value, label, to]) => (
+          <Link
+            key={value}
+            to={to}
+            aria-current={selectedTab === value ? "page" : undefined}
+          >
+            {label}
+          </Link>
+        ))}
+      </nav>
+      <WorkspaceOptions group={group} />
+    </div>
+  );
+}
+
 export function WorkspaceSettingsPage({ group }: { group: "chats" | "bot" }) {
   const { t } = useTranslation();
   return (
-    <>
+    <div className={layout.collectionPage}>
       <PageHeader title={group === "chats" ? t("Chats") : t("Bot")} />
       <WorkspaceOptions group={group} />
-    </>
+    </div>
   );
 }
+
 export function MemorySettings() {
   const { t } = useTranslation();
   const status = useStatus(5000);
@@ -182,7 +413,7 @@ export function MemorySettings() {
     configuration_unavailable: "Configuration unavailable",
   };
   return (
-    <>
+    <div className={layout.collectionPage}>
       <PageHeader
         title={t("Memory")}
         actions={
@@ -192,7 +423,7 @@ export function MemorySettings() {
       <WorkspaceOptions group="memory" />
       {memory && (
         <SettingsSection
-          variant="plain"
+          variant="grouped"
           title={t("Memory organization status")}
         >
           <p role="status" className={styles.fieldGroup}>
@@ -208,9 +439,10 @@ export function MemorySettings() {
           </p>
         </SettingsSection>
       )}
-    </>
+    </div>
   );
 }
+
 export function DiagnosticsPage({
   instance,
   notices,
@@ -224,98 +456,204 @@ export function DiagnosticsPage({
 }) {
   const { t } = useTranslation();
   const status = useStatus();
+  const candidateError = status.data?.app.candidate_error_message;
   return (
-    <>
-      <PageHeader title={t("Diagnostics")} />
-      <DebugModeSetting />
-      <SettingsSection title={t("Setup and diagnostics")}>
-        <Link to="/setup">{t("Guided setup and environment checks")}</Link>
+    <div className={layout.collectionPage}>
+      <PageHeader
+        title={t("Health & updates")}
+        description={t("Setup readiness, server diagnostics, and updates.")}
+      />
+      <SettingsSection title={t("Setup and configuration health")}>
+        <SettingsRow
+          label={t("Guided setup")}
+          description={t("Run setup and environment readiness checks.")}
+        >
+          <Link to="/setup">{t("Guided setup and environment checks")}</Link>
+        </SettingsRow>
+        {candidateError && (
+          <SettingsRow
+            label={t("Configuration update error")}
+            description={candidateError}
+          >
+            <Link to="/settings/resources">
+              {t("Open configuration files")}
+            </Link>
+          </SettingsRow>
+        )}
         {[
           ...(status.data?.app.capability_warnings ?? []),
           ...(status.data?.app.content_plugin_diagnostics ?? []),
         ].map((message) => (
-          <p key={message}>{message}</p>
+          <p key={message} className={styles.fieldGroup}>
+            {message}
+          </p>
         ))}
-        {instance}
         <AppAttentionLink always />
+      </SettingsSection>
+      <SettingsSection title={t("Server capabilities")}>
+        <div className={styles.fieldGroup}>{instance}</div>
       </SettingsSection>
       <UpdateNotices
         notices={notices}
         installedVersion={installedVersion}
         disconnected={disconnected}
       />
-      <InstallSettings />
-    </>
+      <DebugModeSetting />
+    </div>
   );
 }
 
 export function AgentsPage() {
   const { t } = useTranslation();
+  const [params] = useSearchParams();
+  const selectedTab = params.get("tab") === "policies" ? "policies" : "agents";
   return (
-    <>
-      <SourcesPage
-        kinds={["agent", "acp_agent"]}
+    <div className={layout.collectionPage}>
+      <PageHeader
         title={t("Agents")}
-        description={t("Configure Harness agents and external ACP agents.")}
-        extraAction={
-          <Button
-            variant="outline"
-            render={<Link to="/setup?wizard=1&from=agents" />}
-          >
-            {t("Guided setup")}
-          </Button>
+        description={t(
+          "Configure Harness agents, external ACP agents, and creation policies.",
+        )}
+        actions={
+          selectedTab === "agents" ? (
+            <Button
+              variant="outline"
+              render={<Link to="/setup?wizard=1&from=agents" />}
+            >
+              {t("Guided setup")}
+            </Button>
+          ) : undefined
         }
       />
-      <details className={layout.disclosure}>
-        <summary>{t("Installed capabilities")}</summary>
-        <InstalledCatalog kind="capability" />
-      </details>
-      <WorkspaceOptions group="agents" />
-    </>
+      <nav
+        className={`${layout.tabs} a13n-scrollbar`}
+        aria-label={t("Agent sections")}
+      >
+        {[
+          ["agents", t("Agents"), "/settings/agents"],
+          [
+            "policies",
+            t("Policies & execution"),
+            "/settings/agents?tab=policies",
+          ],
+        ].map(([value, label, to]) => (
+          <Link
+            key={value}
+            to={to}
+            aria-current={selectedTab === value ? "page" : undefined}
+          >
+            {label}
+          </Link>
+        ))}
+      </nav>
+      {selectedTab === "agents" ? (
+        <>
+          <SourcesPage
+            kinds={["agent", "acp_agent"]}
+            headingLevel={2}
+            title={t("Configured agents")}
+          />
+          <details className={layout.disclosure}>
+            <summary>
+              <span>{t("Installed capabilities")}</span>
+              <small>{t("Read-only catalog available to native agents")}</small>
+            </summary>
+            <InstalledCatalog kind="capability" />
+          </details>
+        </>
+      ) : (
+        <WorkspaceOptions group="agents" />
+      )}
+    </div>
   );
 }
 
 export function ConnectionsPage() {
   const { t } = useTranslation();
-  const sources = useSources();
-  const root = sources.data?.sources.find(
-    (item) => item.resource_kind === "root",
-  );
+  const [params] = useSearchParams();
+  const rawTab = params.get("tab") ?? "connectors";
+  const selectedTab = [
+    "connectors",
+    "mcp",
+    "web-providers",
+    "plugins",
+  ].includes(rawTab)
+    ? rawTab
+    : "connectors";
   return (
-    <>
+    <div className={layout.collectionPage}>
       <PageHeader
         title={t("Connections")}
         description={t("Tools and services your agents can use.")}
       />
-      <ConnectorsSection />
-      <WebProvidersSection />
-      <SourcesPage
-        kinds={["mcp_server"]}
-        headingLevel={2}
-        title={t("MCP servers")}
-        description={t("Defined in configuration files, selected per Agent.")}
-      />
-      <SourcesPage
-        kinds={["harness_plugin"]}
-        headingLevel={2}
-        title={t("Plugins")}
-      />
-      <div className={layout.disclosures}>
-        {root && (
-          <SourceDocument
-            key={root.relative_path}
-            path={root.relative_path}
-            title={null}
-            embedded
-            section="connections"
+      <nav
+        className={`${layout.tabs} a13n-scrollbar`}
+        aria-label={t("Connection sections")}
+      >
+        {[
+          ["connectors", t("Connectors")],
+          ["mcp", t("MCP servers")],
+          ["web-providers", t("Web providers")],
+          ["plugins", t("Plugins")],
+        ].map(([value, label]) => (
+          <Link
+            key={value}
+            to={
+              value === "connectors"
+                ? "/settings/connections"
+                : `/settings/connections?tab=${value}`
+            }
+            aria-current={selectedTab === value ? "page" : undefined}
+          >
+            {label}
+          </Link>
+        ))}
+      </nav>
+      {selectedTab === "connectors" && <ConnectorsSection />}
+      {selectedTab === "mcp" && (
+        <SourcesPage
+          kinds={["mcp_server"]}
+          headingLevel={2}
+          title={t("MCP servers")}
+          description={t("Defined in configuration files, selected per Agent.")}
+        />
+      )}
+      {selectedTab === "web-providers" && <WebProvidersSection />}
+      {selectedTab === "plugins" && (
+        <>
+          <SourcesPage
+            kinds={["harness_plugin"]}
+            headingLevel={2}
+            title={t("Plugins")}
+            description={t(
+              "Configured plugin instances. Select them in Defaults or per Agent.",
+            )}
           />
-        )}
-        <details className={layout.disclosure}>
-          <summary>{t("Installed plugins")}</summary>
-          <InstalledCatalog kind="harness_plugin" />
-        </details>
-      </div>
-    </>
+          <details className={layout.disclosure}>
+            <summary>
+              <span>{t("Installed plugins")}</span>
+              <small>
+                {t("Create a configuration from an installed plugin")}
+              </small>
+            </summary>
+            <InstalledCatalog kind="harness_plugin" />
+          </details>
+        </>
+      )}
+      <p className={layout.hint}>
+        <Trans
+          i18nKey="Manage default connections for new chats in <defaults>Defaults</defaults>."
+          components={{
+            defaults: (
+              <Link
+                className="underline underline-offset-2"
+                to="/settings/defaults"
+              />
+            ),
+          }}
+        />
+      </p>
+    </div>
   );
 }
 
@@ -324,32 +662,30 @@ export function EnvironmentsPage() {
   const selectors = useSelectors();
   const sources = useSources();
   const [params] = useSearchParams();
-  const tab = params.get("tab") ?? "local";
-  const selectedTab = [
-    "local",
-    "devices",
-    "profiles",
-    "runtime",
-    "browser",
-  ].includes(tab)
+  const tab = params.get("tab") ?? "runtime";
+  if (tab === "local") return <Navigate to="/settings/defaults" replace />;
+  const selectedTab = ["runtime", "devices", "profiles", "browser"].includes(
+    tab,
+  )
     ? tab
-    : "local";
+    : "runtime";
   return (
     <div className={environmentStyles.page}>
       <PageHeader
         title={t("Environments")}
-        description={t("Choose where and how your agents work.")}
+        description={t(
+          "Manage local runtime, remote devices, profiles, and Host browser.",
+        )}
       />
       <nav
         className={`${layout.tabs} a13n-scrollbar`}
         aria-label={t("Environment sections")}
       >
         {[
-          ["local", t("Local execution")],
+          ["runtime", t("Local runtime")],
           ["devices", t("Devices")],
           ["profiles", t("Profiles & extensions")],
-          ["runtime", t("Local runtime")],
-          ["browser", t("Browser")],
+          ["browser", t("Host browser")],
         ].map(([value, label]) => (
           <Link
             key={value}
@@ -361,24 +697,7 @@ export function EnvironmentsPage() {
         ))}
       </nav>
       <ErrorNotice errors={[selectors.error, sources.error]} />
-      {selectedTab === "local" && (
-        <>
-          {sources.data?.sources
-            .filter((item) => item.resource_kind === "root")
-            .map((root) => (
-              <SourceDocument
-                key={root.relative_path}
-                path={root.relative_path}
-                title={t("Execution defaults")}
-                embedded
-                section="execution"
-              />
-            ))}
-          <p className={layout.hint}>
-            {t("Choose folders and defaults in each project's settings.")}
-          </p>
-        </>
-      )}
+      {selectedTab === "runtime" && <RuntimePage embedded />}
       {selectedTab === "devices" && <DevicesSection />}
       {selectedTab === "profiles" && (
         <>
@@ -466,7 +785,6 @@ export function EnvironmentsPage() {
           />
         </>
       )}
-      {selectedTab === "runtime" && <RuntimePage embedded />}
       {selectedTab === "browser" &&
         sources.data?.sources
           .filter((item) => item.resource_kind === "root")

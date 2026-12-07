@@ -98,7 +98,7 @@ export function MemoryPage(props: {
             "Enable memory to keep preferences and project knowledge across chats.",
           )}
         </p>
-        <Button variant="outline" render={<Link to="/settings" />}>
+        <Button variant="outline" render={<Link to="/settings/memory" />}>
           {t("Open settings")}
         </Button>
       </div>

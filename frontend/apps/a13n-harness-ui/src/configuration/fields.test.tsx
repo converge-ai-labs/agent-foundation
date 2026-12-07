@@ -13,7 +13,7 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import { parse } from "yaml";
-import { ResourceFields } from "./fields";
+import { ResourceFields, type RootSettingsGroup } from "./fields";
 import { i18n } from "../i18n";
 
 const agentCatalog = vi.hoisted(() => ({ acpOnly: false }));
@@ -128,10 +128,7 @@ afterEach(() => {
   vi.clearAllMocks();
   agentCatalog.acpOnly = false;
 });
-function renderFields(
-  initial: string,
-  group?: "chats" | "agents" | "bot" | "memory",
-) {
+function renderFields(initial: string, group?: RootSettingsGroup) {
   function Fields() {
     const [source, setSource] = useState(initial);
     return (
@@ -178,7 +175,7 @@ it("configures server instructions and omits the default in an MCP resource", as
 it("localizes the complete Live setup instruction with its Models link", async () => {
   try {
     await i18n.changeLanguage("zh-CN");
-    renderFields('schema_version: "1"\nlive: {enabled: true}\n', "chats");
+    renderFields('schema_version: "1"\nlive: {enabled: true}\n', "voice");
     const link = screen.getByRole("link", { name: "模型" });
     expect(link.getAttribute("href")).toBe("/settings/models");
     expect(link.parentElement?.textContent).toBe(
@@ -241,7 +238,7 @@ it("edits the instance send shortcut without changing other WebUI settings", asy
 it("writes only non-default workbench shortcuts and removes an empty shortcuts map", async () => {
   renderFields(
     'schema_version: "1"\nwebui: {send_shortcut: mod-enter}\n',
-    "chats",
+    "shortcuts",
   );
   const user = userEvent.setup({ pointerEventsCheck: 0 });
   const source = () => parse(screen.getByTestId("source").textContent!);
@@ -849,7 +846,11 @@ it("keeps saved subagent policy visible but unavailable when only ACP agents are
 it("separates all agents, selected agents and disabled creation", async () => {
   renderFields('schema_version: "1"\n', "agents");
   const user = userEvent.setup({ pointerEventsCheck: 0 });
-  await choose(user, "Default agent", /claude-sonnet · false/);
+  await choose(
+    user,
+    "Default for agent-created chats & workers",
+    /claude-sonnet · false/,
+  );
   expect(savedSource().agent_creation).toEqual({ default_agent: "acp-claude" });
   await user.click(screen.getByRole("button", { name: "Selected only" }));
   expect(savedSource().agent_creation).toEqual({ default_agent: "acp-claude" });
@@ -881,7 +882,9 @@ it("separates all agents, selected agents and disabled creation", async () => {
   await user.click(screen.getByRole("button", { name: "All configured" }));
   expect(savedSource().agent_creation).toEqual({});
   expect(
-    screen.getByRole("combobox", { name: "Default agent" }).textContent,
+    screen.getByRole("combobox", {
+      name: "Default for agent-created chats & workers",
+    }).textContent,
   ).toContain("Same as current agent");
 });
 
@@ -1128,11 +1131,71 @@ it("shows ACP profile options alongside the policy badge and independent task gu
 });
 
 it("sets the global chat default from an ACP profile option", async () => {
-  renderFields('schema_version: "1"\n', "chats");
+  renderFields('schema_version: "1"\n', "defaults");
   await choose(
     userEvent.setup({ pointerEventsCheck: 0 }),
-    "Default agent",
+    "Default agent for new chats",
     /claude-sonnet · false/,
   );
   expect(savedSource().defaults.agent).toBe("acp-claude");
+});
+
+it("renders root settings forms even when schema_version is omitted from the YAML", () => {
+  function Harness() {
+    const [source, setSource] = useState("auto_chat_title: false\n");
+    return (
+      <MemoryRouter>
+        <QueryClientProvider client={new QueryClient()}>
+          <ResourceFields
+            source={source}
+            onChange={setSource}
+            group="chats"
+            isRoot
+          />
+          <pre data-testid="source">{source}</pre>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+  }
+  render(<Harness />);
+  const toggle = screen.getByRole("switch", {
+    name: "Automatically generate chat titles",
+  });
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+});
+
+it("edits advanced steering, background compaction (preserving threshold), and CodeAct controls", async () => {
+  renderFields(
+    'schema_version: "1"\nbackground_compaction:\n  enabled: true\n  blocking_threshold: 0.9\n',
+    "chats",
+  );
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
+  await user.click(screen.getByText("Advanced"));
+  await choose(user, "Message steering", /Queued/);
+  expect(savedSource().input).toEqual({ steering_mode: "queued" });
+  const compaction = screen.getByRole("switch", {
+    name: "Background compaction",
+  });
+  expect(compaction.getAttribute("aria-checked")).toBe("true");
+  await user.click(compaction);
+  expect(savedSource().background_compaction).toEqual({
+    enabled: false,
+    blocking_threshold: 0.9,
+  });
+
+  cleanup();
+  renderFields(
+    'schema_version: "1"\nsecurity:\n  shell_review:\n    enable: true\n    model: model-reviewer\n',
+    "agents",
+  );
+  await user.click(screen.getByText("Advanced"));
+  const codeact = screen.getByRole("switch", { name: "CodeAct execution" });
+  expect(codeact.getAttribute("aria-checked")).toBe("true");
+  await user.click(codeact);
+  expect(savedSource().tools).toEqual({ enable_codeact: false });
+  expect(
+    screen.getByText(
+      "Enabled using reviewer model-reviewer. Overrides per-agent shell review rules.",
+    ),
+  ).toBeTruthy();
 });

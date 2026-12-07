@@ -45,8 +45,8 @@ export function BotFields({
     document,
     selectors.data,
   );
-  return (
-    <SettingsSection title={!setup && showHeading ? t("Bot") : undefined}>
+  const identityControls = (
+    <>
       {!setup && (
         <SettingsRow
           label={t("Bot")}
@@ -144,30 +144,6 @@ export function BotFields({
               )}
             </p>
           )}
-          <p className={styles.fieldGroup}>
-            {t(
-              "Access follows the selected Agent, or built-in defaults without an Agent. Environment permissions still apply.",
-            )}
-          </p>
-          {[
-            { key: "files_enabled", label: t("Files access") },
-            { key: "shell_enabled", label: t("Shell access") },
-            { key: "computer_enabled", label: t("Computer access") },
-          ].map(({ key, label }) => (
-            <SettingsChoice
-              key={key}
-              label={label}
-              value={get(key) == null ? "inherit" : String(get(key))}
-              options={[
-                { value: "inherit", label: t("Follow Agent") },
-                { value: "true", label: t("Enabled") },
-                { value: "false", label: t("Disabled") },
-              ]}
-              onValueChange={(value) =>
-                set(key, value === "inherit" ? null : value === "true")
-              }
-            />
-          ))}
           <div className={styles.fieldGroup}>
             <FormField
               label={t("Custom instructions")}
@@ -184,69 +160,141 @@ export function BotFields({
               />
             </FormField>
           </div>
-          <SettingsRow
-            label={t("Heartbeat")}
-            controlId={`${id}-heartbeat`}
-            description={t(
-              "The first check is scheduled one interval after enabling. Turning off Heartbeat still allows selected Connector events.",
-            )}
-          >
-            <Switch
-              id={`${id}-heartbeat`}
-              checked={heartbeat}
-              onCheckedChange={(value) => set("heartbeat_enabled", value)}
-            />
-          </SettingsRow>
-          {heartbeat && (
-            <>
-              <SettingsChoice
-                label={t("Check in every")}
-                value={custom ? "custom" : String(interval)}
-                options={[
-                  ...presets.map((value) => ({
-                    value: String(value),
-                    label:
-                      value < 3600
-                        ? t("{{count}} minutes", { count: value / 60 })
-                        : value === 3600
-                          ? t("1 hour")
-                          : t("{{count}} hours", { count: value / 3600 }),
-                  })),
-                  { value: "custom", label: t("Custom…") },
-                ]}
-                onValueChange={(value) => {
-                  setCustom(value === "custom");
-                  if (value !== "custom")
-                    set("interval_seconds", Number(value));
+        </>
+      )}
+    </>
+  );
+  const accessControls = (
+    <>
+      <p className={styles.fieldGroup}>
+        {t(
+          "Access follows the selected Agent, or built-in defaults without an Agent. Environment permissions still apply.",
+        )}
+      </p>
+      {[
+        { key: "files_enabled", label: t("Files access") },
+        { key: "shell_enabled", label: t("Shell access") },
+        { key: "computer_enabled", label: t("Computer access") },
+      ].map(({ key, label }) => (
+        <SettingsChoice
+          key={key}
+          label={label}
+          value={get(key) == null ? "inherit" : String(get(key))}
+          options={[
+            { value: "inherit", label: t("Follow Agent") },
+            { value: "true", label: t("Enabled") },
+            { value: "false", label: t("Disabled") },
+          ]}
+          onValueChange={(value) =>
+            set(key, value === "inherit" ? null : value === "true")
+          }
+        />
+      ))}
+    </>
+  );
+  const heartbeatControls = (
+    <>
+      <SettingsRow
+        label={t("Heartbeat")}
+        controlId={`${id}-heartbeat`}
+        description={t(
+          "The first check is scheduled one interval after enabling. Turning off Heartbeat still allows selected Connector events.",
+        )}
+      >
+        <Switch
+          id={`${id}-heartbeat`}
+          checked={heartbeat}
+          onCheckedChange={(value) => set("heartbeat_enabled", value)}
+        />
+      </SettingsRow>
+      {heartbeat && (
+        <>
+          <SettingsChoice
+            label={t("Check in every")}
+            value={custom ? "custom" : String(interval)}
+            options={[
+              ...presets.map((value) => ({
+                value: String(value),
+                label:
+                  value < 3600
+                    ? t("{{count}} minutes", { count: value / 60 })
+                    : value === 3600
+                      ? t("1 hour")
+                      : t("{{count}} hours", { count: value / 3600 }),
+              })),
+              { value: "custom", label: t("Custom…") },
+            ]}
+            onValueChange={(value) => {
+              setCustom(value === "custom");
+              if (value !== "custom") set("interval_seconds", Number(value));
+            }}
+          />
+          {custom && (
+            <SettingsRow
+              label={t("Custom interval")}
+              controlId={`${id}-interval`}
+            >
+              <DurationInput
+                id={`${id}-interval`}
+                label={t("Custom interval")}
+                className="w-32 max-w-full"
+                min={60}
+                max={86400}
+                units={["s", "min", "hr", "d"]}
+                defaultUnit="min"
+                value={interval}
+                required
+                validValuesOnly
+                onValueChange={(seconds) => {
+                  if (seconds !== undefined) set("interval_seconds", seconds);
                 }}
               />
-              {custom && (
-                <SettingsRow
-                  label={t("Custom interval")}
-                  controlId={`${id}-interval`}
-                >
-                  <DurationInput
-                    id={`${id}-interval`}
-                    label={t("Custom interval")}
-                    className="w-32 max-w-full"
-                    min={60}
-                    max={86400}
-                    units={["s", "min", "hr", "d"]}
-                    defaultUnit="min"
-                    value={interval}
-                    required
-                    validValuesOnly
-                    onValueChange={(seconds) => {
-                      if (seconds !== undefined)
-                        set("interval_seconds", seconds);
-                    }}
-                  />
-                </SettingsRow>
-              )}
-            </>
+            </SettingsRow>
           )}
         </>
       )}
-    </SettingsSection>
+    </>
+  );
+  if (setup) {
+    return (
+      <SettingsSection>
+        {identityControls}
+        {accessControls}
+        {heartbeatControls}
+      </SettingsSection>
+    );
+  }
+  return (
+    <>
+      <SettingsSection title={showHeading ? t("Bot") : t("Identity")}>
+        {identityControls}
+      </SettingsSection>
+      {enabled && (
+        <>
+          <SettingsSection title={t("Access")}>
+            {accessControls}
+          </SettingsSection>
+          <SettingsSection title={t("Heartbeat")}>
+            {heartbeatControls}
+            <SettingsRow
+              label={t("External inputs")}
+              description={t(
+                "Choose which Connector events deliver messages to Bot.",
+              )}
+            >
+              <Link to="/settings/connections?tab=connectors">
+                {t("Manage Connectors")}
+              </Link>
+            </SettingsRow>
+            <SettingsRow
+              label={t("Runtime controls")}
+              description={t("Pause or resume Bot activity from the Bot view.")}
+            >
+              <Link to="/bot">{t("Open Bot")}</Link>
+            </SettingsRow>
+          </SettingsSection>
+        </>
+      )}
+    </>
   );
 }
