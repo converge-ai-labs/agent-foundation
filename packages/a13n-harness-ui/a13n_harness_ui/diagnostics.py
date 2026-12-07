@@ -26,11 +26,13 @@ def exception_feedback(
     run_id: str | None = None,
     phase: str,
     loop_context: Mapping[str, object] | None = None,
+    log: bool = True,
 ) -> str:
     """Write a private dump, excluding locals, source lines, and conversation state.
 
     Exception messages may contain sensitive provider content. They belong only
     in this user-reviewed temporary report, not normal logs or UI projections.
+    Use log=False when reporting the failure directly to stderr.
     Failure to write diagnostics must never replace the execution failure.
     """
     try:
@@ -74,11 +76,17 @@ def exception_feedback(
     except Exception:
         location = "The diagnostic report could not be saved."
     else:
-        with suppress(Exception):
-            get_logger(__name__).warning(
-                "Private diagnostic report saved",
-                extra={"thread_id": thread_id, "run_id": run_id, "phase": phase, "report_basename": report_path.name},
-            )
+        if log:
+            with suppress(Exception):
+                get_logger(__name__).warning(
+                    "Private diagnostic report saved",
+                    extra={
+                        "thread_id": thread_id,
+                        "run_id": run_id,
+                        "phase": phase,
+                        "report_basename": report_path.name,
+                    },
+                )
     return (
         f"{location} Review for sensitive content before attaching it to an issue. Nothing was uploaded.\n"
         f"Report a bug: {ISSUE_URL} (include reproduction steps and the reviewed report)."

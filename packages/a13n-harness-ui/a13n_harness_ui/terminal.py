@@ -36,5 +36,5 @@ def start(request: CliRequest) -> None:
 
         # asyncio.run has unwound the App and terminal contexts before stderr is used.
         click.echo(terminal_traceback(exc), err=True)
-        click.echo(exception_feedback(exc, thread_id=request.thread_id, phase="terminal_startup"), err=True)
+        click.echo(exception_feedback(exc, thread_id=request.thread_id, phase="terminal_startup", log=False), err=True)
         raise click.exceptions.Exit(1) from exc

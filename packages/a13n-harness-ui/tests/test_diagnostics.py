@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from a13n_harness_ui.diagnostics import ISSUE_URL, exception_feedback
-from a13n_logging import JsonFormatter, get_logger
+from a13n_logging import JsonFormatter, PrettyFormatter, get_logger
 from pydantic_ai.exceptions import ModelHTTPError
 
 
@@ -107,6 +107,11 @@ def test_resume_startup_prints_nested_traceback_after_terminal_cleanup(tmp_path:
     monkeypatch.setattr(terminal.sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(terminal.sys.stdout, "isatty", lambda: True)
     monkeypatch.setattr(startup, "run_terminal", fail_startup)
+    logger = get_logger("a13n_harness_ui")
+    handler = logging.StreamHandler(terminal.sys.stdout)
+    handler.setFormatter(PrettyFormatter())
+    monkeypatch.setattr(logger, "handlers", [handler])
+    monkeypatch.setattr(logger, "propagate", False)
     with pytest.raises(click.exceptions.Exit) as failed:
         terminal.start(CliRequest(thread_id="thread-resume"))
     assert failed.value.exit_code == 1
