@@ -320,6 +320,14 @@ export class ThreadDraft {
       ? !covers(this.accepted, Y.snapshot(this.doc))
       : this.hasUnsentInput;
   }
+  hasUnrecoverableInput(savedInBrowser: boolean) {
+    return (
+      // Quotations are tab-scoped; draft saves also omit local file bytes.
+      this.annotations.length > 0 ||
+      attachmentSelections(this.doc).some(({ key }) => this.uploads.has(key)) ||
+      (!savedInBrowser && this.hasUnsentInput && this.hasUnacknowledgedEdits)
+    );
+  }
   get synchronized() {
     return (
       this.status === "Connected" &&

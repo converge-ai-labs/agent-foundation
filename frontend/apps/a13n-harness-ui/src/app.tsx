@@ -144,13 +144,18 @@ function OwnerApp() {
       if (
         [...files.current.values()].some(
           (entry) => entry.dirty || entry.uncertain || entry.saving,
-        )
+        ) ||
+        // Keep the explicit logout reload on its existing path.
+        (!revokingAppSession.current &&
+          [...composers.current.values()].some((draft) =>
+            draft.hasUnrecoverableInput(newConversations.isSavedLocally(draft)),
+          ))
       )
         event.preventDefault();
     };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, []);
+  }, [newConversations]);
   const [queries] = useState(createQueries);
   const transportRef = useRef<ReturnType<typeof createTransport> | null>(null);
   const unauthorized = useCallback(() => {

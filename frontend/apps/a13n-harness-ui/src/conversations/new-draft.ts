@@ -173,6 +173,10 @@ export class NewDraftStore {
     return draft;
   }
 
+  isSavedLocally(composer: ThreadDraft) {
+    return this.current?.composer === composer && !this.error;
+  }
+
   private retain(value: Omit<NewDraft, "save">) {
     this.unsubscribe?.();
     const draft: NewDraft = { ...value, save: () => this.save(draft) };

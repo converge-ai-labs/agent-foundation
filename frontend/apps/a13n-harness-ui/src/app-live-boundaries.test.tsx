@@ -4,6 +4,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Link, Route, Routes } from "react-router";
 import { BrowserApp } from "./app";
+import * as Y from "yjs";
+import { ComposerDrafts } from "./conversations/composer";
+import { encode, ThreadDraft } from "./conversations/draft";
 import { FileBuffer, FileBuffers } from "./native/buffer";
 
 // Keep the real application lifetime and buffer ownership, without mounting the
@@ -11,6 +14,16 @@ import { FileBuffer, FileBuffers } from "./native/buffer";
 vi.mock("./shell/workbench", () => ({
   Workbench: function Workbench() {
     const files = useContext(FileBuffers);
+    const composers = useContext(ComposerDrafts);
+    const setDraft = (value: string) => {
+      const draft = composers.get("thread-test") ?? new ThreadDraft();
+      composers.set("thread-test", draft);
+      const text = draft.doc.getText("text");
+      draft.doc.transact(() => {
+        text.delete(0, text.length);
+        text.insert(0, value);
+      });
+    };
     return (
       <>
         <Link to="/live">Live</Link>
@@ -18,27 +31,33 @@ vi.mock("./shell/workbench", () => ({
           <Route
             path="/"
             element={
-              <button
-                onClick={() => {
-                  const buffer = new FileBuffer({
-                    entry: {
-                      path: "/note.txt",
-                      revision: "one",
-                      kind: "file",
-                      size: 5,
-                      modified_ns: 0,
-                      mode: 420,
-                    },
-                    resolved_path: "/note.txt",
-                    presentation: "text",
-                    text: "saved",
-                  });
-                  buffer.value = "unsaved";
-                  files.set("/note.txt", buffer);
-                }}
-              >
-                Edit file
-              </button>
+              <>
+                <button onClick={() => setDraft("  ")}>Enter whitespace</button>
+                <button onClick={() => setDraft("Unsent message")}>
+                  Write draft
+                </button>
+                <button
+                  onClick={() => {
+                    const buffer = new FileBuffer({
+                      entry: {
+                        path: "/note.txt",
+                        revision: "one",
+                        kind: "file",
+                        size: 5,
+                        modified_ns: 0,
+                        mode: 420,
+                      },
+                      resolved_path: "/note.txt",
+                      presentation: "text",
+                      text: "saved",
+                    });
+                    buffer.value = "unsaved";
+                    files.set("/note.txt", buffer);
+                  }}
+                >
+                  Edit file
+                </button>
+              </>
             }
           />
           <Route
@@ -47,6 +66,23 @@ vi.mock("./shell/workbench", () => ({
               <>
                 <h1>Live route</h1>
                 <button onClick={() => files.clear()}>Discard buffer</button>
+                <button onClick={() => setDraft("Changed message")}>
+                  Edit draft
+                </button>
+                <button onClick={() => setDraft("")}>Clear draft</button>
+                <button
+                  onClick={() => {
+                    const draft = composers.get("thread-test")!;
+                    draft.receive({
+                      draft_id: "draft-test",
+                      participant_id: "participant-test",
+                      participants: {},
+                      update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
+                    });
+                  }}
+                >
+                  Acknowledge draft
+                </button>
               </>
             }
           />
@@ -66,7 +102,13 @@ afterEach(() => {
   localStorage.clear();
 });
 
-it("retains unsaved file unload protection after navigating to Live", async () => {
+function unloadPrevented() {
+  const event = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+function renderApp() {
   window.history.replaceState(null, "", "/");
   localStorage.setItem("a13n-harness-ui.api-key", "test");
   vi.stubGlobal(
@@ -85,14 +127,35 @@ it("retains unsaved file unload protection after navigating to Live", async () =
     ),
   );
   render(<BrowserApp />);
+}
+
+it("retains unsaved file unload protection after navigating to Live", async () => {
+  renderApp();
   fireEvent.click(await screen.findByRole("button", { name: "Edit file" }));
   fireEvent.click(screen.getByRole("link", { name: "Live" }));
   await screen.findByRole("heading", { name: "Live route" });
-  const dirty = new Event("beforeunload", { cancelable: true });
-  window.dispatchEvent(dirty);
-  expect(dirty.defaultPrevented).toBe(true);
+  expect(unloadPrevented()).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "Discard buffer" }));
-  const clean = new Event("beforeunload", { cancelable: true });
-  window.dispatchEvent(clean);
-  expect(clean.defaultPrevented).toBe(false);
+  expect(unloadPrevented()).toBe(false);
+});
+
+it("warns only while a meaningful composer edit would be lost on unload", async () => {
+  renderApp();
+  await screen.findByRole("button", { name: "Write draft" });
+  const click = (name: string) =>
+    fireEvent.click(screen.getByRole("button", { name }));
+  expect(unloadPrevented()).toBe(false);
+  click("Enter whitespace");
+  expect(unloadPrevented()).toBe(false);
+  click("Write draft");
+  expect(unloadPrevented()).toBe(true);
+  fireEvent.click(screen.getByRole("link", { name: "Live" }));
+  await screen.findByRole("heading", { name: "Live route" });
+  expect(unloadPrevented()).toBe(true);
+  click("Acknowledge draft");
+  expect(unloadPrevented()).toBe(false);
+  click("Edit draft");
+  expect(unloadPrevented()).toBe(true);
+  click("Clear draft");
+  expect(unloadPrevented()).toBe(false);
 });

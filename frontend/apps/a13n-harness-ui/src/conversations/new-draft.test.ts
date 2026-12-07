@@ -110,15 +110,33 @@ it("keeps composition usable and discloses failed persistence", () => {
   const draft = owner.get(composers);
   draft.composer.doc.getText("text").insert(0, "Keep this tab");
   expect(owner.error).toContain("Keep this tab open");
+  expect(
+    draft.composer.hasUnrecoverableInput(owner.isSavedLocally(draft.composer)),
+  ).toBe(true);
   expect(values(owner.get(composers).composer.doc).prompt).toBe(
     "Keep this tab",
   );
   vi.restoreAllMocks();
   draft.save();
   expect(owner.error).toBe("");
+  expect(
+    draft.composer.hasUnrecoverableInput(owner.isSavedLocally(draft.composer)),
+  ).toBe(false);
   expect(values(store().get(composers).composer.doc).prompt).toBe(
     "Keep this tab",
   );
+  const key = draft.composer.addAttachment("pending");
+  draft.composer.uploads.set(key, {
+    file: new File(["data"], "local.txt"),
+    status: "staged",
+  });
+  expect(
+    draft.composer.hasUnrecoverableInput(owner.isSavedLocally(draft.composer)),
+  ).toBe(true);
+  draft.composer.removeAttachment(key);
+  expect(
+    draft.composer.hasUnrecoverableInput(owner.isSavedLocally(draft.composer)),
+  ).toBe(false);
 });
 
 it("does not reuse a completed Thread when storage cleanup is unavailable", () => {
