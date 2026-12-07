@@ -108,7 +108,7 @@ function activityText(
 
 // Human lookup on the WebUI Host, not an Environment-to-Host path mapping.
 export const OpenHostFile = createContext<
-  ((path: string, line?: number) => void) | undefined
+  ((path: string, line?: number, anchor?: string) => void) | undefined
 >(undefined);
 
 function CodeContent({

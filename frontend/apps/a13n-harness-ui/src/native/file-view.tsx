@@ -34,6 +34,7 @@ import type { SourceEditorHandle } from "../configuration/editor-view";
 import { ErrorNotice } from "../shell/ui";
 import { DebugOnly } from "../shell/debug";
 import { MessageText } from "../conversations/message-text";
+import { scrollToMarkdownHeading } from "../conversations/markdown-headings";
 import {
   basename,
   FileBuffer,
@@ -64,6 +65,7 @@ type FileViewProps = {
   threadId?: string;
   open: (path: string) => void;
   lineJump?: { line: number };
+  anchorJump?: { anchor: string };
 };
 export function FileView(props: FileViewProps) {
   const { t } = useTranslation();
@@ -104,6 +106,7 @@ function FileContent({
   threadId,
   open,
   lineJump,
+  anchorJump,
 }: FileViewProps) {
   const { t } = useTranslation();
   const transport = useTransport();
@@ -113,6 +116,8 @@ function FileContent({
   const [wrap, setWrap] = useState(() => /\.(?:md|markdown|txt)$/i.test(path));
   const editor = useRef<SourceEditorHandle>(null);
   const preview = useRef<HTMLElement>(null);
+  const markdownPreview = useRef<HTMLElement>(null);
+  const handledAnchor = useRef<FileViewProps["anchorJump"]>(undefined);
   const [editorReady, setEditorReady] = useState(false);
   const [imageAttempt, setImageAttempt] = useState(0);
   const [chosenMode, setMode] = useState<"preview" | "text">();
@@ -205,6 +210,16 @@ function FileContent({
     (svg ? "image" : !isText ? mediaKind(observed.media_type) : null);
   const mode =
     chosenMode ?? ((markdown || svg) && !lineJump ? "preview" : "text");
+  useLayoutEffect(() => {
+    if (!anchorJump) handledAnchor.current = undefined;
+    else if (markdown && anchorJump !== handledAnchor.current) {
+      if (mode !== "preview") setMode("preview");
+      else if (markdownPreview.current) {
+        scrollToMarkdownHeading(markdownPreview.current, anchorJump.anchor);
+        handledAnchor.current = anchorJump;
+      }
+    }
+  }, [anchorJump, markdown, mode]);
   const captureSource = observed && {
     file: { ...observed, entry: { ...observed.entry, path } },
   };
@@ -466,10 +481,14 @@ function FileContent({
           <>
             {mode === "preview" && markdown && (
               <article
+                ref={markdownPreview}
                 className={styles.markdownPreview}
                 aria-label={t("Markdown preview")}
               >
-                <MessageText text={observed.text ?? ""} />
+                <MessageText
+                  text={observed.text ?? ""}
+                  basePath={observed.resolved_path || path}
+                />
               </article>
             )}
             {mode === "preview" && svg && (
