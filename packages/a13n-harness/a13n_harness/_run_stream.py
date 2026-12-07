@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import aclosing
 from copy import deepcopy
@@ -21,10 +22,22 @@ from pydantic_ai.agent import AgentRunEvents
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.exceptions import (
     AgentRunError,
+    ModelAPIError,
+    ModelAuthenticationError,
+    ModelConnectionError,
     ModelContextWindowExceededError,
+    ModelFeatureUnsupportedError,
     ModelHTTPError,
+    ModelNotFoundError,
+    ModelQuotaExceededError,
+    ModelRequestRejectedError,
+    ModelRequestTimeout,
+    ModelRetry,
+    ModelSchemaTooComplexError,
     OutputTokenLimitExceeded,
     RunCancelled,
+    ToolRetryError,
+    UnexpectedModelBehavior,
     UsageLimitExceeded,
     UserError,
 )
@@ -148,6 +161,19 @@ if TYPE_CHECKING:
 
 _EXTENSION_EVENT_ADAPTER = TypeAdapter(HarnessExtensionEvent)
 _IMMEDIATE_STEERING_WAIT_SECONDS = 5.0
+_FAILURE_IDENTIFIER = re.compile(r"[A-Za-z0-9_.:/-]{1,64}")
+
+
+def _failure_identifier(value: object) -> str | None:
+    return value if isinstance(value, str) and _FAILURE_IDENTIFIER.fullmatch(value) else None
+
+
+def _tool_retry_cause(error: BaseException) -> ToolRetryError | None:
+    cause = error.__cause__
+    if isinstance(error, UnexpectedModelBehavior) and not isinstance(error, ModelAPIError):
+        if isinstance(cause, ToolRetryError):
+            return cause
+    return None
 
 
 def _report_model_failure(
@@ -155,8 +181,25 @@ def _report_model_failure(
 ) -> dict[str, JsonValue]:
     """Keep actionable structure without logging provider bodies or exception payloads."""
     details: dict[str, JsonValue] = {"exception_type": type(error).__name__}
-    if isinstance(error, ModelHTTPError):
+    if isinstance(error, ModelHTTPError) and isinstance(error.status_code, int):
         details["status_code"] = error.status_code
+    if isinstance(error, ModelAPIError):
+        if isinstance(error.in_stream, bool):
+            details["in_stream"] = error.in_stream
+        if (error_type := _failure_identifier(error.provider_error_type)) is not None:
+            details["provider_error_type"] = error_type
+        if (code := _failure_identifier(error.provider_error_code)) is not None:
+            details["provider_error_code"] = code
+    if isinstance(error, ModelConnectionError) and error.phase in ("pool", "connect", "write", "read"):
+        details["transport_phase"] = error.phase
+    if isinstance(error, ModelRequestTimeout) and error.setting in ("request_timeout", "first_event_timeout"):
+        details["timeout_setting"] = error.setting
+    if isinstance(error, ModelFeatureUnsupportedError) and (feature := _failure_identifier(error.feature)) is not None:
+        details["feature"] = feature
+    if (cause := _tool_retry_cause(error)) is not None and isinstance(cause.tool_retry, ToolReturnPart):
+        if (tool_name := _failure_identifier(cause.tool_retry.tool_name)) is not None:
+            details["tool_name"] = tool_name
+
     locations: list[str] = []
     current: BaseException | None = error
     seen: set[int] = set()
@@ -176,6 +219,43 @@ def _report_model_failure(
         "\n".join(locations),
     )
     return details
+
+
+def _terminal_agent_failure(
+    error: BaseException, details: Mapping[str, JsonValue], *, model_failure: bool
+) -> tuple[str, RetryHint]:
+    if isinstance(error, ModelAuthenticationError):
+        return "The model provider rejected authentication or authorization.", "dependency_change"
+    if isinstance(error, ModelNotFoundError):
+        return "The model provider could not find the configured model or endpoint.", "dependency_change"
+    if isinstance(error, ModelQuotaExceededError):
+        return "The model provider quota or billing limit was exceeded.", "dependency_change"
+    if isinstance(error, ModelFeatureUnsupportedError):
+        return "The selected model does not support a requested feature.", "dependency_change"
+    if isinstance(error, ModelSchemaTooComplexError):
+        return "The model provider rejected the request schema as too complex.", "none"
+    if isinstance(error, ModelContextWindowExceededError):
+        return "The request exceeded the model's context window.", "none"
+    if isinstance(error, ModelRequestRejectedError):
+        return (
+            "The model provider rejected the request. This can happen with unsupported settings or provider "
+            "incompatibilities. You can continue the conversation in a new Run after adjusting model settings "
+            "or switching models.",
+            "none",
+        )
+    cause = _tool_retry_cause(error)
+    if cause is not None and isinstance(cause.tool_retry, ToolReturnPart):
+        tool_name = details.get("tool_name")
+        tool = f"Tool '{tool_name}'" if isinstance(tool_name, str) else "A tool"
+        return f"{tool} reached its validation retry limit. The Run stopped.", "none"
+    if cause is not None or (
+        not model_failure
+        and isinstance(error, UnexpectedModelBehavior)
+        and not isinstance(error, ModelAPIError)
+        and isinstance(error.__cause__, (ValidationError, ModelRetry))
+    ):
+        return "Tool or output validation reached its retry limit. The Run stopped.", "none"
+    return "Agent execution failed.", "dependency_change"
 
 
 @dataclass(slots=True)
@@ -1705,6 +1785,8 @@ class HarnessRunStream[OutputT](AsyncIterator[HarnessStreamEvent[OutputT]]):
                                 return
 
                         model_failure = recovery.request_error is error and not isinstance(error, HarnessError)
+                        if not model_failure and not isinstance(error, AgentRunError):
+                            raise
                         retryable = (
                             policy.enabled
                             and model_failure
@@ -1713,32 +1795,29 @@ class HarnessRunStream[OutputT](AsyncIterator[HarnessStreamEvent[OutputT]]):
                         if retryable:
                             recovery.consecutive_failures += 1
                         retrying = retryable and recovery.consecutive_failures < max_attempts
-                        failure_details = (
-                            _report_model_failure(
-                                error, thread_id=self.thread_id, run_id=self.run_id, retrying=retrying
-                            )
-                            if model_failure or isinstance(error, AgentRunError)
-                            else None
+                        failure_details = _report_model_failure(
+                            error, thread_id=self.thread_id, run_id=self.run_id, retrying=retrying
                         )
                         if retrying:
                             retry_error = error
-                        elif model_failure or isinstance(error, AgentRunError):
+                        else:
                             self._diagnostic_error = error
-                            exhausted = retryable
-                            yield await self._failed_candidate(
-                                code="model_recovery_exhausted" if exhausted else "agent_run_failed",
-                                message=(
+                            if retryable:
+                                code = "model_recovery_exhausted"
+                                message = (
                                     f"Model execution could not recover after {max_attempts} consecutive failed attempts. "
                                     "Try continuing the conversation again."
-                                    if exhausted
-                                    else "Agent execution failed."
-                                ),
-                                details=failure_details,
-                                retry_hint="new_run" if exhausted else "dependency_change",
+                                )
+                                retry_hint: RetryHint = "new_run"
+                            else:
+                                code = "agent_run_failed"
+                                message, retry_hint = _terminal_agent_failure(
+                                    error, failure_details, model_failure=model_failure
+                                )
+                            yield await self._failed_candidate(
+                                code=code, message=message, details=failure_details, retry_hint=retry_hint
                             )
                             return
-                        else:
-                            raise
             except BaseException as exc:
                 # Pydantic attaches cancellation state only after its event context
                 # drains the model task. Capture that committed boundary, not the

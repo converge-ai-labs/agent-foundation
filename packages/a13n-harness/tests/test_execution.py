@@ -11,10 +11,12 @@ from typing import Annotated, Any
 import pytest
 from a13n_harness import (
     AgentDefinition,
+    ContextRecoveryPolicy,
     DefinitionError,
     HarnessBuilder,
     HarnessEvent,
     HarnessExtensionEvent,
+    HarnessRunResult,
     HarnessRunResultEvent,
     HarnessState,
     PluginError,
@@ -25,14 +27,39 @@ from a13n_harness import (
 )
 from a13n_harness import AgentSpec as HarnessAgentSpec
 from a13n_harness import DeferredToolRequests as HarnessDeferredToolRequests
+from a13n_harness._run_stream import _report_model_failure
 from a13n_harness.context import AgentContext
 from a13n_harness.environment.models import EnvironmentState
 from a13n_harness.events import _RunEventEmitter
-from pydantic import BaseModel, ConfigDict, Field, RootModel
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel, ValidationError
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.capabilities import Capability
-from pydantic_ai.exceptions import ModelHTTPError, UnexpectedModelBehavior
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, PartStartEvent, TextPart, UserPromptPart
+from pydantic_ai.exceptions import (
+    ModelAPIError,
+    ModelAuthenticationError,
+    ModelConnectionError,
+    ModelContextWindowExceededError,
+    ModelFeatureUnsupportedError,
+    ModelHTTPError,
+    ModelInvalidResponseError,
+    ModelNotFoundError,
+    ModelQuotaExceededError,
+    ModelRequestRejectedError,
+    ModelRequestTimeout,
+    ModelRetry,
+    ModelSchemaTooComplexError,
+    ToolRetryError,
+    UnexpectedModelBehavior,
+)
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    PartStartEvent,
+    TextPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 from pydantic_ai.output import NativeOutput, PromptedOutput, TextOutput, ToolOutput
 from pydantic_ai.tools import DeferredToolRequests, Tool
@@ -1010,34 +1037,212 @@ async def test_usage_limit_has_a_specific_safe_failure() -> None:
     assert result.failure.retry_hint == "dependency_change"
 
 
-@pytest.mark.parametrize(
-    "error",
-    [UnexpectedModelBehavior("private-provider-body"), ModelHTTPError(429, "test-model", "private-provider-body")],
-)
-async def test_recognized_pydantic_run_failure_becomes_a_failed_result(
-    error: Exception, caplog: pytest.LogCaptureFixture
+_PRIVATE_MODEL = "tenant-internal-model"
+_PRIVATE_MESSAGE = "private-error-message"
+_PRIVATE_BODY = "private-provider-body"
+_GENERIC_FAILURE = "Agent execution failed."
+_VALIDATION_LIMIT = "Tool or output validation reached its retry limit. The Run stopped."
+_TOOL_LIMIT = "reached its validation retry limit. The Run stopped."
+
+
+def _assert_safe_failure(
+    result: HarnessRunResult,
+    caplog: pytest.LogCaptureFixture,
+    message: str,
+    retry_hint: str,
+    details: dict[str, JsonValue],
 ) -> None:
+    assert result.status == "failed"
+    assert result.failure is not None and result.failure.code == "agent_run_failed"
+    assert result.failure.message == message
+    assert result.failure.retry_hint == retry_hint
+    assert result.failure.details == details
+    for secret in ("private-", _PRIVATE_MODEL):
+        assert secret not in str(result.failure)
+        assert secret not in caplog.text
+    assert result.thread_id in caplog.text and result.run_id in caplog.text
+
+
+def _with_cause(error: Exception, cause: Exception) -> Exception:
+    error.__cause__ = cause
+    return error
+
+
+def _tool_retry(tool_name: str) -> ToolRetryError:
+    return ToolRetryError(ToolReturnPart(tool_name, "private-tool-arguments", outcome="retried"))
+
+
+_rejected_request = ModelHTTPError.for_category(
+    ModelRequestRejectedError,
+    status_code=400,
+    model_name=_PRIVATE_MODEL,
+    body={"error": {"message": _PRIVATE_MESSAGE, "body": _PRIVATE_BODY}},
+    provider_error_code="unsupported/setting-v1",
+    provider_error_type="provider:invalid_request",
+    in_stream=True,
+)
+_rejected_fields = {
+    "status_code": 400,
+    "in_stream": True,
+    "provider_error_code": "unsupported/setting-v1",
+    "provider_error_type": "provider:invalid_request",
+}
+
+
+@pytest.mark.parametrize(
+    ("error", "message", "retry_hint", "fields"),
+    [
+        (UnexpectedModelBehavior(_PRIVATE_MESSAGE, _PRIVATE_BODY), _GENERIC_FAILURE, "dependency_change", {}),
+        (
+            ModelHTTPError(429, _PRIVATE_MODEL, _PRIVATE_BODY),
+            _GENERIC_FAILURE,
+            "dependency_change",
+            {"status_code": 429},
+        ),
+        (
+            _rejected_request,
+            "The model provider rejected the request. This can happen with unsupported settings or provider "
+            "incompatibilities. You can continue the conversation in a new Run after adjusting model settings "
+            "or switching models.",
+            "none",
+            _rejected_fields,
+        ),
+        (
+            ModelAuthenticationError,
+            "The model provider rejected authentication or authorization.",
+            "dependency_change",
+            {},
+        ),
+        (
+            ModelNotFoundError,
+            "The model provider could not find the configured model or endpoint.",
+            "dependency_change",
+            {},
+        ),
+        (ModelQuotaExceededError, "The model provider quota or billing limit was exceeded.", "dependency_change", {}),
+        (ModelSchemaTooComplexError, "The model provider rejected the request schema as too complex.", "none", {}),
+        (ModelContextWindowExceededError, "The request exceeded the model's context window.", "none", {}),
+        (
+            ModelFeatureUnsupportedError(_PRIVATE_MODEL, "native_schema", _PRIVATE_MESSAGE),
+            "The selected model does not support a requested feature.",
+            "dependency_change",
+            {"feature": "native_schema"},
+        ),
+        (
+            _with_cause(UnexpectedModelBehavior(_PRIVATE_MESSAGE), _tool_retry("check_count")),
+            f"Tool 'check_count' {_TOOL_LIMIT}",
+            "none",
+            {"tool_name": "check_count"},
+        ),
+        (
+            _with_cause(UnexpectedModelBehavior(_PRIVATE_MESSAGE), _tool_retry("private-invalid tool name")),
+            f"A tool {_TOOL_LIMIT}",
+            "none",
+            {},
+        ),
+        (
+            _with_cause(ModelInvalidResponseError(_PRIVATE_MODEL, _PRIVATE_MESSAGE), _tool_retry("not_a_tool_failure")),
+            _GENERIC_FAILURE,
+            "dependency_change",
+            {},
+        ),
+        (
+            _with_cause(ModelInvalidResponseError(_PRIVATE_MODEL, _PRIVATE_MESSAGE), ModelRetry(_PRIVATE_MESSAGE)),
+            _GENERIC_FAILURE,
+            "dependency_change",
+            {},
+        ),
+        (
+            _with_cause(
+                UnexpectedModelBehavior(_PRIVATE_MESSAGE),
+                ValidationError.from_exception_data(
+                    "provider response",
+                    [{"type": "int_parsing", "loc": ("value",), "input": _PRIVATE_BODY}],
+                ),
+            ),
+            _GENERIC_FAILURE,
+            "dependency_change",
+            {},
+        ),
+    ],
+)
+async def test_terminal_pydantic_failure_attribution(error, message, retry_hint, fields, caplog) -> None:
+    if isinstance(error, type):
+        error = error(_PRIVATE_MODEL, _PRIVATE_MESSAGE)
+
     async def failing_stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
-        del messages, info
         raise error
         yield "unreachable"
 
-    executable = _build(FunctionModel(stream_function=failing_stream))
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        model=FunctionModel(stream_function=failing_stream),
+        context_recovery=ContextRecoveryPolicy(enabled=False),
+    )
     result = await executable.run("fail", bindings=RunBindings.embedded())
+    details: dict[str, JsonValue] = {"exception_type": type(error).__name__}
+    if isinstance(error, ModelAPIError):
+        details["in_stream"] = False
+    _assert_safe_failure(result, caplog, message, retry_hint, {**details, **fields})
+    assert "failing_stream" in caplog.text and type(error).__name__ in caplog.text
+    assert "not_a_tool_failure" not in caplog.text
+    if error.__cause__ is not None:
+        assert f"\n{type(error.__cause__).__name__}\n" in caplog.text
 
-    assert result.status == "failed"
-    assert result.failure is not None
-    assert result.failure.code == "agent_run_failed"
-    assert result.failure.message == "Agent execution failed."
-    assert result.failure.details["exception_type"] == type(error).__name__
-    if isinstance(error, ModelHTTPError):
-        assert result.failure.details["status_code"] == 429
-    assert "private-provider-body" not in str(result.failure)
-    assert "private-provider-body" not in caplog.text
-    assert result.thread_id in caplog.text
-    assert result.run_id in caplog.text
-    assert "failing_stream" in caplog.text
-    assert type(error).__name__ in caplog.text
+
+def test_model_failure_allowlists_identifiers_and_transport_values(monkeypatch, caplog) -> None:
+    def report(error):
+        return _report_model_failure(error, thread_id="thread-test", run_id="run-test")
+
+    api_error = ModelAPIError(_PRIVATE_MODEL, _PRIVATE_MESSAGE, body=_PRIVATE_BODY)
+    for invalid in ("", "private-provider prose", "private-code\n", "x" * 65, {"secret": "private-diagnostic"}):
+        for field in ("provider_error_code", "provider_error_type"):
+            monkeypatch.setattr(api_error, field, invalid)
+        assert report(api_error) == {"exception_type": "ModelAPIError", "in_stream": False}
+        if invalid:
+            assert str(invalid) not in caplog.text
+
+    for error, attr, field, value in (
+        (ModelConnectionError(_PRIVATE_MODEL, _PRIVATE_MESSAGE, phase="read"), "phase", "transport_phase", "read"),
+        (
+            ModelRequestTimeout(_PRIVATE_MODEL, 2.0, setting="first_event_timeout"),
+            "setting",
+            "timeout_setting",
+            "first_event_timeout",
+        ),
+    ):
+        base = {"exception_type": type(error).__name__, "in_stream": False}
+        assert report(error) == {**base, field: value}
+        monkeypatch.setattr(error, attr, "private-invalid-enum")
+        assert report(error) == base
+    assert "private-" not in caplog.text and _PRIVATE_MODEL not in caplog.text
+
+
+@pytest.mark.parametrize("cause_type", [ValidationError, ModelRetry, ToolRetryError])
+async def test_native_validation_retry_limit(cause_type, caplog) -> None:
+    prompted_output = cause_type is ToolRetryError
+
+    def check_count(count: int) -> None:
+        assert count == 1
+        raise ModelRetry("private-retry-feedback")
+
+    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+        if prompted_output:
+            yield '{"value":"private-invalid-output"}'
+        else:
+            count = "private-invalid-tool-argument" if cause_type is ValidationError else 1
+            yield {0: DeltaToolCall(name="check_count", json_args=json.dumps({"count": count}), tool_call_id="check-1")}
+
+    executable = HarnessBuilder().build(
+        AgentSpec(retries={"output": 0}),
+        output_type=PromptedOutput(_ModelOutput) if prompted_output else str,
+        model=FunctionModel(stream_function=stream),
+        capabilities=() if prompted_output else (Capability(tools=[Tool(check_count, max_retries=0)]),),
+    )
+    result = await executable.run("start")
+    _assert_safe_failure(result, caplog, _VALIDATION_LIMIT, "none", {"exception_type": "UnexpectedModelBehavior"})
+    assert f"\n{cause_type.__name__}\n" in caplog.text
 
 
 async def test_closed_stream_exports_its_validated_result_state() -> None:

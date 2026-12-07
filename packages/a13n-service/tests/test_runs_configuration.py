@@ -68,7 +68,7 @@ async def test_model_endpoint_refusal_is_visible_without_retrying(serve, setting
             assert "private-secret" not in str(run["failure"])
 
 
-@pytest.mark.parametrize("status_code", [401, 422])
+@pytest.mark.parametrize("status_code", [400, 401, 422])
 async def test_model_http_failure_preserves_status_without_exposing_the_response(
     service, runs_kit, listen, status_code
 ):
@@ -81,9 +81,9 @@ async def test_model_http_failure_preserves_status_without_exposing_the_response
     @app.post("/v1/chat/completions")
     async def rejected():
         requests.append(True)
+        error_type = "authentication_error" if status_code == 401 else "invalid_request_error"
         return JSONResponse(
-            {"error": {"message": "private-secret upstream authentication details", "type": "authentication_error"}},
-            status_code=status_code,
+            {"error": {"message": "private-secret upstream details", "type": error_type}}, status_code=status_code
         )
 
     async with listen(app) as url:
@@ -93,7 +93,15 @@ async def test_model_http_failure_preserves_status_without_exposing_the_response
         run = await runs_kit.get_run(service, run_id)
     assert run["status"] == "failed" and run["attempts"] == 1, run
     assert run["failure"]["code"] == "agent_run_failed"
-    assert f"HTTP {status_code}" in run["failure"]["message"]
+    message = run["failure"]["message"]
+    attribution = (
+        "The model provider rejected authentication or authorization."
+        if status_code == 401
+        else "The model provider rejected the request."
+    )
+    assert message.startswith(attribution)
+    assert message.endswith(f"Model provider returned HTTP {status_code}.")
+    assert message.count(f"HTTP {status_code}") == 1
     assert "private-secret" not in str(run["failure"])
     assert requests == [True]
 
