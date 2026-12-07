@@ -37,7 +37,11 @@ import {
   useWorkbenchKeydown,
 } from "../shell/workbench-shortcuts";
 import { useSourceDocument } from "./use-source-document";
-import { SettingsSaveDock } from "./settings-save-dock";
+import {
+  SettingsHeaderActions,
+  SettingsSaveDock,
+  SettingsSaveDockContext,
+} from "./settings-save-dock";
 import {
   ResourceEditorShell,
   ResourceEditorTabs,
@@ -778,7 +782,9 @@ export function SourceDocument({
     if (content !== null)
       openResourceDraft(drafts, navigate, location.path, content);
   };
-  const actionsDocked = embedded || narrow;
+  const saveSlots = useContext(SettingsSaveDockContext);
+  const useHeaderActions = embedded && !narrow && !!saveSlots?.headerSlot;
+  const actionsDocked = narrow || (embedded && !useHeaderActions);
   const rootSummary =
     kind === "root" && dirty && draft
       ? summarizeRootDraftChanges(draft.base, draft.content)
@@ -809,6 +815,9 @@ export function SourceDocument({
     <>
       {status && (
         <span className={editorStyles.status} role="status">
+          {localEdits && (
+            <span className={editorStyles.statusDot} aria-hidden="true" />
+          )}
           {status}
         </span>
       )}
@@ -1165,6 +1174,23 @@ export function SourceDocument({
           />
         </Panel>
       )}
+      {useHeaderActions &&
+        canEdit &&
+        (localEdits || isNew || !!documentError) && (
+          <SettingsHeaderActions active>{saveActions}</SettingsHeaderActions>
+        )}
+      {useHeaderActions &&
+        canEdit &&
+        !localEdits &&
+        !isNew &&
+        !documentError &&
+        notice && (
+          <SettingsHeaderActions>
+            <span className={editorStyles.status} role="status">
+              {t(notice)}
+            </span>
+          </SettingsHeaderActions>
+        )}
       {actionsDocked && canEdit && (localEdits || isNew || !!documentError) && (
         <SettingsSaveDock>
           {!!documentError && (
@@ -1175,7 +1201,7 @@ export function SourceDocument({
           {saveActions}
         </SettingsSaveDock>
       )}
-      {embedded && !dirty && !documentError && notice && (
+      {embedded && !useHeaderActions && !dirty && !documentError && notice && (
         <p role="status">{t(notice)}</p>
       )}
       <ModalFrame

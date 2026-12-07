@@ -16,7 +16,9 @@ import { MemoryRouter, Route, Routes } from "react-router";
 import { TransportContext } from "../transport/context";
 import { ApiError, type Transport } from "../transport/client";
 import { SourceDocument, SourcePage, SourcesPage } from "./sources";
+import { SettingsLayout } from "./settings";
 import { SettingsNavigation } from "./settings-navigation";
+import { PageHeader } from "../shell/ui";
 import { i18n } from "../i18n";
 import { DraftContext, DraftStore, type SourceDraft } from "./drafts";
 
@@ -1064,4 +1066,90 @@ it("shares per-source publish state across mounted views so in-flight saves cann
 
   rejectPut(new ApiError("Save failed remotely.", 500, "internal_error"));
   expect(await screen.findByText(/Save failed remotely\./)).toBeTruthy();
+});
+
+it("places embedded save actions in the page header on desktop and in the bottom dock on narrow viewports", async () => {
+  const baseYaml = 'schema_version: "1"\nwebui:\n  bot:\n    enabled: false\n';
+  const dirtyYaml = 'schema_version: "1"\nwebui:\n  bot:\n    enabled: true\n';
+  const renderInLayout = (narrow: boolean) => {
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: narrow && query.includes("max-width: 600px"),
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+    const drafts = new DraftStore([
+      [
+        "config.yaml",
+        {
+          base: baseYaml,
+          content: dirtyYaml,
+          digest: "root-d1",
+          replacement: false,
+        },
+      ],
+    ]);
+    const queries = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const client = {
+      GET: vi.fn(async () => ({
+        data: {
+          relative_path: "config.yaml",
+          content: baseYaml,
+          resource_ids: [],
+          source_digest: "root-d1",
+          writable: true,
+          content_available: true,
+          resource_kind: "root",
+        },
+      })),
+      POST: vi.fn(),
+      PUT: vi.fn(),
+      DELETE: vi.fn(),
+    };
+    return render(
+      <QueryClientProvider client={queries}>
+        <TransportContext value={{ client } as unknown as Transport}>
+          <DraftContext value={drafts}>
+            <MemoryRouter initialEntries={["/settings/bot"]}>
+              <Routes>
+                <Route element={<SettingsLayout />}>
+                  <Route
+                    path="/settings/bot"
+                    element={
+                      <div>
+                        <PageHeader title="Bot" />
+                        <SourceDocument
+                          path="config.yaml"
+                          group="bot"
+                          embedded
+                        />
+                      </div>
+                    }
+                  />
+                </Route>
+              </Routes>
+            </MemoryRouter>
+          </DraftContext>
+        </TransportContext>
+      </QueryClientProvider>,
+    );
+  };
+
+  renderInLayout(false);
+  const desktopSave = await screen.findByRole("button", { name: "Save" });
+  expect(desktopSave.closest("header")).not.toBeNull();
+  expect(
+    within(desktopSave.closest("header")!).getByText(/Unsaved: Bot/),
+  ).toBeTruthy();
+
+  cleanup();
+  renderInLayout(true);
+  const mobileSave = await screen.findByRole("button", { name: "Save" });
+  expect(mobileSave.closest("header")).toBeNull();
 });

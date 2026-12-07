@@ -12,7 +12,7 @@ import {
   SettingsSection,
 } from "../shell/settings";
 import { capabilityLabel } from "./capability-label";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Link,
   Navigate,
@@ -75,14 +75,25 @@ export const profileColors = [
 }));
 
 export function SettingsLayout() {
-  const [slot, setSlot] = useState<HTMLDivElement | null>(null);
+  const [bottomSlot, setBottomSlot] = useState<HTMLDivElement | null>(null);
+  const [headerSlot, setHeaderSlotState] = useState<HTMLElement | null>(null);
+  const setHeaderSlot = useCallback((slot: HTMLElement) => {
+    setHeaderSlotState(slot);
+  }, []);
+  const clearHeaderSlot = useCallback((slot: HTMLElement) => {
+    setHeaderSlotState((current) => (current === slot ? null : current));
+  }, []);
+  const slots = useMemo(
+    () => ({ bottomSlot, headerSlot, setHeaderSlot, clearHeaderSlot }),
+    [bottomSlot, headerSlot, setHeaderSlot, clearHeaderSlot],
+  );
   return (
-    <SettingsSaveDockContext value={slot}>
+    <SettingsSaveDockContext value={slots}>
       <div className={styles.settingsLayout}>
         <div className={`${styles.settingsContent} a13n-scrollbar`}>
           <Outlet />
         </div>
-        <div ref={setSlot} className={editorStyles.saveDockSlot} />
+        <div ref={setBottomSlot} className={editorStyles.saveDockSlot} />
       </div>
     </SettingsSaveDockContext>
   );

@@ -47,6 +47,27 @@
 .status {
   color: var(--a13n-secondary);
 }
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--a13n-text-body);
+}
+.statusDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--a13n-signal);
+  flex-shrink: 0;
+}
+.headerBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 12px;
+  min-width: 0;
+}
 .headerActions {
   flex-shrink: 0;
 }

@@ -258,6 +258,22 @@
   grid-row: 1;
   justify-content: flex-end;
 }
+.headerSaveSlot:empty {
+  display: none;
+}
+.headerSaveSlot:not(:empty) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px 12px;
+  min-width: 0;
+}
+.headerSaveSlot:not(:empty):not(:first-child) {
+  margin-inline-start: 4px;
+  padding-inline-start: 16px;
+  border-inline-start: 1px solid var(--a13n-border-soft);
+}
 .actions {
   display: flex;
   align-items: center;
@@ -897,6 +913,22 @@
 .settingsContent:has(> [data-resource-editor]) {
   padding-top: 0;
 }
+@media (min-width: 601px) {
+  .settingsContent:has(.pageHeader [data-settings-save-active]) {
+    padding-top: 0;
+  }
+  .settingsContent .pageHeader:has([data-settings-save-active]) {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+    background: var(--a13n-canvas);
+    padding-top: 24px;
+    margin-bottom: -16px;
+    padding-bottom: 16px;
+    box-shadow: inset 0 -1px 0 var(--a13n-border-soft);
+  }
+}
 .settingsContent :is([data-slot="select-trigger"], button[role="combobox"]) {
   width: fit-content;
   min-width: 0;
@@ -944,10 +976,10 @@ body:has(.settingsContent) [data-slot="select-list"] {
   width: min(100%, 320px);
 }
 @media (max-width: 639px) {
-  .settingsContent .pageHeader:has(> .actions > :nth-child(3)) {
+  .settingsContent .pageHeader:has(> .actions > :nth-child(3):not(:empty)) {
     grid-template-columns: minmax(0, 1fr);
   }
-  .settingsContent .pageHeader > .actions:has(> :nth-child(3)) {
+  .settingsContent .pageHeader > .actions:has(> :nth-child(3):not(:empty)) {
     grid-column: 1;
     grid-row: 3;
     justify-content: flex-start;

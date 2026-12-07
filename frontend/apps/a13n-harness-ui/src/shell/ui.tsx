@@ -1,9 +1,16 @@
 import { useTranslation } from "../i18n";
 import { errorMessage } from "../i18n/error-message";
 import { SettingsSection } from "./settings";
-import { type ReactNode, type FocusEventHandler } from "react";
+import {
+  useContext,
+  useEffect,
+  useRef,
+  type ReactNode,
+  type FocusEventHandler,
+} from "react";
 import { Button, FormField, Input } from "a13n-ui";
 import { WarningCircleIcon } from "@phosphor-icons/react";
+import { SettingsSaveDockContext } from "../configuration/settings-save-dock";
 import { useConnectivity } from "./connection";
 import styles from "./workbench.module.css";
 
@@ -19,13 +26,32 @@ export function PageHeader({
   actions?: ReactNode;
 }) {
   const Heading = level === 1 ? "h1" : "h2";
+  const saveSlots = useContext(SettingsSaveDockContext);
+  const headerSlotRef = useRef<HTMLDivElement>(null);
+  const setHeaderSlot = saveSlots?.setHeaderSlot;
+  const clearHeaderSlot = saveSlots?.clearHeaderSlot;
+  useEffect(() => {
+    if (level !== 1 || !setHeaderSlot || !clearHeaderSlot) return;
+    const node = headerSlotRef.current;
+    if (!node) return;
+    setHeaderSlot(node);
+    return () => clearHeaderSlot(node);
+  }, [level, setHeaderSlot, clearHeaderSlot]);
+  const hasHeaderSlot = level === 1 && !!saveSlots;
   return (
     <header className={styles.pageHeader}>
       <div>
         <Heading>{title}</Heading>
         {description && <p>{description}</p>}
       </div>
-      {actions && <div className={styles.actions}>{actions}</div>}
+      {(actions || hasHeaderSlot) && (
+        <div className={styles.actions}>
+          {actions}
+          {hasHeaderSlot && (
+            <div ref={headerSlotRef} className={styles.headerSaveSlot} />
+          )}
+        </div>
+      )}
     </header>
   );
 }
