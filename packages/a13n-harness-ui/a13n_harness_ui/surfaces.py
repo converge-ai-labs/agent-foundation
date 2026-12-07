@@ -948,6 +948,7 @@ class AgentSummary(SurfaceModel):
     description: str = ""
     model_id: str | None = Field(default=None, min_length=1, max_length=128)
     preset: str | None = Field(default=None, min_length=1, max_length=64, exclude_if=lambda value: value is None)
+    default_options: dict[str, str | bool] = Field(default_factory=dict, exclude_if=lambda value: not value)
     source_path: str = Field(min_length=1, max_length=4096)
     tool_search_mcp_servers: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
 

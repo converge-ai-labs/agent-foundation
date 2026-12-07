@@ -11,6 +11,7 @@ import { CaretRight, Desktop } from "@phosphor-icons/react";
 import { useState } from "react";
 import type { Schema } from "../transport/client";
 import { thinkingLevelLabel } from "./thinking-label";
+import { acpProfileSummary } from "../configuration/acp-profile-summary";
 import { ModelOptions } from "./model-picker";
 import {
   EnvironmentsEditor,
@@ -364,6 +365,9 @@ function AgentModelChoices({
     (item) => item.agent_id === (agentId || defaultAgentId),
   );
   const isAcp = agent?.kind === "acp_agent";
+  const inheritedAgent = catalog?.agents.find(
+    (item) => item.agent_id === defaultAgentId,
+  );
   const inheritedModelId = defaultModelId ?? agent?.model_id;
   const agentGroups = [
     {
@@ -373,12 +377,13 @@ function AgentModelChoices({
           ? [
               {
                 value: "",
-                label:
-                  catalog?.agents.find(
-                    (item) => item.agent_id === defaultAgentId,
-                  )?.name ?? t("Default agent"),
+                label: inheritedAgent?.name ?? t("Default agent"),
                 badge: t("Default"),
-                description: t("Follow the project or app default."),
+                metadata: acpProfileSummary(inheritedAgent),
+                description:
+                  inheritedAgent?.kind === "acp_agent"
+                    ? `${t("Follow the project or app default.")} · ${inheritedAgent.agent_id}`
+                    : t("Follow the project or app default."),
               },
             ]
           : []),
@@ -391,6 +396,7 @@ function AgentModelChoices({
             value: item.agent_id,
             label: item.name,
             description: item.agent_id,
+            metadata: acpProfileSummary(item),
             badge: item.kind === "acp_agent" ? t("ACP agent") : undefined,
             icon:
               item.kind === "acp_agent" ? (

@@ -15,6 +15,7 @@ import {
   useMediaQuery,
 } from "a13n-ui";
 import {
+  Copy,
   Plus,
   DotsThree,
   Trash,
@@ -52,6 +53,7 @@ import { useAcpPresets } from "./acp-presets";
 import { ResourceFields, type RootSettingsGroup } from "./fields";
 import { BrowserConfigurationFields } from "./browser-runtime";
 import {
+  duplicateAgentSource,
   readDocument,
   resourceKinds,
   template,
@@ -71,7 +73,27 @@ import {
   SettingsTextField as TextField,
 } from "../shell/settings";
 
-import { DraftContext } from "./drafts";
+import { DraftContext, type SourceDraft } from "./drafts";
+import { acpProfileSummary } from "./acp-profile-summary";
+
+function resourceLocation(kind: ResourceKind, suffix: string) {
+  const choice = resourceKinds.find((item) => item.value === kind)!;
+  const id = `${choice.prefix}-${suffix}`;
+  return {
+    id,
+    path: `${choice.directory}/${id}.${kind === "subagent" ? "md" : "yaml"}`,
+  };
+}
+
+function openResourceDraft(
+  drafts: Map<string, SourceDraft>,
+  navigate: ReturnType<typeof useNavigate>,
+  path: string,
+  content: string,
+) {
+  drafts.set(path, { content, base: null, digest: null, replacement: true });
+  navigate(`/settings/source?path=${encodeURIComponent(path)}&new=1`);
+}
 
 export function NewResourceButton({
   kind,
@@ -91,19 +113,14 @@ export function NewResourceButton({
     <Button
       variant={variant}
       onClick={() => {
-        const choice = resourceKinds.find((item) => item.value === kind)!;
-        const id = `${choice.prefix}-${crypto.randomUUID().slice(0, 8)}`;
-        const path = `${choice.directory}/${id}.${kind === "subagent" ? "md" : "yaml"}`;
+        const { id, path } = resourceLocation(
+          kind,
+          crypto.randomUUID().slice(0, 8),
+        );
         let content = template(kind, id);
         for (const [key, value] of Object.entries(initial))
           content = updateDocument(content, [key], value);
-        drafts.set(path, {
-          content,
-          base: null,
-          digest: null,
-          replacement: true,
-        });
-        navigate(`/settings/source?path=${encodeURIComponent(path)}&new=1`);
+        openResourceDraft(drafts, navigate, path, content);
       }}
     >
       <Plus />
@@ -185,10 +202,11 @@ export function SourcesPage({
   const sources = useSources();
   const selectors = useSelectors();
   const root = useRootConfiguration(kinds?.includes("agent"));
+  const agents = new Map(
+    (selectors.data?.agents ?? []).map((agent) => [agent.agent_id, agent]),
+  );
   const names = new Map([
-    ...(selectors.data?.agents ?? []).map(
-      (item) => [item.agent_id, item.name] as const,
-    ),
+    ...[...agents].map(([id, agent]) => [id, agent.name] as const),
     ...(selectors.data?.models ?? []).map(
       (item) => [item.model_id, item.name] as const,
     ),
@@ -221,7 +239,7 @@ export function SourcesPage({
   const drafts = useContext(DraftContext);
   const navigate = useNavigate();
   const visible = listed?.filter((source) =>
-    `${displayName(source)} ${source.relative_path} ${source.resource_ids.join(" ")}`
+    `${displayName(source)} ${source.relative_path} ${source.resource_ids.join(" ")} ${acpProfileSummary(agents.get(source.resource_ids[0])) ?? ""}`
       .toLowerCase()
       .includes(search.toLowerCase()),
   );
@@ -305,17 +323,21 @@ export function SourcesPage({
                 <small>
                   {source.resource_kind === "acp_agent" ? (
                     (() => {
-                      const preset = selectors.data?.agents.find((agent) =>
-                        source.resource_ids.includes(agent.agent_id),
-                      )?.preset;
-                      const brand = acpPresetBrand(preset);
-                      return brand ? (
-                        <ModelIdentity
-                          name={t("ACP agent")}
-                          modelIdentity={brand}
-                        />
-                      ) : (
-                        t("ACP agent")
+                      const agent = agents.get(source.resource_ids[0]);
+                      const brand = acpPresetBrand(agent?.preset);
+                      const summary = acpProfileSummary(agent);
+                      return (
+                        <>
+                          {brand ? (
+                            <ModelIdentity
+                              name={t("ACP agent")}
+                              modelIdentity={brand}
+                            />
+                          ) : (
+                            t("ACP agent")
+                          )}
+                          {summary && ` · ${summary}`}
+                        </>
                       );
                     })()
                   ) : kinds?.includes("agent") &&
@@ -516,6 +538,7 @@ export function SourceDocument({
   const selectors = useSelectors();
   const navigate = useNavigate();
   const narrow = useMediaQuery("(max-width: 600px)");
+  const drafts = useContext(DraftContext);
   const [tab, setTab] = useState<string | null>(null);
   const [modelReady, setModelReady] = useState(false);
   const [modelDefaultsAvailable, setModelDefaultsAvailable] = useState(false);
@@ -719,6 +742,41 @@ export function SourceDocument({
     !!sourceInfo?.writable && sourceInfo.resource_kind !== "root";
   const documentError = validate.error || save.error;
   const localEdits = dirty || invalidQuantity || folderEdited;
+  const savedKind = sourceInfo?.resource_kind;
+  const duplicateKind =
+    !isNew &&
+    sourceInfo?.writable &&
+    sourceInfo.content_available &&
+    savedDocument &&
+    (savedKind === "agent" || savedKind === "acp_agent")
+      ? savedKind
+      : undefined;
+  const sources = useSources(!!duplicateKind);
+  const duplicate = () => {
+    if (!duplicateKind || !sourceInfo?.content || !savedDocument || pending)
+      return;
+    let location: ReturnType<typeof resourceLocation>;
+    do {
+      location = resourceLocation(duplicateKind, crypto.randomUUID());
+    } while (
+      drafts.has(location.path) ||
+      sources.data?.sources.some(
+        (item) =>
+          item.relative_path === location.path ||
+          item.resource_ids.includes(location.id),
+      )
+    );
+    const copyName = (name: string) => t("{{name}} (copy)", { name });
+    const nameLimit = 256 - [...copyName("")].length;
+    const content = duplicateAgentSource(
+      sourceInfo.content,
+      savedDocument,
+      location.id,
+      (name) => copyName([...name].slice(0, nameLimit).join("")),
+    );
+    if (content !== null)
+      openResourceDraft(drafts, navigate, location.path, content);
+  };
   const actionsDocked = embedded || narrow;
   const status = localEdits ? t("Unsaved changes") : notice ? t(notice) : "";
   const saveActions = canEdit && (
@@ -789,6 +847,12 @@ export function SourceDocument({
             </MenuItem>
             {deleteAllowed && <MenuSeparator />}
           </>
+        )}
+        {duplicateKind && (
+          <MenuItem disabled={pending} onClick={duplicate}>
+            <Copy />
+            {localEdits ? t("Duplicate saved version") : t("Duplicate")}
+          </MenuItem>
         )}
         {deleteAllowed && (
           <MenuItem variant="destructive" onClick={() => setDeleting(true)}>

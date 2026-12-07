@@ -522,6 +522,7 @@ class TerminalProjectionService:
                                 name=item.name,
                                 description=item.description,
                                 preset=item.preset,
+                                default_options=item.profile_default_options(),
                                 source_path=paths[item.id],
                             )
                             for item in source.acp_agents.values()

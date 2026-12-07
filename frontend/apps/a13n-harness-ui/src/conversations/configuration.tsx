@@ -1,6 +1,7 @@
 import { useTranslation } from "../i18n";
 import { ModelIcon, ModelIdentity } from "../shell/model-identity";
 import { reasoningModeLabel } from "./reasoning-mode-picker";
+import { acpProfileSummary } from "../configuration/acp-profile-summary";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router";
@@ -812,6 +813,7 @@ export function ThreadSelections({
           options={(selectors.data?.agents ?? []).map((agent) => ({
             value: agent.agent_id,
             label: agent.name,
+            hint: acpProfileSummary(agent),
           }))}
         />
         {acp ? (

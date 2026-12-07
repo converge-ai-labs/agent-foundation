@@ -60,6 +60,10 @@ function mountProject(initial = source, globalAgent = "agent-native") {
                     agent_id: "acp-demo",
                     name: "ACP demo",
                     kind: "acp_agent",
+                    default_options: {
+                      model: "gemini-4-neon",
+                      thought_level: "high",
+                    },
                     source_path: "acp_agents/demo.yaml",
                   },
                 ],
@@ -197,7 +201,11 @@ it("resolves the Project Agent before instance defaults and treats ACP as MCP-on
     }),
   ).toBeTruthy();
   await user.click(screen.getByRole("combobox", { name: "Default agent" }));
-  await user.click(await screen.findByRole("option", { name: "ACP demo" }));
+  await user.click(
+    await screen.findByRole("option", {
+      name: /ACP demo.*gemini-4-neon · high/,
+    }),
+  );
   await screen.findByRole("button", {
     name: "MCP servers: Inherited from ACP demo: ACP MCP",
   });
@@ -262,4 +270,18 @@ it("ignores a local readiness response after the draft's first root has changed"
   expect(screen.queryByText("Old result")).toBeNull();
   await user.click(screen.getByRole("button", { name: "Dismiss" }));
   expect(screen.queryByText("New result")).toBeNull();
+});
+
+it("shows configured ACP profile options on the inherited Project agent choice", async () => {
+  const { user, current } = mountProject(source, "acp-demo");
+  await screen.findByRole("button", {
+    name: "MCP servers: Inherited from ACP demo: ACP MCP",
+  });
+  await user.click(screen.getByRole("combobox", { name: "Default agent" }));
+  expect(
+    await screen.findByRole("option", {
+      name: /Use default \(ACP demo\).*gemini-4-neon · high/,
+    }),
+  ).toBeTruthy();
+  expect(parse(current()).defaults).toBeUndefined();
 });

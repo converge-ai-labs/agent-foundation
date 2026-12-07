@@ -130,6 +130,10 @@
   .body button {
     min-height: var(--harness-control-height);
   }
+  .body button.choice,
+  .body button.row {
+    height: auto;
+  }
 }
 
 .identity {
@@ -373,6 +377,9 @@
   flex-shrink: 0;
   margin-top: 0;
   white-space: nowrap;
+}
+.choiceMetadata {
+  overflow-wrap: anywhere;
 }
 .modelSummary {
   display: inline-flex;

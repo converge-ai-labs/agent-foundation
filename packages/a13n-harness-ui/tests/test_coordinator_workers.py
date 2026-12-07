@@ -388,10 +388,24 @@ async def test_native_coordinator_creates_and_runs_an_acp_worker(tmp_path: Path)
     resource = _resource().model_copy(
         update={
             "args": (str(_PEER), "ui", "option-defaults"),
-            "default_options": {"model": "b", "reasoning_effort": "high"},
+            "default_options": {"reasoning_effort": "high", "model": "b"},
         }
     )
     (resources / "fixture.yaml").write_text(json.dumps(resource.model_dump(mode="json", exclude_none=True)))
+    other = resource.model_copy(
+        update={
+            "id": "acp-other",
+            "command": "/not-installed/acp",
+            "default_options": {
+                "mode": False,
+                "reasoning_effort": "x" * 150,
+                "thought_level": "high",
+                "model": "  model\n  a  ",
+                "custom": "not profile metadata",
+            },
+        }
+    )
+    (resources / "other.yaml").write_text(other.model_dump_json(exclude_none=True))
     async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
         lead = await create_coordinator(app)
         compose = (await app._root_runs._executor.capture(thread_id=lead.thread_id, prompt="Plan")).published.value
@@ -399,6 +413,39 @@ async def test_native_coordinator_creates_and_runs_an_acp_worker(tmp_path: Path)
             controller=controller(app), source_thread_id=lead.thread_id, composition=compose
         )
         ctx = SimpleNamespace(deps=SimpleNamespace(thread_id=lead.thread_id))
+        instructions = tools.get_instructions()
+        assert "Fixture; ACP; configured defaults: model=b, reasoning_effort=high" in instructions
+        long_label = "x" * 128
+        assert f"model=model a, thought_level=high, reasoning_effort={long_label}, mode=false" in instructions
+        assert "not profile metadata" not in instructions
+
+        listed = await tools.list_agents(ctx, limit=1)
+        assert listed["agents"][0]["id"] == resource.id
+        assert listed["agents"][0]["default_options"] == {"model": "b", "reasoning_effort": "high"}
+        next_page = await tools.list_agents(ctx, cursor=listed["next_cursor"], limit=1)
+        other_summary = next_page["agents"][0]
+        assert other_summary["id"] == other.id and other_summary["model_id"] is None
+        assert list(other_summary["default_options"].items()) == [
+            ("model", "model a"),
+            ("thought_level", "high"),
+            ("reasoning_effort", long_label),
+            ("mode", False),
+        ]
+        exposed = {item.agent_id: item.model_dump() for item in (await app.thread_selectors()).agents}
+        assert exposed[other.id]["default_options"] == other_summary["default_options"]
+        assert "default_options" not in exposed["agent-assistant"]
+
+        snapshot = json.loads(compose.model_dump_json())
+        assert (
+            type(compose).model_validate_json(json.dumps(snapshot, sort_keys=True)).creation_agents
+            == compose.creation_agents
+        )
+        old_choice = next(item for item in snapshot["creation_agents"] if item["id"] == resource.id)
+        del old_choice["default_options"]
+        legacy = type(compose).model_validate_json(json.dumps(snapshot))
+        restored = next(item for item in legacy.creation_agents if item.id == resource.id)
+        assert restored.default_options == {} and "default_options" not in restored.model_dump()
+
         with pytest.raises(ThreadError) as denied:
             await controller(app).create_thread(
                 source_thread_id=lead.thread_id,

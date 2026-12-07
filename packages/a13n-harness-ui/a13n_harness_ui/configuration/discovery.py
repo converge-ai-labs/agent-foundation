@@ -54,7 +54,10 @@ def resource_page(
         if kind == "agents":
             agent = source.agents.get(item.id)
             if agent is None:
-                summary.update(kind="acp_agent", model_id=None, description=source.acp_agents[item.id].description)
+                acp = source.acp_agents[item.id]
+                summary.update(kind="acp_agent", model_id=None, description=acp.description)
+                if defaults := acp.profile_default_options():
+                    summary["default_options"] = defaults
             else:
                 summary.update(
                     model_id=agent.model,

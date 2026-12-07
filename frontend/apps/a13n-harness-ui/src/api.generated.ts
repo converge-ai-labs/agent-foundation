@@ -4168,6 +4168,10 @@ export interface components {
             model_id?: string | null;
             /** Preset */
             preset?: string | null;
+            /** Default Options */
+            default_options?: {
+                [key: string]: string | boolean;
+            };
             /** Source Path */
             source_path: string;
             /**

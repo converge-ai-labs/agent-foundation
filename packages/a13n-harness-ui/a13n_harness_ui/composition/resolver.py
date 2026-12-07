@@ -39,6 +39,7 @@ from a13n_harness_ui.configuration import (
 )
 from a13n_harness_ui.configuration.models import (
     DEFAULT_CAPABILITY_KEYS,
+    AcpAgentResource,
     CapabilitySelection,
     MarkdownSubagentSelection,
     PluginSubscriptionAuthentication,
@@ -393,6 +394,7 @@ class AgentCompositionResolver:
                 description=resource.description,
                 kind=resource.kind,
                 model_id=resource.model if isinstance(resource, AgentResource) else None,
+                default_options=resource.profile_default_options() if isinstance(resource, AcpAgentResource) else {},
             )
             for resource in sorted((*source.agents.values(), *source.acp_agents.values()), key=lambda item: item.id)
             if creation.allows_agent(resource.id)

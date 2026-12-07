@@ -84,6 +84,7 @@ class AgentCreationChoice(CompositionModel):
     description: str = ""
     kind: Literal["agent", "acp_agent"]
     model_id: str | None = None
+    default_options: dict[str, str | bool] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 
 def task_guidance(description: str) -> str:

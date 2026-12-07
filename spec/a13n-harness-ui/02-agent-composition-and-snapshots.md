@@ -459,7 +459,7 @@ For each Run, Harness UI:
 7. records available dependency provenance for selected Capability and extension implementations;
 8. publishes one immutable resolved Run composition before external work.
 
-The composition captures creation-choice IDs, names, and descriptions from this generation, plus Agent kind and any configured Model binding. The effective Model recipe also retains its description for the inherited subagent Model choice. Historical compositions without these projections retain their captured policies and identify choices by ID when metadata is missing.
+The composition captures creation-choice IDs, names, and descriptions from this generation, plus Agent kind, any configured Model binding, and the [ACP profile metadata](05-runtime-subagents-and-surfaces.md#host-only-thread-collaboration-capability) for external ACP choices. The effective Model recipe also retains its description for the inherited subagent Model choice. Historical compositions without these projections retain their captured policies and identify choices by ID when metadata is missing.
 
 ```mermaid
 flowchart LR

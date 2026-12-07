@@ -1272,6 +1272,8 @@ ACP_AGENT_PRESETS: dict[AcpAgentPreset, tuple[str, tuple[str, ...]]] = {
     "kimi_cli": ("kimi", ("acp",)),
 }
 
+ACP_PROFILE_OPTION_IDS = ("model", "thought_level", "reasoning_effort", "mode")
+
 
 class AcpAgentResource(ConfigurationModel):
     schema_version: Literal["1"]
@@ -1316,6 +1318,17 @@ class AcpAgentResource(ConfigurationModel):
     def argv(self) -> tuple[str, ...]:
         command, args = ACP_AGENT_PRESETS.get(self.preset, ("", ()))
         return (self.command or command, *(args if self.args is None else self.args))
+
+    def profile_default_options(self) -> dict[str, str | bool]:
+        """Project configured selection metadata without reading a peer session."""
+        projected: dict[str, str | bool] = {}
+        for key in ACP_PROFILE_OPTION_IDS:
+            value = self.default_options.get(key)
+            if isinstance(value, bool):
+                projected[key] = value
+            elif isinstance(value, str) and (label := " ".join(value.split())[:128].rstrip()):
+                projected[key] = label
+        return projected
 
 
 class AcpAgentCandidate(StrictModel):

@@ -26,6 +26,7 @@ import { SettingsRow, SettingsSection } from "../shell/settings";
 import { useSelectors, useSources } from "../transport/context";
 import { readCreationModels, updateCreationModels } from "./creation-models";
 import { readDocument, updateDocument } from "./documents";
+import { acpProfileSummary } from "./acp-profile-summary";
 import {
   ResourceDescriptionDialog,
   type DescriptionTarget,
@@ -111,7 +112,7 @@ export function AgentPolicyFields({
       badge: agent.kind === "acp_agent" ? t("ACP") : undefined,
       metadata:
         agent.kind === "acp_agent"
-          ? undefined
+          ? acpProfileSummary(agent)
           : (model?.name ?? agent.model_id ?? undefined),
       description: agent.description,
       icon: brand ? (
@@ -157,9 +158,12 @@ export function AgentPolicyFields({
         name: option?.label ?? id,
         icon: option?.icon,
         metadata: option?.badge ? (
-          <Badge size="sm" variant="secondary">
-            {option.badge}
-          </Badge>
+          <>
+            <Badge size="sm" variant="secondary">
+              {option.badge}
+            </Badge>
+            {option.metadata && ` · ${option.metadata}`}
+          </>
         ) : (
           option?.metadata
         ),

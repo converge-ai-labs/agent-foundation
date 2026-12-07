@@ -30,6 +30,32 @@ async def auth(client: ClientConnection) -> dict[str, Any]:
     return await frame_until(client, lambda frame: frame.get("kind") == "terminal")
 
 
+async def test_selector_http_serializes_only_configured_acp_profile_options(tmp_path: Path) -> None:
+    config = tmp_path / "a13n-harness-ui.yaml"
+    config.write_text('schema_version: "1"\ndefaults: {agent: acp-profile}\n')
+    acp_agents = tmp_path / "acp_agents"
+    acp_agents.mkdir()
+    (acp_agents / "profile.yaml").write_text(
+        'schema_version: "1"\nkind: acp_agent\nid: acp-profile\nname: Profile\ncommand: /not-installed/acp\n'
+        "default_options: {model: gemini-4-neon, mode: false, private: hidden}\n"
+    )
+    (acp_agents / "empty.yaml").write_text(
+        'schema_version: "1"\nkind: acp_agent\nid: acp-empty\nname: Empty\ncommand: /not-installed/acp\n'
+    )
+    async with listener(tmp_path, configuration_path=config) as (http, _):
+        async with httpx.AsyncClient(base_url=http, trust_env=False) as client:
+            assert (await client.get("/api/selectors")).status_code == 401
+            catalog = (
+                (await client.get("/api/selectors", headers={"Authorization": "Bearer test-only-key"}))
+                .raise_for_status()
+                .json()
+            )
+        agents = {item["agent_id"]: item for item in catalog["agents"]}
+        assert agents["acp-profile"]["default_options"] == {"model": "gemini-4-neon", "mode": False}
+        assert agents["acp-profile"]["model_id"] is None
+        assert "default_options" not in agents["acp-empty"]
+
+
 async def test_interactive_auth_precedes_resource_lookup_and_checks_origin(tmp_path: Path) -> None:
     async with listener(tmp_path) as (http, ws):
         path = ws + "/api/host/terminals/missing/connect"
