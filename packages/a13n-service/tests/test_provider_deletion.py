@@ -83,6 +83,7 @@ async def test_model_reference_and_workspace_permissions(service: SimpleNamespac
                 key="delete-test",
                 name="Disabled model",
                 config={},
+                pricing_mode="none",
                 enabled=False,
                 created_by_id=service.tenant.principal_id,
                 updated_by_id=service.tenant.principal_id,

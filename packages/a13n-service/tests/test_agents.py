@@ -26,7 +26,7 @@ from a13n_harness.plugin_factories import (
     HarnessPluginFactoryContext,
     HarnessPluginFactoryRegistration,
 )
-from a13n_harness.pricing import AbstractModelCostCapability
+from a13n_harness.pricing import AbstractModelCostCapability, PricingCatalog
 from a13n_harness.tools.client import ClientToolsCapability
 from a13n_harness.tools.identity import ToolIdentity
 from a13n_harness.tools.permissions import ToolPermissionsCapability
@@ -1267,6 +1267,7 @@ async def test_workspace_media_defaults_fill_what_an_agent_leaves_unselected(ser
                 authority=authority,
                 override=None,
                 registry=service.runtime.registry,
+                catalog=PricingCatalog({}),
             )
         return {kind: model.key for kind, model in resolved.media.items()}
 

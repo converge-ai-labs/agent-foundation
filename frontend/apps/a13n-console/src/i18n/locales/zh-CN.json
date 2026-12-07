@@ -5110,5 +5110,20 @@
   "Automatically reopened": "已自动重开",
   "Newest recurrences": "最新复发记录",
   "Older recurrences": "更早的复发记录",
-  "Too many trace attributes": "Trace 属性筛选条件过多"
+  "Too many trace attributes": "Trace 属性筛选条件过多",
+  "Pricing mode": "定价模式",
+  "Catalog": "目录定价",
+  "Use the rates you set below for future runs.": "后续运行将使用下方设置的费率。",
+  "Track usage without estimating cost.": "记录用量，不估算费用。",
+  "Catalog rate for {{provider}} / {{model}}": "{{provider}} / {{model}} 的目录费率",
+  "USD per million tokens": "美元／百万 token",
+  "Checking catalog pricing…": "正在查询目录费率…",
+  "Catalog preview unavailable. You can still save this model.": "无法预览目录费率，仍可保存此模型。",
+  "No catalog rate for this provider and model.": "此提供商和模型没有目录费率。",
+  "Enter a model ID to preview the catalog rate.": "输入模型 ID 以预览目录费率。",
+  "The selected model has a reference rate in models.dev.": "models.dev 提供了所选模型的参考费率。",
+  "Copy to Custom": "复制为自定义费率",
+  "Enter at least one custom rate.": "请至少输入一项自定义费率。",
+  "No catalog rate": "无目录费率",
+  "Pricing off": "定价已关闭"
 }

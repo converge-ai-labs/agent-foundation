@@ -51,24 +51,39 @@ export function modelApi(client: Client, workspaceId: string) {
     signal: AbortSignal,
     cursor: string | undefined,
     limit = 30,
+    include_pricing_status?: boolean,
   ) =>
     http
       .GET("/api/v1/models", {
-        params: { query: { cursor, limit } },
+        params: { query: { cursor, limit, include_pricing_status } },
         signal,
       })
       .then(data);
   return {
-    models: (
+    models: async (
       signal: AbortSignal,
       cursor?: string,
       query = "",
       provider_id?: string,
       enabled?: boolean,
+      includePricingStatus = false,
     ) => {
       const term = query.toLocaleLowerCase();
-      return matchingPage(
-        (next, limit) => models(signal, next, limit),
+      const statuses = new Map<string, Schema["PricingStatus"]>();
+      const page = await matchingPage(
+        async (next, limit) => {
+          const page = await models(
+            signal,
+            next,
+            limit,
+            includePricingStatus || undefined,
+          );
+          for (const [key, value] of Object.entries(
+            page.pricing_status_by_key ?? {},
+          ))
+            statuses.set(key, value);
+          return page;
+        },
         cursor,
         term || provider_id || enabled !== undefined
           ? (model) =>
@@ -82,7 +97,20 @@ export function modelApi(client: Client, workspaceId: string) {
               (enabled === undefined || model.enabled === enabled)
           : undefined,
       );
+      return { ...page, pricingStatus: statuses };
     },
+    catalogPricing: (
+      provider_id: string,
+      model_name: string,
+      model_api: string,
+      signal: AbortSignal,
+    ) =>
+      http
+        .GET("/api/v1/model-providers/{provider_id}/catalog-pricing", {
+          params: { path: { provider_id }, query: { model_name, model_api } },
+          signal,
+        })
+        .then(data),
     providers: (signal: AbortSignal, cursor?: string) =>
       http
         .GET("/api/v1/model-providers", {

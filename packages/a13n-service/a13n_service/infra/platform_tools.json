@@ -123,13 +123,25 @@
     "effect": "read",
     "group": "models",
     "key": "get_model_catalog",
-    "summary": "Read public model metadata and prices. Filter by provider and model to avoid a large full-catalog response.\n\nBoth filters match exactly and combine with AND; omitted filters leave that dimension unrestricted.\nNo match returns empty items with the catalog status. Refreshes always fetch the full catalog when due.\nCopy the selected item's characteristics, pricing and ref into model config, pricing and catalog_ref when saving."
+    "summary": "Read public model metadata and prices. Filter by provider and model to avoid a large full-catalog response.\n\nBoth filters match exactly and combine with AND; omitted filters leave that dimension unrestricted.\nNo match returns empty items with the catalog status. Refreshes always fetch the full catalog when due.\nSelect characteristics and catalog provenance here. Models follow their exact Harness pricing channel by default."
+  },
+  {
+    "effect": "read",
+    "group": "models",
+    "key": "get_model_pricing",
+    "summary": "Read current pricing for a configured model by key."
   },
   {
     "effect": "read",
     "group": "models",
     "key": "list_models",
     "summary": "List workspace model configurations with pagination; use the returned key when selecting an Agent model."
+  },
+  {
+    "effect": "read",
+    "group": "models",
+    "key": "preview_model_catalog_pricing",
+    "summary": "Preview the catalog price on the provider's exact channel for a proposed model."
   },
   {
     "effect": "write",

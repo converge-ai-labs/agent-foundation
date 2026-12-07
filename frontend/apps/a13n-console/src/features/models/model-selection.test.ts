@@ -1,6 +1,5 @@
 import { expect, it } from "vitest";
 import {
-  catalogPrice,
   resetModelProvider,
   selectCatalogModel,
   selectDiscoveredModel,
@@ -15,15 +14,9 @@ const draft: Draft = {
   model_api: "realtime",
   catalog_ref: null,
   characteristics: { capabilities: ["audio_understanding"] },
+  pricing_mode: null,
   pricing: null,
   enabled: true,
-};
-const price = {
-  provider: "openai",
-  model: "test-model",
-  source: "fixture",
-  source_revision: "1",
-  rules: [],
 };
 const official = {
   ref: { provider: "openai", model: "test-model" },
@@ -32,24 +25,7 @@ const official = {
   characteristics: {
     capabilities: ["image_understanding", "document_understanding"],
   },
-  pricing: price,
 };
-
-it("uses the channel price if present; otherwise falls back only to the exact official identity", () => {
-  const channel = {
-    ...official,
-    ref: { provider: "gateway", model: "vendor/test-model" },
-    pricing: null,
-  };
-  expect(catalogPrice(channel, [channel, official])).toBe(price);
-  const alternate = { ...price, provider: "gateway" };
-  expect(catalogPrice({ ...channel, pricing: alternate }, [official])).toBe(
-    alternate,
-  );
-  expect(
-    catalogPrice(channel, [{ ...official, identity: "other" }]),
-  ).toBeNull();
-});
 
 it.each([
   [true, true, undefined, "Custom display name", "test-model", "responses"],
@@ -75,7 +51,6 @@ it.each([
           callingApi: "realtime",
           defaultApi: "responses",
           realtimeApis: ["realtime"],
-          pricing: price,
         },
       ),
     ).toMatchObject({
@@ -86,6 +61,8 @@ it.each([
       model_api: expectedApi,
       catalog_ref: official.ref,
       characteristics: { capabilities: ["image_understanding"] },
+      pricing_mode: null,
+      pricing: null,
     });
   },
 );

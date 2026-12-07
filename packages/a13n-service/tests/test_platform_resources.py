@@ -18,6 +18,7 @@ from pydantic import ValidationError
 
 from .test_agent_configuration_changes import actor
 from .test_agents import create_model
+from .test_models import price, provider
 from .test_skills import DOCUMENT, archive, stage
 
 pytestmark = pytest.mark.anyio
@@ -164,3 +165,37 @@ def test_immutable_configuration_reads_preserve_removed_tool_names_without_admit
     assert set(read.toolsets["agents"].tools) == {"create_agent_revision"}
     with pytest.raises(ValidationError, match="unknown agents tool"):
         AgentConfig.model_validate(stored)
+
+
+async def test_model_platform_tools_preserve_explicit_pricing_fields(service):
+    ctx = context(service)
+    account = await provider(service)
+    body = {
+        "provider_id": account["id"],
+        "name": "Model",
+        "model_name": "sample",
+        "model_api": "openai.chat_completions",
+    }
+    for key, pricing, expected in (
+        ("catalog", {}, "catalog"),
+        ("off", {"pricing": None}, "none"),
+        ("custom", {"pricing": price("test")}, "custom"),
+    ):
+        result = await models.create_model(
+            ctx, body=models.ModelCreation.model_validate({**body, "key": key, **pricing})
+        )
+        assert result.pricing_mode == expected
+        assert (result.pricing is not None) == (expected == "custom")
+    assert (await models.get_model_pricing(ctx, key="custom")).source == "custom"
+    assert (await models.list_models(ctx, include_pricing_status=True)).pricing_status_by_key == {
+        "catalog": "missing",
+        "off": "off",
+        "custom": "priced",
+    }
+    explicit_off = await models.update_model(
+        ctx,
+        key="custom",
+        expected_version=f'"custom:{result.version}"',
+        body=models.ModelEdit.model_validate({"pricing": None}),
+    )
+    assert (explicit_off.pricing_mode, explicit_off.pricing) == ("none", None)

@@ -21,7 +21,7 @@ import { imageInputDraft } from "./image-input";
 import { ModelInformation, ModelCapabilitySummary } from "./model-information";
 import { defaultModelKey, keyPattern } from "./model-options";
 import { ModelSettingsFields } from "./model-settings";
-import { ModelPricing } from "./model-pricing";
+import { ModelPricingSection } from "./model-pricing";
 import { ModelDescriptionField } from "./model-description";
 import styles from "./models.module.css";
 
@@ -154,7 +154,7 @@ export function ModelFields({
   onChangeModel?: () => void;
 }) {
   const { t } = useTranslation();
-  const { draft, selectedEntry } = model;
+  const { draft } = model;
   const name = (
     <FormField label={t("Name")}>
       <Input
@@ -192,23 +192,6 @@ export function ModelFields({
         value={draft.characteristics}
         onChange={(value) => model.change("characteristics", value)}
       />
-      <ModelPricing
-        value={draft.pricing}
-        onChange={(pricing) => model.change("pricing", pricing)}
-      />
-      {selectedEntry?.pricing_warning && (
-        <p className={styles.stepNote}>{t(selectedEntry.pricing_warning)}</p>
-      )}
-      {selectedEntry &&
-        draft.pricing &&
-        (model.customEndpoint ||
-          !model.channels.includes(selectedEntry.ref.provider)) && (
-          <p className={styles.stepNote}>
-            {t(
-              "Catalog prices are references from the model provider. Your gateway may charge differently.",
-            )}
-          </p>
-        )}
     </div>
   );
   return (
@@ -221,6 +204,7 @@ export function ModelFields({
       ) : (
         details
       )}
+      <ModelPricingSection model={model} />
       <DisclosureSection
         className={styles.advancedSection}
         title={t("Advanced")}

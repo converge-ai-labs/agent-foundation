@@ -1,13 +1,13 @@
 """Models as the API accepts and returns them; `ModelConfig` is what execution reads."""
 
 from datetime import date, datetime
-from typing import Literal
+from typing import Literal, Self
 
-from a13n_harness.pricing import ModelPricingEntry
+from a13n_harness.pricing import ModelCostQuoteSource, ModelPricingEntry
 from a13n_harness.providers.model.headers import ExtraHeaders
 from a13n_harness.spec import HarnessModelCharacteristics
 from a13n_harness.toolsets.file_media import NativeInputMediaKind
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 from pydantic.experimental.missing_sentinel import MISSING
 
 from a13n_service.infra.ids import Key, ObjectId
@@ -57,6 +57,15 @@ class CatalogRef(BaseModel):
     model: str = Field(min_length=1, max_length=256)
 
 
+type PricingMode = Literal["catalog", "custom", "none"]
+type PricingStatus = Literal["priced", "missing", "off"]
+
+
+def validate_pricing(mode: PricingMode, price: ModelPricingEntry | None) -> None:
+    if (mode == "custom") != (price is not None):
+        raise ValueError("pricing is required for custom mode and must be null for catalog or none mode")
+
+
 class ModelCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     provider_id: ObjectId
@@ -65,11 +74,18 @@ class ModelCreate(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     description: str = Field(default="", max_length=2048)
     config: ModelConfig
-    # Prices this model's own calls; the provider and model the entry names only record where it came from.
+    pricing_mode: PricingMode | MISSING = MISSING
+    # Custom prices for this model; the provider and model the entry names record its origins.
     pricing: ModelPricingEntry | None = None
     # The catalog model the caller started from; recorded as given, never resolved.
     catalog_ref: CatalogRef | None = None
     enabled: bool = True
+
+    @model_validator(mode="after")
+    def check_pricing(self) -> Self:
+        if self.pricing_mode is not MISSING:
+            validate_pricing(self.pricing_mode, self.pricing)
+        return self
 
 
 class ModelDuplicate(BaseModel):
@@ -84,10 +100,17 @@ class ModelUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=128)
     description: str | None = Field(default=None, max_length=2048)
     config: ModelConfig | None = None
-    # `pricing` and `catalog_ref` are replaced whole when present; `null` removes them; omitted leaves them.
+    pricing_mode: PricingMode | MISSING = MISSING
+    # Omitted fields preserve their settings; explicit modes apply as a single change.
     pricing: ModelPricingEntry | None = None
     catalog_ref: CatalogRef | None = None
     enabled: bool | None = None
+
+    @model_validator(mode="after")
+    def check_pricing(self) -> Self:
+        if self.pricing_mode is not MISSING and "pricing" in self.model_fields_set:
+            validate_pricing(self.pricing_mode, self.pricing)
+        return self
 
 
 class Model(BaseModel):
@@ -99,6 +122,7 @@ class Model(BaseModel):
     name: str
     description: str
     config: ModelConfig
+    pricing_mode: PricingMode
     pricing: ModelPricingEntry | None
     catalog_ref: CatalogRef | None
     enabled: bool
@@ -108,14 +132,28 @@ class Model(BaseModel):
     created_at: datetime
     updated_at: datetime
 
+    @model_validator(mode="after")
+    def check_pricing(self) -> Self:
+        validate_pricing(self.pricing_mode, self.pricing)
+        return self
+
 
 class ModelPage(BaseModel):
     items: list[Model]
     next_cursor: str | None
+    pricing_status_by_key: dict[str, PricingStatus] | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class ModelPricing(BaseModel):
+    """Current price policy projection. It does not participate in Model versioning."""
+
+    status: PricingStatus
+    effective_pricing: ModelPricingEntry | None
+    source: ModelCostQuoteSource | None
 
 
 class CatalogModel(BaseModel):
-    """A catalog model, with the characteristics and pricing a model created from it starts with."""
+    """A directory model with starting characteristics and an optional reference rate."""
 
     model_api: str | None = None
     ref: CatalogRef

@@ -18,7 +18,6 @@ import {
 } from "./image-input";
 import { characteristicsInput } from "./model-characteristics";
 import {
-  catalogPrice,
   selectCatalogModel,
   selectDiscoveredModel,
   resetModelProvider,
@@ -72,6 +71,7 @@ export function useModelDraft({
     characteristics: characteristicsInput(
       original?.value.config.characteristics,
     ),
+    pricing_mode: original?.value.pricing_mode ?? null,
     pricing: priceTable(original?.value.pricing ?? null),
     enabled: original?.value.enabled ?? true,
   }));
@@ -102,6 +102,42 @@ export function useModelDraft({
     (item) => item.type === selectedProvider?.type,
   );
   const callingApi = draft.model_api || definition?.default_model_api || "";
+  const modelName = draft.model_name.trim();
+  const preview = useQuery({
+    queryKey: [
+      "model-catalog-pricing",
+      workspace.id,
+      provider,
+      callingApi,
+      modelName,
+    ],
+    enabled:
+      active &&
+      !!selectedProvider &&
+      !!callingApi &&
+      !!modelName &&
+      (draft.pricing_mode === null || draft.pricing_mode === "catalog"),
+    queryFn: ({ signal }) =>
+      api.catalogPricing(provider, modelName, callingApi, signal),
+    retry: false,
+  });
+  const pricingMode =
+    draft.pricing_mode ??
+    (preview.data
+      ? preview.data.status === "off"
+        ? "none"
+        : "catalog"
+      : null);
+  const customPrice =
+    pricingMode !== "custom"
+      ? null
+      : JSON.stringify(draft.pricing) ===
+          JSON.stringify(priceTable(pricingBase))
+        ? pricingBase
+        : priceEntry(draft.pricing, pricingBase, {
+            provider: selectedProvider?.type ?? "",
+            model: modelName,
+          });
   const settingsSchema = definition?.settings_schemas?.[callingApi];
   const customEndpoint = Object.entries(selectedProvider?.config ?? {}).some(
     ([key, value]) => key.endsWith("base_url") && !!value,
@@ -120,15 +156,13 @@ export function useModelDraft({
     if (key === "name") setNameEdited(true);
     setDraft((current) => ({ ...current, [key]: value }));
   }
-  /** Catalog values seed the draft; anything the reader typed wins. */
+  /** Catalog selection sets identity and model metadata; it does not change pricing policy. */
   function chooseCatalog(item: Schema["CatalogModel"] | null) {
     setManual(!item || !channels.includes(item.ref.provider));
     if (!item) {
       change("catalog_ref", null);
       return;
     }
-    const pricing = catalogPrice(item, catalog.data?.items);
-    setPricingBase(pricing);
     setImageInput(imageInputDraft(item.characteristics.image_input));
     setDraft((current) =>
       selectCatalogModel(current, item, {
@@ -137,13 +171,19 @@ export function useModelDraft({
         callingApi,
         defaultApi: definition?.default_model_api,
         realtimeApis: definition?.realtime_model_apis,
-        pricing,
       }),
     );
   }
+  function copyPricing(entry: Schema["ModelPricingEntry-Output"]) {
+    setPricingBase(entry);
+    setDraft((current) => ({
+      ...current,
+      pricing_mode: "custom",
+      pricing: priceTable(entry),
+    }));
+  }
   function chooseDiscovered(item: Schema["ProviderModel"] | null) {
     setManual(!item);
-    setPricingBase(null);
     setImageInput(imageInputDraft(item?.characteristics?.image_input));
     setDraft((current) =>
       selectDiscoveredModel(current, item, callingApi, nameEdited),
@@ -175,28 +215,23 @@ export function useModelDraft({
       const imagePolicy = imageInputPolicy(imageInput);
       const config = {
         settings,
-        model_name: draft.model_name.trim(),
+        model_name: modelName,
         model_api: callingApi,
         characteristics: {
           ...draft.characteristics,
           ...(imagePolicy === undefined ? {} : { image_input: imagePolicy }),
         },
       };
-      const identity = {
-        provider: selectedProvider.type,
-        model: config.model_name,
-      };
-      const pricing =
-        JSON.stringify(draft.pricing) ===
-        JSON.stringify(priceTable(pricingBase))
-          ? pricingBase
-          : priceEntry(draft.pricing, pricingBase, identity);
+      if (pricingMode === "custom" && !customPrice)
+        throw new Error(t("Enter at least one custom rate."));
       const body = {
         name: draft.name,
         description: draft.description,
         enabled: draft.enabled,
         config,
-        pricing,
+        ...(draft.pricing_mode
+          ? { pricing_mode: draft.pricing_mode, pricing: customPrice }
+          : {}),
         catalog_ref: draft.catalog_ref,
       };
       if (!original)
@@ -234,6 +269,9 @@ export function useModelDraft({
     callingApi,
     customEndpoint,
     selectedEntry,
+    pricingMode,
+    preview,
+    copyPricing,
     draft,
     change,
     chooseCatalog,
@@ -250,7 +288,11 @@ export function useModelDraft({
     setImageInput,
     dirty,
     save,
-    incomplete: !draft.model_name.trim() || !draft.name.trim() || !callingApi,
+    incomplete:
+      !modelName ||
+      !draft.name.trim() ||
+      !callingApi ||
+      (pricingMode === "custom" && !customPrice),
   };
 }
 

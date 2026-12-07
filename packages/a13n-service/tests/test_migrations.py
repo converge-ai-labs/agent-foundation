@@ -325,3 +325,59 @@ async def test_inbox_input_rename_preserves_data_replay_and_guards(service, scri
     assert replay.status_code == 200, replay.text
     assert replay.json()["entry"]["input"] == body["input"]
     assert replay.json()["entry"]["id"] == entry_id
+
+
+@pytest.mark.anyio
+async def test_catalog_pricing_revision_backfills_existing_models_and_validates_constraint(service):
+    from .test_models import manual, post, price, provider
+
+    await pause_sweeps(service)
+    pg = service.runtime.settings.database
+    metered = await provider(service)
+    ollama = await post(
+        service,
+        "/model-providers",
+        {"type": "ollama", "name": "Ollama", "config": {"base_url": "https://ollama.example/v1"}},
+    )
+    removed = await provider(service, name="Extension")
+    custom = await post(service, "/models", {**manual(metered["id"], "fixed"), "pricing": price("source")})
+    await post(service, "/models", manual(metered["id"], "metered"))
+    await post(service, "/models", manual(ollama["id"], "local", model_api="ollama.chat_completions"))
+    await post(service, "/models", manual(removed["id"], "extension"))
+    engine = create_engine(pg.url.get_secret_value())
+    try:
+        # Model the pre-cutover schema and a provider type that the current distribution no longer has.
+        with migration_connection(pg, OSS) as config:
+            command.downgrade(config, "179040f25bf8")
+        with engine.begin() as connection:
+            connection.execute(
+                text("UPDATE model_providers SET type = 'old_extension' WHERE id = :id"), {"id": removed["id"]}
+            )
+        upgrade(pg, OSS)
+        check(pg, OSS)
+        with engine.connect() as connection:
+            assert list(connection.execute(text("SELECT key, pricing_mode FROM models ORDER BY key"))) == [
+                ("extension", "none"),
+                ("fixed", "custom"),
+                ("local", "none"),
+                ("metered", "catalog"),
+            ]
+            assert connection.scalar(text("SELECT pricing FROM models WHERE key = 'fixed'")) == custom["pricing"]
+            assert connection.scalar(
+                text("SELECT convalidated FROM pg_constraint WHERE conname = 'ck_models_pricing_mode'")
+            )
+            assert (
+                connection.scalar(
+                    text(
+                        "SELECT column_default FROM information_schema.columns WHERE table_name = 'models' AND column_name = 'pricing_mode'"
+                    )
+                )
+                is None
+            )
+        for change in ("pricing = NULL", "pricing_mode = 'none'", "pricing_mode = 'unknown'"):
+            with pytest.raises(DBAPIError, match="ck_models_pricing_mode"), engine.begin() as connection:
+                connection.execute(text(f"UPDATE models SET {change} WHERE key = 'fixed'"))
+        with pytest.raises(DBAPIError, match="ck_models_pricing_mode"), engine.begin() as connection:
+            connection.execute(text("UPDATE models SET pricing_mode = 'custom' WHERE key = 'metered'"))
+    finally:
+        engine.dispose()

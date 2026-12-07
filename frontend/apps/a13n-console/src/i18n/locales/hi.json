@@ -5110,5 +5110,20 @@
   "Automatically reopened": "अपने आप फिर खोला गया",
   "Newest recurrences": "सबसे नई पुनरावृत्तियाँ",
   "Older recurrences": "पुरानी पुनरावृत्तियाँ",
-  "Too many trace attributes": "बहुत सारे ट्रेस एट्रिब्यूट"
+  "Too many trace attributes": "बहुत सारे ट्रेस एट्रिब्यूट",
+  "Pricing mode": "मूल्य निर्धारण का तरीका",
+  "Catalog": "कैटलॉग",
+  "Use the rates you set below for future runs.": "आगे के रन के लिए नीचे तय की गई दरें इस्तेमाल करें।",
+  "Track usage without estimating cost.": "लागत का अनुमान लगाए बिना उपयोग दर्ज करें।",
+  "Catalog rate for {{provider}} / {{model}}": "{{provider}} / {{model}} की कैटलॉग दर",
+  "USD per million tokens": "प्रति दस लाख टोकन पर अमेरिकी डॉलर",
+  "Checking catalog pricing…": "कैटलॉग की दर देखी जा रही है…",
+  "Catalog preview unavailable. You can still save this model.": "कैटलॉग का पूर्वावलोकन उपलब्ध नहीं है। आप फिर भी यह मॉडल सहेज सकते हैं।",
+  "No catalog rate for this provider and model.": "इस प्रदाता और मॉडल की कोई कैटलॉग दर नहीं है।",
+  "Enter a model ID to preview the catalog rate.": "कैटलॉग दर देखने के लिए मॉडल ID डालें।",
+  "The selected model has a reference rate in models.dev.": "चुने गए मॉडल की संदर्भ दर models.dev पर उपलब्ध है।",
+  "Copy to Custom": "कस्टम दर के रूप में कॉपी करें",
+  "Enter at least one custom rate.": "कम से कम एक कस्टम दर डालें।",
+  "No catalog rate": "कैटलॉग दर नहीं",
+  "Pricing off": "मूल्य निर्धारण बंद"
 }

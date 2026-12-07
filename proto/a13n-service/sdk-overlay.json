@@ -3031,6 +3031,23 @@
       ],
       "workspace_scoped": false
     },
+    "get_model_pricing": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "models",
+        "{key}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/models/{key}/pricing",
+      "retry": "safe_read",
+      "sdk_method": "pricing",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
     "get_model_provider": {
       "idempotency_key": false,
       "if_match": "none",
@@ -5522,6 +5539,24 @@
       "path": "/api/v1/finding-agent",
       "retry": "none",
       "sdk_method": "prepare_agent",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "preview_model_catalog_pricing": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "providers",
+        "models",
+        "{provider_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/model-providers/{provider_id}/catalog-pricing",
+      "retry": "safe_read",
+      "sdk_method": "catalog_pricing",
       "success_statuses": [
         200
       ],

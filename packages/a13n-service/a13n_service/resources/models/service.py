@@ -11,10 +11,11 @@ from dataclasses import dataclass
 from typing import cast
 
 from a13n_harness import ModelCapability
-from a13n_harness.pricing import ModelPricingEntry
+from a13n_harness.pricing import ModelCostQuoteSource, ModelPricingEntry, PricingCatalog
 from a13n_harness.providers.model.definition import ModelProviderDefinition
 from a13n_harness.toolsets.file_media import NativeInputMediaKind
 from pydantic import BaseModel, JsonValue
+from pydantic.experimental.missing_sentinel import MISSING
 from pydantic_ai.settings import ModelSettings
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,6 +28,7 @@ from a13n_service.infra.ids import KEY_MAX_LENGTH, new_object_id
 from a13n_service.providers.model_settings import check_request_headers, effective_settings
 from a13n_service.providers.realtime import PROTOCOLS
 from a13n_service.providers.registry import Registry
+from a13n_service.resources.models.pricing import catalog_price, current_catalog, default_pricing_mode, pricing_status
 from a13n_service.resources.models.schemas import (
     Model,
     ModelConfig,
@@ -34,6 +36,7 @@ from a13n_service.resources.models.schemas import (
     ModelCreate,
     ModelDuplicate,
     ModelPage,
+    ModelPricing,
     ModelUpdate,
 )
 from a13n_service.resources.models.tables import ModelRow
@@ -58,6 +61,7 @@ class ResolvedModel:
     config: ModelConfig
     pricing: ModelPricingEntry | None
     provider: ResolvedProvider
+    pricing_source: ModelCostQuoteSource = "custom"
 
 
 async def resolve_model(
@@ -68,6 +72,7 @@ async def resolve_model(
     *,
     verb: Verb = "run",
     authority: ExecutionAuthority | None = None,
+    catalog: PricingCatalog | None = None,
 ) -> ResolvedModel:
     """An enabled model of an enabled provider of the workspace, read in the caller's short session."""
     row = await session.scalar(select(ModelRow).where(ModelRow.workspace_id == scope.workspace_id, ModelRow.key == key))
@@ -79,13 +84,20 @@ async def resolve_model(
     provider = await resolve_provider(
         session, actor, ModelProviderRow, scope, row.provider_id, verb=verb, authority=authority
     )
+    config = ModelConfig.model_validate(row.config)
+    price = _pricing(row)
+    source: ModelCostQuoteSource = "custom"
+    if row.pricing_mode == "catalog" and catalog is not None:
+        price = catalog_price(catalog, provider.type, provider.config, config)
+        source = "catalog"
     return ResolvedModel(
         id=row.id,
         key=row.key,
         version=row.version,
-        config=ModelConfig.model_validate(row.config),
-        pricing=_pricing(row),
+        config=config,
+        pricing=price,
         provider=provider,
+        pricing_source=source,
     )
 
 
@@ -144,6 +156,7 @@ async def duplicate_model(
             description=source.description if body.description is None else body.description,
             provider_id=source.provider_id,
             config=original.config,
+            pricing_mode=original.pricing_mode,
             pricing=original.pricing,
             catalog_ref=original.catalog_ref,
             enabled=source.enabled,
@@ -165,6 +178,12 @@ async def _insert_model(
         raise disabled(provider.KIND, provider.id)
     model_settings(body.config, provider, {}, registry=registry, field="config")
     key = body.key or default_key(provider.type, body.config.model_name)
+    mode = body.pricing_mode
+    if mode is MISSING:
+        if "pricing" in body.model_fields_set:
+            mode = "custom" if body.pricing is not None else "none"
+        else:
+            mode = default_pricing_mode(provider.type)
     row = ModelRow(
         id=new_object_id("mdl"),
         organization_id=scope.organization_id,
@@ -174,6 +193,7 @@ async def _insert_model(
         name=body.name,
         description=body.description,
         config=body.config.model_dump(mode="json"),
+        pricing_mode=mode,
         pricing=_dump(body.pricing),
         catalog_ref=_dump(body.catalog_ref),
         enabled=body.enabled,
@@ -197,8 +217,16 @@ async def get_model(storage: Storage, actor: Principal, workspace_id: str, key: 
 
 
 async def list_models(
-    storage: Storage, actor: Principal, workspace_id: str, *, limit: int, cursor: str | None
+    storage: Storage,
+    actor: Principal,
+    workspace_id: str,
+    *,
+    limit: int,
+    cursor: str | None,
+    include_pricing_status: bool = False,
 ) -> ModelPage:
+    catalog = await current_catalog() if include_pricing_status else None
+    statuses = None
     async with short_session(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "read")
         rows, next_cursor = await cursors.id_page(
@@ -211,7 +239,74 @@ async def list_models(
             limit=limit,
             max_length=KEY_MAX_LENGTH,
         )
-    return ModelPage(items=[Model.model_validate(row) for row in rows], next_cursor=next_cursor)
+        if catalog is not None:
+            providers = {}
+            catalog_provider_ids = {row.provider_id for row in rows if row.pricing_mode == "catalog"}
+            if catalog_provider_ids:
+                providers = {
+                    provider_id: (provider_type, config)
+                    for provider_id, provider_type, config in await session.execute(
+                        select(ModelProviderRow.id, ModelProviderRow.type, ModelProviderRow.config).where(
+                            ModelProviderRow.workspace_id == scope.workspace_id,
+                            ModelProviderRow.id.in_(catalog_provider_ids),
+                        )
+                    )
+                }
+            statuses = {}
+            for row in rows:
+                if row.pricing_mode == "catalog":
+                    provider_type, config = providers[row.provider_id]
+                    price = catalog_price(catalog, provider_type, config, ModelConfig.model_validate(row.config))
+                    statuses[row.key] = pricing_status(row.pricing_mode, price)
+                else:
+                    statuses[row.key] = "priced" if row.pricing_mode == "custom" else "off"
+    return ModelPage(
+        items=[Model.model_validate(row) for row in rows], next_cursor=next_cursor, pricing_status_by_key=statuses
+    )
+
+
+async def get_model_pricing(storage: Storage, actor: Principal, workspace_id: str, key: str) -> ModelPricing:
+    catalog = await current_catalog()
+    async with short_session(storage) as session:
+        scope = await workspace_scope(session, actor, workspace_id, "read")
+        row = await _find(session, actor, scope, key, "read")
+        price = _pricing(row)
+        mode = row.pricing_mode
+        if mode == "catalog":
+            provider = await find_row(
+                session, actor, ModelProviderRow, scope, row.provider_id, "read", require_active=False
+            )
+            price = catalog_price(catalog, provider.type, provider.config, ModelConfig.model_validate(row.config))
+    source = mode if mode != "none" and price is not None else None
+    return ModelPricing(status=pricing_status(mode, price), effective_pricing=price, source=source)
+
+
+async def preview_model_catalog_pricing(
+    storage: Storage,
+    actor: Principal,
+    workspace_id: str,
+    provider_id: str,
+    model_name: str,
+    model_api: str | None,
+    *,
+    registry: Registry,
+) -> ModelPricing:
+    catalog = await current_catalog()
+    async with short_session(storage) as session:
+        scope = await workspace_scope(session, actor, workspace_id, "read")
+        provider = await find_row(session, actor, ModelProviderRow, scope, provider_id, "read", require_active=False)
+        realtime = model_api is not None and _check_realtime_api(provider.type, model_api)
+        mode = default_pricing_mode(provider.type)
+        if mode == "none":
+            return ModelPricing(status="off", effective_pricing=None, source=None)
+        definition = registry.get("model", provider.type)
+        model = ModelConfig(model_name=model_name, model_api=model_api or definition.supported_model_apis[0])
+        if not realtime:
+            _check_api(definition, model)
+        price = catalog_price(catalog, provider.type, provider.config, model)
+    return ModelPricing(
+        status=pricing_status(mode, price), effective_pricing=price, source="catalog" if price else None
+    )
 
 
 async def update_model(
@@ -238,9 +333,20 @@ async def update_model(
             provider = await find_row(session, actor, ModelProviderRow, scope, row.provider_id, "write")
             model_settings(body.config, provider, {}, registry=registry, field="config")
             values["config"] = config
-        for field in ("pricing", "catalog_ref"):
-            if field in body.model_fields_set:
-                values[field] = _dump(getattr(body, field))
+        mode = body.pricing_mode
+        if mode is MISSING and "pricing" in body.model_fields_set:
+            mode = "custom" if body.pricing is not None else "none"
+        if mode is not MISSING:
+            values["pricing_mode"] = mode
+            if mode == "custom":
+                price = _dump(body.pricing) if "pricing" in body.model_fields_set else row.pricing
+                if price is None:
+                    raise invalid("pricing", "Custom pricing mode requires a price entry")
+                values["pricing"] = price
+            else:
+                values["pricing"] = None
+        if "catalog_ref" in body.model_fields_set:
+            values["catalog_ref"] = _dump(body.catalog_ref)
         changed = assign(row, values)
         if record_update(session, actor, row, changed):
             await session.flush()
@@ -280,9 +386,7 @@ def model_settings(
 ) -> ModelSettings:
     """Compose and check the settings of one live Model/Provider, without revealing any secrets."""
     definition = registry.get("model", provider.type)
-    if (protocol := PROTOCOLS.get(config.model_api)) is not None:
-        if protocol.provider != definition.type:
-            raise invalid("config.model_api", f"{config.model_api} requires a {protocol.provider} provider")
+    if _check_realtime_api(definition.type, config.model_api):
         return cast(
             ModelSettings,
             registry.check_model_settings(config.model_api, {**config.defaults(), **settings}, field=field),
@@ -309,6 +413,14 @@ def model_settings(
             field=f"{field}.extra_headers",
         )
     return cast(ModelSettings, effective)
+
+
+def _check_realtime_api(provider_type: str, model_api: str) -> bool:
+    if (protocol := PROTOCOLS.get(model_api)) is None:
+        return False
+    if protocol.provider != provider_type:
+        raise invalid("config.model_api", f"{model_api} requires a {protocol.provider} provider")
+    return True
 
 
 def _check_api(definition: ModelProviderDefinition, config: ModelConfig) -> None:

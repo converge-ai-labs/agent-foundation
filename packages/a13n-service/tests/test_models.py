@@ -1,12 +1,16 @@
 """Models: keys, creation and updates, the provider of their workspace, resolution and execution."""
 
+import asyncio
 from decimal import Decimal
 
 import pytest
+from a13n_harness import builder as harness_builder
+from a13n_harness.pricing import ModelPricingEntry, PricingCatalog
 from a13n_service.infra.db import short_session, transaction
 from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.ids import new_object_id
 from a13n_service.resources.agents.routes import router as agents_router
+from a13n_service.resources.models import pricing as model_pricing
 from a13n_service.resources.models.routes import router as models_router
 from a13n_service.resources.models.runtime import open_model
 from a13n_service.resources.models.schemas import ModelConfig, ModelCreate, ModelUpdate
@@ -381,18 +385,24 @@ async def test_calls_are_attributed_to_the_model_they_select_whatever_upstream_m
     assert {record.record["model_name"] for record in records} == {"scripted"}
 
 
-async def test_a_tool_review_is_a_call_of_the_reviewer_model(skill_executing, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]
+async def test_a_tool_review_is_a_call_of_the_reviewer_model(skill_executing, scripted_model, runs_kit, monkeypatch):
     """The reviewer's request spends the reviewer model's credential: it is recorded, attributed and priced as that
     model, like the agent's own requests."""
     executing = skill_executing
     endpoint = {"config": {"base_url": scripted_model.url}, "credential": {"api_key": "sk-scripted"}}
-    for key, input_mtok in (("agent", "5"), ("reviewer", "10")):
+    for key in ("agent", "reviewer"):
         account = await provider(executing, name=key, **endpoint)
-        await post(
-            executing,
-            "/models",
-            {**manual(account["id"], key, model_name="gpt-5"), "pricing": price("gpt-5", input_mtok=input_mtok)},
-        )
+        override = {"pricing": price("gpt-5", input_mtok="10")} if key == "reviewer" else {}
+        await post(executing, "/models", {**manual(account["id"], key, model_name="gpt-5"), **override})
+    revision, input_rate, snapshots = "r1", "5", []
+
+    def capture():
+        snapshots.append(revision)
+        rate = ModelPricingEntry.model_validate({**price("gpt-5", input_mtok=input_rate), "source_revision": revision})
+        return PricingCatalog({rate.key: rate})
+
+    monkeypatch.setattr(model_pricing, "get_current_pricing_catalog", capture)
+    monkeypatch.setattr(harness_builder, "get_current_pricing_catalog", capture)
     agent = await runs_kit.add_agent(
         executing,
         "reviewed",
@@ -402,10 +412,16 @@ async def test_a_tool_review_is_a_call_of_the_reviewer_model(skill_executing, sc
         toolsets={"files": {"tools": {"view": {"permission": "review"}}}, "shell": {"enabled": False}},
         reviewer={"model": "reviewer"},
     )
-    runs_kit.lookup(scripted_model, call_id="call_find", to="Role: agent")
+    gate = asyncio.Event()
+    runs_kit.lookup(scripted_model, call_id="call_find", to="Role: agent", gate=gate)
     scripted_model.call("submit_tool_review", {"risk": "low"}, call_id="call_review", to="submit_tool_review")
     scripted_model.say("Found them", to="Role: agent")
-    run = await runs_kit.sealed(executing, (await runs_kit.start_thread(executing, agent, "find models"))["run"]["id"])
+    first = await runs_kit.start_thread(executing, agent, "find models")
+    await scripted_model.request()
+    assert snapshots == ["r1"]
+    revision, input_rate = "r2", "20"
+    gate.set()
+    run = await runs_kit.sealed(executing, first["run"]["id"])
     assert run["status"] == "completed" and run["output"] == "Found them", run
 
     usage = await executing.client.get(f"{executing.api}/usage", params={"run_id": run["id"]})
@@ -424,6 +440,26 @@ async def test_a_tool_review_is_a_call_of_the_reviewer_model(skill_executing, sc
     [review] = [record for record in records if record.record["source"] == "tool.review"]
     assert (review.record["kind"], review.model_id) == ("model", reviewer)
     assert review.record["tool_call_id"] == "call_find"
+    assert review.record["cost_source"] == "custom"
+    assert {r.record["cost_source"] for r in records if r is not review} == {"catalog"}
+    assert {r.price_snapshot["source_revision"] for r in records if r is not review} == {"r1"}
+
+    scripted_model.say("New attempt", to="Role: agent")
+    second = await runs_kit.start_thread(executing, agent, "another request")
+    assert (await runs_kit.sealed(executing, second["run"]["id"]))["status"] == "completed"
+    assert snapshots == ["r1", "r2"]
+    async with short_session(executing.runtime.storage) as session:
+        [new] = (
+            await session.scalars(
+                select(UsageRecordRow).where(
+                    UsageRecordRow.run_id == second["run"]["id"],
+                    UsageRecordRow.record["kind"].astext == "model",
+                )
+            )
+        ).all()
+    assert new.record["cost_source"] == "catalog" and new.price_snapshot["source_revision"] == "r2"
+    historical = await executing.client.get(f"{executing.api}/usage", params={"run_id": run["id"]})
+    assert historical.json()["models"] == usage.json()["models"]
 
 
 async def test_a_compaction_is_a_call_of_the_agent_model(skill_executing, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]
@@ -644,3 +680,144 @@ async def test_model_api_round_trips_shared_image_input_policy(model_http):
         )
         assert response.status_code == 200, response.text
         assert response.json()["config"]["characteristics"]["image_input"] is None
+
+
+async def test_pricing_modes_and_legacy_http_fields(model_http):
+    account = await provider(model_http)
+    body = manual(account["id"], "pricing")
+    catalog = await post(model_http, "/models", body)
+    assert (catalog["pricing_mode"], catalog["pricing"]) == ("catalog", None)
+    off = await post(model_http, "/models", {**body, "key": "off", "pricing": None})
+    assert (off["pricing_mode"], off["pricing"]) == ("none", None)
+    override = price("model", input_mtok="3")
+    custom = await post(model_http, "/models", {**body, "key": "override", "pricing": override})
+    assert custom["pricing_mode"] == "custom" and custom["pricing"]["model"] == "model"
+    for invalid in (
+        {"pricing_mode": None},
+        {"pricing_mode": "custom"},
+        {"pricing_mode": "custom", "pricing": None},
+        {"pricing_mode": "catalog", "pricing": override},
+        {"pricing_mode": "none", "pricing": override},
+    ):
+        await post(model_http, "/models", {**body, "key": "invalid", **invalid}, status=400)
+
+    url = f"{model_http.api}/models/pricing"
+    version = etag(catalog)
+
+    async def patch(values, status=200):
+        nonlocal version
+        response = await model_http.client.patch(url, json=values, headers={"if-match": version})
+        assert response.status_code == status, response.text
+        if status == 200:
+            version = response.headers["etag"]
+        return response.json()
+
+    await patch({"pricing_mode": "custom"}, status=400)
+    configured = await patch({"pricing": override, "catalog_ref": {"provider": "other", "model": "missing"}})
+    assert configured["pricing_mode"] == "custom"
+    unchanged = await patch({"pricing_mode": "custom", "description": "edited"})
+    assert unchanged["pricing"] == configured["pricing"]
+    retained = await patch({"name": "renamed"})
+    assert (retained["pricing_mode"], retained["pricing"]) == ("custom", configured["pricing"])
+    copied = await post(model_http, "/models/pricing/duplicate", {"key": "copy"})
+    assert {k: copied[k] for k in ("pricing_mode", "pricing", "catalog_ref")} == {
+        k: retained[k] for k in ("pricing_mode", "pricing", "catalog_ref")
+    }
+    await patch({"pricing_mode": "custom", "pricing": None}, status=400)
+    await patch({"pricing_mode": "none", "pricing": override}, status=400)
+    switched = await patch({"pricing_mode": "catalog"})
+    assert (switched["pricing_mode"], switched["pricing"]) == ("catalog", None)
+    legacy_off = await patch({"pricing": None})
+    assert (legacy_off["pricing_mode"], legacy_off["pricing"]) == ("none", None)
+
+
+async def test_pricing_reads_are_page_scoped_and_keep_model_etags_pure(model_http, monkeypatch):
+    account = await provider(model_http)
+    catalog_model = await post(
+        model_http,
+        "/models",
+        {
+            **manual(account["id"], "a", model_name="exact"),
+            "enabled": False,
+            "catalog_ref": {"provider": "other", "model": "something-else"},
+        },
+    )
+    await post(model_http, "/models", manual(account["id"], "b", model_name="missing"))
+    await post(model_http, "/models", {**manual(account["id"], "c"), "pricing": None})
+    await post(model_http, "/models", {**manual(account["id"], "d"), "pricing": price("copied")})
+    calls, revision = 0, "first"
+
+    def lookup():
+        nonlocal calls
+        calls += 1
+        exact = ModelPricingEntry.model_validate({**price("exact"), "provider": "openai", "source_revision": revision})
+        return PricingCatalog({exact.key: exact})
+
+    monkeypatch.setattr(model_pricing, "get_current_pricing_catalog", lookup)
+    client, base = model_http.client, model_http.api
+    detail = await client.get(f"{base}/models/a")
+    page = (await client.get(f"{base}/models", params={"limit": 2})).json()
+    assert calls == 0 and "pricing_status_by_key" not in page
+    with_status = await client.get(f"{base}/models", params={"limit": 2, "include_pricing_status": True})
+    assert calls == 1 and "etag" not in with_status.headers
+    assert with_status.json() == {**page, "pricing_status_by_key": {"a": "priced", "b": "missing"}}
+    second = await client.get(
+        f"{base}/models", params={"limit": 2, "cursor": page["next_cursor"], "include_pricing_status": True}
+    )
+    assert calls == 2 and second.json()["pricing_status_by_key"] == {"c": "off", "d": "priced"}
+    priced = await client.get(f"{base}/models/a/pricing")
+    assert "etag" not in priced.headers and priced.json()["source"] == "catalog"
+    assert priced.json()["effective_pricing"]["source_revision"] == "first"
+    revision = "second"
+    preview = await client.get(
+        f"{base}/model-providers/{account['id']}/catalog-pricing",
+        params={"model_name": "exact", "model_api": "openai.chat_completions"},
+    )
+    assert preview.status_code == 200 and "etag" not in preview.headers, preview.text
+    assert preview.json()["effective_pricing"]["source_revision"] == "second"
+    refreshed = await client.get(f"{base}/models/a/pricing")
+    assert refreshed.json() == preview.json()
+    assert (await client.get(f"{base}/models/b/pricing")).json() == {
+        "status": "missing",
+        "effective_pricing": None,
+        "source": None,
+    }
+    assert (await client.get(f"{base}/models/c/pricing")).json()["status"] == "off"
+    assert (await client.get(f"{base}/models/d/pricing")).json()["source"] == "custom"
+    reread = await client.get(f"{base}/models/a")
+    assert reread.json() == detail.json() == catalog_model
+    assert reread.headers["etag"] == detail.headers["etag"] == etag(catalog_model)
+
+    elsewhere = await provider(model_http, await add_workspace(model_http))
+    hidden = await client.get(
+        f"{base}/model-providers/{elsewhere['id']}/catalog-pricing", params={"model_name": "exact"}
+    )
+    assert hidden.status_code == 404
+
+
+async def test_realtime_catalog_preview_accepts_matching_apis_without_claiming_a_rate(model_http, monkeypatch):
+    account = await provider(model_http)
+    model_name = "gpt-realtime-test"
+    rate = ModelPricingEntry.model_validate(price(model_name))
+    monkeypatch.setattr(model_pricing, "get_current_pricing_catalog", lambda: PricingCatalog({rate.key: rate}))
+    client, base = model_http.client, model_http.api
+    preview_url = f"{base}/model-providers/{account['id']}/catalog-pricing"
+    ordinary = await client.get(preview_url, params={"model_name": model_name, "model_api": "openai.responses"})
+    assert ordinary.status_code == 200 and ordinary.json()["status"] == "priced", ordinary.text
+
+    missing = {"status": "missing", "effective_pricing": None, "source": None}
+    for model_api in ("openai.realtime", "openai.live"):
+        actual = await client.get(preview_url, params={"model_name": model_name, "model_api": model_api})
+        assert actual.status_code == 200 and actual.json() == missing, actual.text
+    mismatch = await client.get(preview_url, params={"model_name": model_name, "model_api": "google.realtime"})
+    assert mismatch.status_code == 400, mismatch.text
+    assert mismatch.json()["error"]["details"]["field"] == "config.model_api"
+
+    saved = await post(
+        model_http, "/models", manual(account["id"], "live", model_name=model_name, model_api="openai.realtime")
+    )
+    assert saved["pricing_mode"] == "catalog"
+    detail = await client.get(f"{base}/models/live/pricing")
+    assert detail.status_code == 200 and detail.json() == missing, detail.text
+    page = await client.get(f"{base}/models", params={"include_pricing_status": True})
+    assert page.status_code == 200 and page.json()["pricing_status_by_key"] == {"live": "missing"}, page.text

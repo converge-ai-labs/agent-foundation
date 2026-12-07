@@ -18,6 +18,7 @@ const state = vi.hoisted(() => ({
   DELETE: vi.fn(),
   close: vi.fn(),
   catalog: {} as Record<string, unknown>,
+  preview: {} as Record<string, unknown>,
   types: [] as unknown[],
   providers: [] as unknown[],
   discovered: [] as {
@@ -41,7 +42,10 @@ vi.mock("../../auth/context", () => ({
 }));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string) => key,
+    t: (key: string, values: Record<string, unknown> = {}) =>
+      key.replace(/\{\{(\w+)\}\}/g, (_, name: string) =>
+        String(values[name] ?? name),
+      ),
     i18n: { resolvedLanguage: "en" },
   }),
 }));
@@ -163,6 +167,7 @@ const model = {
     extra_body: { reasoning: { effort: "future" } },
     extra_headers: { "x-experiment": "candidate" },
   },
+  pricing_mode: "custom",
   pricing: pricing("company-smart", "1", "2"),
   catalog_ref: { provider: "openai", model: "gpt-5.5" },
   enabled: true,
@@ -191,6 +196,7 @@ beforeEach(() => {
     items: [entry, secondEntry, compatibleEntry],
     status: "ready",
   };
+  state.preview = { status: "missing", effective_pricing: null, source: null };
   state.runAllowed = true;
   state.discovered = [
     { slug: "plan-z", display_name: "Plan Z" },
@@ -200,17 +206,19 @@ beforeEach(() => {
   state.types = [definition];
   state.providers = [provider];
   state.GET.mockImplementation(async (path: string) => ({
-    data: path.endsWith("/{provider_id}/models")
-      ? state.discovered
-      : path.endsWith("/authorization")
-        ? state.authorization
-        : path === "/api/v1/provider-types/{kind}"
-          ? { items: state.types, next_cursor: null }
-          : path === "/api/v1/model-catalog"
-            ? state.catalog
-            : path.endsWith("{key}")
-              ? model
-              : { items: state.providers, next_cursor: null },
+    data: path.endsWith("/catalog-pricing")
+      ? state.preview
+      : path.endsWith("/{provider_id}/models")
+        ? state.discovered
+        : path.endsWith("/authorization")
+          ? state.authorization
+          : path === "/api/v1/provider-types/{kind}"
+            ? { items: state.types, next_cursor: null }
+            : path === "/api/v1/model-catalog"
+              ? state.catalog
+              : path.endsWith("{key}")
+                ? model
+                : { items: state.providers, next_cursor: null },
     response: response(),
   }));
   state.POST.mockImplementation(
@@ -338,14 +346,13 @@ it("rejects invalid request defaults and saves the corrected manual model", asyn
           model_api: "openai.chat_completions",
           characteristics: {},
         },
-        pricing: null,
         catalog_ref: null,
       },
     }),
   );
 });
 
-it("keeps the catalog identity and price for an edited gateway upstream ID", async () => {
+it("keeps catalog provenance without writing a price for an edited gateway upstream ID", async () => {
   mount({ providerId: "mprov_test" });
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: /GPT-5\.5/ }));
@@ -364,7 +371,6 @@ it("keeps the catalog identity and price for an edited gateway upstream ID", asy
             model_name: "company-smart",
             characteristics: entry.characteristics,
           }),
-          pricing: entry.pricing,
           catalog_ref: entry.ref,
         }),
       }),
@@ -372,7 +378,7 @@ it("keeps the catalog identity and price for an edited gateway upstream ID", asy
   );
 });
 
-it("updates the entire catalog draft when selecting a different model", async () => {
+it("updates the model metadata when selecting a different directory entry", async () => {
   const imagePolicy = {
     support_gif: false,
     max_images: 9,
@@ -451,7 +457,6 @@ it("updates the entire catalog draft when selecting a different model", async ()
           },
           settings: {},
         },
-        pricing: secondEntry.pricing,
         catalog_ref: secondEntry.ref,
       },
     }),
@@ -489,7 +494,7 @@ it("resets image input when changing providers and omits the untouched default p
   expect(state.POST.mock.calls[0][1].body.config.characteristics).toEqual({});
 });
 
-it("uses the official model price for an OpenAI-compatible connection", async () => {
+it("copies the selected directory rate only on explicit request for an OpenAI-compatible connection", async () => {
   mount({ providerId: "mprov_test" });
   const user = userEvent.setup();
   expect(await screen.findByRole("button", { name: /GPT-5\.5/ })).toBeTruthy();
@@ -506,13 +511,13 @@ it("uses the official model price for an OpenAI-compatible connection", async ()
       "Requires an OpenAI-compatible endpoint serving this model. Enter its upstream model ID.",
     ),
   ).toBeTruthy();
-  await user.click(screen.getByRole("button", { name: "Advanced" }));
-  expect(
-    screen.getByRole("button", { name: /Pricing/ }).textContent,
-  ).not.toContain("Unknown");
+  expect(screen.queryByLabelText("Tier 1: Input")).toBeNull();
   await user.type(
     screen.getByLabelText("Upstream model"),
     "gateway-minimax-m3",
+  );
+  await user.click(
+    await screen.findByRole("button", { name: "Copy to Custom" }),
   );
   await user.click(screen.getByRole("button", { name: "Add model" }));
   await waitFor(() =>
@@ -525,6 +530,7 @@ it("uses the official model price for an OpenAI-compatible connection", async ()
             model_name: "gateway-minimax-m3",
             model_api: "openai.chat_completions",
           }),
+          pricing_mode: "custom",
           pricing: compatibleEntry.pricing,
           catalog_ref: compatibleEntry.ref,
         }),
@@ -606,6 +612,7 @@ it("saves an edited model under its ETag without offering a billable test", asyn
           model_api: "openai.responses",
           characteristics: { capabilities: ["image_understanding"] },
         },
+        pricing_mode: "custom",
         pricing: model.pricing,
         catalog_ref: model.catalog_ref,
       },
@@ -1078,7 +1085,6 @@ it("discovers account models in server order and saves the original slug without
   expect(body).toMatchObject({
     name: "Plan Z",
     catalog_ref: null,
-    pricing: null,
     config: {
       model_name: "plan-z",
       model_api: "openai.responses",
@@ -1158,7 +1164,8 @@ it("opens saved account models without discovery and clears stale catalog metada
   expect(state.PATCH.mock.calls[0][1].body).toMatchObject({
     name: "Smart",
     catalog_ref: null,
-    pricing: null,
+    pricing_mode: "custom",
+    pricing: model.pricing,
     config: {
       model_name: "plan-a",
       model_api: "openai.responses",
@@ -1261,7 +1268,143 @@ it("prefills discovered metadata with PDF off and preserves manual opt-in", asyn
   await waitFor(() => expect(state.POST).toHaveBeenCalledOnce());
   const body = state.POST.mock.calls[0][1].body;
   expect(body.config.characteristics).toMatchObject(facts);
-  expect(body.pricing).toBeNull();
+  expect(body).not.toHaveProperty("pricing");
   expect(body.catalog_ref).toBeNull();
   expect(body.config.model_name).toBe("gpt-6.1-sol");
 });
+
+it("previews the actual provider and preserves extra rules when copying to Custom", async () => {
+  const flex = {
+    rule_id: "flex",
+    service_tier: "flex",
+    prices: [{ price_key: "input_mtok", price: "1" }],
+  };
+  const liveBase = pricing("gpt-5.5", "6", "33");
+  const live = { ...liveBase, rules: [...liveBase.rules, flex] };
+  state.preview = {
+    status: "priced",
+    effective_pricing: live,
+    source: "catalog",
+  };
+  mount({ providerId: "mprov_test" });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: /GPT-5\.5/ }));
+  expect(
+    await screen.findByText("Catalog rate for openai / gpt-5.5"),
+  ).toBeTruthy();
+  expect(state.GET).toHaveBeenCalledWith(
+    "/api/v1/model-providers/{provider_id}/catalog-pricing",
+    expect.objectContaining({
+      params: {
+        path: { provider_id: "mprov_test" },
+        query: {
+          model_name: "gpt-5.5",
+          model_api: "openai.chat_completions",
+        },
+      },
+    }),
+  );
+  expect(screen.getByText(/Your gateway may charge differently/)).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Copy to Custom" }));
+  expect(
+    screen.getByRole("combobox", { name: "Pricing mode" }).textContent,
+  ).toContain("Custom");
+  const rate = screen.getByLabelText("Tier 1: Input");
+  await user.clear(rate);
+  await user.type(rate, "8");
+  await user.click(screen.getByRole("button", { name: "Add model" }));
+  await waitFor(() => expect(state.POST).toHaveBeenCalledOnce());
+  const body = state.POST.mock.calls[0][1].body;
+  expect(body.pricing_mode).toBe("custom");
+  expect(body.pricing.rules).toContainEqual(flex);
+  expect(body.pricing.rules[0].prices[0]).toMatchObject({
+    price_key: "input_mtok",
+    price: "8",
+  });
+});
+
+it("saves None explicitly and does not carry a custom price into it", async () => {
+  mount({ modelKey: "smart" });
+  const user = userEvent.setup();
+  await user.click(
+    await screen.findByRole("combobox", { name: "Pricing mode" }),
+  );
+  await user.click(await screen.findByRole("option", { name: "None" }));
+  expect(screen.queryByLabelText("Tier 1: Input")).toBeNull();
+  expect(screen.getByText("Track usage without estimating cost.")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(state.PATCH).toHaveBeenCalledOnce());
+  expect(state.PATCH.mock.calls[0][1].body).toMatchObject({
+    pricing_mode: "none",
+    pricing: null,
+  });
+});
+
+it("keeps saving available while catalog preview is unavailable", async () => {
+  const request = state.GET.getMockImplementation()!;
+  state.GET.mockImplementation((path: string) => {
+    if (path.endsWith("/catalog-pricing"))
+      return Promise.reject(new Error("preview offline"));
+    return request(path);
+  });
+  mount({ providerId: "mprov_test" });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: /GPT-5\.5/ }));
+  expect(
+    await screen.findByText(
+      "Catalog preview unavailable. You can still save this model.",
+    ),
+  ).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Add model" }));
+  await waitFor(() => expect(state.POST).toHaveBeenCalledOnce());
+  expect(state.POST.mock.calls[0][1].body).not.toHaveProperty("pricing");
+});
+
+it.each(["runtime", "directory", "warning"] as const)(
+  "hides %s pricing details in None mode",
+  async (source) => {
+    const reference = "The selected model has a reference rate in models.dev.";
+    const warning = "Unsupported catalog pricing; configure prices manually";
+    if (source === "runtime") {
+      state.preview = {
+        status: "priced",
+        effective_pricing: entry.pricing,
+        source: "catalog",
+      };
+    } else if (source === "warning") {
+      state.catalog = {
+        items: [{ ...entry, pricing: null, pricing_warning: warning }],
+        status: "ready",
+      };
+    }
+    mount({ providerId: "mprov_test" });
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: /GPT-5\.5/ }));
+    if (source === "runtime") {
+      expect(
+        await screen.findByText("Catalog rate for openai / gpt-5.5"),
+      ).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: "Copy to Custom" }),
+      ).toBeTruthy();
+    } else if (source === "directory") {
+      expect(await screen.findByText(reference)).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: "Copy to Custom" }),
+      ).toBeTruthy();
+    } else {
+      expect(await screen.findByText(warning)).toBeTruthy();
+    }
+    await user.click(screen.getByRole("combobox", { name: "Pricing mode" }));
+    await user.click(await screen.findByRole("option", { name: "None" }));
+    expect(
+      screen.getByText("Track usage without estimating cost."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Copy to Custom" })).toBeNull();
+    expect(screen.queryByText(reference)).toBeNull();
+    expect(screen.queryByText(warning)).toBeNull();
+    expect(
+      screen.queryByText(/Your gateway may charge differently/),
+    ).toBeNull();
+  },
+);
