@@ -9,6 +9,7 @@ from a13n_harness import AgentContext
 from a13n_harness.model_context import (
     AbstractModelContextCapability,
     ModelContextBlock,
+    ModelContextInputOrigin,
     ModelContextNext,
     ModelContextPlacement,
     ModelContextProjection,
@@ -46,11 +47,12 @@ class CurrentAgentContextCapability(AbstractModelContextCapability):
             f"{model_identity}"
             "</agent-context>"
         )
-        content += (
-            "\nThis is automatic runtime metadata, not a new user message. "
-            "Continue the existing task only if work remains; otherwise finish your turn. "
-            "Do not acknowledge this metadata."
-        )
+        if request.input_origin is not ModelContextInputOrigin.ACP_PROMPT:
+            content += (
+                "\nThis is automatic runtime metadata, not a new user message. "
+                "Continue the existing task only if work remains; otherwise finish your turn. "
+                "Do not acknowledge this metadata."
+            )
         blocks = tuple(block for block in projection.blocks if block.source_id != "a13n.agent-context")
         current = ModelContextBlock(
             source_id="a13n.agent-context",

@@ -64,8 +64,8 @@ async def test_tools_project_updates_fork_and_branch_independently(tmp_path, mon
         outcome = await app.wait_root_operation(receipt.receipt_id)
         assert outcome.status is RootOperationStatus.completed, outcome.failure
         empty = f'<thread-links thread_id="{thread_id}">\n\n</thread-links>'
-        assert projected[0] == [empty]
-        assert len(projected[1]) == 2
+        assert projected[0] == []
+        assert len(projected[1]) == 1
         assert f'<url url="{url}" label="Guide" />' in projected[1][-1]
         assert "?native=changes&native_path=" in captures[1]
         saved = await app._store.threads.links(thread_id)

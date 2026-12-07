@@ -549,7 +549,7 @@ The WebUI exposes **Suggest summarizing before a new task** in **Settings → Ch
 
 WebUI root conversation execution exposes `link_thread_resource(kind, target, label=None)` and `unlink_thread_resource(kind, target)` to native Agents and through `harness-host` to ACP Agents. The tools operate on the current Thread and require no additional approval. Registering an existing reference upserts its label; unlinking an absent reference is a no-op. The returned path or URL is canonical for that reference.
 
-The hidden `<thread-links>` runtime block projects the current explicit references. A request carries the block when it differs from the latest retained block, including an empty block after the last unlink. The Thread ID distinguishes inherited history from the current Thread, and the projection reads durable links again if compaction drops the block. The WebUI response-surface guidance supplies native Files and Changes links targeting encoded absolute Host paths.
+The hidden `<thread-links>` runtime block projects the current explicit references. A request carries a nonempty block when it differs from the latest retained block. After the last unlink, a request carries an empty block if the history retains the same block identity. The Thread ID distinguishes inherited history from the current Thread, and the projection reads durable links again if compaction drops the block. The WebUI response-surface guidance supplies native Files and Changes links targeting encoded absolute Host paths.
 
 ### Inbox Posting
 

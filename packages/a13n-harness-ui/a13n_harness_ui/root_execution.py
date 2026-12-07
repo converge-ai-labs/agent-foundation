@@ -33,6 +33,7 @@ from a13n_harness import __version__ as harness_version
 from a13n_harness.acp import AcpError, AcpRunBinding, AcpSessionRuntime, AcpSessionSetup
 from a13n_harness.capabilities import AskUserQuestionRequest, UserQuestionAnswers
 from a13n_harness.capabilities.browser import BrowserUseCapability
+from a13n_harness.capabilities.memory import clear_file_memory_observations
 from a13n_harness.capabilities.skills import BoundSkillCatalog, SkillCatalogResolvedEvent, SkillsCapability
 from a13n_harness.context import AgentContext
 from a13n_harness.environment.dynamic import DynamicEnvironmentCapability
@@ -681,6 +682,7 @@ class RootRunExecutor:
                 configuration=reconstructed.run_configuration,
                 model_resolver=reconstructed.model_resolver,
                 unattended=self._unattended,
+                tool_execution=self._tool_executions.runtime if self._tool_executions is not None else None,
             )
             try:
                 with fail_after(20):
@@ -873,6 +875,13 @@ class RootRunExecutor:
                     object_kind=ObjectKind.run_composition, value=captured
                 )
                 published = PublishedRunComposition(value=captured, reference=envelope.ref)
+        if previous is not None and isinstance(previous.root, ResolvedAcpNode) != isinstance(
+            published.value.root, ResolvedAcpNode
+        ):
+            # Native and ACP retain different prompt histories. Do not use one
+            # conversation's cursor or observed versions to authorize the other's writes.
+            positions = {}
+            previous_state = clear_file_memory_observations(previous_state)
         browser_binding, browser_unavailable = await self._capture_browser(published.value)
         return RootRunAdmission(
             thread,

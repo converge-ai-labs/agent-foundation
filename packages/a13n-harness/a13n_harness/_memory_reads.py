@@ -8,10 +8,19 @@ from collections.abc import Awaitable, Callable, Mapping
 from pydantic import BaseModel, ConfigDict, Field
 
 from a13n_harness.providers.memory import MemoryStoreError
-from a13n_harness.state import AgentContextState
+from a13n_harness.state import AgentContextState, AgentContextStateSnapshot, HarnessState
 
 FILE_MEMORY_STATE_ID = "a13n.memory.file"
 _MAX_FILES = 2048
+
+
+def clear_file_memory_observations(state: HarnessState) -> HarnessState:
+    """Clear read-version dependencies when the next runtime owns a different model history."""
+    if state.agent_context_state.get(FILE_MEMORY_STATE_ID) is None:
+        return state
+    entries = state.agent_context_state.entries
+    entries.pop(FILE_MEMORY_STATE_ID)
+    return state.model_copy(update={"agent_context_state": AgentContextStateSnapshot(entries=entries)})
 
 
 class _Reads(BaseModel):
@@ -31,6 +40,7 @@ class FileMemoryReads:
         self._state = state
         self._lock = asyncio.Lock()
         self._reads: _Reads | None = None
+        self._guard_first_reads = False
 
     async def _load(self) -> _Reads:
         if self._reads is None:
@@ -40,22 +50,40 @@ class FileMemoryReads:
     async def _save(self, reads: _Reads) -> None:
         await self._state.write(FILE_MEMORY_STATE_ID, reads, version="1")
 
+    def guard_first_reads(self) -> None:
+        """Fence first-seen ACP tool paths without refreshing any existing guard mid-prompt."""
+        self._guard_first_reads = True
+
     async def observe(self, key: str, versions: Mapping[str, str | None]) -> None:
         async with self._lock:
             reads = await self._load()
-            known = reads.observed.get(key, {}).keys() | reads.pending.get(key, {}).keys() | versions.keys()
-            if len(known) > _MAX_FILES:
-                raise MemoryStoreError(
-                    "read_set_full",
-                    "Memory read tracking is full; summarize the conversation before reading more files.",
-                )
+            self._check_capacity(reads, key, versions)
             reads.pending.setdefault(key, {}).update(versions)
+            if self._guard_first_reads:
+                observed = reads.observed.setdefault(key, {})
+                for path, version in versions.items():
+                    observed.setdefault(path, version)
             await self._save(reads)
 
-    async def deliver(self) -> None:
+    @staticmethod
+    def _check_capacity(reads: _Reads, key: str, versions: Mapping[str, str | None]) -> None:
+        known = reads.observed.get(key, {}).keys() | reads.pending.get(key, {}).keys() | versions.keys()
+        if len(known) > _MAX_FILES:
+            raise MemoryStoreError(
+                "read_set_full",
+                "Memory read tracking is full; summarize the conversation before reading more files.",
+            )
+
+    async def check_capacity(self, key: str, versions: Mapping[str, str | None]) -> None:
+        async with self._lock:
+            self._check_capacity(await self._load(), key, versions)
+
+    async def deliver(self, projected: Mapping[str, Mapping[str, str | None]] | None = None) -> None:
         async with self._lock:
             reads = await self._load()
             for key, versions in reads.pending.items():
+                reads.observed.setdefault(key, {}).update(versions)
+            for key, versions in (projected or {}).items():
                 reads.observed.setdefault(key, {}).update(versions)
             reads.pending.clear()
             await self._save(reads)

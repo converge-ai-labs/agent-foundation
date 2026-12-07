@@ -105,7 +105,7 @@ Thread Links are bookmarks owned by a root Thread. A `worktree` link records an 
 
 Links are stored independently of `ThreadConfiguration`, Run composition, and continuation state. They confer no filesystem access and never add a mount, alter `local_roots`, or change the Run's working directory or preparation checks. A missing worktree leaves a usable bookmark record. Unlinking removes the record only. Fork and message branching copy the source Thread's explicit links into the new Thread transaction; subsequent edits are independent. Context compaction preserves the records.
 
-[Runtime tools and projection](05-runtime-subagents-and-surfaces.md#thread-link-tools) and the [WebUI workbench](webui/04-workbench-interaction.md#thread-links) present the same Thread-owned references.
+[Runtime tools and projection](05-runtime-subagents-and-surfaces.md#thread-link-tools) and the [WebUI workbench](webui/04-workbench-interaction.md#thread-links) present the same Thread-owned references. An unlinked Thread needs no runtime block until it has a link or must clear a previously delivered block.
 
 ## Thread Fork
 

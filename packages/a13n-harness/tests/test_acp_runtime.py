@@ -4,6 +4,7 @@ import asyncio
 import os
 import sys
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -19,15 +20,25 @@ from a13n_harness.acp import (
     LocalStdioTransport,
     acp_host_tool_turn_id,
 )
+from a13n_harness.capabilities.memory import (
+    FILE_MEMORY_CAPABILITY_ID,
+    FileMemoryCapability,
+    FileMemoryLimits,
+    FileMount,
+    MemoryCursors,
+)
 from a13n_harness.context import AgentContext
 from a13n_harness.environment.advanced import create_environment_runtime
+from a13n_harness.model_context import ModelContextProjection
 from a13n_harness.providers.environment.direct_local.provider import DIRECT_LOCAL
+from a13n_harness.providers.memory import Changes
 from acp import schema
 from pydantic_ai import BinaryContent, FunctionToolset, RunContext, TextContent, ToolReturn
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage
 
 from .environment_helpers import Source
+from .memory_helpers import FakeFileStore
 from .test_environment_connectors import bind
 
 pytestmark = pytest.mark.anyio
@@ -427,6 +438,177 @@ async def test_terminal_release_joins_tree_cleanup_when_turn_is_revoked():
         assert callback.cancelled()
         assert calls == ["kill", "release"]
         assert not client._terminals
+
+
+@pytest.mark.parametrize("operation", ["edit", "delete"])
+async def test_acp_projected_file_versions_guard_the_first_tool_call(reviewer_context, operation):
+    store = FakeFileStore({"MEMORY.md": "Original fact.\n"})
+    cursors = MemoryCursors()
+    memory = FileMemoryCapability((FileMount("global", store, "write", always_load=("MEMORY.md",)),), cursors=cursors)
+    bridge = AcpHostToolBridge((memory,))
+    ctx = RunContext(deps=reviewer_context, model=TestModel(), usage=RunUsage(), run_id=reviewer_context.run_id)
+    async with bridge.prepare(ctx) as scope:
+        (projected,) = [text for text in await scope.prompt_context() if text.startswith("<memory-context")]
+        assert "Original fact." in projected
+        assert cursors.snapshot() == {}  # Projection alone does not claim delivery.
+
+        # The peer acts on the prompt's original version, while the store now
+        # contains an edit which kept the text targeted by the proposed change.
+        current = store.put("MEMORY.md", "Original fact.\nA concurrent edit.\n")
+        bridge._bind(scope, "prompt-1")
+        try:
+            result = await bridge._dispatch(
+                "tools/call",
+                {
+                    "name": f"memory_file_{operation}",
+                    "arguments": {
+                        "memory": "global",
+                        "path": "MEMORY.md",
+                        **(
+                            {"old_string": "Original", "new_string": "Updated"}
+                            if operation == "edit"
+                            else {
+                                "version": current,
+                            }
+                        ),
+                    },
+                },
+            )
+        finally:
+            await bridge._unbind()
+        assert result["isError"] and "read_conflict" in str(result["content"])
+        assert store.files["MEMORY.md"].version == current
+        assert cursors.snapshot() == {"global": "1"}
+
+        (delta,) = [text for text in await scope.prompt_context() if text.startswith("<memory-context")]
+        assert 'kind="changes"' in delta and "A concurrent edit." in delta
+        await scope._settle_prompt_memory(delivered=False)
+        assert cursors.snapshot() == {"global": "1"}
+
+        await scope.reset_prompt_memory()
+        assert cursors.snapshot() == {"global": None}
+        assert 'kind="full"' in (await scope.prompt_context())[0]
+
+
+@pytest.mark.parametrize("omit", ["suppress", "replace"])
+async def test_acp_memory_arms_only_blocks_selected_by_host_middleware(reviewer_context, monkeypatch, omit):
+    visible = FakeFileStore({"MEMORY.md": "Visible memory.\n"})
+    hidden = FakeFileStore({"MEMORY.md": "Original hidden fact.\n"})
+    empty = FakeFileStore()
+    cursors = MemoryCursors({"empty": "0"})
+    memory = FileMemoryCapability(
+        (
+            FileMount("visible", visible, "read"),
+            FileMount("hidden", hidden, "write", always_load=("MEMORY.md",)),
+            FileMount("empty", empty, "read"),
+        ),
+        cursors=cursors,
+    )
+
+    async def advanced_empty_feed(since):
+        assert since == "0"
+        return Changes(cursor="1", paths=())
+
+    monkeypatch.setattr(empty, "changes", advanced_empty_feed)
+
+    class HostFilter:
+        async def wrap_model_context(self, ctx, request, handler):
+            projection = await handler(replace(request))
+            assert any(block.memory_mount == "hidden" for block in projection.blocks)
+            return ModelContextProjection(
+                blocks=tuple(
+                    (replace(block, content="Host replacement") if block.memory_mount == "hidden" else block)
+                    for block in projection.blocks
+                    if omit == "replace" or block.memory_mount != "hidden"
+                )
+            )
+
+    context = replace(reviewer_context, model_context=HostFilter())
+    bridge = AcpHostToolBridge((memory,))
+    ctx = RunContext(deps=context, model=TestModel(), usage=RunUsage(), run_id=context.run_id)
+    async with bridge.prepare(ctx) as scope:
+        projected = await scope.prompt_context()
+        assert ("Host replacement" in projected) is (omit == "replace")
+        assert "Original hidden fact" not in "\n".join(projected)
+        assert cursors.snapshot() == {"empty": "0"}
+
+        hidden.put("MEMORY.md", "Original hidden fact.\nConcurrent edit.\n")
+        bridge._bind(scope, "prompt")
+        try:
+            result = await bridge._dispatch(
+                "tools/call",
+                {
+                    "name": "memory_file_edit",
+                    "arguments": {
+                        "memory": "hidden",
+                        "path": "MEMORY.md",
+                        "old_string": "Original",
+                        "new_string": "Updated",
+                    },
+                },
+            )
+        finally:
+            await bridge._unbind()
+        assert not result.get("isError")  # The filtered version did not become a read dependency.
+        assert cursors.snapshot() == {"visible": "1", "empty": "1"}
+
+
+async def test_acp_memory_budget_fallback_only_advances_when_selected(reviewer_context):
+    cursors = MemoryCursors()
+    memory = FileMemoryCapability(
+        (
+            FileMount("global", FakeFileStore({"MEMORY.md": "A memory.\n"}), "read"),
+            FileMount("empty", FakeFileStore(), "read"),
+        ),
+        limits=FileMemoryLimits(context_bytes=1),
+        cursors=cursors,
+    )
+    bridge = AcpHostToolBridge((memory,))
+    ctx = RunContext(deps=reviewer_context, model=TestModel(), usage=RunUsage(), run_id=reviewer_context.run_id)
+    async with bridge.prepare(ctx) as scope:
+        excluded = await scope.prompt_context_blocks(exclude_sources=(FILE_MEMORY_CAPABILITY_ID,))
+        assert all(block.source_id != FILE_MEMORY_CAPABILITY_ID for block in excluded)
+        await scope._settle_prompt_memory(delivered=True)
+        assert cursors.snapshot() == {}
+
+        (fallback,) = [
+            block for block in await scope.prompt_context_blocks() if block.source_id == FILE_MEMORY_CAPABILITY_ID
+        ]
+        assert fallback.memory_mount is None and "memory_file_view" in fallback.content
+        await scope._settle_prompt_memory(delivered=True)
+        assert cursors.snapshot() == {"global": "1", "empty": "0"}
+        assert all(block.source_id != FILE_MEMORY_CAPABILITY_ID for block in await scope.prompt_context_blocks())
+
+
+async def test_acp_file_tool_reads_guard_writes_without_refreshing_a_sibling_guard(reviewer_context):
+    store = FakeFileStore()
+    bridge = AcpHostToolBridge((FileMemoryCapability((FileMount("global", store, "write"),)),))
+    ctx = RunContext(deps=reviewer_context, model=TestModel(), usage=RunUsage(), run_id=reviewer_context.run_id)
+    path = {"memory": "global", "path": "unlisted.md"}
+    edit = {**path, "old_string": "Original", "new_string": "Updated"}
+
+    async def call(name, arguments):
+        return await bridge._dispatch("tools/call", {"name": f"memory_file_{name}", "arguments": arguments})
+
+    async with bridge.prepare(ctx) as scope:
+        await scope.prompt_context()
+        store.put("unlisted.md", "Original fact.\n")
+        bridge._bind(scope, "prompt-1")
+        try:
+            assert not (await call("view", path)).get("isError")
+            store.put("unlisted.md", "Original fact.\nConcurrent change.\n")
+            assert not (await call("view", path)).get("isError")
+            assert "read_conflict" in str((await call("edit", edit))["content"])
+        finally:
+            await bridge._unbind()
+
+        await scope.prompt_context()
+        bridge._bind(scope, "prompt-2")
+        try:
+            assert not (await call("edit", edit)).get("isError")
+        finally:
+            await bridge._unbind()
+        assert store.files["unlisted.md"].text == "Updated fact.\nConcurrent change.\n"
 
 
 async def test_host_tool_bridge_preserves_tool_return_binary_and_text_content(tmp_path):

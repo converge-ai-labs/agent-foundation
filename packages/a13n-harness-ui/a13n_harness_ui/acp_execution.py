@@ -37,7 +37,7 @@ from a13n_harness.context import AgentContext
 from a13n_harness.environment.commands import ArgvCommand, CommandRequest
 from a13n_harness.events import input_events
 from a13n_harness.input import RunInputValue
-from a13n_harness.model_context import ModelContextBlock, ModelContextHistory
+from a13n_harness.model_context import ModelContextBlock, ModelContextHistory, ModelContextPlacement
 from a13n_harness.plugins import AbstractHarnessPlugin, PluginRunExchange, PluginRunNext
 from a13n_harness.result import HarnessRunResult
 from a13n_harness.state import HarnessState
@@ -84,7 +84,7 @@ from a13n_harness_ui.acp_sessions import (
 from a13n_harness_ui.background_input import TOOL_COMPLETION_SOURCE, completion_input_ids
 from a13n_harness_ui.configuration.models import AcpAgentPreset, AcpAgentResource
 from a13n_harness_ui.conversation import excerpt_text, input_excerpt
-from a13n_harness_ui.environment_paths import acp_skill_host_path
+from a13n_harness_ui.environment_paths import BUILTIN_SKILLS_SOURCE_ID, acp_skill_host_path
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.goal import GoalCapability
 from a13n_harness_ui.mcp_runtime.inputs import Inputs
@@ -98,6 +98,7 @@ _MAX_EMBEDDED_ATTACHMENT_BYTES = 64 * 1024
 _STEER_CANCEL_GRACE_SECONDS = 5.0
 _NATIVE_STEER_SETTLEMENT_SECONDS = 5.0
 _EXCLUDED_ACP_CONTEXT_SOURCES = frozenset({"a13n.environment", "a13n.environment-mounts"})
+_GOAL_GUIDANCE_SOURCE = "a13n-harness-ui.goal-guidance"
 _INBOX_REMINDER_SOURCE = "a13n-harness-ui.inbox-reminder"
 _INPUT_SURFACE_SOURCE = "a13n-harness-ui.input-surface"
 _SKILLS_SELECTION_SOURCE = "a13n-harness-ui.skills"
@@ -178,15 +179,25 @@ def workspace_agents_instructions(
     return tuple(sections)
 
 
-def _format_acp_skills_index(catalog: BoundSkillCatalog | None) -> str | None:
-    if catalog is None or not catalog.items:
+def _format_acp_skills_index(catalog: BoundSkillCatalog | None, preset: AcpAgentPreset) -> str | None:
+    # agy acp discovers these two roots itself. Composer still uses the full catalog.
+    native_sources = (
+        {"a13n-harness-ui:user-skills", "a13n-harness-ui:project:workspace"} if preset == "antigravity" else set()
+    )
+    items = tuple(
+        item
+        for item in (catalog.items if catalog is not None else ())
+        if item.source_id not in native_sources
+        and not (item.name == "harness-ui-operations" and item.source_id == BUILTIN_SKILLS_SOURCE_ID)
+    )
+    if not items:
         return None
     lines = [
         '<available-skills source="harness-ui">',
         "The following Harness UI Skills are available for this session. When a skill directly applies, "
         "read its SKILL.md in full from the listed Host path before following its workflow.",
     ]
-    for item in catalog.items:
+    for item in items:
         host_path = acp_skill_host_path(item.path).rstrip("/") + "/SKILL.md"
         summary = " ".join(item.description.split())
         lines.append(
@@ -197,26 +208,24 @@ def _format_acp_skills_index(catalog: BoundSkillCatalog | None) -> str | None:
     return "\n".join(lines)
 
 
-def _host_tool_hint(available_tools: frozenset[str]) -> str | None:
-    if not available_tools:
-        return None
+def _host_framing(available_tools: frozenset[str]) -> str:
     hints = [
-        "Harness UI host tools referenced in these instructions or runtime context blocks are exposed through the "
-        "harness-host MCP server. Call each one by its exact declared name in your tool catalog "
-        "(typically prefixed with harness-host by your client)."
+        "You are an external ACP agent running inside a13n Harness UI. The Host owns the user-facing WebUI or TUI, "
+        "Thread, Project and Coordinator collaboration, the harness-host MCP server, and Harness UI Skills. "
+        "Follow Harness UI runtime context and response-surface guidance over conflicting standalone CLI assumptions "
+        "about terminal output, local artifacts, slash commands, or question tools.",
+        "Host tool names in these instructions and runtime blocks refer to harness-host MCP tools. "
+        "Call each by its exact declared name in your tool catalog.",
     ]
     if "ask_user_question_async" in available_tools:
         hints.append("Use harness-host ask_user_question_async for structured choices the user can answer later.")
     if "ask_user_question" in available_tools:
         hints.append(
-            "Use harness-host ask_user_question for structured choices or confirmations "
-            "(waits within the active prompt)."
+            "Use harness-host ask_user_question for structured choices or confirmations within the active prompt."
         )
     if "finish_silently" in available_tools:
         hints.append("Use harness-host finish_silently to end a prompt that needs no final reply.")
-    if "post_to_inbox" in available_tools:
-        hints.append("Use the harness-host MCP server's post_to_inbox tool for Inbox outcomes and decision alerts.")
-    return " ".join(hints)
+    return "## Harness UI Host\n\n" + " ".join(hints)
 
 
 def _merge_delivered_context(
@@ -991,7 +1000,7 @@ class AcpTurn(AbstractHarnessPlugin):
                 )
                 binding.permission = interactions.permission
                 binding.elicitation = interactions.elicitation
-                if self.ask_user_question_mode == "sync" and not self.prewarm:
+                if self.ask_user_question_mode == "sync":
                     questions_toolset: FunctionToolset[AgentContext] = FunctionToolset()
 
                     @questions_toolset.tool
@@ -1007,7 +1016,7 @@ class AcpTurn(AbstractHarnessPlugin):
                         return {"action": result.action}
 
                     toolsets = (*toolsets, questions_toolset)
-            if self.ask_user_question_mode == "async" and not context.unattended and not self.prewarm:
+            if self.ask_user_question_mode == "async" and not context.unattended:
                 capabilities = (*capabilities, AsyncUserInteractionCapability())
             async with bridge.prepare(run_context, capabilities=capabilities, toolsets=toolsets) as scope:
                 if self.shell_review is not None and not self.prewarm:
@@ -1024,14 +1033,13 @@ class AcpTurn(AbstractHarnessPlugin):
                         self.setup.additional_directories,
                         runtime.initialization.agent_info,
                     )
-                    skills_index = _format_acp_skills_index(skill_catalog)
-                    tool_hint = _host_tool_hint(await scope.tool_names())
+                    skills_index = _format_acp_skills_index(skill_catalog, self.resource.preset)
                     session_instructions = (
+                        _host_framing(await scope.tool_names()),
                         *self.setup.instructions,
                         *workspace_guidance,
                         *(await scope.instructions()),
                         *((skills_index,) if skills_index is not None else ()),
-                        *((tool_hint,) if tool_hint is not None else ()),
                     )
                     if restart_state is not None and restart_state.first_prompt_pending:
                         # Some peers receive setup guidance only with the first
@@ -1142,10 +1150,15 @@ class AcpTurn(AbstractHarnessPlugin):
                     await self.persist(active)
                 resident.usage_coverage = active.peer_usage_coverage
 
-                def peer_usage_state() -> tuple:
-                    return active.context_window, active.peer_reported_session_cost, active.peer_usage_coverage
+                def peer_runtime_state() -> tuple:
+                    return (
+                        active.context_window,
+                        active.peer_reported_session_cost,
+                        active.peer_usage_coverage,
+                        active.delivered_context,
+                    )
 
-                persisted_usage = peer_usage_state()
+                persisted_runtime_state = peer_runtime_state()
                 if self.prewarm:
                     if self.persist is not None and not active.prompted:
                         resident.settled = True
@@ -1164,8 +1177,19 @@ class AcpTurn(AbstractHarnessPlugin):
                     # Validate the external session and its options before the
                     # batch is consumed. No session/prompt can cross this gate.
                     await restart.checkpoint(context.thread_id, previous)
+                if opened_fresh_session or not active.prompted:
+                    await scope.reset_prompt_memory()
                 binding.host_tools = scope
-                compacted = False
+
+                async def apply_compaction() -> bool:
+                    nonlocal active
+                    if not runtime.pending_context_reset:
+                        return False
+                    await scope.reset_prompt_memory()
+                    active = active.model_copy(update={"delivered_context": ()})
+                    runtime.acknowledge_context_reset()
+                    return True
+
                 input_display: Event | None = None
                 deferred_display: list[tuple[RunInputValue, Literal["user", "steering"], str, bool]] = []
                 deferred_display_done: Event | None = None
@@ -1221,7 +1245,7 @@ class AcpTurn(AbstractHarnessPlugin):
                         await publish()
 
                 async def observe(update: AcpUpdate) -> None:
-                    nonlocal compacted, active
+                    nonlocal active
                     await wait_for_input_display()
                     if (
                         runtime.prompt_offered
@@ -1239,7 +1263,6 @@ class AcpTurn(AbstractHarnessPlugin):
                         if not host_quiet_call and update.tool_call_id != quiet_call_id:
                             self.silent_exit = False
                     if isinstance(update, schema.SessionUpdateCompactionUpdate) and update.status == "completed":
-                        compacted = True
                         active = active.model_copy(update={"context_window": None})
                         if active.peer_usage_coverage is not None:
                             observe_coverage({"context": {"contextBreakdown": None}})
@@ -1359,7 +1382,7 @@ class AcpTurn(AbstractHarnessPlugin):
                     return True
 
                 async def prompt_until_settled() -> schema.PromptResponse:
-                    nonlocal active, compacted, persisted_usage, prior_conversation
+                    nonlocal active, persisted_runtime_state, prior_conversation
                     nonlocal prompted_this_turn, restart_paused, pending_user_input, first_prompt_pending, input_display
                     prompt: Sequence[PromptBlock] = (
                         restart_state.pending_prompt or () if restart_state is not None else blocks
@@ -1463,8 +1486,8 @@ class AcpTurn(AbstractHarnessPlugin):
                             return schema.PromptResponse(stop_reason="cancelled")
                         if steering_next and self.goal is not None:
                             await self.goal.before_reply(run_context)
-                        compacted = False
-                        guidance = self.goal.get_instructions() if self.goal is not None else None
+                        if await apply_compaction() and self.goal is not None:
+                            await self.goal.observe_restore(run_context, "acp_compaction")
                         history = ModelContextHistory(active.delivered_context)
                         raw_blocks = await scope.prompt_context_blocks(
                             history=history,
@@ -1475,10 +1498,26 @@ class AcpTurn(AbstractHarnessPlugin):
                             for block in raw_blocks
                             if not (block.source_id == _INBOX_REMINDER_SOURCE and history.contains(block))
                         )
-                        hidden = (*(block.content for block in context_blocks), *prior_conversation)
-                        if guidance is not None:
-                            hidden = (*hidden, guidance)
-                        if resuming and not prompted_this_turn:
+                        goal_guidance = self.goal.get_instructions() if self.goal is not None else None
+                        if goal_guidance is not None or history.has_identity(_GOAL_GUIDANCE_SOURCE, None):
+                            goal_block = ModelContextBlock(
+                                source_id=_GOAL_GUIDANCE_SOURCE,
+                                placement=ModelContextPlacement.REQUEST_EPILOGUE,
+                                content=goal_guidance or "Goal mode is inactive.",
+                            )
+                            if not history.matches_latest(goal_block):
+                                context_blocks = (*context_blocks, goal_block)
+                        # Session setup already gave this rule to the peer. Track its
+                        # equivalent reminder as delivered until compaction loses it.
+                        hidden = (
+                            *(
+                                block.content
+                                for block in context_blocks
+                                if not (first_prompt_pending and block.source_id == _INBOX_REMINDER_SOURCE)
+                            ),
+                            *prior_conversation,
+                        )
+                        if resuming and (not prompted_this_turn or first_prompt_pending):
                             hidden = (*resume_instructions, *hidden, _RESTART_PROMPT)
                         if self._stop_requested or pause_before_prompt(recovery_prompt):
                             self._accepting_steer = False
@@ -1490,7 +1529,7 @@ class AcpTurn(AbstractHarnessPlugin):
                             active = active.model_copy(update={"prompted": True, "explicit_options": frozenset()})
                             if self.persist is not None:
                                 await self.persist(active)
-                                persisted_usage = peer_usage_state()
+                                persisted_runtime_state = peer_runtime_state()
                         if prompted_this_turn:
                             transcript.settle_prompt()
                             await publish()
@@ -1508,23 +1547,27 @@ class AcpTurn(AbstractHarnessPlugin):
                                 active = active.model_copy(update={"prompted": False, "explicit_options": explicit})
                                 if self.persist is not None:
                                     await self.persist(active)
-                                    persisted_usage = peer_usage_state()
+                                    persisted_runtime_state = peer_runtime_state()
                             raise
+                        finally:
+                            compacted = await apply_compaction()
                         if not dispatched:
                             self._accepting_steer = False
                             return response
                         restart_paused = interrupted_for_restart
                         prompted_this_turn = True
                         pending_user_input = False
-                        first_prompt_pending = False
-                        prior_conversation = ()
-                        active = active.model_copy(
-                            update={
-                                "delivered_context": ()
-                                if compacted
-                                else _merge_delivered_context(active.delivered_context, context_blocks)
-                            }
-                        )
+                        if runtime.prompt_context_observed:
+                            first_prompt_pending = False
+                            prior_conversation = ()
+                            if not compacted:
+                                active = active.model_copy(
+                                    update={
+                                        "delivered_context": _merge_delivered_context(
+                                            active.delivered_context, context_blocks
+                                        )
+                                    }
+                                )
                         if response.usage is not None:
                             await self._record_usage(context, runtime, response)
                         if compacted and self.goal is not None:
@@ -1599,7 +1642,7 @@ class AcpTurn(AbstractHarnessPlugin):
                         active = active.model_copy(update={"prompted": True})
                     if self.persist is not None:
                         await self.persist(active)
-                        persisted_usage = peer_usage_state()
+                        persisted_runtime_state = peer_runtime_state()
                     persisted_final = True
                     checkpoint_session = (
                         _AcpRestartState(
@@ -1623,11 +1666,15 @@ class AcpTurn(AbstractHarnessPlugin):
                     ):
                         await restart.checkpoint(context.thread_id, state)
                 finally:
-                    if not persisted_final and self.persist is not None and peer_usage_state() != persisted_usage:
+                    if (
+                        not persisted_final
+                        and self.persist is not None
+                        and peer_runtime_state() != persisted_runtime_state
+                    ):
                         try:
                             with CancelScope(shield=True):
                                 await self.persist(active)
-                                persisted_usage = peer_usage_state()
+                                persisted_runtime_state = peer_runtime_state()
                         except Exception:
                             pass
                 resident.settled = self.persist is not None and not cancelled and not restart_paused

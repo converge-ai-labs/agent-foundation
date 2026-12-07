@@ -418,6 +418,8 @@ class _Resident:
     def recoverable(self) -> bool:
         if not self.settled or not self.runtime.connected or self.runtime.session_id is None or self.unrestored_options:
             return False
+        if self.runtime.pending_context_reset:
+            return False  # The next prompt must consume the context invalidation.
         peer = self.runtime.capabilities
         session = peer.session_capabilities
         return bool(peer.load_session or (session and session.resume is not None))

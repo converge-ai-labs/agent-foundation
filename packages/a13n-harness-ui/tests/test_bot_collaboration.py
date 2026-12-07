@@ -102,6 +102,7 @@ async def test_own_note_context_is_changed_only_including_empty_and_disabled(tmp
 
     root = _write_configuration(tmp_path)
     seen = []
+    instructions = []
     plan = [
         ("write_bot_note", {"content": "A"}),
         ("read_bot_note", {}),
@@ -114,6 +115,7 @@ async def test_own_note_context_is_changed_only_including_empty_and_disabled(tmp
         async def model(messages, info):
             blocks = {item.metadata.source_id: item.value for item in request_input_content(messages[-1])}
             seen.append(blocks)
+            instructions.append(info.instructions or "")
             step = len(seen) - 1
             if step == len(plan):
                 yield "Saved handoff"
@@ -130,8 +132,10 @@ async def test_own_note_context_is_changed_only_including_empty_and_disabled(tmp
         receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Maintain handoff")
         assert (await app.wait_root_operation(receipt.receipt_id)).status.value == "completed"
         status_id, note_id = "a13n-harness-ui.bot-collaboration", "a13n-harness-ui.bot-note"
-        assert 'enabled="false"' in seen[0][status_id]
-        assert "No Bot Note." in seen[0][note_id]
+        assert status_id not in seen[0] and note_id not in seen[0]
+        assert "Bot Notes are Agent-managed" not in instructions[0]
+        assert 'enabled="false"' in seen[1][status_id]
+        assert "editable offline" in seen[1][status_id]
         assert ">\nA\n<" in seen[1][note_id]
         assert note_id not in seen[2] and status_id not in seen[2]
         assert ">\nB\n<" in seen[3][note_id]

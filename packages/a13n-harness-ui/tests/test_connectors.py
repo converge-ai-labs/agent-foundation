@@ -97,6 +97,37 @@ async def save_github(app, connector_id="connector-test"):
     return result
 
 
+async def test_connector_prompt_context_omits_uncaptured_disabled_instances(tmp_path):
+    root = _write_configuration(tmp_path)
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
+        await ready(app)
+        runtime = app.connectors()
+        account = await runtime.save(
+            ConnectorConfiguration(connector_id="connector-test", kind="github", group_name="github", enabled=False),
+            expected_version=None,
+        )
+        initial = await runtime.model_context(())
+        assert initial["instances"] == []
+        assert initial["setup_tool"] == "offer_connector_setup"
+        assert any(item["key"] == "github" and item["available"] for item in initial["types"])
+
+        enabled = await runtime.save(account.model_copy(update={"enabled": True}), expected_version=account.version)
+        (visible,) = (await runtime.model_context(()))["instances"]
+        assert visible["id"] == account.connector_id and visible["enabled"] and not visible["captured"]
+        capture = Capture(
+            connector_id=account.connector_id,
+            connector_key="github",
+            group_name=account.group_name,
+            configuration_version=enabled.version,
+            implementation="test:GitHub",
+        )
+        await runtime.save(enabled.model_copy(update={"enabled": False}), expected_version=enabled.version)
+        (disabled,) = (await runtime.model_context((capture,)))["instances"]
+        assert not disabled["enabled"] and disabled["captured"]
+        assert disabled["group_name"] == capture.group_name
+        assert await runtime.model_context(()) == initial
+
+
 @pytest.mark.parametrize("group_name", ["github", "work-github-2", "a" * 32])
 def test_connector_groups_are_canonical_tool_search_names(group_name):
     from a13n_harness.tools.tool_search import validate_group

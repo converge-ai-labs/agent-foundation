@@ -333,7 +333,11 @@ for line in sys.stdin.buffer:
         assert (method == "session/load") == (MODE == "load")
         if STEERING and MODE not in {"ui", "auth"}:
             assert params["systemPrompt"]["mode"] == "append"
-            assert params["systemPrompt"]["content"][0] == {"type": "text", "text": "guide"}
+            instructions = params["systemPrompt"]["content"]
+            if "quiet-catalog" in FLAGS:
+                assert instructions[0]["text"].startswith("## Harness UI Host\n")
+                instructions = instructions[1:]
+            assert instructions[0] == {"type": "text", "text": "guide"}
         if MODE == "legacy":
             assert params["_meta"]["antigravity"]["systemPrompt"]["append"] == "guide"
         if method == "session/load":
@@ -679,6 +683,10 @@ for line in sys.stdin.buffer:
             text("partial reply")
             PENDING = ident
             continue
+        if MODE == "ui" and message == "goal-no-marker":
+            text("Checking the work.")
+            send(id=ident, result={"stopReason": "end_turn"})
+            continue
         if MODE == "ui" and message == "goal":
             text("Checking the work.")
             update("compaction_update", compactionId="compact-1", status="completed")
@@ -718,7 +726,7 @@ for line in sys.stdin.buffer:
             update("usage_update", used=420, size=1000, cost={"amount": 3.5, "currency": "credits"})
             send(id=ident, error={"code": -32603, "message": "Failed after usage"})
             continue
-        if MODE == "ui" and "acp_compaction" in message:
+        if MODE == "ui" and ("acp_compaction" in message or message.startswith("<goal-check>")):
             text("Audit complete.\n[GOAL_COMPLETE]")
             send(id=ident, result={"stopReason": "end_turn"})
             continue

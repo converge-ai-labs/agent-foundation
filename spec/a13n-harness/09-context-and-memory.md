@@ -615,7 +615,7 @@ After successful nested generation and replacement-history construction, compact
 
 ## File Memory
 
-`FileMemoryCapability` mounts Host-opened file memories. It is an ordinary model-context Capability: its run-frozen instructions list each mount with its access and guide, its Toolset contributes the `memory_file_*` tools, and it contributes escaped `INPUT_PREAMBLE` blocks only at a run's first input, and only for memories that changed since the cursor the Host supplied. It clears its cursors on `ContextRestoredEvent` from its own run and never re-injects context mid-run. [File Memory](21-file-memory.md) owns the store contract, file format, tools, context budget, cursors, and the local directory store.
+`FileMemoryCapability` mounts Host-opened file memories. It is an ordinary model-context Capability: its run-frozen instructions list each mount with its access and guide, its Toolset contributes the `memory_file_*` tools, and it contributes escaped `INPUT_PREAMBLE` blocks. Native execution projects them only at a run's first input and clears its cursors on `ContextRestoredEvent` from its own run. ACP projects at external prompt boundaries without entering the native model loop. Both use the Host's supplied cursors to skip unchanged memories. [File Memory](21-file-memory.md) owns the store contract, file format, tools, context budget, cursors, and the local directory store.
 
 ## Record Memory
 
