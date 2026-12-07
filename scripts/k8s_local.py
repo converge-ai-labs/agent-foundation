@@ -222,6 +222,7 @@ IMAGE_INPUTS = {
         "deploy/docker/images/browser",
         "packages/a13n-service/a13n_service/providers/browser/runtime.py",
         "packages/a13n-service/a13n_service/providers/environment/desktop_guest.py",
+        "packages/a13n-harness/a13n_harness/capabilities/browser/randr.py",
         "LICENSE",
     ),
 }

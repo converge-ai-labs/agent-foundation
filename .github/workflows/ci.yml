@@ -92,6 +92,7 @@ jobs:
           scripts/tests/test_envd_ci_workflow.py
           scripts/tests/test_harness_ui_ci_workflow.py
           scripts/tests/test_image_workflows.py
+          scripts/tests/test_browser_image_workflows.py
           --junitxml=test-results/workflows.xml
 
       - name: Test failure propagation

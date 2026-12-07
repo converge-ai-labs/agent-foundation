@@ -61,6 +61,7 @@ TEST_INPUTS: dict[str, tuple[str, ...]] = {
         ".github/actions/load-ci-sandbox/action.yml",
         "scripts/run_python_tests.py",
         ".github/service-test-durations.json",
+        ".github/workflows/ci.yml",
         ".github/workflows/ci-*.yml",
         ".github/workflows/images.yml",
     ),

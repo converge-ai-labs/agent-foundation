@@ -22,19 +22,22 @@ helm = pytest.mark.skipif(shutil.which("helm") is None, reason="helm is not inst
 
 
 @pytest.mark.parametrize(
-    "changed_path,reuse",
+    "component,changed_path,reuse",
     [
-        ("frontend/apps/a13n-console/src/routes/app.test.tsx", True),
-        ("frontend/packages/a13n-ui/tests/fixtures/samples.json", True),
-        ("frontend/packages/a13n-ui/test-durations.json", True),
-        ("packages/a13n-service/tests/test_main.py", True),
-        ("packages/a13n-harness/tests/conftest.py", True),
-        ("frontend/apps/a13n-console/src/routes/app.tsx", False),
-        ("frontend/patches/package.patch", False),
-        ("packages/a13n-service/a13n_service/providers/environment/desktop_guest.py", False),
+        ("a13n-service", "frontend/apps/a13n-console/src/routes/app.test.tsx", True),
+        ("a13n-service", "frontend/packages/a13n-ui/tests/fixtures/samples.json", True),
+        ("a13n-service", "frontend/packages/a13n-ui/test-durations.json", True),
+        ("a13n-service", "packages/a13n-service/tests/test_main.py", True),
+        ("a13n-service", "packages/a13n-harness/tests/conftest.py", True),
+        ("a13n-service", "frontend/apps/a13n-console/src/routes/app.tsx", False),
+        ("a13n-service", "frontend/patches/package.patch", False),
+        ("a13n-service", "packages/a13n-service/a13n_service/providers/environment/desktop_guest.py", False),
+        ("browser", "frontend/apps/a13n-console/src/routes/app.tsx", True),
+        ("browser", ".dockerignore", False),
+        ("browser", "packages/a13n-harness/a13n_harness/capabilities/browser/randr.py", False),
     ],
 )
-def test_service_image_provenance_uses_the_real_git_diff(tmp_path, monkeypatch, changed_path, reuse):
+def test_development_image_provenance_uses_the_real_git_diff(tmp_path, monkeypatch, component, changed_path, reuse):
     repo = tmp_path
 
     def git(*args):
@@ -69,7 +72,8 @@ def test_service_image_provenance_uses_the_real_git_diff(tmp_path, monkeypatch, 
 
     monkeypatch.setattr(k8s, "ROOT", repo)
     monkeypatch.setattr(k8s, "run", run)
-    assert k8s.development_image("a13n-service") == (f"ghcr.io/converge-ai-labs/a13n-service@{digest}" if reuse else "")
+    image = "a13n-browser" if component == "browser" else component
+    assert k8s.development_image(component) == (f"ghcr.io/converge-ai-labs/{image}@{digest}" if reuse else "")
 
 
 def fresh():
@@ -631,7 +635,7 @@ def test_secret_creation_retry_preserves_files_and_recovers_partial_cluster(tmp_
             )
         if args[:2] == ("get", "pvc"):
             return json.dumps({"items": []})
-        assert args == ("create", "-f", "-")
+        assert args == ("create", "-f", "-") and isinstance(input_text, str)
         manifest = json.loads(input_text)
         name = manifest["metadata"]["name"]
         if name == failed_secret and fail:
