@@ -167,7 +167,7 @@ Context blocks are committed as native `UserPromptPart` strings with Harness-own
 
 ## Eligible Requests and Placement
 
-The coordinator classifies the complete final `ModelRequest`, after ordinary history transformation and content filtering, into one of these cases:
+The coordinator classifies the final canonical `ModelRequest` shared with dispatch, after ordinary history transformation and content filtering, into one of these cases:
 
 | Request kind                                  | Projection behavior                                                                              |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------ |
@@ -183,6 +183,8 @@ The coordinator classifies the complete final `ModelRequest`, after ordinary his
 For `INPUT`, every `INPUT_PREAMBLE` block is inserted immediately before the first original input part and every `REQUEST_EPILOGUE` block is appended after the complete original request content. For `TOOL_RESULTS`, every original tool-result part in the batch remains contiguous and in original order; `REQUEST_EPILOGUE` blocks are appended only after the final result. Context is never inserted between tool calls and results, between sibling tool results, or into a provider-suspended/deferred exact tail. An `INPUT_PREAMBLE` result for `TOOL_RESULTS` is invalid.
 
 On ordinary preparation, the coordinator leaves every previously committed Harness-owned overlay byte-for-byte unchanged and resolves and validates the complete fresh projection at the final eligible boundary, then commits only selected blocks. This preserves the provider prompt-cache prefix while recording what the model observed at each historical request. Validated compaction and handoff replace historical overlays along with the old history. Compaction passes the complete unchanged history, including committed overlays, into its summary request. Handoff builds replacement history directly from its summary and the retained-input ledger, without first cleaning the discarded history. Raw semantic inputs remain separate from projected history, so matching user-authored text and native multimodal content are retained without reintroducing old overlays. Environment, default, first-party, plugin, and Host middleware do not rewrite messages themselves; read-only history observation can derive source-owned projections. Historical projections are model-visible evidence rather than authoritative state; current values are recomputed from fresh run bindings and appended when selected at the next eligible boundary.
+
+When a user-role notice suffix is present only in the outgoing request at the projection boundary, the canonical request kind is unchanged. The coordinator adds the selected overlay to both views without persisting that suffix. A request with no matching canonical boundary receives no projection or notice confirmation. Native enqueue delivery establishes a canonical boundary when it reaches both views.
 
 Pydantic's ordinary text request shape does not reliably distinguish user input from enqueue input. When no producer-owned provenance is present, the coordinator classifies that shape as `input_origin=USER`; `USER` and `ENQUEUE` have identical placement and eligibility semantics. Implementations do not infer origin from text, timestamps, or run identifiers.
 

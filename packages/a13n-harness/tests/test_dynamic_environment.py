@@ -6,6 +6,8 @@ import sys
 import threading
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
+from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -22,10 +24,13 @@ from a13n_harness import (
     HarnessEvent,
     HarnessExtensionEvent,
     HarnessModelCharacteristics,
+    HarnessState,
     ModelCapability,
     ModelRecoveryPolicy,
     RunBindings,
 )
+from a13n_harness.compaction import CompactionInput, CompactionResult, compaction_disposition
+from a13n_harness.content import request_input_content
 from a13n_harness.environment import (
     FILE_ACTIONS,
     FILE_READ_ACTIONS,
@@ -53,7 +58,7 @@ from a13n_harness.environment.models import EnvironmentOperationReceipt
 from a13n_harness.environment.providers import FileScopeSelection
 from a13n_harness.environment.virtual_files import VirtualFileOperator, _PreparedFile
 from a13n_harness.metering import ModelUsageBinding
-from a13n_harness.model_context import user_prompt_content
+from a13n_harness.model_context import ModelContextCoordinatorCapability, user_prompt_content
 from a13n_harness.plugins import (
     AbstractHarnessPlugin,
     PluginRunExchange,
@@ -83,19 +88,22 @@ from a13n_harness.toolsets.files import FileToolset
 from a13n_harness.toolsets.process_manager import _fit_stream_prefixes
 from a13n_harness.toolsets.shell import ShellToolset
 from a13n_harness.usage import ModelUsageRecord, ProviderUsageRecord, RunUsageLedger
-from pydantic_ai import BinaryContent, TextContent
+from pydantic_ai import BinaryContent, RunContext, TextContent
 from pydantic_ai.agent.spec import AgentSpec
-from pydantic_ai.capabilities import Capability
+from pydantic_ai.capabilities import AbstractCapability, Capability, CapabilityOrdering, CompactionRequest
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
     RetryPromptPart,
     TextPart,
+    ToolAvailabilityDeltaPart,
     ToolReturnPart,
     UserPromptPart,
 )
+from pydantic_ai.models import ModelRequestContext, ModelRequestParameters
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
+from pydantic_ai.tools import Tool, ToolDefinition
 from pydantic_ai.usage import RequestUsage
 
 from .environment_helpers import (
@@ -309,6 +317,169 @@ async def test_dynamic_mount_change_emits_an_independent_harness_context_event(t
         finish.set()
         terminal = [event async for event in run][-1]
         assert terminal.result.output_or_raise() == "done"
+
+
+async def test_mount_replacement_projects_on_the_durable_boundary_with_an_outgoing_only_notice(tmp_path: Path) -> None:
+    previous = HarnessState.new(
+        message_history=(
+            ModelRequest(parts=[UserPromptPart("old input")]),
+            ModelResponse(parts=[TextPart("old reply")]),
+        )
+    )
+    compaction = CompactionInput.create(
+        operation_id="compaction-mount-replacement",
+        thread_id=previous.thread_id,
+        run_id="previous-run",
+        messages=previous.message_history,
+        model_name="test",
+        provider_name="function",
+        parameters=ModelRequestParameters(),
+        settings={},
+    )
+    compacted = CompactionResult.from_summary(compaction.basis, "retained summary")
+    runtime = create_environment_runtime(
+        mounts={"workspace": _local_mount(tmp_path, mount_path="/original")}, default_mount="workspace"
+    )
+    seen: list[list[ModelMessage]] = []
+    second_request = asyncio.Event()
+    continue_request = asyncio.Event()
+    checkpoints: list[HarnessState] = []
+    compaction_inputs: list[list[ModelMessage]] = []
+
+    class InboxPreview(AbstractCapability[Any]):
+        def get_ordering(self) -> CapabilityOrdering:
+            return CapabilityOrdering(wraps=(ModelContextCoordinatorCapability,))
+
+        async def before_model_request(
+            self, ctx: RunContext[Any], request_context: ModelRequestContext
+        ) -> ModelRequestContext:
+            if ctx.run_step == 2:
+                # This preview changes only the request sent to the model, as Claw's does.
+                last = request_context.messages[-1]
+                assert isinstance(last, ModelRequest)
+                assert len(last.parts) == 1 and isinstance(last.parts[0], ToolReturnPart)
+                assert last is ctx.messages[-1]
+                request_context.messages[-1] = replace(last, parts=[*last.parts, UserPromptPart("inbox preview")])
+            return request_context
+
+        async def compact_history(self, ctx: RunContext[Any], request: CompactionRequest) -> None:
+            compaction_inputs.append(deepcopy(request.messages))
+
+    async def advance(ctx: RunContext[Any], step: int) -> str:
+        await runtime.replace("workspace", _local_mount(tmp_path, mount_path=f"/replacement-{step}"))
+        if step == 1:
+            ctx.request_compaction()
+        return f"tool result {step}"
+
+    def new_tool() -> str:
+        return "ready"
+
+    async def prepare_new_tool(ctx: RunContext[Any], definition: ToolDefinition) -> ToolDefinition | None:
+        return definition if ctx.run_step >= 2 else None
+
+    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+        del info
+        seen.append(deepcopy(messages))
+        step = len(seen)
+        if step == 2:
+            second_request.set()
+            await continue_request.wait()
+        if step <= 2:
+            yield {0: DeltaToolCall(name="advance", json_args=json.dumps({"step": step}), tool_call_id=f"call-{step}")}
+        else:
+            if step == 3:
+                checkpoints.append(await run.export_state())
+            yield "done"
+
+    def mount_overlays(messages):
+        return [
+            (item.value, (item.metadata.model_extra or {})["model_context"]["placement"])
+            for message in messages
+            if isinstance(message, ModelRequest)
+            for item in request_input_content(message)
+            if item.metadata.source_id == "a13n.environment-mounts"
+        ]
+
+    def mount_texts(messages):
+        return [
+            item.content
+            for message in messages
+            if isinstance(message, ModelRequest)
+            for part in message.parts
+            if isinstance(part, UserPromptPart)
+            for item in user_prompt_content(part)
+            if isinstance(item.content, str) and item.content.startswith("Current Environment mounts")
+        ]
+
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        model=FunctionModel(stream_function=stream),
+        capabilities=(Capability(tools=[advance, Tool(new_tool, prepare=prepare_new_tool)]), InboxPreview()),
+    )
+    bindings = RunBindings.embedded(environment=runtime)
+    async with executable.stream(
+        "continue", previous_state=previous, compaction_result=compacted, bindings=bindings
+    ) as run:
+
+        async def consume():
+            return [event async for event in run]
+
+        consumer = asyncio.create_task(consume())
+        started = asyncio.create_task(second_request.wait())
+        try:
+            await asyncio.wait({started, consumer}, timeout=5, return_when=asyncio.FIRST_COMPLETED)
+            if consumer.done():
+                await consumer
+                assert run.result is not None
+                run.result.output_or_raise()
+            assert started.done()
+            await run.steer("user steering", input_id="steer-1")
+            continue_request.set()
+            events = await consumer
+        finally:
+            for task in (consumer, started):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(consumer, started, return_exceptions=True)
+        assert run.result is not None
+        assert run.result.output_or_raise() == "done"
+        assert len(checkpoints) == 1
+        state = HarnessState.model_validate_json(checkpoints[0].model_dump_json())
+
+    assert await compaction_disposition(state, basis=compaction.basis) == "applied"
+    assert "retained summary" in str(seen[0]) and "old input" not in str(seen[0])
+    assert [event.event.payload["kind"] for event in _environment_change_events(events)] == ["replaced", "replaced"]
+    assert "inbox preview" in str(seen[1])
+    assert len(compaction_inputs) == 1
+    assert "inbox preview" not in str(compaction_inputs[0])
+    assert any(
+        isinstance(part, ToolAvailabilityDeltaPart) and part.tools_added == ["new_tool"]
+        for message in state.message_history
+        for part in message.parts
+    )
+    assert mount_texts(compaction_inputs[0]) == mount_texts(seen[1])
+    assert "inbox preview" not in str(seen[2]) and "inbox preview" not in str(state.message_history)
+    assert mount_overlays(seen[1])[-1][1] == "request_epilogue"
+    assert "/replacement-1" in mount_overlays(seen[1])[-1][0]
+    committed_mounts = mount_overlays(state.message_history)
+    assert committed_mounts[-1][1] == "input_preamble"
+    assert "/replacement-2" in committed_mounts[-1][0]
+    assert mount_texts(seen[2]) == [text for text, _ in committed_mounts]
+    tail = seen[2][-1]
+    assert isinstance(tail, ModelRequest)
+    assert isinstance(tail.parts[0], ToolReturnPart) and tail.parts[0].tool_call_id == "call-2"
+    assert "Current Environment mounts" in str(tail.parts[1])
+    assert isinstance(tail.parts[2], UserPromptPart) and tail.parts[2].content == "user steering"
+
+    resumed_runtime = create_environment_runtime(
+        mounts={"workspace": _local_mount(tmp_path, mount_path="/replacement-2")}, default_mount="workspace"
+    )
+    resumed = await executable.run(previous_state=state, bindings=RunBindings.embedded(environment=resumed_runtime))
+    assert resumed.output_or_raise() == "done"
+    assert mount_texts(seen[-1]) == [text for text, _ in committed_mounts]
+    assert "inbox preview" not in str(seen[-1])
+    assert str(seen[-1]).count("user steering") == 1
 
 
 @requires_posix_process_groups

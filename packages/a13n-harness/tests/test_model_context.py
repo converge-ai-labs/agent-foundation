@@ -17,7 +17,13 @@ from a13n_harness import (
     HarnessBuilder,
     RunBindings,
 )
-from a13n_harness.content import CONTENT_METADATA_KEY, request_input_content
+from a13n_harness.content import (
+    CONTENT_METADATA_KEY,
+    ContentItem,
+    ContentMetadata,
+    annotate_prompt,
+    request_input_content,
+)
 from a13n_harness.errors import DefinitionError
 from a13n_harness.model_context import (
     AbstractModelContextCapability,
@@ -31,6 +37,7 @@ from a13n_harness.model_context import (
     ModelContextProjectionRequest,
     ModelContextRequestKind,
     _commit_projection,
+    _persist_projection,
     _validate_projection,
     user_prompt_content,
 )
@@ -399,9 +406,8 @@ async def test_host_can_short_circuit_default_projection_without_bypassing_commi
     assert calls == ["host:before", "host:after"]
 
 
-@pytest.mark.parametrize("placement", ["after", "between", "retry", "feedback", "retried", "rendered_native"])
-@pytest.mark.parametrize("native_kind", ["tools", "system"])
-async def test_enqueued_input_projection_preserves_contiguous_tool_results(monkeypatch, placement, native_kind):
+@pytest.mark.parametrize("placement", ["after", "between", "retry", "feedback", "retried"])
+async def test_enqueued_input_projection_preserves_contiguous_tool_results(monkeypatch, placement):
     from unittest.mock import AsyncMock
 
     monkeypatch.setattr(RunContext, "emit", AsyncMock())
@@ -427,13 +433,6 @@ async def test_enqueued_input_projection_preserves_contiguous_tool_results(monke
     deps = _ProjectionDeps(projection=projection)
     model = FunctionModel(lambda messages, info: "unused")
     ctx = RunContext(deps=cast(AgentContext, deps), model=model, usage=RunUsage(), messages=[original], run_id="run-1")
-    native = (
-        ToolAvailabilityDeltaPart(tools_added=["new_tool"])
-        if native_kind == "tools"
-        else SystemPromptPart("capability reminder")
-    )
-    if placement == "rendered_native":
-        ctx.messages[:] = [ModelRequest(parts=results), ModelRequest(parts=(native,))]
     request = ModelRequestContext(
         model=model, messages=[original], model_settings=None, model_request_parameters=ModelRequestParameters()
     )
@@ -445,24 +444,132 @@ async def test_enqueued_input_projection_preserves_contiguous_tool_results(monke
 
     prepared = await ModelContextCoordinatorCapability().before_model_request(ctx, request)
     await handler(prepared)
-    if placement in {"after", "rendered_native"}:
+    if placement == "after":
         final = handled[0]
         assert final.parts[:2] == results
         assert user_prompt_content(final.parts[2])[0].content == "fresh context"
         assert final.parts[3] is notice
         assert user_prompt_content(final.parts[4])[0].content == "epilogue"
-        if placement == "rendered_native":
-            assert ctx.messages[0].parts == results
-            assert user_prompt_content(ctx.messages[-1].parts[0])[0].content == "fresh context"
-            assert ctx.messages[-1].parts[1] is native
-            assert user_prompt_content(ctx.messages[-1].parts[2])[0].content == "epilogue"
-            assert len(ctx.messages[-1].parts) == 3
-        else:
-            assert ctx.messages[-1] is final
+        assert ctx.messages[-1] is final
         assert deps.projection_calls == 1
     else:
         assert handled == [original]
         assert deps.projection_calls == 0
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        None,
+        ModelResponse(parts=[TextPart("answer")]),
+        ModelRequest(parts=[UserPromptPart("another input")]),
+        ModelRequest(parts=[ToolAvailabilityDeltaPart(tools_added=["new_tool"])]),
+        ModelRequest(parts=[SystemPromptPart("capability reminder")]),
+    ],
+)
+async def test_unanchored_outgoing_request_does_not_consume_projection(tail, monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    emit = AsyncMock()
+    monkeypatch.setattr(RunContext, "emit", emit)
+    outgoing = ModelRequest(parts=[UserPromptPart("request-only input")])
+    projection = ModelContextProjection(
+        blocks=(ModelContextBlock("test.preamble", ModelContextPlacement.INPUT_PREAMBLE, "mount change"),)
+    )
+    deps = _ProjectionDeps(projection=projection)
+    model = FunctionModel(lambda messages, info: "unused")
+    messages = [] if tail is None else [tail]
+    ctx = RunContext(
+        deps=cast(AgentContext, deps), model=model, usage=RunUsage(), messages=list(messages), run_id="run-1"
+    )
+    request = ModelRequestContext(
+        model=model,
+        messages=[*messages, outgoing],
+        model_settings=None,
+        model_request_parameters=ModelRequestParameters(),
+    )
+
+    prepared = await ModelContextCoordinatorCapability().before_model_request(ctx, request)
+
+    assert prepared is request
+    assert prepared.messages[-1] is outgoing
+    assert ctx.messages == messages
+    assert deps.projection_calls == 0
+    emit.assert_not_awaited()
+
+
+async def test_outgoing_only_completion_notice_does_not_suppress_a_canonical_notice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from a13n_harness.model_context import _RunNoticeState
+
+    monkeypatch.setattr(RunContext, "emit", AsyncMock())
+    tool_return = ToolReturnPart("advance", "success", "call-1")
+    canonical = ModelRequest(parts=[tool_return])
+    preview = ContentItem(
+        "outgoing-only preview",
+        ContentMetadata.model_validate({"source_id": "tool_execution.completion", "execution_ids": ["exec-1"]}),
+    )
+    outgoing = annotate_prompt(
+        replace(canonical, parts=[tool_return, UserPromptPart("outgoing-only preview")]), 1, [preview]
+    )
+    state = _RunNoticeState[str]()
+    block = ModelContextBlock("test.completion", ModelContextPlacement.REQUEST_EPILOGUE, "durable completion")
+
+    async def project(request: ModelContextProjectionRequest) -> ModelContextProjection:
+        assert request.kind is ModelContextRequestKind.TOOL_RESULTS
+        assert request._notices.result_call_ids == ("call-1",)
+        selected = (block,) if "exec-1" not in request._notices.completion_ids else ()
+        if selected:
+            state.observe(request, "exec-1", block)
+        return ModelContextProjection(blocks=selected)
+
+    deps = _ProjectionDeps()
+    monkeypatch.setattr(deps, "project_model_context", project)
+    model = FunctionModel(lambda messages, info: "unused")
+    ctx = RunContext(deps=cast(AgentContext, deps), model=model, usage=RunUsage(), messages=[canonical], run_id="run-1")
+    request_context = ModelRequestContext(
+        model=model, messages=[outgoing], model_settings=None, model_request_parameters=ModelRequestParameters()
+    )
+
+    prepared = await ModelContextCoordinatorCapability().before_model_request(ctx, request_context)
+
+    sent, persisted = prepared.messages[-1], ctx.messages[-1]
+    assert isinstance(sent, ModelRequest) and isinstance(persisted, ModelRequest)
+    assert sent.parts[0] is persisted.parts[0] is tool_return
+    assert sent.parts[-1] is persisted.parts[-1]
+    assert [item.value for item in request_input_content(sent)] == ["outgoing-only preview", "durable completion"]
+    assert [item.value for item in request_input_content(persisted)] == ["durable completion"]
+    assert state.previous == "exec-1"
+
+
+def test_persist_projection_does_not_write_to_a_historical_request() -> None:
+    original = ModelRequest(parts=[UserPromptPart("earlier input")])
+    frontier = ModelRequest(parts=[UserPromptPart("latest input")])
+    response = ModelResponse(parts=[TextPart("reply")])
+    active = [original, response, frontier]
+    outgoing = [original]
+    projection = ModelContextProjection(
+        blocks=(ModelContextBlock("test.preamble", ModelContextPlacement.INPUT_PREAMBLE, "mount change"),)
+    )
+    request = ModelContextProjectionRequest(kind=ModelContextRequestKind.INPUT)
+
+    assert _persist_projection(active, outgoing, original, request, projection) is None
+    assert active == [original, response, frontier]
+    assert outgoing == [original]
+
+
+def test_input_preamble_without_an_input_reports_a_placement_error() -> None:
+    tool_only = ModelRequest(parts=[ToolReturnPart("advance", "success", "call-id")])
+    projection = ModelContextProjection(
+        blocks=(ModelContextBlock("test.preamble", ModelContextPlacement.INPUT_PREAMBLE, "mount change"),)
+    )
+    request = ModelContextProjectionRequest(kind=ModelContextRequestKind.INPUT)
+
+    with pytest.raises(DefinitionError, match="requires an input part"):
+        _commit_projection([tool_only], request, projection)
 
 
 def test_tool_result_projection_preserves_complete_batch_before_epilogue() -> None:
