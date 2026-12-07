@@ -81,7 +81,23 @@ pub(crate) fn command(
         rules.push(
             "(allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\"))".into(),
         );
-        rules.push("(allow file-read* (literal \"/private/etc/hosts\") (literal \"/private/etc/resolv.conf\") (literal \"/private/etc/services\"))".into());
+        // The system resolver reaches its socket through /var; curl opens the CA bundle through /etc.
+        rules.push(
+            r#"(allow file-read-metadata
+                (literal "/var") (literal "/var/run")
+                (literal "/private") (literal "/private/var") (literal "/private/var/run")
+                (literal "/private/var/run/mDNSResponder")
+                (literal "/etc") (literal "/etc/ssl")
+                (literal "/private/etc") (literal "/private/etc/ssl"))"#
+                .into(),
+        );
+        rules.push(
+            r#"(allow file-read*
+                (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf")
+                (literal "/private/etc/services")
+                (literal "/private/etc/ssl/openssl.cnf") (literal "/private/etc/ssl/cert.pem"))"#
+                .into(),
+        );
     }
     command.arg("-p").arg(rules.join("\n")).arg(executable);
     Ok(command)

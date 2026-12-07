@@ -493,6 +493,10 @@ jobs:
             fi
           fi
 
+      - name: Check inherited macOS DNS and HTTPS
+        if: matrix.name == 'macOS' && matrix.envd-variant == 'slim'
+        run: python3 crates/a13n-envd/tests/sandbox_macos.py target/debug/a13n-envd --https-smoke
+
       - name: Lint desktop and VM paths
         if: matrix.runner == 'ubuntu-24.04' && matrix.envd-variant != 'slim'
         env:
