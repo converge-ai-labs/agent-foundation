@@ -155,7 +155,7 @@ It does not capture Skill document bytes or a discovered catalog. Fresh Agent re
 
 A root Run injects the built-in and user Skill mounts only when its root Agent selects `skills`. A delegated child receives a separately prepared Environment and applies the same rule to the child Run's root Agent. A nested roster entry selecting `skills` does not broaden the parent's Environment before that child is independently admitted.
 
-Outbound ACP uses the same catalog for Composer and explicit Skill selection. The session's `<available-skills source="harness-ui">` index omits `harness-ui-operations`, whose native runtime tools are not available to the peer. Antigravity discovers `~/.agents/skills` and the first workspace's `.agents/skills` itself, so the index skips those two automatic sources for that preset. Built-in and Coordinator Skills, Content Plugin Skills, additional workspace roots, and explicit roots otherwise remain eligible. Other presets retain the automatic user and first-workspace sources.
+Outbound ACP uses the same catalog for Composer and explicit Skill selection. The session's `<available-skills source="harness-ui">` index omits the release-owned `harness-ui-operations` Skill from the built-in source because its native runtime tools are not available to the peer. Antigravity discovers `~/.agents/skills` and the first workspace's `.agents/skills` itself, so the index skips those two automatic sources for that preset. Built-in and Coordinator Skills, Content Plugin Skills, additional workspace roots, and explicit roots otherwise remain eligible. Other presets retain the automatic user and first-workspace sources.
 
 ## Failure Semantics
 

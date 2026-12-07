@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from a13n_harness.errors import DefinitionError
+from a13n_harness.model_context import ModelContextProjection, ModelContextProjectionRequest, ModelContextRequestKind
 from a13n_harness.tools import HARNESS_TOOL_METADATA_KEY, HarnessToolMetadata
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.bot_models import BOT_THREAD_ID
@@ -18,6 +19,7 @@ from anyio import Event, create_task_group
 from .test_app import _settings, _write_configuration
 from .test_bot import _write_configuration as _bot_configuration
 from .test_bot import consumed, ready
+from .test_bot_inbox import policy
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
@@ -117,10 +119,21 @@ async def test_note_tool_schemas_bind_ordinary_roots_and_recheck_host_context(tm
         privileged = ThreadCollaborationCapability(controller=controller, source_thread_id=BOT_THREAD_ID)
         bot_tools = privileged.get_toolset().tools
         assert "list_bot_notes" in bot_tools
-        assert "your own slot" in ordinary.get_instructions()
+
+        async def dynamic_context(capability: ThreadCollaborationCapability) -> str:
+            async def empty(request: ModelContextProjectionRequest) -> ModelContextProjection:
+                return ModelContextProjection()
+
+            ctx: Any = SimpleNamespace(deps=SimpleNamespace(thread_id=capability.source_thread_id))
+            projected = await capability.wrap_model_context(
+                ctx, ModelContextProjectionRequest(kind=ModelContextRequestKind.INPUT), empty
+            )
+            return "\n".join(block.content for block in projected.blocks)
+
         bot_report = "send_thread_message(thread_id='thread_bot', kind='report'"
-        assert bot_report in ordinary.get_instructions()
-        assert "your own slot" not in privileged.get_instructions()
+        offline = await dynamic_context(ordinary)
+        assert '<bot-collaboration enabled="false"' in offline and "A handoff" in offline
+        assert "remain editable offline" in offline and bot_report not in offline
 
         lead = await app.create_thread(coordinator=True)
         worker = await app.create_thread(coordinator_thread_id=lead.thread_id)
@@ -129,7 +142,12 @@ async def test_note_tool_schemas_bind_ordinary_roots_and_recheck_host_context(tm
             controller=controller, source_thread_id=worker.thread_id, composition=managed_capture.published.value
         )
         assert "write_bot_note" in managed.get_toolset().tools
-        assert bot_report not in managed.get_instructions()
+        await policy(app, root, enabled=True)
+        enabled = await dynamic_context(ordinary)
+        assert '<bot-collaboration enabled="true"' in enabled and bot_report in enabled
+        worker_context = await dynamic_context(managed)
+        assert '<bot-collaboration enabled="true"' in worker_context and bot_report not in worker_context
+        assert "<bot-collaboration" not in await dynamic_context(privileged)
 
         captured = await app._root_runs._executor.capture(thread_id=thread.thread_id, prompt="Inspect scope")
         composition = captured.published.value

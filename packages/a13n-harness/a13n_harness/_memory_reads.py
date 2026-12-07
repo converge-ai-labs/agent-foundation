@@ -8,10 +8,19 @@ from collections.abc import Awaitable, Callable, Mapping
 from pydantic import BaseModel, ConfigDict, Field
 
 from a13n_harness.providers.memory import MemoryStoreError
-from a13n_harness.state import AgentContextState
+from a13n_harness.state import AgentContextState, AgentContextStateSnapshot, HarnessState
 
 FILE_MEMORY_STATE_ID = "a13n.memory.file"
 _MAX_FILES = 2048
+
+
+def clear_file_memory_observations(state: HarnessState) -> HarnessState:
+    """Clear read-version dependencies when the next runtime owns a different model history."""
+    if state.agent_context_state.get(FILE_MEMORY_STATE_ID) is None:
+        return state
+    entries = state.agent_context_state.entries
+    entries.pop(FILE_MEMORY_STATE_ID)
+    return state.model_copy(update={"agent_context_state": AgentContextStateSnapshot(entries=entries)})
 
 
 class _Reads(BaseModel):

@@ -92,7 +92,7 @@ class _SessionWire:
         self.prompt_turn_id: str | None = None
         self._prompt_progress = False
         self.prompt_context_observed = False
-        self.compaction_version = 0
+        self.pending_context_reset = False
         self.prompt_offered = False
         self.prompt_rejected_before_progress = False
         self.disconnected = False
@@ -192,7 +192,7 @@ class _SessionWire:
             kind = update.get("sessionUpdate")
             if kind == "compaction_update" and update.get("status") == "completed" and isinstance(params, dict):
                 if self.session_id is not None and params.get("sessionId") == self.session_id:
-                    self.compaction_version += 1
+                    self.pending_context_reset = True
             if kind == "config_option_update":
                 _normalize_config_options(update)
             if (
@@ -658,9 +658,13 @@ class AcpSessionRuntime:
         return self._wire.prompt_context_observed
 
     @property
-    def compaction_version(self) -> int:
-        """Completed root compactions observed on this connection, including while idle."""
-        return self._wire.compaction_version
+    def pending_context_reset(self) -> bool:
+        """A completed root compaction invalidated the Host's context projection."""
+        return self._wire.pending_context_reset
+
+    def acknowledge_context_reset(self) -> None:
+        """Acknowledge after resetting the Host's projection state between prompts."""
+        self._wire.pending_context_reset = False
 
     async def prompt(
         self, content: Sequence[PromptBlock], *, binding: AcpRunBinding, context: Sequence[str] = ()

@@ -84,7 +84,7 @@ from a13n_harness_ui.acp_sessions import (
 from a13n_harness_ui.background_input import TOOL_COMPLETION_SOURCE, completion_input_ids
 from a13n_harness_ui.configuration.models import AcpAgentPreset, AcpAgentResource
 from a13n_harness_ui.conversation import excerpt_text, input_excerpt
-from a13n_harness_ui.environment_paths import acp_skill_host_path
+from a13n_harness_ui.environment_paths import BUILTIN_SKILLS_SOURCE_ID, acp_skill_host_path
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.goal import GoalCapability
 from a13n_harness_ui.mcp_runtime.inputs import Inputs
@@ -187,7 +187,8 @@ def _format_acp_skills_index(catalog: BoundSkillCatalog | None, preset: AcpAgent
     items = tuple(
         item
         for item in (catalog.items if catalog is not None else ())
-        if item.name != "harness-ui-operations" and item.source_id not in native_sources
+        if item.source_id not in native_sources
+        and not (item.name == "harness-ui-operations" and item.source_id == BUILTIN_SKILLS_SOURCE_ID)
     )
     if not items:
         return None
@@ -1179,16 +1180,14 @@ class AcpTurn(AbstractHarnessPlugin):
                 if opened_fresh_session or not active.prompted:
                     await scope.reset_prompt_memory()
                 binding.host_tools = scope
-                applied_compaction_version = resident.applied_compaction_version
 
                 async def apply_compaction() -> bool:
-                    nonlocal active, applied_compaction_version
-                    version = runtime.compaction_version
-                    if applied_compaction_version == version:
+                    nonlocal active
+                    if not runtime.pending_context_reset:
                         return False
                     await scope.reset_prompt_memory()
                     active = active.model_copy(update={"delivered_context": ()})
-                    applied_compaction_version = version
+                    runtime.acknowledge_context_reset()
                     return True
 
                 input_display: Event | None = None
@@ -1678,7 +1677,6 @@ class AcpTurn(AbstractHarnessPlugin):
                                 persisted_runtime_state = peer_runtime_state()
                         except Exception:
                             pass
-                resident.applied_compaction_version = applied_compaction_version
                 resident.settled = self.persist is not None and not cancelled and not restart_paused
                 return HarnessRunResult(
                     thread_id=context.thread_id,

@@ -4,6 +4,7 @@ import asyncio
 import os
 import sys
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -19,10 +20,18 @@ from a13n_harness.acp import (
     LocalStdioTransport,
     acp_host_tool_turn_id,
 )
-from a13n_harness.capabilities.memory import FileMemoryCapability, FileMount, MemoryCursors
+from a13n_harness.capabilities.memory import (
+    FILE_MEMORY_CAPABILITY_ID,
+    FileMemoryCapability,
+    FileMemoryLimits,
+    FileMount,
+    MemoryCursors,
+)
 from a13n_harness.context import AgentContext
 from a13n_harness.environment.advanced import create_environment_runtime
+from a13n_harness.model_context import ModelContextProjection
 from a13n_harness.providers.environment.direct_local.provider import DIRECT_LOCAL
+from a13n_harness.providers.memory import Changes
 from acp import schema
 from pydantic_ai import BinaryContent, FunctionToolset, RunContext, TextContent, ToolReturn
 from pydantic_ai.models.test import TestModel
@@ -479,6 +488,96 @@ async def test_acp_projected_file_versions_guard_the_first_tool_call(reviewer_co
         await scope.reset_prompt_memory()
         assert cursors.snapshot() == {"global": None}
         assert 'kind="full"' in (await scope.prompt_context())[0]
+
+
+@pytest.mark.parametrize("omit", ["suppress", "replace"])
+async def test_acp_memory_arms_only_blocks_selected_by_host_middleware(reviewer_context, monkeypatch, omit):
+    visible = FakeFileStore({"MEMORY.md": "Visible memory.\n"})
+    hidden = FakeFileStore({"MEMORY.md": "Original hidden fact.\n"})
+    empty = FakeFileStore()
+    cursors = MemoryCursors({"empty": "0"})
+    memory = FileMemoryCapability(
+        (
+            FileMount("visible", visible, "read"),
+            FileMount("hidden", hidden, "write", always_load=("MEMORY.md",)),
+            FileMount("empty", empty, "read"),
+        ),
+        cursors=cursors,
+    )
+
+    async def advanced_empty_feed(since):
+        assert since == "0"
+        return Changes(cursor="1", paths=())
+
+    monkeypatch.setattr(empty, "changes", advanced_empty_feed)
+
+    class HostFilter:
+        async def wrap_model_context(self, ctx, request, handler):
+            projection = await handler(replace(request))
+            assert any(block.memory_mount == "hidden" for block in projection.blocks)
+            return ModelContextProjection(
+                blocks=tuple(
+                    (replace(block, content="Host replacement") if block.memory_mount == "hidden" else block)
+                    for block in projection.blocks
+                    if omit == "replace" or block.memory_mount != "hidden"
+                )
+            )
+
+    context = replace(reviewer_context, model_context=HostFilter())
+    bridge = AcpHostToolBridge((memory,))
+    ctx = RunContext(deps=context, model=TestModel(), usage=RunUsage(), run_id=context.run_id)
+    async with bridge.prepare(ctx) as scope:
+        projected = await scope.prompt_context()
+        assert ("Host replacement" in projected) is (omit == "replace")
+        assert "Original hidden fact" not in "\n".join(projected)
+        assert cursors.snapshot() == {"empty": "0"}
+
+        hidden.put("MEMORY.md", "Original hidden fact.\nConcurrent edit.\n")
+        bridge._bind(scope, "prompt")
+        try:
+            result = await bridge._dispatch(
+                "tools/call",
+                {
+                    "name": "memory_file_edit",
+                    "arguments": {
+                        "memory": "hidden",
+                        "path": "MEMORY.md",
+                        "old_string": "Original",
+                        "new_string": "Updated",
+                    },
+                },
+            )
+        finally:
+            await bridge._unbind()
+        assert not result.get("isError")  # The filtered version did not become a read dependency.
+        assert cursors.snapshot() == {"visible": "1", "empty": "1"}
+
+
+async def test_acp_memory_budget_fallback_only_advances_when_selected(reviewer_context):
+    cursors = MemoryCursors()
+    memory = FileMemoryCapability(
+        (
+            FileMount("global", FakeFileStore({"MEMORY.md": "A memory.\n"}), "read"),
+            FileMount("empty", FakeFileStore(), "read"),
+        ),
+        limits=FileMemoryLimits(context_bytes=1),
+        cursors=cursors,
+    )
+    bridge = AcpHostToolBridge((memory,))
+    ctx = RunContext(deps=reviewer_context, model=TestModel(), usage=RunUsage(), run_id=reviewer_context.run_id)
+    async with bridge.prepare(ctx) as scope:
+        excluded = await scope.prompt_context_blocks(exclude_sources=(FILE_MEMORY_CAPABILITY_ID,))
+        assert all(block.source_id != FILE_MEMORY_CAPABILITY_ID for block in excluded)
+        await scope._settle_prompt_memory(delivered=True)
+        assert cursors.snapshot() == {}
+
+        (fallback,) = [
+            block for block in await scope.prompt_context_blocks() if block.source_id == FILE_MEMORY_CAPABILITY_ID
+        ]
+        assert fallback.memory_mount is None and "memory_file_view" in fallback.content
+        await scope._settle_prompt_memory(delivered=True)
+        assert cursors.snapshot() == {"global": "1", "empty": "0"}
+        assert all(block.source_id != FILE_MEMORY_CAPABILITY_ID for block in await scope.prompt_context_blocks())
 
 
 async def test_acp_file_tool_reads_guard_writes_without_refreshing_a_sibling_guard(reviewer_context):

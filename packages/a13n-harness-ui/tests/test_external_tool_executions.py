@@ -757,24 +757,13 @@ def test_guest_event_redaction_covers_resumed_tool_chunks_and_host_notice():
     assert event("TOOL_CALL_ARGS", {"toolCallId": "public", "delta": "public data"}).payload is not None
 
 
-async def test_acp_question_tool_catalog_respects_root_mode(tmp_path, monkeypatch):
-    from a13n_harness_ui import acp_execution
+async def test_acp_question_tool_catalog_respects_root_mode(tmp_path):
+    from .test_acp_execution import _latest_reply_text, _ui_peer_config
 
-    from .test_acp_execution import _ui_peer_config
-
-    original = acp_execution._host_tool_hint
-    catalogs = []
-
-    def capture(tools):
-        catalogs.append(tools)
-        return original(tools)
-
-    monkeypatch.setattr(acp_execution, "_host_tool_hint", capture)
     config = _ui_peer_config(tmp_path)
     base_config = config.read_text()
     async with open_harness_ui_app(settings(tmp_path), configuration_path=config, host_mode="webui") as app:
         for mode in ("async", "sync", "disabled"):
-            catalogs.clear()
             if mode == "async":
                 config.write_text(base_config)
             elif mode == "sync":
@@ -783,12 +772,12 @@ async def test_acp_question_tool_catalog_respects_root_mode(tmp_path, monkeypatc
                 config.write_text(base_config + "tools: {enable_ask_user_question: false}\n")
             await app.reload_configuration()
             thread = await app.create_thread()
-            receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="hello")
+            receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="echo-tools")
             result = await app.wait_root_operation(receipt.receipt_id)
             assert result.status is RootOperationStatus.completed, result.failure
-            assert catalogs
-            assert ("ask_user_question_async" in catalogs[-1]) is (mode == "async")
-            assert ("ask_user_question" in catalogs[-1]) is (mode == "sync")
+            tools = json.loads(await _latest_reply_text(app, thread.thread_id))["tools"]
+            assert ("ask_user_question_async" in tools) is (mode == "async")
+            assert ("ask_user_question" in tools) is (mode == "sync")
 
 
 @pytest.mark.parametrize("role", ["worker", "bot", "unattended", "subagent"])

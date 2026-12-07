@@ -413,13 +413,12 @@ class _Resident:
     settled: bool = False
     observe_extension: PeerExtensionObserver | None = None
     usage_coverage: PeerUsageCoverage | None = None
-    applied_compaction_version: int = 0
 
     @property
     def recoverable(self) -> bool:
         if not self.settled or not self.runtime.connected or self.runtime.session_id is None or self.unrestored_options:
             return False
-        if self.applied_compaction_version != self.runtime.compaction_version:
+        if self.runtime.pending_context_reset:
             return False  # The next prompt must consume the context invalidation.
         peer = self.runtime.capabilities
         session = peer.session_capabilities

@@ -123,6 +123,11 @@ def test_acp_skill_index_filters_only_natively_discovered_sources(preset) -> Non
     for name in sources:
         assert (f'name="{name}"' in index) == (name not in skipped)
     assert {item.name for item in catalog.items} == sources.keys()
+    operations = next(item for item in catalog.items if item.name == "harness-ui-operations")
+    for source in ("explicit:1", "content-plugin:fixture"):
+        override = operations.model_copy(update={"source_id": f"a13n-harness-ui:{source}"})
+        override_index = _format_acp_skills_index(BoundSkillCatalog(items=(override,)), preset)
+        assert override_index is not None and 'name="harness-ui-operations"' in override_index
 
 
 def test_new_acp_session_prior_conversation_omits_retained_text_preview():

@@ -110,7 +110,7 @@ The condition covers files observed in the destination memory, not cross-memory 
 
 File memory contributes `INPUT_PREAMBLE` blocks through the [model context projection](09-context-and-memory.md#model-context-projection-contract). In the native model loop, only the first model request of a logical run's primary execution can receive them, and only when it is an `INPUT` request of a run that does not continue deferred tool results. Tool-result requests, later inputs such as steering, nested runs such as compaction, and continuation runs receive nothing new; history already holds what the first request delivered. A repeated projection of that same first request returns the identical blocks.
 
-The ACP Host tool scope projects memory at `session/prompt` boundaries, including continuations. It stages cursors and displayed versions until prompt delivery is observed. Session discovery does not project files. When the Host opens a fresh conversation or learns that compaction replaced the peer's context, it clears both cursors and read-version state before projecting again.
+The ACP Host tool scope runs model-context projection at `session/prompt` boundaries, including continuations. The Capability stages the cursors and displayed versions selected by the final projection, then commits them when prompt delivery is observed. A suppressed or replaced memory block does not contribute its cursor or versions. Session discovery does not project files. When the Host opens a fresh conversation or learns that compaction replaced the peer's context, it clears both cursors and read-version state before projecting again.
 
 For each mount, the Capability reads the store's cursor first, then the listing and the existing `always_load` files:
 

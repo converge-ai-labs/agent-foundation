@@ -7,7 +7,7 @@ import hashlib
 import json
 import re
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from html import escape
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
@@ -18,6 +18,7 @@ from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.toolsets import AbstractToolset
 
 from a13n_harness._memory_reads import FileMemoryReads
+from a13n_harness._memory_reads import clear_file_memory_observations as clear_file_memory_observations
 from a13n_harness.context import AgentContext
 from a13n_harness.context_breakdown import ContextItemUsage, InstructionCatalog
 from a13n_harness.errors import DefinitionError
@@ -235,6 +236,12 @@ class FileMemoryCapability(_MemoryCatalogCapability):
             self._toolset_bindings = bindings
         return self._toolset
 
+    @staticmethod
+    def acp_prompt(ctx: RunContext[AgentContext]) -> AcpFileMemoryPrompt | None:
+        """Return the ACP prompt lifecycle for the bound file memory, if present."""
+        run = ctx.capabilities.get(FILE_MEMORY_CAPABILITY_ID)
+        return run._acp_prompt if isinstance(run, _FileMemoryRun) else None
+
     async def _read_dependencies(self, ctx: RunContext[AgentContext]) -> FileMemoryReads:
         run = await self.for_run(ctx)
         assert isinstance(run, _FileMemoryRun)
@@ -255,8 +262,7 @@ class _FileMemoryRun(FileMemoryCapability):
         self._reads = FileMemoryReads(context.state)
         self._context = context
         self._first_input = _FirstInput(context, self._deliver)
-        self._acp_delivery: _AcpMemoryDelivery | None = None
-        self._acp_confirmation_lock = asyncio.Lock()
+        self._acp_prompt = AcpFileMemoryPrompt(self.mounts, self._positions, self._reads)
 
     async def for_run(self, ctx: RunContext[AgentContext]) -> AbstractCapability[AgentContext]:
         if ctx.deps is not self._context:
@@ -280,41 +286,23 @@ class _FileMemoryRun(FileMemoryCapability):
         request: ModelContextProjectionRequest,
         handler: ModelContextNext,
     ) -> ModelContextProjection:
-        if request.input_origin is ModelContextInputOrigin.REALTIME_SESSION and ctx.run_id == self._context.run_id:
-            projection = await handler(request)
-            return ModelContextProjection(blocks=(*projection.blocks, *await self._deliver(ctx)))
+        if ctx.run_id == self._context.run_id:
+            if request.input_origin is ModelContextInputOrigin.ACP_PROMPT:
+                projection = await handler(request)
+                delivery = _AcpMemoryDelivery()
+                delivery.blocks = await self._deliver(ctx, acp_delivery=delivery)
+                self._acp_prompt._prepare(request, delivery)
+                return ModelContextProjection(blocks=(*delivery.blocks, *projection.blocks))
+            if request.input_origin is ModelContextInputOrigin.REALTIME_SESSION:
+                projection = await handler(request)
+                return ModelContextProjection(blocks=(*projection.blocks, *await self._deliver(ctx)))
         return await self._first_input.project(ctx, request, handler)
 
     async def on_event(self, ctx: RunContext[AgentContext], *, event: AgentStreamEvent) -> None:
         # The history no longer holds the delivered context; the next run starts from full context.
         if isinstance(event, ContextRestoredEvent) and self._first_input.is_own(ctx):
             self._first_input.forget()
-            await self._reset_delivery()
-
-    async def _reset_delivery(self) -> None:
-        self._discard_acp_prompt()
-        for mount in self.mounts:
-            self._positions._set(mount.key, None)
-        await self._reads.clear()
-
-    async def _project_acp_prompt(self, ctx: RunContext[AgentContext]) -> tuple[ModelContextBlock, ...]:
-        delivery = _AcpMemoryDelivery(positions={}, versions={})
-        blocks = await self._deliver(ctx, acp_delivery=delivery)
-        self._acp_delivery = delivery
-        return blocks
-
-    def _discard_acp_prompt(self) -> None:
-        self._acp_delivery = None
-
-    async def _confirm_acp_prompt(self) -> None:
-        # ACP exposes tool calls, not model-response or sibling-batch boundaries.
-        self._reads.guard_first_reads()
-        async with self._acp_confirmation_lock:
-            if (delivery := self._acp_delivery) is not None:
-                await self._reads.deliver(delivery.versions)
-                for key, cursor in delivery.positions.items():
-                    self._positions._set(key, cursor)
-                self._acp_delivery = None
+            await self._acp_prompt.reset()
 
     async def _deliver(
         self, ctx: RunContext[AgentContext], *, acp_delivery: _AcpMemoryDelivery | None = None
@@ -389,12 +377,65 @@ class _FileMemoryRun(FileMemoryCapability):
         )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class _AcpMemoryDelivery:
-    """Stage projected reads and cursors until the peer shows it received the prompt."""
+    positions: dict[str, str] = field(default_factory=dict)
+    versions: dict[str, dict[str, str | None]] = field(default_factory=dict)
+    blocks: tuple[ModelContextBlock, ...] = ()
 
-    positions: dict[str, str]
-    versions: dict[str, dict[str, str | None]]
+
+class AcpFileMemoryPrompt:
+    """Keep projection selection separate from delivery to the peer."""
+
+    def __init__(self, mounts: Sequence[FileMount], cursors: MemoryCursors, reads: FileMemoryReads) -> None:
+        self._mount_keys = {mount.name: mount.key for mount in mounts}
+        self._cursors = cursors
+        self._reads = reads
+        self._prepared: tuple[ModelContextProjectionRequest, _AcpMemoryDelivery] | None = None
+        self._armed: _AcpMemoryDelivery | None = None
+        self._delivery_lock = asyncio.Lock()
+
+    def _prepare(self, request: ModelContextProjectionRequest, delivery: _AcpMemoryDelivery) -> None:
+        self._prepared = (request, delivery)
+
+    def arm(self, request: ModelContextProjectionRequest, blocks: tuple[ModelContextBlock, ...] | None) -> None:
+        """Arm only the original blocks selected by the final projection; None excludes memory."""
+        prepared, self._prepared = self._prepared, None
+        self._armed = _AcpMemoryDelivery()
+        if blocks is None or prepared is None or prepared[0]._notices is not request._notices:
+            return
+        delivery = prepared[1]
+        selected = {block.memory_mount for block in delivery.blocks if block in blocks}
+        if delivery.blocks and not selected:
+            return  # The Host omitted or replaced all our blocks.
+        if None in selected:
+            self._armed = delivery  # The shared budget reminder covers every available mount.
+            return
+        rendered = {block.memory_mount for block in delivery.blocks}
+        for name, key in self._mount_keys.items():
+            if key in delivery.positions and (name in selected or name not in rendered):
+                # A mount without a block had no changes; retain its feed position as well.
+                self._armed.positions[key] = delivery.positions[key]
+                self._armed.versions[key] = delivery.versions[key]
+
+    async def settle(self, *, delivered: bool) -> None:
+        """Commit once, before any admitted tools run, or discard an unconfirmed prompt."""
+        async with self._delivery_lock:
+            if delivered:
+                # ACP does not expose model-response or sibling-batch boundaries.
+                self._reads.guard_first_reads()
+                if (armed := self._armed) is not None:
+                    await self._reads.deliver(armed.versions)
+                    for key, cursor in armed.positions.items():
+                        self._cursors._set(key, cursor)
+            self._armed = None
+
+    async def reset(self) -> None:
+        """Discard the old context and observed versions when a peer loses its history."""
+        self._prepared = self._armed = None
+        for key in self._mount_keys.values():
+            self._cursors._set(key, None)
+        await self._reads.clear()
 
 
 @dataclass(frozen=True, slots=True)
@@ -987,6 +1028,7 @@ __all__ = [
     "FILE_TOOL_KEYS",
     "RECORD_MEMORY_CAPABILITY_ID",
     "RECORD_TOOL_KEYS",
+    "AcpFileMemoryPrompt",
     "FileMemoryCapability",
     "FileMemoryLimits",
     "FileMount",
@@ -996,4 +1038,5 @@ __all__ = [
     "RecordMemoryLimits",
     "RecordMount",
     "RecordToolKey",
+    "clear_file_memory_observations",
 ]
