@@ -869,7 +869,7 @@ async def test_slow_unsafe_tool_does_not_discard_an_unrelated_family(tmp_path, m
     from a13n_harness.codeact.state import CodeActStateOwner
 
     root = _write_configuration(tmp_path)
-    settings = _settings(tmp_path / "state", shutdown_timeout_seconds=0.15)
+    settings = _settings(tmp_path / "state", shutdown_timeout_seconds=20)
     unsafe_started, healthy_started = Event(), Event()
     effects = []
     requests = {"Unsafe": 0, "Healthy": 0}
@@ -899,14 +899,29 @@ async def test_slow_unsafe_tool_does_not_discard_an_unrelated_family(tmp_path, m
             return ModelResponse(parts=[ToolCallPart("store", {"key": "finished-once", "value": 1})])
         return ModelResponse(parts=[TextPart("Healthy family continued")])
 
+    async def end_grace_at_healthy_boundary():
+        # Allow the healthy family to checkpoint regardless of runner speed,
+        # then end grace while the unrelated tool is still blocked.
+        restart = app._restart
+        with fail_after(10):
+            await restart.pause_requested.wait()
+            while restart.active[healthy.thread_id].state is None:
+                await restart.changed.wait()
+        assert restart.active[unsafe.thread_id].state is None
+        app.shutdown.expedite()
+
     install_model(monkeypatch, model)
-    async with open_harness_ui_app(settings, configuration_path=root, host_mode="webui") as app:
+    async with (
+        create_task_group() as group,
+        open_harness_ui_app(settings, configuration_path=root, host_mode="webui") as app,
+    ):
         unsafe, healthy = await app.create_thread(), await app.create_thread()
         await app.submit_thread(thread_id=unsafe.thread_id, prompt="Unsafe")
         await app.submit_thread(thread_id=healthy.thread_id, prompt="Healthy")
         with fail_after(10):
             await unsafe_started.wait()
             await healthy_started.wait()
+        group.start_soon(end_grace_at_healthy_boundary)
     async with open_local_store(settings.storage) as storage:
         batch = await storage.restarts.get()
         assert batch.state == "ready", (

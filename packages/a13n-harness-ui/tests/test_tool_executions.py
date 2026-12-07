@@ -691,6 +691,15 @@ async def test_child_completion_keeps_lane_and_admitted_authority(tmp_path, monk
         first = page.executions[0]
         child_id = first.child_thread_id
         assert len(page.executions) == 1
+        # The parent's fan-in wait can return on a progress checkpoint. Settle
+        # this child before testing delivery to its retained continuation.
+        with fail_after(10):
+            settled = await app._subagent_operator.wait_executions(
+                parent_thread_id=thread.thread_id, execution_id=first.execution_id, timeout_seconds=10
+            )
+        expected_status = "cancelled" if change in {"stop", "stop_checkpoint", "stop_deferred"} else "succeeded"
+        assert settled.executions[0].status == expected_status
+        assert execution_id is not None
         assert await app.tool_executions(thread.thread_id) == ()
         assert len(await app.tool_executions(child_id)) == 1
         retained = app._subagent_operator._completion_continuations[child_id]
@@ -730,12 +739,12 @@ async def test_child_completion_keeps_lane_and_admitted_authority(tmp_path, monk
             await delivered.wait()
             if change is None:
                 await resumed.wait()
-                await app.wait_child_executions(parent_thread_id=thread.thread_id, timeout_seconds=10)
-            elif change in {"stop_checkpoint", "stop_deferred"}:
-                # Rejected tool delivery can precede the child's durable cancellation.
-                await app._subagent_operator.wait_executions(
-                    parent_thread_id=thread.thread_id, execution_id=first.execution_id, timeout_seconds=10
+                continuation = await app._store.child_executions.latest_for_child(child_id)
+                assert continuation is not None and continuation.execution_id != first.execution_id
+                settled = await app._subagent_operator.wait_executions(
+                    parent_thread_id=thread.thread_id, execution_id=continuation.execution_id, timeout_seconds=10
                 )
+                assert settled.executions[0].status == "succeeded"
         page = await app.query_child_executions(parent_thread_id=thread.thread_id)
         if change is None:
             assert accepted == [True]
