@@ -1,4 +1,13 @@
 {
+  "Credential synchronization": "凭据同步",
+  "Binding status": "绑定状态",
+  "Binding versions": "个绑定版本",
+  "Session references": "Session 引用",
+  "Variable / domains": "变量 / 域名",
+  "Status counts appear after the first reference.": "首次引用后显示状态分布。",
+  "Active Sessions update asynchronously. Idle Sessions update before their next command.": "活跃 Session 异步更新，空闲 Session 在下次执行命令前更新。",
+  "No references on this page": "本页暂无引用",
+  "Return to the previous page to see other references.": "返回上一页查看其他引用。",
   "Connection access": "连接访问权限",
   "Allow this account to call all tools exposed by the selected connections.": "允许此服务账号调用所选连接开放的全部工具。",
   "Configured tools only": "仅限配置中指定的工具",

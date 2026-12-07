@@ -424,10 +424,11 @@ it("pages Session evidence without treating an old applied version as removal", 
         )
       : sessionPage([reference], "page-two", { ...idleSummary, applied: 1 }),
   );
-  mount(<CredentialSessions target={{ credentialId: credential.id }} />);
+  mount(<CredentialSessions credential={credential} />);
   await screen.findByText("On next use");
   const summary = () =>
     screen.getByRole("region", { name: "All Session bindings" });
+  expect(within(summary()).getByText("2")).toBeTruthy();
   expect(
     within(summary()).getByText("Current version confirmed").parentElement
       ?.textContent,
@@ -557,19 +558,20 @@ it("reads environment application evidence only after opening its credential sec
   await waitFor(() => expect(screen.queryByText("On next use")).toBeNull());
 });
 
-it("shows zero counts for an empty collection and hides them when refresh fails", async () => {
+it("disables sync for an empty collection and hides the summary when refresh fails", async () => {
   const user = userEvent.setup();
   fetcher.mockImplementation(async () =>
     sessionPage([], null, { ...idleSummary, on_next_use: 0 }),
   );
-  mount(<CredentialSessions target={{ credentialId: credential.id }} />);
+  mount(<CredentialSessions credential={credential} />);
   await screen.findByText("No Session references");
   const summary = screen.getByRole("region", { name: "All Session bindings" });
-  expect(
-    within(summary)
-      .getAllByRole("definition")
-      .map((item) => item.textContent),
-  ).toEqual(["0", "0", "0", "0", "0", "0"]);
+  expect(within(summary).getByText("0")).toBeTruthy();
+  expect(within(summary).queryByRole("definition")).toBeNull();
+  const sync = screen.getByRole("button", { name: "Sync active Sessions" });
+  expect(sync).toHaveProperty("disabled", true);
+  await user.click(sync);
+  expect(requests("POST")).toHaveLength(0);
   fetcher.mockImplementation(async () =>
     json(
       {

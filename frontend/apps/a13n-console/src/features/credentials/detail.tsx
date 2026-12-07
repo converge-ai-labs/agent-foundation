@@ -1,15 +1,13 @@
 import { ComposerAction } from "../agents/composer-action";
 import { KeyIcon } from "@phosphor-icons/react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, SettingsRow, SettingsSection, useToast } from "a13n-ui";
+import { useQuery } from "@tanstack/react-query";
+import { SettingsRow, SettingsSection } from "a13n-ui";
 import { useTranslation } from "react-i18next";
 import { useParams } from "react-router";
 import { useClient } from "../../auth/context";
 import { useWorkspace } from "../../layout/workspace";
-import { data } from "../../shared/api";
 import {
   ErrorNotice,
-  ErrorToast,
   Loading,
   StatePill,
   Timestamp,
@@ -17,7 +15,7 @@ import {
 import { AppBadge, IconTile } from "../../shared/identity";
 import { DetailHeader, DetailPage, useTabParam } from "../../shared/page";
 import shared from "../../shared/shared.module.css";
-import { credentialKeys, credentialQueries, type Credential } from "./api";
+import { credentialQueries, type Credential } from "./api";
 import { useCredentialEditor } from "./editor";
 import { CredentialSessions } from "./sessions";
 import { RevokeCredential } from "./revoke";
@@ -84,13 +82,7 @@ export function CredentialDetail() {
         <ErrorNotice error={query.error} retry={() => void query.refetch()} />
       )}
       {tab === "sessions" ? (
-        <div className={shared.stack}>
-          <CredentialSync credential={credential} />
-          <CredentialSessions
-            key={credential.id}
-            target={{ credentialId: credential.id }}
-          />
-        </div>
+        <CredentialSessions key={credential.id} credential={credential} />
       ) : (
         <CredentialConfiguration credential={credential} />
       )}
@@ -110,63 +102,6 @@ function CredentialActions({ credential }: { credential: Credential }) {
       {edit.dialog}
       {rotate.dialog}
     </>
-  );
-}
-
-function CredentialSync({ credential }: { credential: Credential }) {
-  const toast = useToast();
-  const client = useClient(),
-    cache = useQueryClient(),
-    { workspace, can } = useWorkspace(),
-    { t } = useTranslation();
-  const sync = useMutation({
-    mutationFn: () =>
-      client
-        .workspace(workspace.id)
-        .POST("/api/v1/egress-credentials/{credential_id}/sync", {
-          params: { path: { credential_id: credential.id } },
-        })
-        .then(data),
-    onSuccess: () => {
-      toast.add({
-        type: "success",
-        title: t(
-          "Synchronization requested. Check each Session for confirmation; idle Sessions were not connected.",
-        ),
-      });
-      void cache.invalidateQueries({
-        queryKey: credentialKeys(workspace.id).root,
-      });
-    },
-  });
-  return (
-    <div className={shared.stack}>
-      <SettingsSection variant="outlined">
-        <SettingsRow
-          label={t("Credential version {{version}}", {
-            version: credential.credential_version,
-          })}
-          description={t(
-            credential.state === "revoked"
-              ? "Revoked in Service. Idle Sessions may retain the old token until next use or expiry. Revoke it upstream for immediate invalidation."
-              : "Saved in Service. Active Sessions update asynchronously; idle Sessions update before their next command.",
-          )}
-        >
-          {can("write") && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              loading={sync.isPending}
-              onClick={() => sync.mutate()}
-            >
-              {t("Sync active Sessions")}
-            </Button>
-          )}
-        </SettingsRow>
-      </SettingsSection>
-      <ErrorToast error={sync.error} />
-    </div>
   );
 }
 

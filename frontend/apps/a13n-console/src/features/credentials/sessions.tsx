@@ -1,3 +1,4 @@
+import { ArrowsClockwiseIcon, TerminalWindowIcon } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "a13n-ui";
 import { useTranslation } from "react-i18next";
@@ -17,12 +18,14 @@ import {
   Timestamp,
 } from "../../shared/feedback";
 import { CopyableId } from "../../shared/identity";
+import shared from "../../shared/shared.module.css";
 import { Section } from "../../shared/page";
+import { CredentialSync } from "./credential-sync";
 import { ApplicationSummary } from "./application-summary";
 import {
   credentialQueries,
   type SessionCredential,
-  type SessionTarget,
+  type Credential,
 } from "./api";
 import styles from "./credentials.module.css";
 
@@ -38,7 +41,12 @@ export function applicationLabel(row: SessionCredential) {
   }[row.status];
 }
 
-export function CredentialSessions({ target }: { target: SessionTarget }) {
+export function CredentialSessions(
+  props: { credential: Credential } | { environmentId: string },
+) {
+  const credential = "credential" in props ? props.credential : undefined;
+  const target =
+    "credential" in props ? { credentialId: props.credential.id } : props;
   const client = useClient(),
     { workspace, can } = useWorkspace(),
     { t } = useTranslation();
@@ -48,22 +56,53 @@ export function CredentialSessions({ target }: { target: SessionTarget }) {
     enabled: can("read"),
     refetchInterval: 10_000,
   });
+  const total =
+    query.data &&
+    Object.values(query.data.summary).reduce((sum, count) => sum + count, 0);
   return (
     <Section
-      title={t("Session application")}
+      className={credential ? styles.syncSection : undefined}
+      title={
+        credential ? t("Credential synchronization") : t("Session application")
+      }
+      titleActions={
+        credential && (
+          <span
+            className={styles.version}
+            aria-label={t("Credential version {{version}}", {
+              version: credential.credential_version,
+            })}
+          >
+            v{credential.credential_version}
+          </span>
+        )
+      }
       description={t(
-        "Last confirmed application, not a live connection check. Idle Sessions wait until next use.",
+        credential
+          ? credential.state === "revoked"
+            ? "Revoked in Service. Idle Sessions may retain the old token until next use or expiry. Revoke it upstream for immediate invalidation."
+            : "Active Sessions update asynchronously. Idle Sessions update before their next command."
+          : "Last confirmed application, not a live connection check. Idle Sessions wait until next use.",
       )}
       actions={
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          loading={query.isFetching}
-          onClick={() => void query.refetch()}
-        >
-          {t("Refresh")}
-        </Button>
+        <>
+          <Button
+            type="button"
+            size="sm"
+            variant={credential ? "ghost" : "outline"}
+            loading={query.isFetching}
+            onClick={() => void query.refetch()}
+          >
+            {credential && <ArrowsClockwiseIcon aria-hidden="true" />}
+            {t("Refresh")}
+          </Button>
+          {credential && can("write") && (
+            <CredentialSync
+              credential={credential}
+              disabled={!query.isSuccess || total === 0}
+            />
+          )}
+        </>
       }
     >
       {query.isPending ? (
@@ -71,10 +110,14 @@ export function CredentialSessions({ target }: { target: SessionTarget }) {
       ) : query.error ? (
         <ErrorNotice error={query.error} retry={() => void query.refetch()} />
       ) : (
-        <>
-          <ApplicationSummary summary={query.data.summary} />
-          {query.data.items.length ? (
-            <>
+        <div className={credential ? styles.syncLayout : shared.stack}>
+          <ApplicationSummary
+            summary={query.data.summary}
+            total={credential ? total : undefined}
+          />
+          <div className={credential ? styles.references : shared.stack}>
+            {credential && <h3>{t("Session references")}</h3>}
+            {query.data.items.length ? (
               <ResourceTable
                 caption={t("Session application")}
                 items={query.data.items.map((row) => ({
@@ -105,10 +148,12 @@ export function CredentialSessions({ target }: { target: SessionTarget }) {
                     ),
                   },
                   {
-                    label: t("Credential / variable"),
+                    label: credential
+                      ? t("Variable / domains")
+                      : t("Credential / variable"),
                     render: (row) => (
                       <div className={styles.summary}>
-                        <span>{row.credential_name}</span>
+                        {!credential && <span>{row.credential_name}</span>}
                         <code>{row.env}</code>
                         <span className={styles.domains}>
                           {row.inject_hosts.join(", ")}
@@ -158,6 +203,30 @@ export function CredentialSessions({ target }: { target: SessionTarget }) {
                   },
                 ]}
               />
+            ) : (
+              <Empty
+                icon={
+                  credential ? (
+                    <TerminalWindowIcon aria-hidden="true" />
+                  ) : undefined
+                }
+                title={
+                  page.previous
+                    ? t("No references on this page")
+                    : t("No Session references")
+                }
+                description={
+                  page.previous
+                    ? t("Return to the previous page to see other references.")
+                    : t(
+                        "References appear when executions select credentials and disappear after confirmed Session retirement.",
+                      )
+                }
+              />
+            )}
+            {(query.data.items.length > 0 ||
+              page.previous ||
+              query.data.next_cursor) && (
               <CollectionFooter
                 count={t("{{count}} credential references on this page", {
                   count: query.data.items.length,
@@ -165,16 +234,9 @@ export function CredentialSessions({ target }: { target: SessionTarget }) {
               >
                 <Pagination page={page} next={query.data.next_cursor} />
               </CollectionFooter>
-            </>
-          ) : (
-            <Empty
-              title={t("No Session references")}
-              description={t(
-                "References appear when executions select credentials and disappear after confirmed Session retirement.",
-              )}
-            />
-          )}
-        </>
+            )}
+          </div>
+        </div>
       )}
     </Section>
   );
