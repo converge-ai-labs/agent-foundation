@@ -237,7 +237,7 @@ async def test_compaction_completion_clears_context_measured_while_compacting():
 async def test_sdk_projects_tool_pending_running_native_diff_and_arguments(tmp_path, monkeypatch, suffix):
     path = await _seed(tmp_path, monkeypatch)
     target = tmp_path / "sample.txt"
-    target.write_text("start\n" + suffix)
+    target.write_text("start\n" + suffix, encoding="utf-8", newline="\n")
 
     async def stream(messages, info):
         if any(
