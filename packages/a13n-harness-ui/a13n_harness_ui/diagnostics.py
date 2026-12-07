@@ -10,8 +10,11 @@ import platform
 import tempfile
 import traceback
 from collections.abc import Iterator, Mapping
+from contextlib import suppress
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+
+from a13n_logging import get_logger
 
 ISSUE_URL = "https://github.com/converge-ai-labs/agent-foundation/issues/new"
 
@@ -66,9 +69,16 @@ def exception_feedback(
         descriptor, filename = tempfile.mkstemp(prefix="a13n-harness-ui-error-", suffix=".json")
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
             stream.write(content)
-        location = f"Diagnostic report: {Path(filename)}."
+        report_path = Path(filename)
+        location = f"Diagnostic report: {report_path}."
     except Exception:
         location = "The diagnostic report could not be saved."
+    else:
+        with suppress(Exception):
+            get_logger(__name__).warning(
+                "Private diagnostic report saved",
+                extra={"thread_id": thread_id, "run_id": run_id, "phase": phase, "report_basename": report_path.name},
+            )
     return (
         f"{location} Review for sensitive content before attaching it to an issue. Nothing was uploaded.\n"
         f"Report a bug: {ISSUE_URL} (include reproduction steps and the reviewed report)."

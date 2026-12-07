@@ -1,20 +1,23 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from pathlib import Path
 
 import pytest
 from a13n_harness_ui.diagnostics import ISSUE_URL, exception_feedback
+from a13n_logging import JsonFormatter, get_logger
+from pydantic_ai.exceptions import ModelHTTPError
 
 
-def test_report_retains_exception_chain_but_not_locals_or_source(tmp_path: Path, monkeypatch) -> None:
+def test_report_retains_exception_chain_but_not_locals_or_source(tmp_path: Path, monkeypatch, caplog) -> None:
     monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
     local_secret = "local-secret-not-an-exception"
     try:
         try:
-            raise ValueError("private provider detail")
-        except ValueError as cause:
+            raise ModelHTTPError(400, "private-model", {"message": "private provider detail"})
+        except ModelHTTPError as cause:
             raise RuntimeError("outer failure") from cause
     except RuntimeError as error:
         feedback = exception_feedback(error, thread_id="thread-test", run_id="run-test", phase="root_execution")
@@ -34,6 +37,18 @@ def test_report_retains_exception_chain_but_not_locals_or_source(tmp_path: Path,
     assert str(report) in feedback
     assert ISSUE_URL in feedback
     assert "Nothing was uploaded" in feedback
+
+    (record,) = [record for record in caplog.records if record.name == "a13n_harness_ui.diagnostics"]
+    assert record.levelno == logging.WARNING
+    assert record.exc_info is None
+    entry = JsonFormatter().format(record)
+    fields = json.loads(entry)
+    assert fields["thread_id"] == "thread-test"
+    assert fields["run_id"] == "run-test"
+    assert fields["phase"] == "root_execution"
+    assert fields["report_basename"] == report.name
+    for private in (str(report.parent), "private provider detail", "private-model", "outer failure"):
+        assert private not in entry
 
 
 def test_report_captures_cleanup_causes_and_notes_without_syntax_source(tmp_path: Path, monkeypatch) -> None:
@@ -108,7 +123,7 @@ def test_resume_startup_prints_nested_traceback_after_terminal_cleanup(tmp_path:
     assert report["session_id"] == "thread-resume"
 
 
-def test_report_write_failure_still_provides_feedback(monkeypatch) -> None:
+def test_report_write_failure_still_provides_feedback(monkeypatch, caplog) -> None:
     def fail_write(**kwargs):
         raise OSError("disk unavailable")
 
@@ -117,6 +132,20 @@ def test_report_write_failure_still_provides_feedback(monkeypatch) -> None:
     assert "could not be saved" in feedback
     assert ISSUE_URL in feedback
     assert "disk unavailable" not in feedback
+    assert not any(record.name == "a13n_harness_ui.diagnostics" for record in caplog.records)
+
+
+def test_report_logging_failure_keeps_saved_report_feedback(tmp_path: Path, monkeypatch) -> None:
+    def fail_log(*args, **kwargs):
+        raise OSError("logging unavailable")
+
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    monkeypatch.setattr(get_logger("a13n_harness_ui.diagnostics"), "warning", fail_log)
+    feedback = exception_feedback(RuntimeError("original failure"), thread_id=None, phase="test")
+    report = next(tmp_path.glob("a13n-harness-ui-error-*.json"))
+    assert str(report) in feedback
+    assert "could not be saved" not in feedback
+    assert "logging unavailable" not in feedback
 
 
 def test_report_respects_suppressed_private_causes(tmp_path: Path, monkeypatch) -> None:

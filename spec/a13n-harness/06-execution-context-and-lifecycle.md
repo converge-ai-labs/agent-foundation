@@ -214,7 +214,30 @@ Provider transport retries remain below this layer. `SelfHealingModel` may repla
 
 Before each recovery backoff, the Harness emits one `recovery` extension with `type="model_retry_scheduled"`, the next one-based `attempt` within the current failure streak, `max_attempts` (including the initial attempt in that streak), and `delay_seconds`. Output-limit continuations additionally carry `reason="output_token_limit"`; transient notices omit `reason`, and older notices remain valid. It contains no exception payload or continuation input. This is a scheduled continuation, not proof that another attempt has started: cancellation can still stop it. No retry notice is emitted when recovery is disabled, excluded, or exhausted. Intermediate recovered failures retain safe stack locations at debug level rather than warning level; only the terminal failure uses warning-level diagnostics.
 
-When the `ModelAttempt` budget is exhausted, the logical run returns `status="failed"` with `failure.code="model_recovery_exhausted"`, `retry_hint="new_run"`, and a message identifying the consecutive failed attempt count and suggesting another continuation. This hint does not authorize automatic Host replay or guarantee that repeating side effects is safe. When recovery or output-limit continuation is disabled, or the model-request failure is otherwise ineligible, it returns `failure.code="agent_run_failed"`; recognized terminal Pydantic execution failures use the same code. Safe failure details identify the exception type and, for HTTP failures, the status code without exposing the provider body or exception message. Local diagnostic logs correlate the failure with Thread and Run IDs and retain exception types and stack locations without locals, source lines, or exception payloads.
+When the `ModelAttempt` budget is exhausted, the logical Run returns `status="failed"` with `failure.code="model_recovery_exhausted"`, `retry_hint="new_run"`, and a message identifying the consecutive failed attempt count and suggesting another continuation. This hint does not authorize automatic Host replay or guarantee that repeating side effects are safe.
+
+### Terminal Failure Attribution
+
+Model-request failures that are not retried and recognized terminal Pydantic execution failures return `failure.code="agent_run_failed"`, unless a dedicated failure such as `context_recovery_exhausted` applies. The safe message describes the known cause and leaves any HTTP status in structured details so Hosts can present it separately.
+
+| Cause                                                                                                                                                   | `retry_hint`                                                                                                              |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Provider authentication or authorization rejection, missing configured model or endpoint, provider quota or billing limit, or unsupported model feature | `dependency_change`                                                                                                       |
+| Provider rejection of a complex request schema or context-window overflow outside the dedicated recovery outcome                                        | `none`                                                                                                                    |
+| Other provider request rejection                                                                                                                        | `none`; the message suggests adjusting model settings or switching models before continuing the conversation in a new Run |
+| Native tool or output retry exhaustion                                                                                                                  | `none`; the message identifies the retry limit and includes the tool name when available from structured retry feedback   |
+| Other failures mapped to `agent_run_failed`                                                                                                             | `dependency_change`; the message is `Agent execution failed.`                                                             |
+
+Native retry exhaustion is an `UnexpectedModelBehavior` directly caused by `ToolRetryError`, or by `ValidationError` or `ModelRetry` outside the primary model-request boundary. Model API errors that also inherit from `UnexpectedModelBehavior` retain provider failure attribution. A `ToolRetryError` that carries a tool return supports tool-specific attribution and supplies the tool name when allowed. Other validation and retry failures in this category use a general tool or output message.
+
+Safe failure details for these failures and `model_recovery_exhausted` use an allowlist:
+
+- `exception_type`, plus `status_code` for HTTP errors.
+- Boolean `in_stream` for model API errors, and optional `provider_error_type` and `provider_error_code`.
+- `transport_phase` for connection errors (`pool`, `connect`, `write`, `read`) and `timeout_setting` for request timeouts (`request_timeout`, `first_event_timeout`).
+- `feature` for unsupported model features and `tool_name` from structured native tool retry feedback when present.
+
+The provider type, provider code, feature, and tool name must each match the whole identifier pattern `[A-Za-z0-9_.:/-]{1,64}`. Unknown enum values and invalid identifiers are omitted. Details and operational logs exclude provider bodies, exception messages, model names, and tool arguments. Local diagnostic logs correlate the same details with Thread and Run IDs and retain exception types and stack locations without locals or source lines.
 
 ## Native Deferred and Provider Continuation
 
