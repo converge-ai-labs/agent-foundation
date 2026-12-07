@@ -19,9 +19,7 @@ from pydantic_ai.messages import (
     ModelResponse,
     RetryFeedbackPart,
     RetryPromptPart,
-    SystemPromptPart,
     TextContent,
-    ToolAvailabilityDeltaPart,
     ToolCallPart,
     ToolReturnPart,
     UserContent,
@@ -324,29 +322,31 @@ class ModelContextCoordinatorCapability(AbstractCapability[AgentContext]):
             return request_context
 
         request_context = await _restore_compacted_state(ctx, request_context)
-        request = _classify_request(ctx, request_context.messages)
-        prepared = request_context
-        if request is not None:
-            original_request = request_context.messages[-1]
-            assert isinstance(original_request, ModelRequest)
-            request = replace(
-                request,
-                history=ModelContextHistory.from_messages(request_context.messages),
-                _notices=_NoticeBoundary.from_request(original_request),
-            )
-            projection = await _project_model_context(ctx, request)
-            committed = _commit_projection(request_context.messages, request, projection)
-            _persist_projection(ctx.messages, original_request, committed, request, projection)
-            projection._confirm(projection.blocks)
-            # Observe only freshly produced overlays, never history replay.
-            for event in input_events(
-                [block.content_item() for block in projection.blocks],
-                source="context",
-                input_id=f"context-{ctx.run_id}-{ctx.run_step}",
-            ):
-                await ctx.emit(event)
-            prepared = _replace_messages(request_context, committed)
-        return prepared
+        original_request = _projection_boundary(ctx.messages, request_context.messages)
+        if original_request is None:
+            return request_context
+        request = _classify_request(original_request)
+        if request is None:
+            return request_context
+
+        request = replace(
+            request,
+            history=ModelContextHistory.from_messages(ctx.messages),
+            _notices=_NoticeBoundary.from_request(original_request),
+        )
+        projection = await _project_model_context(ctx, request)
+        committed = _persist_projection(ctx.messages, request_context.messages, original_request, request, projection)
+        if committed is None:
+            return request_context
+        projection._confirm(projection.blocks)
+        # Observe only freshly produced overlays, never history replay.
+        for event in input_events(
+            [block.content_item() for block in projection.blocks],
+            source="context",
+            input_id=f"context-{ctx.run_id}-{ctx.run_step}",
+        ):
+            await ctx.emit(event)
+        return _replace_messages(request_context, committed)
 
 
 async def _project_model_context(
@@ -388,13 +388,28 @@ async def _project_model_context(
     return replace(projection, _confirmations=tuple(request._notices.confirmations))
 
 
-def _classify_request(
-    ctx: RunContext[AgentContext],
-    messages: list[ModelMessage],
-) -> ModelContextProjectionRequest | None:
-    if not messages or not isinstance(messages[-1], ModelRequest):
+def _projection_boundary(active: list[ModelMessage], outgoing: list[ModelMessage]) -> ModelRequest | None:
+    """Find the current durable request shared with dispatch."""
+    if not active or not outgoing:
         return None
-    final = messages[-1]
+    final, sent = active[-1], outgoing[-1]
+    if not isinstance(final, ModelRequest) or not isinstance(sent, ModelRequest):
+        return None
+    if final is sent:
+        return final
+    # A before hook can copy the outgoing request to append transient prompts.
+    # Shared preceding parts identify the same boundary without comparing payloads.
+    count = len(final.parts)
+    if (
+        count <= len(sent.parts)
+        and all(a is b for a, b in zip(final.parts, sent.parts[:count], strict=True))
+        and all(isinstance(part, UserPromptPart) for part in sent.parts[count:])
+    ):
+        return final
+    return None
+
+
+def _classify_request(final: ModelRequest) -> ModelContextProjectionRequest | None:
     if any(
         isinstance(part, RetryFeedbackPart | RetryPromptPart)
         or (isinstance(part, ToolReturnPart) and part.outcome == "retried")
@@ -490,54 +505,45 @@ def _validate_projection(
         )
 
 
+type _ProjectedPart = tuple[ModelContextPlacement, UserPromptPart, list[ContentItem]]
+
+
+def _projected_parts(projection: ModelContextProjection) -> tuple[_ProjectedPart, ...]:
+    return tuple(
+        (block.placement, UserPromptPart(block.content), [block.content_item()]) for block in projection.blocks
+    )
+
+
 def _commit_projection(
     messages: list[ModelMessage],
     request: ModelContextProjectionRequest,
     projection: ModelContextProjection,
+    *,
+    projected_parts: tuple[_ProjectedPart, ...] | None = None,
 ) -> list[ModelMessage]:
     if not projection.blocks:
         return messages
-    final = messages[-1]
-    assert isinstance(final, ModelRequest)
+    if not messages or not isinstance(final := messages[-1], ModelRequest):
+        raise DefinitionError("Model context requires a request boundary.", code="model_context_placement_invalid")
     original_parts = request_parts(final)
-    preamble = [block for block in projection.blocks if block.placement is ModelContextPlacement.INPUT_PREAMBLE]
-    epilogue = [block for block in projection.blocks if block.placement is ModelContextPlacement.REQUEST_EPILOGUE]
+    selected = _projected_parts(projection) if projected_parts is None else projected_parts
+    preamble = [
+        (part, items) for placement, part, items in selected if placement is ModelContextPlacement.INPUT_PREAMBLE
+    ]
+    epilogue = [
+        (part, items) for placement, part, items in selected if placement is ModelContextPlacement.REQUEST_EPILOGUE
+    ]
 
     if request.kind is ModelContextRequestKind.INPUT and preamble:
-        # Native provider preparation can render typed parts as user input only
-        # in the outgoing request (for example ToolAvailabilityDeltaPart).
-        # Preserve the same preamble position before the canonical native part.
         input_index = next(
-            (
-                index
-                for index, part in enumerate(original_parts)
-                if isinstance(part[0], UserPromptPart | ToolAvailabilityDeltaPart)
-            ),
-            None,
+            (index for index, (part, _) in enumerate(original_parts) if isinstance(part, UserPromptPart)), None
         )
         if input_index is None:
-            # A system-only enqueue renders as user text on fallback providers.
-            input_index = next(
-                index for index, part in enumerate(original_parts) if isinstance(part[0], SystemPromptPart)
-            )
+            raise DefinitionError("An input preamble requires an input part.", code="model_context_placement_invalid")
     else:
         input_index = len(original_parts)
 
-    inserted_parts = [
-        (
-            UserPromptPart(block.content),
-            [block.content_item()],
-        )
-        for block in preamble
-    ]
-    parts = [*original_parts[:input_index], *inserted_parts, *original_parts[input_index:]]
-    parts.extend(
-        (
-            UserPromptPart(block.content),
-            [block.content_item()],
-        )
-        for block in epilogue
-    )
+    parts = [*original_parts[:input_index], *preamble, *original_parts[input_index:], *epilogue]
     updated = list(messages)
     updated[-1] = replace_request_parts(final, parts)
     return updated
@@ -545,21 +551,26 @@ def _commit_projection(
 
 def _persist_projection(
     active_messages: list[ModelMessage],
+    outgoing_messages: list[ModelMessage],
     original_request: ModelRequest,
-    committed_messages: list[ModelMessage],
     request: ModelContextProjectionRequest,
     projection: ModelContextProjection,
-) -> None:
-    """Record the exact outgoing overlay on its active-history request."""
+) -> list[ModelMessage] | None:
+    """Commit the same overlay to both views without copying request-only content into history."""
+    if _projection_boundary(active_messages, outgoing_messages) is not original_request:
+        return None
     if not projection.blocks:
-        return
-    committed_request = committed_messages[-1]
-    assert isinstance(committed_request, ModelRequest)
-    for index in range(len(active_messages) - 1, -1, -1):
-        if active_messages[index] is original_request:
-            active_messages[index] = committed_request
-            return
-    active_messages[:] = _commit_projection(active_messages, request, projection)
+        return outgoing_messages
+    # Native compaction reconciles the two views by part identity. A shared
+    # overlay keeps a request-only suffix distinguishable from a durable edit.
+    parts = _projected_parts(projection)
+    committed_request = _commit_projection([original_request], request, projection, projected_parts=parts)[0]
+    if outgoing_messages[-1] is original_request:
+        outgoing = [*outgoing_messages[:-1], committed_request]
+    else:
+        outgoing = _commit_projection(outgoing_messages, request, projection, projected_parts=parts)
+    active_messages[-1] = committed_request
+    return outgoing
 
 
 def _requires_exact_boundary(ctx: RunContext[AgentContext], messages: list[ModelMessage]) -> bool:
