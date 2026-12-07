@@ -102,6 +102,19 @@ def verify_sandbox(binary, mode):
                 f"/bin/bash -c 'if (echo probe > /dev/tcp/127.0.0.1/{port}) 2>/dev/null; then echo yes; else echo no; fi'"
             ).strip()
             assert connected == ("yes" if mode == "inherit" else "no"), connected
+            resolver_socket = Path("/var/run/mDNSResponder")
+            openssl_config = Path("/private/etc/ssl/openssl.cnf")
+            ca_bundle = Path("/etc/ssl/cert.pem")
+            negate = "! " if mode == "deny" else ""
+            for flag, path, exists in [
+                ("-S", resolver_socket, resolver_socket.is_socket()),
+                ("-r", openssl_config, openssl_config.is_file()),
+                ("-r", ca_bundle, ca_bundle.is_file()),
+            ]:
+                if exists:
+                    quoted_path = shlex.quote(str(path))
+                    device.success(f"test {negate}{flag} {quoted_path} && test ! -w {quoted_path}")
+            device.success("test ! -r /private/etc/passwd")
             device.close()
             discovery = {
                 "expected_device_id": device.descriptor["device_id"],
