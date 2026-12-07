@@ -28,6 +28,7 @@ from pydantic_ai.toolsets.prepared import PreparedToolset
 from pydantic_core import to_jsonable_python
 
 from a13n_harness._tool_execution import _ACP_EXTERNAL_CALL, TOOL_EXECUTION_METADATA_KEY
+from a13n_harness.capabilities.memory import FILE_MEMORY_CAPABILITY_ID, _FileMemoryRun
 from a13n_harness.context import AgentContext
 from a13n_harness.model_context import (
     ModelContextBlock,
@@ -105,7 +106,7 @@ class AcpHostToolScope:
             self.context,
             ModelContextProjectionRequest(
                 kind=ModelContextRequestKind.INPUT,
-                input_origin=ModelContextInputOrigin.USER,
+                input_origin=ModelContextInputOrigin.ACP_PROMPT,
                 history=history or ModelContextHistory(),
             ),
         )
@@ -116,7 +117,32 @@ class AcpHostToolScope:
             else projection.blocks
         )
         projection._confirm(blocks)
+        if (memory := self._file_memory()) is not None:
+            if FILE_MEMORY_CAPABILITY_ID in excluded:
+                memory._discard_acp_prompt()
+            else:
+                blocks = (*await memory._project_acp_prompt(self.context), *blocks)
         return blocks
+
+    def _file_memory(self) -> _FileMemoryRun | None:
+        memory = self.context.capabilities.get(FILE_MEMORY_CAPABILITY_ID)
+        return memory if isinstance(memory, _FileMemoryRun) else None
+
+    async def reset_prompt_memory(self) -> None:
+        """Start a fresh memory view after opening a new conversation or losing peer context."""
+        if (memory := self._file_memory()) is not None:
+            await memory._reset_delivery()
+
+    async def _confirm_prompt_memory(self) -> None:
+        if (memory := self._file_memory()) is not None:
+            await memory._confirm_acp_prompt()
+
+    async def _settle_prompt_memory(self, *, delivered: bool) -> None:
+        if (memory := self._file_memory()) is not None:
+            if delivered:
+                await memory._confirm_acp_prompt()
+            else:
+                memory._discard_acp_prompt()
 
     async def prompt_context(
         self,
@@ -156,6 +182,9 @@ class AcpHostToolScope:
         if tool is None:
             raise RequestError.invalid_params({"code": "acp_tool_unavailable"})
         self._bridge._tool_call_started = True
+        # A peer tool call is evidence of prompt delivery. Protect the first write
+        # using the projected versions before executing any host tool.
+        await self._confirm_prompt_memory()
         display_id = anchor or self.context.deps.run_id
         external = (tool.metadata or {}).get(TOOL_EXECUTION_METADATA_KEY) == "external"
         verified = bool(anchor) and anchor_verified

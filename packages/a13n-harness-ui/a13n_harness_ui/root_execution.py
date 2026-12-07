@@ -33,6 +33,7 @@ from a13n_harness import __version__ as harness_version
 from a13n_harness.acp import AcpError, AcpRunBinding, AcpSessionRuntime, AcpSessionSetup
 from a13n_harness.capabilities import AskUserQuestionRequest, UserQuestionAnswers
 from a13n_harness.capabilities.browser import BrowserUseCapability
+from a13n_harness.capabilities.memory import FILE_MEMORY_CAPABILITY_ID
 from a13n_harness.capabilities.skills import BoundSkillCatalog, SkillCatalogResolvedEvent, SkillsCapability
 from a13n_harness.context import AgentContext
 from a13n_harness.environment.dynamic import DynamicEnvironmentCapability
@@ -41,6 +42,7 @@ from a13n_harness.input import RunInputFactory, RunInputValue, RunPreparationCon
 from a13n_harness.observation import record_span_metadata
 from a13n_harness.pricing import get_current_pricing_catalog
 from a13n_harness.side_prefix import PrefixSnapshot
+from a13n_harness.state import AgentContextStateSnapshot
 from a13n_harness.usage import UsageDeltaReporter, UsageReporter, UsageSnapshot
 from a13n_logging import get_logger
 from acp import RequestError
@@ -681,6 +683,7 @@ class RootRunExecutor:
                 configuration=reconstructed.run_configuration,
                 model_resolver=reconstructed.model_resolver,
                 unattended=self._unattended,
+                tool_execution=self._tool_executions.runtime if self._tool_executions is not None else None,
             )
             try:
                 with fail_after(20):
@@ -873,6 +876,18 @@ class RootRunExecutor:
                     object_kind=ObjectKind.run_composition, value=captured
                 )
                 published = PublishedRunComposition(value=captured, reference=envelope.ref)
+        if previous is not None and isinstance(previous.root, ResolvedAcpNode) != isinstance(
+            published.value.root, ResolvedAcpNode
+        ):
+            # Native and ACP retain different prompt histories. Do not use one
+            # conversation's cursor or observed versions to authorize the other's writes.
+            positions = {}
+            if previous_state.agent_context_state.get(FILE_MEMORY_CAPABILITY_ID) is not None:
+                entries = previous_state.agent_context_state.entries
+                entries.pop(FILE_MEMORY_CAPABILITY_ID)
+                previous_state = previous_state.model_copy(
+                    update={"agent_context_state": AgentContextStateSnapshot(entries=entries)}
+                )
         browser_binding, browser_unavailable = await self._capture_browser(published.value)
         return RootRunAdmission(
             thread,

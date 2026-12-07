@@ -255,6 +255,8 @@ class _FileMemoryRun(FileMemoryCapability):
         self._reads = FileMemoryReads(context.state)
         self._context = context
         self._first_input = _FirstInput(context, self._deliver)
+        self._acp_delivery: _AcpMemoryDelivery | None = None
+        self._acp_confirmation_lock = asyncio.Lock()
 
     async def for_run(self, ctx: RunContext[AgentContext]) -> AbstractCapability[AgentContext]:
         if ctx.deps is not self._context:
@@ -286,12 +288,37 @@ class _FileMemoryRun(FileMemoryCapability):
     async def on_event(self, ctx: RunContext[AgentContext], *, event: AgentStreamEvent) -> None:
         # The history no longer holds the delivered context; the next run starts from full context.
         if isinstance(event, ContextRestoredEvent) and self._first_input.is_own(ctx):
-            for mount in self.mounts:
-                self._positions._set(mount.key, None)
             self._first_input.forget()
-            await self._reads.clear()
+            await self._reset_delivery()
 
-    async def _deliver(self, ctx: RunContext[AgentContext]) -> tuple[ModelContextBlock, ...]:
+    async def _reset_delivery(self) -> None:
+        self._discard_acp_prompt()
+        for mount in self.mounts:
+            self._positions._set(mount.key, None)
+        await self._reads.clear()
+
+    async def _project_acp_prompt(self, ctx: RunContext[AgentContext]) -> tuple[ModelContextBlock, ...]:
+        delivery = _AcpMemoryDelivery(positions={}, versions={})
+        blocks = await self._deliver(ctx, acp_delivery=delivery)
+        self._acp_delivery = delivery
+        return blocks
+
+    def _discard_acp_prompt(self) -> None:
+        self._acp_delivery = None
+
+    async def _confirm_acp_prompt(self) -> None:
+        # ACP exposes tool calls, not model-response or sibling-batch boundaries.
+        self._reads.guard_first_reads()
+        async with self._acp_confirmation_lock:
+            if (delivery := self._acp_delivery) is not None:
+                await self._reads.deliver(delivery.versions)
+                for key, cursor in delivery.positions.items():
+                    self._positions._set(key, cursor)
+                self._acp_delivery = None
+
+    async def _deliver(
+        self, ctx: RunContext[AgentContext], *, acp_delivery: _AcpMemoryDelivery | None = None
+    ) -> tuple[ModelContextBlock, ...]:
         if not self.mounts:
             return ()
         snapshots: list[_Snapshot] = []
@@ -307,7 +334,13 @@ class _FileMemoryRun(FileMemoryCapability):
         rendered = _layout(snapshots, self.limits, file_sources=file_sources, read_versions=read_versions)
         for snapshot in snapshots:
             try:
-                await self._reads.observe(snapshot.mount.key, read_versions.get(snapshot.mount.name, {}))
+                key = snapshot.mount.key
+                versions = read_versions.get(snapshot.mount.name, {})
+                if acp_delivery is None:
+                    await self._reads.observe(key, versions)
+                else:
+                    await self._reads.check_capacity(key, versions)
+                    acp_delivery.versions[key] = versions
             except MemoryStoreError:
                 # Keep the old cursor and guards; never deliver untracked file content.
                 if rendered is not None:
@@ -317,7 +350,10 @@ class _FileMemoryRun(FileMemoryCapability):
         for snapshot in snapshots:
             if snapshot.mount.name in observed:
                 continue
-            self._positions._set(snapshot.mount.key, snapshot.cursor)
+            if acp_delivery is None:
+                self._positions._set(snapshot.mount.key, snapshot.cursor)
+            else:
+                acp_delivery.positions[snapshot.mount.key] = snapshot.cursor
             if rendered is None:
                 kind, content = ("unchanged" if snapshot.changed == () else "omitted"), ""
             else:
@@ -351,6 +387,14 @@ class _FileMemoryRun(FileMemoryCapability):
             )
             for name, content in contents
         )
+
+
+@dataclass(frozen=True, slots=True)
+class _AcpMemoryDelivery:
+    """Stage projected reads and cursors until the peer shows it received the prompt."""
+
+    positions: dict[str, str]
+    versions: dict[str, dict[str, str | None]]
 
 
 @dataclass(frozen=True, slots=True)

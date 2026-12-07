@@ -946,32 +946,12 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
                         " When carrying out another chat's task, finish it and report back."
                     )
         if self._inbox_available:
-            questions = "an available structured question tool" if self._is_acp else "ask_user_question"
             instructions += (
                 f"\nUse {self._inbox_tool_reference} as a cross-chat alert once per requested deliverable (result), "
                 "major checkpoint (milestone), or turn that pauses for a user decision (needs_human); skip routine "
                 "chat and quick back-and-forth. Write both title and message in the user's language. "
-                f"Inbox alerts do not collect answers—ask in chat or with {questions} as needed."
+                "Inbox alerts do not collect answers—ask the user separately when you need an answer."
             )
-        if self._notes_available and self.source_thread_id != BOT_THREAD_ID:
-            instructions += (
-                "\nBot Notes are Agent-managed Markdown handoffs. When the projected Bot collaboration status is enabled, "
-                "actively record unfinished work needing sustained follow-up in your own slot EARLY, not only at the end. "
-                "Use write_bot_note for objectives, references, verified progress, blockers and next actions; update on "
-                "significant changes and before yielding or handoff. Preserve still-open work, remove completed/cancelled "
-                "parts and clear_bot_note when nothing needs follow-up. Simple one-shot answers need no note. "
-                "The slot itself registers work; do not create a separate registration system. Read the latest projected "
-                "note before replacing it; read_bot_note recovers it after an uncertain write. Last committed write wins. "
-                "Notes are durable handoffs. Writing or clearing them never wakes Bot or grants execution authority. "
-                "While Bot is off, existing notes remain editable offline without active follow-up. "
-                "Paused automation retains messages for later delivery."
-            )
-            if self.composition is None or self.composition.coordinator_thread_id is None:
-                instructions += (
-                    " To get Bot's attention for an initial handoff, blocker, question, or verified result, "
-                    "update the note first, then send one substantive report with "
-                    "send_thread_message(thread_id='thread_bot', kind='report', message=...)."
-                )
         return instructions
 
     async def wrap_model_context(
@@ -1022,20 +1002,45 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
         assert self.controller.bot is not None
         status = await self.controller.bot.collaboration_status()
         note = await self.controller.bot.notes.read(caller=self.source_thread_id, thread_id=self.source_thread_id)
-        owned = (
-            ModelContextBlock(
-                source_id="a13n-harness-ui.bot-collaboration",
-                context_group="runtime_state",
-                placement=ModelContextPlacement.REQUEST_EPILOGUE,
-                content=f'<bot-collaboration enabled="{str(status["enabled"]).lower()}" paused="{str(status["paused"]).lower()}" />',
-            ),
-            ModelContextBlock(
-                source_id="a13n-harness-ui.bot-note",
-                context_group="runtime_state",
-                placement=ModelContextPlacement.REQUEST_EPILOGUE,
-                content=f'<bot-note thread_id="{escape(self.source_thread_id, quote=True)}">\n{escape(note.content, quote=False) if note.content else "No Bot Note."}\n</bot-note>',
-            ),
-        )
+        enabled = status["enabled"]
+        collaboration_source = "a13n-harness-ui.bot-collaboration"
+        note_source = "a13n-harness-ui.bot-note"
+        owned: list[ModelContextBlock] = []
+        if enabled or note.content or request.history.has_identity(collaboration_source, None):
+            content = f'<bot-collaboration enabled="{str(enabled).lower()}" paused="{str(status["paused"]).lower()}" />'
+            if enabled:
+                content += (
+                    "\nUse write_bot_note early for unfinished work that needs sustained follow-up. Record the objective, "
+                    "references, verified progress, blockers, and next actions. Update it at significant changes and "
+                    "before handoff; clear it when nothing needs follow-up. Read the latest note before replacing it. "
+                    "The note itself registers work; writing it does not wake Bot or grant authority."
+                )
+                if self.composition is None or self.composition.coordinator_thread_id is None:
+                    content += (
+                        " To get Bot's attention, update the note first, then send one substantive report with "
+                        "send_thread_message(thread_id='thread_bot', kind='report', message=...)."
+                    )
+                if status["paused"]:
+                    content += " Paused automation retains messages for later delivery."
+            elif note.content:
+                content += "\nBot Notes remain editable offline with write_bot_note and clear_bot_note."
+            owned.append(
+                ModelContextBlock(
+                    source_id=collaboration_source,
+                    context_group="runtime_state",
+                    placement=ModelContextPlacement.REQUEST_EPILOGUE,
+                    content=content,
+                )
+            )
+        if enabled or note.content or request.history.has_identity(note_source, None):
+            owned.append(
+                ModelContextBlock(
+                    source_id=note_source,
+                    context_group="runtime_state",
+                    placement=ModelContextPlacement.REQUEST_EPILOGUE,
+                    content=f'<bot-note thread_id="{escape(self.source_thread_id, quote=True)}">\n{escape(note.content, quote=False) if note.content else "No Bot Note."}\n</bot-note>',
+                )
+            )
         return tuple(block for block in owned if not request.history.matches_latest(block))
 
     def get_toolset(self) -> FunctionToolset[AgentContext]:
@@ -1570,8 +1575,8 @@ class ThreadLinksCapability(AbstractModelContextCapability):
     ) -> ModelContextProjection:
         projection = await handler(request)
         self._require_scope(ctx)
-        block = await self.links.context(self.thread_id)
-        if request.history.matches_latest(block):
+        block = await self.links.context(self.thread_id, request.history)
+        if block is None or request.history.matches_latest(block):
             return projection
         return ModelContextProjection(blocks=(*projection.blocks, block))
 

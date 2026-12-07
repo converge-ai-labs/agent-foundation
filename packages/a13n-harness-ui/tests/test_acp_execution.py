@@ -19,9 +19,11 @@ from a13n_harness.acp import (
     LocalStdioTransport,
     acp_host_tool_turn_id,
 )
+from a13n_harness.capabilities.skills import BoundSkillCatalog, BoundSkillCatalogItem
 from a13n_harness.context import AgentContext
+from a13n_harness.environment.mounts import EnvironmentPath
 from a13n_harness_ui.acp_auth import AcpAuthRequest, acp_auth, auth_input_scope
-from a13n_harness_ui.acp_execution import AcpTurn, _host_tool_hint, _prior_conversation
+from a13n_harness_ui.acp_execution import AcpTurn, _format_acp_skills_index, _host_framing, _prior_conversation
 from a13n_harness_ui.acp_sessions import (
     AcpOptionChange,
     AcpOptionPreviewChange,
@@ -74,30 +76,53 @@ def _ui_peer_config(tmp_path: Path, *flags: str, default_options: dict[str, str 
     return config
 
 
-@pytest.mark.parametrize("question", [False, True])
-@pytest.mark.parametrize("inbox", [False, True])
-def test_acp_host_tool_hint_follows_available_channels(question: bool, inbox: bool) -> None:
-    catalog = frozenset(
-        name for name, available in (("ask_user_question", question), ("post_to_inbox", inbox)) if available
+@pytest.mark.parametrize("tool", [None, "ask_user_question", "ask_user_question_async"])
+def test_acp_host_framing_names_only_available_interaction_tools(tool) -> None:
+    framing = _host_framing(frozenset({"post_to_inbox", *((tool,) if tool else ())}))
+    assert framing.startswith("## Harness UI Host\n\nYou are an external ACP agent running inside a13n Harness UI.")
+    assert "refer to harness-host MCP tools" in framing
+    assert "exact declared name" in framing
+    assert ("harness-host ask_user_question for" in framing) == (tool == "ask_user_question")
+    assert ("harness-host ask_user_question_async for" in framing) == (tool == "ask_user_question_async")
+    assert "post_to_inbox" not in framing
+
+
+@pytest.mark.parametrize("preset", ["antigravity", "custom", "codex", "gemini_cli", "claude_code"])
+def test_acp_skill_index_filters_only_natively_discovered_sources(preset) -> None:
+    sources = {
+        "user-skill": "user-skills",
+        "cwd-skill": "project:workspace",
+        "secondary-skill": "project:workspace-2",
+        "builtin-skill": "builtin-skills",
+        "coordinator-skill": "builtin-coordinator-skills",
+        "plugin-skill": "content-plugin:fixture",
+        "explicit-skill": "explicit:1",
+        "harness-ui-operations": "builtin-skills",
+    }
+    path = EnvironmentPath(mount_id="workspace", execution_id="fixture", path="/skills")
+    catalog = BoundSkillCatalog(
+        items=tuple(
+            BoundSkillCatalogItem(
+                name=name,
+                description=name,
+                path=f"/skills/{name}",
+                source_id=f"a13n-harness-ui:{source}",
+                directory=path,
+                document=path,
+                observed_generation="1",
+            )
+            for name, source in sources.items()
+        )
     )
-    hint = _host_tool_hint(catalog)
-    if not catalog:
-        assert hint is None
-        return
-    assert hint is not None
-    assert ("harness-host ask_user_question" in hint) == question
-    assert ("structured choices or confirmations" in hint) == question
-    assert ("within the active prompt" in hint) == question
-    assert ("the harness-host MCP server's post_to_inbox tool for Inbox outcomes and decision alerts" in hint) == inbox
-
-
-def test_acp_host_tool_hint_covers_a_catalog_without_interaction_tools() -> None:
-    hint = _host_tool_hint(frozenset({"get_thread"}))
-    assert hint is not None
-    assert "instructions or runtime context blocks are exposed through the harness-host MCP server." in hint
-    assert "Call each one by its exact declared name in your tool catalog" in hint
-    assert "ask_user_question" not in hint
-    assert "post_to_inbox" not in hint
+    index = _format_acp_skills_index(catalog, preset)
+    assert index is not None
+    skipped = {"harness-ui-operations"}
+    if preset == "antigravity":
+        skipped |= {"user-skill", "cwd-skill"}
+        assert _format_acp_skills_index(BoundSkillCatalog(items=catalog.items[:2]), preset) is None
+    for name in sources:
+        assert (f'name="{name}"' in index) == (name not in skipped)
+    assert {item.name for item in catalog.items} == sources.keys()
 
 
 def test_new_acp_session_prior_conversation_omits_retained_text_preview():
@@ -1018,12 +1043,21 @@ async def test_acp_turn_runs_in_harness_and_reuses_session(tmp_path: Path) -> No
         await sessions.close()
 
 
-async def test_acp_goal_audit_and_first_turn_stop(tmp_path: Path) -> None:
+@pytest.mark.parametrize("compacted", [False, True])
+async def test_acp_goal_audit_and_first_turn_stop(tmp_path: Path, monkeypatch, compacted: bool) -> None:
     from a13n_harness_ui.goal import GoalCapability, GoalView, saved_goal
 
     sessions = AcpSessions()
     resource = _resource().model_copy(update={"args": (str(_PEER), "ui")})
     setup = AcpSessionSetup(cwd=str(tmp_path))
+    contexts = []
+    real_prompt = AcpSessionRuntime.prompt
+
+    async def track_prompt(self, content, *, binding, context=()):
+        contexts.append("\n".join(context))
+        return await real_prompt(self, content, binding=binding, context=context)
+
+    monkeypatch.setattr(AcpSessionRuntime, "prompt", track_prompt)
     ready = asyncio.Event()
 
     def observe(event: dict[str, Any]) -> None:
@@ -1039,13 +1073,18 @@ async def test_acp_goal_audit_and_first_turn_stop(tmp_path: Path) -> None:
         )
 
     try:
-        result = await executable(turn(goal=GoalCapability(GoalView(objective="Verify the work")))).run("goal")
+        result = await executable(turn(goal=GoalCapability(GoalView(objective="Verify the work")))).run(
+            "goal" if compacted else "goal-no-marker"
+        )
         assert result.status == "completed"
         assert result.output == "Audit complete.\n[GOAL_COMPLETE]"
         assert result.state is not None
         goal = saved_goal(result.state)
         assert goal is not None and goal.status == "verified" and goal.iteration == 1
         assert "acp_compaction" not in str(result.all_messages())
+        assert len(contexts) == 2
+        assert "Goal mode is active" in contexts[0]
+        assert ("Goal mode is active" in contexts[1]) is compacted
 
         plugin = turn()
         async with asyncio.TaskGroup() as group:
@@ -2334,11 +2373,301 @@ async def test_acp_projects_peer_model_on_first_prompt(tmp_path: Path, monkeypat
             assert len(waits) == (1 if peer_mode == "delayed" else 0)
 
 
+@pytest.mark.parametrize("mode", ["sync", "async"])
+async def test_acp_prewarm_discovers_the_same_question_tool_as_a_cold_session(tmp_path: Path, mode: str) -> None:
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+    from a13n_harness_ui.surfaces import RootOperationStatus
+
+    config = _ui_peer_config(tmp_path)
+    with config.open("a") as stream:
+        stream.write(f"tools:\n  ask_user_question_mode: {mode}\n")
+    expected = "ask_user_question" if mode == "sync" else "ask_user_question_async"
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
+
+        async def reply(thread_id, prompt):
+            receipt = await app.submit_thread(thread_id=thread_id, prompt=prompt)
+            outcome = await app.wait_root_operation(receipt.receipt_id)
+            assert outcome.status is RootOperationStatus.completed, outcome.failure
+            return json.loads(await _latest_reply_text(app, thread_id))
+
+        tools = []
+        for prewarm in (False, True):
+            thread = await app.create_thread()
+            if prewarm:
+                await app.acp_options(thread.thread_id)
+
+            tools.append((await reply(thread.thread_id, "echo-tools"))["tools"])
+            assert expected in tools[-1]
+            system_prompt = await reply(thread.thread_id, "echo-instructions")
+            assert f"Use harness-host {expected} for structured choices" in system_prompt["content"][0]["text"]
+        assert tools[0] == tools[1]
+
+
+async def test_acp_file_memory_cursors_persist_and_reset_on_compaction_and_fork(tmp_path: Path, monkeypatch) -> None:
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+    from a13n_harness_ui.surfaces import RootOperationStatus
+
+    config = _ui_peer_config(tmp_path)
+    memory = tmp_path / "memory" / "global"
+    (memory / "topics").mkdir(parents=True)
+    (memory / "MEMORY.md").write_text("Fixture memory for ACP.\n")
+    new_topic = memory / "topics" / "example.md"
+    new_topic.write_text("A file in the memory index.\n")
+    contexts = []
+    real_prompt = AcpSessionRuntime.prompt
+
+    async def track_prompt(self, content, *, binding, context=()):
+        contexts.append(tuple(text for text in context if text.startswith("<memory-context")))
+        return await real_prompt(self, content, binding=binding, context=context)
+
+    monkeypatch.setattr(AcpSessionRuntime, "prompt", track_prompt)
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
+        thread = await app.create_thread()
+        await app.acp_options(thread.thread_id)
+        assert not contexts
+
+        async def prompt(thread_id, text="hello"):
+            receipt = await app.submit_thread(thread_id=thread_id, prompt=text)
+            outcome = await app.wait_root_operation(receipt.receipt_id)
+            assert outcome.status is RootOperationStatus.completed, outcome.failure
+            stored = await app._store.threads.get(thread_id)
+            assert stored is not None and stored.continuation is not None
+            continuation = await app._store.read_continuation(thread_id, stored.continuation)
+            return continuation.memory_cursors
+
+        first_cursor = await prompt(thread.thread_id)
+        assert first_cursor["global"] is not None
+        (full,) = contexts[-1]
+        assert 'kind="full"' in full
+        assert "Fixture memory for ACP" in full and "topics/example.md" in full
+        assert await prompt(thread.thread_id) == first_cursor
+        assert contexts[-1] == ()
+
+        new_topic.write_text("Updated file in the memory index.\n")
+        assert await prompt(thread.thread_id) != first_cursor
+        (changed,) = contexts[-1]
+        # The local directory store uses full resync after a change; journaled stores can return a delta.
+        assert 'kind="full"' in changed and "topics/example.md: Updated file" in changed
+
+        restored_cursor = await prompt(thread.thread_id, "compact-and-echo")
+        assert restored_cursor == {"global": None}
+        assert contexts[-1] == ()
+        assert (await prompt(thread.thread_id))["global"] is not None
+        assert 'kind="full"' in contexts[-1][0]
+
+        fork = await app.fork_thread(thread.thread_id)
+        await app.acp_options(fork.thread_id)
+        assert (await prompt(fork.thread_id))["global"] is not None
+        assert 'kind="full"' in contexts[-1][0]
+        assert "Fixture memory for ACP" in contexts[-1][0]
+
+
+async def test_file_memory_is_reprojected_when_switching_between_native_and_the_same_acp_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.model_runtime import HarnessUiModelResolver
+    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+    from a13n_harness_ui.storage import ThreadConfigurationMutation, ThreadConfigurationPatch
+    from a13n_harness_ui.storage.contracts import AcpAgentSource, AgentResourceSource
+    from a13n_harness_ui.surfaces import RootOperationStatus
+    from pydantic_ai.messages import ModelMessagesTypeAdapter
+    from pydantic_ai.models.function import FunctionModel
+
+    from .test_app import _write_configuration
+
+    native_seen = []
+
+    async def resolve_native(_self, _context, _model_id):
+        async def stream(messages, _info):
+            native_seen.append(ModelMessagesTypeAdapter.dump_json(messages).decode())
+            yield "native reply"
+
+        return FunctionModel(stream_function=stream)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve_native)
+    _write_configuration(tmp_path)
+    config = _ui_peer_config(tmp_path, "unique-session", "null-model")
+    memory = tmp_path / "memory" / "global"
+    memory.mkdir(parents=True)
+    (memory / "MEMORY.md").write_text("First file memory edition.\n")
+    seen = []
+    sessions = []
+    real_prompt = AcpSessionRuntime.prompt
+
+    async def track_prompt(self, content, *, binding, context=()):
+        sessions.append(self.session_id)
+        seen.append(tuple(text for text in context if text.startswith("<memory-context")))
+        return await real_prompt(self, content, binding=binding, context=context)
+
+    monkeypatch.setattr(AcpSessionRuntime, "prompt", track_prompt)
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
+        thread = await app.create_thread()
+
+        async def prompt(text):
+            receipt = await app.submit_thread(thread_id=thread.thread_id, prompt=text)
+            outcome = await app.wait_root_operation(receipt.receipt_id)
+            assert outcome.status is RootOperationStatus.completed, outcome.failure
+            return (await app.get_thread(thread.thread_id)).thread.excerpt.latest_reply
+
+        async def switch(patch):
+            current = (await app.get_thread(thread.thread_id)).thread
+            await app.update_thread_configuration(
+                thread_id=thread.thread_id,
+                mutation=ThreadConfigurationMutation(expected_version=current.configuration.version, patch=patch),
+            )
+
+        await prompt("first ACP")
+        assert sessions[-1] is not None
+        assert len(seen[-1]) == 1 and "First file memory edition." in seen[-1][0]
+        await switch(
+            ThreadConfigurationPatch(
+                agent_source=AgentResourceSource(id="agent-assistant"), default_model_id="model-primary"
+            )
+        )
+        assert await prompt("native, unchanged memory") == "native reply"
+        assert "First file memory edition." in native_seen[-1]
+        (memory / "MEMORY.md").write_text("Second file memory edition.\n")
+        assert await prompt("native, changed memory") == "native reply"
+        assert "Second file memory edition." in native_seen[-1]
+        await switch(ThreadConfigurationPatch(agent_source=AcpAgentSource(id="acp-fixture")))
+        await prompt("resumed ACP")
+        assert sessions == [sessions[0], sessions[0]]
+        assert len(seen[-1]) == 1 and 'kind="full"' in seen[-1][0]
+        assert "Second file memory edition." in seen[-1][0]
+
+
+async def test_acp_unconfirmed_prompt_replays_context_and_idle_compaction_invalidates_it(tmp_path, monkeypatch):
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+    from a13n_harness_ui.surfaces import RootOperationStatus
+
+    config = _ui_peer_config(tmp_path)
+    resource_file = tmp_path / "acp_agents" / "fixture.yaml"
+    resource = AcpAgentResource.model_validate_json(resource_file.read_text())
+    args = ("context-boundary-peer",)
+    resource_file.write_text(resource.model_copy(update={"args": args}).model_dump_json())
+    memory = tmp_path / "memory" / "global"
+    memory.mkdir(parents=True)
+    (memory / "MEMORY.md").write_text("Validate prompt evidence.\n")
+    offered, idle_compacted = asyncio.Event(), asyncio.Event()
+    prompts = []
+    server_id = first_prompt_id = None
+
+    def handle(frame):
+        nonlocal server_id, first_prompt_id
+        method = frame.get("method")
+        ident = frame.get("id")
+        if method == "initialize":
+            answer = {"protocolVersion": 1, "agentCapabilities": {"mcpCapabilities": {"acp": True}}}
+        elif method == "session/new":
+            answer = {"sessionId": "session-context"}
+            (server,) = frame["params"]["mcpServers"]
+            server_id = server["serverId"]
+        elif method == "session/prompt":
+            prompts.append("\n".join(block["text"] for block in frame["params"]["prompt"]))
+            if len(prompts) == 1:
+                assert server_id is not None
+                first_prompt_id = ident
+                return [
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 700,
+                        "method": "mcp/message",
+                        "params": {"serverId": server_id, "requestId": "list", "method": "tools/list", "params": {}},
+                    }
+                ]
+            answer = {"stopReason": "end_turn"}
+        elif ident == 700 and method is None:
+            assert "tools" in frame["result"]["result"]
+            offered.set()
+            return []
+        elif method == "session/cancel":
+            assert first_prompt_id is not None
+            return [
+                {
+                    "jsonrpc": "2.0",
+                    "id": first_prompt_id,
+                    "error": {"code": RequestError.request_cancelled().code, "message": "Cancelled before inference"},
+                }
+            ]
+        else:
+            return []
+        return [{"jsonrpc": "2.0", "id": ident, "result": answer}]
+
+    peer = FramePeer(handle)
+    script_local_peer(monkeypatch, args, lambda: peer)
+    open_runtime = AcpSessionRuntime.open
+
+    @asynccontextmanager
+    async def open_over_acp(_cls, transport, **kwargs):
+        async with open_runtime(transport, **(kwargs | {"same_network": False})) as runtime:
+            yield runtime
+
+    monkeypatch.setattr(AcpSessionRuntime, "open", classmethod(open_over_acp))
+    observe = AcpEnvironmentClient.session_update
+
+    async def observe_idle(self, session_id, update, **kwargs):
+        await observe(self, session_id, update, **kwargs)
+        if isinstance(update, schema.SessionUpdateCompactionUpdate) and self.binding is None:
+            idle_compacted.set()
+
+    monkeypatch.setattr(AcpEnvironmentClient, "session_update", observe_idle)
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    async with asyncio.timeout(15), open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
+        thread = await app.create_thread()
+        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="start")
+        outcome_task = asyncio.create_task(app.wait_root_operation(receipt.receipt_id))
+        offered_task = asyncio.create_task(offered.wait())
+        try:
+            await asyncio.wait((outcome_task, offered_task), return_when=asyncio.FIRST_COMPLETED)
+            assert offered.is_set(), outcome_task.result().failure
+            assert (await app.steer_root_operation(receipt_id=receipt.receipt_id, message="replace")).accepted
+            assert (await outcome_task).status is RootOperationStatus.completed
+        finally:
+            offered_task.cancel()
+            outcome_task.cancel()
+            await asyncio.gather(offered_task, outcome_task, return_exceptions=True)
+        assert len(prompts) == 2
+        # Discovery did not confirm the first (cancelled) prompt's context.
+        for content in prompts:
+            assert "Harness UI Host" in content and "<agent-context" in content
+            assert "Validate prompt evidence." in content
+
+        peer.incoming.put_nowait(
+            {
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "session-context",
+                    "update": {
+                        "sessionUpdate": "compaction_update",
+                        "compactionId": "idle",
+                        "status": "completed",
+                    },
+                },
+            }
+        )
+        await idle_compacted.wait()
+        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="after idle compact")
+        assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+        assert "Validate prompt evidence." in prompts[-1]
+        assert "<agent-context" in prompts[-1] and "<inbox-reminder>" in prompts[-1]
+
+
 async def test_acp_prompt_context_deduplication_pruning_and_compaction_reset(tmp_path: Path) -> None:
     from a13n_harness_ui.acp_sessions import AcpSessionState
     from a13n_harness_ui.app import open_harness_ui_app
     from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
     from a13n_harness_ui.surfaces import RootOperationStatus
+
+    from .test_bot import ready
+    from .test_bot_inbox import policy
 
     config = _ui_peer_config(tmp_path, "null-model")
     (tmp_path / "AGENTS.md").write_text("Global Harness UI guidance.\n", encoding="utf-8")
@@ -2347,6 +2676,7 @@ async def test_acp_prompt_context_deduplication_pruning_and_compaction_reset(tmp
     )
     settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
     async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
+        bot = await ready(app)
         thread = await app.create_thread()
 
         async def reply(prompt: str) -> str:
@@ -2361,11 +2691,14 @@ async def test_acp_prompt_context_deduplication_pruning_and_compaction_reset(tmp
 
         await app.acp_options(thread.thread_id, AcpOptionChange(id="model", value="a"))
         first_text = await echoed_prompt()
-        assert "<thread-links" in first_text
+        assert "<thread-links" not in first_text
+        assert "<bot-collaboration" not in first_text
+        assert "<bot-note" not in first_text
         reminder = "<inbox-reminder>Call the harness-host MCP server's post_to_inbox tool once"
-        assert reminder in first_text
+        assert reminder not in first_text
         assert "Call post_to_inbox" not in first_text
         assert '<agent-context source="a13n-harness-ui">' in first_text
+        assert "automatic runtime metadata" not in first_text
         assert "Current Model: a\nUse the current Model name when attributing work to a model.\n" in first_text
 
         unchanged_text = await echoed_prompt()
@@ -2375,6 +2708,16 @@ async def test_acp_prompt_context_deduplication_pruning_and_compaction_reset(tmp
         assert "<surface-context" not in unchanged_text
         assert "<inbox-reminder>" not in unchanged_text
         assert "<thread-links" not in unchanged_text
+
+        await bot.pause(True)
+        await policy(app, config, enabled=True)
+        enabled_text = await echoed_prompt()
+        assert '<bot-collaboration enabled="true"' in enabled_text
+        assert "Use write_bot_note early" in enabled_text
+        assert "No Bot Note." in enabled_text
+        assert "<bot-collaboration" not in await echoed_prompt()
+        await policy(app, config, enabled=False)
+        assert '<bot-collaboration enabled="false"' in await echoed_prompt()
 
         assert await reply("register thread link") == "Registered ACP link"
         await app.acp_options(thread.thread_id, AcpOptionChange(id="model", value="b"))
@@ -2401,15 +2744,13 @@ async def test_acp_prompt_context_deduplication_pruning_and_compaction_reset(tmp
 
         system_prompt = json.loads(await reply("echo-instructions"))
         joined_instructions = "\n".join(block["text"] for block in system_prompt["content"])
-        assert "Global Harness UI guidance." in joined_instructions
-        assert "instructions or runtime context blocks are exposed through the harness-host MCP server." in (
-            joined_instructions
+        assert joined_instructions.startswith("## Harness UI Host\n")
+        assert joined_instructions.index("refer to harness-host MCP tools") < joined_instructions.index(
+            "Global Harness UI guidance."
         )
-        assert "Call each one by its exact declared name in your tool catalog" in joined_instructions
-        assert "Use the harness-host MCP server's post_to_inbox tool for Inbox outcomes" in joined_instructions
+        assert joined_instructions.count("post_to_inbox") == 1
         assert "Use the harness-host MCP server's post_to_inbox tool as a cross-chat alert" in joined_instructions
-        assert "Use post_to_inbox" not in joined_instructions
-        assert "Inbox alerts do not collect answers" in joined_instructions
+        assert "Bot Notes are Agent-managed" not in joined_instructions
         assert "ask_user_question" not in joined_instructions
 
 
@@ -2505,6 +2846,7 @@ async def test_acp_skills_discovery_index_direct_slash_and_host_paths(
         assert "proj-workflow" in joined
         assert "personal-note" in joined
         assert "harness-ui-configuration" in joined
+        assert 'name="harness-ui-operations"' not in joined
         assert BUILTIN_SKILLS_PATH not in joined
         assert str((BUILTIN_SKILLS_ROOT.resolve() / "harness-ui-configuration" / "SKILL.md").as_posix()) in joined
 

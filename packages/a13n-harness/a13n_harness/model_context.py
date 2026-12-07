@@ -66,6 +66,7 @@ class ModelContextInputOrigin(StrEnum):
 
     USER = "user"
     ENQUEUE = "enqueue"
+    ACP_PROMPT = "acp_prompt"
     REALTIME_SESSION = "realtime_session"
     REALTIME_TURN = "realtime_turn"
 

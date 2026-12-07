@@ -331,6 +331,8 @@ class Connectors:
         instances: list[JsonValue] = []
         captured = {item.connector_id: item.group_name for item in captures}
         for instance in await self.instances():
+            if not instance.enabled and instance.connector_id not in captured:
+                continue
             controller = self._controllers.get(instance.connector_id)
             safe: dict[str, JsonValue] = {}
             if controller is not None:
@@ -343,6 +345,7 @@ class Connectors:
                     "id": instance.connector_id,
                     "kind": instance.kind,
                     "name": instance.name,
+                    "enabled": instance.enabled,
                     "status": instance.status.model_dump(mode="json"),
                     "captured": instance.connector_id in captured,
                     "group_name": captured.get(instance.connector_id),

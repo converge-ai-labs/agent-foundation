@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Literal
 
 import httpx2
-from a13n_harness.model_context import ModelContextBlock, ModelContextPlacement
+from a13n_harness.model_context import ModelContextBlock, ModelContextHistory, ModelContextPlacement
 from a13n_logging import get_logger
 from anyio import CancelScope, CapacityLimiter
 from anyio.abc import TaskGroup
@@ -198,8 +198,11 @@ class ThreadLinks:
             self._invalidate(thread_id, kind)
         return removed
 
-    async def context(self, thread_id: str) -> ModelContextBlock:
+    async def context(self, thread_id: str, history: ModelContextHistory) -> ModelContextBlock | None:
+        source = "a13n-harness-ui.thread-links"
         links = await self._threads.links(thread_id)
+        if not links and not history.has_identity(source, None):
+            return None
         content = "\n".join(
             f'<{link.kind} {"path" if isinstance(link, WorktreeLink) else "url"}="'
             f'{escape(link.path if isinstance(link, WorktreeLink) else link.url, quote=True)}"'
@@ -208,7 +211,7 @@ class ThreadLinks:
             for link in links
         )
         return ModelContextBlock(
-            source_id="a13n-harness-ui.thread-links",
+            source_id=source,
             placement=ModelContextPlacement.REQUEST_EPILOGUE,
             context_group="runtime_state",
             content=f'<thread-links thread_id="{escape(thread_id, quote=True)}">\n{content}\n</thread-links>',

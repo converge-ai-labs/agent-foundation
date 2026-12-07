@@ -91,6 +91,8 @@ class _SessionWire:
         self._prompt_request: object | None = None
         self.prompt_turn_id: str | None = None
         self._prompt_progress = False
+        self.prompt_context_observed = False
+        self.compaction_version = 0
         self.prompt_offered = False
         self.prompt_rejected_before_progress = False
         self.disconnected = False
@@ -143,7 +145,7 @@ class _SessionWire:
             self._prompt_request = None
             error = message.get("error")
             if "result" in message:
-                self._prompt_progress = True
+                self._prompt_progress = self.prompt_context_observed = True
             self.prompt_rejected_before_progress = (
                 not self._prompt_progress
                 and isinstance(error, dict)
@@ -157,7 +159,7 @@ class _SessionWire:
             if isinstance(params, dict) and params.get("sessionId") == self.session_id:
                 if method == "_a13n/input_accepted":
                     if self.prompt_turn_id is not None and params.get("turnId") == self.prompt_turn_id:
-                        self._prompt_progress = True
+                        self._prompt_progress = self.prompt_context_observed = True
                     return
                 update = params.get("update")
                 if isinstance(update, dict) and update.get("sessionUpdate") not in (
@@ -168,7 +170,7 @@ class _SessionWire:
                     "session_info_update",
                     "usage_update",
                 ):
-                    self._prompt_progress = True
+                    self._prompt_progress = self.prompt_context_observed = True
 
     async def receive(self) -> dict[str, Any] | None:
         while True:
@@ -188,6 +190,9 @@ class _SessionWire:
             if not isinstance(update, dict):
                 break
             kind = update.get("sessionUpdate")
+            if kind == "compaction_update" and update.get("status") == "completed" and isinstance(params, dict):
+                if self.session_id is not None and params.get("sessionId") == self.session_id:
+                    self.compaction_version += 1
             if kind == "config_option_update":
                 _normalize_config_options(update)
             if (
@@ -647,11 +652,21 @@ class AcpSessionRuntime:
         """Whether the peer showed progress or returned a successful response."""
         return self._wire._prompt_progress
 
+    @property
+    def prompt_context_observed(self) -> bool:
+        """Whether the peer returned a result or acted on the latest prompt."""
+        return self._wire.prompt_context_observed
+
+    @property
+    def compaction_version(self) -> int:
+        """Completed root compactions observed on this connection, including while idle."""
+        return self._wire.compaction_version
+
     async def prompt(
         self, content: Sequence[PromptBlock], *, binding: AcpRunBinding, context: Sequence[str] = ()
     ) -> schema.PromptResponse:
         self._wire.prompt_offered = False
-        self._wire._prompt_progress = False
+        self._wire._prompt_progress = self._wire.prompt_context_observed = False
         self.prompt_rejected_before_progress = self._wire.prompt_rejected_before_progress = False
         session_id = self._idle_session()
         self.client.binding = binding
@@ -659,7 +674,8 @@ class AcpSessionRuntime:
         self._turn = uuid4().hex
         self._wire.prompt_turn_id = self._turn if self._a13n_steering else None
         self._stopping = False
-        preamble = "\n\n".join(text for text in (*self._initial_instructions, *context) if text)
+        initial_instructions = self._initial_instructions
+        preamble = "\n\n".join(text for text in (*initial_instructions, *context) if text)
         blocks: list[PromptBlock] = [schema.TextContentBlock(text=preamble)] if preamble else []
         self._initial_instructions = ()
         prompt_blocks = _separate_text_blocks([*blocks, *content])
@@ -692,6 +708,11 @@ class AcpSessionRuntime:
         finally:
             try:
                 await self.client._unbind(binding)
+                if binding.host_tools is not None:
+                    self._wire.prompt_context_observed |= binding.host_tools._bridge._tool_call_started
+                    await binding.host_tools._settle_prompt_memory(delivered=self.prompt_context_observed)
+                if not self.prompt_context_observed:
+                    self._initial_instructions = initial_instructions
                 self.prompt_rejected_before_progress = (
                     self._wire.prompt_rejected_before_progress
                     and not self._stopping
