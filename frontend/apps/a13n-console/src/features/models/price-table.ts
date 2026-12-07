@@ -97,8 +97,9 @@ export function priceEntry(
     context_window: base?.context_window,
     source: "console",
     source_revision: "manual",
-    rules: base
-      ? base.rules.map((item) => (item === rule ? standard : item))
-      : [standard],
+    rules:
+      rule && base
+        ? base.rules.map((item) => (item === rule ? standard : item))
+        : [...(base?.rules ?? []), standard],
   };
 }

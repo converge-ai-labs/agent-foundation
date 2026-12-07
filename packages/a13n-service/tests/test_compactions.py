@@ -5,9 +5,11 @@ import json
 
 import pytest
 from a13n_harness.compaction import CompactionInput, CompactionResult
+from a13n_harness.pricing import PricingCatalog
 from a13n_service.infra.db import lock, now, transaction
 from a13n_service.infra.outbox import OutboxRow
 from a13n_service.resources.agents.routes import router as agents_router
+from a13n_service.resources.models import pricing as model_pricing
 from a13n_service.resources.models.routes import router as models_router
 from a13n_service.resources.providers.routes import router as providers_router
 from a13n_service.runs import compactions
@@ -24,6 +26,7 @@ from pydantic_ai.models import ModelRequestParameters
 from sqlalchemy import select, update
 
 from .conftest import domain_http
+from .test_model_pricing import entry
 
 pytestmark = pytest.mark.anyio
 
@@ -191,8 +194,17 @@ async def test_generation_outlives_seal_and_cancelled_waiter_with_late_usage(
 
 
 @pytest.mark.parametrize("next_run", [False, True], ids=["same-run", "next-run"])
-async def test_real_runs_overlap_then_commit_compaction(skill_executing, scripted_model, runs_kit, next_run):
+async def test_real_runs_overlap_then_commit_compaction(
+    skill_executing, scripted_model, runs_kit, next_run, monkeypatch
+):
     service = skill_executing
+    revision = "r1"
+
+    def current_price():
+        rate = entry("openai", "scripted", revision=revision)
+        return PricingCatalog({rate.key: rate})
+
+    monkeypatch.setattr(model_pricing, "get_current_pricing_catalog", current_price)
     agent = await runs_kit.create_agent(
         service,
         scripted_model,
@@ -221,6 +233,7 @@ async def test_real_runs_overlap_then_commit_compaction(skill_executing, scripte
     assert operation is not None and operation.status == "running"
     operation_id = operation.input.basis.operation_id
     # Both HTTP requests reached the provider while the summary remains blocked.
+    revision = "r2"
     if next_run:
         foreground_gate.set()
         assert (await runs_kit.sealed(service, second["id"]))["status"] == "completed"
@@ -252,7 +265,9 @@ async def test_real_runs_overlap_then_commit_compaction(skill_executing, scripte
                 )
             )
         )
-        assert len(records) == 1
+        [summary] = records
+        assert summary.record["cost_source"] == "catalog"
+        assert summary.price_snapshot["source_revision"] == "r1"
 
 
 @pytest.mark.parametrize(("disposition", "background"), [("applied", True), ("skipped", False)])

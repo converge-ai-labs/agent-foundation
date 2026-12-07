@@ -137,3 +137,55 @@ it("marks declared inputs and names a model its provider can't serve", async () 
   );
   expect(screen.queryByText("state.enabled")).toBeNull();
 });
+
+it("requests pricing status and preserves the indicators across filtered cursor pages", async () => {
+  const model = (key: string, enabled: boolean) => ({
+    key,
+    name: `Team ${key}`,
+    enabled,
+    provider_id: "mprov_one",
+    updated_at: "2026-10-01T00:00:00Z",
+    config: { model_name: key, characteristics: {} },
+  });
+  state.GET.mockImplementation(async (path: string, args) => ({
+    data:
+      path !== "/api/v1/models"
+        ? { items: [], next_cursor: null }
+        : args.params.query.cursor
+          ? {
+              items: [model("off", false), model("priced", true)],
+              next_cursor: null,
+              pricing_status_by_key: { off: "off", priced: "priced" },
+            }
+          : {
+              items: [model("missing", true)],
+              next_cursor: "page-two",
+              pricing_status_by_key: { missing: "missing" },
+            },
+    response: new Response(),
+  }));
+  setup("?q=Team");
+  const attention = await screen.findByText("No catalog rate");
+  const neutral = screen.getByText("Pricing off");
+  expect(
+    attention
+      .closest('[data-slot="status-pill"]')
+      ?.getAttribute("data-variant"),
+  ).toBe("warning");
+  expect(
+    neutral.closest('[data-slot="status-pill"]')?.getAttribute("data-variant"),
+  ).toBe("neutral");
+  expect(screen.getAllByText("No catalog rate")).toHaveLength(1);
+  expect(screen.getByText("state.disabled")).toBeTruthy();
+  expect(state.GET).toHaveBeenCalledWith(
+    "/api/v1/models",
+    expect.objectContaining({
+      params: {
+        query: expect.objectContaining({
+          include_pricing_status: true,
+          cursor: "page-two",
+        }),
+      },
+    }),
+  );
+});

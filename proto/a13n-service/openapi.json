@@ -4616,7 +4616,7 @@
         "type": "object"
       },
       "CatalogModel": {
-        "description": "A catalog model, with the characteristics and pricing a model created from it starts with.",
+        "description": "A directory model with starting characteristics and an optional reference rate.",
         "properties": {
           "characteristics": {
             "$ref": "#/components/schemas/HarnessModelCharacteristics-Output"
@@ -17710,6 +17710,9 @@
               }
             ]
           },
+          "pricing_mode": {
+            "$ref": "#/components/schemas/PricingMode"
+          },
           "provider_id": {
             "title": "Provider Id",
             "type": "string"
@@ -17740,6 +17743,7 @@
           "name",
           "description",
           "config",
+          "pricing_mode",
           "pricing",
           "catalog_ref",
           "enabled",
@@ -18017,6 +18021,13 @@
         "title": "ModelConfig",
         "type": "object"
       },
+      "ModelCostQuoteSource": {
+        "enum": [
+          "catalog",
+          "custom"
+        ],
+        "type": "string"
+      },
       "ModelCreate": {
         "additionalProperties": false,
         "properties": {
@@ -18071,6 +18082,10 @@
                 "type": "null"
               }
             ]
+          },
+          "pricing_mode": {
+            "$ref": "#/components/schemas/PricingMode",
+            "title": "Pricing Mode"
           },
           "provider_id": {
             "maxLength": 41,
@@ -18204,6 +18219,20 @@
               }
             ],
             "title": "Next Cursor"
+          },
+          "pricing_status_by_key": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/PricingStatus"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pricing Status By Key"
           }
         },
         "required": [
@@ -18323,6 +18352,41 @@
           "prices"
         ],
         "title": "ModelPriceRule",
+        "type": "object"
+      },
+      "ModelPricing": {
+        "description": "Current price policy projection. It does not participate in Model versioning.",
+        "properties": {
+          "effective_pricing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelPricingEntry-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelCostQuoteSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/PricingStatus"
+          }
+        },
+        "required": [
+          "status",
+          "effective_pricing",
+          "source"
+        ],
+        "title": "ModelPricing",
         "type": "object"
       },
       "ModelPricingEntry-Input": {
@@ -18645,6 +18709,10 @@
                 "type": "null"
               }
             ]
+          },
+          "pricing_mode": {
+            "$ref": "#/components/schemas/PricingMode",
+            "title": "Pricing Mode"
           }
         },
         "title": "ModelUpdate",
@@ -21808,6 +21876,22 @@
           "always",
           "start_date",
           "daily_time"
+        ],
+        "type": "string"
+      },
+      "PricingMode": {
+        "enum": [
+          "catalog",
+          "custom",
+          "none"
+        ],
+        "type": "string"
+      },
+      "PricingStatus": {
+        "enum": [
+          "priced",
+          "missing",
+          "off"
         ],
         "type": "string"
       },
@@ -53885,7 +53969,7 @@
     },
     "/api/v1/model-catalog": {
       "get": {
-        "description": "Read public model metadata and prices. Filter by provider and model to avoid a large full-catalog response.\n\nBoth filters match exactly and combine with AND; omitted filters leave that dimension unrestricted.\nNo match returns empty items with the catalog status. Refreshes always fetch the full catalog when due.\nCopy the selected item's characteristics, pricing and ref into model config, pricing and catalog_ref when saving.",
+        "description": "Read public model metadata and prices. Filter by provider and model to avoid a large full-catalog response.\n\nBoth filters match exactly and combine with AND; omitted filters leave that dimension unrestricted.\nNo match returns empty items with the catalog status. Refreshes always fetch the full catalog when due.\nSelect characteristics and catalog provenance here. Models follow their exact Harness pricing channel by default.",
         "operationId": "get_model_catalog",
         "parameters": [
           {
@@ -54822,6 +54906,107 @@
         ]
       }
     },
+    "/api/v1/model-providers/{provider_id}/catalog-pricing": {
+      "get": {
+        "description": "Preview the catalog price on the provider's exact channel for a proposed model.",
+        "operationId": "preview_model_catalog_pricing",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider_id",
+            "required": true,
+            "schema": {
+              "title": "Provider Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "model_name",
+            "required": true,
+            "schema": {
+              "maxLength": 256,
+              "minLength": 1,
+              "title": "Model Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "model_api",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 96,
+                  "pattern": "^[a-z][a-z0-9_]*(?:\\.[a-z][a-z0-9_]*)+$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Model Api"
+            }
+          },
+          {
+            "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 41,
+                  "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+              "title": "X-Workspace-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelPricing"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "loginSession": []
+          }
+        ],
+        "summary": "Preview Model Catalog Pricing",
+        "tags": [
+          "models"
+        ],
+        "x-a13n-mcp": true,
+        "x-a13n-platform": {
+          "effect": "read",
+          "group": "models"
+        }
+      }
+    },
     "/api/v1/model-providers/{provider_id}/models": {
       "get": {
         "operationId": "discover_model_provider_models",
@@ -54999,6 +55184,16 @@
                 }
               ],
               "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_pricing_status",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Pricing Status",
+              "type": "boolean"
             }
           },
           {
@@ -55385,6 +55580,78 @@
         "x-a13n-mcp": true,
         "x-a13n-platform": {
           "effect": "write",
+          "group": "models"
+        }
+      }
+    },
+    "/api/v1/models/{key}/pricing": {
+      "get": {
+        "description": "Read the current pricing policy and price entry for a configured model.",
+        "operationId": "get_model_pricing",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 41,
+                  "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+              "title": "X-Workspace-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelPricing"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "loginSession": []
+          }
+        ],
+        "summary": "Get Model Pricing",
+        "tags": [
+          "models"
+        ],
+        "x-a13n-mcp": true,
+        "x-a13n-platform": {
+          "effect": "read",
           "group": "models"
         }
       }

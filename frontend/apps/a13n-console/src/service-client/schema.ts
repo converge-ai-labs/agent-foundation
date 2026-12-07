@@ -3231,7 +3231,7 @@ export interface paths {
      *
      *     Both filters match exactly and combine with AND; omitted filters leave that dimension unrestricted.
      *     No match returns empty items with the catalog status. Refreshes always fetch the full catalog when due.
-     *     Copy the selected item's characteristics, pricing and ref into model config, pricing and catalog_ref when saving.
+     *     Select characteristics and catalog provenance here. Models follow their exact Harness pricing channel by default.
      */
     get: operations["get_model_catalog"];
     put?: never;
@@ -3334,6 +3334,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/model-providers/{provider_id}/catalog-pricing": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Preview Model Catalog Pricing
+     * @description Preview the catalog price on the provider's exact channel for a proposed model.
+     */
+    get: operations["preview_model_catalog_pricing"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/model-providers/{provider_id}/models": {
     parameters: {
       query?: never;
@@ -3421,6 +3441,26 @@ export interface paths {
     put?: never;
     /** Duplicate Model */
     post: operations["duplicate_model"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/models/{key}/pricing": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Model Pricing
+     * @description Read the current pricing policy and price entry for a configured model.
+     */
+    get: operations["get_model_pricing"];
+    put?: never;
+    post?: never;
     delete?: never;
     options?: never;
     head?: never;
@@ -7657,7 +7697,7 @@ export interface components {
     };
     /**
      * CatalogModel
-     * @description A catalog model, with the characteristics and pricing a model created from it starts with.
+     * @description A directory model with starting characteristics and an optional reference rate.
      */
     CatalogModel: {
       characteristics: components["schemas"]["HarnessModelCharacteristics-Output"];
@@ -12409,6 +12449,7 @@ export interface components {
       /** Organization Id */
       organization_id: string;
       pricing: components["schemas"]["ModelPricingEntry-Output"] | null;
+      pricing_mode: components["schemas"]["PricingMode"];
       /** Provider Id */
       provider_id: string;
       /**
@@ -12513,6 +12554,8 @@ export interface components {
       /** Top P */
       top_p?: number | null;
     };
+    /** @enum {string} */
+    ModelCostQuoteSource: "catalog" | "custom";
     /** ModelCreate */
     ModelCreate: {
       catalog_ref?: components["schemas"]["CatalogRef"] | null;
@@ -12532,6 +12575,8 @@ export interface components {
       /** Name */
       name: string;
       pricing?: components["schemas"]["ModelPricingEntry-Input"] | null;
+      /** Pricing Mode */
+      pricing_mode?: components["schemas"]["PricingMode"];
       /** Provider Id */
       provider_id: string;
     };
@@ -12567,6 +12612,10 @@ export interface components {
       items: components["schemas"]["Model"][];
       /** Next Cursor */
       next_cursor: string | null;
+      /** Pricing Status By Key */
+      pricing_status_by_key?: {
+        [key: string]: components["schemas"]["PricingStatus"];
+      } | null;
     };
     /**
      * ModelPriceRule
@@ -12597,6 +12646,16 @@ export interface components {
       rule_id: string;
       /** Service Tier */
       service_tier?: string | null;
+    };
+    /**
+     * ModelPricing
+     * @description Current price policy projection. It does not participate in Model versioning.
+     */
+    ModelPricing: {
+      effective_pricing:
+        components["schemas"]["ModelPricingEntry-Output"] | null;
+      source: components["schemas"]["ModelCostQuoteSource"] | null;
+      status: components["schemas"]["PricingStatus"];
     };
     /**
      * ModelPricingEntry
@@ -12687,6 +12746,8 @@ export interface components {
       /** Name */
       name?: string | null;
       pricing?: components["schemas"]["ModelPricingEntry-Input"] | null;
+      /** Pricing Mode */
+      pricing_mode?: components["schemas"]["PricingMode"];
     };
     /** ModelUsage */
     ModelUsage: {
@@ -13774,6 +13835,10 @@ export interface components {
     };
     /** @enum {string} */
     PricingConstraintKind: "always" | "start_date" | "daily_time";
+    /** @enum {string} */
+    PricingMode: "catalog" | "custom" | "none";
+    /** @enum {string} */
+    PricingStatus: "priced" | "missing" | "off";
     /** PrincipalSummary */
     PrincipalSummary: {
       /** Email */
@@ -25296,6 +25361,36 @@ export interface operations {
       default: components["responses"]["Error"];
     };
   };
+  preview_model_catalog_pricing: {
+    parameters: {
+      query: {
+        model_name: string;
+        model_api?: string | null;
+      };
+      header?: {
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        provider_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ModelPricing"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
   discover_model_provider_models: {
     parameters: {
       query?: never;
@@ -25355,6 +25450,7 @@ export interface operations {
       query?: {
         limit?: number;
         cursor?: string | null;
+        include_pricing_status?: boolean;
       };
       header?: {
         /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
@@ -25492,6 +25588,33 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["Model"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  get_model_pricing: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        key: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ModelPricing"];
         };
       };
       400: components["responses"]["Error"];

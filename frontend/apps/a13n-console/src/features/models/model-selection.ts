@@ -1,6 +1,6 @@
 import type { Schema } from "../../shared/api";
 import { characteristicsDefaults } from "./model-characteristics";
-import { priceTable, type PriceTable } from "./price-table";
+import type { PriceTable } from "./price-table";
 
 export type Draft = {
   name: string;
@@ -10,29 +10,15 @@ export type Draft = {
   catalog_ref: Schema["CatalogRef"] | null;
   model_api: string;
   characteristics: Schema["HarnessModelCharacteristics-Input"];
+  pricing_mode: Schema["PricingMode"] | null;
   pricing: PriceTable | null;
   enabled: boolean;
 };
 
 type CatalogChoice = Pick<
   Schema["CatalogModel"],
-  "ref" | "identity" | "name" | "model_api" | "pricing" | "characteristics"
+  "ref" | "name" | "model_api" | "characteristics"
 >;
-
-export function catalogPrice(
-  item: CatalogChoice,
-  catalog: readonly CatalogChoice[] = [],
-) {
-  return (
-    item.pricing ??
-    catalog.find(
-      (entry) =>
-        entry.identity === item.identity &&
-        `${entry.ref.provider}/${entry.ref.model}` === item.identity,
-    )?.pricing ??
-    null
-  );
-}
 
 export function selectCatalogModel(
   current: Draft,
@@ -43,7 +29,6 @@ export function selectCatalogModel(
     callingApi: string;
     defaultApi?: string | null;
     realtimeApis?: readonly string[] | null;
-    pricing: Schema["CatalogModel"]["pricing"];
   },
 ): Draft {
   return {
@@ -58,7 +43,6 @@ export function selectCatalogModel(
       : "openai.chat_completions",
     name: current.name && choice.nameEdited ? current.name : item.name,
     characteristics: characteristicsDefaults(item.characteristics),
-    pricing: priceTable(choice.pricing ?? null),
   };
 }
 
@@ -75,7 +59,6 @@ export function selectDiscoveredModel(
     model_api: callingApi,
     name: current.name && nameEdited ? current.name : item?.display_name || "",
     characteristics: characteristicsDefaults(item?.characteristics),
-    pricing: null,
   };
 }
 
@@ -89,6 +72,7 @@ export function resetModelProvider(
     model_name: "",
     model_api: preferredApi,
     characteristics: {},
+    pricing_mode: null,
     pricing: null,
   };
 }

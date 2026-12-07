@@ -10,18 +10,22 @@ from typing import Any
 
 import pytest
 from a13n_harness.image_formats import register_heif_opener
+from a13n_harness.pricing import PricingCatalog
 from a13n_service.distribution import OSS
 from a13n_service.infra.db import short_session
 from a13n_service.infra.errors import ServiceError
+from a13n_service.resources.models import pricing as model_pricing
 from a13n_service.runs.attachments import INLINE_TEXT_BYTES, Recipient
 from a13n_service.runs.checkpoints import StatePointer, load_state
-from a13n_service.runs.tables import RunRow
+from a13n_service.runs.tables import RunRow, UsageRecordRow
 from a13n_service.settings import LocalProvisioning, Provisioning, Settings
 from fastapi import FastAPI
 from fastapi.responses import Response
 from PIL import Image
+from sqlalchemy import select
 
 from .conftest import domain_http
+from .test_model_pricing import entry
 
 pytestmark = pytest.mark.anyio
 
@@ -610,7 +614,7 @@ async def test_optional_pdf_reader_controls_attachment_admission_without_environ
 
 @pytest.mark.parametrize("prepares_images", [False, True])
 async def test_extended_raster_reader_admission_matches_image_preparation(
-    service, scripted_model, runs_kit, prepares_images
+    service, scripted_model, runs_kit, prepares_images, monkeypatch
 ):
     await runs_kit.pause_sweeps(service)
     model = await _model(service, scripted_model, media_profile={"supports_image_input": False})
@@ -642,12 +646,39 @@ async def test_extended_raster_reader_admission_matches_image_preparation(
         assert started.json()["error"]["details"]["reason"] == "environment_required"
         return
     assert started.status_code == 201, started.text
-    scripted_model.say("A red swatch.")
+    revision = "r1"
+
+    def lookup():
+        prices = [entry("openai", model, revision=revision), entry("openai", reader, rate="15", revision=revision)]
+        return PricingCatalog({item.key: item for item in prices})
+
+    monkeypatch.setattr(model_pricing, "get_current_pricing_catalog", lookup)
+    gate = asyncio.Event()
+    scripted_model.say("A red swatch.", gate=gate)
     scripted_model.say("I read the description.")
-    await (await runs_kit.attempt(service))
-    assert (await runs_kit.get_run(service, started.json()["run"]["id"]))["status"] == "completed"
+    task = await runs_kit.attempt(service)
     auxiliary = await scripted_model.request()
+    revision = "r2"
+    gate.set()
+    await task
+    run_id = started.json()["run"]["id"]
+    assert (await runs_kit.get_run(service, run_id))["status"] == "completed"
     primary = await scripted_model.request()
+    async with short_session(service.runtime.storage) as session:
+        records = (
+            await session.scalars(
+                select(UsageRecordRow).where(
+                    UsageRecordRow.run_id == run_id,
+                    UsageRecordRow.record["kind"].astext == "model",
+                )
+            )
+        ).all()
+    assert len(records) == 2
+    assert {r.record["cost_source"] for r in records} == {"catalog"}
+    assert {(r.price_snapshot["model"], r.price_snapshot["source_revision"]) for r in records} == {
+        (model, "r1"),
+        (reader, "r1"),
+    }
     assert [auxiliary["model"], primary["model"]] == [reader, model]
     [image] = [part for part in _user_parts(auxiliary) if part["type"] == "image_url"]
     assert image["image_url"]["url"].startswith("data:image/jpeg;base64,")

@@ -18,6 +18,7 @@ from a13n_service.resources.models.schemas import (
     ModelCreate,
     ModelDuplicate,
     ModelPage,
+    ModelPricing,
     ModelUpdate,
 )
 from a13n_service.resources.requests import CurrentRuntime
@@ -37,9 +38,16 @@ async def create_model(
 
 @router.get("/models", response_model=ModelPage, openapi_extra=platform_operation("models", "read"))
 async def list_models(
-    workspace_id: WorkspaceId, actor: Actor, runtime: CurrentRuntime, limit: PageLimit = 50, cursor: str | None = None
+    workspace_id: WorkspaceId,
+    actor: Actor,
+    runtime: CurrentRuntime,
+    limit: PageLimit = 50,
+    cursor: str | None = None,
+    include_pricing_status: bool = False,
 ) -> ModelPage:
-    return await service.list_models(runtime.storage, actor, workspace_id, limit=limit, cursor=cursor)
+    return await service.list_models(
+        runtime.storage, actor, workspace_id, limit=limit, cursor=cursor, include_pricing_status=include_pricing_status
+    )
 
 
 @router.get("/models/{key}", response_model=Model, openapi_extra=platform_operation("models", "read"))
@@ -47,6 +55,31 @@ async def get_model(
     response: Response, workspace_id: WorkspaceId, key: str, actor: Actor, runtime: CurrentRuntime
 ) -> Model:
     return key_tagged(response, await service.get_model(runtime.storage, actor, workspace_id, key))
+
+
+@router.get("/models/{key}/pricing", response_model=ModelPricing, openapi_extra=platform_operation("models", "read"))
+async def get_model_pricing(workspace_id: WorkspaceId, key: str, actor: Actor, runtime: CurrentRuntime) -> ModelPricing:
+    """Read the current pricing policy and price entry for a configured model."""
+    return await service.get_model_pricing(runtime.storage, actor, workspace_id, key)
+
+
+@router.get(
+    "/model-providers/{provider_id}/catalog-pricing",
+    response_model=ModelPricing,
+    openapi_extra=platform_operation("models", "read"),
+)
+async def preview_model_catalog_pricing(
+    workspace_id: WorkspaceId,
+    provider_id: str,
+    actor: Actor,
+    runtime: CurrentRuntime,
+    model_name: Annotated[str, Query(min_length=1, max_length=256)],
+    model_api: Annotated[str | None, Query(pattern=r"^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$", max_length=96)] = None,
+) -> ModelPricing:
+    """Preview the catalog price on the provider's exact channel for a proposed model."""
+    return await service.preview_model_catalog_pricing(
+        runtime.storage, actor, workspace_id, provider_id, model_name, model_api, registry=runtime.registry
+    )
 
 
 @router.post(
@@ -109,7 +142,7 @@ async def get_model_catalog(
 
     Both filters match exactly and combine with AND; omitted filters leave that dimension unrestricted.
     No match returns empty items with the catalog status. Refreshes always fetch the full catalog when due.
-    Copy the selected item's characteristics, pricing and ref into model config, pricing and catalog_ref when saving.
+    Select characteristics and catalog provenance here. Models follow their exact Harness pricing channel by default.
     """
     catalog: ModelsDevCatalog = request.app.state.model_catalog
     result = await catalog.read(provider=provider, model=model)

@@ -374,7 +374,7 @@ The response is a JSON array of `{slug, display_name, characteristics}` choices.
 
 ```
 models   (mdl_)
-  id  organization_id  workspace_id  provider_id  key  name  description  config  pricing NULL
+  id  organization_id  workspace_id  provider_id  key  name  description  config  pricing_mode  pricing NULL
   catalog_ref NULL  enabled  version  created_by_id  updated_by_id  created_at  updated_at
   UNIQUE (workspace_id, key)
 ```
@@ -382,15 +382,27 @@ models   (mdl_)
 A model is one upstream model served by one model provider of its workspace, addressed by its [key](#keys) (`/models/{key}`). The key defaults to `{provider type}-{config.model_name}`, lowercased, with every run of characters a key cannot hold replaced by `-` and cut to 128 characters, so `openai` serving `anthropic/Claude Opus 5.1` defaults to `openai-anthropic-claude-opus-5.1`. A create may choose another, such as a shorter alias, and must when the default is taken (`already_exists`).
 
 - `config` holds `model_name`, `model_api`, `characteristics` (context window, modalities and understanding capabilities) and `settings`, a native request-defaults object checked against the calling API's settings schema and Provider header authority. `settings` defaults to `{}`. Existing flat `max_tokens`, `temperature`, `top_p`, `extra_body` and `extra_headers` remain accepted and returned; `settings` replaces a same-named flat default whole, including explicit empty objects. `model_api` must be one of the provider type's calling APIs (`invalid_argument` on `config.model_api`).
-- `pricing`, when present, prices the model's own calls, whatever `pricing.provider` and `pricing.model` name: they only record where the prices came from, such as the catalog channel and model ID they were copied from.
-- Creation takes `config` and optional `pricing`; clients seed both from the [model catalog](08-providers.md#model-catalog) and submit them whole.
 - `catalog_ref` `{provider, model}` optionally records the catalog model a model started from: a channel ID (`^[a-z0-9][a-z0-9_-]{0,127}$`) and a model ID of 1 to 256 characters. It is provenance for clients, checked for shape only and never resolved, so it may name a model the catalog no longer lists. `PATCH` replaces it when present and removes it with `null`.
 - `description` is optional (default empty, maximum 2048 characters) and describes the tasks the Model suits. The [dynamic spawn tool](05-runs.md#child-runs) presents this guidance to the parent Agent. A model may be created disabled.
 - A model spends its provider's credential: creating one or changing its `config` needs `write` on the provider, and a disabled provider refuses new models (`disabled`).
-- `POST /models/{key}/duplicate` `{key, name?, description?}` uses the ordinary creation checks and requires a new workspace-unique key. The copy retains the provider, configuration, pricing, catalog provenance and enabled state.
+- `POST /models/{key}/duplicate` `{key, name?, description?}` uses the ordinary creation checks and requires a new workspace-unique key. The copy retains the provider, configuration, pricing mode and custom entry, catalog provenance and enabled state.
 - A model the caller cannot read is `not_found`. Using a model at execution needs it and its provider enabled and usable under the run's authority.
 
 Execution selects every model of an agent graph by its key, and every call keeps that selection: the agents' own requests and their compaction, the tool reviewer and media understanding alike. Each model call is therefore admitted as, attributed to and priced by the model that selected it, even when another model of the graph names the same upstream model or the provider answers under another model name; its usage record carries the model and a price snapshot ([07](07-facts-and-delivery.md#usage-records)) and keeps the reported names only as information. A call that names no model of the graph is refused, failing the run with `model_call_unknown`.
+
+### Model pricing policy
+
+| `pricing_mode` | Stored `pricing`         | Effective rate                                                                                     |
+| -------------- | ------------------------ | -------------------------------------------------------------------------------------------------- |
+| `catalog`      | Null                     | Exact [metered channel and upstream model ID](08-providers.md#runtime-pricing-catalog), if present |
+| `custom`       | A complete pricing entry | The stored entry's rules; its `provider` and `model` fields are provenance                         |
+| `none`         | Null                     | No cost estimate; usage is still counted                                                           |
+
+On create, omission of both fields selects the provider's default. For compatibility, a supplied `pricing` entry without a mode selects `custom`; `pricing: null` without a mode selects `none`. Explicit `custom` requires an entry. Explicit `catalog` and `none` reject a non-null entry.
+
+On patch, omission of both fields preserves the policy. A `pricing` entry or `null` without a mode selects `custom` or `none`, respectively. Explicit `custom` takes the supplied entry or retains an existing custom entry if `pricing` is omitted; explicit null is invalid. Explicit `catalog` or `none` clears stored pricing and rejects a supplied entry. `pricing_mode` cannot be null.
+
+The pricing read endpoints show the current effective entry, independent of the Model's version. Catalog changes leave saved Model fields and its strong ETag unchanged. Ordinary run attempts and background compaction capture one catalog snapshot at planning; later attempts can select newer prices. The source of the quote is `catalog` or `custom` according to the selected policy. Usage already recorded retains its dispatch-time price snapshot. Alpha native Realtime has its own accounting path.
 
 ### Image input policy
 

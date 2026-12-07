@@ -5110,5 +5110,20 @@
   "Automatically reopened": "Automatically reopened",
   "Newest recurrences": "Newest recurrences",
   "Older recurrences": "Older recurrences",
-  "Too many trace attributes": "Too many trace attributes"
+  "Too many trace attributes": "Too many trace attributes",
+  "Pricing mode": "Pricing mode",
+  "Catalog": "Catalog",
+  "Use the rates you set below for future runs.": "Use the rates you set below for future runs.",
+  "Track usage without estimating cost.": "Track usage without estimating cost.",
+  "Catalog rate for {{provider}} / {{model}}": "Catalog rate for {{provider}} / {{model}}",
+  "USD per million tokens": "USD per million tokens",
+  "Checking catalog pricing…": "Checking catalog pricing…",
+  "Catalog preview unavailable. You can still save this model.": "Catalog preview unavailable. You can still save this model.",
+  "No catalog rate for this provider and model.": "No catalog rate for this provider and model.",
+  "Enter a model ID to preview the catalog rate.": "Enter a model ID to preview the catalog rate.",
+  "The selected model has a reference rate in models.dev.": "The selected model has a reference rate in models.dev.",
+  "Copy to Custom": "Copy to Custom",
+  "Enter at least one custom rate.": "Enter at least one custom rate.",
+  "No catalog rate": "No catalog rate",
+  "Pricing off": "Pricing off"
 }

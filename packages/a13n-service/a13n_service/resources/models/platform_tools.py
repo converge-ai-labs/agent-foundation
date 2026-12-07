@@ -24,7 +24,9 @@ from a13n_service.resources.models.schemas import (
     ModelCreate,
     ModelDuplicate,
     ModelPage,
+    ModelPricing,
     ModelUpdate,
+    PricingMode,
 )
 from a13n_service.resources.runtime import Runtime
 
@@ -36,6 +38,7 @@ class ModelCreation(ModelConfig):
     key: Annotated[str | None, Field(pattern=r"^[a-z0-9][a-z0-9.-]{0,127}$")] = None
     name: Annotated[str, Field(min_length=1, max_length=128)]
     description: Annotated[str, Field(max_length=2048)] = ""
+    pricing_mode: PricingMode | MISSING = MISSING
     pricing: ModelPricingEntry | None = None
     catalog_ref: CatalogRef | None = None
     enabled: bool = True
@@ -44,6 +47,7 @@ class ModelCreation(ModelConfig):
 class ModelEdit(ModelConfigurationChanges):
     name: Annotated[str | MISSING, Field(min_length=1, max_length=128)] = MISSING
     description: Annotated[str | MISSING, Field(max_length=2048)] = MISSING
+    pricing_mode: PricingMode | MISSING = MISSING
     pricing: ModelPricingEntry | None = None
     catalog_ref: CatalogRef | None = None
     enabled: bool | MISSING = MISSING
@@ -58,7 +62,7 @@ async def duplicate_model(ctx: ToolContext, *, source_key: str, body: ModelDupli
 
 async def create_model(ctx: ToolContext, *, body: ModelCreation) -> Model:
     """Create a model with direct settings and complete typed advanced configuration."""
-    metadata = {key: getattr(body, key) for key in ModelCreate.model_fields if key != "config"}
+    metadata = body.model_dump(include=set(ModelCreate.model_fields) - {"config"}, exclude_unset=True)
     config = ModelConfig.model_validate(body.model_dump(include=set(ModelConfig.model_fields)))
     return await service.create_model(
         ctx.runtime.storage,
@@ -69,14 +73,47 @@ async def create_model(ctx: ToolContext, *, body: ModelCreation) -> Model:
     )
 
 
-async def list_models(ctx: ToolContext, *, limit: PageLimit = 50, cursor: str | None = None) -> ModelPage:
+async def list_models(
+    ctx: ToolContext, *, limit: PageLimit = 50, cursor: str | None = None, include_pricing_status: bool = False
+) -> ModelPage:
     """List workspace model configurations with pagination; use the returned key when selecting an Agent model."""
-    return await service.list_models(ctx.runtime.storage, ctx.actor, ctx.workspace_id, limit=limit, cursor=cursor)
+    return await service.list_models(
+        ctx.runtime.storage,
+        ctx.actor,
+        ctx.workspace_id,
+        limit=limit,
+        cursor=cursor,
+        include_pricing_status=include_pricing_status,
+    )
 
 
 async def get_model(ctx: ToolContext, *, key: str) -> Model:
     """Read a configured model by key, including its settings, provider and version before editing."""
     return await service.get_model(ctx.runtime.storage, ctx.actor, ctx.workspace_id, key)
+
+
+async def get_model_pricing(ctx: ToolContext, *, key: str) -> ModelPricing:
+    """Read current pricing for a configured model by key."""
+    return await service.get_model_pricing(ctx.runtime.storage, ctx.actor, ctx.workspace_id, key)
+
+
+async def preview_model_catalog_pricing(
+    ctx: ToolContext,
+    *,
+    provider_id: ObjectId,
+    model_name: Annotated[str, Field(min_length=1, max_length=256)],
+    model_api: Annotated[str | None, Field(pattern=r"^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$", max_length=96)] = None,
+) -> ModelPricing:
+    """Preview the catalog price on the provider's exact channel for a proposed model."""
+    return await service.preview_model_catalog_pricing(
+        ctx.runtime.storage,
+        ctx.actor,
+        ctx.workspace_id,
+        provider_id,
+        model_name,
+        model_api,
+        registry=ctx.runtime.registry,
+    )
 
 
 async def update_model(ctx: ToolContext, *, key: str, expected_version: str, body: ModelEdit) -> Model:
@@ -129,7 +166,7 @@ async def get_model_catalog(
 
     Both filters match exactly and combine with AND; omitted filters leave that dimension unrestricted.
     No match returns empty items with the catalog status. Refreshes always fetch the full catalog when due.
-    Copy the selected item's characteristics, pricing and ref into model config, pricing and catalog_ref when saving.
+    Select characteristics and catalog provenance here. Models follow their exact Harness pricing channel by default.
     """
     request = ctx.request
     catalog: ModelsDevCatalog = request.app.state.model_catalog
@@ -162,6 +199,8 @@ TOOLS = (
     definition(create_model, group="models", effect="write"),
     definition(list_models, group="models", effect="read"),
     definition(get_model, group="models", effect="read"),
+    definition(get_model_pricing, group="models", effect="read"),
+    definition(preview_model_catalog_pricing, group="models", effect="read"),
     definition(update_model, group="models", effect="write"),
     definition(get_model_catalog, group="models", effect="read"),
     definition(get_media_defaults, group="models", effect="read"),

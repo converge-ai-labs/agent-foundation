@@ -43,6 +43,14 @@ import styles from "./models.module.css";
 
 const FILTER_KEYS = ["q", "provider_id", "status"];
 
+function PricingIndicator({ status }: { status?: Schema["PricingStatus"] }) {
+  const { t } = useTranslation();
+  if (status === "missing")
+    return <StatusPill variant="warning">{t("No catalog rate")}</StatusPill>;
+  if (status === "off") return <StatusPill>{t("Pricing off")}</StatusPill>;
+  return null;
+}
+
 export function ModelsPage() {
   const { t } = useTranslation(),
     { can, workspace } = useWorkspace(),
@@ -88,6 +96,7 @@ export function ModelsPage() {
         committedQuery || undefined,
         providerId || undefined,
         enabled,
+        true,
       ),
   });
   const providers = useQuery(workspaceProvidersQuery(client, workspace.id));
@@ -242,6 +251,11 @@ export function ModelsPage() {
                       />
                     }
                     description={item.key}
+                    badge={
+                      <PricingIndicator
+                        status={query.data.pricingStatus?.get(item.key)}
+                      />
+                    }
                   />
                 ),
               },

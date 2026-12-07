@@ -106,6 +106,7 @@ async def test_historical_database_reads_and_executable_mutations(service, scrip
 
 
 async def test_persisted_reviewer_override_is_readable_but_execution_is_classified(service, scripted_model, runs_kit):
+    from a13n_harness.pricing import PricingCatalog
     from a13n_service.resources.agents import service as agents
     from a13n_service.resources.agents import stored
     from a13n_service.runs import agent as execution
@@ -146,6 +147,7 @@ async def test_persisted_reviewer_override_is_readable_but_execution_is_classifi
                 authority=ExecutionAuthority.model_validate(row.authority),
                 override=options.overrides,
                 registry=service.runtime.registry,
+                catalog=PricingCatalog({}),
             )
         assert refused.value.code == "conflict"
         assert refused.value.details["reason"] == "configuration_unavailable"

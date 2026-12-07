@@ -5,6 +5,12 @@ description: Version-specific migration instructions, breaking contract cutovers
 
 Use this page when upgrading an existing Service deployment (fresh installations already start on the latest schema and contracts). Select the cutovers that apply to the source and target releases, follow the [backup and migration procedure](operations.md), and keep admission closed until data, workers and clients are compatible. Preserve unknown external-operation outcomes for reconciliation.
 
+## Model pricing cutover
+
+When upgrading to a build with Model pricing modes (database revision `b684f589e53b`), use a maintenance window. Close admission, drain active runs, and stop every old `all`, `control`, and `worker` process. Run the target build's migration once, then start only target-build replicas. Old writers cannot create Models on the new schema, and some pricing updates fail.
+
+Existing custom rates are preserved. Models without a saved rate now follow their provider's catalog by default where supported. Review the Models list, and select **None** where cost estimates should stay off. Historical costs are unchanged.
+
 ## Realtime rollout
 
 In split deployments, run the target build's migration job, roll **all** `worker` replicas, then roll the `control` replicas. Confirm that no old Worker can still claim Runs before bringing up new Control replicas. When upgrading from a build without realtime support, the migration job creates the realtime ticket and call tables. Later realtime transport and call-control updates use the same schema. See [the rollout procedure](operations.md#roll-out-realtime-in-split-deployments) for readiness and smoke checks.

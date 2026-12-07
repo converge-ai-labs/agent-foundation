@@ -28,7 +28,6 @@ function Editor() {
 it("edits decimal rates, retains zero, and clears unknown prices", async () => {
   render(<Editor />);
   const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: /Pricing/ }));
   await user.type(screen.getByLabelText("Tier 1: Input"), "0");
   expect(JSON.parse(screen.getByTestId("value").textContent!)).toMatchObject({
     tiers: [{ rates: { input_mtok: "0" } }],
@@ -44,7 +43,6 @@ it("edits decimal rates, retains zero, and clears unknown prices", async () => {
 it("adds and removes explicit threshold rows without inheriting prices", async () => {
   render(<Editor />);
   const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: /Pricing/ }));
   await user.type(screen.getByLabelText("Tier 1: Input"), "5");
   await user.click(screen.getByRole("button", { name: "Add price tier" }));
   await user.clear(screen.getByLabelText("Tier 2: above input tokens"));

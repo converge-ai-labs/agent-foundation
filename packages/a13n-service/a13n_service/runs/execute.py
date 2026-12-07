@@ -50,6 +50,7 @@ from a13n_harness.environment.models import EnvironmentInvocationError
 from a13n_harness.environment.providers import BoundEnvironment
 from a13n_harness.identity import AgentIdentityRef, AgentInstanceContext
 from a13n_harness.live import HarnessLiveStream, LiveWebRTC
+from a13n_harness.pricing import PricingCatalog
 from a13n_harness.providers.endpoint_policy import EndpointPolicyError
 from a13n_harness.recovery import normalize_interrupted_history
 from a13n_harness.state import encode_messages
@@ -97,6 +98,7 @@ from a13n_service.infra.telemetry import attempt_observation
 from a13n_service.providers.realtime import PROTOCOLS
 from a13n_service.resources.agents import stored
 from a13n_service.resources.assets.service import read_asset_content
+from a13n_service.resources.models.pricing import current_catalog
 from a13n_service.resources.models.service import resolve_model
 from a13n_service.resources.models.tables import ModelRow
 from a13n_service.runs import agent, checkpoints, claim, compactions, deferred, definitions, inbox, inputs, placement
@@ -201,6 +203,7 @@ class _Plan:
     principal: Principal
     authority: ExecutionAuthority
     agent: ResolvedAgent
+    pricing_catalog: PricingCatalog
     dynamic_models: tuple[DynamicModelChoice, ...]
     host: HostPlan
     root_run_id: str
@@ -393,6 +396,7 @@ async def _release(runtime: Runtime, lease: Lease, error: Exception) -> None:
 
 
 async def _plan(runtime: Runtime, lease: Lease) -> _Plan:
+    catalog = await current_catalog()
     async with short_session(runtime.storage) as session:
         run = await session.get(RunRow, lease.run_id)
         thread = await session.get(ThreadRow, lease.thread_id)
@@ -416,6 +420,7 @@ async def _plan(runtime: Runtime, lease: Lease) -> _Plan:
             authority=authority,
             override=options.overrides,
             registry=runtime.registry,
+            catalog=catalog,
         )
         host = await resolve_host(session, run, principal, scope, resolved, authority=authority)
         assigned = [Offered.of(entry) for entry in await inbox.assigned_entries(session, run.id)]
@@ -534,6 +539,7 @@ async def _plan(runtime: Runtime, lease: Lease) -> _Plan:
         principal=principal,
         authority=authority,
         agent=resolved,
+        pricing_catalog=catalog,
         dynamic_models=dynamic_models,
         host=host,
         root_run_id=root,
@@ -927,6 +933,7 @@ class _Attempt:
                 child_bindings=host.bindings,
                 operators=self._operator,
                 plugins=runtime.plugins,
+                pricing_catalog=self.plan.pricing_catalog,
                 app_activation=self.plan.app_activation,
                 apps=runtime.apps,
                 instrumentation=runtime.instrumentation,

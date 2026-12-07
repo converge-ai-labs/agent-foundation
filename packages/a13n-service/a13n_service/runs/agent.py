@@ -53,7 +53,7 @@ from a13n_harness.metering import ModelUsageBinding
 from a13n_harness.model_affinity import derive_model_affinity_id
 from a13n_harness.models.inference import RequestHeadersModel
 from a13n_harness.plugin_factories import HarnessPluginFactoryCatalog, HarnessPluginFactoryContext
-from a13n_harness.token_pricing import TokenPricingCapability
+from a13n_harness.pricing import PricingCatalog
 from a13n_harness.tools.client import ClientToolsCapability, ClientToolsSpec
 from a13n_harness.tools.permissions import ToolPermissionsCapability
 from a13n_harness.toolsets.file_media import (
@@ -89,6 +89,7 @@ from a13n_service.resources.models.service import (
     resolve_model,
 )
 from a13n_service.runs.definitions import Definition
+from a13n_service.runs.pricing import ModelPricingCapability
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.tool_discovery import native_discovery
 from a13n_service.tenancy.authorize import ExecutionAuthority, Principal, WorkspaceScope
@@ -147,6 +148,7 @@ async def resolve(
     authority: ExecutionAuthority,
     override: AgentOverride | None,
     registry: Registry,
+    catalog: PricingCatalog,
 ) -> ResolvedAgent:
     """The revision with the run's override applied, and every model and inline subagent it reaches.
 
@@ -158,7 +160,7 @@ async def resolve(
 
     async def model(key: str) -> ResolvedModel:
         if key not in models:
-            models[key] = await resolve_model(session, principal, scope, key, authority=authority)
+            models[key] = await resolve_model(session, principal, scope, key, authority=authority, catalog=catalog)
         return models[key]
 
     defaults = await workspace_media(session, scope.workspace_id)
@@ -295,6 +297,7 @@ def build(
     operators: Operators | None = None,
     plugins: HarnessPluginFactoryCatalog,
     instrumentation: HarnessInstrumentation | None,
+    pricing_catalog: PricingCatalog | None = None,
     compaction: CompactionOperator | None = None,
     subagent_controls: bool = False,
     app_activation: AppActivation | None = None,
@@ -317,9 +320,9 @@ def build(
         tool_sources,
     ).compose(agent, compaction=compaction, controls=subagent_controls)
     # Each call is priced by its selected model's own pricing; inline subagents inherit the root's policy.
-    prices = TokenPricingCapability({model.key: model.pricing for model in agent.models() if model.pricing is not None})
+    prices = ModelPricingCapability(agent.models())
     return HarnessBuilder(instrumentation=instrumentation, configured_plugins_enabled=False).build(
-        root.with_updates(capabilities=(*root.capabilities, prices))
+        root.with_updates(capabilities=(*root.capabilities, prices)), pricing_catalog=pricing_catalog
     )
 
 

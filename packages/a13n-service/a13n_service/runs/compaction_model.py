@@ -11,7 +11,6 @@ from a13n_harness.compaction import CompactionInput, CompactionOperation, Compac
 from a13n_harness.identity import AgentIdentityRef, AgentInstanceContext
 from a13n_harness.metering import MeteredModel, ModelUsageBinding
 from a13n_harness.model_calls import ModelCall
-from a13n_harness.token_pricing import TokenPricingCapability
 from a13n_harness.usage import RunUsageLedger, UsageSnapshot
 from a13n_logging import exception_details, get_logger
 from pydantic_ai.direct import model_request
@@ -28,6 +27,7 @@ from a13n_service.runs import compactions, request_budget
 from a13n_service.runs.admission import CallContext
 from a13n_service.runs.agent import _thread_model
 from a13n_service.runs.attempts import Lease, LeaseLost, authorize_execution
+from a13n_service.runs.pricing import ModelPricingCapability
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.tables import RunRow, ThreadRow
 from a13n_service.runs.usage import DeltaReporter, UsageBuffer, price_snapshot
@@ -183,7 +183,7 @@ class BackgroundCompaction:
         )
         binding = ModelUsageBinding(
             ledger,
-            TokenPricingCapability({selected.key: selected.pricing} if selected.pricing else {}),
+            ModelPricingCapability((selected,)),
             source="compaction",
             model_call_check=check,
         )

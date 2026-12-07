@@ -197,7 +197,7 @@
   "A configuration to check as creating a revision would, storing nothing.\n\n`agent_id` names the agent it would become a revision of, whose inline subagents may not lead back to it;\nomit it for a new agent.": "按创建修订版本相同的规则检查配置，不保存任何内容。\n\n`agent_id` 指定该配置将成为哪个 agent 的修订版本，内联子 agent 不得回到它；创建新 agent 时省略。",
   "Override credential presence for one declared configuration field value.": "按一个已声明配置字段的取值覆盖是否需要凭据。",
   "A browser flow to follow, or none when the grant obtained the credential directly.": "需要继续的浏览器流程；如果授权直接获得凭据则为空。",
-  "A catalog model, with the characteristics and pricing a model created from it starts with.": "目录模型，以及基于它创建模型时初始使用的特性和价格。",
+  "A directory model with starting characteristics and an optional reference rate.": "目录模型，含初始特性和可选的参考费率。",
   "A models.dev channel and the model ID it lists there.": "models.dev 渠道及其列出的模型 ID。",
   "What a child run mounts: no environment, the parent's, or a new one from `template_id`.": "子运行挂载的环境：无环境、父运行环境，或根据 `template_id` 新建的环境。",
   "Portable model guidance for one externally executed client tool.": "为一个外部执行的客户端工具提供可移植的模型指导。",
@@ -409,7 +409,7 @@
   "Get memory provider": "获取记忆 provider",
   "Update memory provider": "更新记忆 provider",
   "Test memory provider": "测试记忆 provider",
-  "Read public model metadata and prices. Filter by provider and model to avoid a large full-catalog response.\n\nBoth filters match exactly and combine with AND; omitted filters leave that dimension unrestricted.\nNo match returns empty items with the catalog status. Refreshes always fetch the full catalog when due.\nCopy the selected item's characteristics, pricing and ref into model config, pricing and catalog_ref when saving.": "读取公开模型资料和价格。按 provider 和 model 筛选，避免返回过大的完整目录。\n\n两个筛选条件均为精确匹配，同时提供时必须都满足；省略的条件不作限制。\n没有匹配项时返回空 items，并保留目录状态。到期刷新始终拉取完整目录。\n保存模型时，将所选条目的 characteristics、pricing 和 ref 分别填入模型的 config.characteristics、pricing 和 catalog_ref。",
+  "Read public model metadata and prices. Filter by provider and model to avoid a large full-catalog response.\n\nBoth filters match exactly and combine with AND; omitted filters leave that dimension unrestricted.\nNo match returns empty items with the catalog status. Refreshes always fetch the full catalog when due.\nSelect characteristics and catalog provenance here. Models follow their exact Harness pricing channel by default.": "读取公开模型资料和价格。按 provider 和 model 筛选，避免返回过大的完整目录。\n\n两个筛选条件均为精确匹配，同时提供时必须都满足；省略的条件不作限制。\n没有匹配项时返回空 items，并保留目录状态。到期刷新时会拉取完整目录。\n在此选择模型特性和目录来源。默认费率取自 Harness 中与模型精确匹配的定价渠道。",
   "Get Model Catalog": "获取模型目录",
   "List model providers": "列出模型 provider",
   "Create model provider": "创建模型 provider",
@@ -777,5 +777,11 @@
   "Replace the policy under If-Match and delegate execution within the editor's current workspace authority.": "通过 If-Match 替换策略，并在编辑者当前的工作区权限范围内委托执行。",
   "Run Finding Automation": "立即执行自动分析",
   "Summarize Runs": "汇总运行",
-  "Summarize started, ended non-Finding Runs by Agent revision in a seal-time window.": "按 Agent 修订版本汇总指定封存时段内实际启动并已结束的运行，排除 Finding Agent。"
+  "Summarize started, ended non-Finding Runs by Agent revision in a seal-time window.": "按 Agent 修订版本汇总指定封存时段内实际启动并已结束的运行，排除 Finding Agent。",
+  "Get Model Pricing": "查询模型定价",
+  "Read the current pricing policy and price entry for a configured model.": "查询已配置模型当前的定价策略和生效费率。",
+  "Preview Model Catalog Pricing": "预览模型目录定价",
+  "Preview the catalog price on the provider's exact channel for a proposed model.": "在提供商对应的目录渠道预览指定模型的费率。",
+  "Current price policy projection. It does not participate in Model versioning.": "当前定价策略的查询结果，独立于模型版本。",
+  "Pricing Status By Key": "按模型键索引的定价状态"
 }
