@@ -10,7 +10,8 @@ export function readPreference(key: string, fallback: string) {
 export function writePreference(key: string, value: string) {
   try {
     localStorage.setItem(preferenceStorageKey(key), value);
+    return true;
   } catch {
-    /* Browser preferences are optional. */
+    return false;
   }
 }

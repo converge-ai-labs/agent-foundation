@@ -20,6 +20,8 @@ General settings offers installation when the browser supplies an install prompt
 
 The installed window uses existing auth, navigation, and observation paths against the running Python server. An opted-in notification-only Service Worker (`/sw.js`, public static delivery with revalidation, containing no credentials, fetch interception, offline cache, or queued mutations) enables [closed-page Web Push](04-workbench-interaction.md#task-notifications). Browser installation and worker updates leave drafts, Run persistence, and open pages unchanged.
 
+The standalone owner workbench offers a [close-confirmation preference](04-workbench-interaction.md#app-window). The browser and operating system determine whether native Quit actions dispatch the page's unload check.
+
 ## Compatibility and Boundaries
 
 Authenticated server status reports the installed `a13n-harness-ui` version (displayed by the browser) independently of the API schema version.

@@ -104,6 +104,17 @@ export function GuestApp({ shareId }: { shareId: string }) {
   const [unavailable, setUnavailable] = useState(!key);
   const [queries] = useState(createQueries);
   const [drafts] = useState(() => new Map<string, ThreadDraft>());
+  useEffect(() => {
+    if (unavailable) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      if (
+        [...drafts.values()].some((draft) => draft.hasUnrecoverableInput(false))
+      )
+        event.preventDefault();
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [drafts, unavailable]);
   const unauthorized = useCallback(() => {
     setUnavailable(true);
     void queries.cancelQueries();

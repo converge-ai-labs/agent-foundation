@@ -130,14 +130,17 @@ export class NewDraftStore {
   private unsubscribe: (() => void) | undefined;
   private listeners = new Set<() => void>();
   private restored = false;
+  private archiveHandoff = 0;
   private coordinatorByDefault = false;
 
-  subscribe(listener: () => void) {
+  getArchiveHandoff = () => this.archiveHandoff;
+
+  subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
     };
-  }
+  };
 
   private notify() {
     for (const listener of this.listeners) listener();
@@ -173,6 +176,10 @@ export class NewDraftStore {
     return draft;
   }
 
+  isSavedLocally(composer: ThreadDraft) {
+    return this.current?.composer === composer && !this.error;
+  }
+
   private retain(value: Omit<NewDraft, "save">) {
     this.unsubscribe?.();
     const draft: NewDraft = { ...value, save: () => this.save(draft) };
@@ -201,7 +208,7 @@ export class NewDraftStore {
     }
   }
 
-  detachArchived(threadId: string) {
+  detachArchived(threadId: string, composers: Map<string, ThreadDraft>) {
     const old = this.current;
     if (!old || old.threadId !== threadId) return;
     const composer = new ThreadDraft();
@@ -229,7 +236,7 @@ export class NewDraftStore {
         message:
           "Review the archived chat's outcome before sending this input again.",
       };
-    this.retain({
+    const next = this.retain({
       threadId: `thread_${crypto.randomUUID().replaceAll("-", "")}`,
       defaults: { ...old.defaults },
       coordinatorThreadId: old.coordinatorThreadId,
@@ -237,7 +244,13 @@ export class NewDraftStore {
       created: false,
       attempted: false,
       composer,
-    }).save();
+    });
+    composers.delete(old.threadId);
+    composers.set(next.threadId, composer);
+    next.save();
+    this.archiveHandoff++;
+    this.notify();
+    return next;
   }
 
   private save(draft: NewDraft) {

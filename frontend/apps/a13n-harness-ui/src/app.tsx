@@ -6,7 +6,14 @@ import {
 import { AppearanceProvider } from "./appearance/react";
 import { LanguageProvider, LanguageChoice } from "./i18n/language";
 import { useTranslation } from "./i18n";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { BrowserRouter } from "react-router";
 import {
   AppPluginsProvider,
@@ -15,6 +22,8 @@ import {
 } from "./app-plugins/registry";
 import { GuestApp } from "./guest-app";
 import { DebugProvider } from "./shell/debug";
+import { getConfirmCloseInAppWindow } from "./shell/exit-confirmation";
+import { isStandalone, reloadDocument } from "./page-lifecycle";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Button, Logo } from "a13n-ui";
 import {
@@ -139,18 +148,33 @@ function OwnerApp() {
     return store;
   });
   const files = useRef(new Map<string, FileBuffer>());
+  const authenticated = useRef(false);
+  const reloadingForLogout = useRef(false);
+  useLayoutEffect(() => {
+    authenticated.current = status !== null;
+  }, [status]);
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
+      const current = newConversations.current?.composer;
+      const retained = new Set(composers.current.values());
+      if (current) retained.add(current);
       if (
         [...files.current.values()].some(
           (entry) => entry.dirty || entry.uncertain || entry.saving,
-        )
+        ) ||
+        [...retained].some((draft) =>
+          draft.hasUnrecoverableInput(newConversations.isSavedLocally(draft)),
+        ) ||
+        (authenticated.current &&
+          !reloadingForLogout.current &&
+          isStandalone() &&
+          getConfirmCloseInAppWindow())
       )
         event.preventDefault();
     };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, []);
+  }, [newConversations]);
   const [queries] = useState(createQueries);
   const transportRef = useRef<ReturnType<typeof createTransport> | null>(null);
   const unauthorized = useCallback(() => {
@@ -254,7 +278,14 @@ function OwnerApp() {
       queries.clear();
       setStatus(null);
       setAttempt((value) => value + 1);
-      if (appModuleLoaded.current) window.location.reload();
+      if (appModuleLoaded.current) {
+        reloadingForLogout.current = true;
+        try {
+          reloadDocument();
+        } finally {
+          reloadingForLogout.current = false;
+        }
+      }
     } finally {
       // The browser can leave this page open after a canceled beforeunload prompt.
       revokingAppSession.current = false;

@@ -29,6 +29,11 @@ import {
 import { DraftContext } from "./drafts";
 import { readDocument, type ResourceKind } from "./documents";
 import { InstallSettings } from "../shell/install";
+import {
+  setConfirmCloseInAppWindow,
+  useConfirmCloseInAppWindow,
+  useStandalone,
+} from "../shell/exit-confirmation";
 import { UpdateNotices, type UpdateNoticeState } from "./update-notices";
 import { DevicesSection } from "./devices";
 import { RuntimePage } from "./envd";
@@ -83,8 +88,32 @@ function DebugModeSetting() {
   );
 }
 
+function AppWindowSettings() {
+  const { t } = useTranslation();
+  const confirmClose = useConfirmCloseInAppWindow();
+  return (
+    <SettingsSection title={t("App window")}>
+      <SettingsRow
+        label={t("Confirm before closing or reloading")}
+        controlId="confirm-close-app-window"
+        stackOnNarrow={false}
+        description={t(
+          "Ask for browser confirmation before closing or reloading this app window. The browser controls the dialog and may require prior interaction.",
+        )}
+      >
+        <Switch
+          id="confirm-close-app-window"
+          checked={confirmClose}
+          onCheckedChange={setConfirmCloseInAppWindow}
+        />
+      </SettingsRow>
+    </SettingsSection>
+  );
+}
+
 export function PreferencesPage() {
   const { t } = useTranslation();
+  const standalone = useStandalone();
   return (
     <>
       <PageHeader title={t("Preferences")} />
@@ -94,6 +123,7 @@ export function PreferencesPage() {
       <section id="appearance">
         <AppearanceSettings />
       </section>
+      {standalone && <AppWindowSettings />}
       <section id="notifications">
         <NotificationSettings embedded />
       </section>

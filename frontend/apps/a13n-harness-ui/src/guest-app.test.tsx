@@ -10,6 +10,7 @@ import {
   within,
 } from "@testing-library/react";
 import { focusManager } from "@tanstack/react-query";
+import { EditorView } from "@codemirror/view";
 import { BrowserApp } from "./app";
 import { Realtime } from "./transport/realtime";
 
@@ -229,6 +230,9 @@ afterEach(() => {
 it("opens a thread guest directly without owner queries or a draft socket", async () => {
   render(<BrowserApp />);
   await screen.findByRole("region", { name: "Message composer" });
+  const leave = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(leave);
+  expect(leave.defaultPrevented).toBe(false);
   expect(
     screen.getByText("View-only link - Following this chat live."),
   ).toBeTruthy();
@@ -289,6 +293,29 @@ it("mounts the shared composer for prompt guests without owner controls", async 
       ),
     ).toBe(true),
   );
+});
+
+it("protects a prompt guest's unsynchronized input without enabling the owner preference", async () => {
+  permission = "prompt";
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query === "(display-mode: standalone)",
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  const view = render(<BrowserApp />);
+  await screen.findByRole("textbox", { name: "Shared prompt" });
+  const clean = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(clean);
+  expect(clean.defaultPrevented).toBe(false);
+  const editor = EditorView.findFromDOM(
+    view.container.querySelector(".cm-editor")!,
+  )!;
+  act(() =>
+    editor.dispatch({ changes: { from: 0, insert: "Keep this guest input" } }),
+  );
+  const dirty = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(dirty);
+  expect(dirty.defaultPrevented).toBe(true);
 });
 
 it("keeps Project navigation inside the sharing basename", async () => {

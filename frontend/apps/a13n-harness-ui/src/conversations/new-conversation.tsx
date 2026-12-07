@@ -18,6 +18,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import { useTranslation } from "../i18n";
@@ -178,11 +179,15 @@ export function NewConversationPage(props: {
   const coordinatorOverride =
     mode === "true" ? true : mode === "false" ? false : undefined;
   const defaultMode = coordinatorOverride ?? props.coordinatorByDefault;
+  const archiveHandoff = useSyncExternalStore(
+    drafts.subscribe,
+    drafts.getArchiveHandoff,
+  );
   // A new navigation can leave a retired composer behind after a successful
   // Send whose saved-page read failed; ordinary rerenders must not replace it.
   const draft = useMemo(
     () => drafts.get(composers, defaultMode),
-    [drafts, composers, key, defaultMode],
+    [drafts, composers, key, defaultMode, archiveHandoff],
   );
   return (
     <NewConversation
