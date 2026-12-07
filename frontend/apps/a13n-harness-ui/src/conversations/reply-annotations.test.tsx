@@ -48,7 +48,8 @@ it("keeps comment dictation and its retry attached to the quote when working els
         new Promise((resolve) => {
           succeed = resolve;
         }),
-    );
+    )
+    .mockResolvedValueOnce({ data: { text: " after review" } });
   render(
     <TransportContext
       value={{ client: { POST: post } } as unknown as Transport}
@@ -71,6 +72,11 @@ it("keeps comment dictation and its retry attached to the quote when working els
   window.getSelection()!.addRange(range);
   fireEvent(document, new Event("selectionchange"));
   await user.click(await screen.findByRole("button", { name: "Add to chat" }));
+  const field = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "Annotation comment",
+  });
+  await user.type(field, "Looks wrong today.");
+  field.setSelectionRange(6, 11);
   await user.click(screen.getByRole("button", { name: "Voice input" }));
   const other = screen.getByRole("textbox", { name: "Other work" });
   await user.type(other, "a");
@@ -80,11 +86,12 @@ it("keeps comment dictation and its retry attached to the quote when working els
   expect(screen.getByRole("alert").textContent).toBe("Transcription failed.");
   await user.click(screen.getByRole("button", { name: "Retry" }));
   await user.type(other, "c");
-  await act(() => succeed({ data: { text: "Looks good." } }));
+  field.setSelectionRange(0, 0);
+  await act(() => succeed({ data: { text: "good" } }));
   await waitFor(() =>
     expect(
       screen.getByRole("textbox", { name: "Annotation comment" }),
-    ).toHaveProperty("value", "Looks good."),
+    ).toHaveProperty("value", "Looks good today."),
   );
   await act(
     () => new Promise<void>((done) => requestAnimationFrame(() => done())),
@@ -92,9 +99,22 @@ it("keeps comment dictation and its retry attached to the quote when working els
   expect(document.activeElement).toBe(other);
   expect(other).toHaveProperty("value", "abc");
   expect(recordAudio).toHaveBeenCalledTimes(1);
+  expect(field.selectionStart).toBe(10);
+  expect(field.selectionEnd).toBe(10);
+
+  await user.click(screen.getByRole("button", { name: "Voice input" }));
+  await user.click(
+    await screen.findByRole("button", { name: "Stop recording" }),
+  );
+  await waitFor(() =>
+    expect(field.value).toBe("Looks good after review today."),
+  );
+  await waitFor(() => expect(document.activeElement).toBe(field));
+  expect(field.selectionStart).toBe(23);
+  expect(field.selectionEnd).toBe(23);
   await user.click(screen.getByRole("button", { name: "Add annotation" }));
   expect(draft.annotations).toMatchObject([
-    { text: "Review this change", comment: "Looks good." },
+    { text: "Review this change", comment: "Looks good after review today." },
   ]);
 });
 

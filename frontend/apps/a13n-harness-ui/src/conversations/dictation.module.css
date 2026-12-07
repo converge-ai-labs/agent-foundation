@@ -6,6 +6,9 @@
   min-width: 0;
   color: var(--a13n-text);
 }
+.bar:focus {
+  outline: none;
+}
 .wave {
   position: relative;
   flex: 1;
