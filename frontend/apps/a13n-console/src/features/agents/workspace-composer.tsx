@@ -1,4 +1,4 @@
-import { Button } from "a13n-ui";
+import { Button, cn, Tooltip, TooltipPopup, TooltipTrigger } from "a13n-ui";
 import { SparkleIcon } from "@phosphor-icons/react";
 import {
   lazy,
@@ -22,35 +22,50 @@ import styles from "./workspace-composer.module.css";
 const Panel = lazy(() => import("./workspace-composer-panel"));
 
 export function ComposerShortcut({
+  className,
   compact,
   onClick,
 }: {
+  className?: string;
   compact?: boolean;
   onClick?: () => void;
 }) {
   const panel = useContext(ComposerPanelContext);
   const { t } = useTranslation();
   if (!panel?.available) return null;
-  return (
+  const label = t("Ask Composer");
+  const button = (
     <Button
       type="button"
       variant="ghost"
-      size={compact ? "icon-sm" : "sm"}
-      className={styles.shortcut}
+      size={compact ? "icon-sm" : "default"}
+      tooltip={false}
+      className={cn(styles.shortcut, className)}
       data-open={panel.open}
-      data-compact={compact}
-      aria-label={t("Ask Composer")}
+      aria-label={compact ? label : undefined}
       aria-expanded={panel.open}
-      title={t("Ask Composer")}
       loading={panel.pending}
       onClick={() => {
         onClick?.();
         panel.show();
       }}
     >
-      <SparkleIcon weight="duotone" />
-      {!compact && t("Ask Composer")}
+      <SparkleIcon className="size-4" weight="duotone" aria-hidden="true" />
+      {!compact && <span className="min-w-0 truncate text-left">{label}</span>}
     </Button>
+  );
+  return compact ? (
+    <Tooltip
+      disabled={panel.pending}
+      onOpenChange={(_open, details) => {
+        if (details.reason === "escape-key") details.allowPropagation();
+      }}
+    >
+      <TooltipTrigger delay={120} render={button} />
+      <TooltipPopup side="right">{label}</TooltipPopup>
+    </Tooltip>
+  ) : (
+    button
   );
 }
 

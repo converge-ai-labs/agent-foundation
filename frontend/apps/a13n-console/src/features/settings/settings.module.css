@@ -20,16 +20,33 @@
   overflow-y: auto;
   background: var(--sidebar);
 }
-.back {
+.back,
+.composerShortcut,
+.outline nav a {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 32px;
+  min-height: 32px;
   padding: 0 8px;
   border-radius: var(--a13n-radius-row);
-  color: var(--a13n-secondary);
   font-size: var(--a13n-text-sm);
+}
+.back {
+  height: 32px;
+  color: var(--a13n-secondary);
   text-decoration: none;
+}
+.composerShortcut {
+  height: 32px;
+  justify-content: flex-start;
+  /* The transparent button border makes up the remaining pixel of the inset. */
+  padding-inline: 7px;
+  scale: none;
+}
+.composerShortcut > svg:first-child {
+  width: 14px;
+  height: 14px;
+  margin-inline: 0;
 }
 .back:hover {
   background: var(--a13n-hover);
@@ -64,16 +81,9 @@
   color: var(--a13n-secondary);
 }
 .outline nav a {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  min-height: 32px;
-  padding: 0 8px;
-  border-radius: var(--a13n-radius-row);
   line-height: 18px;
   color: var(--a13n-secondary);
   text-decoration: none;
-  font-size: var(--a13n-text-sm);
 }
 .outline nav a svg {
   flex-shrink: 0;

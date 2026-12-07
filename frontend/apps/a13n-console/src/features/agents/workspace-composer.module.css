@@ -26,20 +26,19 @@
 .panel[hidden] {
   display: none;
 }
-.shortcut {
-  justify-content: flex-start;
-  width: 100%;
-  color: var(--a13n-text);
-}
-.shortcut svg,
+.shortcut > svg:first-child,
 .mark {
   color: var(--a13n-signal);
 }
 .shortcut[data-open="true"] {
   background: var(--a13n-selected);
 }
-.shortcut[data-compact="true"] {
-  justify-content: center;
+.shortcut[data-loading] > :not([data-slot="button-loading-indicator"]) {
+  opacity: 0;
+}
+.shortcut > [data-slot="button-loading-indicator"] {
+  inset: 0;
+  margin: auto;
 }
 .header {
   display: flex;
