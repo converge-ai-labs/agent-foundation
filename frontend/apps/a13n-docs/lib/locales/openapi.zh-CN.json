@@ -513,6 +513,7 @@
   "Get Thread": "获取线程",
   "Update Thread": "更新线程",
   "Archive Thread": "归档线程",
+  "Access Mounted Files": "访问挂载环境中的文件",
   "List Environment Mounts": "列出环境挂载",
   "Add Environment Mount": "添加环境挂载",
   "Remove Environment Mount": "移除环境挂载",

@@ -370,3 +370,11 @@ kind load docker-image a13n-sandbox:local --name my-cluster
 <span id="create-a-docker-desktop"></span> <span id="automatic-vercel-desktops"></span> <span id="enable-observation-and-interaction"></span> <span id="computer-coordinate-mode"></span> <span id="desktop-access-prerequisites"></span> <span id="get-and-return-desktop-control"></span> <span id="upgrade-desktop-control"></span> <span id="automatic-sprites-desktops"></span>
 
 - [使用桌面环境](computer-use.md)
+
+### 读写线程挂载目录中的文件
+
+拥有工作区运行权限的客户端可以调用 `POST /api/v1/threads/{thread_id}/environments/{mount_name}/files`。每次请求都需提供预期的 `environment_id`，文件路径相对于挂载的工作目录。例如，发送 `{"action":"list","environment_id":"env_example","path":""}` 可浏览根目录。结果按页列出普通文件和目录，并返回获取下一页所需的偏移量。
+
+将返回的 `binding` 与项目一起保存，并在后续请求中携带。使用 `read` 获取文件内容、设备上的绝对路径和 SHA-256 版本值。仅需路径时使用 `locate`。读取文本时可使用 UTF-8，读取二进制资源时可使用 base64。替换 UTF-8 文件时，通过 `write` 提交 `binding`、读取时的版本值和新内容。版本已过期时返回 HTTP 412。单个文件最大为 16 MiB。Service 会依次处理通过此接口写入同一环境、同一绝对路径的请求。在版本检查与 Envd 原子替换文件之间，外部工具仍可能修改文件。
+
+每次请求都会打开一个短期 Envd 会话，文件访问范围限于挂载目录，并禁用命令执行。目标环境须已就绪，通过 HTTP 或反向 WebSocket 连接 Envd，并具备挂载所需的文件权限。此接口不支持仅提供原生执行的环境，也不支持采用 VM 隔离等自定义会话策略的挂载。调用接口不会启动实例或模型运行。
