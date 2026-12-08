@@ -822,6 +822,69 @@ async def test_live_reports_usage_while_active_without_double_counting_or_baseli
     assert all(snapshot.records == tuple(records) for snapshot in reporter.snapshots)
 
 
+async def test_live_prices_only_new_or_revised_response_usage() -> None:
+    class CountingCostCapability(_FixedCostCapability):
+        def __init__(self) -> None:
+            self.quotes: list[tuple[int, str | None]] = []
+
+        def quote(self, value: ModelCostInput) -> ModelCostQuote:
+            units = value.usage.details["zz_billable_units"]
+            self.quotes.append((units, value.service_tier))
+            rate = 2 if value.service_tier == "priority" else 1
+            return ModelCostQuote(cost_usd=Decimal(units * rate), source="custom", pricing_revision=self.revision)
+
+    pricing = CountingCostCapability()
+    executable = HarnessBuilder().build(AgentDefinition(output_type=str, agent=AgentSpec(), capabilities=(pricing,)))
+    model = _Model()
+    details = {**{f"detail_{index:02}": 1 for index in range(64)}, "zz_billable_units": 1}
+    async with asyncio.timeout(5), executable.live(model=model) as live:
+        await model.connection.events.put(OutputTranscript("Answer", is_final=True))
+        await model.connection.events.put(SessionUsage(RequestUsage(input_tokens=3, details=details)))
+        await model.connection.events.put(ResponseDone())
+        async for event in live:
+            if not isinstance(event, HarnessEvent) or not isinstance(event.event, RealtimeTurnCompleteEvent):
+                continue
+            assert live._session is not None
+            response = next(message for message in live._session.new_messages() if isinstance(message, ModelResponse))
+            (first,) = live.context.usage_records
+            assert isinstance(first, ModelUsageRecord)
+            assert first.request_usage.cost == Decimal(1)
+            assert "zz_billable_units" not in first.request_usage.details
+            exported = UsageSnapshot.from_state(await live.export_state())
+            assert exported is not None and exported.records == (first,)
+            assert UsageSnapshot.from_state(await live.export_state()) == exported
+            assert pricing.quotes == [(1, None)]
+
+            # Refine the native response in place, including usage outside the bounded record.
+            response.usage.details["zz_billable_units"] = 2
+            revised = UsageSnapshot.from_state(await live.export_state())
+            assert revised is not None
+            (second,) = revised.records
+            assert isinstance(second, ModelUsageRecord)
+            assert (second.record_id, second.call_id, second.response_ordinal) == (
+                first.record_id,
+                first.call_id,
+                first.response_ordinal,
+            )
+            assert second.request_usage.cost == Decimal(2)
+            assert UsageSnapshot.from_state(await live.export_state()) == revised
+            assert live.usage.requests == 1
+            assert pricing.quotes == [(1, None), (2, None)]
+            assert response.usage.cost is None
+
+            # Close captures a pricing-only revision even without an intervening export.
+            response.provider_details = {**(response.provider_details or {}), "service_tier": "priority"}
+            await live.close()
+    assert model.closed and live.result is not None
+    (final,) = live.result.usage_records
+    assert isinstance(final, ModelUsageRecord)
+    assert final.record_id == second.record_id and final.response_ordinal == second.response_ordinal
+    assert final.request_usage.cost == Decimal(4)
+    terminal = UsageSnapshot.from_state(await live.export_state())
+    assert terminal is not None and terminal.records == (final,)
+    assert pricing.quotes == [(1, None), (2, None), (2, "priority")]
+
+
 async def test_live_session_only_usage_is_exposed_without_fabricating_response_records() -> None:
     executable = HarnessBuilder().build(AgentDefinition(output_type=str, agent=AgentSpec()))
     model = _Model()

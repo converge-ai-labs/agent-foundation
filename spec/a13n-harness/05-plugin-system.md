@@ -428,7 +428,7 @@ Plugins do not intercept, rewrite, suppress, or manufacture native stream events
 
 Already emitted events cannot be retracted. The [event contract](12-events-observability-and-usage.md) owns canonical production, validation, child forwarding and producer observation. Presentation changes belong in the Host's replay-stable Stream Protocol processor before the common live/persisted display fold, not in execution middleware.
 
-At every returned result boundary the Harness validates output typing, message suffix, state schema, run correlation and result combinations. Native Pydantic `AbstractCapability.wrap_run` remains its separate upstream API.
+The Harness validates output typing, message suffix, state schema, run correlation and result combinations on first acceptance and for each replacement candidate. Passing through the same accepted `HarnessRunResult` instance preserves that validation; its public views are detached, and plugins use `replace()` or return a new candidate to change the outcome. Result subclasses are normalized and validated through their public views. Native Pydantic `AbstractCapability.wrap_run` remains its separate upstream API.
 
 ## Post-run hooks and forked inference
 
@@ -456,7 +456,7 @@ A plugin can inspect the actual semantic input and use trusted collaborators or 
 
 ## Result and Cleanup Placement
 
-The inner path returns one result candidate. Each returned result boundary validates a candidate before an outer plugin can observe it, so a later outer failure retains the nearest valid inner outcome. A replacement that never returns, including when its wrapper's `finally` raises, does not supersede that outcome.
+The inner path returns one accepted result candidate. Each wrapper passes through that candidate or returns a replacement for validation before an outer plugin observes it. A later outer failure retains the nearest accepted outcome. A replacement that never returns, including when its wrapper's `finally` raises, does not supersede that outcome.
 
 On normal completion, async wrappers unwind inner-to-outer, including their `finally` blocks. The Harness then drains accepted events through the terminal Environment fence and closes remaining run resources before publishing `HarnessRunResultEvent`. Plugin and native cleanup occurs in the task that entered the async scopes. External cancellation remains pending across cleanup even if cleanup code suppresses an injected `CancelledError`.
 

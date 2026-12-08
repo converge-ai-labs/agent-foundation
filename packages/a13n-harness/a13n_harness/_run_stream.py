@@ -1370,6 +1370,8 @@ class HarnessRunStream[OutputT](AsyncIterator[HarnessStreamEvent[OutputT]]):
                 "Plugin wrap_run must return HarnessRunResult.",
                 code="plugin_result_invalid",
             )
+        if type(result) is HarnessRunResult and result is self._validated_outcome:
+            return result
         validated = self._validate_result_candidate(result)
         self._validated_outcome = validated
         return validated
