@@ -557,7 +557,7 @@ jobs:
 
       # A plain Python runtime supplies the test driver, not an Envd release.
       - name: Test filesystem Sandbox without bubblewrap or namespace privileges
-        if: matrix.runner == 'ubuntu-24.04' && matrix.envd-variant == 'slim'
+        if: matrix.linux && matrix.envd-variant == 'slim'
         shell: bash
         run: |
           set -o pipefail
