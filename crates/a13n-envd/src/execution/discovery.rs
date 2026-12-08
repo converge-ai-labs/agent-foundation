@@ -16,6 +16,9 @@ struct Request {
     identity: Option<Identity>,
     managed: bool,
     restricted: bool,
+    sandbox: super::boundary::Sandbox,
+    grant_sources: Vec<super::boundary::GrantSource>,
+    protected: Vec<std::path::PathBuf>,
     groups: Option<Vec<u32>>,
     path: String,
     offset: u64,
@@ -42,6 +45,9 @@ pub(crate) async fn list(config: &Config, params: DirectoryListParams) -> io::Re
         identity: config.execution,
         managed: config.managed,
         restricted: config.sandbox.restricted(),
+        sandbox: config.sandbox.clone(),
+        grant_sources: config.grant_sources.clone(),
+        protected: config.bootstrap_files.clone(),
         groups,
         path: params.path,
         offset: params.offset,
@@ -156,6 +162,9 @@ pub(crate) fn run() -> io::Result<()> {
 
 #[cfg(target_os = "linux")]
 fn enter(request: &Request) -> io::Result<()> {
+    if request.sandbox.filesystem() {
+        super::landlock::close_inherited_descriptors()?;
+    }
     let identity = request
         .identity
         .ok_or_else(|| io::Error::other("missing execution identity"))?;
@@ -163,6 +172,11 @@ fn enter(request: &Request) -> io::Result<()> {
         super::enter_restricted(identity, request.groups.as_deref())?;
     } else if request.managed {
         crate::execution::namespace::prepare_discovery()?;
+    }
+    if request.sandbox.filesystem() {
+        // Inspect broker-owned files in the native view while launcher authority
+        // is still available; the payload UID may not traverse their parents.
+        super::landlock::validate_protected(&request.protected)?;
     }
     let switched_from_root = unsafe { libc::geteuid() } == 0 && identity.uid != 0;
     super::enter(identity, &mut None)?;
@@ -174,5 +188,9 @@ fn enter(request: &Request) -> io::Result<()> {
     if request.restricted || switched_from_root {
         super::clear_payload_capabilities()?;
     }
-    super::disable_privilege_gain()
+    super::disable_privilege_gain()?;
+    if request.sandbox.filesystem() {
+        super::landlock::install(&request.sandbox, &request.grant_sources, None)?;
+    }
+    Ok(())
 }

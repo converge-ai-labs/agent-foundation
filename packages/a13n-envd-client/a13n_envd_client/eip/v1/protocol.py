@@ -11,7 +11,7 @@ EIP_PROTOCOL_VERSION: Final = "0.5"
 EIP_PROTOCOL_MAJOR: Final = 0
 EIP_PROTOCOL_MINOR: Final = 5
 EIP_PROTO_PACKAGE: Final = "a13n.agent_envd.eip.v1"
-EIP_DESCRIPTOR_SHA256: Final = "f5859f9dc7bbcdfe0d287f613563499bdad6e4ee60520eecb97ea75ae163a947"
+EIP_DESCRIPTOR_SHA256: Final = "806cdd5f7edc43f425081796df38198e8bb699c2b420cfb38d04d35c14f809bc"
 
 type JsonRpcId = StrictStr | Annotated[StrictInt, Field(ge=-(2**63), le=2**63 - 1)]
 

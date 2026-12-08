@@ -86,11 +86,17 @@ message RestrictedSandbox {
   optional bool full_disk_read = 3 [(eip_field).default_bool = false];
 }
 
+message FilesystemSandbox {
+  string mode = 1 [(eip_field).const_string = "filesystem"];
+  repeated SandboxGrant grants = 2;
+}
+
 message SandboxPolicy {
   option (eip_message).discriminated_union = true;
   oneof sandbox {
     DisabledSandbox disabled = 1;
     RestrictedSandbox restricted = 2;
+    FilesystemSandbox filesystem = 3;
   }
 }
 
@@ -144,6 +150,7 @@ enum ExecutionBackend {
   EXECUTION_BACKEND_WINDOWS_MXC = 5 [(eip_enum_value).json_name = "windows_mxc"];
   EXECUTION_BACKEND_BOXLITE = 6 [(eip_enum_value).json_name = "boxlite"];
   EXECUTION_BACKEND_MICROSANDBOX = 7 [(eip_enum_value).json_name = "microsandbox"];
+  EXECUTION_BACKEND_LINUX_LANDLOCK = 8 [(eip_enum_value).json_name = "linux_landlock"];
 }
 
 message ExecutionBoundary {
@@ -154,6 +161,7 @@ message ExecutionBoundary {
   ExecutionBackend backend = 5;
   string policy_digest = 6 [(eip_field).string_format = EIP_STRING_FORMAT_SHA256];
   optional VmIsolation vm = 7;
+  optional uint32 landlock_abi = 8 [(eip_field).minimum = 3];
 }
 
 message DeviceDescriptor {

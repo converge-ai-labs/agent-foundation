@@ -434,6 +434,11 @@ impl Config {
             crate::execution::windows::probe(file.egress)
                 .map_err(|error| ConfigError::new(error.to_string()))?;
         }
+        #[cfg(target_os = "linux")]
+        if file.sandbox.filesystem() {
+            crate::execution::landlock::validate_protected(&bootstrap_files)
+                .map_err(|error| ConfigError::new(error.to_string()))?;
+        }
         let grant_sources = file
             .sandbox
             .sources()
@@ -455,7 +460,7 @@ impl Config {
                 target_os = "macos",
                 target_os = "linux",
                 target_os = "windows"
-            )) || file.sandbox.restricted()
+            )) || file.sandbox.confined()
                 || file.egress != Egress::Inherit {})
         {
             return Err(ConfigError::new(

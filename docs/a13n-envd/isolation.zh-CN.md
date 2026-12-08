@@ -11,6 +11,7 @@ description: 深入理解 Envd 在 Linux、macOS、Windows 与微虚拟机下的
 先选择文件系统视图：
 
 - **禁用 Sandbox**：使用执行账号的原生权限。默认账号为启动者，包括 root；网络默认继承。
+- **文件权限 Sandbox**（`filesystem`，仅 Linux）：通过 Landlock 限制文件内容访问，无需 bubblewrap。元数据操作仍由账号权限决定。
 - **受限 Sandbox**：开放固定授权目录、最小只读系统视图，以及私有可写的 HOME/TMP/state。Windows 还可通过 `sandbox.full_disk_read: true` 启用广泛磁盘读取。
 
 再单独选择继承、拒绝或[受控出站网络](egress.md)，使用下方平台支持的组合。工作目录在该视图内提供默认路径，不会扩大授权或改变网络。各会话共享授权文件，因此彼此不信任的工作负载需要独立的外层部署。
@@ -48,6 +49,27 @@ description: 深入理解 Envd 在 Linux、macOS、Windows 与微虚拟机下的
 | macOS | 通过 `sandbox-exec` 使用 Seatbelt、规范路径规则和可继承的进程限制 | 支持 inherit 或 deny；不支持 controlled                                                                                                |
 
 在 macOS 上，worker 运行期间应保持授权路径稳定。Seatbelt 允许读取路径解析需要的父目录元数据和原生启动需要的根目录；未授权文件内容仍被拒绝。它既不提供 Linux 挂载/PID 命名空间，也不提供 `no_new_privs`，因此 `privilege_gain_blocked` 为 false。Linux 绑定已检查的目录句柄。
+
+### Linux 无需 bubblewrap 的文件权限模式
+
+外层容器或虚拟机已经提供隔离，只需要为每个会话限制目录权限时，可以使用 `sandbox.mode: filesystem`。将上面示例的 Sandbox 模式改为 `filesystem`、网络模式改为 `inherit` 即可。同一套 `grants[].path` 和 `grants[].access` 会约束文件接口、命令及其子进程。`disabled` 仍使用账号原有权限。
+
+目标环境必须支持 **Landlock ABI 3 或更高版本**，并允许创建和安装规则。Envd 在每个 worker 接收请求前实际检查这些操作。仅凭 Provider 名称、内核版本或 ABI 查询成功，不能判断可用。不支持时会拒绝创建会话，不会退回无限制执行。成功的会话报告 `boundary.backend: linux_landlock` 和 `boundary.landlock_abi`。
+
+`read_only` 保护文件内容，阻止文件截断和目录内的增删。**它不阻止 chmod、chown、时间戳或扩展属性修改，也不隐藏文件元数据**，包括未授权路径的元数据。这些操作仍遵循账号原有权限。需要更强的文件系统限制时，选择 restricted 模式。两种模式都不能替代外层部署对不可信租户的隔离。
+
+系统程序和库、部分系统配置文件、基础设备，以及私有可写的 HOME/TMPDIR/state 由系统单独授权。其他位置的工具链需要显式授权。文件权限模式不会创建独立的根文件系统；即使 `allow_sudo: true`，也会阻止提权。继承网络不需要 root、bubblewrap 或用户命名空间；禁止和受控网络仍需要[受管 Linux 环境](egress.md)。此模式不支持电脑操作，也不支持在 Envd 管理的 VM 内嵌套原生 Sandbox。
+
+Envd 配置、传输凭据和管理进程状态必须放在系统授权目录之外，受保护的启动文件不能有其他硬链接。Envd 会拒绝这些布局，因为 Landlock 无法从较大的运行目录授权中单独排除某个受保护文件。
+
+在目标 Linux 环境中验证源码构建：
+
+```bash
+cargo build -p a13n-envd --no-default-features --locked
+python3 crates/a13n-envd/tests/landlock_linux.py target/debug/a13n-envd
+```
+
+测试要求真实 Landlock 支持，检查文件接口、命令、子进程继承、只读文件截断、目录授权、启动拒绝、元数据行为和清理。以 root 运行时，也会检查非 root 启动者。
 
 ### 原生 Windows MXC
 
@@ -110,7 +132,8 @@ cargo test -p a13n-envd --test sandbox_macos -- --nocapture
 - **版本不匹配**：让原生守护进程和 Python 客户端的发布版本完全一致。EIP 线上协议版本是另一个标识。
 - **未知启动变量**：从子进程环境中移除仅供 Host 使用的 `A13N_ENVD_*` 设置，传入[配置](configuration.md)中列出的变量。
 - **没有命令方法**：启用 Full Control，或配置可信可执行文件根目录或 shell profile，再检查 `available_methods`。
-- **Sudo 失败**：先检查选定的 Sandbox。Linux 受限 Sandbox 阻止提权。禁用 Sandbox 时，`allow_sudo` 默认为 true，仍需要已安装的 sudo、预置账号和合适的 sudoers。外层 `no_new_privs` 或 `nosuid` 限制仍然生效。使用[原生身份设置](configuration.md#native-identity-and-sudo)选择账号；未设置 UID/GID 时，保留启动者身份，包括 root。禁止进一步提权不会降低 root 权限。
+- **filesystem 模式下，挂载自宿主机的 Envd 无法启动命令**：将 Envd 安装或复制到容器文件系统。Docker Desktop 的宿主机绑定挂载可能在 Landlock 下拒绝执行，即使已经为可执行文件添加授权规则。
+- **Sudo 失败**：先检查选定的 Sandbox。Linux 文件权限和受限 Sandbox 都会阻止提权。禁用 Sandbox 时，`allow_sudo` 默认为 true，仍需要已安装的 sudo、预置账号和合适的 sudoers。外层 `no_new_privs` 或 `nosuid` 限制仍然生效。使用[原生身份设置](configuration.md#native-identity-and-sudo)选择账号；未设置 UID/GID 时，保留启动者身份，包括 root。禁止进一步提权不会降低 root 权限。
 - **受控会话中的 root HTTPS 失败**：检查 sudo 是否移除了会话 CA 变量。按 sudoers 保留这些变量，或配置客户端信任库；参见[会话出站网络](egress.md)。
 - **工作目录无效**：通过目录发现选择已存在的设备路径。打开会话前即可使用目录发现。
 - **某个会话失败，其他会话正常**：保持共享设备运行，检查该会话的错误和原生执行证据。

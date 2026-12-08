@@ -354,21 +354,28 @@ def test_open_rejects_sandbox_mismatch_without_closing_sibling(mismatch: str):
     asyncio.run(scenario())
 
 
-def test_open_accepts_daemon_canonicalized_explicit_grants():
-    from a13n_envd_client.eip.v1 import RestrictedSandbox
+@pytest.mark.parametrize("mode", ["restricted", "filesystem"])
+def test_open_accepts_daemon_canonicalized_explicit_grants(mode):
+    from a13n_envd_client.eip.v1 import ExecutionBackend, FilesystemSandbox, RestrictedSandbox
 
     async def scenario():
         transport = FakeTransport()
         device = await initialized(transport)
-        requested = RestrictedSandbox.model_validate(
-            {"mode": "restricted", "full_disk_read": False, "grants": [{"path": "/alias", "access": "read_only"}]}
-        )
-        canonical = RestrictedSandbox.model_validate(
-            {"mode": "restricted", "full_disk_read": False, "grants": [{"path": "/actual", "access": "read_only"}]}
-        )
+        model = FilesystemSandbox if mode == "filesystem" else RestrictedSandbox
+        requested = model.model_validate({"mode": mode, "grants": [{"path": "/alias", "access": "read_only"}]})
+        canonical = model.model_validate({"mode": mode, "grants": [{"path": "/actual", "access": "read_only"}]})
         task = asyncio.create_task(device.open_session(configuration=SessionConfiguration(sandbox=requested)))
         request = await transport.request()
-        observed = descriptor().model_copy(update={"boundary": BOUNDARY.model_copy(update={"sandbox": canonical})})
+        boundary = BOUNDARY.model_copy(update={"sandbox": canonical})
+        if mode == "filesystem":
+            boundary = boundary.model_copy(
+                update={
+                    "backend": ExecutionBackend.LINUX_LANDLOCK,
+                    "landlock_abi": 3,
+                    "privilege_gain_blocked": True,
+                }
+            )
+        observed = descriptor().model_copy(update={"boundary": boundary})
         transport.reply(request, {"descriptor": observed.model_dump(mode="json")})
         probe = await transport.request()
         assert probe.method == "environment.readiness"
@@ -376,6 +383,32 @@ def test_open_accepts_daemon_canonicalized_explicit_grants():
         session = await task
         assert session.descriptor.boundary.sandbox == canonical
         await closed(session, transport)
+        await device.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("missing", ["landlock_abi", "backend", "privilege_gain_blocked"])
+def test_filesystem_session_requires_worker_enforcement_confirmation(missing):
+    from a13n_envd_client.eip.v1 import ExecutionBackend, FilesystemSandbox
+
+    async def scenario():
+        transport = FakeTransport()
+        device = await initialized(transport)
+        sandbox = FilesystemSandbox(mode="filesystem", grants=())
+        confirmed = {"backend": ExecutionBackend.LINUX_LANDLOCK, "landlock_abi": 6, "privilege_gain_blocked": True}
+        confirmed.pop(missing)
+        boundary = BOUNDARY.model_copy(update={"sandbox": sandbox, **confirmed})
+        task = asyncio.create_task(device.open_session(configuration=SessionConfiguration(sandbox=sandbox)))
+        opening = await transport.request()
+        observed = descriptor().model_copy(update={"boundary": boundary})
+        transport.reply(opening, {"descriptor": observed.model_dump(mode="json")})
+        close = await transport.request()
+        assert close.method == "session.close"
+        transport.reply(close, {"closed": True})
+        with pytest.raises(EIPProtocolError, match="enforcement"):
+            await task
+        assert not transport.closed
         await device.close()
 
     asyncio.run(scenario())

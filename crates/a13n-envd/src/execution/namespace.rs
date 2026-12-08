@@ -27,7 +27,11 @@ pub(crate) struct Mounts {
 /// Called only in the fresh, single-threaded unshare child, never from pre_exec.
 /// Helpers run from the frozen management runtime; payloads use the original
 /// writable system tree. Install the boundary before native NSS can load code.
-pub(crate) fn prepare(plan: &Mounts) -> io::Result<Option<network::Listeners>> {
+pub(crate) fn prepare(
+    plan: &Mounts,
+    sandbox: &super::boundary::Sandbox,
+    sources: &[super::boundary::GrantSource],
+) -> io::Result<Option<network::Listeners>> {
     if std::process::id() != 1 {
         return Err(io::Error::other("Session worker must own namespace PID 1"));
     }
@@ -57,6 +61,9 @@ pub(crate) fn prepare(plan: &Mounts) -> io::Result<Option<network::Listeners>> {
         None
     };
     enter_original_view()?;
+    if sandbox.filesystem() {
+        super::landlock::validate_protected(&plan.hide)?;
+    }
     // Pin workspace before masking /tmp. Do not impose nosuid on its native tree.
     let workspace = fs::File::open(&plan.workspace)?;
     let resolved_workspace = fs::canonicalize(&plan.workspace)?;
@@ -76,6 +83,21 @@ pub(crate) fn prepare(plan: &Mounts) -> io::Result<Option<network::Listeners>> {
         .network
         .then(|| fs::canonicalize("/etc/resolv.conf"))
         .transpose()?;
+    // Managed setup masks /tmp. Preserve every selected filesystem grant there,
+    // not just cwd, using the same checked objects Landlock will authorize later.
+    let mut temporary_grants = Vec::new();
+    if let super::boundary::Sandbox::Filesystem { grants } = sandbox {
+        if grants.len() != sources.len() {
+            return Err(io::Error::other("missing filesystem grant identities"));
+        }
+        for (grant, source) in grants.iter().zip(sources) {
+            if grant.path.starts_with("/tmp") {
+                let directory = super::boundary::open_grant(&grant.path)?;
+                source.check(&directory)?;
+                temporary_grants.push((grant.path.clone(), directory));
+            }
+        }
+    }
     for (private, mode) in [("/tmp", "mode=1777"), ("/run", "mode=755")] {
         mount(
             Some("tmpfs"),
@@ -88,6 +110,10 @@ pub(crate) fn prepare(plan: &Mounts) -> io::Result<Option<network::Listeners>> {
     if resolved_workspace.starts_with("/tmp") {
         fs::create_dir_all(&resolved_workspace)?;
         bind_fd(workspace.as_raw_fd(), &resolved_workspace)?;
+    }
+    for (path, directory) in temporary_grants {
+        fs::create_dir_all(&path)?;
+        bind_fd(directory.as_raw_fd(), &path)?;
     }
     fs::create_dir_all(RUNTIME)?;
     if let Some(bundle) = bundle {

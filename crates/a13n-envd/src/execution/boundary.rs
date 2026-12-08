@@ -9,6 +9,9 @@ use std::{
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Sandbox {
     Disabled {},
+    Filesystem {
+        grants: Vec<Grant>,
+    },
     Restricted {
         grants: Vec<Grant>,
         #[serde(default)]
@@ -86,7 +89,7 @@ impl GrantSource {
 impl Sandbox {
     pub(crate) fn sources(&self) -> io::Result<Vec<GrantSource>> {
         #[cfg(unix)]
-        if let Self::Restricted { grants, .. } = self {
+        if let Self::Restricted { grants, .. } | Self::Filesystem { grants } = self {
             return grants
                 .iter()
                 .map(|grant| Ok(GrantSource::from_metadata(&std::fs::metadata(&grant.path)?)))
@@ -110,9 +113,41 @@ impl Sandbox {
         matches!(self, Self::Restricted { .. })
     }
 
+    pub(crate) fn filesystem(&self) -> bool {
+        matches!(self, Self::Filesystem { .. })
+    }
+
+    pub(crate) fn confined(&self) -> bool {
+        !matches!(self, Self::Disabled {})
+    }
+
+    pub(crate) fn grants(&self) -> &[Grant] {
+        match self {
+            Self::Disabled {} => &[],
+            Self::Restricted { grants, .. } | Self::Filesystem { grants } => grants,
+        }
+    }
+
     /// Both policies have canonical, nonoverlapping paths. Requests can narrow
     /// deployment grants, but cannot turn a mandatory restriction into a default.
     pub(crate) fn permits(&self, requested: &Self) -> bool {
+        if let Self::Filesystem { grants } = self {
+            return requested.confined()
+                && !matches!(
+                    requested,
+                    Self::Restricted {
+                        full_disk_read: true,
+                        ..
+                    }
+                )
+                && requested.grants().iter().all(|grant| {
+                    grants.iter().any(|allowed| {
+                        path_contains(&allowed.path, &grant.path)
+                            && (allowed.access == Access::ReadWrite
+                                || grant.access == Access::ReadOnly)
+                    })
+                });
+        }
         let Self::Restricted {
             grants: ceiling,
             full_disk_read,
@@ -150,6 +185,12 @@ impl Sandbox {
         protected: &[PathBuf],
         mut resolve: impl FnMut(&Path) -> io::Result<PathBuf>,
     ) -> io::Result<()> {
+        if self.filesystem() && !cfg!(target_os = "linux") {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "filesystem Sandbox requires Linux Landlock",
+            ));
+        }
         if matches!(
             self,
             Self::Restricted {
@@ -160,7 +201,7 @@ impl Sandbox {
         {
             return Err(io::Error::other("full_disk_read requires Windows MXC"));
         }
-        let Self::Restricted { grants, .. } = self else {
+        let (Self::Restricted { grants, .. } | Self::Filesystem { grants }) = self else {
             return Ok(());
         };
         #[cfg(windows)]
@@ -315,28 +356,22 @@ pub(crate) fn descriptor(
         Sandbox::Disabled {} => eip::SandboxPolicy::Disabled(eip::DisabledSandbox {
             mode: "disabled".into(),
         }),
+        Sandbox::Filesystem { grants } => eip::SandboxPolicy::Filesystem(eip::FilesystemSandbox {
+            mode: "filesystem".into(),
+            grants: wire_grants(grants)?,
+        }),
         Sandbox::Restricted {
             grants,
             full_disk_read,
         } => eip::SandboxPolicy::Restricted(eip::RestrictedSandbox {
             mode: "restricted".into(),
             full_disk_read: *full_disk_read,
-            grants: grants
-                .iter()
-                .map(|grant| {
-                    Ok(eip::SandboxGrant {
-                        path: crate::device_path::from_native(&grant.path)
-                            .map_err(|_| io::Error::other("invalid grant path"))?,
-                        access: match grant.access {
-                            Access::ReadOnly => eip::GrantAccess::ReadOnly,
-                            Access::ReadWrite => eip::GrantAccess::ReadWrite,
-                        },
-                    })
-                })
-                .collect::<io::Result<_>>()?,
+            grants: wire_grants(grants)?,
         }),
     };
-    let backend = if config.sandbox.restricted() {
+    let backend = if config.sandbox.filesystem() {
+        eip::ExecutionBackend::LinuxLandlock
+    } else if config.sandbox.restricted() {
         if cfg!(target_os = "macos") {
             eip::ExecutionBackend::MacosSeatbelt
         } else if cfg!(windows) {
@@ -363,13 +398,30 @@ pub(crate) fn descriptor(
         // Seatbelt confines access across exec, but does not provide Linux's
         // no_new_privs credential guarantee. Report only the enforced property.
         privilege_gain_blocked: cfg!(target_os = "linux")
-            && (config.sandbox.restricted() || !config.allow_sudo),
+            && (config.sandbox.confined() || !config.allow_sudo),
         backend,
         policy_digest: String::new(),
         vm: None,
+        landlock_abi: None,
     };
     digest(&mut boundary)?;
     Ok(boundary)
+}
+
+fn wire_grants(grants: &[Grant]) -> io::Result<Vec<crate::eip::SandboxGrant>> {
+    grants
+        .iter()
+        .map(|grant| {
+            Ok(crate::eip::SandboxGrant {
+                path: crate::device_path::from_native(&grant.path)
+                    .map_err(|_| io::Error::other("invalid grant path"))?,
+                access: match grant.access {
+                    Access::ReadOnly => crate::eip::GrantAccess::ReadOnly,
+                    Access::ReadWrite => crate::eip::GrantAccess::ReadWrite,
+                },
+            })
+        })
+        .collect()
 }
 
 pub(crate) fn digest(boundary: &mut crate::eip::ExecutionBoundary) -> io::Result<()> {
@@ -394,6 +446,57 @@ pub(crate) fn managed(sandbox: &Sandbox, egress: Egress) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filesystem_ceiling_preserves_grants_and_cannot_weaken_restricted() {
+        let ceiling = Sandbox::Filesystem {
+            grants: vec![Grant {
+                path: "/work".into(),
+                access: Access::ReadOnly,
+            }],
+        };
+        let narrow = vec![Grant {
+            path: "/work/child".into(),
+            access: Access::ReadOnly,
+        }];
+        assert!(ceiling.permits(&Sandbox::Filesystem {
+            grants: narrow.clone()
+        }));
+        assert!(ceiling.permits(&Sandbox::Restricted {
+            grants: narrow.clone(),
+            full_disk_read: false
+        }));
+        for requested in [
+            Sandbox::Disabled {},
+            Sandbox::Filesystem {
+                grants: vec![Grant {
+                    path: "/work".into(),
+                    access: Access::ReadWrite,
+                }],
+            },
+            Sandbox::Filesystem {
+                grants: vec![Grant {
+                    path: "/other".into(),
+                    access: Access::ReadOnly,
+                }],
+            },
+            Sandbox::Restricted {
+                grants: narrow.clone(),
+                full_disk_read: true,
+            },
+        ] {
+            assert!(!ceiling.permits(&requested));
+        }
+        assert!(
+            !Sandbox::Restricted {
+                grants: narrow,
+                full_disk_read: false
+            }
+            .permits(&ceiling)
+        );
+        let mut filesystem = Sandbox::Filesystem { grants: vec![] };
+        assert_eq!(filesystem.validate(&[]).is_ok(), cfg!(target_os = "linux"));
+    }
 
     #[test]
     fn tagged_policy_requires_explicit_mode_and_rejects_unused_fields() {

@@ -286,7 +286,10 @@ impl Runtime {
         runtime: Option<crate::runtime::RuntimeState>,
         mut reservation: crate::daemon::execution::Reservation,
     ) -> io::Result<Self> {
-        if (input.is_some() || config.sandbox.restricted())
+        if config.sandbox.filesystem() && !config.managed {
+            super::landlock::validate_protected(&hide)?;
+        }
+        if (input.is_some() || config.sandbox.confined())
             && let Some(command) = &mut config.command
         {
             sanitize_environment(command);

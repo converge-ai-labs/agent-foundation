@@ -33,6 +33,7 @@ class Device:
         user=None,
         sandbox=None,
         monitoring=None,
+        bootstrap_directory=None,
     ):
         # This disposable test image provisions UID/GID 1000. The production
         # daemon no longer assumes any account when launched as root.
@@ -46,7 +47,7 @@ class Device:
             os.chown(self.workspace, identity.get("uid", 1000), identity.get("gid", 1000))
         (root / ".a13n").mkdir()
         (root / ".a13n" / ".env").write_text("BROKER_PRIVATE=must-not-be-readable")
-        config = root / "envd.json"
+        config = (bootstrap_directory or root) / "envd.json"
         config.write_text(
             json.dumps(
                 {

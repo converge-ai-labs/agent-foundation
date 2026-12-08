@@ -11,6 +11,7 @@ Choose the execution account, launch defaults and deployment authority before la
 Start by choosing the filesystem view:
 
 - **Disabled Sandbox** uses the execution account's native authority. By default, the account is the launcher's, including root, and networking is inherited.
+- **Filesystem Sandbox** (`filesystem`, Linux only) uses Landlock for file-content access, without bubblewrap. Metadata operations remain governed by the account.
 - **Restricted Sandbox** exposes fixed directory grants, a minimal read-only system view, and private writable HOME/TMP/state. Windows also offers broad disk reads through `sandbox.full_disk_read: true`.
 
 Choose inherited, denied, or [controlled egress](egress.md) separately, using a combination supported by the platform below. The working directory supplies defaults within that view; it does not widen grants or change networking. Sessions share granted files, so mutually untrusted workloads need separate outer deployments.
@@ -48,6 +49,27 @@ Use existing absolute directories for grants and keep them nonoverlapping. A new
 | macOS    | Seatbelt via `sandbox-exec`, canonical path rules and inherited process restrictions         | inherit or deny; controlled is unsupported                                                                                                                                    |
 
 On macOS, keep grant paths stable while workers run. Seatbelt permits parent metadata needed for path resolution and root-directory reads needed for native startup; ungranted file contents remain denied. It provides neither Linux mount/PID namespaces nor `no_new_privs`, so `privilege_gain_blocked` is false. Linux binds checked directory handles.
+
+### Linux filesystem mode without bubblewrap
+
+Use `sandbox.mode: filesystem` when the outer container or VM already supplies isolation and you need per-Session directory restrictions. For the example above, change the Sandbox mode to `filesystem` and the network mode to `inherit`. The same `grants[].path` and `grants[].access` then apply to both file APIs and commands, including their child processes. `disabled` continues to use native account permissions.
+
+The target must support **Landlock ABI 3 or newer** and allow ruleset creation and installation. Envd checks these operations in each worker before accepting requests. Provider name, kernel version and a successful ABI query alone are insufficient. Unsupported targets reject Session creation; they do not run unrestricted. A successful Session reports `boundary.backend: linux_landlock` and `boundary.landlock_abi`.
+
+`read_only` protects file contents, truncation and directory additions/removals. **It does not prevent chmod, chown, timestamp or xattr changes, or hide file metadata**, including outside the grants. These operations still follow the account's permissions. Choose restricted mode when you need its stronger filesystem boundary. Neither mode replaces the outer deployment's isolation between hostile tenants.
+
+System binaries/libraries, selected system configuration files, basic devices and private writable HOME/TMPDIR/state are supplied separately. Other toolchain locations need explicit grants. The filesystem mode does not create a private root filesystem. It blocks privilege gain even with `allow_sudo: true`. Inherited networking works without root, bubblewrap or user namespaces; denied/controlled networking still needs the [managed Linux facilities](egress.md). Computer use and nested native Sandbox inside an Envd-managed VM are unsupported.
+
+Keep Envd configuration, transport credentials and broker state outside the supplied system trees, and do not create hard links to protected bootstrap files. Envd rejects these layouts because Landlock cannot subtract a protected file from a broader runtime grant.
+
+Validate a source build on the target Linux host:
+
+```bash
+cargo build -p a13n-envd --no-default-features --locked
+python3 crates/a13n-envd/tests/landlock_linux.py target/debug/a13n-envd
+```
+
+The test requires actual Landlock support and checks file APIs, commands, child inheritance, read-only truncation, directory grants, startup rejection, metadata behavior and cleanup. It also checks a non-root launcher when run as root.
 
 ### Native Windows MXC
 
@@ -110,7 +132,8 @@ Start with the failing Session's typed error, then check the relevant setting:
 - **Release mismatch**: match the native daemon and Python client release exactly. EIP's wire version is a separate identifier.
 - **Unknown bootstrap variable**: remove Host-only `A13N_ENVD_*` settings from the child's environment. Pass the variables listed in [configuration](configuration.md).
 - **No command methods**: enable Full Control or configure trusted executable roots or shell profiles, then inspect `available_methods`.
-- **Sudo fails**: check the selected Sandbox first. Linux restricted Sandbox blocks privilege gain. With Sandbox disabled, `allow_sudo` defaults to true and still requires installed sudo, a provisioned account, and suitable sudoers. Outer `no_new_privs` or `nosuid` restrictions continue to apply. Use [native identity settings](configuration.md#native-identity-and-sudo) to select an account; without UID/GID settings, the launcher identity is retained, including root. Disabling further privilege gain does not demote root.
+- **Filesystem commands fail with a host-mounted Envd binary**: install or copy Envd onto the container filesystem. Docker Desktop host bind mounts can reject executable access under Landlock even when the executable has an explicit rule.
+- **Sudo fails**: check the selected Sandbox first. Linux filesystem and restricted Sandbox block privilege gain. With Sandbox disabled, `allow_sudo` defaults to true and still requires installed sudo, a provisioned account, and suitable sudoers. Outer `no_new_privs` or `nosuid` restrictions continue to apply. Use [native identity settings](configuration.md#native-identity-and-sudo) to select an account; without UID/GID settings, the launcher identity is retained, including root. Disabling further privilege gain does not demote root.
 - **Root HTTPS fails in a controlled Session**: check whether sudo removed the Session CA variables. Preserve them according to sudoers or configure the client's trust store; see [Session egress](egress.md).
 - **Invalid working directory**: use directory discovery to select an existing Device path. Discovery works before opening a Session.
 - **One Session fails while others work**: investigate that Session's error and native evidence while leaving the shared Device running.

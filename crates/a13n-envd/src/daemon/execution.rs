@@ -219,6 +219,19 @@ impl Daemon {
                 .map_err(|_| protocol_error(ErrorType::InternalError, "invalid VM boundary"))?;
         }
         let ready = &runtime.client.ready;
+        if config.sandbox.filesystem() {
+            if ready.landlock_abi.is_none_or(|abi| abi < 3) {
+                runtime.close().await;
+                return Err(protocol_error(
+                    ErrorType::Unsupported,
+                    "Worker did not confirm Landlock enforcement",
+                ));
+            }
+            session.descriptor.boundary.landlock_abi = ready.landlock_abi;
+            crate::execution::boundary::digest(&mut session.descriptor.boundary).map_err(|_| {
+                protocol_error(ErrorType::InternalError, "invalid Landlock boundary")
+            })?;
+        }
         session.descriptor.working_directory = ready.working_directory.clone();
         session.descriptor.path_style = ready.path_style;
         session.descriptor.system_info = ready.system_info.clone();

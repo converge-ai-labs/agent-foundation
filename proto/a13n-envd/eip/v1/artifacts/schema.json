@@ -8726,7 +8726,8 @@
         "macos_seatbelt",
         "windows_mxc",
         "boxlite",
-        "microsandbox"
+        "microsandbox",
+        "linux_landlock"
       ],
       "title": "ExecutionBackend",
       "type": "string"
@@ -8750,6 +8751,20 @@
             }
           ],
           "default": null
+        },
+        "landlock_abi": {
+          "anyOf": [
+            {
+              "maximum": 4294967295,
+              "minimum": 3,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Landlock Abi"
         },
         "policy_digest": {
           "pattern": "^[0-9a-f]{64}$",
@@ -10490,6 +10505,29 @@
       "title": "FilesystemObservation",
       "type": "object"
     },
+    "FilesystemSandbox": {
+      "additionalProperties": false,
+      "properties": {
+        "grants": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SandboxGrant"
+          },
+          "title": "Grants",
+          "type": "array"
+        },
+        "mode": {
+          "const": "filesystem",
+          "title": "Mode",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "title": "FilesystemSandbox",
+      "type": "object"
+    },
     "GrantAccess": {
       "enum": [
         "read_only",
@@ -12127,6 +12165,7 @@
       "discriminator": {
         "mapping": {
           "disabled": "#/$defs/DisabledSandbox",
+          "filesystem": "#/$defs/FilesystemSandbox",
           "restricted": "#/$defs/RestrictedSandbox"
         },
         "propertyName": "mode"
@@ -12137,6 +12176,9 @@
         },
         {
           "$ref": "#/$defs/RestrictedSandbox"
+        },
+        {
+          "$ref": "#/$defs/FilesystemSandbox"
         }
       ]
     },
