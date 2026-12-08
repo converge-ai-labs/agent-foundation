@@ -10,9 +10,6 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlsplit
 
 from a13n_logging import get_logger
-from fastmcp.skills import Skill, SkillResource, SkillsClientExtension
-from mcp.types import BlobResourceContents, TextResourceContents
-from mcp.types.version import MODERN_PROTOCOL_VERSIONS
 from pydantic import AnyUrl, BaseModel, ConfigDict, JsonValue
 from pydantic_ai import RunContext
 
@@ -21,6 +18,7 @@ from a13n_harness.errors import DefinitionError
 
 if TYPE_CHECKING:
     from fastmcp import Client
+    from fastmcp.skills import Skill, SkillResource
 
     from a13n_harness.mcp import MCPServer
 
@@ -105,6 +103,9 @@ def _bind_skill(skill: Skill, source_id: str, client: Client[Any]) -> _MCPSkill 
 async def discover_mcp_skills(
     server: MCPServer, ctx: RunContext[AgentContext], *, max_skills: int
 ) -> tuple[_MCPSkill, ...]:
+    from fastmcp.skills import SkillsClientExtension
+    from mcp.types.version import MODERN_PROTOCOL_VERSIONS
+
     client = (await server._started(ctx)).client
     if client is None or client.protocol_version not in MODERN_PROTOCOL_VERSIONS:
         return ()
@@ -177,6 +178,8 @@ def same_frontmatter(value: object, expected: JsonValue) -> bool:
 
 
 async def read_mcp_skill_text(skill: _MCPSkill, path: str, *, max_bytes: int) -> str:
+    from mcp.types import BlobResourceContents, TextResourceContents
+
     file = skill.files.get(path)
     if file is None:
         raise _MCPSkillReadError("Use a relative file path listed by the selected skill.")

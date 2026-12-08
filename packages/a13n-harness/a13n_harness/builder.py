@@ -570,6 +570,13 @@ class HarnessBuilder:
         """
         if pricing_catalog is not None and not isinstance(pricing_catalog, PricingCatalog):
             raise TypeError("pricing_catalog must be a PricingCatalog")
+
+        def resolve_pricing_catalog() -> PricingCatalog:
+            nonlocal pricing_catalog
+            if pricing_catalog is None:
+                pricing_catalog = get_current_pricing_catalog()
+            return pricing_catalog
+
         if isinstance(definition_or_spec, AgentDefinition):
             if (
                 not isinstance(output_type, _UnsetOutputType)
@@ -586,7 +593,7 @@ class HarnessBuilder:
             return self._build_definition(
                 definition_or_spec,
                 active_definition_ids=(),
-                pricing_catalog=get_current_pricing_catalog() if pricing_catalog is None else pricing_catalog,
+                resolve_pricing_catalog=resolve_pricing_catalog,
             )
         if not isinstance(definition_or_spec, AgentSpec):
             raise TypeError("build() requires an AgentDefinition or AgentSpec")
@@ -607,7 +614,7 @@ class HarnessBuilder:
         return self._build_definition(
             definition,
             active_definition_ids=(),
-            pricing_catalog=get_current_pricing_catalog() if pricing_catalog is None else pricing_catalog,
+            resolve_pricing_catalog=resolve_pricing_catalog,
         )
 
     def _build_definition[BuildOutputT](
@@ -615,7 +622,7 @@ class HarnessBuilder:
         definition: AgentDefinition[BuildOutputT],
         *,
         active_definition_ids: tuple[int, ...],
-        pricing_catalog: PricingCatalog,
+        resolve_pricing_catalog: Callable[[], PricingCatalog],
     ) -> ExecutableAgent[BuildOutputT]:
         definition_object_id = id(definition)
         if definition_object_id in active_definition_ids:
@@ -626,7 +633,7 @@ class HarnessBuilder:
                 declaration=child,
                 definition=child.agent,
                 executable=self._build_definition(
-                    child.agent, active_definition_ids=child_path, pricing_catalog=pricing_catalog
+                    child.agent, active_definition_ids=child_path, resolve_pricing_catalog=resolve_pricing_catalog
                 ),
             )
             for child in definition.subagents
@@ -660,7 +667,9 @@ class HarnessBuilder:
                 code="capability_scope_invalid",
             )
         model_cost = (
-            selected_model_costs[0] if selected_model_costs else CatalogModelCostCapability(catalog=pricing_catalog)
+            selected_model_costs[0]
+            if selected_model_costs
+            else CatalogModelCostCapability(catalog=resolve_pricing_catalog())
         )
         default_model_costs = () if selected_model_costs else (model_cost,)
         definition_reserved_ids = _validate_capability_source(authored_capabilities, source="definition")

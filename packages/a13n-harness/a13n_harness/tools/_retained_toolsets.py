@@ -7,9 +7,9 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Self
 
 from pydantic_ai import RunContext
-from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.toolsets import AbstractToolset, DynamicToolset, ToolsetTool, WrapperToolset
 
+from a13n_harness._mcp_types import is_mcp_toolset
 from a13n_harness._retained_scope import RetainedScope
 from a13n_harness._tool_execution import TOOL_EXECUTION_METADATA_KEY
 from a13n_harness.context import AgentContext
@@ -70,7 +70,7 @@ class _DynamicBoundary(WrapperToolset[AgentContext]):
 
 def retain_dynamic_toolsets(toolset: AbstractToolset[AgentContext]) -> AbstractToolset[AgentContext]:
     def visit(child: AbstractToolset[AgentContext]) -> AbstractToolset[AgentContext]:
-        if isinstance(child, MCPToolset):
+        if is_mcp_toolset(child):
             return child.with_metadata(**{TOOL_EXECUTION_METADATA_KEY: "owned"})
         if not isinstance(child, DynamicToolset):
             return child

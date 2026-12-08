@@ -823,10 +823,17 @@ class SkillsCapability(AbstractCapability[AgentContext]):
         if "conflict" not in policy.model_fields_set:
             policy = policy.model_copy(update={"conflict": "error"})
         selected: dict[str, BoundSkillCatalogItem | _MCPSkill] = {item.name: item for item in catalog.items}
-        for server in self._mcp_servers:
-            for remote in await discover_mcp_skills(server, ctx, max_skills=policy.max_skills):
-                _merge_skill(selected, remote.item.name, remote, policy)
-            _require_catalog_size(len(selected), policy)
+
+        async def discover(server: MCPServer) -> tuple[_MCPSkill, ...]:
+            return await discover_mcp_skills(server, ctx, max_skills=policy.max_skills)
+
+        async with closing_stream(map_ordered(self._mcp_servers, discover)) as stream:
+            async for result in stream:
+                if isinstance(result, Exception):
+                    raise result
+                for remote in result:
+                    _merge_skill(selected, remote.item.name, remote, policy)
+                _require_catalog_size(len(selected), policy)
         ordered = tuple(selected[name] for name in sorted(selected))
         remote_skills = {item.item.name: item for item in ordered if isinstance(item, _MCPSkill)}
         return (

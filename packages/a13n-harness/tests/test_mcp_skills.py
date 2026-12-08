@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from hashlib import sha256
@@ -9,7 +10,7 @@ from hashlib import sha256
 import httpx2
 import pytest
 from a13n_harness import AgentSpec, DefinitionError, HarnessBuilder, HarnessExtensionEvent, RunBindings
-from a13n_harness.capabilities import SkillCatalogResolvedEvent, SkillManager, SkillsCapability, SkillsPolicy
+from a13n_harness.capabilities import SkillCatalogResolvedEvent, SkillManager, SkillsCapability, SkillsPolicy, skills
 from a13n_harness.environment import EnvironmentAction, EnvironmentMount, EnvironmentPermissionSet
 from a13n_harness.environment.advanced import create_environment_runtime
 from a13n_harness.mcp import InitializationRetryClient, MCPServer
@@ -17,6 +18,7 @@ from a13n_harness.providers.environment.direct_local.configuration import (
     DirectLocalEnvironmentConfiguration,
     DirectLocalRootConfiguration,
 )
+from anyio import fail_after
 from fastmcp import FastMCP
 from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.server.extensions import MethodBinding, ServerExtension, read_client_extension_settings
@@ -52,11 +54,11 @@ def _resource(uri, text):
     return {"uri": uri, "digest": f"sha256:{sha256(data).hexdigest()}", "size": len(data)}
 
 
-def _entry(*, document=_DOC, name="remote", root=_ROOT, extra=(), guide=_GUIDE):
+def _entry(*, document=_DOC, name="remote", root=_ROOT, extra=(), guide=_GUIDE, description="Remote workflow"):
     return Skill.model_validate(
         {
             "uri": root + "SKILL.md",
-            "frontmatter": {"name": name, "description": "Remote workflow"},
+            "frontmatter": {"name": name, "description": description},
             "resources": [
                 _resource(root + "SKILL.md", document),
                 _resource(root + "references/guide.md", guide),
@@ -87,6 +89,8 @@ class _TestSkillsExtension(ServerExtension):
 async def _server(
     *,
     pages=None,
+    server_id="fixture",
+    before_list=None,
     advertise=True,
     mode="auto",
     on_error="raise",
@@ -101,7 +105,7 @@ async def _server(
     calls = []
     openings = []
 
-    @server.tool
+    @server.tool(name="ping" if server_id == "fixture" else f"{server_id}_ping")
     def ping() -> str:
         return "pong"
 
@@ -127,6 +131,8 @@ async def _server(
             body = json.loads(request.content)
             method, params = body["method"], body.get("params", {})
             calls.append((method, params.get("uri", params.get("cursor"))))
+            if method == "skills/list" and before_list is not None:
+                await before_list()
             if method == "skills/list" and fail_list:
                 return httpx2.Response(
                     200, json={"jsonrpc": "2.0", "id": body["id"], "error": {"code": -32603, "message": "unavailable"}}
@@ -158,22 +164,25 @@ async def _server(
                 extensions=[SkillsClientExtension()],
             )
             openings.append(client)
-            toolset = MCPToolset(client, id="fixture")
+            toolset = MCPToolset(client, id=server_id)
             return toolset.filtered(lambda ctx, definition: True) if wrap_toolset else toolset
 
         return create_toolset
 
     async with app.router.lifespan_context(app):
-        yield MCPServer(id="fixture", prepare=prepare, on_error=on_error), calls, openings
+        yield MCPServer(id=server_id, prepare=prepare, on_error=on_error), calls, openings
     assert all(not client.is_connected() for client in openings)
 
 
-async def _run(model, server, *, manager=None, bindings=None, enable=True, extra=()):
+async def _run(model, server, *, manager=None, bindings=None, enable=True, extra=(), tool_servers=None):
     executable = HarnessBuilder().build(
         AgentSpec(),
         model=FunctionModel(stream_function=model),
         output_type=str,
-        capabilities=(SkillsCapability(manager, mcp_servers=(server, *extra) if enable else ()), server),
+        capabilities=(
+            SkillsCapability(manager, mcp_servers=(server, *extra) if enable else ()),
+            *((server,) if tool_servers is None else tool_servers),
+        ),
     )
     result = await executable.run("Use skills", bindings=bindings or RunBindings.embedded())
     assert result.output_or_raise() == "done"
@@ -596,3 +605,172 @@ async def test_local_only_selection_keeps_existing_tool_inventory_and_guidance(t
             )
         assert any(method == "skills/list" for method, _ in calls) == enable_mcp
         assert not any(method == "resources/read" for method, _ in calls)
+
+
+def _discovery_barrier(monkeypatch):
+    first_listed = asyncio.Event()
+    second_finished = asyncio.Event()
+    discover = skills.discover_mcp_skills
+
+    async def track_completion(server, ctx, *, max_skills):
+        try:
+            return await discover(server, ctx, max_skills=max_skills)
+        finally:
+            if server.id == "second":
+                second_finished.set()
+
+    monkeypatch.setattr(skills, "discover_mcp_skills", track_completion)
+
+    async def list_first():
+        first_listed.set()
+        await second_finished.wait()
+
+    return list_first, first_listed.wait
+
+
+@pytest.mark.parametrize("conflict", ["prefer_earlier", "prefer_later", "error"])
+async def test_mcp_skill_servers_overlap_and_merge_in_config_order(conflict, monkeypatch):
+    list_first, list_second = _discovery_barrier(monkeypatch)
+
+    async with (
+        _server(server_id="first", before_list=list_first, pages=[[_entry(description="First workflow")]]) as first,
+        _server(server_id="second", before_list=list_second, pages=[[_entry(description="Second workflow")]]) as second,
+    ):
+
+        async def model(messages, info):
+            assert ("First workflow" in info.instructions) == (conflict == "prefer_earlier")
+            assert ("Second workflow" in info.instructions) == (conflict == "prefer_later")
+            assert {"first_ping", "second_ping"} <= {tool.name for tool in info.function_tools}
+            yield "done"
+
+        async def run():
+            await _run(
+                model,
+                first[0],
+                extra=(second[0],),
+                tool_servers=(first[0], second[0]),
+                manager=SkillManager.default(policy=SkillsPolicy(conflict=conflict)),
+            )
+
+        with fail_after(5):
+            if conflict == "error":
+                with pytest.raises(DefinitionError) as exc:
+                    await run()
+                assert exc.value.code == "skill_catalog_ambiguous"
+                assert exc.value.details == {"skill": "remote"}
+            else:
+                await run()
+
+        for _, calls, clients in (first, second):
+            assert len(clients) == 1
+            assert sum(method == "skills/list" for method, _ in calls) == 1
+
+
+async def test_mcp_skill_catalog_cap_applies_across_concurrent_sources(monkeypatch):
+    list_first, list_second = _discovery_barrier(monkeypatch)
+    async with (
+        _server(server_id="first", before_list=list_first) as first,
+        _server(
+            server_id="second", before_list=list_second, pages=[[_entry(name="other", root="skill://other/")]]
+        ) as second,
+    ):
+
+        async def model(messages, info):
+            pytest.fail("Oversized catalog reached the model")
+            yield "unused"
+
+        with fail_after(5), pytest.raises(DefinitionError) as exc:
+            await _run(
+                model,
+                first[0],
+                extra=(second[0],),
+                manager=SkillManager.default(policy=SkillsPolicy(max_skills=1)),
+            )
+        assert exc.value.code == "skill_catalog_too_large"
+
+
+@pytest.mark.parametrize("on_error", ["skip", "raise"])
+async def test_mcp_skill_discovery_applies_failures_in_config_order(on_error, monkeypatch):
+    list_first, list_second = _discovery_barrier(monkeypatch)
+
+    async with (
+        _server(server_id="first", on_error=on_error, fail_list=True, before_list=list_first) as first,
+        _server(server_id="second", fail_list=True, before_list=list_second) as second,
+    ):
+
+        async def model(messages, info):
+            pytest.fail("An opted-in discovery failure reached the model")
+            yield "unused"
+
+        with fail_after(5), pytest.raises(DefinitionError) as exc:
+            await _run(model, first[0], extra=(second[0],))
+        assert exc.value.code == "skill_source_failed"
+        assert exc.value.details == {"source_id": f"mcp:{'second' if on_error == 'skip' else 'first'}"}
+
+
+async def test_local_skill_scan_failure_does_not_start_mcp_discovery(monkeypatch):
+    async def fail_scan(self, *, environment):
+        raise DefinitionError("Local test scan failure", code="test_local_scan_failure")
+
+    monkeypatch.setattr(SkillManager, "scan_environment", fail_scan)
+    async with _server() as (server, calls, clients):
+
+        async def model(messages, info):
+            pytest.fail("The failed scan reached the model")
+            yield "unused"
+
+        with pytest.raises(DefinitionError) as exc:
+            await _run(model, server, tool_servers=())
+        assert exc.value.code == "test_local_scan_failure"
+        assert not calls
+        assert not clients
+
+
+async def test_mcp_skill_discovery_cancellation_joins_startup_and_closes_open_client():
+    listing = asyncio.Event()
+    creating = asyncio.Event()
+    startup_exited = asyncio.Event()
+    list_exited = asyncio.Event()
+    attempts = 0
+
+    async def list_first():
+        listing.set()
+        try:
+            await asyncio.Future()
+        finally:
+            list_exited.set()
+
+    async def prepare(ctx):
+        async def create_toolset():
+            nonlocal attempts
+            attempts += 1
+            creating.set()
+            try:
+                await asyncio.Future()
+            finally:
+                await asyncio.sleep(0)
+                startup_exited.set()
+
+        return create_toolset
+
+    second = MCPServer(id="second", prepare=prepare)
+    async with _server(server_id="first", before_list=list_first) as (first, _, clients):
+
+        async def model(messages, info):
+            pytest.fail("Cancelled discovery reached the model")
+            yield "unused"
+
+        with fail_after(5):
+            run = asyncio.create_task(_run(model, first, extra=(second,), tool_servers=(first, second)))
+            try:
+                await listing.wait()
+                await creating.wait()
+            finally:
+                run.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await run
+
+        assert attempts == 1
+        assert startup_exited.is_set()
+        assert list_exited.is_set()
+        assert len(clients) == 1 and not clients[0].is_connected()
