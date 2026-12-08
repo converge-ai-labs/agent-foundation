@@ -8,25 +8,40 @@ export type WebOperation = "search" | "scrape";
 export type WebProvider = Schema["Provider"];
 export type WebProviderMetadata = Schema["ProviderType"];
 
-export function eligibleWebProvider(
+/** The first catalog-proven reason that a provider cannot serve this route. */
+export function webProviderIssue(
   provider: WebProvider,
   definitions: WebProviderMetadata[],
   operation: WebOperation,
   restricted = false,
 ) {
-  return (
-    provider.enabled &&
-    definitions.some(
-      (definition) =>
-        definition.type === provider.type &&
-        (credentialMode(definition, provider.config) !== "required" ||
-          provider.credential_configured) &&
-        !!definition.operations?.includes(operation) &&
-        (!restricted ||
-          operation !== "scrape" ||
-          definition.supports_restricted_scrape === true),
-    )
+  if (!provider.enabled) return "disabled";
+  const definition = definitions.find((item) => item.type === provider.type);
+  if (!definition) return "unknown-type";
+  if (
+    credentialMode(definition, provider.config) === "required" &&
+    !provider.credential_configured
+  )
+    return "missing-credential";
+  if (!definition.operations?.includes(operation))
+    return "unsupported-operation";
+  if (
+    restricted &&
+    operation === "scrape" &&
+    definition.supports_restricted_scrape !== true
+  )
+    return "unsupported-restricted-scrape";
+  return undefined;
+}
+
+export function webValidationTarget(field: string) {
+  const match =
+    /^toolsets\.web\.tools\.(search|scrape|fetch|download)(?=\.|$)/.exec(field);
+  if (!match) return undefined;
+  const backend = /^\.config\.backends\.(\d+)$/.exec(
+    field.slice(match[0].length),
   );
+  return { tool: match[1], backend: backend ? Number(backend[1]) : undefined };
 }
 
 export function webBackends(config?: ToolConfig | null): string[] {
@@ -68,8 +83,9 @@ export function defaultWebBackend(
   const restricted = restrictedDomains(selection?.config);
   if (!restricted && selectedPermission(tool, selection) === "allow")
     return "native";
-  return providers.find((provider) =>
-    eligibleWebProvider(provider, definitions, operation, restricted),
+  return providers.find(
+    (provider) =>
+      !webProviderIssue(provider, definitions, operation, restricted),
   )?.id;
 }
 

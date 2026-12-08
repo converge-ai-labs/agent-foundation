@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   render,
   screen,
@@ -184,6 +185,7 @@ it("keeps disabled child settings, edits permissions, and validates the candidat
       .getByRole("combobox", { name: "Add backend" })
       .hasAttribute("data-disabled"),
   ).toBe(true);
+  await user.click(screen.getByText("Advanced"));
   await user.hover(
     screen.getByRole("button", { name: "Include domains help" }),
   );
@@ -255,7 +257,7 @@ it("keeps disabled child settings, edits permissions, and validates the candidat
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
-it("shows why the Service would refuse the configuration, with its setup link", async () => {
+it("places a draft refusal under the affected Web operation", async () => {
   http.GET.mockImplementation(async (path: string) => ({
     data: path.endsWith("/toolsets")
       ? { items: [web] }
@@ -271,16 +273,18 @@ it("shows why the Service would refuse the configuration, with its setup link", 
       null,
     ),
   );
-  renderDraft(initial);
-  const alert = await screen.findByRole("alert", {}, { timeout: 2000 });
+  const { user } = renderDraft(initial);
+  const alert = await screen.findByRole("alert");
   expect(alert.textContent).toContain(
-    `${field}: web_provider wp_missing not found`,
+    "Display search: web_provider wp_missing not found",
   );
-  expect(
-    within(alert)
-      .getByRole("link", { name: "Manage Web Providers" })
-      .getAttribute("href"),
-  ).toBe("/workspace/ws_test/settings/providers?category=web");
+  await user.click((await screen.findByText("Web")).closest("button")!);
+  const search = screen
+    .getByRole("button", { name: "Configure search" })
+    .closest('[data-slot="collapsible"]')!;
+  expect(within(search as HTMLElement).getByRole("alert").textContent).toBe(
+    "web_provider wp_missing not found",
+  );
   expect(http.POST).toHaveBeenCalledOnce();
 });
 
@@ -335,7 +339,7 @@ it("defaults to the first compatible Web Provider and shows its logo in the sele
   await user.click(screen.getByRole("checkbox", { name: "Enable Web tools" }));
   expect(draft().web.tools.search.config.backends).toEqual(["wprov_brave"]);
   expect(draft().web.tools.scrape.config.backends).toEqual(["wprov_exa"]);
-  const selector = screen.getByRole("combobox", { name: "Add backend" });
+  const selector = screen.getByRole("combobox", { name: "Add fallback" });
   await user.click(selector);
   const exa = await screen.findByRole("option", { name: /Exa account/ });
   expect(exa.querySelector("img")?.getAttribute("src")).toContain(
@@ -347,7 +351,9 @@ it("defaults to the first compatible Web Provider and shows its logo in the sele
     "wprov_exa",
     "wprov_brave",
   ]);
-  expect(screen.getByText("Exa account → Brave account")).toBeTruthy();
+  expect(screen.getByRole("list").textContent).toMatch(
+    /Exa account.*Brave account/,
+  );
   expect(
     screen
       .getByRole("checkbox", { name: "Native" })
@@ -456,9 +462,7 @@ it("does not replace an unavailable saved Web Provider when enabling the group",
   expect(draft().web.tools.search.enabled).toBe(true);
   await user.click(screen.getByRole("button", { name: "Configure search" }));
   expect(
-    screen.getByText(
-      "A selected backend is unavailable or does not support this operation and its restrictions.",
-    ),
+    screen.getByText("Provider is not in the workspace catalog."),
   ).toBeTruthy();
   expect(draft().web.tools.search.config.provider_id).toBe("wprov_removed");
 });
@@ -689,7 +693,7 @@ it("leaves Web activation to the operation checkbox and clears the last native o
   });
   await user.click((await screen.findByText("Web")).closest("button")!);
   await user.click(screen.getByRole("button", { name: "Configure search" }));
-  await user.click(screen.getByText("Native options"));
+  await user.click(screen.getByText("Advanced"));
   await user.click(screen.getByRole("checkbox", { name: "Live web access" }));
   expect(draft().web.tools.search).toMatchObject({
     enabled: false,
@@ -714,3 +718,258 @@ it("leaves Web activation to the operation checkbox and clears the last native o
       .getAttribute("aria-checked"),
   ).toBe("true");
 });
+
+const legacy = "Legacy account";
+const provider = (id: string, name: string, type: string, extra = {}) => ({
+  id,
+  name,
+  type,
+  workspace_id: "ws_test",
+  enabled: true,
+  credential_configured: true,
+  ...extra,
+});
+const webAccounts = [
+  provider("old", legacy, "exa", { enabled: false }),
+  provider("deepseek", "DeepSeek Web", "deepseek"),
+  provider("fallback", "Exa fallback", "exa"),
+  provider("brave", "Search only", "brave"),
+  provider("missing", "No key account", "exa", {
+    credential_configured: false,
+  }),
+];
+const webTypes = [
+  { type: "brave", operations: ["search"] },
+  {
+    type: "deepseek",
+    operations: ["search", "scrape"],
+    supports_restricted_scrape: false,
+  },
+  {
+    type: "exa",
+    operations: ["search", "scrape"],
+    supports_restricted_scrape: true,
+  },
+].map((item) => ({
+  ...item,
+  authentication: { mode: "required" },
+  configuration_schema: {},
+}));
+
+function switchCatalog() {
+  http.GET.mockImplementation(async (path: string) => ({
+    data: path.endsWith("/toolsets")
+      ? { items: [web] }
+      : path.endsWith("/provider-types/{kind}")
+        ? { items: webTypes }
+        : { items: webAccounts, next_cursor: null },
+  }));
+}
+
+function switchDraft(target: "search" | "scrape") {
+  return {
+    web: {
+      enabled: true,
+      tools: {
+        search: {
+          enabled: true,
+          permission: "allow",
+          config: {
+            backends:
+              target === "search" ? ["native", "old", "fallback"] : ["brave"],
+            ...(target === "search" && {
+              native: { search_context_size: "high" },
+            }),
+            max_results: 7,
+          },
+        },
+        scrape: {
+          enabled: true,
+          permission: "ask",
+          config: {
+            backends: target === "scrape" ? ["fallback", "old"] : ["fallback"],
+            max_content_bytes: 300000,
+          },
+        },
+        fetch: { enabled: false, permission: "deny", config: {} },
+      },
+    },
+  } satisfies NonNullable<AgentConfig["toolsets"]>;
+}
+
+it.each(["search", "scrape"] as const)(
+  "replaces a disabled %s backend in its exact slot before revalidating",
+  async (target) => {
+    switchCatalog();
+    const field = `toolsets.web.tools.${target}.config.backends.1`;
+    const reason = "web_provider old is disabled";
+    http.POST.mockImplementation(async (_, { body }) => {
+      if (
+        body.config.toolsets.web.tools[target].config.backends.includes("old")
+      ) {
+        throw new ApiError(
+          400,
+          "invalid_argument",
+          `${field}: ${reason}`,
+          { field, reason },
+          null,
+        );
+      }
+      return { response: { status: 204 } };
+    });
+    const start = switchDraft(target);
+    const { user, draft } = renderDraft(start);
+    await user.click((await screen.findByText("Web")).closest("button")!);
+    await user.click(
+      screen.getByRole("button", { name: `Configure ${target}` }),
+    );
+    const replace = await screen.findByRole("combobox", {
+      name: `Replace ${legacy}`,
+    });
+    const row = replace.closest("li")!;
+    expect(within(row).getByText(legacy)).toBeTruthy();
+    expect((await within(row).findByRole("alert")).textContent).toBe(
+      "Disabled",
+    );
+    await waitFor(() =>
+      expect(replace.hasAttribute("data-disabled")).toBe(false),
+    );
+    await user.click(replace);
+    await user.click(
+      await screen.findByRole("option", { name: "DeepSeek Web" }),
+    );
+    const expected = structuredClone(start);
+    expected.web.tools[target].config.backends[1] = "deepseek";
+    expect(draft()).toEqual(expected);
+    await waitFor(() =>
+      expect(http.POST).toHaveBeenLastCalledWith(
+        "/api/v1/agents/validate",
+        expect.objectContaining({
+          body: {
+            config: { model: "model-test", toolsets: expected },
+            agent_id: "ap_test",
+          },
+        }),
+      ),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+  },
+);
+
+it("explains why selected and candidate backends cannot serve restricted Scrape", async () => {
+  switchCatalog();
+  const start: NonNullable<AgentConfig["toolsets"]> = switchDraft("scrape");
+  start.web!.tools!.scrape!.config = {
+    ...start.web!.tools!.scrape!.config,
+    backends: ["deepseek"],
+    allow_domains: ["example.com"],
+  };
+  const { user } = renderDraft(start);
+  await user.click((await screen.findByText("Web")).closest("button")!);
+  await user.click(screen.getByRole("button", { name: "Configure scrape" }));
+  const replace = await screen.findByRole("combobox", {
+    name: "Replace DeepSeek Web",
+  });
+  expect(
+    within(replace.closest("li")!).getByText("Restricted scrape not supported"),
+  ).toBeTruthy();
+  expect(
+    screen.getByText("Domain restrictions require a Host backend."),
+  ).toBeTruthy();
+  await waitFor(() =>
+    expect(replace.hasAttribute("data-disabled")).toBe(false),
+  );
+  await user.click(replace);
+  for (const name of [
+    "Search only Scrape not supported",
+    "No key account Missing credentials",
+    `${legacy} Disabled`,
+  ]) {
+    expect(
+      (await screen.findByRole("option", { name })).getAttribute(
+        "aria-disabled",
+      ),
+    ).toBe("true");
+  }
+  const exa = await screen.findByRole("option", { name: "Exa fallback" });
+  expect(exa.getAttribute("aria-disabled")).not.toBe("true");
+});
+
+it("keeps saved choices on catalog failure and offers a catalog retry", async () => {
+  switchCatalog();
+  const get = http.GET.getMockImplementation()!;
+  http.GET.mockImplementation((path, options) =>
+    path.endsWith("/provider-types/{kind}")
+      ? Promise.reject(new Error("Metadata fetch failed"))
+      : get(path, options),
+  );
+  const { user, draft } = renderDraft(switchDraft("search"));
+  await user.click((await screen.findByText("Web")).closest("button")!);
+  await user.click(screen.getByRole("button", { name: "Configure search" }));
+  expect(await screen.findByText("Could not load Web Providers.")).toBeTruthy();
+  expect(
+    screen
+      .getByRole("combobox", { name: `Replace ${legacy}` })
+      .hasAttribute("data-disabled"),
+  ).toBe(true);
+  expect(
+    screen.queryByText("Provider is not in the workspace catalog."),
+  ).toBeNull();
+  expect(draft().web.tools.search.config.backends).toEqual([
+    "native",
+    "old",
+    "fallback",
+  ]);
+  http.GET.mockImplementation(get);
+  await user.click(screen.getByRole("button", { name: "Reload" }));
+  await waitFor(() =>
+    expect(
+      screen
+        .getByRole("combobox", { name: `Replace ${legacy}` })
+        .hasAttribute("data-disabled"),
+    ).toBe(false),
+  );
+});
+
+it.each(["request", "field"])(
+  "ignores a stale %s failure while the new draft is debouncing",
+  async (kind) => {
+    switchCatalog();
+    let rejectOld!: (error: Error) => void;
+    http.POST.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectOld = reject;
+        }),
+    );
+    const { user } = renderDraft(switchDraft("scrape"));
+    await user.click((await screen.findByText("Web")).closest("button")!);
+    await user.click(screen.getByRole("button", { name: "Configure scrape" }));
+    await waitFor(() => expect(http.POST).toHaveBeenCalledOnce());
+    const oldSignal = http.POST.mock.calls[0]![1].signal;
+    await user.click(
+      screen.getByRole("combobox", { name: `Replace ${legacy}` }),
+    );
+    await user.click(
+      await screen.findByRole("option", { name: "DeepSeek Web" }),
+    );
+    expect(oldSignal.aborted).toBe(true);
+    const field = "toolsets.web.tools.scrape.config.backends.1";
+    await act(async () =>
+      rejectOld(
+        kind === "field"
+          ? new ApiError(
+              400,
+              "invalid_argument",
+              "Outdated refusal",
+              { field },
+              null,
+            )
+          : new Error("Outdated network error"),
+      ),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    await waitFor(() => expect(http.POST).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole("alert")).toBeNull();
+  },
+);

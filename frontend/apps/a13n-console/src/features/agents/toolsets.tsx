@@ -30,14 +30,15 @@ import { allPages, data, type Schema } from "../../shared/api";
 import { ErrorNotice } from "../../shared/feedback";
 import { Section } from "../../shared/page";
 import { webProviderApi } from "../web/api";
-import { providersPath } from "../providers/navigation";
 import type { ReviewTarget } from "./reviewer";
 import type { AgentConfig } from "./configuration";
 import {
   defaultWebBackend,
+  restrictedDomains,
   selectedPermission,
   toolEnabled,
   webBackends,
+  webValidationTarget,
   withWebBackends,
 } from "./toolset-state";
 import { ToolPermissions } from "./tool-permissions";
@@ -91,6 +92,7 @@ export function AgentToolsets({
   const client = useClient();
   const { workspace, basePath } = useWorkspace();
   const [selected, setSelected] = useState<Definition["key"] | null>(null);
+  const [openWebTools, setOpenWebTools] = useState<Record<string, boolean>>({});
   const catalog = useToolsetCatalog();
   const webProviders = useQuery({
     queryKey: ["web-providers", workspace.id, "choices"],
@@ -112,45 +114,64 @@ export function AgentToolsets({
   const providers = webProviders.data ?? [];
   const providerTypes = webProviderTypes.data?.items ?? [];
   // The draft rebuilds its configuration on every render; the text identifies it.
-  const configText = config?.model ? JSON.stringify(config) : undefined;
-  const [candidate, setCandidate] = useState<{
-    text: string;
-    config: AgentConfig;
-  } | null>(null);
+  const configText =
+    !readOnly && catalog.data && config?.model
+      ? JSON.stringify(config)
+      : undefined;
+  const [candidateText, setCandidateText] = useState<string>();
   useEffect(() => {
-    if (readOnly || !catalog.data || !config || !configText) return;
-    const timer = window.setTimeout(
-      () => setCandidate({ text: configText, config }),
-      350,
-    );
+    if (!configText) return;
+    const timer = window.setTimeout(() => setCandidateText(configText), 350);
     return () => window.clearTimeout(timer);
-  }, [configText, readOnly, catalog.data]);
+  }, [configText]);
+  // Drop the old query as soon as the draft changes, including during debounce.
+  const currentText = configText === candidateText ? configText : undefined;
   const validation = useQuery({
-    queryKey: [
-      "agent-config-validation",
-      workspace.id,
-      agentId,
-      candidate?.text,
-    ],
-    enabled: !!candidate,
+    queryKey: ["agent-config-validation", workspace.id, agentId, currentText],
+    enabled: currentText !== undefined,
     retry: false,
     queryFn: async ({ signal }) => {
-      if (candidate)
-        await client.workspace(workspace.id).POST("/api/v1/agents/validate", {
-          body: { config: candidate.config, agent_id: agentId },
-          signal,
-        });
+      await client.workspace(workspace.id).POST("/api/v1/agents/validate", {
+        body: {
+          config: JSON.parse(currentText!) as AgentConfig,
+          agent_id: agentId,
+        },
+        signal,
+      });
       return null;
     },
   });
+  const validationError = currentText ? validation.error : null;
   // A refusal names the field it concerns; any other failure is a request error.
   const refusal =
-    validation.error instanceof ApiError &&
-    validation.error.code === "invalid_argument"
-      ? validation.error
+    validationError instanceof ApiError &&
+    validationError.code === "invalid_argument"
+      ? validationError
       : undefined;
   const refusedField =
     typeof refusal?.details.field === "string" ? refusal.details.field : "";
+  const webTarget = webValidationTarget(refusedField);
+  const webError =
+    webTarget && refusal
+      ? typeof refusal.details.reason === "string"
+        ? refusal.details.reason
+        : refusal.message
+      : undefined;
+  const providerError = webProviders.error ?? webProviderTypes.error;
+  const providersPending = webProviders.isPending || webProviderTypes.isPending;
+  const backendName = (id: string) =>
+    id === "native"
+      ? t("Native")
+      : (providers.find((item) => item.id === id)?.name ?? id);
+  function primaryBackend(tool: Definition["tools"][number]) {
+    const selection = value.web?.tools?.[tool.key];
+    const backends = webBackends(selection?.config);
+    return backends[0] === "native" &&
+      (restrictedDomains(selection?.config) ||
+        selectedPermission(tool, selection) !== "allow")
+      ? backends[1]
+      : backends[0];
+  }
   function updateGroup(group: Definition, enabled: boolean) {
     onChange((previous) => ({
       ...previous,
@@ -214,6 +235,19 @@ export function AgentToolsets({
     const activeCount = group.tools.filter((tool) =>
       toolEnabled(enabled, tool, value[group.key]?.tools?.[tool.key]),
     ).length;
+    const isWeb = group.key === "web";
+    const groupSummary =
+      isWeb && !expanded
+        ? group.tools
+            .flatMap((tool) => {
+              const primary = tool.resource_selector && primaryBackend(tool);
+              return primary &&
+                toolEnabled(enabled, tool, value.web?.tools?.[tool.key])
+                ? [`${t(tool.display_name)}: ${backendName(primary)}`]
+                : [];
+            })
+            .join(" · ")
+        : "";
     return (
       <section className={styles.toolsetGroup} key={group.key}>
         <Collapsible
@@ -242,10 +276,13 @@ export function AgentToolsets({
             >
               <span className={styles.toolsetGroupName}>{groupLabel}</span>
               <span
-                className={styles.toolsetGroupDescription}
-                title={group.description ? t(group.description) : undefined}
+                className={`${styles.toolsetGroupDescription} ${groupSummary ? styles.webGroupSummary : ""}`}
+                title={
+                  groupSummary ||
+                  (group.description ? t(group.description) : undefined)
+                }
               >
-                {group.description && t(group.description)}
+                {groupSummary || (group.description && t(group.description))}
               </span>
               <span className={styles.toolsetGroupCount}>
                 {enabled
@@ -264,6 +301,15 @@ export function AgentToolsets({
               />
             </CollapsibleTrigger>
           </div>
+          {isWeb && !expanded && webError && (
+            <p role="alert" className={styles.toolsetGroupError}>
+              {t(
+                group.tools.find((tool) => tool.key === webTarget?.tool)
+                  ?.display_name ?? "Web",
+              )}
+              : {webError}
+            </p>
+          )}
           <CollapsiblePanel>
             <div className={styles.toolsetGroupBody}>
               {group.tools.map((tool) => {
@@ -276,17 +322,54 @@ export function AgentToolsets({
                   providers,
                   providerTypes,
                 );
+                const backends = webBackends(selection?.config);
                 const needsBackend =
                   !!tool.resource_selector && !active && !backend;
                 const providerHint = needsBackend
-                  ? t("Add an eligible Host backend to enable this tool.")
+                  ? t(
+                      providerError
+                        ? "Could not load Web Providers."
+                        : "Add an eligible Host backend to enable this tool.",
+                    )
                   : undefined;
+                const open = openWebTools[tool.key] ?? false;
+                const primary = tool.resource_selector && primaryBackend(tool);
+                const description = tool.resource_selector
+                  ? open
+                    ? undefined
+                    : primary
+                      ? backendName(primary)
+                      : active
+                        ? t("No backend configured")
+                        : t("Off")
+                  : t(tool.description || tool.display_name);
+                const operationError =
+                  webTarget?.tool === tool.key ? webError : undefined;
+                const backendIndex = webTarget?.backend;
+                const backendError =
+                  operationError &&
+                  tool.resource_selector &&
+                  backendIndex !== undefined &&
+                  backends[backendIndex]
+                    ? { backend: backendIndex, message: operationError }
+                    : undefined;
                 return (
                   <div
                     className={`${styles.toolsetTool} ${group.key === "web" ? styles.toolsetToolWeb : ""}`}
                     key={tool.key}
                   >
-                    <Collapsible>
+                    <Collapsible
+                      open={isWeb ? open : undefined}
+                      onOpenChange={
+                        isWeb
+                          ? (next) =>
+                              setOpenWebTools((current) => ({
+                                ...current,
+                                [tool.key]: next,
+                              }))
+                          : undefined
+                      }
+                    >
                       <div className={styles.toolsetToolMain}>
                         <Label
                           className={styles.toolsetToolName}
@@ -303,14 +386,16 @@ export function AgentToolsets({
                             onCheckedChange={(checked) =>
                               updateTool(group.key, tool.key, {
                                 enabled: checked === true,
-                                ...(tool.resource_selector && {
-                                  config: withWebBackends(
-                                    selection?.config,
-                                    checked === true && backend
-                                      ? [backend]
-                                      : [],
-                                  ),
-                                }),
+                                ...(tool.resource_selector &&
+                                  (checked !== true ||
+                                    (!backends.length && backend)) && {
+                                    config: withWebBackends(
+                                      selection?.config,
+                                      checked === true && backend
+                                        ? [backend]
+                                        : [],
+                                    ),
+                                  }),
                               })
                             }
                           />
@@ -347,19 +432,11 @@ export function AgentToolsets({
                             <span>{tool.model_name}</span>
                           </span>
                         </Label>
-                        {providerHint && (
-                          <span
-                            id={`web-provider-${tool.key}-hint`}
-                            className="sr-only"
-                          >
-                            {providerHint}
-                          </span>
-                        )}
                         <span
                           className={styles.toolsetToolDescription}
-                          title={t(tool.description || tool.display_name)}
+                          title={description}
                         >
-                          {t(tool.description || tool.display_name)}
+                          {description}
                         </span>
                         <div className={styles.toolsetToolActions}>
                           {group.key === "web" && (
@@ -391,6 +468,19 @@ export function AgentToolsets({
                           />
                         </div>
                       </div>
+                      {providerHint && (
+                        <p
+                          id={`web-provider-${tool.key}-hint`}
+                          className={styles.toolsetToolHint}
+                        >
+                          {providerHint}
+                        </p>
+                      )}
+                      {operationError && (!backendError || !open) && (
+                        <p role="alert" className={styles.toolsetToolError}>
+                          {operationError}
+                        </p>
+                      )}
                       {permission === "review" && (
                         <p className={styles.toolsetToolHint}>
                           {t("This tool uses automatic review.")}
@@ -419,13 +509,8 @@ export function AgentToolsets({
                                 operation={tool.resource_selector.operation}
                                 providers={providers}
                                 types={providerTypes}
-                                providerError={
-                                  webProviders.error ?? webProviderTypes.error
-                                }
-                                providersPending={
-                                  webProviders.isPending ||
-                                  webProviderTypes.isPending
-                                }
+                                providerError={providerError}
+                                providersPending={providersPending}
                                 retryProviders={() => {
                                   if (webProviders.error)
                                     void webProviders.refetch();
@@ -434,7 +519,7 @@ export function AgentToolsets({
                                 }}
                                 config={selection?.config ?? {}}
                                 nativeAllowed={permission === "allow"}
-                                enabled={active}
+                                validation={backendError}
                                 readOnly={readOnly}
                                 onChange={(config) =>
                                   updateTool(group.key, tool.key, {
@@ -490,19 +575,10 @@ export function AgentToolsets({
         </DisclosureSection>
       )}
       <ErrorNotice error={catalog.error} />
-      {validation.error && !refusal && <ErrorNotice error={validation.error} />}
-      {refusal && candidate?.text === configText && (
+      {validationError && !refusal && <ErrorNotice error={validationError} />}
+      {refusal && !webError && (
         <p role="alert" className="text-sm text-destructive">
           {refusal.message}
-          {refusedField.startsWith("toolsets.web") && (
-            <>
-              {" "}
-              ·{" "}
-              <a href={providersPath("web", workspace)} className="underline">
-                {t("Manage Web Providers")}
-              </a>
-            </>
-          )}
           {/^(model|reviewer|media_understanding)\b/.test(refusedField) && (
             <>
               {" "}
