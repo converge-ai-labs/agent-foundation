@@ -502,6 +502,7 @@ it("retains highlighted code and copy state while later prose streams", async ()
 });
 
 it("keeps guest transcript links readable without opening owner pages or Host previews", () => {
+  const onLineJump = vi.fn();
   render(
     <GuestAccessContext
       value={{
@@ -518,12 +519,17 @@ it("keeps guest transcript links readable without opening owner pages or Host pr
     >
       <MessageText
         basePath="/project/index.md"
-        text="[Relative](docs/) ![Diagram](diagram.png) [Heading](#heading) [Report](/threads/other?native=files&native_path=%2Ftmp%2Freport.png) [Settings](/settings) [Broken](http://[) [Local](file:///tmp/guest.png#L10) ![Image](file:///tmp/guest.png) [IDE](vscode://editor/tmp/guest.png) [External](https://example.com)"
+        onLineJump={onLineJump}
+        text="[Relative](docs/) ![Diagram](diagram.png) [Heading](#heading) [Lines](#L10) [Report](/threads/other?native=files&native_path=%2Ftmp%2Freport.png) [Settings](/settings) [Broken](http://[) [Local](file:///tmp/guest.png#L10) ![Image](file:///tmp/guest.png) [IDE](vscode://editor/tmp/guest.png) [External](https://example.com)"
       />
     </GuestAccessContext>,
   );
   expect(screen.getByText("Relative").tagName).toBe("SPAN");
   expect(screen.getByText("Heading").tagName).toBe("SPAN");
+  const lines = screen.getByText("Lines");
+  expect(lines.tagName).toBe("SPAN");
+  fireEvent.click(lines);
+  expect(onLineJump).not.toHaveBeenCalled();
   expect(screen.getByText("[Image: Diagram]").tagName).toBe("SPAN");
   expect(screen.getByText("Report").tagName).toBe("SPAN");
   expect(screen.getByText("Settings").tagName).toBe("SPAN");
@@ -667,4 +673,21 @@ it("matches heading fragments case-insensitively within the current Markdown and
   expect(open).not.toHaveBeenCalled();
   fireEvent.click(screen.getAllByRole("link", { name: "Lines" })[1]!);
   expect(open).toHaveBeenCalledWith("/project/index.md", 10);
+});
+
+it("prefers the viewer's same-document line jump over opening a Host file", () => {
+  const open = vi.fn();
+  const onLineJump = vi.fn();
+  render(
+    <OpenHostFile value={open}>
+      <MessageText
+        text="[Lines](#L10)"
+        basePath="/project/index.md"
+        onLineJump={onLineJump}
+      />
+    </OpenHostFile>,
+  );
+  fireEvent.click(screen.getByRole("link", { name: "Lines" }));
+  expect(onLineJump).toHaveBeenCalledExactlyOnceWith(10);
+  expect(open).not.toHaveBeenCalled();
 });

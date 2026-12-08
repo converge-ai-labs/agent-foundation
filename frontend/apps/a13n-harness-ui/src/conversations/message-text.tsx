@@ -33,7 +33,10 @@ import {
 import { LinkedMediaPreview } from "./linked-media-preview";
 import { markdownHeadings, scrollToMarkdownHeading } from "./markdown-headings";
 
-const MarkdownBasePath = createContext<string | undefined>(undefined);
+const MarkdownNavigation = createContext<{
+  basePath?: string;
+  onLineJump?: (line: number) => void;
+}>({});
 
 function MarkdownLink({
   href,
@@ -42,7 +45,7 @@ function MarkdownLink({
 }: ComponentPropsWithoutRef<"a">) {
   const openHostFile = useContext(OpenHostFile);
   const guest = useGuestAccess();
-  const basePath = useContext(MarkdownBasePath);
+  const { basePath, onLineJump } = useContext(MarkdownNavigation);
   if (!href) return <span>{children}</span>;
   if (guest) {
     try {
@@ -60,9 +63,15 @@ function MarkdownLink({
         onClick={(event) => {
           event.preventDefault();
           const line = lineAnchor(href);
-          if (basePath && line !== undefined && openHostFile) {
-            openHostFile(basePath, line);
-            return;
+          if (line !== undefined) {
+            if (onLineJump) {
+              onLineJump(line);
+              return;
+            }
+            if (basePath && openHostFile) {
+              openHostFile(basePath, line);
+              return;
+            }
           }
           const anchor = headingAnchor(href);
           const root = event.currentTarget.closest("[data-markdown-root]");
@@ -157,11 +166,13 @@ export const MessageText = memo(function MessageText({
   previewHtml = false,
   citations,
   basePath,
+  onLineJump,
 }: {
   text: string;
   previewHtml?: boolean;
   citations?: readonly Citation[];
   basePath?: string;
+  onLineJump?: (line: number) => void;
 }) {
   const guest = useGuestAccess();
   const { t } = useTranslation();
@@ -186,7 +197,7 @@ export const MessageText = memo(function MessageText({
         }}
       >
         <HtmlPreviewEnabled value={previewHtml}>
-          <MarkdownBasePath value={guest ? undefined : basePath}>
+          <MarkdownNavigation value={guest ? {} : { basePath, onLineJump }}>
             <Markdown
               remarkPlugins={[
                 remarkGfm,
@@ -218,7 +229,7 @@ export const MessageText = memo(function MessageText({
             >
               {prepared.markdown}
             </Markdown>
-          </MarkdownBasePath>
+          </MarkdownNavigation>
         </HtmlPreviewEnabled>
       </CitationMarkdown>
     </div>

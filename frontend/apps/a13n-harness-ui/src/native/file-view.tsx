@@ -1,5 +1,6 @@
 import { useTranslation } from "../i18n";
 import {
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -117,18 +118,26 @@ function FileContent({
   const editor = useRef<SourceEditorHandle>(null);
   const preview = useRef<HTMLElement>(null);
   const markdownPreview = useRef<HTMLElement>(null);
+  const requestedAnchor = useRef<FileViewProps["anchorJump"]>(undefined);
   const handledAnchor = useRef<FileViewProps["anchorJump"]>(undefined);
   const [editorReady, setEditorReady] = useState(false);
   const [imageAttempt, setImageAttempt] = useState(0);
   const [chosenMode, setMode] = useState<"preview" | "text">();
   const [textOpened, setTextOpened] = useState(false);
+  const [activeLineJump, setActiveLineJump] = useState(lineJump);
   const [captureError, setCaptureError] = useState<unknown>(null);
   useEffect(() => {
+    setActiveLineJump(lineJump);
     if (lineJump) {
       setMode("text");
       setTextOpened(true);
     }
   }, [lineJump]);
+  const jumpToLine = useCallback((line: number) => {
+    setActiveLineJump({ line });
+    setMode("text");
+    setTextOpened(true);
+  }, []);
   const read = useQuery({
     queryKey: ["native", "text", path],
     queryFn: async ({ signal }) => {
@@ -168,11 +177,11 @@ function FileContent({
   const text = buffer?.observed.text;
   const editorJump = useMemo(
     () =>
-      lineJump &&
+      activeLineJump &&
       (text == null
-        ? lineJump
-        : { line: editorLineForGitLine(text, lineJump.line) }),
-    [lineJump, text],
+        ? activeLineJump
+        : { line: editorLineForGitLine(text, activeLineJump.line) }),
+    [activeLineJump, text],
   );
   const hasContent = !!buffer;
   useLayoutEffect(() => {
@@ -222,21 +231,39 @@ function FileContent({
       isText &&
       supportsLineRanges(observed.text ?? ""),
   });
+  const dismissSelection = useRef(selection.dismiss);
   useLayoutEffect(() => {
-    if (!anchorJump) handledAnchor.current = undefined;
-    else if (markdown && anchorJump !== handledAnchor.current) {
-      if (mode !== "preview") {
-        selection.dismiss();
-        setMode("preview");
-      } else if (
-        markdownPreview.current &&
-        scrollToMarkdownHeading(markdownPreview.current, anchorJump.anchor)
-      ) {
-        // A cached buffer may not have the target heading until the read completes.
-        handledAnchor.current = anchorJump;
-      }
+    dismissSelection.current = selection.dismiss;
+  }, [selection.dismiss]);
+  useLayoutEffect(() => {
+    if (!anchorJump) {
+      requestedAnchor.current = handledAnchor.current = undefined;
+      return;
     }
-  }, [anchorJump, markdown, mode, observed?.text, selection.dismiss]);
+    if (!markdown || anchorJump === handledAnchor.current) return;
+
+    if (requestedAnchor.current !== anchorJump) {
+      requestedAnchor.current = anchorJump;
+      if (mode !== "preview") {
+        dismissSelection.current();
+        setMode("preview");
+        return;
+      }
+    } else if (mode !== "preview") {
+      // Leaving Preview supersedes a pending heading jump.
+      handledAnchor.current = anchorJump;
+      return;
+    }
+
+    // A cached buffer may not have the target heading until the read completes.
+    if (
+      markdownPreview.current &&
+      (scrollToMarkdownHeading(markdownPreview.current, anchorJump.anchor) ||
+        !read.isFetching)
+    ) {
+      handledAnchor.current = anchorJump;
+    }
+  }, [anchorJump, markdown, mode, observed?.text, read.isFetching]);
   const download = async () => {
     if (!observed) return;
     setError(null);
@@ -493,6 +520,7 @@ function FileContent({
                 <MessageText
                   text={observed.text ?? ""}
                   basePath={observed.resolved_path || path}
+                  onLineJump={jumpToLine}
                 />
               </article>
             )}
