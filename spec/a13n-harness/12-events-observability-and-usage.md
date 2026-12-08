@@ -149,17 +149,19 @@ The run-local Environment adapter reads the bound Environment's change journal f
 
 `HarnessEventCapability` adapts Pydantic events and emits Harness extensions through the run-local emitter. Extensions cover:
 
-| Kind         | Meaning                                                                                                                                     |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `context`    | Context contribution, omission, compaction, or successfully committed Environment mount-change observation                                  |
-| `state`      | State import or export observation, not durable snapshot status                                                                             |
-| `recovery`   | Bounded inner-attempt interruption, backoff, restart, exhaustion, or normalized cancellation observation; never a durable Host retry fact   |
-| `invocation` | Managed-tool preparation, authorization, approval, dispatch, retry, result-safety, or unknown-outcome observation; never a grant or receipt |
-| `delegation` | Inline child observation inside the canonical Harness stream                                                                                |
-| `usage`      | One bounded mixed-source `usage_report` emitted at a model-request or terminal reporting boundary; not durable billing proof                |
-| `lifecycle`  | Bounded `ModelRequestNode` entry, completion, or safe failure observation; never provider transport or Host lifecycle authority             |
-| `tool`       | Toolset-owned semantic extra observation correlated to one native Tool call; never a duplicate call or result lifecycle                     |
-| `diagnostic` | Safe implementation/provider detail without lifecycle authority                                                                             |
+| Kind         | Meaning                                                                                                                                   |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `context`    | Context contribution, omission, compaction, or successfully committed Environment mount-change observation                                |
+| `state`      | State import or export observation, not durable snapshot status                                                                           |
+| `recovery`   | Bounded inner-attempt interruption, backoff, restart, exhaustion, or normalized cancellation observation; never a durable Host retry fact |
+| `invocation` | Process-local managed preparation, dispatch, completion, result rejection, and unknown-outcome observations                               |
+| `delegation` | Inline child observation inside the canonical Harness stream                                                                              |
+| `usage`      | One bounded mixed-source `usage_report` emitted at a model-request or terminal reporting boundary; not durable billing proof              |
+| `lifecycle`  | Bounded `ModelRequestNode` entry, completion, or safe failure observation; never provider transport or Host lifecycle authority           |
+| `tool`       | Toolset-owned semantic extra observation correlated to one native Tool call; never a duplicate call or result lifecycle                   |
+| `diagnostic` | Safe implementation/provider detail without lifecycle authority                                                                           |
+
+Managed invocation payloads carry `tool_id`, `tool_name`, and a `phase`: `preparation_failed`, `prepared`, `dispatching`, `completed`, `result_rejected`, or `unknown_outcome`. Phases after successful argument preparation share an `invocation_id`. Permission and review decisions are observed through the shared review and native deferred call paths. An invocation event does not settle a provider operation.
 
 ### Model Input Observation
 

@@ -88,9 +88,6 @@ def external_admission_tool(
         TOOL_IDENTITY_KEY: identity,
         HARNESS_TOOL_METADATA_KEY: HarnessToolMetadata(
             tool_id=managed_id,
-            effects=frozenset({"external_communication"}),
-            credential_audiences=(),
-            idempotency="none",
             output_policy=ToolOutputPolicy(max_inline_bytes=4096, max_output_bytes=4096, overflow="fail"),
         ),
         TOOL_EXECUTION_METADATA_KEY: "external",

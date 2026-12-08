@@ -123,9 +123,6 @@ class ConnectorContext(AbstractModelContextCapability):
                     self.offer_connector_setup,
                     harness_metadata=HarnessToolMetadata(
                         tool_id="connector.offer_setup",
-                        effects=frozenset({"write"}),
-                        credential_audiences=(),
-                        idempotency="none",
                         output_policy=ToolOutputPolicy(max_inline_bytes=8192, max_output_bytes=8192),
                     ),
                 )

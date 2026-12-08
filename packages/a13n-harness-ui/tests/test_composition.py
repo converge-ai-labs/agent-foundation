@@ -676,9 +676,6 @@ async def test_native_default_tools_use_prepared_managed_ids(shell: str) -> None
             name=name,
             harness_metadata=HarnessToolMetadata(
                 tool_id=tool_id,
-                effects=frozenset({"read"}),
-                credential_audiences=(),
-                idempotency="read_only",
                 output_policy=ToolOutputPolicy(max_inline_bytes=512, max_output_bytes=1024),
             ),
             **kwargs,

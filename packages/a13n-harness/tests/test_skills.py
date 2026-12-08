@@ -53,7 +53,6 @@ from a13n_harness.providers.environment.direct_local.configuration import (
 from a13n_harness.providers.environment.direct_local.files import LocalFileOperator
 from a13n_harness.spec import AgentSpec as HarnessAgentSpec
 from a13n_harness.spec import HarnessModelCharacteristics, ModelCapability
-from a13n_harness.tools import InvocationPolicyCapability, InvocationPolicyDecision
 from a13n_harness.toolsets import (
     FILE_VIEW_RULES,
     FileViewRule,
@@ -82,12 +81,6 @@ def scan_files(tmp_path: Path) -> LocalFileOperator:
         execution_id="skill-scan",
         generation="test",
     )
-
-
-class _Allow:
-    async def __call__(self, invocation, metadata, *, context):
-        del invocation, metadata, context
-        return InvocationPolicyDecision.allow()
 
 
 class _StaticSource:
@@ -277,7 +270,6 @@ async def _run_single_view(
         "Read",
         bindings=RunBindings.embedded(
             environment=_binding(tmp_path),
-            capabilities=(InvocationPolicyCapability(evaluator=_Allow()),),
         ),
     )
     assert result.output_or_raise() == "done"
@@ -1147,7 +1139,6 @@ async def test_child_run_uses_its_own_skill_selection(tmp_path: Path) -> None:
                 agent_instance_id="skill-parent",
             ),
             environment=_binding(tmp_path),
-            capabilities=(InvocationPolicyCapability(evaluator=_Allow()),),
             skill_selection=frozenset({"alpha"}),
         ),
     )
@@ -1249,7 +1240,6 @@ async def test_ordinary_environment_skill_read_emits_usage_observation(tmp_path:
         "Review",
         bindings=RunBindings.embedded(
             environment=_binding(tmp_path),
-            capabilities=(InvocationPolicyCapability(evaluator=_Allow()),),
         ),
     ) as run:
         async for event in run:
@@ -1362,7 +1352,6 @@ async def test_skill_file_views_survive_cold_resume_without_current_skill_catalo
         bindings=RunBindings.embedded(
             environment=_binding(tmp_path),
             skill_selection=None if external else frozenset({"review"}),
-            capabilities=(InvocationPolicyCapability(evaluator=_Allow()),),
         ),
     )
     assert first.output_or_raise() == "read complete"
@@ -1494,7 +1483,6 @@ async def test_skill_media_views_mark_only_successful_results(tmp_path: Path, na
             "View skill media",
             bindings=RunBindings.embedded(
                 environment=_binding(tmp_path),
-                capabilities=(InvocationPolicyCapability(evaluator=_Allow()),),
                 file_media_understanding=UnderstandingProvider(),
             ),
         )
@@ -1605,7 +1593,6 @@ async def test_selected_skill_markdown_uses_relaxed_full_read_budget(tmp_path: P
         "Review",
         bindings=RunBindings.embedded(
             environment=_binding(tmp_path),
-            capabilities=(InvocationPolicyCapability(evaluator=_Allow()),),
         ),
     )
 
@@ -1675,7 +1662,6 @@ async def test_large_selected_skill_markdown_continues_without_skipping_lines(tm
         "Review",
         bindings=RunBindings.embedded(
             environment=_binding(tmp_path),
-            capabilities=(InvocationPolicyCapability(evaluator=_Allow()),),
         ),
     )
 

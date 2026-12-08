@@ -14,9 +14,6 @@ def test_harness_tool_metadata_is_detached_and_normalized() -> None:
     metadata = normalize_harness_tool_metadata(
         {
             "tool_id": " files.read ",
-            "effects": ["read"],
-            "credential_audiences": [" storage "],
-            "idempotency": "read_only",
             "output_policy": policy.model_dump(),
             "superseded_by_tool_ids": [" tools.shell "],
         }
@@ -24,8 +21,6 @@ def test_harness_tool_metadata_is_detached_and_normalized() -> None:
 
     assert isinstance(metadata, HarnessToolMetadata)
     assert metadata.tool_id == "files.read"
-    assert metadata.effects == frozenset({"read"})
-    assert metadata.credential_audiences == ("storage",)
     assert metadata.output_policy is not policy
     assert metadata.superseded_by_tool_ids == frozenset({"tools.shell"})
 
@@ -35,20 +30,9 @@ def test_harness_tool_metadata_is_detached_and_normalized() -> None:
     [
         None,
         {},
-        {
-            "tool_id": "x",
-            "effects": [],
-            "credential_audiences": [],
-            "idempotency": "none",
-            "output_policy": {"max_inline_bytes": 1, "max_output_bytes": 1},
-        },
-        {
-            "tool_id": "x",
-            "effects": ["read"],
-            "credential_audiences": [],
-            "idempotency": "guess",
-            "output_policy": {"max_inline_bytes": 1, "max_output_bytes": 1},
-        },
+        {"tool_id": " ", "output_policy": {"max_inline_bytes": 1, "max_output_bytes": 1}},
+        {"tool_id": "x", "output_policy": {"max_inline_bytes": 2, "max_output_bytes": 1}},
+        {"tool_id": "x", "output_policy": {}, "unexpected": True},
     ],
 )
 def test_invalid_reserved_metadata_fails_instead_of_downgrading(value: object) -> None:
@@ -61,9 +45,6 @@ def test_tool_cannot_declare_self_supersession() -> None:
     with pytest.raises(DefinitionError) as exc_info:
         HarnessToolMetadata(
             tool_id="files.read",
-            effects=frozenset({"read"}),
-            credential_audiences=(),
-            idempotency="read_only",
             output_policy=ToolOutputPolicy(max_inline_bytes=512, max_output_bytes=1024),
             superseded_by_tool_ids=frozenset({"files.read"}),
         )
@@ -76,17 +57,12 @@ def test_output_policy_requires_finite_ordered_limits() -> None:
         ToolOutputPolicy(max_inline_bytes=1024, max_output_bytes=128)
 
 
-def test_credential_audience_uniqueness_is_checked_after_normalization() -> None:
-    with pytest.raises(DefinitionError) as exc_info:
-        HarnessToolMetadata(
-            tool_id="files.read",
-            effects=frozenset({"read"}),
-            credential_audiences=("storage", " storage "),
-            idempotency="read_only",
-            output_policy=ToolOutputPolicy(max_inline_bytes=512, max_output_bytes=1024),
-        )
-
-    assert exc_info.value.code == "tool_metadata_invalid"
+def test_exact_metadata_normalization_reuses_output_policy() -> None:
+    supplied = ToolOutputPolicy(max_inline_bytes=512, max_output_bytes=1024)
+    metadata = HarnessToolMetadata(tool_id="files.read", output_policy=supplied)
+    assert metadata.output_policy is not supplied
+    assert normalize_harness_tool_metadata(metadata) is metadata
+    assert normalize_harness_tool_metadata(metadata).output_policy is metadata.output_policy
 
 
 @pytest.mark.anyio
@@ -117,9 +93,6 @@ async def test_harness_tool_reuses_method_schema_without_retaining_instances(mon
 
     metadata = HarnessToolMetadata(
         tool_id="sample.echo",
-        effects=frozenset({"read"}),
-        credential_audiences=(),
-        idempotency="read_only",
         output_policy=ToolOutputPolicy(max_inline_bytes=512, max_output_bytes=1024),
     )
 
@@ -171,9 +144,6 @@ async def test_harness_tool_method_schema_isolates_subclasses_returning_self() -
 
     metadata = HarnessToolMetadata(
         tool_id="sample.clone",
-        effects=frozenset({"read"}),
-        credential_audiences=(),
-        idempotency="read_only",
         output_policy=ToolOutputPolicy(max_inline_bytes=512, max_output_bytes=1024),
     )
     base_tool = HarnessTool(BasePayload().clone, harness_metadata=metadata)

@@ -16,8 +16,6 @@ from a13n_harness import (
 from a13n_harness._video_urls import video_url_error
 from a13n_harness.filters.video_url import project_video_urls
 from a13n_harness.tools import (
-    InvocationPolicyCapability,
-    InvocationPolicyDecision,
     ToolPermissions,
     ToolPermissionsCapability,
 )
@@ -35,11 +33,6 @@ def _characteristics(*capabilities: str) -> HarnessModelCharacteristics:
         capabilities=frozenset(ModelCapability(value) for value in capabilities if value != "youtube"),
         url_input={"video": ["youtube"] if "youtube" in capabilities else []},
     )
-
-
-class _Allow:
-    async def __call__(self, invocation, metadata, *, context):
-        return InvocationPolicyDecision.allow()
 
 
 def _videos(messages) -> list[VideoUrl]:
@@ -150,9 +143,7 @@ async def test_read_media_url_attaches_native_content_without_a_reader() -> None
         output_type=str,
         model=FunctionModel(stream_function=stream),
     )
-    result = await agent.run(
-        "Inspect", bindings=RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=_Allow()),))
-    )
+    result = await agent.run("Inspect", bindings=RunBindings.embedded())
     assert result.output_or_raise() == "done"
     videos = _videos(seen[-1])
     assert len(videos) == 1

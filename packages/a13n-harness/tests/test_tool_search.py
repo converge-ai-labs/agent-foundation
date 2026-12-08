@@ -338,49 +338,34 @@ async def test_capability_group_wraps_a_fresh_run_replacement() -> None:
 
 
 @pytest.mark.parametrize("codeact", [False, True])
-async def test_proxy_preserves_managed_authorization_and_successful_call_accounting(codeact: bool) -> None:
-    from a13n_harness.tools import HarnessTool, InvocationPolicyCapability, InvocationPolicyDecision
+@pytest.mark.parametrize("permission", ["allow", "deny"])
+async def test_proxy_preserves_managed_identity_and_permissions(codeact: bool, permission: str) -> None:
+    from a13n_harness.tools import HarnessTool, ToolPermissions, ToolPermissionsCapability, current_invocation_scope
 
     from .test_managed_invocation import _metadata
 
-    effects: list[int] = []
-    policy_calls: list[tuple[str, dict]] = []
-    usage: list[int] = []
-    manager_ids: list[int] = []
+    calls: list[tuple[str, int]] = []
 
-    def write(value: int) -> int:
-        effects.append(value)
+    def write(ctx: RunContext[AgentContext], value: int) -> int:
+        scope = current_invocation_scope()
+        assert scope is not None
+        assert scope.invocation.tool_call_id == ctx.tool_call_id
+        calls.append((scope.invocation.tool_name, value))
         return value
 
-    async def policy(invocation, metadata, *, context):
-        policy_calls.append((metadata.tool_id, dict(invocation.normalized_arguments)))
-        return InvocationPolicyDecision.deny("not allowed")
-
-    @dataclass
-    class InspectUsage(AbstractCapability):
-        async def before_tool_execute(self, ctx, *, call, tool_def, args):
-            manager_ids.append(id(ctx.tool_manager))
-            return args
-
-        async def before_model_request(self, ctx, request_context):
-            usage.append(ctx.usage.tool_calls)
-            return request_context
-
-    capabilities = (_group(HarnessTool(write, harness_metadata=_metadata())), InspectUsage())
+    capabilities = (
+        _group(HarnessTool(write, harness_metadata=_metadata())),
+        ToolPermissionsCapability(ToolPermissions(rules={"math.add": permission})),
+    )
     call = ("call_tool", {"group": "crm", "tool": "write", "arguments": {"value": "7"}})
     if codeact:
         capabilities += (CodeActCapability(),)
         call = ("run_code", {"code": "await call_tool(group='crm', tool='write', arguments={'value': '7'})"})
-    result, _ = await _run(
-        capabilities,
-        [call],
-        bindings=RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=policy),)),
-    )
+    result, _ = await _run(capabilities, [call], bindings=RunBindings.embedded())
     assert result.output_or_raise() == "done"
-    assert effects == []
-    assert policy_calls == [("math.add", {"value": 7})]
-    assert usage == [0, 0]
-    assert len(manager_ids) == 2 and len(set(manager_ids)) == 1
+    assert calls == ([("crm__write", 7)] if permission == "allow" else [])
+    with pytest.raises(RuntimeError, match="No managed tool invocation"):
+        current_invocation_scope()
 
 
 @pytest.mark.parametrize("codeact", [False, True])

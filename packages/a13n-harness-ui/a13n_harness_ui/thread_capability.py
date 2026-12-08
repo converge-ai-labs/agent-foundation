@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 from html import escape
 from itertools import count
 from pathlib import Path, PurePosixPath
-from typing import Annotated, Any, Literal, Protocol, cast
+from typing import Annotated, Any, Literal, Protocol
 from uuid import uuid4
 
 from a13n_envd_client.eip.v1.models import AbsoluteEIPPath
@@ -1050,17 +1050,15 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
             return self._toolset
         self._toolset = FunctionToolset(
             tools=[
-                _tool(self.list_threads, name="list_threads", effects={"read"}),
-                _tool(self.get_thread, name="get_thread", effects={"read"}),
-                _tool(self.list_projects, name="list_projects", effects={"read"}),
-                _tool(self.get_project, name="get_project", effects={"read"}),
-                _tool(self.list_agents, name="list_agents", effects={"read"}),
-                _tool(self.list_models, name="list_models", effects={"read"}),
+                _tool(self.list_threads, name="list_threads"),
+                _tool(self.get_thread, name="get_thread"),
+                _tool(self.list_projects, name="list_projects"),
+                _tool(self.get_project, name="get_project"),
+                _tool(self.list_agents, name="list_agents"),
+                _tool(self.list_models, name="list_models"),
                 _tool(
                     self.send_thread_message,
                     name="send_thread_message",
-                    effects={"read", "write", "external_communication"},
-                    idempotency="none",
                 ),
             ],
             id="a13n-a13n-harness-ui-thread-tools",
@@ -1075,8 +1073,6 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
                 _tool(
                     create,
                     name=create.__name__,
-                    effects={"read", "write", "external_communication"},
-                    idempotency="none",
                 )
             )
         if self.source_thread_id == BOT_THREAD_ID and self.controller.bot is not None:
@@ -1084,43 +1080,35 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
                 _tool(
                     self.publish_bot_message,
                     name="publish_bot_message",
-                    effects={"write", "external_communication"},
-                    idempotency="none",
                 )
             )
         if self.source_thread_id == BOT_THREAD_ID:
             if self.controller.create_project is not None:
-                self._toolset.add_tool(
-                    _tool(self.create_project, name="create_project", effects={"write"}, idempotency="none")
-                )
+                self._toolset.add_tool(_tool(self.create_project, name="create_project"))
             if self.controller.read_project_memory is not None:
-                self._toolset.add_tool(_tool(self.read_project_memory, name="read_project_memory", effects={"read"}))
+                self._toolset.add_tool(_tool(self.read_project_memory, name="read_project_memory"))
         if self._inbox_available:
             self._toolset.add_tool(
                 _tool(
                     self.post_to_inbox,
                     name="post_to_inbox",
-                    effects={"write", "external_communication"},
-                    idempotency="none",
                 )
             )
         if self._notes_available:
             is_bot = self.source_thread_id == BOT_THREAD_ID
-            for function, name, effects in (
-                (self.read_thread_bot_note if is_bot else self.read_bot_note, "read_bot_note", {"read"}),
-                (self.write_thread_bot_note if is_bot else self.write_bot_note, "write_bot_note", {"write"}),
-                (self.clear_thread_bot_note if is_bot else self.clear_bot_note, "clear_bot_note", {"write"}),
+            for function, name in (
+                (self.read_thread_bot_note if is_bot else self.read_bot_note, "read_bot_note"),
+                (self.write_thread_bot_note if is_bot else self.write_bot_note, "write_bot_note"),
+                (self.clear_thread_bot_note if is_bot else self.clear_bot_note, "clear_bot_note"),
             ):
                 self._toolset.add_tool(
                     _tool(
                         function,
                         name=name,
-                        effects=effects,
-                        idempotency="none" if "write" in effects else "read_only",
                     )
                 )
             if is_bot:
-                self._toolset.add_tool(_tool(self.list_bot_notes, name="list_bot_notes", effects={"read"}))
+                self._toolset.add_tool(_tool(self.list_bot_notes, name="list_bot_notes"))
         return self._toolset
 
     async def post_to_inbox(
@@ -1584,14 +1572,10 @@ class ThreadLinksCapability(AbstractModelContextCapability):
         if self._toolset is None:
             self._toolset = FunctionToolset(
                 tools=[
-                    _tool(
-                        self.link_thread_resource, name="link_thread_resource", effects={"write"}, idempotency="none"
-                    ),
+                    _tool(self.link_thread_resource, name="link_thread_resource"),
                     _tool(
                         self.unlink_thread_resource,
                         name="unlink_thread_resource",
-                        effects={"write"},
-                        idempotency="none",
                     ),
                 ],
                 id="a13n-harness-ui-thread-links",
@@ -1663,16 +1647,11 @@ def _tool(
     function: Any,
     *,
     name: str,
-    effects: set[str],
-    idempotency: Literal["read_only", "none"] = "read_only",
 ) -> HarnessTool:
     return HarnessTool(
         function,
         harness_metadata=HarnessToolMetadata(
             tool_id=f"a13n-harness-ui.thread.{name}",
-            effects=cast(Any, frozenset(effects)),
-            credential_audiences=(),
-            idempotency=idempotency,
             output_policy=ToolOutputPolicy(
                 max_inline_bytes=_MAX_OUTPUT_CHARS,
                 max_output_bytes=_MAX_OUTPUT_CHARS,

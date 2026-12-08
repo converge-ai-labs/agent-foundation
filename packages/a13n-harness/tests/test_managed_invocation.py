@@ -9,7 +9,6 @@ import pytest
 from a13n_harness import (
     AgentContext,
     HarnessBuilder,
-    HarnessEvent,
     RunBindings,
 )
 from a13n_harness.errors import DefinitionError
@@ -17,11 +16,10 @@ from a13n_harness.tools import (
     ClientToolsCapability,
     HarnessTool,
     HarnessToolMetadata,
-    InvocationPolicyCapability,
-    InvocationPolicyDecision,
     ToolOutputPolicy,
 )
 from a13n_harness.tools._output import _apply_result_policy
+from a13n_harness.tools.invocation import ToolExecutionBoundaryCapability
 from a13n_harness.toolsets import (
     FINAL_TOOL_OUTPUT_HARD_CHARS,
     acknowledge_tool_output,
@@ -52,9 +50,6 @@ pytestmark = pytest.mark.anyio
 def _metadata(tool_id: str = "math.add") -> HarnessToolMetadata:
     return HarnessToolMetadata(
         tool_id=tool_id,
-        effects=frozenset({"read"}),
-        credential_audiences=(),
-        idempotency="read_only",
         output_policy=ToolOutputPolicy(max_inline_bytes=1024, max_output_bytes=4096),
     )
 
@@ -84,22 +79,6 @@ def _tool_model(tool_name: str, args: dict[str, Any]) -> FunctionModel:
 
 
 @dataclass
-class _Policy:
-    decision: InvocationPolicyDecision
-    calls: list[tuple[str, dict[str, Any]]]
-
-    async def __call__(self, invocation, metadata, *, context):
-        del context
-        self.calls.append((metadata.tool_id, dict(invocation.normalized_arguments)))
-        return self.decision
-
-
-@dataclass
-class _InvocationPolicySubclass(InvocationPolicyCapability):
-    pass
-
-
-@dataclass
 class _HexPayload:
     data: bytes
 
@@ -116,72 +95,29 @@ class _HexPayload:
 @pytest.mark.parametrize("managed", [False, True])
 async def test_tool_argument_projection_preserves_nested_dataclass_serializers(managed: bool) -> None:
     executed: list[bytes] = []
-    resolved: list[bytes] = []
 
     def consume(payloads: list[_HexPayload]) -> str:
         executed.extend(payload.data for payload in payloads)
         return "accepted"
 
-    async def resources(args, *, context):
-        del context
-        resolved.extend(payload.data for payload in args["payloads"])
-        return ()
-
-    metadata = replace(_metadata("consume"), resource_resolver=resources)
-    policy = _Policy(InvocationPolicyDecision.allow(), [])
     executable = HarnessBuilder().build(
         AgentSpec(),
         output_type=str,
         model=_tool_model("consume", {"payloads": [{"data": "ff"}]}),
         capabilities=(
             Capability(
-                tools=[HarnessTool(consume, harness_metadata=metadata) if managed else consume], id="test-tools"
+                tools=[HarnessTool(consume, harness_metadata=_metadata("consume")) if managed else consume],
+                id="test-tools",
             ),
         ),
     )
-    result = await executable.run(
-        "go", bindings=RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=policy),))
-    )
+    result = await executable.run("go", bindings=RunBindings.embedded())
     assert result.status == "completed"
     assert executed == [b"\xff"]
     assert "accepted" in result.output_or_raise()
-    assert resolved == ([b"\xff"] if managed else [])
-    assert policy.calls == ([("consume", {"payloads": [{"data": "ff"}]})] if managed else [])
 
 
-async def test_managed_tool_is_authorized_after_native_argument_validation() -> None:
-    executed: list[int] = []
-
-    def add(value: int) -> dict[str, int]:
-        executed.append(value)
-        return {"value": value + 1}
-
-    policy = _Policy(InvocationPolicyDecision.allow(), [])
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=_tool_model("add", {"value": "2"}),
-        capabilities=(Capability(tools=[HarnessTool(add, harness_metadata=_metadata())], id="test-tools"),),
-    )
-
-    async with executable.stream(
-        "go",
-        bindings=RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=policy),)),
-    ) as stream:
-        items = [item async for item in stream]
-
-    assert executed == [2]
-    assert policy.calls == [("math.add", {"value": 2})]
-    phases = [
-        item.event.payload["phase"]
-        for item in items
-        if isinstance(item, HarnessEvent) and hasattr(item.event, "kind") and item.event.kind == "invocation"
-    ]
-    assert phases == ["prepared", "authorized", "dispatching", "completed"]
-    assert items[-1].result.status == "completed"
-
-
-async def test_managed_tool_without_fresh_policy_defaults_to_allow() -> None:
+async def test_managed_tool_dispatches_without_extra_configuration() -> None:
     executed = False
 
     def managed() -> str:
@@ -207,47 +143,6 @@ async def test_managed_tool_without_fresh_policy_defaults_to_allow() -> None:
     assert "executed" in result.output_or_raise()
 
 
-async def test_explicit_invocation_policy_can_deny_managed_tool_dispatch() -> None:
-    executed = False
-
-    def dangerous() -> str:
-        nonlocal executed
-        executed = True
-        return "should not run"
-
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=_tool_model("dangerous", {}),
-        capabilities=(
-            Capability(
-                tools=[HarnessTool(dangerous, harness_metadata=_metadata("dangerous"))],
-                id="test-tools",
-            ),
-        ),
-    )
-    result = await executable.run(
-        "go",
-        bindings=RunBindings.embedded(
-            capabilities=(
-                InvocationPolicyCapability(
-                    evaluator=_Policy(InvocationPolicyDecision.deny("blocked"), []),
-                ),
-            ),
-        ),
-    )
-
-    assert executed is False
-    assert result.status == "completed"
-    error = json.loads(result.output_or_raise().removeprefix("result="))["error"]
-    assert error == {
-        "source": "system",
-        "code": "tool_denied",
-        "message": "Managed tool invocation was denied.",
-        "details": {},
-    }
-
-
 async def test_programmatic_tool_manager_dispatch_crosses_the_same_boundary() -> None:
     executed: list[int] = []
 
@@ -262,7 +157,6 @@ async def test_programmatic_tool_manager_dispatch_crosses_the_same_boundary() ->
             wrap_validation_errors=False,
         )
 
-    policy = _Policy(InvocationPolicyDecision.allow(), [])
     executable = HarnessBuilder().build(
         AgentSpec(),
         output_type=str,
@@ -276,30 +170,35 @@ async def test_programmatic_tool_manager_dispatch_crosses_the_same_boundary() ->
     )
     result = await executable.run(
         "go",
-        bindings=RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=policy),)),
+        bindings=RunBindings.embedded(),
     )
 
     assert result.status == "completed"
     assert executed == [9]
-    assert [call[0] for call in policy.calls] == ["target"]
 
 
-async def test_managed_invocation_rejects_non_finite_programmatic_arguments() -> None:
+@pytest.mark.parametrize(
+    ("value", "error"),
+    [(float("nan"), "invalid_argument"), ("é" * (32 * 1024), "arguments_too_large")],
+    ids=["non-finite", "above-64-kib-utf8"],
+)
+async def test_managed_invocation_rejects_unsafe_programmatic_arguments(value: float | str, error: str) -> None:
     executed = False
 
-    def target(value: float) -> float:
+    def target(value: float | str) -> float | str:
         nonlocal executed
         executed = True
         return value
 
     async def proxy(ctx: RunContext[AgentContext]) -> Any:
         assert ctx.tool_manager is not None
-        return await ctx.tool_manager.handle_call(
-            ToolCallPart("target", {"value": float("nan")}, tool_call_id="programmatic-1"),
+        result = await ctx.tool_manager.handle_call(
+            ToolCallPart("target", {"value": value}, tool_call_id="programmatic-1"),
             wrap_validation_errors=False,
         )
+        assert error in str(result.content)
+        return result
 
-    policy = _Policy(InvocationPolicyDecision.allow(), [])
     executable = HarnessBuilder().build(
         AgentSpec(),
         output_type=str,
@@ -313,36 +212,14 @@ async def test_managed_invocation_rejects_non_finite_programmatic_arguments() ->
     )
     result = await executable.run(
         "go",
-        bindings=RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=policy),)),
+        bindings=RunBindings.embedded(),
     )
 
     assert result.status == "completed"
     assert executed is False
-    assert policy.calls == []
 
 
-async def test_strict_policy_rejects_unmanaged_final_function_surface() -> None:
-    def native() -> str:
-        return "unsafe"
-
-    policy = _Policy(InvocationPolicyDecision.allow(), [])
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=_tool_model("native", {}),
-        capabilities=(Capability(tools=[native], id="test-tools"),),
-    )
-    with pytest.raises(DefinitionError) as exc_info:
-        await executable.run(
-            "go",
-            bindings=RunBindings.embedded(
-                capabilities=(InvocationPolicyCapability(evaluator=policy, strict_managed_tools=True),)
-            ),
-        )
-    assert exc_info.value.code == "unmanaged_tool_rejected"
-
-
-async def test_run_bindings_reject_feature_capabilities_and_reserved_subclasses() -> None:
+async def test_run_bindings_reject_feature_capabilities() -> None:
     executable = HarnessBuilder().build(
         AgentSpec(),
         output_type=str,
@@ -356,36 +233,6 @@ async def test_run_bindings_reject_feature_capabilities_and_reserved_subclasses(
         )
     assert feature_error.value.code == "capability_scope_invalid"
 
-    subclass = _InvocationPolicySubclass(
-        evaluator=_Policy(InvocationPolicyDecision.allow(), []),
-    )
-    with pytest.raises(DefinitionError) as subclass_error:
-        executable.stream(
-            "go",
-            bindings=RunBindings.embedded(capabilities=(subclass,)),
-        )
-    assert subclass_error.value.code == "capability_scope_invalid"
-
-    with pytest.raises(DefinitionError) as definition_subclass_error:
-        HarnessBuilder().build(
-            AgentSpec(),
-            output_type=str,
-            model=_tool_model("unused", {}),
-            capabilities=(subclass,),
-        )
-    assert definition_subclass_error.value.code == "capability_scope_invalid"
-
-
-async def test_run_policy_cannot_be_installed_as_stale_definition_authority() -> None:
-    with pytest.raises(DefinitionError) as exc_info:
-        HarnessBuilder().build(
-            AgentSpec(),
-            output_type=str,
-            model=_tool_model("unused", {}),
-            capabilities=(InvocationPolicyCapability(evaluator=_Policy(InvocationPolicyDecision.allow(), [])),),
-        )
-    assert exc_info.value.code == "capability_scope_invalid"
-
 
 async def test_reserved_capabilities_are_rejected_inside_nested_combined_sources() -> None:
     with pytest.raises(DefinitionError) as definition_error:
@@ -393,11 +240,7 @@ async def test_reserved_capabilities_are_rejected_inside_nested_combined_sources
             AgentSpec(),
             output_type=str,
             model=_tool_model("unused", {}),
-            capabilities=(
-                CombinedCapability(
-                    [InvocationPolicyCapability(evaluator=_Policy(InvocationPolicyDecision.allow(), []))]
-                ),
-            ),
+            capabilities=(CombinedCapability([ToolExecutionBoundaryCapability()]),),
         )
     assert definition_error.value.code == "capability_scope_invalid"
 
@@ -415,22 +258,6 @@ async def test_reserved_capabilities_are_rejected_inside_nested_combined_sources
 
 
 @dataclass
-class _DefinitionBecomesRunPolicy(AbstractCapability[Any]):
-    async def for_run(self, ctx):
-        del ctx
-        return InvocationPolicyCapability(evaluator=_Policy(InvocationPolicyDecision.allow(), []))
-
-
-@dataclass
-class _DefinitionBecomesRunPolicySubclass(AbstractCapability[Any]):
-    async def for_run(self, ctx):
-        del ctx
-        return _InvocationPolicySubclass(
-            evaluator=_Policy(InvocationPolicyDecision.allow(), []),
-        )
-
-
-@dataclass
 class _RunBecomesClientOwner(AbstractCapability[Any]):
     async def for_run(self, ctx):
         del ctx
@@ -438,32 +265,6 @@ class _RunBecomesClientOwner(AbstractCapability[Any]):
 
 
 async def test_for_run_replacements_cannot_change_reserved_capability_provenance() -> None:
-    def managed() -> str:
-        return "done"
-
-    stale_definition = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=_tool_model("managed", {}),
-        capabilities=(
-            Capability(tools=[HarnessTool(managed, harness_metadata=_metadata())], id="test-tools"),
-            _DefinitionBecomesRunPolicy(),
-        ),
-    )
-    with pytest.raises(DefinitionError) as stale_policy:
-        await stale_definition.run("go", bindings=RunBindings.embedded())
-    assert stale_policy.value.code == "capability_scope_invalid"
-
-    subclass_definition = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=_tool_model("unused", {}),
-        capabilities=(_DefinitionBecomesRunPolicySubclass(),),
-    )
-    with pytest.raises(DefinitionError) as subclass_policy:
-        await subclass_definition.run("go", bindings=RunBindings.embedded())
-    assert subclass_policy.value.code == "capability_scope_invalid"
-
     runtime_owner = HarnessBuilder().build(
         AgentSpec(),
         output_type=str,
@@ -480,9 +281,6 @@ async def test_for_run_replacements_cannot_change_reserved_capability_provenance
 async def test_native_tool_return_policy_bounds_text_and_preserves_multimodal_values() -> None:
     metadata = HarnessToolMetadata(
         tool_id="native.read",
-        effects=frozenset({"read"}),
-        credential_audiences=(),
-        idempotency="read_only",
         output_policy=ToolOutputPolicy(max_inline_bytes=2048, max_output_bytes=4096),
     )
     binary = BinaryContent(
@@ -576,9 +374,6 @@ async def test_tool_result_preserves_only_boolean_credential_status(configured) 
 async def test_native_tool_return_text_overflow_is_explicit_without_filtering_media() -> None:
     metadata = HarnessToolMetadata(
         tool_id="native.read",
-        effects=frozenset({"read"}),
-        credential_audiences=(),
-        idempotency="read_only",
         output_policy=ToolOutputPolicy(max_inline_bytes=512, max_output_bytes=2048),
     )
     image = ImageUrl("https://example.com/image.png?api_key=preserved")
@@ -739,8 +534,6 @@ async def test_failed_delivery_after_write_does_not_replay_the_tool():
 
     metadata = replace(
         _metadata("write"),
-        effects=frozenset({"write"}),
-        idempotency="none",
         output_policy=ToolOutputPolicy(max_inline_bytes=512, max_output_bytes=4096, overflow="fail"),
     )
     executable = HarnessBuilder().build(

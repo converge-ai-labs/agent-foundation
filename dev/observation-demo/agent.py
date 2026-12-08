@@ -14,7 +14,6 @@ from threading import Lock
 from typing import Any, Literal
 
 from a13n_harness import (
-    AgentContext,
     AgentDefinition,
     AgentIdentityRef,
     AgentInstanceContext,
@@ -54,12 +53,6 @@ from a13n_harness.providers.environment.direct_local.configuration import (
     DirectLocalRootConfiguration,
 )
 from a13n_harness.providers.environment.direct_local.provider import DIRECT_LOCAL
-from a13n_harness.tools import (
-    HarnessToolMetadata,
-    InvocationPolicyCapability,
-    InvocationPolicyDecision,
-    ToolInvocationContext,
-)
 from a13n_harness.toolsets import AgentMediaUnderstandingProvider
 from opentelemetry import trace
 from opentelemetry.metrics import NoOpMeterProvider
@@ -212,18 +205,6 @@ class _UsageFunctionModel(FunctionModel):
             stream.usage.output_tokens = 8
             stream.usage.details = {"reasoning_tokens": 3}
             yield stream
-
-
-class _AllowInvocations:
-    async def __call__(
-        self,
-        invocation: ToolInvocationContext,
-        metadata: HarnessToolMetadata,
-        *,
-        context: AgentContext,
-    ) -> InvocationPolicyDecision:
-        del invocation, metadata, context
-        return InvocationPolicyDecision.allow()
 
 
 def _tool_returns(messages: Sequence[ModelMessage]) -> list[ToolReturnPart]:
@@ -518,7 +499,6 @@ async def _subagent_bindings() -> RunBindings:
             actor="observation-demo-host",
         ),
         environment=EmptyEnvironmentRuntime(),
-        capabilities=(InvocationPolicyCapability(evaluator=_AllowInvocations(), max_dispatch_retries=0),),
     )
 
 
@@ -591,7 +571,6 @@ async def _run_scenario(
                 agent_instance_id="observation-view-instance",
                 actor="observation-demo-host",
             ),
-            capabilities=(InvocationPolicyCapability(evaluator=_AllowInvocations(), max_dispatch_retries=0),),
             file_media_understanding=_media_provider(),
             observation=observation,
         )

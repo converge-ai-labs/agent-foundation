@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import fnmatch
 import posixpath
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal, cast
@@ -17,7 +17,6 @@ from pydantic_ai.toolsets import FunctionToolset
 from a13n_harness._json import redact_json
 from a13n_harness.context import AgentContext, ToolMetadataKey
 from a13n_harness.environment._mount_path import normalize_operation_path, operation_path_parent
-from a13n_harness.environment._resources import EnvironmentResources
 from a13n_harness.environment._streams import closing_stream
 from a13n_harness.environment.files import (
     FileMetadata,
@@ -33,17 +32,14 @@ from a13n_harness.events import FileChangeProjection, FilesystemChangedValue, em
 from a13n_harness.filters.cold_start import COLD_START_RETENTION_METADATA_KEY
 from a13n_harness.image_formats import raster_mime_for_extension
 from a13n_harness.tools.metadata import (
-    CanonicalResource,
     HarnessTool,
     HarnessToolMetadata,
-    ToolEffect,
     ToolOutputPolicy,
-    ToolResourceResolver,
 )
 
 from ._instructions import InstructionFunctionToolset, section, tool_guidance
 from ._media import dispatch_media
-from ._results import ToolError, ToolFailure, environment_failure, tool_failure
+from ._results import ToolError, ToolFailure, environment_failure, environment_precheck_failure, tool_failure
 from ._scoped_files import ScopedFileAccess
 from .events import FileEditAppliedEvent
 from .file_media import (
@@ -211,7 +207,6 @@ class FileToolset:
         self,
         files: FileOperator,
         *,
-        resource_resolver: Callable[[str], ToolResourceResolver] | None = None,
         execution_guard: Callable[[], None] | None = None,
         file_scopes: FileScopeProvider | None = None,
         media_understanding: (
@@ -223,8 +218,7 @@ class FileToolset:
         self._files = files
         self._file_access = ScopedFileAccess(files, file_scopes)
         self._has_file_scopes = file_scopes is not None
-        self._resources = EnvironmentResources(file_scopes) if isinstance(file_scopes, BoundEnvironment) else None
-        self._resource_resolver = resource_resolver
+        self._file_scopes = file_scopes
         self._execution_guard = execution_guard
         self._media_understanding = media_understanding
         self._mutation_lock = asyncio.Lock()
@@ -258,9 +252,6 @@ class FileToolset:
             self._tool(
                 self.view,
                 "filesystem.view",
-                {"read"},
-                "read_only",
-                resources=self._path_resources(lambda arguments: (_string_argument(arguments, "file_path"),)),
                 name="view",
                 description=(
                     "Read bounded text or analyze common image, video, and audio files. "
@@ -271,47 +262,30 @@ class FileToolset:
             self._tool(
                 self.write,
                 "filesystem.write",
-                {"write"},
-                "none",
-                resources=self._path_resources(lambda arguments: (_string_argument(arguments, "file_path"),)),
                 name="write",
                 description="Write, overwrite, or append text to a file.",
             ),
             self._tool(
                 self.edit,
                 "filesystem.edit",
-                {"read", "write"},
-                "none",
-                resources=self._path_resources(lambda arguments: (_string_argument(arguments, "file_path"),)),
                 name="edit",
                 description="Perform one exact string replacement; an empty old_string creates a file.",
             ),
             self._tool(
                 self.multi_edit,
                 "filesystem.multi_edit",
-                {"read", "write"},
-                "none",
-                resources=self._path_resources(lambda arguments: (_string_argument(arguments, "file_path"),)),
                 name="multi_edit",
                 description="Apply multiple exact replacements to one file in sequence.",
             ),
             self._tool(
                 self.mkdir,
                 "filesystem.mkdir",
-                {"write"},
-                "none",
-                resources=self._path_resources(
-                    lambda arguments: _string_sequence_argument(arguments, "paths"), allow_unresolved=False
-                ),
                 name="mkdir",
                 description="Create multiple directories in one bounded batch.",
             ),
             self._tool(
                 self.move,
                 "filesystem.move",
-                {"read", "write", "delete"},
-                "none",
-                resources=self._path_resources(_pair_paths, allow_unresolved=False),
                 name="move",
                 description="Move files or directories using source and destination pairs.",
                 superseded_by_tool_ids={"environment.shell_exec"} if shell_active else None,
@@ -319,9 +293,6 @@ class FileToolset:
             self._tool(
                 self.copy,
                 "filesystem.copy",
-                {"read", "write"},
-                "none",
-                resources=self._path_resources(_pair_paths, allow_unresolved=False),
                 name="copy",
                 description="Copy files, including streaming copies across Environment mounts.",
                 superseded_by_tool_ids={"environment.shell_exec"} if shell_active else None,
@@ -329,11 +300,6 @@ class FileToolset:
             self._tool(
                 self.delete,
                 "filesystem.remove",
-                {"delete"},
-                "none",
-                resources=self._path_resources(
-                    lambda arguments: _string_sequence_argument(arguments, "paths"), allow_unresolved=False
-                ),
                 name="delete",
                 description="Delete files or directories with explicit recursive and force controls.",
                 superseded_by_tool_ids={"environment.shell_exec"} if shell_active else None,
@@ -341,31 +307,18 @@ class FileToolset:
             self._tool(
                 self.ls,
                 "filesystem.ls",
-                {"read"},
-                "read_only",
-                resources=self._path_resources(lambda arguments: (_string_argument(arguments, "path"),)),
                 name="ls",
                 description="List one directory with bounded file metadata.",
             ),
             self._tool(
                 self.glob,
                 "filesystem.glob",
-                {"read"},
-                "read_only",
-                resources=self._path_resources(
-                    lambda arguments: (_optional_string_argument(arguments, "root") or ".",)
-                ),
                 name="glob",
                 description="Find paths by glob pattern; bare patterns match recursively.",
             ),
             self._tool(
                 self.grep,
                 "filesystem.grep",
-                {"read"},
-                "read_only",
-                resources=self._path_resources(
-                    lambda arguments: (_optional_string_argument(arguments, "root") or ".",)
-                ),
                 name="grep",
                 description="Search text file contents with a regular expression.",
             ),
@@ -384,10 +337,7 @@ class FileToolset:
         self,
         function: Callable[..., object],
         tool_id: str,
-        effects: set[ToolEffect],
-        idempotency: Literal["none", "read_only"],
         *,
-        resources: ToolResourceResolver | None,
         name: str,
         description: str,
         max_output_bytes: int = 4 * 1024 * 1024,
@@ -397,17 +347,11 @@ class FileToolset:
             function,
             harness_metadata=HarnessToolMetadata(
                 tool_id=tool_id,
-                effects=frozenset(effects),
-                credential_audiences=(),
-                idempotency=idempotency,
                 output_policy=ToolOutputPolicy(
                     max_inline_bytes=256 * 1024,
                     max_output_bytes=max_output_bytes,
                     overflow="truncate",
                     redact=True,
-                ),
-                resource_resolver=(
-                    self._resource_resolver(tool_id) if self._resource_resolver is not None else resources
                 ),
                 superseded_by_tool_ids=frozenset(superseded_by_tool_ids or ()),
             ),
@@ -415,20 +359,17 @@ class FileToolset:
             description=description,
         )
 
-    def _path_resources(
-        self,
-        paths: Callable[[Mapping[str, object]], tuple[str, ...]],
-        *,
-        allow_unresolved: bool = True,
-    ) -> ToolResourceResolver | None:
-        resources = self._resources
-        if resources is None:
-            return None
-
-        async def resolve(arguments: Mapping[str, object], *, context: AgentContext) -> tuple[CanonicalResource, ...]:
-            return await resources.paths(paths(arguments))
-
-        return resources.resolver(resolve, allow_unresolved=allow_unresolved)
+    async def _precheck_batch(self, paths: Iterable[str]) -> ToolFailure | None:
+        scopes = self._file_scopes
+        if scopes is not None:
+            try:
+                for path in dict.fromkeys(paths):
+                    if not path:
+                        raise EnvironmentError("File path must not be empty.", code="environment_request_invalid")
+                    await scopes.resolve_files(path)
+            except EnvironmentError as exc:
+                return environment_precheck_failure(exc)
+        return None
 
     async def view(
         self,
@@ -688,10 +629,12 @@ class FileToolset:
             Field(description="Directory paths to create", min_length=1, max_length=256),
         ],
         parents: Annotated[bool, Field(description="Create missing parent directories")] = False,
-    ) -> FileMkdirResult:
+    ) -> FileMkdirResult | ToolFailure:
         """Create a bounded batch of directories and report each outcome."""
         results: list[FileMutationItem] = []
         async with self._mutation_lock:
+            if failure := await self._precheck_batch(paths):
+                return failure
             for path in paths:
                 try:
                     async with self._file_access.scope(path) as files:
@@ -712,10 +655,12 @@ class FileToolset:
             Field(description="Source and destination pairs to move", min_length=1, max_length=256),
         ],
         overwrite: Annotated[bool, Field(description="Replace existing destinations")] = False,
-    ) -> FileMoveResult:
+    ) -> FileMoveResult | ToolFailure:
         """Move a bounded batch of files or directories within their mounts."""
         results: list[FilePathPairItem] = []
         async with self._mutation_lock:
+            if failure := await self._precheck_batch(path for pair in pairs for path in (pair.src, pair.dst)):
+                return failure
             for pair in pairs:
                 try:
                     await self._file_access.move(
@@ -750,10 +695,12 @@ class FileToolset:
             Field(description="Source and destination pairs to copy", min_length=1, max_length=256),
         ],
         overwrite: Annotated[bool, Field(description="Replace existing destinations")] = False,
-    ) -> FileCopyToolResult:
+    ) -> FileCopyToolResult | ToolFailure:
         """Copy a bounded batch of files, including across Environment mounts."""
         results: list[FileCopyItem] = []
         async with self._mutation_lock:
+            if failure := await self._precheck_batch(path for pair in pairs for path in (pair.src, pair.dst)):
+                return failure
             for pair in pairs:
                 try:
                     result = await self._file_access.copy(
@@ -796,11 +743,13 @@ class FileToolset:
         ],
         recursive: Annotated[bool, Field(description="Delete non-empty directories recursively")] = False,
         force: Annotated[bool, Field(description="Treat missing paths as successful no-ops")] = False,
-    ) -> FileDeleteResult:
+    ) -> FileDeleteResult | ToolFailure:
         """Delete a bounded batch while preserving provider root protections."""
         results: list[FileMutationItem] = []
         deleted_paths: list[str] = []
         async with self._mutation_lock:
+            if failure := await self._precheck_batch(paths):
+                return failure
             for path in paths:
                 try:
                     async with self._file_access.scope(path) as files:
@@ -1128,7 +1077,9 @@ class FileToolset:
     async def _ensure_parent(self, files: FileOperator, file_path: str) -> None:
         # Derive the parent from dispatch spelling, but keep the original input
         # for exact scope matching so root-level writes need no mkdir permission.
-        normalized_path = normalize_operation_path(file_path) if self._resources is not None else file_path
+        normalized_path = (
+            normalize_operation_path(file_path) if isinstance(self._file_scopes, BoundEnvironment) else file_path
+        )
         parent = operation_path_parent(normalized_path)
         parts = tuple(part for part in parent.split("/") if part)
         is_binding_root = (
@@ -1509,70 +1460,6 @@ def _matches_file_glob(path: str, *, root: str, pattern: str) -> bool:
     if "/" not in pattern:
         return fnmatch.fnmatchcase(posixpath.basename(normalized_path), pattern)
     return PurePosixPath(normalized_path).full_match(pattern)
-
-
-def _string_argument(arguments: Mapping[str, object], name: str) -> str:
-    value = arguments.get(name)
-    if not isinstance(value, str) or not value:
-        raise EnvironmentError(
-            f"Environment tool argument {name!r} is invalid.",
-            code="environment_request_invalid",
-        )
-    return value
-
-
-def _optional_string_argument(arguments: Mapping[str, object], name: str) -> str | None:
-    value = arguments.get(name)
-    if value is None:
-        return None
-    if not isinstance(value, str) or not value:
-        raise EnvironmentError(
-            f"Environment tool argument {name!r} is invalid.",
-            code="environment_request_invalid",
-        )
-    return value
-
-
-def _string_sequence_argument(arguments: Mapping[str, object], name: str) -> tuple[str, ...]:
-    value = arguments.get(name)
-    if not isinstance(value, list | tuple) or not value or not all(isinstance(item, str) and item for item in value):
-        raise EnvironmentError(
-            f"Environment tool argument {name!r} is invalid.",
-            code="environment_request_invalid",
-        )
-    return tuple(value)
-
-
-def _path_pair_sequence_argument(arguments: Mapping[str, object], name: str) -> tuple[FilePathPair, ...]:
-    value = arguments.get(name)
-    if not isinstance(value, list | tuple) or not value:
-        raise EnvironmentError(
-            f"Environment tool argument {name!r} is invalid.",
-            code="environment_request_invalid",
-        )
-    pairs: list[FilePathPair] = []
-    for item in value:
-        if isinstance(item, FilePathPair):
-            pairs.append(item)
-            continue
-        if isinstance(item, Mapping):
-            try:
-                pairs.append(FilePathPair.model_validate(item, strict=True))
-            except ValueError as exc:
-                raise EnvironmentError(
-                    f"Environment tool argument {name!r} is invalid.",
-                    code="environment_request_invalid",
-                ) from exc
-            continue
-        raise EnvironmentError(
-            f"Environment tool argument {name!r} is invalid.",
-            code="environment_request_invalid",
-        )
-    return tuple(pairs)
-
-
-def _pair_paths(arguments: Mapping[str, object]) -> tuple[str, ...]:
-    return tuple(path for pair in _path_pair_sequence_argument(arguments, "pairs") for path in (pair.src, pair.dst))
 
 
 __all__ = ["FILE_VIEW_RULES", "FilePathPair", "FileTextEdit", "FileToolset", "FileViewRule"]

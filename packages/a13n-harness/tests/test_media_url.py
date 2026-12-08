@@ -19,8 +19,6 @@ from a13n_harness import (
 from a13n_harness.capabilities.tool_review import ToolReviewAssessment, ToolReviewPolicy, ToolReviewResult
 from a13n_harness.metering import ModelUsageBinding
 from a13n_harness.tools import (
-    InvocationPolicyCapability,
-    InvocationPolicyDecision,
     ToolPermissions,
     ToolPermissionsCapability,
 )
@@ -211,11 +209,6 @@ class Reviewer:
         return ToolReviewResult(assessment=ToolReviewAssessment(risk="extra_high"))
 
 
-class Allow:
-    async def __call__(self, invocation, metadata, *, context):
-        return InvocationPolicyDecision.allow()
-
-
 @pytest.mark.parametrize(
     ("mode", "kind", "mime"),
     [
@@ -257,9 +250,7 @@ async def test_new_tool_uses_existing_permission_identity(monkeypatch, mode, kin
             ),
         ),
     )
-    result = await agent.run(
-        "Read URL", bindings=RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=Allow()),))
-    )
+    result = await agent.run("Read URL", bindings=RunBindings.embedded())
     assert [tool.name for tool in seen].count("read_media_url") == 1
     assert calls == ([URL] if mode == "allow" else [])
     if mode == "ask":
@@ -300,9 +291,7 @@ async def test_environment_fallback_records_nested_model_usage(monkeypatch):
         output_type=str,
         model=FunctionModel(stream_function=stream),
     )
-    result = await agent.run(
-        "Read URL", bindings=RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=Allow()),))
-    )
+    result = await agent.run("Read URL", bindings=RunBindings.embedded())
     assert result.output_or_raise() == "done"
     assert len(requests) == 1 and "Read speech" in repr(requests)
     records = [

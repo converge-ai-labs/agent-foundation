@@ -40,35 +40,27 @@ type FileToolKey = Literal["view", "grep", "create", "edit", "append", "move", "
 _TOOLS: dict[FileToolKey, MemoryTool] = {
     "view": MemoryTool(
         "read",
-        frozenset({"read"}),
         128 * 1024,
         'List a memory directory ("" for the root, or a path ending in "/"), or read one file with its version.',
     ),
     "grep": MemoryTool(
         "read",
-        frozenset({"read"}),
         64 * 1024,
         "Find the lines of a memory's files that contain a text. Literal and case-insensitive unless asked otherwise.",
     ),
-    "create": MemoryTool(
-        "write", frozenset({"write"}), 4096, "Create a memory file at a path that does not exist yet."
-    ),
+    "create": MemoryTool("write", 4096, "Create a memory file at a path that does not exist yet."),
     "edit": MemoryTool(
         "write",
-        frozenset({"read", "write"}),
         4096,
         "Replace old_string with new_string in a memory file; old_string must occur exactly once.",
     ),
-    "append": MemoryTool(
-        "write", frozenset({"read", "write"}), 4096, "Append text to the end of an existing memory file."
-    ),
+    "append": MemoryTool("write", 4096, "Append text to the end of an existing memory file."),
     "move": MemoryTool(
         "write",
-        frozenset({"read", "write", "delete"}),
         4096,
         "Move or rename a memory file to a destination that does not exist yet.",
     ),
-    "delete": MemoryTool("write", frozenset({"delete"}), 4096, "Delete a memory file at the version you viewed."),
+    "delete": MemoryTool("write", 4096, "Delete a memory file at the version you viewed."),
 }
 FILE_READ_TOOL_NAMES = frozenset(memory_tool_name("file", key) for key, spec in _TOOLS.items() if spec.access == "read")
 FILE_TOOL_KEYS: tuple[FileToolKey, ...] = tuple(_TOOLS)

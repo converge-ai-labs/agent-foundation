@@ -14,7 +14,7 @@ from a13n_harness._tool_execution import INSPECT_ON_HANDOFF_KEY
 from a13n_harness.context import AgentContext
 from a13n_harness.errors import DefinitionError
 from a13n_harness.guidance import TOOL_GUIDANCE_KEY, GuidanceFragment, ToolGuidance
-from a13n_harness.tools.metadata import HARNESS_TOOL_METADATA_KEY, HarnessToolMetadata, ToolEffect, ToolOutputPolicy
+from a13n_harness.tools.metadata import HARNESS_TOOL_METADATA_KEY, HarnessToolMetadata, ToolOutputPolicy
 from a13n_harness.toolsets._instructions import InstructionFunctionToolset, section, tool_guidance
 
 from .actions import Action, Clip, Condition, ElementCondition, Ref, Visual
@@ -272,16 +272,10 @@ class BrowserUseCapability(AbstractCapability[AgentContext]):
 
         tools = _BrowserToolset(metadata={TOOL_GUIDANCE_KEY: "browser"}, guidance=self._guidance())
 
-        def metadata(name: str, read: bool = False) -> dict[str, object]:
-            effects: set[ToolEffect] = {"read"} if read else {"execute", "external_communication"}
-            if name == "files":
-                effects.add("read")
+        def metadata(name: str) -> dict[str, object]:
             return {
                 HARNESS_TOOL_METADATA_KEY: HarnessToolMetadata(
                     tool_id=f"browser.{name}",
-                    effects=frozenset(effects),
-                    credential_audiences=(),
-                    idempotency="read_only" if read else "none",
                     output_policy=ToolOutputPolicy(max_inline_bytes=64 * 1024, max_output_bytes=4 * 1024 * 1024),
                 )
             }
@@ -315,7 +309,7 @@ class BrowserUseCapability(AbstractCapability[AgentContext]):
                 raise ModelRetry("Unknown browser reference. Obtain a fresh browser_observe result.")
             return self._references[ref]
 
-        @tools.tool_plain(metadata=metadata("observe", True))
+        @tools.tool_plain(metadata=metadata("observe"))
         async def browser_observe(
             role: Annotated[str, Field(max_length=80)] = "",
             name: Annotated[str, Field(max_length=300)] = "",
@@ -385,7 +379,7 @@ class BrowserUseCapability(AbstractCapability[AgentContext]):
                     self._screenshot = None
                 return result
 
-        @tools.tool_plain(metadata=metadata("read", True))
+        @tools.tool_plain(metadata=metadata("read"))
         async def browser_read(
             kind: BrowserReadKind = "text",
             ref: str = "",
@@ -472,7 +466,7 @@ class BrowserUseCapability(AbstractCapability[AgentContext]):
         async def interrupted_wait() -> str:
             return '{"verification":"unverified","dispatch":"not_dispatched","reason":"steering"}'
 
-        @tools.tool_plain(metadata={**metadata("wait", True), INSPECT_ON_HANDOFF_KEY: interrupted_wait})
+        @tools.tool_plain(metadata={**metadata("wait"), INSPECT_ON_HANDOFF_KEY: interrupted_wait})
         async def browser_wait(
             condition: Condition,
             timeout: Annotated[float, Field(gt=0, le=60)] = 10,
@@ -536,7 +530,7 @@ class BrowserUseCapability(AbstractCapability[AgentContext]):
                 raise ModelRetry("Upload requires a file-input ref and 1-16 paths accepted by this Host.")
             return await guarded(backend.upload(target(ref), tuple(paths), revision=self._revision))
 
-        @tools.tool_plain(metadata=metadata("screenshot", True))
+        @tools.tool_plain(metadata=metadata("screenshot"))
         async def browser_screenshot(
             full_page: bool = False, clip: Clip | None = None
         ) -> ToolReturn[_ScreenshotResult | str]:

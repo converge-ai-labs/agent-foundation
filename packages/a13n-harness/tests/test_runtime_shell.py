@@ -15,7 +15,6 @@ from a13n_harness.providers.environment.direct_local.configuration import (
     DirectLocalShellProfile,
 )
 from a13n_harness.tool_execution import ToolExecutionConfig, ToolExecutionRuntime
-from a13n_harness.tools import InvocationPolicyCapability, InvocationPolicyDecision
 from pydantic_ai import ToolReturn
 from pydantic_ai.messages import ToolReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
@@ -72,12 +71,7 @@ def executable(calls, results, *, capabilities=(), wait_seconds=0, mode="auto"):
 
 
 def bindings(runtime, **kwargs):
-    async def allow(invocation, metadata, *, context):
-        return InvocationPolicyDecision.allow()
-
-    return RunBindings.embedded(
-        tool_execution=runtime, capabilities=(InvocationPolicyCapability(evaluator=allow),), **kwargs
-    )
+    return RunBindings.embedded(tool_execution=runtime, **kwargs)
 
 
 @pytest.mark.parametrize(

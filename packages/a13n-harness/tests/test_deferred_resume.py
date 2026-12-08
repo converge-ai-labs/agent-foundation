@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
 
 import pytest
 from a13n_harness import (
@@ -14,11 +13,8 @@ from a13n_harness import (
 )
 from a13n_harness.capabilities import CompactionCapability, CompactionPolicy
 from a13n_harness.tools import (
-    APPROVAL_PRESENTATION_KEY,
     HarnessTool,
     HarnessToolMetadata,
-    InvocationPolicyCapability,
-    InvocationPolicyDecision,
     ToolOutputPolicy,
 )
 from a13n_harness.tools.deferred import DeferredInputState
@@ -56,32 +52,16 @@ def _model() -> FunctionModel:
     return FunctionModel(stream_function=stream)
 
 
-def _metadata(resolver=None) -> HarnessToolMetadata:
+def _metadata() -> HarnessToolMetadata:
     return HarnessToolMetadata(
         tool_id="change",
-        effects=frozenset({"write"}),
-        credential_audiences=(),
-        idempotency="provider_key",
         output_policy=ToolOutputPolicy(max_inline_bytes=1024, max_output_bytes=4096),
-        resource_resolver=resolver,
     )
-
-
-@dataclass
-class _Policy:
-    decision: InvocationPolicyDecision
-    seen_values: list[int]
-
-    async def __call__(self, invocation, metadata, *, context):
-        del metadata, context
-        self.seen_values.append(invocation.normalized_arguments["value"])
-        return self.decision
 
 
 def _build(
     executed: list[int],
     *,
-    resolver=None,
     requires_approval: bool = True,
     retain_inputs: bool = False,
 ):
@@ -94,7 +74,7 @@ def _build(
             tools=[
                 HarnessTool(
                     change,
-                    harness_metadata=_metadata(resolver),
+                    harness_metadata=_metadata(),
                     requires_approval=requires_approval,
                 )
             ],
@@ -111,10 +91,10 @@ def _build(
     )
 
 
-async def _suspend(executable, policy: _Policy):
+async def _suspend(executable):
     result = await executable.run(
         "go",
-        bindings=RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=policy),)),
+        bindings=RunBindings.embedded(),
     )
     assert result.status == "suspended"
     assert result.state is not None
@@ -126,20 +106,18 @@ async def _suspend(executable, policy: _Policy):
 async def test_native_approval_suspends_and_resumes_with_fresh_authority() -> None:
     executed: list[int] = []
     executable = _build(executed)
-    first = await _suspend(executable, _Policy(InvocationPolicyDecision.allow(), []))
+    first = await _suspend(executable)
     requests = first.deferred
     assert requests is not None
 
-    fresh_policy = _Policy(InvocationPolicyDecision.allow(), [])
     second = await executable.run(
-        bindings=RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=fresh_policy),)),
+        bindings=RunBindings.embedded(),
         previous_state=first.state,
         deferred_resume=DeferredToolResume(requests, requests.build_results(approve_all=True)),
     )
 
     assert second.status == "completed"
     assert executed == [1]
-    assert fresh_policy.seen_values == [1]
     from a13n_harness.usage import UsageSnapshot
 
     assert first.state is not None and second.state is not None
@@ -154,16 +132,14 @@ async def test_native_approval_suspends_and_resumes_with_fresh_authority() -> No
 async def test_deferred_continuation_restores_the_retained_input_ledger() -> None:
     executed: list[int] = []
     executable = _build(executed, retain_inputs=True)
-    first = await _suspend(executable, _Policy(InvocationPolicyDecision.allow(), []))
+    first = await _suspend(executable)
     assert first.state is not None and first.deferred is not None
     first_retained = first.state.agent_context_state.entries["a13n.steering"].data["retained_requests"]
     assert len(first_retained) == 1
 
     requests = first.deferred
     second = await executable.run(
-        bindings=RunBindings.embedded(
-            capabilities=(InvocationPolicyCapability(evaluator=_Policy(InvocationPolicyDecision.allow(), [])),)
-        ),
+        bindings=RunBindings.embedded(),
         previous_state=first.state,
         deferred_resume=DeferredToolResume(requests, requests.build_results(approve_all=True)),
     )
@@ -175,63 +151,16 @@ async def test_deferred_continuation_restores_the_retained_input_ledger() -> Non
     assert executed == [1]
 
 
-async def test_policy_requested_approval_is_satisfied_on_native_resume() -> None:
+async def test_approved_override_is_schema_validated() -> None:
     executed: list[int] = []
-    executable = _build(executed, requires_approval=False)
-    first = await _suspend(
-        executable,
-        _Policy(InvocationPolicyDecision.require_approval("confirm write"), []),
-    )
-    requests = first.deferred
-    assert requests is not None
-    call_id = requests.approvals[0].target_call.tool_call_id
-    assert requests.metadata[call_id][APPROVAL_PRESENTATION_KEY] == {
-        "tool_id": "change",
-        "target": "",
-        "reason": "Tool policy requires approval.",
-    }
-
-    second = await executable.run(
-        bindings=RunBindings.embedded(
-            capabilities=(
-                InvocationPolicyCapability(
-                    evaluator=_Policy(InvocationPolicyDecision.require_approval("confirm write"), []),
-                ),
-            )
-        ),
-        previous_state=first.state,
-        deferred_resume=DeferredToolResume(
-            requests,
-            requests.build_results(
-                approve_all=True,
-                metadata={call_id: {"approved_by": "user-1"}},
-            ),
-        ),
-    )
-
-    assert second.status == "completed"
-    assert executed == [1]
-
-
-async def test_approved_override_is_schema_validated_and_resources_are_resolved_again() -> None:
-    executed: list[int] = []
-    resolved: list[int] = []
-
-    async def resolver(arguments, *, context):
-        del context
-        resolved.append(arguments["value"])
-        return ()
-
-    executable = _build(executed, resolver=resolver)
-    first = await _suspend(executable, _Policy(InvocationPolicyDecision.allow(), []))
+    executable = _build(executed)
+    first = await _suspend(executable)
     requests = first.deferred
     assert requests is not None
     call_id = requests.approvals[0].target_call.tool_call_id
 
     second = await executable.run(
-        bindings=RunBindings.embedded(
-            capabilities=(InvocationPolicyCapability(evaluator=_Policy(InvocationPolicyDecision.allow(), [])),)
-        ),
+        bindings=RunBindings.embedded(),
         previous_state=first.state,
         deferred_resume=DeferredToolResume(
             requests,
@@ -241,7 +170,6 @@ async def test_approved_override_is_schema_validated_and_resources_are_resolved_
 
     assert second.status == "completed"
     assert executed == [4]
-    assert resolved == [4]
 
 
 async def test_unmanaged_native_approval_remains_unmarked_and_uses_native_resume(monkeypatch) -> None:
@@ -290,10 +218,7 @@ async def test_unmanaged_native_approval_remains_unmarked_and_uses_native_resume
 async def test_resume_rejects_replaced_tool_identity_even_with_legacy_metadata() -> None:
     managed_executed: list[int] = []
     first_executable = _build(managed_executed)
-    first = await _suspend(
-        first_executable,
-        _Policy(InvocationPolicyDecision.allow(), []),
-    )
+    first = await _suspend(first_executable)
     assert first.state is not None and first.deferred is not None
     requests = first.deferred
     call_id = requests.approvals[0].target_call.tool_call_id
@@ -322,29 +247,10 @@ async def test_resume_rejects_replaced_tool_identity_even_with_legacy_metadata()
     assert unmanaged_executed == []
 
 
-async def test_live_deny_after_approval_never_dispatches() -> None:
-    executed: list[int] = []
-    executable = _build(executed)
-    first = await _suspend(executable, _Policy(InvocationPolicyDecision.allow(), []))
-    requests = first.deferred
-    assert requests is not None
-
-    second = await executable.run(
-        bindings=RunBindings.embedded(
-            capabilities=(InvocationPolicyCapability(evaluator=_Policy(InvocationPolicyDecision.deny("revoked"), [])),)
-        ),
-        previous_state=first.state,
-        deferred_resume=DeferredToolResume(requests, requests.build_results(approve_all=True)),
-    )
-
-    assert second.status == "completed"
-    assert executed == []
-
-
 async def test_resume_requires_prior_state_and_exact_category_coverage() -> None:
     executed: list[int] = []
     executable = _build(executed)
-    first = await _suspend(executable, _Policy(InvocationPolicyDecision.allow(), []))
+    first = await _suspend(executable)
     requests = first.deferred
     assert requests is not None
 
@@ -375,7 +281,7 @@ async def test_resume_requires_prior_state_and_exact_category_coverage() -> None
 
 async def test_resume_rejects_non_native_approval_values_and_non_finite_overrides() -> None:
     executable = _build([])
-    first = await _suspend(executable, _Policy(InvocationPolicyDecision.allow(), []))
+    first = await _suspend(executable)
     assert first.state is not None and first.deferred is not None
     requests = first.deferred
     call_id = requests.approvals[0].target_call.tool_call_id
@@ -401,96 +307,6 @@ async def test_resume_rejects_non_native_approval_values_and_non_finite_override
             ),
         )
     assert non_finite.value.code == "deferred_results_invalid"
-
-
-@pytest.mark.parametrize("replacement", [False, True])
-async def test_current_resources_are_resolved_without_historical_attestation(replacement):
-    from a13n_harness.tools import CanonicalResource
-
-    executed = []
-    connection = "mount-first"
-    backing = "env-shared:1"
-
-    async def resources(arguments, *, context):
-        return (
-            CanonicalResource(
-                namespace="environment",
-                kind="file",
-                identifier=f"{connection}:{backing}:/work",
-            ),
-        )
-
-    executable = _build(executed, resolver=resources, requires_approval=False)
-    policy = _Policy(InvocationPolicyDecision.require_approval(), [])
-    suspended = await _suspend(executable, policy)
-    connection = "mount-resumed"
-    if replacement:
-        backing = "env-shared:2"
-    # Current policy evaluates newly resolved resources; saved metadata is advisory.
-    result = await executable.run(
-        previous_state=suspended.state,
-        deferred_resume=DeferredToolResume(suspended.deferred, suspended.deferred.build_results(approve_all=True)),
-        bindings=RunBindings.embedded(
-            capabilities=(InvocationPolicyCapability(evaluator=_Policy(InvocationPolicyDecision.allow(), [])),)
-        ),
-    )
-    assert result.status == "completed"
-    assert executed == [1]
-
-
-# Current deny wins; resource changes and native overrides are not historical proof failures.
-@pytest.mark.parametrize(
-    ("kind", "change"),
-    [
-        ("file", "connection"),
-        ("mount", "connection"),
-        ("file", "path"),
-        ("mount", "path"),
-        ("file", "arguments"),
-        ("mount", "deny"),
-    ],
-)
-async def test_environment_approval_ignores_connection_identity(kind, change):
-    from a13n_harness.environment._resources import selection_resource
-    from a13n_harness.environment.mounts import EnvironmentPath
-    from a13n_harness.environment.providers import FileScopeSelection
-
-    executed = []
-    selection = FileScopeSelection(
-        logical_path="/workspace/work",
-        resolved_path=EnvironmentPath(execution_id="mount-first", mount_id="mount-first", path="/work"),
-        observed_generation="generation-first",
-    )
-
-    async def resources(arguments, *, context):
-        return (selection_resource(selection, kind=kind),)
-
-    executable = _build(executed, resolver=resources, requires_approval=False)
-    first = await _suspend(executable, _Policy(InvocationPolicyDecision.require_approval(), []))
-    selection = FileScopeSelection(
-        logical_path="/workspace/work",
-        resolved_path=EnvironmentPath(
-            execution_id="mount-resumed", mount_id="mount-resumed", path="/other" if change == "path" else "/work"
-        ),
-        observed_generation="generation-resumed",
-    )
-    requests = first.deferred
-    assert requests is not None
-    results = requests.build_results(approve_all=True)
-    if change == "arguments":
-        results = DeferredToolResults(
-            approvals={requests.approvals[0].target_call.tool_call_id: ToolApproved(override_args={"value": 2})}
-        )
-    fresh_policy = _Policy(
-        InvocationPolicyDecision.deny("current denial") if change == "deny" else InvocationPolicyDecision.allow(), []
-    )
-    result = await executable.run(
-        previous_state=first.state,
-        deferred_resume=DeferredToolResume(requests, results),
-        bindings=RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=fresh_policy),)),
-    )
-    assert result.status == "completed"
-    assert executed == ([] if change == "deny" else [2 if change == "arguments" else 1])
 
 
 async def test_consumed_approval_does_not_freeze_later_tool_surfaces() -> None:
@@ -626,12 +442,10 @@ async def test_host_constructed_history_accepts_native_decisions(decision, histo
             ToolPermissionsCapability(ToolPermissions(default="ask")),
         ),
     )
-    policy = _Policy(InvocationPolicyDecision.require_approval(), [])
     result = await executable.run(
         previous_state=state,
         deferred_resume=DeferredToolResume(requests, DeferredToolResults(approvals={"host-call": decision})),
-        bindings=RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=policy),)),
+        bindings=RunBindings.embedded(),
     )
     assert result.status == "completed"
     assert executed == ([] if decision is False else [7 if isinstance(decision, ToolApproved) else 5])
-    assert policy.seen_values == executed

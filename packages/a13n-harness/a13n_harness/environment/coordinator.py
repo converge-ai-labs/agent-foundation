@@ -768,15 +768,14 @@ class CompositeBoundEnvironment(BoundEnvironment):
             )
         return entered
 
-    def _select_command_actions(
+    def _select_command_mount(
         self,
         request: CommandRequest,
         *,
         alias: str | None,
-        actions: frozenset[EnvironmentAction],
-    ) -> tuple[str, bool]:
+    ) -> tuple[str, frozenset[EnvironmentAction]]:
         entered, _ = self._prepare_command(request, alias=alias)
-        return entered.mount_id, actions <= entered.public.permission_ceiling.operations
+        return entered.mount_id, entered.public.permission_ceiling.operations
 
     def _prepare_command(
         self,

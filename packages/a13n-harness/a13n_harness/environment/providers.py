@@ -275,7 +275,7 @@ class BoundEnvironment(ABC):
         """Capture one exact mount incarnation for a logical file path."""
 
     async def resolve_files(self, path: str, *, alias: str | None = None) -> FileScopeSelection:
-        """Prepare the selected files mount and return current resource metadata."""
+        """Prepare the selected files mount and capture its current incarnation."""
         selected = self.select_files(path, alias=alias)
         async with self.open_files(selected):
             return self.select_files(path, alias=alias)
@@ -305,14 +305,13 @@ class BoundEnvironment(ABC):
     def outputs(self) -> BoundOutputOperations: ...
 
     @abstractmethod
-    def _select_command_actions(
+    def _select_command_mount(
         self,
         request: CommandRequest,
         *,
         alias: str | None,
-        actions: frozenset[EnvironmentAction],
-    ) -> tuple[str, bool]:
-        """Select one exact command mount and report its effective actions."""
+    ) -> tuple[str, frozenset[EnvironmentAction]]:
+        """Select one command mount and return its effective actions for dispatch planning."""
 
     @abstractmethod
     def resolve_path(self, path: str, *, alias: str | None = None) -> EnvironmentPath:

@@ -172,11 +172,11 @@ async def test_fresh_run_replaces_an_unreadable_old_usage_namespace() -> None:
 @pytest.mark.parametrize("baseline,limit,allowed", [(0, 1, False), (3, 4, False), (3, 5, True)])
 async def test_resumed_native_tool_budget_includes_saved_scope_only_once(baseline, limit, allowed):
     from a13n_harness import RunBindings
-    from a13n_harness.tools import HarnessTool, InvocationPolicyCapability
+    from a13n_harness.tools import HarnessTool
     from pydantic_ai.capabilities import Capability
     from pydantic_ai.models.function import DeltaToolCall
 
-    from .test_usage import _allow, _metadata
+    from .test_usage import _metadata
 
     executed = []
 
@@ -200,7 +200,7 @@ async def test_resumed_native_tool_budget_includes_saved_scope_only_once(baselin
         model=FunctionModel(stream_function=chunks),
         capabilities=(Capability(tools=[HarnessTool(metered_search, harness_metadata=_metadata())], id="tools"),),
     )
-    bindings = RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=_allow),))
+    bindings = RunBindings.embedded()
     first = await agent.run("first", bindings=bindings)
     assert first.output_or_raise() == "done"
     assert snapshot(first.state).tool_calls == first.usage.tool_calls == 1

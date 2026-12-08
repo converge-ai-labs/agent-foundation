@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterable, Mapping
 from copy import copy, deepcopy
 from dataclasses import dataclass, replace
 from types import MethodType
-from typing import Any, Literal, Protocol, cast, overload, runtime_checkable
+from typing import Any, Literal, cast, overload
 from weakref import WeakKeyDictionary, ref
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -19,16 +19,10 @@ from a13n_harness.errors import DefinitionError
 HARNESS_TOOL_METADATA_KEY = "a13n.harness.tool"
 RECOVERY_RETRY_SAFE_METADATA_KEY = "a13n.harness.recovery_retry_safe"
 MAX_TOOL_ID_LENGTH = 256
-MAX_CREDENTIAL_AUDIENCES = 16
 MAX_OUTPUT_BYTES = 512 * 1024 * 1024
 MAX_INLINE_BYTES = 256 * 1024
 
-type ToolEffect = Literal["read", "write", "delete", "execute", "external_communication"]
-type IdempotencySemantics = Literal["none", "read_only", "provider_key"]
 type OutputOverflow = Literal["fail", "truncate", "spill"]
-
-_VALID_EFFECTS = frozenset({"read", "write", "delete", "execute", "external_communication"})
-_VALID_IDEMPOTENCY = frozenset({"none", "read_only", "provider_key"})
 
 
 @overload
@@ -50,16 +44,6 @@ def recovery_retryable[DepsT](tool: Tool[DepsT] | ToolFuncEither[DepsT, ...]) ->
     return marked
 
 
-class CanonicalResource(BaseModel):
-    """One provider-resolved policy resource identity."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
-
-    namespace: str = Field(min_length=1, max_length=256)
-    kind: str = Field(min_length=1, max_length=256)
-    identifier: str = Field(min_length=1, max_length=2048)
-
-
 class ToolOutputPolicy(BaseModel):
     """Finite model-visible output limits for one managed tool."""
 
@@ -79,47 +63,35 @@ class ToolOutputPolicy(BaseModel):
         return value
 
 
-@runtime_checkable
-class ToolResourceResolver(Protocol):
-    """Resolve typed tool arguments into policy resource identities."""
-
-    async def __call__(
-        self,
-        arguments: Mapping[str, object],
-        *,
-        context: AgentContext,
-    ) -> tuple[CanonicalResource, ...]: ...
-
-
 @dataclass(frozen=True, slots=True)
 class HarnessToolMetadata:
     """Trusted semantics that opt one native function tool into managed dispatch."""
 
     tool_id: str
-    effects: frozenset[ToolEffect]
-    credential_audiences: tuple[str, ...]
-    idempotency: IdempotencySemantics
     output_policy: ToolOutputPolicy
-    resource_resolver: ToolResourceResolver | None = None
     superseded_by_tool_ids: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
-        normalized = _normalize_metadata_fields(
-            tool_id=self.tool_id,
-            effects=self.effects,
-            credential_audiences=self.credential_audiences,
-            idempotency=self.idempotency,
-            output_policy=self.output_policy,
-            resource_resolver=self.resource_resolver,
-            superseded_by_tool_ids=self.superseded_by_tool_ids,
+        if (
+            not isinstance(self.tool_id, str)
+            or not self.tool_id.strip()
+            or len(self.tool_id.strip()) > MAX_TOOL_ID_LENGTH
+        ):
+            raise DefinitionError("Managed tool_id is invalid.", code="tool_metadata_invalid")
+        tool_id = self.tool_id.strip()
+        object.__setattr__(self, "tool_id", tool_id)
+        object.__setattr__(
+            self, "superseded_by_tool_ids", _normalize_supersession(tool_id, self.superseded_by_tool_ids)
         )
-        object.__setattr__(self, "tool_id", normalized["tool_id"])
-        object.__setattr__(self, "effects", normalized["effects"])
-        object.__setattr__(self, "credential_audiences", normalized["credential_audiences"])
-        object.__setattr__(self, "idempotency", normalized["idempotency"])
-        object.__setattr__(self, "output_policy", normalized["output_policy"])
-        object.__setattr__(self, "resource_resolver", normalized["resource_resolver"])
-        object.__setattr__(self, "superseded_by_tool_ids", normalized["superseded_by_tool_ids"])
+        try:
+            policy = (
+                self.output_policy.model_copy(deep=True)
+                if isinstance(self.output_policy, ToolOutputPolicy)
+                else ToolOutputPolicy.model_validate(self.output_policy, strict=True)
+            )
+        except (TypeError, ValueError) as exc:
+            raise DefinitionError("Managed output policy is invalid.", code="tool_metadata_invalid") from exc
+        object.__setattr__(self, "output_policy", policy)
 
 
 _METHOD_FUNCTION_SCHEMAS: WeakKeyDictionary[
@@ -196,90 +168,26 @@ class HarnessTool(Tool[AgentContext]):
 
 def normalize_harness_tool_metadata(value: object) -> HarnessToolMetadata:
     """Validate and detach metadata read from a prepared ToolDefinition."""
+    if type(value) is HarnessToolMetadata and type(value.output_policy) is ToolOutputPolicy:
+        return value
     try:
         if isinstance(value, HarnessToolMetadata):
+            policy = value.output_policy
             return HarnessToolMetadata(
                 tool_id=value.tool_id,
-                effects=value.effects,
-                credential_audiences=value.credential_audiences,
-                idempotency=value.idempotency,
-                output_policy=value.output_policy,
-                resource_resolver=value.resource_resolver,
+                output_policy=ToolOutputPolicy.model_validate(policy.model_dump(), strict=True)
+                if isinstance(policy, ToolOutputPolicy)
+                else policy,
                 superseded_by_tool_ids=value.superseded_by_tool_ids,
             )
         if not isinstance(value, Mapping):
             raise TypeError("metadata must be HarnessToolMetadata or a mapping")
-        expected = {
-            "tool_id",
-            "effects",
-            "credential_audiences",
-            "idempotency",
-            "output_policy",
-            "resource_resolver",
-            "superseded_by_tool_ids",
-        }
-        extra = set(value) - expected
-        required = expected - {"resource_resolver", "superseded_by_tool_ids"}
-        missing = required - set(value)
-        if extra or missing:
-            raise ValueError("metadata fields do not match the managed contract")
-        # Construction owns normalization and detachment for either input shape.
         return HarnessToolMetadata(**dict(value))
-    except DefinitionError:
-        raise
     except (KeyError, TypeError, ValueError) as exc:
         raise DefinitionError("Harness tool metadata is invalid.", code="tool_metadata_invalid") from exc
 
 
-def _normalize_metadata_fields(
-    *,
-    tool_id: object,
-    effects: object,
-    credential_audiences: object,
-    idempotency: object,
-    output_policy: object,
-    resource_resolver: object,
-    superseded_by_tool_ids: object,
-) -> dict[str, Any]:
-    if not isinstance(tool_id, str) or not tool_id.strip() or len(tool_id.strip()) > MAX_TOOL_ID_LENGTH:
-        raise DefinitionError("Managed tool_id is invalid.", code="tool_metadata_invalid")
-    if isinstance(effects, (str, bytes)):
-        raise DefinitionError("Managed effects must be a collection.", code="tool_metadata_invalid")
-    try:
-        # Let the constructor accept the Python iteration protocol and classify its TypeError.
-        normalized_effects = frozenset(cast(Iterable[object], effects))
-    except TypeError as exc:
-        raise DefinitionError("Managed effects must be a collection.", code="tool_metadata_invalid") from exc
-    if not normalized_effects or not normalized_effects <= _VALID_EFFECTS:
-        raise DefinitionError("Managed effects are invalid.", code="tool_metadata_invalid")
-
-    if isinstance(credential_audiences, (str, bytes)):
-        raise DefinitionError("Credential audiences must be a collection.", code="tool_metadata_invalid")
-    try:
-        audiences = tuple(cast(Iterable[object], credential_audiences))
-    except TypeError as exc:
-        raise DefinitionError("Credential audiences must be a collection.", code="tool_metadata_invalid") from exc
-    if len(audiences) > MAX_CREDENTIAL_AUDIENCES or not all(
-        isinstance(item, str) and item.strip() and len(item.strip()) <= 256 for item in audiences
-    ):
-        raise DefinitionError("Credential audiences are invalid.", code="tool_metadata_invalid")
-    normalized_audiences = tuple(item.strip() for item in cast(tuple[str, ...], audiences))
-    if len(set(normalized_audiences)) != len(normalized_audiences):
-        raise DefinitionError("Credential audiences are invalid.", code="tool_metadata_invalid")
-
-    if not isinstance(idempotency, str) or idempotency not in _VALID_IDEMPOTENCY:
-        raise DefinitionError("Managed idempotency semantics are invalid.", code="tool_metadata_invalid")
-    try:
-        policy = (
-            output_policy.model_copy(deep=True)
-            if isinstance(output_policy, ToolOutputPolicy)
-            else ToolOutputPolicy.model_validate(output_policy, strict=True)
-        )
-    except (TypeError, ValueError) as exc:
-        raise DefinitionError("Managed output policy is invalid.", code="tool_metadata_invalid") from exc
-    if resource_resolver is not None and not callable(resource_resolver):
-        raise DefinitionError("Managed resource_resolver must be callable.", code="tool_metadata_invalid")
-
+def _normalize_supersession(tool_id: str, superseded_by_tool_ids: object) -> frozenset[str]:
     if isinstance(superseded_by_tool_ids, (str, bytes)):
         raise DefinitionError("Managed supersession targets must be a collection.", code="tool_metadata_invalid")
     try:
@@ -296,20 +204,10 @@ def _normalize_metadata_fields(
     normalized_targets = tuple(item.strip() for item in cast(tuple[str, ...], raw_supersession_targets))
     if len(set(normalized_targets)) != len(normalized_targets):
         raise DefinitionError("Managed supersession targets are invalid.", code="tool_metadata_invalid")
-    normalized_tool_id = tool_id.strip()
-    if normalized_tool_id in normalized_targets:
+    if tool_id in normalized_targets:
         raise DefinitionError(
             "Managed tools cannot supersede themselves.",
             code="tool_supersession_self_reference",
-            details={"tool_id": normalized_tool_id},
+            details={"tool_id": tool_id},
         )
-
-    return {
-        "tool_id": normalized_tool_id,
-        "effects": normalized_effects,
-        "credential_audiences": normalized_audiences,
-        "idempotency": idempotency,
-        "output_policy": policy,
-        "resource_resolver": resource_resolver,
-        "superseded_by_tool_ids": frozenset(normalized_targets),
-    }
+    return frozenset(normalized_targets)

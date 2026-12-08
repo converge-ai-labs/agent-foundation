@@ -1,76 +1,41 @@
 ---
-title: Managed tools and invocation policy
-sidebarTitle: Managed tools and policy
-description: Author managed tools with resource metadata, enforce per-run allow/ask/deny permissions, and add automated LLM risk review before execution.
+title: Managed tools
+description: Give Pydantic AI tools stable IDs, bounded output, and configurable permissions in Harness.
 ---
 
-Combine two complementary controls to govern local tool calls inside the Host process:
-
-- **`ToolPermissionsCapability`:** Sets the Agent's permission mode (`allow`, `ask`, `deny`, `review`, `inherit`) across function tools, MCP tools, and managed tools.
-- **`InvocationPolicyCapability`:** Evaluates fresh per-Run Host authorization, canonical resource access, and credential leases for `HarnessTool` definitions.
+Use `HarnessTool` when a tool needs a stable permission selector and its own output budget. Configure tool access with `ToolPermissionsCapability`; it also applies to ordinary native tools and local MCP tools.
 
 ## Author and authorize a `HarnessTool`
 
-Declare tool effects, idempotency, and output bounds in `HarnessToolMetadata`, then attach an `InvocationPolicyCapability` evaluator through fresh `RunBindings`:
+Give each tool a stable `tool_id`. Use that ID in permission rules so the policy still applies if the tool's visible name changes through grouping.
 
-```python title="managed_tools_demo.py"
-import asyncio
-from a13n_harness import HarnessBuilder, RunBindings
+```python
 from a13n_harness.tools import (
     HarnessTool,
     HarnessToolMetadata,
-    InvocationPolicyCapability,
-    InvocationPolicyDecision,
     ToolOutputPolicy,
+    ToolPermissions,
+    ToolPermissionsCapability,
 )
-from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.capabilities import Capability
-from pydantic_ai.models.test import TestModel
 
 
-def application_status() -> str:
-    """Read the application's status."""
-    return "ready"
+def read_record(record_id: int) -> dict[str, int]:
+    return {"record_id": record_id}
 
 
-async def read_policy(invocation, metadata, *, context):
-    if metadata.effects <= {"read"}:
-        return InvocationPolicyDecision.allow()
-    return InvocationPolicyDecision.deny("Only reads are allowed in this Run.")
-
-
-async def main() -> None:
-    tool = HarnessTool(
-        application_status,
-        harness_metadata=HarnessToolMetadata(
-            tool_id="example.application-status",
-            effects=frozenset({"read"}),
-            credential_audiences=(),
-            idempotency="read_only",
-            output_policy=ToolOutputPolicy(
-                max_inline_bytes=4096, max_output_bytes=4096, overflow="fail"
-            ),
-        ),
-    )
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        model=TestModel(),
-        output_type=str,
-        capabilities=(Capability(tools=[tool], id="application-tools"),),
-    )
-    result = await executable.run(
-        "Read application status",
-        bindings=RunBindings.embedded(
-            capabilities=(InvocationPolicyCapability(evaluator=read_policy),)
-        ),
-    )
-    print(result.output_or_raise())
-
-
-asyncio.run(main())
+tool = HarnessTool(
+    read_record,
+    harness_metadata=HarnessToolMetadata(
+        tool_id="records.read",
+        output_policy=ToolOutputPolicy(max_inline_bytes=4096, max_output_bytes=16384),
+    ),
+)
+permissions = ToolPermissionsCapability(ToolPermissions(rules={"records.read": "allow"}))
+capabilities = (Capability(tools=[tool], id="records"), permissions)
 ```
 
-Evaluators return `InvocationPolicyDecision.allow()`, `.deny(reason)`, or `.require_approval(reason, metadata=...)`. Optionally supply `resource_resolver` on `HarnessToolMetadata` and `credential_broker` / `grant_broker` on `InvocationPolicyCapability`.
+Pass `capabilities` to `HarnessBuilder.build()`. The tool's native parameter schema still controls validation. Harness checks that managed arguments fit in 64 KiB of finite JSON, then dispatches the typed values. A managed timeout leaves the outcome unknown; check the target or provider receipt before calling again.
 
 ## Select tool permissions
 
@@ -109,7 +74,7 @@ permissions = ToolPermissionsCapability(
 | --------- | ------------------------------------------------------------------------ |
 | `inherit` | Keep the tool's declared default and native `requires_approval` setting  |
 | `allow`   | Run without permission prompt or risk review                             |
-| `deny`    | Reject before resource resolution (`ToolFailed` with JSON `error.code`)  |
+| `deny`    | Reject before dispatch (`ToolFailed` with JSON `error.code`)             |
 | `ask`     | Suspend the Run with a deferred approval request (`deferred.approvals`)  |
 | `review`  | Score risk (`low`..`extra_high`) via reviewer Model or custom `review()` |
 
@@ -122,4 +87,4 @@ permissions = ToolPermissionsCapability(
 
 Pass `RunBindings(unattended=True)` or `RunBindings.embedded(unattended=True)` to run without human input. The Run hides external-input tools and tools with an effective `ask` or `deny` permission before exposing them to the model, Tool Search, or CodeAct. Inline children inherit this mode. Other tools, including configured MCP and provider-native tools, remain available under the usual policies. No tool metadata opt-in is needed.
 
-Argument-dependent checks still run. If a Shell review, invocation policy, or other check needs approval, the call fails. Unexpected requests for external input also fail. The Run neither grants approval nor suspends for a response.
+Argument-dependent checks still run. If a Shell review or another check needs approval, the call fails. Unexpected requests for external input also fail. The Run neither grants approval nor suspends for a response.

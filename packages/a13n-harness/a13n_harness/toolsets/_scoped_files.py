@@ -2,23 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Callable, Mapping
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 
-from a13n_harness.context import AgentContext
 from a13n_harness.environment._mount_path import normalize_operation_path, operation_path_parent, parse_mount_path
-from a13n_harness.environment._resources import selection_resource
 from a13n_harness.environment.files import FileCopyResult, FileMutationResult, FileOperator
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.mounts import EnvironmentPath
 from a13n_harness.environment.providers import FileScopeProvider, FileScopeSelection
 from a13n_harness.environment.virtual_files import VirtualFileOperator
-from a13n_harness.tools.metadata import CanonicalResource, ToolResourceResolver
 
 
 class ScopedFileAccess:
-    """Keep compound execution on one selected file scope, separate from resource metadata."""
+    """Keep compound execution on one selected file scope."""
 
     def __init__(
         self,
@@ -31,40 +28,6 @@ class ScopedFileAccess:
             f"scoped_file_selection_{id(self)}",
             default=None,
         )
-
-    def resource_resolver(self, argument_name: str, *, include_parent: bool = False) -> ToolResourceResolver | None:
-        scopes = self._scopes
-        if scopes is None:
-            return None
-
-        async def resolve(
-            arguments: Mapping[str, object],
-            *,
-            context: AgentContext,
-        ) -> tuple[CanonicalResource, ...]:
-            del context
-            path = arguments.get(argument_name)
-            if not isinstance(path, str) or not path:
-                raise EnvironmentError(
-                    f"File resource argument {argument_name!r} is invalid.",
-                    code="environment_request_invalid",
-                )
-            selection = await scopes.resolve_files(path)
-            resources = [selection_resource(selection)]
-            if include_parent:
-                parent = scopes.select_files(operation_path_parent(normalize_operation_path(path)) or ".")
-                if (
-                    parent.resolved_path.mount_id != selection.resolved_path.mount_id
-                    or parent.observed_generation != selection.observed_generation
-                ):
-                    raise EnvironmentError(
-                        "Document output parent changed during resource resolution.",
-                        code="environment_stale_mount",
-                    )
-                resources.append(selection_resource(parent))
-            return tuple(resources)
-
-        return resolve
 
     async def move(
         self,
@@ -158,11 +121,12 @@ class ScopedFileAccess:
             return False
 
     @asynccontextmanager
-    async def scope(self, path: str) -> AsyncGenerator[FileOperator]:
+    async def scope(self, path: str, *, selection: FileScopeSelection | None = None) -> AsyncGenerator[FileOperator]:
         if self._scopes is None:
             yield self._files
             return
-        selection = self._scopes.select_files(path)
+        if selection is None:
+            selection = self._scopes.select_files(path)
         token = self._selection.set(selection)
         try:
             async with self._scopes.open_files(selection) as files:

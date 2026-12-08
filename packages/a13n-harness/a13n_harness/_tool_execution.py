@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from contextvars import ContextVar
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from inspect import iscoroutinefunction
-from typing import Any
+from typing import Any, Literal, cast
 
 from pydantic_ai import ToolReturn
 from pydantic_ai.messages import (
@@ -29,20 +30,40 @@ from a13n_harness.tool_execution import (
 )
 
 TOOL_EXECUTION_METADATA_KEY = "a13n.tool-execution"
+PLAN_TOOL_DISPATCH_KEY = "a13n.plan-tool-dispatch"
 INSPECT_ON_HANDOFF_KEY = "a13n.inspect-on-handoff"
 _ACP_EXTERNAL_CALL: ContextVar[tuple[str, bool] | None] = ContextVar("a13n_acp_external_call", default=None)
 
 
-def tool_handoff_mode(tool: ToolDefinition, arguments: dict[str, Any]) -> str | Callable[[], Awaitable[Any]] | None:
-    """Resolve a supported execution mode or the inspection callback of an ordered observation."""
+type ToolHandoffMode = (
+    Literal["owned", "owned_auto", "control", "process", "external"] | Callable[[], Awaitable[Any]] | None
+)
+
+
+@dataclass(frozen=True)
+class ToolDispatchPlan:
+    mode: ToolHandoffMode
+    scope: Callable[[], AbstractContextManager[None]] = nullcontext
+
+
+def declared_tool_handoff(tool: ToolDefinition) -> ToolHandoffMode:
+    """Read retention metadata without planning provider dispatch during validation."""
     metadata = tool.metadata or {}
     inspect = metadata.get(INSPECT_ON_HANDOFF_KEY)
     if iscoroutinefunction(inspect):
         return inspect
     mode = metadata.get(TOOL_EXECUTION_METADATA_KEY)
-    if callable(mode):
-        mode = mode(arguments)
-    return mode if isinstance(mode, str) and mode in {"owned", "owned_auto", "control", "process", "external"} else None
+    if isinstance(mode, str) and mode in ("owned", "owned_auto", "control", "process", "external"):
+        return cast(ToolHandoffMode, mode)
+    return None
+
+
+def plan_tool_dispatch(tool: ToolDefinition, arguments: dict[str, Any], call_id: str | None) -> ToolDispatchPlan:
+    mode = declared_tool_handoff(tool)
+    planner = (tool.metadata or {}).get(PLAN_TOOL_DISPATCH_KEY)
+    if mode == "owned" and callable(planner):
+        return planner(arguments, call_id)
+    return ToolDispatchPlan(mode)
 
 
 class RunToolExecutions:

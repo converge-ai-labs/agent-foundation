@@ -128,17 +128,14 @@ async def test_tools_are_offered_per_access_and_selection() -> None:
     assert _tools().get_toolset() is None
 
 
-async def test_tool_metadata_declares_effects_and_recovery() -> None:
+async def test_tool_metadata_declares_identity_output_and_recovery() -> None:
     toolset = _tools(RecordMount("facts", FakeRecordStore(), "write")).get_toolset()
     assert toolset is not None
-    effects = {"search": {"read"}, "list": {"read"}, "add": {"write"}, "update": {"write"}, "delete": {"delete"}}
-    for key, expected in effects.items():
+    for key in ("search", "list", "add", "update", "delete"):
         tool = toolset.tools[f"memory_record_{key}"]
         metadata = (tool.metadata or {})[HARNESS_TOOL_METADATA_KEY]
         reads = key in {"search", "list"}
         assert metadata.tool_id == f"memory.record.{key}"
-        assert metadata.effects == expected
-        assert metadata.idempotency == ("read_only" if reads else "none")
         assert isinstance(metadata.output_policy, ToolOutputPolicy)
         assert metadata.output_policy.overflow == "truncate"
         assert (tool.metadata or {}).get(RECOVERY_RETRY_SAFE_METADATA_KEY, False) is reads

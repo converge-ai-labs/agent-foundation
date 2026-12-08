@@ -52,17 +52,17 @@ _ObservationReference = Annotated[
 
 
 _COMPUTER_TOOLS = {
-    "computer_describe": (EnvironmentAction.COMPUTER_DESCRIBE, True),
-    "computer_observe": (EnvironmentAction.COMPUTER_OBSERVE, True),
-    "computer_zoom": (EnvironmentAction.COMPUTER_ZOOM, True),
-    "computer_click": (EnvironmentAction.COMPUTER_CLICK, False),
-    "computer_move": (EnvironmentAction.COMPUTER_MOVE, False),
-    "computer_drag": (EnvironmentAction.COMPUTER_DRAG, False),
-    "computer_scroll": (EnvironmentAction.COMPUTER_SCROLL, False),
-    "computer_type_text": (EnvironmentAction.COMPUTER_TYPE_TEXT, False),
-    "computer_press_keys": (EnvironmentAction.COMPUTER_PRESS_KEYS, False),
-    "computer_read_clipboard": (EnvironmentAction.COMPUTER_READ_CLIPBOARD, True),
-    "computer_write_clipboard": (EnvironmentAction.COMPUTER_WRITE_CLIPBOARD, False),
+    "computer_describe": EnvironmentAction.COMPUTER_DESCRIBE,
+    "computer_observe": EnvironmentAction.COMPUTER_OBSERVE,
+    "computer_zoom": EnvironmentAction.COMPUTER_ZOOM,
+    "computer_click": EnvironmentAction.COMPUTER_CLICK,
+    "computer_move": EnvironmentAction.COMPUTER_MOVE,
+    "computer_drag": EnvironmentAction.COMPUTER_DRAG,
+    "computer_scroll": EnvironmentAction.COMPUTER_SCROLL,
+    "computer_type_text": EnvironmentAction.COMPUTER_TYPE_TEXT,
+    "computer_press_keys": EnvironmentAction.COMPUTER_PRESS_KEYS,
+    "computer_read_clipboard": EnvironmentAction.COMPUTER_READ_CLIPBOARD,
+    "computer_write_clipboard": EnvironmentAction.COMPUTER_WRITE_CLIPBOARD,
 }
 
 
@@ -111,17 +111,12 @@ class ComputerToolset:
                 getattr(self, name),
                 harness_metadata=HarnessToolMetadata(
                     tool_id=action.value,
-                    effects=frozenset({"read"})
-                    if read_only
-                    else frozenset({"read", "write", "delete", "execute", "external_communication"}),
-                    credential_audiences=(),
-                    idempotency="read_only" if read_only else "none",
                     output_policy=ToolOutputPolicy(
                         max_inline_bytes=65536, max_output_bytes=5 * 1024 * 1024, overflow="fail"
                     ),
                 ),
             )
-            for name, (action, read_only) in _COMPUTER_TOOLS.items()
+            for name, action in _COMPUTER_TOOLS.items()
             if action in actions and (allowed_names is None or name in allowed_names)
         ]
         tools.extend(self._accessibility.tools(allowed_names=allowed_names))

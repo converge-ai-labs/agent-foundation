@@ -21,6 +21,7 @@ from a13n_harness.capabilities.tool_review import (
     AgentToolReviewer,
     ToolReviewAssessment,
     ToolReviewConfig,
+    ToolReviewDecisionKind,
     ToolReviewer,
     ToolReviewError,
     ToolReviewPolicy,
@@ -31,7 +32,6 @@ from a13n_harness.context import AgentContext
 from a13n_harness.errors import DefinitionError
 from a13n_harness.metering import ModelUsageBinding
 from a13n_harness.tools.identity import ToolIdentity, ToolPermissionMode, identify_tool, tool_identity
-from a13n_harness.tools.policy import InvocationDecisionKind
 
 TOOL_PERMISSIONS_CAPABILITY_ID = "a13n.tool-permissions"
 type ToolPermissionSetting = ToolPermissionMode | Literal["inherit"]
@@ -178,7 +178,7 @@ class ToolPermissionsCapability(AbstractCapability[AgentContext]):
         ctx.deps._record_run_capability(TOOL_PERMISSIONS_CAPABILITY_ID, replacement)
         return replacement
 
-    def decision_for(self, tool_id: str, assessment: ToolReviewAssessment) -> InvocationDecisionKind:
+    def decision_for(self, tool_id: str, assessment: ToolReviewAssessment) -> ToolReviewDecisionKind:
         return self.policy.decision_for(tool_id, assessment.risk)
 
     def has_reviewer(self, tool_id: str) -> bool:

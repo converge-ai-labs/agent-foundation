@@ -94,9 +94,6 @@ class ParentMessageCapability(AbstractCapability[AgentContext]):
                     description="Send a short question or update to your immediate parent agent. Returns after the message is saved in the parent inbox, without waiting for a reply.",
                     harness_metadata=HarnessToolMetadata(
                         tool_id="subagents.send_parent_message",
-                        effects=frozenset({"write"}),
-                        credential_audiences=(),
-                        idempotency="provider_key",
                         output_policy=ToolOutputPolicy(
                             max_inline_bytes=4096, max_output_bytes=4096, overflow="truncate"
                         ),

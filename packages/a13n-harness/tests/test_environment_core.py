@@ -1976,35 +1976,6 @@ async def test_foreground_entry_points_share_dispatch_and_reject_retained_output
         assert provider.bound.ready_calls == [frozenset({"shell"})]
 
 
-async def test_command_cwd_resource_prepares_shell_without_file_facet() -> None:
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
-
-    from a13n_harness.tools import HARNESS_TOOL_METADATA_KEY
-    from a13n_harness.toolsets.shell import ShellToolset
-
-    provider = _Binding(
-        "shell-only",
-        families=frozenset({"shell"}),
-        operations=EnvironmentProviderOperations(shell=SimpleNamespace(exec=AsyncMock())),
-        permissions=frozenset({EnvironmentAction.SHELL_EXEC}),
-    )
-    runtime = create_environment_runtime(
-        mounts={"local": _runtime_mount(provider, permissions=frozenset({EnvironmentAction.SHELL_EXEC}))},
-        default_mount="local",
-    )
-    async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=_instance(), host_refs={}) as env:
-        tool = ShellToolset(env).get_toolset().tools["shell_exec"]
-        resolver = tool.metadata[HARNESS_TOOL_METADATA_KEY].resource_resolver
-        resources = await resolver(
-            {"command": "true", "cwd": "/workspace/work"},
-            context=SimpleNamespace(environment=env),
-        )
-        assert provider.bound.ready_calls == [frozenset({"shell"})]
-        assert resources[0].identifier.endswith(":/work")
-        assert resources[0].kind == "file"
-
-
 @pytest.mark.parametrize("rebuild", [False, True])
 @pytest.mark.parametrize("scoped_access", [False, True])
 async def test_copy_keeps_destination_generation_while_source_prepares(rebuild: bool, scoped_access: bool) -> None:

@@ -29,8 +29,6 @@ from a13n_harness.capabilities import (
 from a13n_harness.environment import DynamicEnvironmentCapability, DynamicEnvironmentConfiguration
 from a13n_harness.tools import (
     HarnessTool,
-    InvocationPolicyCapability,
-    InvocationPolicyDecision,
     ToolPermissions,
     ToolPermissionsCapability,
 )
@@ -51,10 +49,6 @@ from .test_tool_observation import _environment, _provider
 from .test_tool_review import _metadata
 
 pytestmark = pytest.mark.anyio
-
-
-async def _allow(invocation, metadata, *, context):
-    return InvocationPolicyDecision.allow()
 
 
 async def _review_model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[DeltaToolCalls]:
@@ -140,9 +134,7 @@ async def test_auxiliary_models_are_native_descendants_of_the_invoking_tool(
     ).build(AgentSpec(), output_type=str, model=FunctionModel(stream_function=main_model), capabilities=capabilities)
     result = await executable.run(
         "inspect",
-        bindings=RunBindings.embedded(
-            environment=_environment(tmp_path), capabilities=[InvocationPolicyCapability(evaluator=_allow)]
-        ),
+        bindings=RunBindings.embedded(environment=_environment(tmp_path)),
     )
     assert result.output_or_raise() == "done"
     records = [record for record in result.usage_records if record.source == source]
@@ -239,9 +231,7 @@ async def test_auxiliary_agents_do_not_fall_back_to_global_instrumentation(
         ],
     )
     with provider.get_tracer("host").start_as_current_span("host"):
-        result = await executable.run(
-            "go", bindings=RunBindings.embedded(capabilities=[InvocationPolicyCapability(evaluator=_allow)])
-        )
+        result = await executable.run("go", bindings=RunBindings.embedded())
     assert result.output_or_raise() == "done"
     assert [span.name for span in exporter.get_finished_spans()] == ["host"]
     if mode == "metrics":
@@ -369,12 +359,7 @@ async def test_shared_auxiliary_agents_use_each_concurrent_runs_observation() ->
         )
     async with asyncio.timeout(5):
         results = await asyncio.gather(
-            *(
-                executable.run(
-                    "go", bindings=RunBindings.embedded(capabilities=[InvocationPolicyCapability(evaluator=_allow)])
-                )
-                for executable in executables
-            )
+            *(executable.run("go", bindings=RunBindings.embedded()) for executable in executables)
         )
     assert all(result.output_or_raise() == "done" for result in results)
     trace_ids = []
@@ -434,9 +419,7 @@ async def test_instrumented_review_preserves_failure_policy_and_cancellation(fai
             ),
         ],
     )
-    task = asyncio.create_task(
-        executable.run("go", bindings=RunBindings.embedded(capabilities=[InvocationPolicyCapability(evaluator=_allow)]))
-    )
+    task = asyncio.create_task(executable.run("go", bindings=RunBindings.embedded()))
     if failure == "cancelled":
         await asyncio.wait_for(started.wait(), timeout=5)
         task.cancel()

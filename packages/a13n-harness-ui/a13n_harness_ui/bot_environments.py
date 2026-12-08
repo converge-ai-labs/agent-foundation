@@ -45,9 +45,6 @@ class BotEnvironmentsCapability(AbstractModelContextCapability):
                     self.list_environment_targets,
                     harness_metadata=HarnessToolMetadata(
                         tool_id="a13n-harness-ui.bot.list_environment_targets",
-                        effects=frozenset({"read"}),
-                        credential_audiences=(),
-                        idempotency="read_only",
                         output_policy=ToolOutputPolicy(
                             max_inline_bytes=65536, max_output_bytes=65536, overflow="truncate"
                         ),
@@ -57,9 +54,6 @@ class BotEnvironmentsCapability(AbstractModelContextCapability):
                     self.open_environment_target,
                     harness_metadata=HarnessToolMetadata(
                         tool_id="a13n-harness-ui.bot.open_environment_target",
-                        effects=frozenset({"read", "write"}),
-                        credential_audiences=(),
-                        idempotency="none",
                         output_policy=ToolOutputPolicy(
                             max_inline_bytes=65536, max_output_bytes=65536, overflow="truncate"
                         ),

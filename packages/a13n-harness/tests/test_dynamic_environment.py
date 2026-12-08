@@ -46,7 +46,6 @@ from a13n_harness.environment.advanced import (
     create_empty_environment_runtime,
     create_environment_runtime,
 )
-from a13n_harness.environment.dynamic import _DynamicEnvironmentRunCapability
 from a13n_harness.environment.files import (
     FileEntriesResult,
     FileMetadata,
@@ -72,12 +71,11 @@ from a13n_harness.providers.environment.direct_local.configuration import (
 from a13n_harness.providers.environment.direct_local.files import LocalFileOperator
 from a13n_harness.result import HarnessRunResult
 from a13n_harness.tools import (
-    HARNESS_TOOL_METADATA_KEY,
     HarnessTool,
     HarnessToolMetadata,
-    InvocationPolicyCapability,
-    InvocationPolicyDecision,
     ToolOutputPolicy,
+    ToolPermissions,
+    ToolPermissionsCapability,
 )
 from a13n_harness.toolsets import (
     MediaUnderstandingRequest,
@@ -191,16 +189,6 @@ async def test_dynamic_environment_creates_run_owned_replacements_and_registers_
         "a13n.dynamic-environment.shell-processes",
         replacements[1]._close_processes,
     )
-
-
-class _Allow:
-    async def __call__(self, invocation, metadata, *, context):
-        del invocation, metadata, context
-        return InvocationPolicyDecision.allow()
-
-
-def _policy() -> InvocationPolicyCapability:
-    return InvocationPolicyCapability(evaluator=_Allow(), max_dispatch_retries=0)
 
 
 def _local_mount(
@@ -708,15 +696,8 @@ async def test_capability_projects_stable_tools_and_one_bounded_fresh_mount_snap
     assert "environment_read_text" not in names
     assert "shell_exec" in names
     assert {"shell_wait", "shell_input", "shell_signal"} <= names
-    metadata = {
-        tool.name: tool.metadata[HARNESS_TOOL_METADATA_KEY]
-        for tool in info.function_tools
-        if tool.metadata is not None and HARNESS_TOOL_METADATA_KEY in tool.metadata
-    }
     assert "mkdir" in names
     assert {"move", "copy", "delete"}.isdisjoint(names)
-    assert metadata["edit"].effects == frozenset({"read", "write"})
-    assert metadata["shell_exec"].effects == frozenset({"read", "write", "delete", "execute", "external_communication"})
     shell_tool = next(tool for tool in info.function_tools if tool.name == "shell_exec")
     assert "background" not in shell_tool.parameters_json_schema["properties"]
     grep_tool = next(tool for tool in info.function_tools if tool.name == "grep")
@@ -1031,7 +1012,7 @@ async def test_file_tools_omit_file_revisions_and_use_native_managed_policy(tmp_
     result: HarnessRunResult[Any] | None = None
     async with executable.stream(
         "write",
-        bindings=RunBindings.embedded(environment=_local_binding(tmp_path), capabilities=(_policy(),)),
+        bindings=RunBindings.embedded(environment=_local_binding(tmp_path)),
     ) as run:
         async for item in run:
             if isinstance(item, HarnessEvent):
@@ -1117,7 +1098,6 @@ async def test_file_mutation_tools_execute_without_shell(tmp_path: Path) -> None
                 tmp_path,
                 operations=FILE_ACTIONS,
             ),
-            capabilities=(_policy(),),
         ),
     ) as run:
         async for item in run:
@@ -1204,7 +1184,7 @@ async def test_file_edit_events_keep_called_tool_id_and_skip_content_noop(tmp_pa
     tool_events: list[HarnessExtensionEvent] = []
     async with executable.stream(
         "edit file",
-        bindings=RunBindings.embedded(environment=_local_binding(tmp_path), capabilities=(_policy(),)),
+        bindings=RunBindings.embedded(environment=_local_binding(tmp_path)),
     ) as run:
         async for item in run:
             if isinstance(item, HarnessEvent) and isinstance(item.event, FileEditAppliedEvent):
@@ -1274,7 +1254,6 @@ async def test_file_change_event_keeps_only_confirmed_partial_batch_items(tmp_pa
                 tmp_path,
                 operations=FILE_ACTIONS,
             ),
-            capabilities=(_policy(),),
         ),
     ) as run:
         async for item in run:
@@ -1295,30 +1274,37 @@ async def test_file_change_event_keeps_only_confirmed_partial_batch_items(tmp_pa
 
 
 @pytest.mark.parametrize("invalid_path", ["/environment/missing/rejected", "/workspace/../rejected"])
-async def test_mixed_invalid_file_batch_fails_before_any_mutation(tmp_path: Path, invalid_path: str) -> None:
+@pytest.mark.parametrize("tool", ["mkdir", "move", "copy", "delete"])
+async def test_mixed_invalid_file_batch_fails_before_any_mutation(tmp_path: Path, invalid_path: str, tool: str) -> None:
+    (tmp_path / "existing").write_text("original")
     model_calls = 0
+    args = {
+        "mkdir": {"paths": ["/workspace/must-not-exist", invalid_path]},
+        "delete": {"paths": ["/workspace/existing", invalid_path]},
+        "move": {
+            "pairs": [
+                {"src": "/workspace/existing", "dst": "/workspace/must-not-exist"},
+                {"src": "/workspace/existing", "dst": invalid_path},
+            ]
+        },
+        "copy": {
+            "pairs": [
+                {"src": "/workspace/existing", "dst": "/workspace/must-not-exist"},
+                {"src": invalid_path, "dst": "/workspace/copy"},
+            ]
+        },
+    }[tool]
 
     async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
         nonlocal model_calls
-        del messages, info
+        del info
         model_calls += 1
         if model_calls == 1:
-            yield {
-                0: DeltaToolCall(
-                    name="mkdir",
-                    json_args=json.dumps(
-                        {
-                            "paths": [
-                                "/workspace/must-not-exist",
-                                invalid_path,
-                            ],
-                            "parents": False,
-                        }
-                    ),
-                    tool_call_id="mkdir-1",
-                )
-            }
+            yield {0: DeltaToolCall(name=tool, json_args=json.dumps(args), tool_call_id="file-batch")}
         else:
+            failure = next(part.content for msg in messages for part in msg.parts if isinstance(part, ToolReturnPart))
+            assert failure["ok"] is False
+            assert failure["error"]["code"] in {"environment_selection_invalid", "environment_request_invalid"}
             yield "done"
 
     executable = HarnessBuilder().build(
@@ -1329,17 +1315,12 @@ async def test_mixed_invalid_file_batch_fails_before_any_mutation(tmp_path: Path
     )
     result = await executable.run(
         "mutate files",
-        bindings=RunBindings.embedded(
-            environment=_local_binding(
-                tmp_path,
-                operations=FILE_ACTIONS,
-            ),
-            capabilities=(_policy(),),
-        ),
+        bindings=RunBindings.embedded(environment=_local_binding(tmp_path, operations=FILE_ACTIONS)),
     )
 
     assert result.output_or_raise() == "done"
     assert model_calls == 2
+    assert (tmp_path / "existing").read_text() == "original"
     assert not (tmp_path / "must-not-exist").exists()
 
 
@@ -1401,7 +1382,6 @@ async def test_copy_streams_across_bindings_when_shell_is_disabled(tmp_path: Pat
                 first_operations=frozenset({EnvironmentAction.FILE_COPY_SOURCE}),
                 second_operations=frozenset({EnvironmentAction.FILE_COPY_DESTINATION}),
             ),
-            capabilities=(_policy(),),
         ),
     )
 
@@ -1484,7 +1464,7 @@ async def test_view_attaches_common_environment_media_natively(tmp_path: Path, p
     )
     result = await executable.run(
         "view",
-        bindings=RunBindings.embedded(environment=_local_binding(tmp_path), capabilities=(_policy(),)),
+        bindings=RunBindings.embedded(environment=_local_binding(tmp_path)),
     )
 
     assert result.output_or_raise() == "done"
@@ -1561,7 +1541,6 @@ async def test_view_uses_run_scoped_understanding_when_active_model_lacks_native
         "view",
         bindings=RunBindings.embedded(
             environment=_local_binding(tmp_path),
-            capabilities=(_policy(),),
             file_media_understanding=UnderstandingProvider(),
         ),
     )
@@ -1647,7 +1626,7 @@ async def test_view_uses_environment_configured_default_understanding_agent(
     )
     result = await executable.run(
         "view",
-        bindings=RunBindings.embedded(environment=_local_binding(tmp_path), capabilities=(_policy(),)),
+        bindings=RunBindings.embedded(environment=_local_binding(tmp_path)),
     )
 
     assert result.output_or_raise() == "done"
@@ -1729,7 +1708,7 @@ async def test_view_records_nested_usage_when_understanding_output_retries_exhau
     )
     result = await executable.run(
         "view",
-        bindings=RunBindings.embedded(environment=_local_binding(tmp_path), capabilities=(_policy(),)),
+        bindings=RunBindings.embedded(environment=_local_binding(tmp_path)),
     )
 
     assert result.output_or_raise() == "handled invalid media output"
@@ -1798,7 +1777,7 @@ async def test_view_reports_unavailable_understanding_as_an_ordinary_tool_result
     )
     result = await executable.run(
         "view",
-        bindings=RunBindings.embedded(environment=_local_binding(tmp_path), capabilities=(_policy(),)),
+        bindings=RunBindings.embedded(environment=_local_binding(tmp_path)),
     )
 
     assert result.output_or_raise() == "handled unavailable media"
@@ -1949,7 +1928,7 @@ async def test_grep_schema_options_literal_search_and_actionable_errors(tmp_path
     )
     result = await executable.run(
         "grep",
-        bindings=RunBindings.embedded(environment=_local_binding(tmp_path), capabilities=(_policy(),)),
+        bindings=RunBindings.embedded(environment=_local_binding(tmp_path)),
     )
 
     assert result.output_or_raise() == "done"
@@ -2021,7 +2000,7 @@ async def test_explicit_file_offsets_survive_inner_model_recovery_attempts(tmp_p
     )
     result = await executable.run(
         "write",
-        bindings=RunBindings.embedded(environment=_local_binding(tmp_path), capabilities=(_policy(),)),
+        bindings=RunBindings.embedded(environment=_local_binding(tmp_path)),
     )
 
     assert result.output_or_raise() == "done"
@@ -2040,7 +2019,9 @@ async def test_explicit_file_offsets_survive_inner_model_recovery_attempts(tmp_p
         pytest.param("shell_exec", "denied", marks=requires_posix_process_groups),
     ],
 )
-async def test_managed_dispatch_selects_current_route_after_policy_wait(tmp_path: Path, change: str, tool: str) -> None:
+async def test_managed_dispatch_selects_current_route_after_review(
+    tmp_path: Path, change: str, tool: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     (tmp_path / "value.txt").write_text("value")
     aggregate = _local_binding(tmp_path, process_output=True)
     other = tmp_path / "other"
@@ -2053,19 +2034,33 @@ async def test_managed_dispatch_selects_current_route_after_policy_wait(tmp_path
         operations=frozenset() if change == "denied" else frozenset(EnvironmentAction),
     )
 
-    class RefreshOnAuthorize:
+    from a13n_harness.capabilities.tool_review import ToolReviewAssessment, ToolReviewResult
+    from a13n_harness.environment.coordinator import CompositeBoundEnvironment
+
+    selections = 0
+    select_command = CompositeBoundEnvironment._select_command_mount
+
+    def counted_selection(self, request, *, alias):
+        nonlocal selections
+        selections += 1
+        return select_command(self, request, alias=alias)
+
+    monkeypatch.setattr(CompositeBoundEnvironment, "_select_command_mount", counted_selection)
+
+    class RefreshingReviewer:
         applied = False
 
-        async def __call__(self, invocation, metadata, *, context):
-            del invocation, metadata, context
+        async def review(self, request, *, context):
+            del request, context
             if not self.applied:
+                assert selections == 0
                 self.applied = True
                 if change == "default":
                     await aggregate.mount("other", replacement)
                     await aggregate.set_default("other")
                 else:
                     await aggregate.replace("local", replacement)
-            return InvocationPolicyDecision.allow()
+            return ToolReviewResult(assessment=ToolReviewAssessment(risk="low", reason="test review"))
 
     observed: dict[str, Any] = {}
 
@@ -2097,106 +2092,24 @@ async def test_managed_dispatch_selects_current_route_after_policy_wait(tmp_path
         AgentSpec(),
         output_type=str,
         model=FunctionModel(stream_function=stream),
-        capabilities=(DynamicEnvironmentCapability(_configuration()),),
+        capabilities=(
+            DynamicEnvironmentCapability(_configuration()),
+            ToolPermissionsCapability(ToolPermissions(default="review"), reviewer=RefreshingReviewer()),
+        ),
     )
     result = await executable.run(
         "inspect",
-        bindings=RunBindings.embedded(
-            environment=aggregate,
-            capabilities=(InvocationPolicyCapability(evaluator=RefreshOnAuthorize()),),
-        ),
+        bindings=RunBindings.embedded(environment=aggregate),
     )
 
     assert result.output_or_raise() == "done"
+    assert selections == (1 if tool == "shell_exec" else 0)
     if change == "denied":
         assert observed["ok"] is False
         assert observed["error"]["code"] == "environment_denied"
     else:
         content = observed["content"] if tool == "view" else observed["stdout"]["text"]
         assert content == ("value" if change == "same_root" else "new value")
-
-
-@requires_posix_process_groups
-async def test_managed_resources_follow_direct_mount_aliases_and_absolute_path_flavors(tmp_path: Path) -> None:
-    roots = {
-        "posix": tmp_path / "posix",
-        "drive": tmp_path / "drive",
-        "unc": tmp_path / "unc",
-    }
-    for root in roots.values():
-        root.mkdir()
-    runtime = create_environment_runtime(
-        mounts={
-            "posix": _local_mount(
-                roots["posix"],
-                process_output=True,
-                environment_id="managed-resource-posix",
-                mount_path="/native/project",
-            ),
-            "drive": _local_mount(
-                roots["drive"],
-                process_output=True,
-                environment_id="managed-resource-drive",
-                mount_path="C:/Users/Example/Project",
-            ),
-            "unc": _local_mount(
-                roots["unc"],
-                process_output=True,
-                environment_id="managed-resource-unc",
-                mount_path="//server/share/project",
-            ),
-        },
-        default_mount="posix",
-    )
-    run_bindings = RunBindings.embedded(environment=runtime)
-
-    async with runtime.bind(
-        thread_id="thread-1",
-        run_id="run-1",
-        instance=run_bindings.instance,
-        host_refs={},
-    ) as environment:
-        await runtime._activate()
-        capability = _DynamicEnvironmentRunCapability(
-            _configuration(),
-            run_id="run-1",
-            environment=environment,
-        )
-        context = cast(Any, SimpleNamespace(environment=environment))
-        shell_tool = capability._shell_toolset.get_toolset().tools["shell_exec"]
-        shell_resources = shell_tool.metadata[HARNESS_TOOL_METADATA_KEY].resource_resolver
-        drive_mount_id = environment.resolve_path("C:/Users/Example/Project").mount_id
-        unc_mount_id = environment.resolve_path("//server/share/project").mount_id
-
-        drive_binding = await shell_resources({"alias": "drive"}, context=context)
-        drive_relative = await shell_resources(
-            {"alias": "drive", "cwd": "./src//"},
-            context=context,
-        )
-        drive_absolute = await shell_resources(
-            {"alias": "drive", "cwd": "c:/users/example/project/./src/"},
-            context=context,
-        )
-        unc_absolute = await shell_resources(
-            {"alias": "unc", "cwd": "//SERVER/SHARE/project//src/"},
-            context=context,
-        )
-
-        assert drive_binding[0].kind == "mount"
-        assert drive_binding[0].identifier.startswith(f"{drive_mount_id}:")
-        assert drive_relative[0].identifier.startswith(f"{drive_mount_id}:")
-        assert drive_relative[0].identifier.endswith(":/src")
-        assert drive_absolute == drive_relative
-        assert unc_absolute[0].identifier.startswith(f"{unc_mount_id}:")
-        assert unc_absolute[0].identifier.endswith(":/src")
-        mismatch = await shell_resources(
-            {"alias": "drive", "cwd": "//server/share/project/src"},
-            context=context,
-        )
-        assert mismatch == ()
-        with pytest.raises(EnvironmentError) as mismatch_error:
-            environment.resolve_path("//server/share/project/src", alias="drive")
-        assert mismatch_error.value.code == "environment_selection_invalid"
 
 
 # test_operation_paths_normalize_before_routing_and_scoped_io owns the spelling matrix.
@@ -2301,40 +2214,6 @@ async def test_file_creation_derives_parent_from_normalized_path(tmp_path: Path)
         assert (case_root / relative_path).read_text(encoding="utf-8") == "created"
 
 
-async def test_resource_metadata_does_not_bind_execution_to_mount_incarnation(tmp_path: Path) -> None:
-    aggregate = _local_binding(tmp_path)
-    run_bindings = RunBindings.embedded(environment=aggregate)
-    replacement = _local_mount(
-        tmp_path,
-        environment_id="dynamic-environment-test-replacement",
-    )
-
-    async with aggregate.bind(
-        thread_id="thread-1",
-        run_id="run-1",
-        instance=run_bindings.instance,
-        host_refs={},
-    ) as environment:
-        await aggregate._activate()
-        capability = _DynamicEnvironmentRunCapability(
-            _configuration(),
-            run_id="run-1",
-            environment=environment,
-        )
-        toolset = capability._file_toolset
-        resolver = toolset.get_toolset().tools["write"].metadata[HARNESS_TOOL_METADATA_KEY].resource_resolver
-        resources = await resolver(
-            {"file_path": "/workspace/relative.txt"},
-            context=cast(Any, SimpleNamespace(environment=environment)),
-        )
-        assert len(resources) == 1
-        await aggregate.replace("local", replacement)
-
-        result = await toolset.write(cast(Any, None), "/workspace/relative.txt", "current operation")
-        assert result["ok"] is True
-        assert (tmp_path / "relative.txt").read_text() == "current operation"
-
-
 @pytest.mark.parametrize("custom_directory", [False, True])
 async def test_managed_large_json_result_spills_for_the_run_and_is_cleaned(
     tmp_path: Path, custom_directory: bool
@@ -2349,9 +2228,6 @@ async def test_managed_large_json_result_spills_for_the_run_and_is_cleaned(
         produce,
         harness_metadata=HarnessToolMetadata(
             tool_id="test.large-result",
-            effects=frozenset({"read"}),
-            credential_audiences=(),
-            idempotency="read_only",
             output_policy=ToolOutputPolicy(
                 max_inline_bytes=512,
                 max_output_bytes=8 * 1024,
@@ -2401,7 +2277,6 @@ async def test_managed_large_json_result_spills_for_the_run_and_is_cleaned(
         bindings=RunBindings.embedded(
             environment=_local_binding(tmp_path, mount_path=tmp_path.as_posix()),
             tool_result_directory=directory,
-            capabilities=(_policy(),),
         ),
     )
 
@@ -2483,7 +2358,6 @@ async def test_shell_text_spill_is_readable_through_native_view_and_cleaned(tmp_
         "Read the command output",
         bindings=RunBindings.embedded(
             environment=_local_binding(tmp_path, mount_path=tmp_path.as_posix(), process_output=True),
-            capabilities=(_policy(),),
         ),
     )
     assert result.output_or_raise() == "done"
@@ -3034,8 +2908,6 @@ async def test_shell_toolset_exposes_exact_run_owned_process_surface(tmp_path: P
         assert "process_id" in info_schema["required"]
         assert "limit" not in info_schema["properties"]
         assert "not a command or process label" in info_schema["properties"]["alias"]["description"]
-        signal_metadata = tools["shell_signal"].metadata[HARNESS_TOOL_METADATA_KEY]
-        assert signal_metadata.effects == frozenset({"delete", "execute"})
         await toolset.close()
 
 
@@ -3340,11 +3212,6 @@ async def test_mixed_shell_mounts_dispatch_foreground_and_process_paths_per_alia
         ctx.deps._tool_executions = RunToolExecutions()
         ctx.deps._tool_executions.config = ToolExecutionConfig(mode="auto", foreground_wait_seconds=0)
         ctx.tool_call_id = None
-        from a13n_harness._tool_execution import TOOL_EXECUTION_METADATA_KEY
-
-        execution_mode = toolset.get_toolset().tools["shell_exec"].metadata[TOOL_EXECUTION_METADATA_KEY]
-        assert execution_mode({"command": "printf foreground", "cwd": "/workspace"}) == "owned"
-        assert execution_mode({"command": "printf process", "cwd": "/environment/shared"}) == "owned_auto"
         foreground = await toolset.shell_exec(
             ctx,
             "printf foreground",
@@ -3479,7 +3346,6 @@ async def test_write_only_tools_allow_create_but_require_parent_action(tmp_path:
             "create",
             bindings=RunBindings.embedded(
                 environment=_local_binding(root, operations=frozenset({EnvironmentAction.FILE_WRITE_TEXT})),
-                capabilities=(_policy(),),
             ),
         )
         assert result.output_or_raise() == "done"
@@ -3515,7 +3381,6 @@ async def test_existing_edit_requires_byte_read_not_patch_action(tmp_path: Path)
             "edit",
             bindings=RunBindings.embedded(
                 environment=_local_binding(root, operations=frozenset(actions)),
-                capabilities=(_policy(),),
             ),
         )
         assert result.output_or_raise() == "done"
@@ -3598,160 +3463,10 @@ async def test_explicit_write_only_mount_without_default_has_usable_tools(tmp_pa
             model=_one_tool_model(tool, arguments, seen=seen),
             capabilities=(DynamicEnvironmentCapability(_configuration()),),
         )
-        result = await executable.run(
-            "create", bindings=RunBindings.embedded(environment=runtime, capabilities=(_policy(),))
-        )
+        result = await executable.run("create", bindings=RunBindings.embedded(environment=runtime))
         assert result.output_or_raise() == "done"
         assert next(item for item in _tool_contents(seen) if isinstance(item, dict))["ok"] is True
         assert (root / "new.txt").read_text() == "new"
-
-
-async def test_file_toolset_owns_resource_metadata_without_dynamic_capability(tmp_path: Path) -> None:
-    runtime = _local_binding(tmp_path)
-    bindings = RunBindings.embedded(environment=runtime)
-    async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=bindings.instance, host_refs={}) as env:
-        await runtime._activate()
-        tools = FileToolset(env.files, file_scopes=env).get_toolset().tools
-        for name, arguments, paths in (
-            ("view", {"file_path": "input.txt"}, ("/input.txt",)),
-            ("write", {"file_path": "output.txt"}, ("/output.txt",)),
-            ("edit", {"file_path": "output.txt"}, ("/output.txt",)),
-            ("multi_edit", {"file_path": "output.txt"}, ("/output.txt",)),
-            ("ls", {"path": "folder"}, ("/folder",)),
-            ("glob", {}, ("/",)),
-            ("grep", {"root": "folder"}, ("/folder",)),
-            ("mkdir", {"paths": ["one", "two", "one"]}, ("/one", "/two")),
-            ("delete", {"paths": ["one", "two"]}, ("/one", "/two")),
-            ("move", {"pairs": [{"src": "one", "dst": "two"}]}, ("/one", "/two")),
-            (
-                "copy",
-                {"pairs": [{"src": "one", "dst": "two"}, {"src": "one", "dst": "three"}]},
-                ("/one", "/two", "/three"),
-            ),
-        ):
-            resolver = tools[name].metadata[HARNESS_TOOL_METADATA_KEY].resource_resolver
-            resources = await resolver(arguments, context=cast(Any, None))
-            assert tuple(resource.identifier.rsplit(":", 1)[-1] for resource in resources) == paths
-            assert all(resource.namespace == "environment" and resource.kind == "file" for resource in resources)
-
-
-async def test_file_batch_resources_do_not_swallow_unresolved_endpoints(tmp_path: Path) -> None:
-    runtime = _local_binding(tmp_path)
-    bindings = RunBindings.embedded(environment=runtime)
-    async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=bindings.instance, host_refs={}) as env:
-        await runtime._activate()
-        tools = FileToolset(env.files, file_scopes=env).get_toolset().tools
-        for name in ("mkdir", "delete", "move", "copy"):
-            resolver = tools[name].metadata[HARNESS_TOOL_METADATA_KEY].resource_resolver
-            arguments = (
-                {"paths": ["valid", "/environment/missing/path"]}
-                if name in {"mkdir", "delete"}
-                else {"pairs": [{"src": "valid", "dst": "/environment/missing/path"}]}
-            )
-            with pytest.raises(EnvironmentError) as error:
-                await resolver(arguments, context=cast(Any, None))
-            assert error.value.code == "environment_selection_invalid"
-
-
-async def test_file_batch_resources_are_observations_without_execution_authority(tmp_path: Path) -> None:
-    roots = {name: tmp_path / name for name in ("source", "target")}
-    for root in roots.values():
-        root.mkdir()
-    runtime = create_environment_runtime(
-        mounts={name: _local_mount(root, environment_id=name) for name, root in roots.items()}, default_mount="source"
-    )
-    bindings = RunBindings.embedded(environment=runtime)
-    async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=bindings.instance, host_refs={}) as env:
-        await runtime._activate()
-        toolset = FileToolset(env.files, file_scopes=env)
-        tools = toolset.get_toolset().tools
-        copy_resolver = tools["copy"].metadata[HARNESS_TOOL_METADATA_KEY].resource_resolver
-        view_resolver = tools["view"].metadata[HARNESS_TOOL_METADATA_KEY].resource_resolver
-        authorized = asyncio.Event()
-        replaced = asyncio.Event()
-
-        async def authorize_copy() -> None:
-            resources = await copy_resolver(
-                {"pairs": [{"src": "/environment/source/one", "dst": "/environment/target/two"}]},
-                context=cast(Any, None),
-            )
-            assert len(resources) == 2
-            authorized.set()
-            await replaced.wait()
-            toolset._guard_execution()
-            current = await copy_resolver(
-                {"pairs": [{"src": "/environment/source/one", "dst": "/environment/target/two"}]},
-                context=cast(Any, None),
-            )
-            assert resources[0] == current[0]
-            assert resources[1].identifier != current[1].identifier
-            assert resources[1].identifier.rsplit(":", 1)[-1] == current[1].identifier.rsplit(":", 1)[-1]
-
-        async def authorize_unaffected_read() -> None:
-            await authorized.wait()
-            await view_resolver({"file_path": "/environment/source/one"}, context=cast(Any, None))
-            await runtime.replace("target", _local_mount(roots["target"], environment_id="new-target"))
-            toolset._guard_execution()
-            replaced.set()
-
-        await asyncio.gather(authorize_copy(), authorize_unaffected_read())
-
-
-@pytest.mark.parametrize("add_missing", [False, True])
-async def test_unresolved_resource_metadata_does_not_retain_a_publication_fence(
-    tmp_path: Path, add_missing: bool
-) -> None:
-    runtime = _local_binding(tmp_path)
-    bindings = RunBindings.embedded(environment=runtime)
-    async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=bindings.instance, host_refs={}) as env:
-        await runtime._activate()
-        toolset = FileToolset(env.files, file_scopes=env)
-        resolver = toolset.get_toolset().tools["write"].metadata[HARNESS_TOOL_METADATA_KEY].resource_resolver
-        assert await resolver({"file_path": "/environment/missing/one"}, context=cast(Any, None)) == ()
-        if add_missing:
-            await runtime.mount("missing", _local_mount(tmp_path, environment_id="new-mount"))
-        else:
-            await runtime.replace("local", _local_mount(tmp_path, environment_id="replacement"))
-        result = await toolset.write(cast(Any, None), "/environment/missing/one", "current operation")
-        if add_missing:
-            assert result["ok"] is True
-            assert (tmp_path / "one").read_text() == "current operation"
-        else:
-            assert result["ok"] is False
-            assert result["error"]["code"] == "environment_selection_invalid"
-
-
-async def test_file_resource_defaults_preserve_direct_scopes_and_explicit_overrides(tmp_path: Path) -> None:
-    async def custom_resolver(arguments, *, context):
-        return ()
-
-    runtime = _local_binding(tmp_path)
-    bindings = RunBindings.embedded(environment=runtime)
-    async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=bindings.instance, host_refs={}) as env:
-        await runtime._activate()
-        for scopes in (
-            None,
-            SimpleNamespace(select_files=env.select_files, resolve_files=env.resolve_files, open_files=env.open_files),
-        ):
-            toolset = FileToolset(env.files, file_scopes=cast(Any, scopes))
-            assert all(
-                tool.metadata[HARNESS_TOOL_METADATA_KEY].resource_resolver is None
-                for tool in toolset.get_toolset().tools.values()
-            )
-
-        calls: list[str] = []
-        toolset = FileToolset(env.files, file_scopes=env, resource_resolver=lambda tool_id: custom_resolver)
-        assert all(
-            tool.metadata[HARNESS_TOOL_METADATA_KEY].resource_resolver is custom_resolver
-            for tool in toolset.get_toolset().tools.values()
-        )
-        toolset._guard_execution()
-        toolset = FileToolset(env.files, file_scopes=env, execution_guard=lambda: calls.append("guard"))
-        resolver = toolset.get_toolset().tools["view"].metadata[HARNESS_TOOL_METADATA_KEY].resource_resolver
-        await resolver({"file_path": "one"}, context=cast(Any, None))
-        await runtime.replace("local", _local_mount(tmp_path, environment_id="replacement"))
-        toolset._guard_execution()
-        assert calls == ["guard"]
 
 
 @pytest.mark.parametrize("cancelled", [False, True])
@@ -3767,9 +3482,6 @@ async def test_file_scope_metadata_is_execution_local_and_restored_on_exit(tmp_p
     async with runtime.bind(thread_id="thread-1", run_id="run-1", instance=bindings.instance, host_refs={}) as env:
         await runtime._activate()
         access = ScopedFileAccess(env.files, env)
-        resolver = access.resource_resolver("file_path")
-        assert resolver is not None
-        await resolver({"file_path": "file.txt"}, context=cast(Any, None))
         assert not access.has_mount_root_parent("file.txt")
         first = access.resolved_path("file.txt")
         try:

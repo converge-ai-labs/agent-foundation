@@ -21,8 +21,6 @@ from a13n_harness.environment.advanced import EmptyEnvironmentRuntime
 from a13n_harness.tools import (
     HarnessTool,
     HarnessToolMetadata,
-    InvocationPolicyCapability,
-    InvocationPolicyDecision,
     ToolOutputPolicy,
 )
 from pydantic import BaseModel
@@ -110,7 +108,15 @@ async def test_unsupported_run_denies_dynamic_function_deferral_and_continues_sa
     assert calls == 1
 
 
-async def test_child_denies_managed_policy_approval_and_continues_same_run() -> None:
+async def test_child_denies_managed_tool_approval_and_continues_same_run() -> None:
+    from a13n_harness.capabilities import ToolReviewAssessment, ToolReviewResult
+    from a13n_harness.capabilities.tool_review import ToolReviewPolicy
+    from a13n_harness.tools import ToolPermissions, ToolPermissionsCapability
+
+    class Reviewer:
+        async def review(self, request, *, context):
+            return ToolReviewResult(assessment=ToolReviewAssessment(risk="extra_high", reason="test review"))
+
     executed = False
 
     def managed_action(value: int) -> int:
@@ -120,15 +126,8 @@ async def test_child_denies_managed_policy_approval_and_continues_same_run() -> 
 
     metadata = HarnessToolMetadata(
         tool_id="managed.action",
-        effects=frozenset({"write"}),
-        credential_audiences=(),
-        idempotency="none",
         output_policy=ToolOutputPolicy(max_inline_bytes=512, max_output_bytes=1024),
     )
-
-    async def require_approval(*args: Any, **kwargs: Any) -> InvocationPolicyDecision:
-        del args, kwargs
-        return InvocationPolicyDecision.require_approval("review required")
 
     executable = HarnessBuilder().build(
         AgentSpec(),
@@ -139,14 +138,17 @@ async def test_child_denies_managed_policy_approval_and_continues_same_run() -> 
                 tools=[HarnessTool(managed_action, harness_metadata=metadata)],
                 id="managed-tools",
             ),
+            ToolPermissionsCapability(
+                ToolPermissions(default="review"),
+                reviewer=Reviewer(),
+                policy=ToolReviewPolicy(on_flagged="approval_required"),
+            ),
         ),
     )
 
     result = await executable.run(
         "go",
-        bindings=_child_bindings(
-            capabilities=(InvocationPolicyCapability(evaluator=require_approval),),
-        ),
+        bindings=_child_bindings(),
     )
 
     assert result.status == "completed"

@@ -88,5 +88,5 @@ Modern LLM providers cache KV prefixes across turns within a conversation; mutat
 
 When resuming from an interrupted mid-batch checkpoint (`tool_recovery="declared"`), Harness inspects unanswered `ToolCallPart` entries in `message_history`:
 
-- Calls backed by `HarnessToolMetadata(idempotency="read_only")` re-run automatically under **fresh** `RunBindings` permissions and approval rules (single-Run approvals apply only to the Run that granted them).
+- Calls explicitly marked with `recovery_retryable()` re-run automatically under **fresh** `RunBindings` permissions and approval rules (single-Run approvals apply only to the Run that granted them).
 - Calls with side effects (or unknown tools) are synthesized into explicit interrupted `ToolReturnPart` records instructing the model that the prior process terminated mid-call and must inspect external state before retrying.
