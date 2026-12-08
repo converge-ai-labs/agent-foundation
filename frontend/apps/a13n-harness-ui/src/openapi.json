@@ -20435,6 +20435,29 @@
         "type": "object",
         "title": "FilesystemObservation"
       },
+      "FilesystemSandbox": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "const": "filesystem",
+            "title": "Mode",
+            "type": "string"
+          },
+          "grants": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/SandboxGrant"
+            },
+            "title": "Grants",
+            "type": "array"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "title": "FilesystemSandbox",
+        "type": "object"
+      },
       "Gauge": {
         "properties": {
           "average": {
@@ -26642,6 +26665,7 @@
         "discriminator": {
           "mapping": {
             "disabled": "#/components/schemas/DisabledSandbox",
+            "filesystem": "#/components/schemas/FilesystemSandbox",
             "restricted": "#/components/schemas/RestrictedSandbox"
           },
           "propertyName": "mode"
@@ -26652,6 +26676,9 @@
           },
           {
             "$ref": "#/components/schemas/RestrictedSandbox"
+          },
+          {
+            "$ref": "#/components/schemas/FilesystemSandbox"
           }
         ]
       },

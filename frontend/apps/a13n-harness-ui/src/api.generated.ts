@@ -6919,6 +6919,19 @@ export interface components {
         FilesystemObservation: {
             metrics?: components["schemas"]["FilesystemMetrics"] | null;
         };
+        /** FilesystemSandbox */
+        FilesystemSandbox: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            mode: "filesystem";
+            /**
+             * Grants
+             * @default []
+             */
+            grants?: components["schemas"]["SandboxGrant"][];
+        };
         /** Gauge */
         Gauge: {
             /** Average */
@@ -9108,7 +9121,7 @@ export interface components {
             path: string;
             access: components["schemas"]["GrantAccess"];
         };
-        SandboxPolicy: components["schemas"]["DisabledSandbox"] | components["schemas"]["RestrictedSandbox"];
+        SandboxPolicy: components["schemas"]["DisabledSandbox"] | components["schemas"]["RestrictedSandbox"] | components["schemas"]["FilesystemSandbox"];
         /** SavedChildOutputPage */
         SavedChildOutputPage: {
             /** Source Id */
