@@ -61,6 +61,10 @@ impl Daemon {
             available_methods: descriptor.available_methods.clone(),
             shell_profiles: descriptor.shell_profiles.clone(),
             execution_features: descriptor.execution_features.clone(),
+            #[cfg(target_os = "linux")]
+            landlock_abi: crate::execution::landlock::installed_abi(),
+            #[cfg(not(target_os = "linux"))]
+            landlock_abi: None,
         })
     }
 

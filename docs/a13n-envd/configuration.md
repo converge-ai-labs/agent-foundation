@@ -144,18 +144,18 @@ Envd can sample host/container CPU, memory, and disk metrics and export them via
 
 ## Standalone field reference
 
-| JSON field                                   | Default / purpose                                                               |
-| -------------------------------------------- | ------------------------------------------------------------------------------- |
-| `device_id`                                  | Stable device identity (defaults to installation state directory)               |
-| `default_working_directory`                  | Initial Session cwd (defaults to daemon startup cwd)                            |
-| `directory_discovery`                        | `true` — allows bounded directory browsing before Session open                  |
-| `idle_timeout_ms` / `max_lifetime_ms`        | Default Session idle (`3600000` ms) and max lifetime                            |
-| `vm_startup_timeout_ms`                      | `120000` ms — VM startup admission budget                                       |
-| `execution.uid`, `execution.gid`             | Optional paired Linux UID/GID                                                   |
-| `execution.allow_sudo`                       | `true` — set `false` on Linux to enforce `no_new_privs`                         |
-| `sandbox`                                    | `{"mode":"disabled"}` or `restricted` with directory `grants`                   |
-| `egress`                                     | `{"mode":"inherit"}`, `deny`, or `controlled` (see [Session egress](egress.md)) |
-| `full_control`                               | `false` — enables native shell and inherited environment                        |
-| `computer_use`                               | `false` — opt-in desktop control (see [Computer use](computer-use.md))          |
-| `trusted_executable_roots`, `shell_profiles` | Explicit command allowlist when `full_control` is `false`                       |
-| `limits`                                     | Device and per-Session concurrency, file size, and spool caps                   |
+| JSON field                                   | Default / purpose                                                                  |
+| -------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `device_id`                                  | Stable device identity (defaults to installation state directory)                  |
+| `default_working_directory`                  | Initial Session cwd (defaults to daemon startup cwd)                               |
+| `directory_discovery`                        | `true` — allows bounded directory browsing before Session open                     |
+| `idle_timeout_ms` / `max_lifetime_ms`        | Default Session idle (`3600000` ms) and max lifetime                               |
+| `vm_startup_timeout_ms`                      | `120000` ms — VM startup admission budget                                          |
+| `execution.uid`, `execution.gid`             | Optional paired Linux UID/GID                                                      |
+| `execution.allow_sudo`                       | `true` — set `false` on Linux to enforce `no_new_privs`                            |
+| `sandbox`                                    | `{"mode":"disabled"}`, Linux `filesystem`, or `restricted` with directory `grants` |
+| `egress`                                     | `{"mode":"inherit"}`, `deny`, or `controlled` (see [Session egress](egress.md))    |
+| `full_control`                               | `false` — enables native shell and inherited environment                           |
+| `computer_use`                               | `false` — opt-in desktop control (see [Computer use](computer-use.md))             |
+| `trusted_executable_roots`, `shell_profiles` | Explicit command allowlist when `full_control` is `false`                          |
+| `limits`                                     | Device and per-Session concurrency, file size, and spool caps                      |

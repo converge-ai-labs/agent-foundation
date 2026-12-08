@@ -145,18 +145,18 @@ Envd 支持采集宿主机/容器的 CPU、内存与磁盘指标，并通过 Pro
 
 ## 独立配置字段参考
 
-| JSON 字段                                    | 默认值 / 说明                                                           |
-| -------------------------------------------- | ----------------------------------------------------------------------- |
-| `device_id`                                  | 稳定设备标识（默认由安装状态目录持久化生成）                            |
-| `default_working_directory`                  | 会话初始工作目录（默认继承守护进程启动目录）                            |
-| `directory_discovery`                        | `true` —— 允许在打开会话前进行受限目录浏览                              |
-| `idle_timeout_ms` / `max_lifetime_ms`        | 会话默认空闲超时（`3600000` 毫秒）与最大存活时间                        |
-| `vm_startup_timeout_ms`                      | `120000` 毫秒 —— VM 启动准入超时                                        |
-| `execution.uid`、`execution.gid`             | 可选的成对 Linux UID/GID                                                |
-| `execution.allow_sudo`                       | `true` —— 在 Linux 上设为 `false` 可强制启用 `no_new_privs`             |
-| `sandbox`                                    | `{"mode":"disabled"}` 或带目录 `grants` 的 `restricted`                 |
-| `egress`                                     | `{"mode":"inherit"}`、`deny` 或 `controlled`（见[会话出站](egress.md)） |
-| `full_control`                               | `false` —— 启用原生 Shell 与继承环境                                    |
-| `computer_use`                               | `false` —— 按需启用桌面控制（见[计算机使用](computer-use.md)）          |
-| `trusted_executable_roots`、`shell_profiles` | `full_control` 为 `false` 时的显式命令白名单                            |
-| `limits`                                     | 设备与单会话并发数、文件大小及输出缓存上限                              |
+| JSON 字段                                    | 默认值 / 说明                                                               |
+| -------------------------------------------- | --------------------------------------------------------------------------- |
+| `device_id`                                  | 稳定设备标识（默认由安装状态目录持久化生成）                                |
+| `default_working_directory`                  | 会话初始工作目录（默认继承守护进程启动目录）                                |
+| `directory_discovery`                        | `true` —— 允许在打开会话前进行受限目录浏览                                  |
+| `idle_timeout_ms` / `max_lifetime_ms`        | 会话默认空闲超时（`3600000` 毫秒）与最大存活时间                            |
+| `vm_startup_timeout_ms`                      | `120000` 毫秒 —— VM 启动准入超时                                            |
+| `execution.uid`、`execution.gid`             | 可选的成对 Linux UID/GID                                                    |
+| `execution.allow_sudo`                       | `true` —— 在 Linux 上设为 `false` 可强制启用 `no_new_privs`                 |
+| `sandbox`                                    | `{"mode":"disabled"}`、Linux `filesystem` 或带目录 `grants` 的 `restricted` |
+| `egress`                                     | `{"mode":"inherit"}`、`deny` 或 `controlled`（见[会话出站](egress.md)）     |
+| `full_control`                               | `false` —— 启用原生 Shell 与继承环境                                        |
+| `computer_use`                               | `false` —— 按需启用桌面控制（见[计算机使用](computer-use.md)）              |
+| `trusted_executable_roots`、`shell_profiles` | `full_control` 为 `false` 时的显式命令白名单                                |
+| `limits`                                     | 设备与单会话并发数、文件大小及输出缓存上限                                  |

@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from a13n_envd_client import EIPDeviceConnection, StdioTransport
 from a13n_envd_client import __version__ as envd_client_version
-from a13n_envd_client.eip.v1 import EgressMode, ExecutionIdentity, RestrictedSandbox
+from a13n_envd_client.eip.v1 import EgressMode, ExecutionIdentity, FilesystemSandbox, RestrictedSandbox
 from anyio import CancelScope
 
 from a13n_harness.environment.envd_policy import EnvdBoundaryRequirement
@@ -119,7 +119,7 @@ class LocalDaemon:
                     else None
                 ),
                 privilege_gain_blocked=(
-                    sys.platform == "linux" and (configuration.sandbox.mode == "restricted" or not execution.allow_sudo)
+                    sys.platform == "linux" and (configuration.sandbox.mode != "disabled" or not execution.allow_sudo)
                 ),
             ).check(self.device.descriptor.boundary)
             return self.device
@@ -162,7 +162,7 @@ def _canonical_configuration(configuration: LocalEnvdLaunchConfiguration) -> Loc
         for profile in configuration.shell_profiles
     )
     sandbox = configuration.sandbox
-    if isinstance(sandbox, RestrictedSandbox):
+    if isinstance(sandbox, (RestrictedSandbox, FilesystemSandbox)):
         grants = tuple(
             grant.model_copy(
                 update={
@@ -231,7 +231,7 @@ def _write_private_bootstrap(root: Path, configuration: LocalEnvdLaunchConfigura
         for profile in configuration.shell_profiles
     ]
     sandbox = configuration.sandbox.model_dump(mode="json")
-    if isinstance(configuration.sandbox, RestrictedSandbox):
+    if isinstance(configuration.sandbox, (RestrictedSandbox, FilesystemSandbox)):
         sandbox["grants"] = [
             {"path": str(local_envd_native_path(grant.path)), "access": grant.access.value}
             for grant in configuration.sandbox.grants
@@ -267,7 +267,7 @@ def _daemon_environment(
 ) -> dict[str, str]:
     # A controlled/restricted worker must not inherit Host credential sources,
     # even when the source variable differs from the injected payload variable.
-    if configuration.sandbox.mode == "restricted" or configuration.egress.mode == "controlled":
+    if configuration.sandbox.mode != "disabled" or configuration.egress.mode == "controlled":
         if sys.platform == "win32":
             environment = {
                 name: value

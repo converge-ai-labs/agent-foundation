@@ -115,6 +115,31 @@ def test_native_launch_keeps_inherited_environment(monkeypatch):
     assert environment["NATIVE_TEST_VARIABLE"] == "kept"
 
 
+def test_filesystem_grants_survive_local_bootstrap_without_host_secrets(tmp_path, monkeypatch):
+    from a13n_envd_client.eip.v1 import FilesystemSandbox
+    from a13n_harness.providers.environment.local_envd._daemon import _canonical_configuration
+    from a13n_harness.providers.environment.local_envd.configuration import local_envd_path
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    launch = _canonical_configuration(
+        LocalEnvdLaunchConfiguration(
+            default_working_directory=workspace,
+            sandbox=FilesystemSandbox(
+                mode="filesystem", grants=(SandboxGrant(path=local_envd_path(workspace), access=GrantAccess.READ_ONLY),)
+            ),
+        )
+    )
+    monkeypatch.setenv("HOST_ONLY_SECRET", "test-secret")
+    runtime, config, _ = _write_private_bootstrap(tmp_path, launch)
+    assert json.loads(config.read_text())["sandbox"] == {
+        "mode": "filesystem",
+        "grants": [{"path": str(workspace.resolve()), "access": "read_only"}],
+    }
+    environment = _daemon_environment(device_id="test", runtime_dir=runtime, configuration=launch)
+    assert "HOST_ONLY_SECRET" not in environment
+
+
 def test_host_identity_excludes_rotating_values_but_preserves_legacy_digest():
     import hashlib
 

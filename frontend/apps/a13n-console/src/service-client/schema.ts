@@ -10513,6 +10513,19 @@ export interface components {
     FilesystemObservation: {
       metrics?: components["schemas"]["FilesystemMetrics"] | null;
     };
+    /** FilesystemSandbox */
+    FilesystemSandbox: {
+      /**
+       * Grants
+       * @default []
+       */
+      grants?: components["schemas"]["SandboxGrant"][];
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      mode: "filesystem";
+    };
     /** Finding */
     Finding: {
       /** Agent Id */
@@ -15110,7 +15123,8 @@ export interface components {
     };
     SandboxPolicy:
       | components["schemas"]["DisabledSandbox"]
-      | components["schemas"]["RestrictedSandbox"];
+      | components["schemas"]["RestrictedSandbox"]
+      | components["schemas"]["FilesystemSandbox"];
     /**
      * SavedNewThreadTarget
      * @description Old saved targets without a Session retain their original delivery behavior.

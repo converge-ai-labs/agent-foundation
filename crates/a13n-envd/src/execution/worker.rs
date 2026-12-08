@@ -36,6 +36,7 @@ pub(crate) struct WorkerReady {
     pub path_style: crate::eip::PathStyle,
     pub shell_profiles: Vec<crate::eip::ShellProfileDescriptor>,
     pub execution_features: crate::eip::ExecutionFeatures,
+    pub landlock_abi: Option<u32>,
     pub available_methods: Vec<String>,
 }
 
@@ -107,7 +108,7 @@ pub(crate) fn run_internal(ready: bool) -> io::Result<()> {
         if bootstrap.sandbox.restricted() {
             return launch_restricted(&socket, &mounts, &bootstrap);
         }
-        let listeners = namespace::prepare(&mounts)?;
+        let listeners = namespace::prepare(&mounts, &bootstrap.sandbox, &bootstrap.grant_sources)?;
         let identity = bootstrap
             .execution
             .ok_or_else(|| io::Error::other("missing execution identity"))?;
@@ -153,6 +154,9 @@ pub(crate) fn run_internal(ready: bool) -> io::Result<()> {
     namespace::protect_process()?;
     let mut bootstrap: WorkerConfig = read_bootstrap(&mut socket)?;
     bootstrap.groups = None; // Numeric transition completed before re-exec.
+    if bootstrap.sandbox.filesystem() {
+        super::landlock::close_inherited_descriptors()?;
+    }
     enter(&mut bootstrap)?;
     // Managed workers already switched from their required root launcher before
     // re-exec. The fresh bootstrap must retain that supervisor-only provenance.
@@ -254,6 +258,10 @@ pub(crate) fn run_restricted() -> io::Result<()> {
 pub(crate) fn run_session() -> io::Result<()> {
     let mut socket = unsafe { UnixStream::from_raw_fd(libc::STDIN_FILENO) };
     let mut bootstrap: WorkerConfig = read_bootstrap(&mut socket)?;
+    #[cfg(target_os = "linux")]
+    if bootstrap.sandbox.filesystem() {
+        super::landlock::close_inherited_descriptors()?;
+    }
     enter(&mut bootstrap)?;
     #[cfg(target_os = "linux")]
     {
@@ -305,7 +313,7 @@ fn enter_linux(bootstrap: &mut WorkerConfig) -> io::Result<()> {
                 .insert("TMPDIR".into(), "/tmp".into());
         }
     }
-    if !bootstrap.allow_sudo || bootstrap.sandbox.restricted() {
+    if !bootstrap.allow_sudo || bootstrap.sandbox.confined() {
         crate::execution::disable_privilege_gain()?;
     }
     // setuid clears PDEATHSIG. Restore it while the dedicated parent thread is
@@ -321,6 +329,38 @@ fn enter_linux(bootstrap: &mut WorkerConfig) -> io::Result<()> {
 #[cfg(unix)]
 fn serve(socket: UnixStream, bootstrap: WorkerConfig) -> io::Result<()> {
     let config = bootstrap.config()?;
+    #[cfg(target_os = "linux")]
+    let mut config = config;
+    #[cfg(target_os = "linux")]
+    if bootstrap.sandbox.filesystem() {
+        let state = config.runtime.as_ref().expect("worker runtime");
+        let home = state.generation().join("home");
+        let temporary = state.generation().join("tmp");
+        std::fs::create_dir(&home)?;
+        std::fs::create_dir(&temporary)?;
+        if let Some(command) = &mut config.command {
+            command
+                .base_environment
+                .insert("HOME".into(), home.to_string_lossy().into_owned());
+            command
+                .base_environment
+                .insert("TMPDIR".into(), temporary.to_string_lossy().into_owned());
+        }
+        let abi = super::landlock::install(
+            &bootstrap.sandbox,
+            &bootstrap.grant_sources,
+            Some(&bootstrap.runtime_directory),
+        )?;
+        // Readiness must not succeed with an inaccessible working directory.
+        drop(std::fs::read_dir(&bootstrap.working_directory)?);
+        eprintln!(
+            "{}",
+            serde_json::json!({
+                "level": "info", "event": "a13n-envd.landlock_installed",
+                "session_id": bootstrap.session_id, "abi": abi,
+            })
+        );
+    }
     socket.set_nonblocking(true)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

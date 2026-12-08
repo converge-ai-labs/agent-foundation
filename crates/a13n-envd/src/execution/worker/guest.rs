@@ -23,7 +23,7 @@ pub(crate) struct Bootstrap {
 pub(crate) fn validate(worker: &WorkerConfig) -> io::Result<()> {
     if worker.computer_use
         || worker.managed
-        || worker.sandbox.restricted()
+        || worker.sandbox.confined()
         || !worker.grant_sources.is_empty()
         || worker.egress != (crate::execution::boundary::Egress::Inherit {})
         || worker.execution.is_none()

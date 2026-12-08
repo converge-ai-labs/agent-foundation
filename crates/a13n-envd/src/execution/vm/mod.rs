@@ -196,7 +196,7 @@ impl Plan {
             let source = grants[0].path.clone();
             let directory = match ceiling {
                 Sandbox::Disabled {} => fs::File::open(&source)?,
-                Sandbox::Restricted { grants, .. } => {
+                Sandbox::Restricted { grants, .. } | Sandbox::Filesystem { grants } => {
                     let (index, grant) = grants
                         .iter()
                         .enumerate()

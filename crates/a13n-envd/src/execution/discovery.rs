@@ -16,6 +16,9 @@ struct Request {
     identity: Option<Identity>,
     managed: bool,
     restricted: bool,
+    sandbox: super::boundary::Sandbox,
+    grant_sources: Vec<super::boundary::GrantSource>,
+    protected: Vec<std::path::PathBuf>,
     groups: Option<Vec<u32>>,
     path: String,
     offset: u64,
@@ -42,6 +45,9 @@ pub(crate) async fn list(config: &Config, params: DirectoryListParams) -> io::Re
         identity: config.execution,
         managed: config.managed,
         restricted: config.sandbox.restricted(),
+        sandbox: config.sandbox.clone(),
+        grant_sources: config.grant_sources.clone(),
+        protected: config.bootstrap_files.clone(),
         groups,
         path: params.path,
         offset: params.offset,
@@ -156,6 +162,9 @@ pub(crate) fn run() -> io::Result<()> {
 
 #[cfg(target_os = "linux")]
 fn enter(request: &Request) -> io::Result<()> {
+    if request.sandbox.filesystem() {
+        super::landlock::close_inherited_descriptors()?;
+    }
     let identity = request
         .identity
         .ok_or_else(|| io::Error::other("missing execution identity"))?;
@@ -174,5 +183,10 @@ fn enter(request: &Request) -> io::Result<()> {
     if request.restricted || switched_from_root {
         super::clear_payload_capabilities()?;
     }
-    super::disable_privilege_gain()
+    super::disable_privilege_gain()?;
+    if request.sandbox.filesystem() {
+        super::landlock::validate_protected(&request.protected)?;
+        super::landlock::install(&request.sandbox, &request.grant_sources, None)?;
+    }
+    Ok(())
 }

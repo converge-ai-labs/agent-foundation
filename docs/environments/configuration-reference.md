@@ -202,6 +202,13 @@ Immutable Session selection; credential references are resolved at acquisition.
 | `uid` | true     | integer        | minimum=0; maximum=4294967295 |
 | `gid` | true     | integer        | minimum=0; maximum=4294967295 |
 
+## `FilesystemSandbox`
+
+| Field    | Required | Type / choices        | Constraints and default |
+| -------- | -------- | --------------------- | ----------------------- |
+| `mode`   | true     | "filesystem"          | —                       |
+| `grants` | false    | array of SandboxGrant | default=[]              |
+
 ## `GrantAccess`
 
 Choices: `"read_only", "read_write"`.
@@ -235,7 +242,7 @@ Choices: `"read_only", "read_write"`.
 
 ## `SandboxPolicy`
 
-Choices: `DisabledSandbox or RestrictedSandbox`.
+Choices: `DisabledSandbox or RestrictedSandbox or FilesystemSandbox`.
 
 ## `SessionIsolation`
 

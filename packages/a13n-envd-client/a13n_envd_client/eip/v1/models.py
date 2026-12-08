@@ -380,6 +380,7 @@ class ExecutionBackend(StrEnum):
     WINDOWS_MXC = "windows_mxc"
     BOXLITE = "boxlite"
     MICROSANDBOX = "microsandbox"
+    LINUX_LANDLOCK = "linux_landlock"
 
 
 class FileDocumentFailurePhase(StrEnum):
@@ -3930,6 +3931,17 @@ class FileWriterCommitResult(EIPModel):
     receipt: OperationReceipt
 
 
+class FilesystemSandbox(EIPModel):
+    mode: Literal["filesystem"]
+    grants: tuple[SandboxGrant, ...] = ()
+
+    @model_serializer(mode="wrap")
+    def _serialize_constants(self, handler: SerializerFunctionWrapHandler):
+        result = handler(self)
+        result["mode"] = self.mode
+        return result
+
+
 type MemoryLimit = Annotated[
     UnlimitedMemoryLimit | LimitedMemoryLimit,
     Field(discriminator="kind"),
@@ -4017,7 +4029,7 @@ class RestrictedSandbox(EIPModel):
 
 
 type SandboxPolicy = Annotated[
-    DisabledSandbox | RestrictedSandbox,
+    DisabledSandbox | RestrictedSandbox | FilesystemSandbox,
     Field(discriminator="mode"),
 ]
 
@@ -4156,6 +4168,7 @@ class ExecutionBoundary(EIPModel):
     backend: ExecutionBackend
     policy_digest: Sha256Digest
     vm: VmIsolation | None = None
+    landlock_abi: Annotated[StrictInt, Field(ge=3, le=4294967295)] | None = None
 
 
 class MetricsSample(EIPModel):
@@ -4769,6 +4782,7 @@ FileWriteTextResult.model_rebuild()
 FileWriterAbortParams.model_rebuild()
 FileWriterCommitParams.model_rebuild()
 FileWriterCommitResult.model_rebuild()
+FilesystemSandbox.model_rebuild()
 OutputInfo.model_rebuild()
 OutputReadParams.model_rebuild()
 OutputReadResult.model_rebuild()
@@ -5188,6 +5202,7 @@ __all__ = [
     "FilesystemInventory",
     "FilesystemMetrics",
     "FilesystemObservation",
+    "FilesystemSandbox",
     "GrantAccess",
     "InitializeParams",
     "InitializeResult",

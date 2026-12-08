@@ -202,6 +202,13 @@ Agent 命令的默认变量。它们是可读取的普通配置，不用于存�
 | `uid` | true | integer       | minimum=0; maximum=4294967295 |
 | `gid` | true | integer       | minimum=0; maximum=4294967295 |
 
+## `FilesystemSandbox`
+
+| 字段     | 必填  | 类型 / 可选值         | 约束和默认值 |
+| -------- | ----- | --------------------- | ------------ |
+| `mode`   | true  | "filesystem"          | —            |
+| `grants` | false | array of SandboxGrant | default=[]   |
+
 ## `GrantAccess`
 
 可选值： `"read_only", "read_write"`.
@@ -235,7 +242,7 @@ Agent 命令的默认变量。它们是可读取的普通配置，不用于存�
 
 ## `SandboxPolicy`
 
-可选值： `DisabledSandbox or RestrictedSandbox`.
+可选值： `DisabledSandbox or RestrictedSandbox or FilesystemSandbox`.
 
 ## `SessionIsolation`
 

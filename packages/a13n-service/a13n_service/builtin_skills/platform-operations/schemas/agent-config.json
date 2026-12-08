@@ -674,6 +674,29 @@
       "title": "FileUnderstandingPolicy",
       "type": "object"
     },
+    "FilesystemSandbox": {
+      "additionalProperties": false,
+      "properties": {
+        "grants": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SandboxGrant"
+          },
+          "title": "Grants",
+          "type": "array"
+        },
+        "mode": {
+          "const": "filesystem",
+          "title": "Mode",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "title": "FilesystemSandbox",
+      "type": "object"
+    },
     "GrantAccess": {
       "enum": [
         "read_only",
@@ -1155,6 +1178,7 @@
       "discriminator": {
         "mapping": {
           "disabled": "#/$defs/DisabledSandbox",
+          "filesystem": "#/$defs/FilesystemSandbox",
           "restricted": "#/$defs/RestrictedSandbox"
         },
         "propertyName": "mode"
@@ -1165,6 +1189,9 @@
         },
         {
           "$ref": "#/$defs/RestrictedSandbox"
+        },
+        {
+          "$ref": "#/$defs/FilesystemSandbox"
         }
       ]
     },

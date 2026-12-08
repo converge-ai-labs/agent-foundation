@@ -1071,7 +1071,7 @@ impl EipDeviceHandler for DeviceRequest<'_> {
         }
         #[cfg(target_os = "linux")]
         if self.daemon.config.managed
-            || self.daemon.config.sandbox.restricted()
+            || self.daemon.config.sandbox.confined()
             || self
                 .daemon
                 .config
@@ -1129,7 +1129,7 @@ impl EipDeviceHandler for DeviceRequest<'_> {
         #[cfg(target_os = "linux")]
         let worker = vm.is_some()
             || config.managed
-            || config.sandbox.restricted()
+            || config.sandbox.confined()
             || config.execution.is_some_and(|identity| {
                 crate::execution::needs_worker(identity) || !config.allow_sudo
             });

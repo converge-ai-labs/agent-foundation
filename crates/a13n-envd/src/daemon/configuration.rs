@@ -18,22 +18,12 @@ impl Config {
         if let Some(sandbox) = &request.sandbox {
             selected.sandbox = match sandbox {
                 eip::SandboxPolicy::Disabled(_) => Sandbox::Disabled {},
+                eip::SandboxPolicy::Filesystem(policy) => Sandbox::Filesystem {
+                    grants: native_grants(&policy.grants)?,
+                },
                 eip::SandboxPolicy::Restricted(policy) => Sandbox::Restricted {
                     full_disk_read: policy.full_disk_read,
-                    grants: policy
-                        .grants
-                        .iter()
-                        .map(|grant| {
-                            Ok(Grant {
-                                path: crate::device_path::to_native(&grant.path)
-                                    .map_err(|_| io::Error::other("invalid Sandbox grant path"))?,
-                                access: match grant.access {
-                                    eip::GrantAccess::ReadOnly => Access::ReadOnly,
-                                    eip::GrantAccess::ReadWrite => Access::ReadWrite,
-                                },
-                            })
-                        })
-                        .collect::<io::Result<_>>()?,
+                    grants: native_grants(&policy.grants)?,
                 },
             };
             // Resolve the name and identity from the same opened object. A second
@@ -69,7 +59,7 @@ impl Config {
             }
             selected.grant_sources = match &selected.sandbox {
                 Sandbox::Disabled {} => Vec::new(),
-                Sandbox::Restricted { grants, .. } => grants
+                Sandbox::Restricted { grants, .. } | Sandbox::Filesystem { grants } => grants
                     .iter()
                     .map(|grant| sources[&grant.path].clone())
                     .collect(),
@@ -128,7 +118,7 @@ impl Config {
             _ => {}
         }
         selected.computer_use &=
-            !selected.sandbox.restricted() && selected.egress == Egress::Inherit {};
+            !selected.sandbox.confined() && selected.egress == Egress::Inherit {};
         if let Some(cwd) = &request.working_directory {
             selected.default_working_directory = cwd.clone();
         }
@@ -163,7 +153,10 @@ impl Config {
                 .egress_mode
                 .is_some_and(|mode| mode != eip::EgressMode::Inherit)
             || request.egress.is_some()
-            || matches!(request.sandbox, Some(eip::SandboxPolicy::Restricted(_)))
+            || matches!(
+                request.sandbox,
+                Some(eip::SandboxPolicy::Restricted(_) | eip::SandboxPolicy::Filesystem(_))
+            )
         {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -246,12 +239,28 @@ impl Config {
     fn session_grant_sources(&self, sandbox: &Sandbox) -> io::Result<Vec<GrantSource>> {
         match sandbox {
             Sandbox::Disabled {} => Ok(Vec::new()),
-            Sandbox::Restricted { grants, .. } => grants
+            Sandbox::Restricted { grants, .. } | Sandbox::Filesystem { grants } => grants
                 .iter()
                 .map(|grant| boundary::grant_identity(&self.open_grant(&grant.path)?))
                 .collect(),
         }
     }
+}
+
+fn native_grants(grants: &[eip::SandboxGrant]) -> io::Result<Vec<Grant>> {
+    grants
+        .iter()
+        .map(|grant| {
+            Ok(Grant {
+                path: crate::device_path::to_native(&grant.path)
+                    .map_err(|_| io::Error::other("invalid Sandbox grant path"))?,
+                access: match grant.access {
+                    eip::GrantAccess::ReadOnly => Access::ReadOnly,
+                    eip::GrantAccess::ReadWrite => Access::ReadWrite,
+                },
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

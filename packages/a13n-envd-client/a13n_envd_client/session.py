@@ -262,6 +262,14 @@ class EIPDeviceConnection:
             raise
 
     def _validate_session_boundary(self, descriptor: SessionDescriptor) -> None:
+        boundary = descriptor.boundary
+        if boundary.sandbox.mode == "filesystem" and (
+            boundary.backend.value != "linux_landlock"
+            or boundary.landlock_abi is None
+            or boundary.landlock_abi < 3
+            or not boundary.privilege_gain_blocked
+        ):
+            raise EIPProtocolError("Session did not confirm filesystem Sandbox enforcement")
         controlled = descriptor.boundary.egress == EgressMode.CONTROLLED
         if (descriptor.egress is not None) != controlled:
             raise EIPProtocolError("Session egress status differs from its network mode")

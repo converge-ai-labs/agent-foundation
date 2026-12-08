@@ -556,6 +556,19 @@ jobs:
             -k monitoring -q --junitxml=test-results/monitoring-eip.xml
 
       # A plain Python runtime supplies the test driver, not an Envd release.
+      - name: Test filesystem Sandbox without bubblewrap or namespace privileges
+        if: matrix.runner == 'ubuntu-24.04' && matrix.envd-variant == 'slim'
+        shell: bash
+        run: |
+          set -o pipefail
+          docker run --rm --network=none \
+            --mount "type=bind,src=$PWD/target/debug/a13n-envd,dst=/test-bin/a13n-envd,readonly" \
+            --mount "type=bind,src=$PWD/crates/a13n-envd/tests,dst=/tests,readonly" \
+            --entrypoint sh python:3.13-slim-trixie \
+            -c 'cp /test-bin/a13n-envd /opt/a13n-envd && python3 /tests/landlock_linux.py /opt/a13n-envd' \
+            2>&1 | tee test-results/landlock.log
+
+      # A plain Python runtime supplies the test driver, not an Envd release.
       # Mount the binary built above; namespace permissions allow managed bootstrap.
       - name: Test current Envd binary against real cgroup limits
         if: matrix.runner == 'ubuntu-24.04' && matrix.envd-variant == 'slim'

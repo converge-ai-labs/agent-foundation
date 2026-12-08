@@ -35,7 +35,7 @@ Bootstrap contains only what the daemon needs to run:
 - [resource monitoring](11-resource-monitoring.md) sampling interval and observation targets, enabled by default for `connect` and opt-in for other daemon launches;
 - `default_working_directory` and `directory_discovery` (default `true`);
 - native execution UID/GID and `allow_sudo` policy;
-- tagged `sandbox` (`disabled` or `restricted` with directory grants) and `egress` (`inherit`, `deny` or `controlled`);
+- tagged `sandbox` (`disabled`, Linux `filesystem`, or `restricted` with directory grants) and `egress` (`inherit`, `deny` or `controlled`);
 - explicit Full Control or shell profiles and executable search configuration;
 - generous finite per-Session and aggregate resource limits;
 - inactivity, optional maximum lifetime, completed-history retention and collection settings.
