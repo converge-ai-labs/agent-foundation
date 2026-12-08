@@ -18,7 +18,6 @@ from a13n_harness.http import outbound_tls_verify
 from a13n_harness.mcp import (
     InitializationRetryClient,
     MCPServer,
-    ProgressMCPToolset,
     ToolsetFactory,
     raise_initialization_status,
 )
@@ -158,7 +157,7 @@ class HarnessUiMCP(MCPServer):
             await connection.start()
             return HostToolset(connection)
         client = InitializationRetryClient(client_transport, mode=self._recipe.protocol, init_timeout=init_timeout)
-        return ProgressMCPToolset(client, id=self._recipe.server_id)
+        return MCPToolset(client, id=self._recipe.server_id)
 
 
 async def recover_mcp_task(

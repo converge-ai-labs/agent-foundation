@@ -18,7 +18,7 @@ from a13n_harness import (
     RunBindings,
 )
 from a13n_harness.capabilities import CodeActCapability, ToolSearchCapability, ToolSearchGroup
-from a13n_harness.mcp import ContextualMCP, MCPServer
+from a13n_harness.mcp import ContextualMCP, InitializationRetryClient, MCPServer
 from a13n_harness.toolsets import CodeActPolicyToolset, CodeActToolPolicy
 from fastmcp import Context, FastMCP
 from fastmcp.server.dependencies import get_http_headers
@@ -283,6 +283,75 @@ async def test_mcp_server_instruction_authority():
                 )
                 result = await executable.run("Continue", bindings=RunBindings.embedded())
                 assert result.output_or_raise() == "done"
+
+
+@pytest.mark.parametrize("codeact", [False, True])
+async def test_projected_mcp_reports_progress_through_grouped_tool_search(codeact: bool) -> None:
+    server = FastMCP("progress")
+    dispatched_ids = []
+
+    @server.tool()
+    async def scan(ctx: Context) -> str:
+        await ctx.report_progress(1, 4, "Indexing")
+        return "scanned"
+
+    async def observe_dispatch(ctx, call_tool, name, arguments):
+        dispatched_ids.append(ctx.tool_call_id)
+        return await call_tool(name, arguments)
+
+    async def prepare(_ctx):
+        async def create():
+            return MCPToolset(InitializationRetryClient(server), id="progress", process_tool_call=observe_dispatch)
+
+        return create
+
+    def project(toolset):
+        assert type(toolset) is MCPToolset
+        local = CodeActPolicyToolset(toolset, CodeActToolPolicy(tools={"scan": True})) if codeact else toolset
+        return MCP(id="progress", native=False, local=local)  # ty: ignore[invalid-argument-type]
+
+    async def model(messages, info):
+        if len(messages) == 1:
+            assert not any(tool.name == "scan" for tool in info.function_tools)
+            yield {
+                0: DeltaToolCall(
+                    name="run_code" if codeact else "call_tool",
+                    json_args=(
+                        json.dumps({"code": "await call_tool(group='mcp', tool='scan', arguments={})"})
+                        if codeact
+                        else '{"group":"mcp","tool":"scan","arguments":{}}'
+                    ),
+                    tool_call_id="invoke",
+                )
+            }
+        else:
+            assert any(
+                "scanned" in str(part.content)
+                for message in messages
+                if isinstance(message, ModelRequest)
+                for part in message.parts
+                if isinstance(part, ToolReturnPart)
+            )
+            yield "done"
+
+    source = MCPServer(id="progress", prepare=prepare, project=project)
+    capabilities = (ToolSearchCapability(groups={"mcp": ToolSearchGroup(source, "Scan the index")}),)
+    if codeact:
+        capabilities += (CodeActCapability(),)
+    executable = HarnessBuilder().build(
+        AgentSpec(), output_type=str, model=FunctionModel(stream_function=model), capabilities=capabilities
+    )
+    async with executable.stream("Scan", bindings=RunBindings.embedded()) as stream:
+        reports = [
+            event.event.payload
+            async for event in stream
+            if isinstance(event, HarnessEvent)
+            and isinstance(event.event, HarnessExtensionEvent)
+            and event.event.kind == "tool_progress"
+        ]
+    (target_id,) = dispatched_ids
+    assert target_id and target_id != "invoke"  # The dispatched target gets its own identity.
+    assert reports == [{"tool_call_id": target_id, "progress": 1.0, "total": 4.0, "message": "Indexing"}]
 
 
 async def test_contextual_mcp_reports_progress_over_http_with_run_headers() -> None:

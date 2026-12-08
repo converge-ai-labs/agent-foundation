@@ -1,5 +1,6 @@
 import json
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from typing import Any, cast
 
 import pytest
@@ -11,16 +12,20 @@ from a13n_harness import (
     HarnessBuilder,
     RunBindings,
     RunError,
+    mcp,
 )
 from a13n_harness.context import AgentContext
 from a13n_harness.mcp import (
     ContextualMCP,
+    InitializationRetryClient,
     MCPContextHeaderBinding,
     MCPContextHeaders,
     MCPContextHeadersConfig,
+    tool_progress,
 )
 from a13n_harness.tools.metadata import HARNESS_TOOL_METADATA_KEY
 from a13n_harness.toolsets import FINAL_TOOL_OUTPUT_HARD_CHARS, tool_output_bytes, tool_output_text
+from fastmcp import Context, FastMCP
 from mcp.server import MCPServer
 from pydantic_ai import Agent as PydanticAgent
 from pydantic_ai import RunContext
@@ -28,6 +33,7 @@ from pydantic_ai.capabilities import MCP, AbstractCapability
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
+from pydantic_ai.toolsets import WrapperToolset
 from pydantic_ai.usage import RunUsage
 
 
@@ -183,6 +189,54 @@ def _run_context(deps: _MCPContextDeps) -> RunContext[AgentContext]:
         model=FunctionModel(lambda messages, info: "unused"),
         usage=RunUsage(),
     )
+
+
+@pytest.mark.anyio
+async def test_mcp_progress_masks_missing_tool_call_id_and_restores_outer_scope() -> None:
+    unidentified = _run_context(_MCPContextDeps())
+    identified = replace(unidentified, tool_call_id="outer-call")
+
+    async with tool_progress(identified):
+        outer = mcp._active_progress.get()
+        assert outer is not None
+        with pytest.raises(ValueError, match="scope exit"):
+            async with tool_progress(unidentified):
+                assert mcp._active_progress.get() is None
+                raise ValueError("scope exit")
+        assert mcp._active_progress.get() is outer
+    assert mcp._active_progress.get() is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_mcp_progress_delegates_each_notification_once(explicit, monkeypatch) -> None:
+    server = FastMCP("progress")
+
+    @server.tool()
+    async def scan(ctx: Context) -> str:
+        await ctx.report_progress(1, 4, "Indexing")
+        return "scanned"
+
+    notifications = []
+    reports = []
+
+    async def default_handler(progress, total, message):
+        notifications.append(("default", progress, total, message))
+
+    async def explicit_handler(progress, total, message):
+        notifications.append(("explicit", progress, total, message))
+
+    async def report(self, progress, total, message):
+        reports.append((self.tool_call_id, progress, total, message))
+
+    monkeypatch.setattr(mcp._ToolProgress, "report", report)
+    client = InitializationRetryClient(server, progress_handler=default_handler)
+    ctx = replace(_run_context(_MCPContextDeps()), tool_call_id="scan-call")
+    async with client, tool_progress(ctx):
+        await client.call_tool_mcp("scan", {}, progress_handler=explicit_handler if explicit else None)
+
+    assert reports == [("scan-call", 1.0, 4.0, "Indexing")]
+    assert notifications == [("explicit" if explicit else "default", 1.0, 4.0, "Indexing")]
 
 
 def test_mcp_context_headers_resolve_exact_sources_and_canonical_json() -> None:
@@ -512,21 +566,61 @@ async def test_local_mcp_invocation_retains_client_after_foreground_run_close():
 
 
 @pytest.mark.anyio
-async def test_mcp_server_defers_prepared_tools_until_loaded() -> None:
+@pytest.mark.parametrize(
+    "projection", ["default", "legacy", "nested-legacy", "custom-dispatch", "overridden-legacy", "already-scoped"]
+)
+async def test_mcp_server_defers_prepared_tools_until_loaded(projection, monkeypatch) -> None:
     from a13n_harness.mcp import MCPServer as HarnessMCPServer
-    from fastmcp import Client, FastMCP
+    from fastmcp import Client
 
     server = FastMCP("Lookup")
+    model_tool_name = "index_find" if projection == "nested-legacy" else "lookup"
+    scopes = []
+    initialize = mcp._ToolProgress.__init__
+
+    def track_scope(self, deps, tool_call_id):
+        scopes.append(tool_call_id)
+        initialize(self, deps, tool_call_id)
+
+    monkeypatch.setattr(mcp._ToolProgress, "__init__", track_scope)
 
     @server.tool
     def lookup() -> str:
         return "found"
 
+    class OverriddenLegacy(mcp.ProgressMCPToolset):
+        async def call_tool(self, name, tool_args, ctx, tool):
+            return await self.direct_call_tool(name, tool_args)
+
     async def factory() -> MCPToolset[AgentContext]:
-        return MCPToolset(Client(server), id="lookup-server")
+        if projection == "overridden-legacy":
+            toolset_type = OverriddenLegacy
+        elif projection in {"default", "already-scoped"}:
+            toolset_type = MCPToolset
+        else:
+            toolset_type = mcp.ProgressMCPToolset
+        return toolset_type(Client(server), id="lookup-server")
 
     async def prepare(ctx):
         return factory
+
+    def project(toolset):
+        class CustomDispatch(WrapperToolset[AgentContext]):
+            async def call_tool(self, name, tool_args, ctx, tool):
+                return await toolset.direct_call_tool(name, tool_args)
+
+        if projection == "nested-legacy":
+            local = (
+                toolset.filtered(lambda _ctx, _tool: True)
+                .renamed({"find": "lookup"})
+                .prefixed("index")
+                .approval_required(lambda _ctx, _tool, _args: False)
+            )
+        elif projection == "custom-dispatch":
+            local = CustomDispatch(toolset)
+        else:
+            local = mcp._ProgressToolset(toolset)
+        return MCP(id="lookup-server", local=local, defer_loading=True)  # ty: ignore[invalid-argument-type]
 
     async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
         returns = _tool_returns(messages)
@@ -535,13 +629,18 @@ async def test_mcp_server_defers_prepared_tools_until_loaded() -> None:
             assert visible == {"load_capability"}
             yield {0: DeltaToolCall(name="load_capability", json_args='{"id":"lookup-server"}', tool_call_id="load-1")}
         elif len(returns) == 1:
-            assert "lookup" in visible
-            yield {0: DeltaToolCall(name="lookup", json_args="{}", tool_call_id="lookup-1")}
+            assert model_tool_name in visible
+            yield {0: DeltaToolCall(name=model_tool_name, json_args="{}", tool_call_id="lookup-1")}
         else:
             assert returns[-1].content == "found"
             yield "done"
 
-    capability = HarnessMCPServer(id="lookup-server", prepare=prepare, defer_loading=True)
+    capability = HarnessMCPServer(
+        id="lookup-server",
+        prepare=prepare,
+        defer_loading=True,
+        project=project if projection in {"nested-legacy", "custom-dispatch", "already-scoped"} else None,
+    )
     assert capability.defer_loading
     executable = HarnessBuilder().build(
         AgentSpec(),
@@ -551,6 +650,7 @@ async def test_mcp_server_defers_prepared_tools_until_loaded() -> None:
     )
     result = await executable.run("Load the lookup tool")
     assert result.output_or_raise() == "done"
+    assert scopes == ["lookup-1"]
 
 
 @pytest.mark.anyio
