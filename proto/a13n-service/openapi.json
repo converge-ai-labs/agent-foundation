@@ -3650,6 +3650,52 @@
         "title": "BoxdVolumeMount",
         "type": "object"
       },
+      "Browse": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "list",
+            "title": "Action",
+            "type": "string"
+          },
+          "binding": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Binding"
+          },
+          "environment_id": {
+            "maxLength": 72,
+            "minLength": 1,
+            "title": "Environment Id",
+            "type": "string"
+          },
+          "offset": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "path": {
+            "maxLength": 4096,
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "environment_id",
+          "path",
+          "action"
+        ],
+        "title": "Browse",
+        "type": "object"
+      },
       "Browser": {
         "properties": {
           "app_id": {
@@ -9032,6 +9078,39 @@
         "title": "DirectResult",
         "type": "object"
       },
+      "Directory": {
+        "properties": {
+          "binding": {
+            "title": "Binding",
+            "type": "string"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/Entry"
+            },
+            "title": "Entries",
+            "type": "array"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          }
+        },
+        "required": [
+          "binding",
+          "entries",
+          "next_offset"
+        ],
+        "title": "Directory",
+        "type": "object"
+      },
       "DisabledSandbox": {
         "additionalProperties": false,
         "properties": {
@@ -9282,6 +9361,34 @@
         "title": "DisplaySize",
         "type": "object"
       },
+      "Document": {
+        "properties": {
+          "binding": {
+            "title": "Binding",
+            "type": "string"
+          },
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "binding",
+          "revision",
+          "content"
+        ],
+        "title": "Document",
+        "type": "object"
+      },
       "DynamicSubagents-Input": {
         "additionalProperties": false,
         "description": "Root-only task-specific delegation within the parent's capability boundary.",
@@ -9451,6 +9558,28 @@
             "$ref": "#/components/schemas/HeadersCredential"
           }
         ]
+      },
+      "Entry": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "file",
+              "directory"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "kind"
+        ],
+        "title": "Entry",
+        "type": "object"
       },
       "EntryPage": {
         "properties": {
@@ -11933,6 +12062,24 @@
           "message"
         ],
         "title": "FailureSummary",
+        "type": "object"
+      },
+      "FileLocation": {
+        "properties": {
+          "binding": {
+            "title": "Binding",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "binding"
+        ],
+        "title": "FileLocation",
         "type": "object"
       },
       "FileMemoryGuidance": {
@@ -14485,6 +14632,46 @@
           "history"
         ],
         "title": "LocalResult",
+        "type": "object"
+      },
+      "Locate": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "locate",
+            "title": "Action",
+            "type": "string"
+          },
+          "binding": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Binding"
+          },
+          "environment_id": {
+            "maxLength": 72,
+            "minLength": 1,
+            "title": "Environment Id",
+            "type": "string"
+          },
+          "path": {
+            "maxLength": 4096,
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "environment_id",
+          "path",
+          "action"
+        ],
+        "title": "Locate",
         "type": "object"
       },
       "LoginInput": {
@@ -23009,6 +23196,55 @@
           "expression"
         ],
         "title": "RangeQuery",
+        "type": "object"
+      },
+      "Read": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "read",
+            "title": "Action",
+            "type": "string"
+          },
+          "binding": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Binding"
+          },
+          "encoding": {
+            "default": "utf-8",
+            "enum": [
+              "utf-8",
+              "base64"
+            ],
+            "title": "Encoding",
+            "type": "string"
+          },
+          "environment_id": {
+            "maxLength": 72,
+            "minLength": 1,
+            "title": "Environment Id",
+            "type": "string"
+          },
+          "path": {
+            "maxLength": 4096,
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "environment_id",
+          "path",
+          "action"
+        ],
+        "title": "Read",
         "type": "object"
       },
       "ReadView": {
@@ -33472,6 +33708,52 @@
           }
         },
         "title": "WorkspaceUpdate",
+        "type": "object"
+      },
+      "Write": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "write",
+            "title": "Action",
+            "type": "string"
+          },
+          "binding": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Binding",
+            "type": "string"
+          },
+          "content": {
+            "maxLength": 16777216,
+            "title": "Content",
+            "type": "string"
+          },
+          "environment_id": {
+            "maxLength": 72,
+            "minLength": 1,
+            "title": "Environment Id",
+            "type": "string"
+          },
+          "path": {
+            "maxLength": 4096,
+            "title": "Path",
+            "type": "string"
+          },
+          "revision": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "environment_id",
+          "path",
+          "binding",
+          "action",
+          "revision",
+          "content"
+        ],
+        "title": "Write",
         "type": "object"
       },
       "a13n_service__runs__browsers__schemas__Takeover": {
@@ -65348,6 +65630,118 @@
           "required": true
         },
         "x-a13n-mcp": true
+      }
+    },
+    "/api/v1/threads/{thread_id}/environments/{mount_name}/files": {
+      "post": {
+        "operationId": "access_mounted_files",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "title": "Thread Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "mount_name",
+            "required": true,
+            "schema": {
+              "title": "Mount Name",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 41,
+                  "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+              "title": "X-Workspace-Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Browse"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Locate"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Read"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Write"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Directory"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Document"
+                    },
+                    {
+                      "$ref": "#/components/schemas/FileLocation"
+                    }
+                  ],
+                  "title": "Response Access Mounted Files"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "csrf": [],
+            "loginSession": []
+          }
+        ],
+        "summary": "Access Mounted Files",
+        "tags": [
+          "environments"
+        ],
+        "x-a13n-mcp": false
       }
     },
     "/api/v1/threads/{thread_id}/environments/{name}": {

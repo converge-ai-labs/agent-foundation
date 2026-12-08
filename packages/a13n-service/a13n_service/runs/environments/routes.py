@@ -8,7 +8,15 @@ from a13n_service.app_provenance import AppIdFilter
 from a13n_service.infra.http import IfMatch, PageLimit, etag, tagged
 from a13n_service.providers.environment.kubernetes import LogQuery, Logs
 from a13n_service.providers.metrics import QueryResult
-from a13n_service.runs.environments import bindings, desktop_preview, e2b_creation, kubernetes, mounts, service
+from a13n_service.runs.environments import (
+    bindings,
+    desktop_preview,
+    e2b_creation,
+    kubernetes,
+    mounts,
+    project_files,
+    service,
+)
 from a13n_service.runs.environments.monitoring.bindings import Selection
 from a13n_service.runs.environments.monitoring.proxy import LocalResult
 from a13n_service.runs.environments.monitoring.query import (
@@ -417,3 +425,15 @@ async def get_environment_desktop_preview(
         media_type=screenshot.observation.mime_type,
         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
     )
+
+
+@router.post("/threads/{thread_id}/environments/{mount_name}/files", openapi_extra={"x-a13n-mcp": False})
+async def access_mounted_files(
+    runtime: CurrentRuntime,
+    workspace_id: WorkspaceId,
+    actor: Actor,
+    thread_id: str,
+    mount_name: str,
+    body: project_files.Browse | project_files.Locate | project_files.Read | project_files.Write,
+) -> project_files.Directory | project_files.Document | project_files.FileLocation:
+    return await project_files.operate(runtime, actor, workspace_id, thread_id, mount_name, body)

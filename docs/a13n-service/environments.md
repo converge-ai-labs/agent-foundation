@@ -370,3 +370,11 @@ Settings freeze when an instance is created; create a new instance to apply temp
 <span id="create-a-docker-desktop"></span> <span id="automatic-vercel-desktops"></span> <span id="enable-observation-and-interaction"></span> <span id="computer-coordinate-mode"></span> <span id="desktop-access-prerequisites"></span> <span id="get-and-return-desktop-control"></span> <span id="upgrade-desktop-control"></span> <span id="automatic-sprites-desktops"></span>
 
 - [Work with a desktop](computer-use.md)
+
+### Read and edit files on a thread mount
+
+Clients can call `POST /api/v1/threads/{thread_id}/environments/{mount_name}/files` with workspace run permission. Supply the expected `environment_id` on every request. Paths are relative to the mounted working directory. For example, send `{"action":"list","environment_id":"env_example","path":""}` to browse the root. Directory pages contain regular files and directories and return a continuation offset.
+
+Keep the returned `binding` with the project and send it on subsequent calls. Use `read` to obtain content, an absolute device path and a SHA-256 revision. Use `locate` for the path alone. Read accepts UTF-8 or base64 encoding for binary resources. To replace a UTF-8 file, submit `write` with the binding, revision and new content. A stale revision returns HTTP 412. Files are limited to 16 MiB. Service serializes writes through this endpoint per environment and absolute path. External tools can still write independently between the revision check and Envd's atomic replacement.
+
+This endpoint opens a short-lived, command-disabled Envd session confined to the mount directory. It requires a ready HTTP or reverse WebSocket Envd target and the mount's file permissions. Native-only providers and mounts with custom session policies such as VM isolation are refused. The endpoint never starts an instance or a model run.
