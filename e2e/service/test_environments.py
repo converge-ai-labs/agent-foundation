@@ -186,8 +186,8 @@ async def hosted_account(provider: str, config: pytest.Config) -> AsyncGenerator
         yield account, {"api_key": key}, {"size": "1x4"}
     elif provider == "kosa8":
         [key] = variables(config, provider, "KOSA8_API_KEY")
-        account = {"region": region} if (region := os.environ.get("KOSA8_REGION")) else {}
-        yield account, {"api_key": key}, {"size": "2x4"}
+        region = os.environ.get("KOSA8_REGION")
+        yield {}, {"api_key": key}, {"size": "2x4", **({"region": region} if region else {})}
     else:
         raise ValueError(f"Unknown hosted Environment Provider: {provider}")
 

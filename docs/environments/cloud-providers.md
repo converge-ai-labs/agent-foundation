@@ -18,7 +18,7 @@ Daytona and Modal run through Envd; E2B, Vercel, and Sprites support both Native
 | Vercel Sandbox | `team_id`, `project_id`                                                          | `api_key` (access token)   | `execution`, `snapshot` (`"auto"` or ID), `desktop`, `runtime`, `vcpus`, `timeout_seconds`                          |
 | Fly.io Sprites | `organization`                                                                   | `api_key` (Sprites token)  | `region`, `execution`, `desktop`                                                                                    |
 | boxd           | `region` (`fra` or `nyc`), optional `organization`                               | `api_key`                  | `size` (`1x4`–`8x32`), `volumes`, `from_snapshot`, `auto_suspend_timeout_seconds`, `auto_hibernate_timeout_seconds` |
-| kosa8          | optional `region` (`us`, `eu`, `us-ash1`, or `eu-hel1`)                          | `api_key`                  | `size` (`2x4`–`16x32`), `image`, `disk_gb`, `docker`, `ttl_seconds`                                                 |
+| kosa8          | None                                                                             | `api_key`                  | optional `region` (`us` or `us-ash1`), `size` (`2x4`–`16x32`), `image`, `disk_gb`, `docker`, `ttl_seconds`          |
 
 ### Reconnection and lifecycle
 
@@ -32,7 +32,7 @@ Create or start a target through management, persist the returned `EnvironmentSt
 | Vercel Sandbox | Named native stop/resume preserves disk                    | No               | Bounded session timeout renewed up to total limit; stop snapshots do not expire          |
 | Fly.io Sprites | No explicit `stop()`; idle Sprites auto-sleep and wake     | Not promised     | Durable disk survives sleep; destroy explicitly when done                                |
 | boxd           | Native hibernate/wake preserves disk and RAM               | Yes              | No hard expiry; optional `auto_hibernate_timeout_seconds` stops until explicit `start()` |
-| kosa8          | Native sleep/wake preserves disk and memory                | Yes              | No expiry unless `ttl_seconds` is set; idle sleep is off, so it stops only on `stop()`   |
+| kosa8          | Native sleep/wake preserves disk and memory                | Yes              | Idle sleep is off; optional `ttl_seconds` deletes the sandbox at expiry                  |
 
 ### E2B runtime
 
@@ -106,7 +106,11 @@ Each Environment provisions an isolated [boxd](https://boxd.sh?ref=agent-foundat
 
 ### kosa8
 
-Each Environment gets one [kosa8](https://kosa8.com) sandbox, a microVM with its own kernel, at `/workspace` with guest-PATH `python3`; the kosa8 files API reaches any path in the sandbox, so `root` can point elsewhere. It boots at `size` (`2x4`, `4x8`, `8x16`, or `16x32`, vCPU x GiB). With no `image`, it boots kosa8's `universal-<size>` template (Ubuntu with `python3`) from a snapshot. `disk_gb` and `docker: true` need a sized create, so they require an explicit `image` that has `python3` (and dockerd for `docker`); readiness runs `python3` before the Environment is published. `stop()` puts the sandbox to sleep with its memory and processes; `start()` wakes it. Idle sleep is off, so a sandbox never stops on its own. `ttl_seconds` has kosa8 delete the sandbox that long after creation; omitted, it has no expiry. Create sends an `Idempotency-Key` per Environment operation, so a retry after a lost response returns the same sandbox. The Provider calls the kosa8 Cloud REST API through the Harness HTTP client and needs no extra. Create an API key in the kosa8 dashboard; a key acts in one organization.
+Create an API key in the [kosa8](https://kosa8.com) dashboard for the organization that will run your sandboxes. The Provider uses the kosa8 Cloud REST API without extra dependencies. Each Environment gets a microVM, with `/workspace` as its default root. Set `region` in the recipe to `us` or `us-ash1` to select placement for new instances, or omit it to use the organization's default.
+
+Choose a `size`: `2x4`, `4x8`, `8x16`, or `16x32` (vCPU × GiB). Omit `image` to use the corresponding `universal-<size>` Ubuntu template, which includes `python3`. For a custom image, set `python` and `shell` to the executables in the image; readiness checks the configured Python. `disk_gb` and `docker: true` require an explicit image, and Docker also requires `dockerd` in the image.
+
+`stop()` sleeps the sandbox while preserving memory, disk, and processes; `start()` wakes it. Idle sleep is off. A new execution connection refuses a sleeping sandbox, but Files or Shell calls on an already-open connection can wake it if it was put to sleep after the connection opened. Set `ttl_seconds` to have kosa8 delete the sandbox after that many seconds; the Service does not renew it.
 
 ### Embedded configuration
 

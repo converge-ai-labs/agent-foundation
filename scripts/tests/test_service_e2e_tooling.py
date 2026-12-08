@@ -291,8 +291,8 @@ def test_boxd_journey_uses_its_explicit_account(monkeypatch, pytestconfig, envir
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("region", [None, "eu"])
-def test_kosa8_journey_uses_its_explicit_account(monkeypatch, pytestconfig, environment_journeys, region):
+@pytest.mark.parametrize("region", [None, "us"])
+def test_kosa8_journey_sets_region_on_recipe(monkeypatch, pytestconfig, environment_journeys, region):
     from a13n_harness.providers.environment.kosa8.shared import (
         Kosa8ConnectionConfiguration,
         Kosa8EnvironmentConfiguration,
@@ -306,9 +306,10 @@ def test_kosa8_journey_uses_its_explicit_account(monkeypatch, pytestconfig, envi
 
     async def check():
         async with environment_journeys.hosted_account("kosa8", pytestconfig) as (config, credential, recipe):
-            assert Kosa8ConnectionConfiguration.model_validate(config).region == region
+            assert Kosa8ConnectionConfiguration.model_validate(config).model_dump() == {}
             assert credential == {"api_key": "fixture-key"}
-            assert Kosa8EnvironmentConfiguration.model_validate(recipe).size == "2x4"
+            validated = Kosa8EnvironmentConfiguration.model_validate(recipe)
+            assert validated.size == "2x4" and validated.region == region
 
     asyncio.run(check())
 

@@ -627,22 +627,23 @@ Agent 命令的默认变量。它们是可读取的普通配置，不用于存�
 
 ## `Kosa8EnvironmentConfiguration`
 
-| Field                     | Required | Type / choices                | Constraints and default                                |
-| ------------------------- | -------- | ----------------------------- | ------------------------------------------------------ |
-| `environment`             | false    | EnvironmentVariables          | —; 默认值由模型工厂计算                                |
-| `envd`                    | false    | EnvdSettings                  | —; 默认值由模型工厂计算                                |
-| `root`                    | false    | string                        | default="/workspace"                                   |
-| `python`                  | false    | string                        | default="python3"                                      |
-| `shell`                   | false    | string                        | default="/bin/bash"                                    |
-| `request_timeout_seconds` | false    | number                        | maximum=600; exclusiveMinimum=0; default=120           |
-| `max_file_bytes`          | false    | integer                       | maximum=67108864; exclusiveMinimum=0; default=16777216 |
-| `max_query_entries`       | false    | integer                       | maximum=100000; exclusiveMinimum=0; default=10000      |
-| `max_output_bytes`        | false    | integer                       | maximum=16777216; exclusiveMinimum=0; default=1048576  |
-| `size`                    | false    | "2x4", "4x8", "8x16", "16x32" | default="2x4"                                          |
-| `image`                   | false    | string or null                | minLength=1; maxLength=256; default=null               |
-| `disk_gb`                 | false    | integer or null               | minimum=8; maximum=200; default=null                   |
-| `docker`                  | false    | boolean                       | default=false                                          |
-| `ttl_seconds`             | false    | integer or null               | minimum=60; maximum=7776000; default=null              |
+| 字段                      | 必填  | 类型 / 可选值                 | 约束与默认值                                           |
+| ------------------------- | ----- | ----------------------------- | ------------------------------------------------------ |
+| `environment`             | false | EnvironmentVariables          | —; 默认值由模型工厂计算                                |
+| `envd`                    | false | EnvdSettings                  | —; 默认值由模型工厂计算                                |
+| `root`                    | false | string                        | default="/workspace"                                   |
+| `python`                  | false | string                        | default="python3"                                      |
+| `shell`                   | false | string                        | default="/bin/bash"                                    |
+| `request_timeout_seconds` | false | number                        | maximum=600; exclusiveMinimum=0; default=120           |
+| `max_file_bytes`          | false | integer                       | maximum=67108864; exclusiveMinimum=0; default=16777216 |
+| `max_query_entries`       | false | integer                       | maximum=100000; exclusiveMinimum=0; default=10000      |
+| `max_output_bytes`        | false | integer                       | maximum=16777216; exclusiveMinimum=0; default=1048576  |
+| `size`                    | false | "2x4", "4x8", "8x16", "16x32" | default="2x4"                                          |
+| `region`                  | false | "us", "us-ash1" 或 null       | default=null                                           |
+| `image`                   | false | string or null                | minLength=1; maxLength=256; default=null               |
+| `disk_gb`                 | false | integer or null               | minimum=8; maximum=200; default=null                   |
+| `docker`                  | false | boolean                       | default=false                                          |
+| `ttl_seconds`             | false | integer or null               | minimum=60; maximum=7776000; default=null              |
 
 ## `RemoteEnvdEnvironmentConfiguration`
 
@@ -732,9 +733,8 @@ Agent 命令的默认变量。它们是可读取的普通配置，不用于存�
 
 ## `Kosa8ConnectionConfiguration`
 
-| Field    | Required | Type / choices                           | Constraints and default |
-| -------- | -------- | ---------------------------------------- | ----------------------- |
-| `region` | false    | "us", "eu", "us-ash1", "eu-hel1" or null | default=null            |
+| 字段 | 必填 | 类型 / 可选值 | 约束与默认值 |
+| ---- | ---- | ------------- | ------------ |
 
 ## `TokenCredential`
 

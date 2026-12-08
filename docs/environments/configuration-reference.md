@@ -639,6 +639,7 @@ Optional outer-daemon sampling; independent of Session execution policy.
 | `max_query_entries`       | false    | integer                       | maximum=100000; exclusiveMinimum=0; default=10000      |
 | `max_output_bytes`        | false    | integer                       | maximum=16777216; exclusiveMinimum=0; default=1048576  |
 | `size`                    | false    | "2x4", "4x8", "8x16", "16x32" | default="2x4"                                          |
+| `region`                  | false    | "us", "us-ash1" or null       | default=null                                           |
 | `image`                   | false    | string or null                | minLength=1; maxLength=256; default=null               |
 | `disk_gb`                 | false    | integer or null               | minimum=8; maximum=200; default=null                   |
 | `docker`                  | false    | boolean                       | default=false                                          |
@@ -732,9 +733,8 @@ Optional outer-daemon sampling; independent of Session execution policy.
 
 ## `Kosa8ConnectionConfiguration`
 
-| Field    | Required | Type / choices                           | Constraints and default |
-| -------- | -------- | ---------------------------------------- | ----------------------- |
-| `region` | false    | "us", "eu", "us-ash1", "eu-hel1" or null | default=null            |
+| Field | Required | Type / choices | Constraints and default |
+| ----- | -------- | -------------- | ----------------------- |
 
 ## `TokenCredential`
 

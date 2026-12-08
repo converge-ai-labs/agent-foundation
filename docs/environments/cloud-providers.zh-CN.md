@@ -18,7 +18,7 @@ Daytona 与 Modal 统一通过 Envd 执行；E2B、Vercel 与 Sprites 同时支�
 | Vercel Sandbox | `team_id`、`project_id`                                                        | `api_key`（访问令牌）      | `execution`、`snapshot`（`"auto"` 或 ID）、`desktop`、`runtime`、`vcpus`、`timeout_seconds`                          |
 | Fly.io Sprites | `organization`                                                                 | `api_key`（Sprites 令牌）  | `region`、`execution`、`desktop`                                                                                     |
 | boxd           | `region`（`fra` 或 `nyc`）、可选 `organization`                                | `api_key`                  | `size`（`1x4`–`8x32`）、`volumes`、`from_snapshot`、`auto_suspend_timeout_seconds`、`auto_hibernate_timeout_seconds` |
-| kosa8          | 可选 `region`（`us`、`eu`、`us-ash1` 或 `eu-hel1`）                            | `api_key`                  | `size`（`2x4`–`16x32`）、`image`、`disk_gb`、`docker`、`ttl_seconds`                                                 |
+| kosa8          | 无                                                                             | `api_key`                  | 可选 `region`（`us` 或 `us-ash1`）、`size`（`2x4`–`16x32`）、`image`、`disk_gb`、`docker`、`ttl_seconds`             |
 
 ### 重连与生命周期
 
@@ -32,7 +32,7 @@ Daytona 与 Modal 统一通过 Envd 执行；E2B、Vercel 与 Sprites 同时支�
 | Vercel Sandbox | 具名原生停止/恢复并保留文件系统                    | 否       | 会话超时可在上限内续期；原生停止快照不过期                                     |
 | Fly.io Sprites | 无显式 `stop()`；空闲自动休眠并在执行时唤醒        | 不保证   | 持久化磁盘跨休眠保留；不再使用时显式销毁                                       |
 | boxd           | 原生休眠（Hibernate）/唤醒，保留磁盘与内存         | 是       | 无硬性过期；配置 `auto_hibernate_timeout_seconds` 后休眠直至显式调用 `start()` |
-| kosa8          | 原生休眠/唤醒，保留磁盘与内存                      | 是       | 未设置 `ttl_seconds` 时不过期；空闲休眠关闭，仅在 `stop()` 时停止              |
+| kosa8          | 原生休眠/唤醒，保留磁盘与内存                      | 是       | 空闲休眠关闭；可用 `ttl_seconds` 指定沙箱的删除时间                            |
 
 ### E2B 运行时
 
@@ -106,7 +106,11 @@ Sprites 原生执行默认根目录为 `/home/sprite`；配置 `execution="envd_
 
 ### kosa8
 
-每个环境分配一个 [kosa8](https://kosa8.com) 沙箱（拥有独立内核的 microVM），默认目录为 `/workspace`，使用客体 PATH 中的 `python3`；kosa8 文件 API 可访问沙箱内任意路径，因此 `root` 可指向其他位置。沙箱按 `size`（`2x4`、`4x8`、`8x16` 或 `16x32`，vCPU x GiB）启动。未设置 `image` 时，从快照启动 kosa8 的 `universal-<size>` 模板（带 `python3` 的 Ubuntu）。`disk_gb` 与 `docker: true` 需要按规格创建，因此必须显式设置带 `python3` 的 `image`（`docker` 还需 dockerd）；就绪检查会先运行 `python3`，再发布环境。`stop()` 连同内存与进程一起休眠，`start()` 唤醒恢复。空闲休眠关闭，沙箱不会自行停止。`ttl_seconds` 让 kosa8 在创建后经过该时长删除沙箱；省略时不过期。每次创建按环境操作发送 `Idempotency-Key`，响应丢失后的重试会返回同一个沙箱。Provider 通过 Harness HTTP 客户端调用 kosa8 Cloud REST API，无需额外依赖。在 kosa8 控制台创建 API 密钥；一个密钥作用于一个组织。
+在 [kosa8](https://kosa8.com) 控制台为运行沙箱的组织创建 API 密钥。Provider 直接调用 kosa8 Cloud REST API，无需安装额外依赖。每个环境使用一台 microVM，默认根目录为 `/workspace`。在配方中将 `region` 设为 `us` 或 `us-ash1`，即可指定新实例的部署区域；省略时使用组织默认值。
+
+`size` 支持 `2x4`、`4x8`、`8x16` 或 `16x32`（vCPU × GiB）。省略 `image` 时，使用相应的 `universal-<size>` Ubuntu 模板，其中已包含 `python3`。使用自定义镜像时，将 `python` 和 `shell` 设为镜像内对应的可执行文件；就绪检查会运行配置的 Python。`disk_gb` 和 `docker: true` 需要显式指定镜像；使用 Docker 时，镜像还需包含 `dockerd`。
+
+`stop()` 让沙箱休眠并保留内存、磁盘和进程，`start()` 将其唤醒。空闲休眠已关闭。新建执行连接时，休眠中的沙箱会拒绝连接；如果沙箱在连接打开后进入休眠，通过已有连接读写文件或运行命令可能唤醒它。设置 `ttl_seconds` 后，kosa8 会在创建后的指定时长到期时删除沙箱，Service 不会续期。
 
 ### 嵌入式宿主配置
 

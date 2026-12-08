@@ -189,22 +189,29 @@ def test_content_plugin_authoring_examples_match_current_schemas(suffix: str) ->
     assert checked == 2
 
 
+def _normalize_reference(text: str) -> str:
+    # mdformat pads tables and escapes literal emphasis markers in schema patterns.
+    text = re.sub(r"^\|[- :|]+\|\n", "", text, flags=re.MULTILINE)
+    text = re.sub(r"\\([*_])", r"\1", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def test_service_generated_references_match_current_definitions() -> None:
     from a13n_service.settings import Settings
 
     namespace = runpy.run_path(str(ROOT / "scripts/docs/references.py"))
-
-    def normalized(text: str) -> str:
-        # mdformat pads tables and escapes literal emphasis markers in schema patterns.
-        text = re.sub(r"^\|[- :|]+\|\n", "", text, flags=re.MULTILINE)
-        text = re.sub(r"\\([*_])", r"\1", text)
-        return re.sub(r"\s+", " ", text).strip()
-
     service_reference = (ROOT / "docs/a13n-service/configuration-reference.md").read_text(encoding="utf-8")
-    assert normalized(service_reference) == normalized(namespace["render_configuration"]())
+    assert _normalize_reference(service_reference) == _normalize_reference(namespace["render_configuration"]())
+    schema = json.loads((ROOT / "scripts/docs/service-settings.schema.json").read_text(encoding="utf-8"))
+    assert schema == Settings.model_json_schema()
 
+
+def test_environment_generated_reference_matches_current_definitions() -> None:
+    namespace = runpy.run_path(str(ROOT / "scripts/docs/references.py"))
     environment_reference = (ROOT / "docs/environments/configuration-reference.md").read_text(encoding="utf-8")
-    assert normalized(environment_reference) == normalized(namespace["render_environment_configuration"]())
+    assert _normalize_reference(environment_reference) == _normalize_reference(
+        namespace["render_environment_configuration"]()
+    )
     for model in (
         "E2BRecipe",
         "DaytonaEnvironmentConfiguration",
@@ -212,11 +219,9 @@ def test_service_generated_references_match_current_definitions() -> None:
         "VercelEnvironmentConfiguration",
         "SpritesEnvironmentConfiguration",
         "BoxdEnvironmentConfiguration",
+        "Kosa8EnvironmentConfiguration",
     ):
         assert f"## `{model}`" in environment_reference
-
-    schema = json.loads((ROOT / "scripts/docs/service-settings.schema.json").read_text(encoding="utf-8"))
-    assert schema == Settings.model_json_schema()
 
 
 @pytest.mark.parametrize("folder", ["environments", "a13n-service"])

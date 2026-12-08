@@ -46,20 +46,28 @@ def execution(monkeypatch, state_name, *, labels=None):
         self.client = httpx2.AsyncClient(base_url=url, transport=httpx2.MockTransport(handle))
 
     monkeypatch.setattr(NativeHTTP, "__init__", transport_init)
-    runtime = NativeRuntime(Kosa8ConnectionConfiguration(region="us"), TokenCredential(api_key="fixture"))
+    runtime = NativeRuntime(Kosa8ConnectionConfiguration(), TokenCredential(api_key="fixture"))
     return Kosa8Execution(config, "env-test", state, runtime), seen
 
 
 def test_definition_and_account_schema():
     [definition] = select_builtin_environment_providers(["kosa8"])
     assert definition.display_name == "kosa8"
-    assert Kosa8ConnectionConfiguration().region is None
+    assert Kosa8ConnectionConfiguration().model_dump() == {}
     with pytest.raises(ValidationError):
-        Kosa8ConnectionConfiguration(region="ap")
+        Kosa8ConnectionConfiguration.model_validate({"region": "us"})
     with pytest.raises(ValidationError):
         Kosa8ConnectionConfiguration(api_url="https://10.0.0.1")
     assert Kosa8EnvironmentConfiguration().root == "/workspace"
+    assert Kosa8EnvironmentConfiguration().region is None
+    assert Kosa8EnvironmentConfiguration(region="us").region == "us"
     assert API_URL == "https://api.kosa8.com"
+
+
+@pytest.mark.parametrize("region", ["eu", "eu-hel1", "ap"])
+def test_recipe_rejects_unsupported_regions(region):
+    with pytest.raises(ValidationError):
+        Kosa8EnvironmentConfiguration.model_validate({"region": region})
 
 
 @pytest.mark.parametrize(
@@ -69,6 +77,7 @@ def test_definition_and_account_schema():
         ("sleeping", "provider_target_stopped"),
         ("creating", "provider_unavailable"),
         ("error", "provider_unavailable"),
+        ("expired", "provider_unavailable"),
         (None, "provider_target_missing"),
     ],
 )
@@ -103,17 +112,25 @@ def test_open_rejects_a_sandbox_owned_by_another_environment(monkeypatch):
     asyncio.run(scenario())
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Rejoins argv with the Host's Bash")
+@pytest.mark.skipif(sys.platform == "win32", reason="Rejoins argv with the Host's POSIX execvp")
 @pytest.mark.parametrize(
     "argv",
     [
         ["printf", "%s"],
-        [sys.executable, "-c", "import json,sys; print(json.dumps(sys.argv[1:]))", "a" * 9000, "", "b\n\n", "é" * 5000],
+        [
+            sys.executable,
+            "-c",
+            "import json,sys; print(json.dumps(sys.argv[1:]))",
+            "a" * 9000,
+            "",
+            "b\n\n",
+            "😀" * 5000,
+        ],
     ],
     ids=["unchanged", "long-entries"],
 )
 def test_bounded_argv_rejoins_to_the_original_command(argv):
-    bounded = bounded_argv(argv)
+    bounded = bounded_argv(argv, python=sys.executable)
     assert len(bounded) <= 256 and all(len(entry.encode("utf-16-le")) // 2 <= 8192 for entry in bounded)
     if argv[0] == "printf":
         assert bounded == argv
@@ -131,5 +148,5 @@ def test_bounded_argv_rejoins_to_the_original_command(argv):
 @pytest.mark.parametrize("argv", [["x" * 4096 * 252], ["x"] * 257], ids=["long", "many"])
 def test_bounded_argv_refuses_a_command_past_the_argument_count(argv):
     with pytest.raises(EnvironmentProviderError) as error:
-        bounded_argv(argv)
+        bounded_argv(argv, python=sys.executable)
     assert error.value.code == "provider_spec_invalid"

@@ -8,18 +8,17 @@ from pathlib import Path
 
 import httpx2
 import pytest
-from a13n_harness.environment.commands import CommandRequest, ShellCommand
+from a13n_harness.environment.commands import ArgvCommand, CommandRequest, ShellCommand
 from a13n_harness.environment.errors import EnvironmentProviderError
 from a13n_harness.environment.models import EnvironmentState
 from a13n_harness.environment.retention import EnvironmentOutputPolicy
 from a13n_harness.providers.catalog import ProviderCatalog
-from a13n_harness.providers.environment.kosa8 import execution as kosa8_execution
 from a13n_harness.providers.environment.native.http import NativeHTTP
 from a13n_service.providers.environments import BUILT_IN_ENVIRONMENT_PROVIDERS
 from a13n_service.providers.environments.kosa8 import management as kosa8_management
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Fixture executes POSIX guest helpers on the Host")
-ACCOUNT = {"region": "eu"}
+ACCOUNT = {}
 CREDENTIAL = {"api_key": "fixture"}
 OUTPUT = EnvironmentOutputPolicy(max_inline_bytes=1024, max_output_bytes=1024, overflow="truncate")
 
@@ -112,6 +111,9 @@ class Fake:
         if action == "wake":
             sandbox["state"] = "running"
             return httpx2.Response(200, json={"sandbox": self.view(sandbox), "wake_ms": 80})
+        # The vendor's control-plane exec and raw files routes wake sleeping sandboxes on use.
+        if action in {"files/raw", "exec"} and sandbox["state"] == "sleeping":
+            sandbox["state"] = "running"
         if action == "files/raw":
             target = Path(request.url.params["path"])
             if request.method == "PUT":
@@ -179,13 +181,18 @@ def setup(tmp_path, **recipe):
 def test_kosa8_roundtrip_lifecycle_and_reconstruction(tmp_path, fake):
     async def scenario():
         definition, config = setup(
-            tmp_path, size="4x8", image="ghcr.io/example/python:3.13", disk_gb=64, environment={"APP_MODE": "agent"}
+            tmp_path,
+            size="4x8",
+            region="us",
+            image="ghcr.io/example/python:3.13",
+            disk_gb=64,
+            environment={"APP_MODE": "agent"},
         )
         assert definition.supports_stop and definition.supports_destroy and not definition.requires_keepalive
         provider = await definition.open_provider(configuration=ACCOUNT, credential=CREDENTIAL)
         state = await provider.create(config, environment_id="env-test", operation_id="op-create")
         [created] = fake.created
-        assert created["size"] == "4x8" and created["disk_gb"] == 64 and created["region"] == "eu"
+        assert created["size"] == "4x8" and created["disk_gb"] == 64 and created["region"] == "us"
         assert created["persistent"] is True and created["sleep_after_s"] == 0
         assert created["image"] == "ghcr.io/example/python:3.13" and "template" not in created
         assert "docker" not in created and "ttl_s" not in created and "on_timeout" not in created
@@ -198,6 +205,7 @@ def test_kosa8_roundtrip_lifecycle_and_reconstruction(tmp_path, fake):
         assert state.state["target_id"] == sandbox_id
         # Readiness covers a first command, not only the running state.
         assert ("POST", f"/v1/sandboxes/{sandbox_id}/exec") in fake.calls
+        assert fake.probes == [[config.python, "-I", "-c", "pass"]]
 
         def connector():
             return definition.execution.execution_connector(
@@ -329,6 +337,32 @@ def test_kosa8_foreign_duplicate_and_missing_sandboxes(tmp_path, fake):
     asyncio.run(scenario())
 
 
+def test_kosa8_expired_sandbox_fails_start_and_stop_but_can_be_destroyed(tmp_path, fake):
+    async def scenario():
+        definition, config = setup(tmp_path, ttl_seconds=60)
+        async with await definition.open_provider(configuration=ACCOUNT, credential=CREDENTIAL) as provider:
+            state = await provider.create(config, environment_id="env-expired", operation_id="op-create")
+            [sandbox] = fake.sandboxes.values()
+            sandbox["state"] = "expired"
+            detail = f"/v1/sandboxes/{sandbox['id']}"
+            first_call = len(fake.calls)
+
+            with pytest.raises(EnvironmentProviderError) as unavailable:
+                await provider.inspect(config, environment_id="env-expired", state=state)
+            assert unavailable.value.code == "provider_unavailable"
+            for operation in (provider.start, provider.stop):
+                with pytest.raises(EnvironmentProviderError) as failure:
+                    await operation(config, environment_id="env-expired", state=state, operation_id="op-expired")
+                assert failure.value.code == "provider_unavailable"
+            assert all(method == "GET" for method, _ in fake.calls[first_call:])
+
+            await provider.destroy(config, environment_id="env-expired", state=state, operation_id="op-delete")
+            assert fake.calls[-2:] == [("DELETE", detail), ("GET", detail)]
+            assert (await provider.inspect(config, environment_id="env-expired", state=state)).status == "absent"
+
+    asyncio.run(scenario())
+
+
 def test_kosa8_readiness_waits_for_boot_and_a_first_command(tmp_path, fake):
     async def scenario():
         fake.boot_polls = 3
@@ -346,7 +380,7 @@ def test_kosa8_readiness_waits_for_boot_and_a_first_command(tmp_path, fake):
 
 def test_kosa8_long_helper_arguments_are_split_and_rejoined(tmp_path, fake):
     async def scenario():
-        definition, config = setup(tmp_path)
+        definition, config = setup(tmp_path, image="python:3.13-alpine", shell="/bin/sh")
         provider = await definition.open_provider(configuration=ACCOUNT, credential=CREDENTIAL)
         state = await provider.create(config, environment_id="env-argv", operation_id="op-create")
         execution = await definition.execution.execution_connector(
@@ -359,7 +393,8 @@ def test_kosa8_long_helper_arguments_are_split_and_rejoined(tmp_path, fake):
             CommandRequest(command=ShellCommand(profile_id="default", script="wc -c < long"), output_policy=OUTPUT)
         )
         assert counted.output.stdout.inline.strip() == b"20001"
-        assert any(argv[:2] == ["/bin/bash", "-c"] and len(argv) > 6 for argv in fake.argv)
+        assert fake.argv[0][:3] == [config.python, "-I", "-c"]
+        assert len(fake.argv[0]) > 6
         script = "printf %s " + "y" * 9000 + " | wc -c"
         result = await execution.operations.shell.exec(
             CommandRequest(command=ShellCommand(profile_id="default", script=script), output_policy=OUTPUT)
@@ -367,10 +402,6 @@ def test_kosa8_long_helper_arguments_are_split_and_rejoined(tmp_path, fake):
         assert result.output.stdout.inline.strip() == b"9000"
         await execution.close()
         await provider.close()
-        assert kosa8_execution.bounded_argv(["true"]) == ["true"]
-        with pytest.raises(EnvironmentProviderError) as too_long:
-            kosa8_execution.bounded_argv(["x" * 4096 * 260])
-        assert too_long.value.code == "provider_spec_invalid"
 
     asyncio.run(scenario())
 
@@ -408,6 +439,50 @@ def test_kosa8_stream_without_an_exit_status_is_an_unknown_outcome(tmp_path, fak
     asyncio.run(scenario())
 
 
+def test_kosa8_stream_accepts_dual_capture_and_rejects_an_oversized_helper_result(tmp_path, fake):
+    async def scenario():
+        mib = 1024 * 1024
+        definition, config = setup(tmp_path, max_output_bytes=16 * mib)
+        async with await definition.open_provider(configuration=ACCOUNT, credential=CREDENTIAL) as provider:
+            state = await provider.create(config, environment_id="env-output", operation_id="op-create")
+            connector = definition.execution.execution_connector(
+                config, configuration=ACCOUNT, credential=CREDENTIAL, environment_id="env-output", state=state
+            )
+            async with await connector.open() as execution:
+                size = 10 * mib
+                result = await execution.operations.shell.exec(
+                    CommandRequest(
+                        command=ArgvCommand(
+                            executable=config.python,
+                            arguments=(
+                                "-c",
+                                f"import sys; sys.stdout.buffer.write(b'x'*{size}); sys.stderr.buffer.write(b'y'*{size})",
+                            ),
+                        ),
+                        output_policy=EnvironmentOutputPolicy(
+                            max_inline_bytes=size, max_output_bytes=size, overflow="fail"
+                        ),
+                    )
+                )
+                assert result.status.exit_code == 0
+                assert result.output.stdout.inline == b"x" * size
+                assert result.output.stderr.inline == b"y" * size
+                del result
+
+                # The vendor sends a successful exit, but the result is already outside the helper's byte bound.
+                frame = {"stream": "stdout", "data": base64.b64encode(b"x" * mib).decode()}
+                fake.exec_frames = [frame] * 44 + [{"done": True, "exit": 0}]
+                before = len(fake.argv)
+                with pytest.raises(EnvironmentProviderError) as overflow:
+                    await execution.operations.shell.exec(
+                        CommandRequest(command=ShellCommand(profile_id="default", script="true"), output_policy=OUTPUT)
+                    )
+                assert overflow.value.code == "provider_unknown_outcome"
+                assert len(fake.argv) == before + 1
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("recipe", [{"disk_gb": 64}, {"docker": True}], ids=["disk_gb", "docker"])
 def test_kosa8_sized_create_requires_an_explicit_image(tmp_path, fake, recipe):
     definition = ProviderCatalog(BUILT_IN_ENVIRONMENT_PROVIDERS)["kosa8"]
@@ -418,16 +493,16 @@ def test_kosa8_sized_create_requires_an_explicit_image(tmp_path, fake, recipe):
     assert config.image == "ghcr.io/example/python:3.13"
 
 
-def test_kosa8_readiness_runs_python3_and_rejects_an_image_without_it(tmp_path, fake):
+def test_kosa8_readiness_rejects_an_image_without_the_configured_python(tmp_path, fake):
     async def scenario():
-        definition, config = setup(tmp_path, image="alpine:3", disk_gb=16)
+        definition, config = setup(tmp_path, image="alpine:3", disk_gb=16, python="/usr/local/bin/custom-python")
         provider = await definition.open_provider(configuration=ACCOUNT, credential=CREDENTIAL)
         fake.probe_exit = 127
         with pytest.raises(EnvironmentProviderError) as rejected:
             await provider.create(config, environment_id="env-nopy", operation_id="op-create")
         assert rejected.value.code == "provider_spec_invalid"
         # A recipe problem fails at once instead of polling until the request timeout.
-        assert fake.probes == [["python3", "-c", "pass"]]
+        assert fake.probes == [[config.python, "-I", "-c", "pass"]]
         await provider.close()
 
     asyncio.run(scenario())
@@ -450,7 +525,7 @@ def test_kosa8_create_sends_a_stable_idempotency_key_per_operation(tmp_path, fak
 
 def test_kosa8_lost_create_with_delayed_visibility_replays_the_same_sandbox(tmp_path, fake):
     async def scenario():
-        definition, config = setup(tmp_path)
+        definition, config = setup(tmp_path, region="us-ash1")
         provider = await definition.open_provider(configuration=ACCOUNT, credential=CREDENTIAL)
         fake.lose_create_response = True
         with pytest.raises(EnvironmentProviderError) as lost:

@@ -15,15 +15,12 @@ from a13n_harness.providers.environment.native.http import NativeHTTP, decode_re
 PROVIDER_KEY = "kosa8"
 # The public API endpoint is fixed so an account never names a host.
 API_URL = "https://api.kosa8.com"
-# A sandbox in any other state never runs a command again; deleted ones are absent.
-_FAILED = frozenset({"error", "stopped", "host_removed", "host_lost"})
+# These terminal states cannot run commands again. Deleted sandboxes are absent.
+_FAILED = frozenset({"error", "stopped", "expired", "host_removed", "host_lost"})
 
 
 class Kosa8ConnectionConfiguration(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-    region: Literal["us", "eu", "us-ash1", "eu-hel1"] | None = Field(
-        default=None, description="kosa8 Cloud region for new sandboxes. Omitted: the organization default."
-    )
 
 
 class Kosa8EnvironmentConfiguration(CommandConfiguration):
@@ -35,12 +32,15 @@ class Kosa8EnvironmentConfiguration(CommandConfiguration):
     # kosa8 sandboxes create /workspace for agent files; the files API reaches any path in the guest.
     root: str = "/workspace"
     size: Literal["2x4", "4x8", "8x16", "16x32"] = Field(default="2x4", description="vCPU x GiB memory.")
+    region: Literal["us", "us-ash1"] | None = Field(
+        default=None, description="kosa8 Cloud region for new sandboxes. Omitted: the organization default."
+    )
     image: str | None = Field(
         default=None,
         min_length=1,
         max_length=256,
         description=(
-            "Boot image; it needs python3 (and dockerd with docker). Omitted: kosa8's universal Ubuntu"
+            "Boot image; it needs the configured Python executable (and dockerd with docker). Omitted: kosa8's universal Ubuntu"
             " template of the size. Required with disk_gb or docker."
         ),
     )
@@ -58,7 +58,9 @@ class Kosa8EnvironmentConfiguration(CommandConfiguration):
         # Only the universal template of a size is known to have python3 without an image. disk_gb and docker
         # need a sized create, which boots kosa8's minimal default image (no python3) unless one is named.
         if self.image is None and (self.disk_gb is not None or self.docker):
-            raise ValueError("image is required with disk_gb or docker; it needs python3 (and dockerd for docker)")
+            raise ValueError(
+                "image is required with disk_gb or docker; it needs the configured Python (and dockerd for docker)"
+            )
         return self
 
 
@@ -92,7 +94,6 @@ class Kosa8Reference(NativeReference[Kosa8EnvironmentConfiguration, TargetState]
     ):
         super().__init__(PROVIDER_KEY, config, environment_id, state, state_model=TargetState)
         assert isinstance(runtime.configuration, Kosa8ConnectionConfiguration)
-        self.backend = runtime.configuration
         assert isinstance(runtime.credential, TokenCredential)
         self.token = runtime.credential.api_key
         self.http: NativeHTTP | None = None
@@ -150,7 +151,7 @@ class Kosa8Reference(NativeReference[Kosa8EnvironmentConfiguration, TargetState]
     def phase(self, sandbox: Sandbox) -> Literal["running", "stopped"]:
         if sandbox.state == "running":
             return "running"
-        # A sleeping sandbox keeps its memory and disk; only management wakes it, as idle sleep is off.
+        # A sleeping sandbox retains memory and disk. New execution scopes refuse to open it.
         if sandbox.state == "sleeping":
             return "stopped"
         raise failure(self.provider_key, "provider_unavailable", Category.UNAVAILABLE)

@@ -58,7 +58,7 @@ class Kosa8Management(Kosa8Reference, NativeManagement[Kosa8EnvironmentConfigura
                 "labels": self.labels,
                 # Every command runs in one long-lived container, so the whole filesystem lasts between commands.
                 "persistent": True,
-                # Idle sleep is off: a sleeping sandbox is a stopped Environment that only start() wakes.
+                # Explicit stop sleeps the sandbox; idle time does not change its state.
                 "sleep_after_s": 0,
             }
             if config.image is None:
@@ -77,8 +77,8 @@ class Kosa8Management(Kosa8Reference, NativeManagement[Kosa8EnvironmentConfigura
                 body["ttl_s"] = config.ttl_seconds
                 # Without on_timeout the organization default applies, which sleeps rather than deletes.
                 body["on_timeout"] = "delete"
-            if self.backend.region is not None:
-                body["region"] = self.backend.region
+            if config.region is not None:
+                body["region"] = config.region
             # Recipe environment defaults reach every command through the guest helper, not the create call.
             # The key is stable for this operation, which a continuing dispatcher keeps, and the body is
             # deterministic for it. kosa8 returns the first answer to a repeated key and body for 24 hours
@@ -115,19 +115,18 @@ class Kosa8Management(Kosa8Reference, NativeManagement[Kosa8EnvironmentConfigura
         await self.wait_until_ready(sandbox.id)
 
     async def wait_until_ready(self, sandbox_id: str) -> None:
-        """Readiness covers the first command, run by the python3 the guest helper needs."""
+        """Run the first command with the Python executable used by the guest helpers."""
         async with asyncio.timeout(self.config.request_timeout_seconds):
             while True:
                 try:
                     raw = await self.transport().request(
                         "POST",
                         f"/v1/sandboxes/{sandbox_id}/exec",
-                        body={"cmd": ["python3", "-c", "pass"], "timeout_s": 30},
+                        body={"cmd": [self.config.python, "-I", "-c", "pass"], "timeout_s": 30},
                     )
                     result = decode_response(ExecResult, raw, self.provider_key, mutation=True)
                     if result.exit != 0:
-                        # The image has no working python3, so Files & Shell would fail on first use. This is
-                        # a recipe problem that retrying cannot fix.
+                        # The configured Python cannot run the helpers. Retrying does not fix the recipe.
                         raise failure(
                             self.provider_key, "provider_spec_invalid", Category.INVALID, certainty=Certainty.KNOWN
                         )
@@ -142,6 +141,8 @@ class Kosa8Management(Kosa8Reference, NativeManagement[Kosa8EnvironmentConfigura
         sandbox = await self.lookup()
         if sandbox is None or sandbox.state == "sleeping":
             return
+        if self.failed(sandbox):
+            raise failure(self.provider_key, "provider_unavailable", Category.UNAVAILABLE)
         if sandbox.state == "creating":
             sandbox = await self.wait_for("running", "sleeping")
             if sandbox.state == "sleeping":
