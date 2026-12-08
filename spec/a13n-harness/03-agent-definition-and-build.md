@@ -4,15 +4,14 @@
 
 `AgentDefinition` is the immutable process-local input used to build one reusable Harness executable. It is a Python composition boundary, not a durable document or wire format. It combines the Harness `AgentSpec`, a narrow subclass of native Pydantic AI `AgentSpec`, with one build-time output contract, a trusted native model, top-level Capabilities, Harness plugins, and named complete child definitions. Capability is the only top-level feature-behavior composition plane: function tools and Toolsets are owned by a Capability rather than supplied through peer `AgentDefinition` fields. A native Pydantic AI `AgentSpec` remains accepted when no Harness model characteristics are needed.
 
-The Harness does not compile, serialize, reload, or discover Agent definitions. A hosted system owns its serializable Agent definition and dependency-lock schemas, then reconstructs the trusted Python objects required by `AgentDefinition` inside the execution process. Direct plugins remain such inputs. Separately, one builder may apply the narrow [Harness-owned plugin configuration](05-plugin-system.md#configuration-document) after definition construction; this removes plugin reconstruction from the Host without turning the document into an Agent format. Python objects, factory classes, and import targets never pass through a hosted API or durable record.
+The Harness does not compile, serialize, reload, or discover Agent definitions. A hosted system owns its serializable Agent definition and dependency-lock schemas, then reconstructs the trusted Python objects required by `AgentDefinition` inside the execution process. Hosts supply concrete plugins or create lazy sources with the [explicit plugin factory catalog](05-plugin-system.md#package-factory-catalog). Python objects, factory classes, and import targets never pass through a hosted API or durable record.
 
 ```mermaid
 flowchart LR
     Host[Embedded caller or hosted worker] --> Reconstruct[Reconstruct trusted direct inputs]
     Reconstruct --> Definition[AgentDefinition]
-    Config[Explicit or opted-in plugin context] --> Builder[HarnessBuilder]
     Definition --> Builder
-    Builder --> Plugins[Create configured plugins, bind all plugins, and collect Capabilities]
+    Builder --> Plugins[Select and bind plugins, then collect Capabilities]
     Plugins --> Presentation[Apply optional ToolSearchPlan to selected sources]
     Presentation --> FromSpec[Agent.from_spec]
     FromSpec --> Executable[ExecutableAgent]
@@ -175,8 +174,6 @@ class HarnessBuilder:
         self,
         *,
         capability_type_catalog: CapabilityTypeCatalog | None = None,
-        build_context: HarnessBuildContext | None = None,
-        configured_plugins_enabled: bool | None = None,
         instrumentation: HarnessInstrumentation | Literal["environment"] | None = "environment",
         gateway_provider_factory: GatewayModelProviderFactory | None = None,
         self_healing_enabled: bool = True,
@@ -230,14 +227,14 @@ class HarnessBuilder:
     ) -> ExecutableAgent[dict[str, JsonValue]]: ...
 ```
 
-Builder construction and `build()` are synchronous. `capability_type_catalog=None` selects the canonical empty catalog; a supplied catalog is exact, immutable, and builder-local. The default `instrumentation="environment"` resolves bounded Harness signal/content policy and Host-configured global providers once; explicit `HarnessInstrumentation` supplies exact Host-owned tracer and meter providers, while explicit `None` keeps the complete recursively built executable graph inert regardless of environment. The structural-tracing and content contract is defined by [Harness Observation](19-observation-model.md#instrumentation-contract). An optional `gateway_provider_factory` is captured once for Harness inference of named gateway routes and is reused when recursively building children. An explicit `build_context` bypasses ambient discovery. With `build_context=None`, `configured_plugins_enabled=None` follows the environment enable switch, while `True` or `False` provides a trusted call-site override without reading that switch. Enabled construction performs synchronous JSON/file loading and package discovery. For an explicit context, the override changes only its application state and never consults ambient sources; enabling requires that context to contain a configuration. The detailed source, bounds, run-time immutability, and failure contract belongs to [Harness Plugin System](05-plugin-system.md#build-context-and-source-resolution). The `AgentSpec` overload creates an `AgentDefinition` and enters the same private definition-build path; there is no second construction method.
+Builder construction and `build()` are synchronous. `capability_type_catalog=None` selects the canonical empty catalog; a supplied catalog is exact, immutable, and builder-local. The default `instrumentation="environment"` resolves bounded Harness signal/content policy and Host-configured global providers once; explicit `HarnessInstrumentation` supplies exact Host-owned tracer and meter providers, while explicit `None` keeps the complete recursively built executable graph inert regardless of environment. The structural-tracing and content contract is defined by [Harness Observation](19-observation-model.md#instrumentation-contract). An optional `gateway_provider_factory` is captured once for Harness inference of named gateway routes and is reused when recursively building children. Plugin selection and construction follow the [definition-local plugin contract](05-plugin-system.md#builder-application). The `AgentSpec` overload creates an `AgentDefinition` and enters the same private definition-build path; there is no second construction method.
 
 Every public build captures one current immutable pricing catalog for default valuation across its recursive graph, or accepts `pricing_catalog` as an explicit build-scoped pin. Authored model-cost Capabilities retain precedence. Refresh, fallback, and quote semantics belong to [Cost Calculation](12-events-observability-and-usage.md#cost-calculation); no pricing policy enters Run bindings or continuation state.
 
 The build flow is:
 
 01. Validate the finite child graph and unique names, recursively build children before their parent, and freeze one immediate-child `SubagentCollection`.
-02. Create fresh configured plugin instances for the current definition, append them after direct definition plugins, and validate and deterministically order the combined tuple.
+02. Select the enabled plugin sources for the current definition, create fresh instances from lazy sources, and validate and deterministically order the resulting plugins.
 03. Call each plugin's `for_agent()` and validate stable concrete type, ID, and ordering.
 04. Collect the Agent-bound plugins' ordinary Pydantic `AbstractCapability[AgentContext]` contributions.
 05. Reject competing Pydantic `Instrumentation` in every authored or plugin Capability source and reject a build-time `InstrumentedModel`; every recursively built child follows the same rule.
@@ -250,7 +247,7 @@ The build flow is:
 
 `defer_model_check=True` is always used so a string selected by `AgentSpec.model` can reach the run-scoped resolver after fresh `RunBindings` exist. The resolver uses a fresh `RunModelResolver` when supplied and otherwise calls Harness `infer_model()` with the captured gateway factory. Every run rejects a competing `Instrumentation` in `RunBindings.capabilities`, and every run-time model-resolution path rejects `InstrumentedModel` before model work. The exact resolution, gateway, automatic request-header, and recovery contracts are owned by [Input, Model, and Output Boundaries](16-input-model-and-output.md); the single-owner policy is owned by [Harness Observation](19-observation-model.md#single-owner).
 
-The builder does not accept a general class registry, externally mutable plugin factory catalog, Agent compiler, serialized Agent spec, resolved-component envelope, or Host lifecycle object. It may receive the exact immutable custom Capability type catalog authorized for declarative `AgentSpec` reconstruction, one immutable `HarnessBuildContext`, and one optional gateway Provider factory. The plugin context selects only the narrow Harness configuration contract and bounded namespaced JSON extensions; it cannot construct unrelated Python values or configure run-scoped Environment mounts.
+The builder accepts the immutable custom Capability type catalog used for declarative `AgentSpec` reconstruction and an optional gateway Provider factory for Model inference. Hosts exercise plugin factory selection before build and place concrete plugins or lazy sources in the definition.
 
 ## Executable Ownership
 
@@ -279,11 +276,10 @@ flowchart LR
     Adapters --> Spec[AgentSpec and optional OutputSpec]
     Adapters --> Native[Concrete Model, Capabilities, and direct plugins]
     Spec & Native --> Definition[AgentDefinition]
-    PluginConfig[Optional Harness plugin context] --> Builder[HarnessBuilder]
     Definition --> Builder
 ```
 
-The Host may use typed Presets, provider integration revisions, or artifact locks under its own contracts. It may persist or generate the exact Harness plugin document and pass an explicit context, or let deployment environment variables opt the builder in; it need not own a plugin factory adapter. The Harness neither verifies a Host artifact digest nor derives Python import paths from untrusted definition data.
+The Host may use typed Presets, provider integration revisions, or artifact locks under its own contracts. It owns the plugin configuration source and supplies concrete plugins or lazy sources for each definition. The Harness neither verifies a Host artifact digest nor derives Python import paths from untrusted definition data.
 
 Fresh current-run authority does not belong in `AgentDefinition`. Identity, run-scoped model resolution, policy, credentials, and other invocation collaborators enter through `RunBindings` or their narrowly owning fresh Pydantic Capabilities; Environment adapters enter through explicit Run arguments. `AgentDefinition` deliberately has no `environment`, provider selector, desired mount definitions, or `environment.operations` field. Environment consumers declare and enforce scoped readiness at the operation or owning feature boundary; the optional `DynamicEnvironmentCapability` configures only model projection.
 

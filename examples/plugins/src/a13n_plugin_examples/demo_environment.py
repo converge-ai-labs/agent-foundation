@@ -78,7 +78,7 @@ async def _run_environment_demo(
         del messages, info
         yield "workspaces observed"
 
-    executable = HarnessBuilder(configured_plugins_enabled=False).build(
+    executable = HarnessBuilder().build(
         AgentSpec(),
         output_type=str,
         model=FunctionModel(stream_function=stream_model),

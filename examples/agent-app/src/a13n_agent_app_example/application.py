@@ -37,7 +37,7 @@ class ConversationApplication:
         self._state_path = state_path
         self._environment_factory = environment_factory
         self._turn_lock = asyncio.Lock()
-        self._executable = HarnessBuilder(configured_plugins_enabled=False).build(
+        self._executable = HarnessBuilder().build(
             AgentSpec(instructions=instructions),
             output_type=str,
             model=model,

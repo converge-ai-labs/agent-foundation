@@ -32,7 +32,7 @@ async def resolve(context, model_id):
 
 
 async def main() -> None:
-    executable = HarnessBuilder(configured_plugins_enabled=False).build(
+    executable = HarnessBuilder().build(
         AgentSpec(model="logical:support"), output_type=str
     )
     result = await executable.run(

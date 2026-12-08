@@ -13,11 +13,12 @@ from a13n_harness.plugin_factories import (
     build_harness_plugin_factory_catalog,
     discover_harness_plugin_factory_references,
 )
+from a13n_harness.plugins import PluginSource
 
 from a13n_plugin_examples.demo_harness import (
     PLUGIN_KEY,
-    build_configured_demo_agent,
     build_direct_demo_agent,
+    build_entrypoint_demo_agent,
     run_harness_code_demo,
     run_harness_entrypoint_demo,
 )
@@ -58,8 +59,8 @@ def test_harness_explicit_concrete_plugin_needs_no_metadata_scan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "a13n_harness.plugin_factories._entry_points",
-        lambda: (_ for _ in ()).throw(AssertionError("code mode must not scan metadata")),
+        "importlib.metadata.entry_points",
+        lambda *, group: (_ for _ in ()).throw(AssertionError("code mode must not scan metadata")),
     )
     observations: list[RunObservation] = []
 
@@ -87,10 +88,12 @@ def test_harness_plugin_factory_rejects_invalid_configuration(record_usage: str 
     assert exc_info.value.__suppress_context__ is True
 
 
-def test_harness_configuration_keeps_factory_objects_out_of_agent_definition() -> None:
-    executable = build_configured_demo_agent()
+def test_harness_definition_keeps_the_explicit_plugin_source() -> None:
+    executable = build_entrypoint_demo_agent()
 
-    assert executable.definition.plugins == ()
+    (source,) = executable.definition.plugins
+    assert isinstance(source, PluginSource)
+    assert source.plugin_id == "recorder-entrypoint"
 
 
 def test_harness_entrypoint_demo_runs_factory_plugin() -> None:

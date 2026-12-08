@@ -64,7 +64,7 @@ async def test_private_configuration_suspends_and_accepts_only_the_client_result
 
     toolset = client_toolset(configuration("model"))
     assert toolset is not None
-    executable = HarnessBuilder(configured_plugins_enabled=False).build(
+    executable = HarnessBuilder().build(
         AgentSpec(),
         output_type=str,
         model=FunctionModel(stream_function=model),

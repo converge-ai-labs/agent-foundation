@@ -137,14 +137,14 @@ The Harness is built directly on Pydantic AI 2:
 
 - `AgentDefinition` is an immutable process-local Python value containing native `AgentSpec`, one build-time explicit or schema-derived output contract, an optional concrete Model, top-level Capabilities, plugins, and recovery configuration;
 - Capability is the only top-level feature-behavior plane; each feature Capability owns its tools, Toolsets, instructions, settings, and hooks;
-- `HarnessBuilder` resolves an explicit or disabled-by-default ambient plugin Build Context, creates fresh configured instances, binds all trusted plugins, authorizes custom Capability types, and calls `Agent.from_spec()` once;
+- `HarnessBuilder` selects enabled plugin sources, creates fresh instances from lazy sources, binds trusted plugins, authorizes custom Capability types, and calls `Agent.from_spec()` once;
 - Run arguments supply optional Host-owned Environment sources, while `RunBindings` supplies a fresh Agent instance, optional async `RunModelResolver`, Run Capabilities, metadata, and bounded Host references;
 - one logical Harness Run owns one context, Environment, plugin graph, state coordinator, usage accumulator, public `run_id`, and stable Thread correlation;
 - bounded model recovery can start several `ModelAttempt` values with unique upstream model-attempt IDs inside that Run;
 - `HarnessState` carries one stable `thread_id`, public messages, detached Capability JSON namespaces, and `environment_states: Mapping[str, EnvironmentState]`; desired mounts, current managed state, runtime collaborators, and lifecycle policy remain Host-owned;
 - Pydantic AI owns native Model profiles, transport/output retries, provider-suspended continuation, deferred external calls/approvals, Toolsets, messages, events, and usage; Harness `providers.model.oauth` adds provider-compatible OAuth sources and lifecycle where upstream SDK behavior must be shared by embedded and hosted callers.
 
-Harness middleware plugins are trusted concrete objects; Harness builds definitions from Python objects plus an optional, explicitly enabled YAML/JSON plugin document selecting `a13n_harness.plugins` factories. Harness owns Environment execution definitions, connectors, executions, portable state, and native/EIP implementations; Service owns management definitions and vendor lifecycle implementations. A Run receives Host-owned sources implementing `ensure_ready()` and opens executions on first use. A Host owns serializable Agent schemas, artifact locks, package trust, current Environment state, runtime collaborators, lifecycle policy, and durable execution; package presence and import alone never enable behavior or supply an arbitrary import target.
+Harness builds definitions from trusted Python objects. A Host can select installed `a13n_harness.plugins` factory keys and supply lazy sources in each definition. Harness owns Environment execution definitions, connectors, executions, portable state, and native/EIP implementations; Service owns management definitions and vendor lifecycle implementations. A Run receives Host-owned sources implementing `ensure_ready()` and opens executions on first use. A Host owns serializable Agent schemas, artifact locks, package trust, current Environment state, runtime collaborators, lifecycle policy, and durable execution; package presence and import alone never enable behavior or supply an arbitrary import target.
 
 The complete design is indexed in [a13n-harness/README.md](a13n-harness/README.md).
 
@@ -242,8 +242,7 @@ Model, Connector and Environment Providers use domain-specific contracts with th
 flowchart LR
     HostConfig[Host-owned Agent configuration] --> Adapter[Trusted reconstruction adapter]
     Adapter --> DirectPlugin[Direct Harness plugin]
-    PluginConfig[Harness plugin document] --> Builder[HarnessBuilder]
-    Builder --> ConfiguredPlugin[Configured Harness plugin]
+    Adapter --> PluginSource[Lazy Harness plugin source]
     Adapter --> Capability[Pydantic Capability]
     Adapter --> Native[Model, tool, or Toolset]
     RunAuthority[Fresh RunBindings] --> Capability

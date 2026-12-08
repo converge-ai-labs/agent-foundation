@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, MutableSequence, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Literal
 
 from a13n_harness import (
@@ -15,14 +14,15 @@ from a13n_harness import (
     HarnessRunResultEvent,
     RunBindings,
 )
-from a13n_harness.plugin_configuration import HarnessBuildContext
+from a13n_harness.plugin_factories import HarnessPluginFactoryContext, build_harness_plugin_factory_catalog
+from a13n_harness.plugins import PluginSource
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from a13n_plugin_examples.records import RunObservation
 
-# The Harness-owned configuration document selects this installed metadata key.
+# The caller selects this installed metadata key.
 PLUGIN_KEY = "example.run-recorder"
 type HarnessSelectionMode = Literal["entrypoint", "code"]
 
@@ -49,10 +49,9 @@ def _offline_model() -> FunctionModel:
 
 def _build_demo_agent(
     *,
-    build_context: HarnessBuildContext,
-    plugins: Sequence[AbstractHarnessPlugin] = (),
+    plugins: Sequence[AbstractHarnessPlugin | PluginSource],
 ) -> ExecutableAgent[str]:
-    return HarnessBuilder(build_context=build_context).build(
+    return HarnessBuilder().build(
         AgentSpec(),
         output_type=str,
         model=_offline_model(),
@@ -60,14 +59,20 @@ def _build_demo_agent(
     )
 
 
-def build_configured_demo_agent() -> ExecutableAgent[str]:
-    """Let Harness configuration select and create the installed plugin."""
+def build_entrypoint_demo_agent() -> ExecutableAgent[str]:
+    """Select one installed factory and give the definition a lazy source."""
 
-    context = HarnessBuildContext.from_file(
-        Path(__file__).with_name("harness-plugins.yaml"),
-        extensions={"example": {"mode": "offline"}},
+    catalog = build_harness_plugin_factory_catalog(plugin_keys=(PLUGIN_KEY,))
+    accepted = catalog.validate_configuration(PLUGIN_KEY, {"record_usage": True})
+    source = catalog.plugin_source(
+        HarnessPluginFactoryContext(
+            plugin_key=PLUGIN_KEY,
+            plugin_id="recorder-entrypoint",
+            configuration=accepted,
+            extensions={"example": {"mode": "offline"}},
+        )
     )
-    return _build_demo_agent(build_context=context)
+    return _build_demo_agent(plugins=(source,))
 
 
 def build_direct_demo_agent(
@@ -78,7 +83,6 @@ def build_direct_demo_agent(
     from a13n_plugin_examples.harness import RunRecorderPlugin
 
     return _build_demo_agent(
-        build_context=HarnessBuildContext(),
         plugins=(
             RunRecorderPlugin(
                 plugin_id="recorder-code",
@@ -128,7 +132,7 @@ async def run_harness_entrypoint_demo() -> HarnessDemoResult:
     return await _run_demo(
         selection_mode="entrypoint",
         plugin_id="recorder-entrypoint",
-        executable=build_configured_demo_agent(),
+        executable=build_entrypoint_demo_agent(),
     )
 
 

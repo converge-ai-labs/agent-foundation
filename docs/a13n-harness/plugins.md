@@ -55,7 +55,7 @@ async def respond(messages, info):
 
 
 async def main() -> None:
-    executable = HarnessBuilder(configured_plugins_enabled=False).build(
+    executable = HarnessBuilder().build(
         AgentSpec(),
         output_type=str,
         model=FunctionModel(stream_function=respond),
@@ -75,14 +75,32 @@ Plugins are constructed with immutable configuration so one instance can safely 
 
 ## Publish a plugin factory
 
-To make a plugin discoverable by Hosts (such as Service or Harness UI), register a factory function under the `a13n_harness.plugins` entry-point group in `pyproject.toml`:
+To make a plugin discoverable by Hosts (such as Service or Harness UI), register a no-argument `HarnessPluginFactory` subclass under the `a13n_harness.plugins` entry-point group in `pyproject.toml`:
 
 ```toml
 [project.entry-points."a13n_harness.plugins"]
-"acme.audit" = "acme_plugins:build_audit_plugin"
+"acme.audit" = "acme_plugins:AuditPluginFactory"
 ```
 
-After installing the package, enable its factory key explicitly in your Host configuration (for example, `plugins.keys` in Service or `AppDefinition.factory_keys`).
+After installing the package, select the factory key in your Host configuration (for example, `plugins.keys` in Service or a [Harness UI plugin resource](../a13n-harness-ui/extensions-and-mcp.md)). When embedding Harness directly, use an explicit catalog:
+
+```python
+from a13n_harness.plugin_factories import (
+    HarnessPluginFactoryContext,
+    build_harness_plugin_factory_catalog,
+)
+
+key = "acme.audit"
+catalog = build_harness_plugin_factory_catalog(plugin_keys=(key,))
+accepted = catalog.validate_configuration(key, {"mode": "metadata"})
+source = catalog.plugin_source(
+    HarnessPluginFactoryContext(
+        plugin_key=key, plugin_id="audit-primary", configuration=accepted, extensions={}
+    )
+)
+```
+
+Pass `plugins=(source,)` when constructing `AgentDefinition` or calling `HarnessBuilder.build()` with an `AgentSpec`. Each build creates a fresh plugin from the source. If migrating from the former builder-level plugin file or environment settings, read the settings in your application and construct the same sources explicitly.
 
 ## Provider plugins
 

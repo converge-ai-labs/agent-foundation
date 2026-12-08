@@ -85,7 +85,7 @@ async def _run_extension_demo(
         marker_text = (await context.environment.files.read_text(marker_path)).text
         return "Confirm that the Environment run extension is active."
 
-    executable = HarnessBuilder(configured_plugins_enabled=False).build(
+    executable = HarnessBuilder().build(
         AgentSpec(),
         output_type=str,
         model=_offline_model(),

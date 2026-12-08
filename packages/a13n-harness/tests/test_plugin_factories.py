@@ -13,7 +13,6 @@ from a13n_harness import (
     HarnessBuilder,
     PluginError,
 )
-from a13n_harness.plugin_configuration import HarnessBuildContext
 from a13n_harness.plugin_factories import (
     HARNESS_PLUGIN_ENTRY_POINT_GROUP,
     HarnessPluginFactory,
@@ -140,8 +139,8 @@ def test_discovery_reads_metadata_without_importing_targets(monkeypatch: pytest.
     first = _FakeEntryPoint("test.plugin", _Factory)
     second = _FakeEntryPoint("test.other", _OtherFactory, distribution="other-plugin", version="2.0")
     monkeypatch.setattr(
-        "a13n_harness.plugin_factories._entry_points",
-        lambda: (second, first),
+        "importlib.metadata.entry_points",
+        lambda *, group: (second, first),
     )
 
     references = discover_harness_plugin_factory_references()
@@ -152,7 +151,7 @@ def test_discovery_reads_metadata_without_importing_targets(monkeypatch: pytest.
     assert first.load_count == second.load_count == 0
 
 
-def test_new_builder_finds_completed_distribution_added_to_import_path(
+def test_new_catalog_finds_completed_distribution_added_to_import_path(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -163,6 +162,7 @@ def test_new_builder_finds_completed_distribution_added_to_import_path(
     importlib.invalidate_caches()
 
     assert plugin_key not in {reference.plugin_key for reference in discover_harness_plugin_factory_references()}
+    existing_catalog = build_harness_plugin_factory_catalog()
 
     package = plugin_root / module_name
     package.mkdir()
@@ -222,24 +222,17 @@ class RuntimeAddedFactory(HarnessPluginFactory):
             extensions={},
         )
     )
-    context = HarnessBuildContext.from_configuration(
-        {
-            "schema_version": "1",
-            "plugins": [
-                {
-                    "plugin_id": "runtime-added-2",
-                    "plugin_key": plugin_key,
-                    "enabled": True,
-                    "configuration": {},
-                }
-            ],
-        }
+    source = catalog.plugin_source(
+        HarnessPluginFactoryContext(
+            plugin_key=plugin_key,
+            plugin_id="runtime-added-2",
+            configuration=catalog.validate_configuration(plugin_key, {}),
+            extensions={},
+        )
     )
-    executable = HarnessBuilder(build_context=context).build(
-        AgentSpec(model="test"),
-        output_type=str,
-    )
+    executable = HarnessBuilder().build(AgentSpec(model="test"), output_type=str, plugins=(source,))
 
+    assert plugin_key not in existing_catalog
     assert plugin_key in {reference.plugin_key for reference in references}
     assert plugin.plugin_id == "runtime-added-1"
     assert type(plugin).__module__ == module_name
@@ -252,7 +245,7 @@ def test_discovery_sanitizes_metadata_enumeration_failure(monkeypatch: pytest.Mo
         del args, kwargs
         raise OSError("/private/install/path: secret")
 
-    monkeypatch.setattr("a13n_harness.plugin_factories.importlib.metadata.entry_points", fail_scan)
+    monkeypatch.setattr("importlib.metadata.entry_points", fail_scan)
 
     with pytest.raises(PluginError) as exc_info:
         discover_harness_plugin_factory_references()
@@ -267,10 +260,10 @@ def test_discovery_sanitizes_metadata_enumeration_failure(monkeypatch: pytest.Mo
 
 
 def test_empty_and_explicit_selections_skip_metadata_scan(monkeypatch: pytest.MonkeyPatch) -> None:
-    def reject_scan() -> tuple[()]:
+    def reject_scan(*, group) -> tuple[()]:
         raise AssertionError("must not scan installed metadata")
 
-    monkeypatch.setattr("a13n_harness.plugin_factories._entry_points", reject_scan)
+    monkeypatch.setattr("importlib.metadata.entry_points", reject_scan)
 
     assert len(build_harness_plugin_factory_catalog()) == 0
     catalog = build_harness_plugin_factory_catalog(explicit_factories=(_Factory(),))
@@ -282,8 +275,8 @@ def test_catalog_loads_only_selected_target_and_records_provenance(monkeypatch: 
     selected = _FakeEntryPoint("test.plugin", _Factory)
     unselected = _FakeEntryPoint("test.other", RuntimeError("must not load"))
     monkeypatch.setattr(
-        "a13n_harness.plugin_factories._entry_points",
-        lambda: (unselected, selected),
+        "importlib.metadata.entry_points",
+        lambda *, group: (unselected, selected),
     )
 
     catalog = build_harness_plugin_factory_catalog(plugin_keys=("test.plugin",))
@@ -312,7 +305,7 @@ def test_catalog_rejects_missing_and_duplicate_selection_without_importing(monke
         (("test.plugin", "test.plugin"), (), (), "plugin_factory_duplicate"),
         (("test.plugin",), (_FakeEntryPoint("test.plugin", _Factory),), (_Factory(),), "plugin_factory_duplicate"),
     ):
-        monkeypatch.setattr("a13n_harness.plugin_factories._entry_points", lambda entries=entries: entries)
+        monkeypatch.setattr("importlib.metadata.entry_points", lambda *, group, entries=entries: entries)
         with pytest.raises(PluginError) as exc_info:
             build_harness_plugin_factory_catalog(plugin_keys=selected, explicit_factories=explicit)
         assert exc_info.value.code == code
@@ -332,7 +325,7 @@ def test_catalog_rejects_invalid_factory_targets_and_keys(monkeypatch: pytest.Mo
         (_MismatchedFactory, "plugin_factory_key_invalid"),
     ):
         entry_point = _FakeEntryPoint("test.plugin", target)
-        monkeypatch.setattr("a13n_harness.plugin_factories._entry_points", lambda ep=entry_point: (ep,))
+        monkeypatch.setattr("importlib.metadata.entry_points", lambda *, group, ep=entry_point: (ep,))
         with pytest.raises(PluginError) as exc_info:
             build_harness_plugin_factory_catalog(plugin_keys=("test.plugin",))
         assert exc_info.value.code == code
@@ -350,7 +343,7 @@ def test_catalog_rejects_invalid_factory_targets_and_keys(monkeypatch: pytest.Mo
 def test_catalog_sanitizes_metadata_load_and_factory_failures(monkeypatch: pytest.MonkeyPatch) -> None:
     dist_ep = _FakeEntryPoint("test.plugin", _Factory)
     dist_ep.dist = _FailingDistribution()
-    monkeypatch.setattr("a13n_harness.plugin_factories._entry_points", lambda: (dist_ep,))
+    monkeypatch.setattr("importlib.metadata.entry_points", lambda *, group: (dist_ep,))
     with pytest.raises(PluginError) as dist_exc:
         build_harness_plugin_factory_catalog(plugin_keys=("test.plugin",))
     assert dist_exc.value.code == "plugin_factory_load_failed"
@@ -365,7 +358,7 @@ def test_catalog_sanitizes_metadata_load_and_factory_failures(monkeypatch: pytes
         RuntimeError("secret installation path"),
         value="private.module:factory",
     )
-    monkeypatch.setattr("a13n_harness.plugin_factories._entry_points", lambda: (load_ep,))
+    monkeypatch.setattr("importlib.metadata.entry_points", lambda *, group: (load_ep,))
     with pytest.raises(PluginError) as load_exc:
         build_harness_plugin_factory_catalog(plugin_keys=("test.plugin",))
     assert load_exc.value.code == "plugin_factory_load_failed"
@@ -483,7 +476,7 @@ def test_catalog_sources_create_fresh_detached_instances_only_when_selected() ->
     assert isinstance(nested, dict)
     nested["value"] = "changed"
     definition = AgentDefinition(agent=AgentSpec(model="test"), output_type=str, plugins=(source, disabled))
-    builder = HarnessBuilder(configured_plugins_enabled=False)
+    builder = HarnessBuilder()
     first, second = builder.build(definition), builder.build(definition)
     assert _Factory.calls == [
         {"name": "original", "nested": {"value": "original"}},
@@ -507,5 +500,42 @@ def test_catalog_source_preserves_host_accepted_configuration_without_normalizin
     assert accepted == {"value": "accepted"}
     source = catalog.plugin_source(_build_context(dict(accepted)))
     assert _Factory.calls == []
-    HarnessBuilder(configured_plugins_enabled=False).build(AgentSpec(model="test"), output_type=str, plugins=(source,))
+    HarnessBuilder().build(AgentSpec(model="test"), output_type=str, plugins=(source,))
     assert _Factory.calls == [{"value": "accepted"}]
+
+
+def test_source_validation_rejects_duplicate_ids_before_factory_invocation() -> None:
+    catalog = build_harness_plugin_factory_catalog(explicit_factories=(_Factory(),))
+    _Factory.calls.clear()
+    source = catalog.plugin_source(_build_context({}), enabled=False)
+    conflicting = catalog.plugin_source(_build_context({}))
+    with pytest.raises(PluginError) as caught:
+        HarnessBuilder().build(AgentSpec(model="test"), output_type=str, plugins=(source, conflicting))
+    assert caught.value.code == "plugin_id_duplicate"
+    assert _Factory.calls == []
+
+
+def test_plugin_invocation_receives_fresh_json_without_recapturing_context(monkeypatch) -> None:
+    class MutatingFactory(_Factory):
+        def create_plugin(self, context):
+            for mapping in (context.configuration, context.extensions):
+                assert isinstance(mapping, dict)
+                nested = mapping["original"]
+                assert nested == {"value": [1]}
+                nested["value"].append(2)
+            return _HarnessPlugin(context.plugin_id, "test")
+
+    authored = {"original": {"value": [1]}}
+    context = _build_context(authored, extensions=authored)
+    authored["original"]["value"].append(3)
+
+    def unexpected_capture(*args):
+        pytest.fail("a validated factory context must not be recaptured")
+
+    monkeypatch.setattr("a13n_harness.plugin_factories.capture_json_object", unexpected_capture)
+    catalog = build_harness_plugin_factory_catalog(explicit_factories=(MutatingFactory(),))
+    source = catalog.plugin_source(context)
+    first = source.factory()
+    second = catalog.create_plugin(context)
+    assert first is not second
+    assert context.configuration == context.extensions == {"original": {"value": [1]}}

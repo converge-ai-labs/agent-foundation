@@ -55,7 +55,7 @@ async def respond(messages, info):
 
 
 async def main() -> None:
-    executable = HarnessBuilder(configured_plugins_enabled=False).build(
+    executable = HarnessBuilder().build(
         AgentSpec(),
         output_type=str,
         model=FunctionModel(stream_function=respond),
@@ -75,14 +75,32 @@ if __name__ == "__main__":
 
 ## 发布插件工厂
 
-若要让 Service 或 Harness UI 等宿主发现插件，在 `pyproject.toml` 的 `a13n_harness.plugins` 入口组中注册工厂函数：
+若要让 Service 或 Harness UI 等宿主发现插件，在 `pyproject.toml` 的 `a13n_harness.plugins` 入口组中注册可无参构造的 `HarnessPluginFactory` 子类：
 
 ```toml
 [project.entry-points."a13n_harness.plugins"]
-"acme.audit" = "acme_plugins:build_audit_plugin"
+"acme.audit" = "acme_plugins:AuditPluginFactory"
 ```
 
-安装扩展包后，请在宿主配置中按 Key 显式启用对应工厂（例如 Service 的 `plugins.keys` 或 `AppDefinition.factory_keys`）。
+安装扩展包后，在宿主配置中选择工厂键，例如 Service 的 `plugins.keys` 或 [Harness UI 插件资源](../a13n-harness-ui/extensions-and-mcp.md)。直接嵌入 Harness 时，用工厂目录显式选择插件：
+
+```python
+from a13n_harness.plugin_factories import (
+    HarnessPluginFactoryContext,
+    build_harness_plugin_factory_catalog,
+)
+
+key = "acme.audit"
+catalog = build_harness_plugin_factory_catalog(plugin_keys=(key,))
+accepted = catalog.validate_configuration(key, {"mode": "metadata"})
+source = catalog.plugin_source(
+    HarnessPluginFactoryContext(
+        plugin_key=key, plugin_id="audit-primary", configuration=accepted, extensions={}
+    )
+)
+```
+
+构造 `AgentDefinition` 时传入 `plugins=(source,)`，也可在用 `AgentSpec` 调用 `HarnessBuilder.build()` 时传入同一参数。每次构建都会从该来源创建新的插件实例。如果此前由构建器读取插件文件或环境变量，迁移时改由应用读取配置，再按上述方式构造插件来源。
 
 ## 提供方插件
 

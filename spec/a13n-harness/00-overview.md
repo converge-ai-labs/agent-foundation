@@ -74,9 +74,9 @@ The trusted Host reconstructs Python objects from its own configuration and depe
 | Component                | Responsibility                                                                                                                                         | Explicit boundary                                                        |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
 | `AgentDefinition`        | Hold native `AgentSpec`, one build-time output, Model, top-level Capabilities, plugins, child definitions, and recovery policy                         | Process-local Python value only                                          |
-| `HarnessBuilder`         | Resolve an explicit or opted-in ambient plugin context, bind plugins, authorize Capability types, and call `Agent.from_spec()` once                    | Ambient I/O and discovery occur only when explicitly enabled             |
+| `HarnessBuilder`         | Select enabled sources, bind plugins, authorize Capability types, and call `Agent.from_spec()` once                                                    | Operates on trusted process-local definitions                            |
 | Plugin graph             | Deterministic ordering, fresh run binding, outer middleware, and Capability contribution                                                               | Trusted code; Pydantic owns inner hooks                                  |
-| Plugin configuration     | Validate the narrow JSON envelope and create fresh configured instances through selected factories                                                     | Not an Agent or Environment configuration language                       |
+| Plugin configuration     | Validate bounded JSON and construct fresh instances through explicitly selected factories                                                              | Not an Agent or Environment configuration language                       |
 | `RunBindings`            | Carry fresh Agent instance, optional model resolver, Run Capabilities, metadata, bounded Host references, and an optional explicit Environment runtime | No Provider selection, backing-target lifecycle policy, or durable state |
 | Environment mount inputs | Carry Host readiness sources plus Run-local access, provider working-directory, and optional aggregate-path policy                                     | No Provider discovery, state selection, or backing-target ownership      |
 | Environment core         | Open Environment executions, publish immutable mount snapshots, coordinate routing/readiness/state, and apply Run-local mutations                      | Not a Provider, Host persistence model, or durable command API           |
@@ -101,8 +101,7 @@ sequenceDiagram
     Caller->>Host: request Agent work
     Host->>Host: select trusted configuration and reconstruct direct Python inputs
     Host->>Harness: construct builder and build AgentDefinition
-    Harness->>Harness: optionally load opted-in plugin configuration and selected factories
-    Harness->>Plugins: create configured instances, then order and Agent-bind all plugins
+    Harness->>Plugins: construct enabled lazy sources, then order and Agent-bind plugins
     Harness->>PAI: Agent.from_spec with native inputs
     Host->>Harness: run or stream with fresh RunBindings and optional state
     Harness->>Harness: open EnvironmentExecution scopes, publish mounts, and create context
@@ -156,7 +155,7 @@ These facts are independent. A result candidate retained by `RunCleanupError` is
 | Environment mount              | Lightweight Run input combining an Environment source with access, provider working directory, and optional aggregate root | Harness routing and operation scope                                        |
 | Dynamic Environment Capability | Optional Agent-loop context, standard Toolsets, Run-local process observations, and hosted dispatch                        | No provider lifecycle, mount mutation authority, or portable process state |
 
-A hosted system can persist the Harness-owned plugin document and maintain artifact locks without implementing plugin reconstruction itself. Artifact trust, durable revisions, and Environment configuration remain Host contracts. Installed Harness plugin entry-point metadata represents availability only, and importing Harness activates no plugin. Harness owns installed Provider discovery through the [Provider subsystem](22-provider-subsystem.md). Harness owns [Environment execution definitions, connectors, operations, state, and built-ins](08a-environment-execution.md); [Service](../a13n-service/06a-environment-management.md) owns management definitions and vendor lifecycle operations. Harness Environment code is database-free; definition selection and Environment connector construction remain inert.
+A hosted system selects installed factory keys, accepts factory configuration, and supplies concrete plugins or lazy sources to each definition. Artifact trust, durable revisions, and Environment configuration remain Host contracts. Installed Harness plugin entry-point metadata represents availability only, and importing Harness activates no plugin. Harness owns installed Provider discovery through the [Provider subsystem](22-provider-subsystem.md). Harness owns [Environment execution definitions, connectors, operations, state, and built-ins](08a-environment-execution.md); [Service](../a13n-service/06a-environment-management.md) owns management definitions and vendor lifecycle operations. Harness Environment code is database-free; definition selection and Environment connector construction remain inert.
 
 ## Stable Principles
 
