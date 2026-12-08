@@ -45,6 +45,7 @@ def file_helper_source() -> str:
     for module, names in (
         ("_file_patterns", "PathPattern, PatternError, content_pattern"),
         ("_file_search", "search_text_file"),
+        ("_file_text", "UnsupportedTextError, read_text_stream"),
     ):
         source = source.replace(
             f"from a13n_harness.providers.environment.{module} import {names}",

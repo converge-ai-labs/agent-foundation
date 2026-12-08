@@ -2,7 +2,6 @@
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field, SecretStr
 
@@ -16,6 +15,7 @@ from a13n_harness.providers.environment.native.http import decode_response
 from a13n_harness.providers.environment.remote_envd.configuration import (
     HttpEnvdConnectionConfiguration,
     HttpEnvdCredential,
+    is_https_origin,
 )
 from a13n_harness.providers.environment.remote_envd.environment import REQUIRED_METHODS, RemoteEnvdExecution
 from a13n_harness.providers.environment.remote_envd.managed import managed_http_runtime
@@ -53,15 +53,7 @@ async def http_session(
             await reference.transport().request("GET", reference.path + "/ports/8888/preview-url"),
             "daytona",
         )
-        url = urlsplit(preview.url)
-        if (
-            url.scheme != "https"
-            or url.username
-            or url.password
-            or url.query
-            or url.fragment
-            or url.path not in {"", "/"}
-        ):
+        if not is_https_origin(preview.url):
             raise failure("daytona", "provider_response_invalid", Category.UNAVAILABLE)
         connection = HttpEnvdConnectionConfiguration(
             endpoint=preview.url,

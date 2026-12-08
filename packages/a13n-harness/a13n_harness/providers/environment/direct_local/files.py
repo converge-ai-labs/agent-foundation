@@ -54,6 +54,7 @@ from a13n_harness.environment.text import apply_unified_diff
 from a13n_harness.environment.trees import list_tree as list_tree_from_operations
 from a13n_harness.providers.environment._file_patterns import PathPattern, PatternError, content_pattern
 from a13n_harness.providers.environment._file_search import search_text_file
+from a13n_harness.providers.environment._file_text import UnsupportedTextError, read_text_stream
 from a13n_harness.providers.environment.direct_local.protected_files import (
     check_local_file_read,
     is_protected_local_file,
@@ -240,7 +241,7 @@ class LocalFileOperator:
                 metadata = os.fstat(file.fileno())
                 if not stat_module.S_ISREG(metadata.st_mode):
                     return None
-                text, lines, more, clipped = _read_text_stream(
+                text, lines, more, clipped = read_text_stream(
                     file,
                     0,
                     request.line_limit,
@@ -253,8 +254,8 @@ class LocalFileOperator:
                     path=path, text=text, line_offset=0, lines_read=lines, has_more=more, truncated_lines=clipped
                 ),
             )
-        except UnicodeDecodeError as exc:
-            error = EnvironmentError("Text source is not valid UTF-8.", code="environment_unsupported")
+        except UnsupportedTextError as exc:
+            error = EnvironmentError(str(exc), code="environment_unsupported")
             error.__cause__ = exc
             return document_failure(path, "read", error)
         except OSError as exc:
@@ -472,11 +473,8 @@ class LocalFileOperator:
                 max_line_length,
                 byte_limit,
             )
-        except UnicodeDecodeError as exc:
-            raise EnvironmentError(
-                "Text source is not valid UTF-8.",
-                code="environment_unsupported",
-            ) from exc
+        except UnsupportedTextError as exc:
+            raise EnvironmentError(str(exc), code="environment_unsupported") from exc
         except OSError as exc:
             raise _environment_error_from_os(exc, action="read a text file") from exc
         return FileTextResult(
@@ -1016,86 +1014,7 @@ def _read_text_page(
     max_bytes: int,
 ) -> tuple[str, int, bool, tuple[int, ...]]:
     with _open_read_stream(path) as file:
-        return _read_text_stream(file, line_offset, line_limit, max_line_length, max_bytes)
-
-
-def _read_text_stream(
-    file: BinaryIO,
-    line_offset: int,
-    line_limit: int,
-    max_line_length: int,
-    max_bytes: int,
-) -> tuple[str, int, bool, tuple[int, ...]]:
-    # Even an unbounded source line retains at most one page's character prefix.
-    max_line_length = min(max_line_length, max_bytes)
-
-    def read_line(file: Any) -> tuple[str, bool, bool] | None:
-        decoder = codecs.getincrementaldecoder("utf-8")("strict")
-        parts: list[str] = []
-        captured = 0
-        truncated = False
-        saw_bytes = False
-
-        def append_text(value: str) -> None:
-            nonlocal captured, truncated
-            if "\x00" in value:
-                raise EnvironmentError(
-                    "Text source contains NUL.",
-                    code="environment_unsupported",
-                )
-            remaining = max(max_line_length - captured, 0)
-            if remaining:
-                parts.append(value[:remaining])
-                captured += min(len(value), remaining)
-            if len(value) > remaining:
-                truncated = True
-
-        while True:
-            raw = file.readline(65_536)
-            if not raw:
-                if not saw_bytes:
-                    return None
-                append_text(decoder.decode(b"", final=True))
-                return "".join(parts), False, truncated
-            saw_bytes = True
-            terminated = raw.endswith(b"\n")
-            content = raw[:-1] if terminated else raw
-            append_text(decoder.decode(content, final=terminated))
-            if terminated:
-                return "".join(parts), True, truncated
-
-    selected: list[str] = []
-    selected_bytes = 0
-    truncated_lines: list[int] = []
-    line_index = 0
-    while line_index < line_offset:
-        if read_line(file) is None:
-            return "", 0, False, ()
-        line_index += 1
-
-    while len(selected) < line_limit and selected_bytes < max_bytes:
-        line = read_line(file)
-        if line is None:
-            return "".join(selected), len(selected), False, tuple(truncated_lines)
-        preview, terminated, truncated = line
-        encoded = preview.encode("utf-8")
-        required = len(encoded) + int(terminated)
-        if selected_bytes + required > max_bytes:
-            if selected:
-                # Leave the next whole line for the caller's next page.
-                return "".join(selected), len(selected), True, tuple(truncated_lines)
-            # Preserve LF and discard only a split code point at the byte bound.
-            preview = encoded[: max_bytes - int(terminated)].decode("utf-8", errors="ignore")
-            required = len(preview.encode("utf-8")) + int(terminated)
-            truncated = True
-        selected.append(preview + ("\n" if terminated else ""))
-        selected_bytes += required
-        if truncated:
-            truncated_lines.append(line_index + 1)
-        line_index += 1
-
-    has_more = bool(file.read(1))
-    return "".join(selected), len(selected), has_more, tuple(truncated_lines)
+        return read_text_stream(file, line_offset, line_limit, max_line_length, max_bytes)
 
 
 def _rename_no_replace(source: Path, destination: Path) -> None:

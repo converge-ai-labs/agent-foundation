@@ -73,9 +73,12 @@ class NativeCommands:
         self, action: str, arguments: dict[str, JsonValue], *, mutation: bool = False
     ) -> dict[str, JsonValue]:
         del mutation
+        configuration = self.configuration.model_dump(mode="json")
+        if action == "read_text":
+            # Leave room for base64 and page metadata under the 24 MiB command output ceiling.
+            configuration["max_file_bytes"] = min(self.configuration.max_file_bytes, 16 * 1024 * 1024)
         return await self.helper(
-            self._files,
-            {"configuration": self.configuration.model_dump(mode="json"), "action": action, "arguments": arguments},
+            self._files, {"configuration": configuration, "action": action, "arguments": arguments}
         )
 
     def require_transfer(self) -> FileTransfer:

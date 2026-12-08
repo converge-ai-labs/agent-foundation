@@ -149,7 +149,7 @@ async def test_denied_route_does_not_read_credential(peer):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("fault", ["missing", "stopped", "expiring", "credential", "token"])
+@pytest.mark.parametrize("fault", ["missing", "stopped", "expiring", "preview", "credential", "token"])
 async def test_attach_fails_without_bootstrap_or_fallback(peer, fault):
     cloud, guest, lookup, closed, events = peer
     if fault == "missing":
@@ -158,6 +158,8 @@ async def test_attach_fails_without_bootstrap_or_fallback(peer, fault):
         lookup.return_value.state = "stopped"
     elif fault == "expiring":
         lookup.return_value.autoDestroyAt = "soon"
+    elif fault == "preview":
+        cloud.request.return_value["url"] = "https://8888-sandbox.example?unexpected=1"
     elif fault == "credential":
         guest.request.return_value = {"exitCode": 1, "result": "no credential"}
     else:
@@ -169,3 +171,5 @@ async def test_attach_fails_without_bootstrap_or_fallback(peer, fault):
     assert not events
     if fault in {"missing", "stopped", "expiring"}:
         cloud.request.assert_not_awaited()
+    if fault not in {"credential", "token"}:
+        guest.request.assert_not_awaited()

@@ -4,12 +4,14 @@ import asyncio
 import json
 import shlex
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from a13n_harness.environment.models import EnvironmentError
+from a13n_harness.providers.environment._guest.files import execute
 from a13n_harness.providers.environment._guest_files import GuestFiles
 from a13n_harness.providers.environment.e2b.commands import GuestCommands
 from a13n_harness.providers.environment.e2b.configuration import E2BEnvironmentConfiguration
@@ -60,8 +62,11 @@ class Reader:
 def guest(tmp_path, request):
     actions = []
     reader = Reader(tmp_path / "file")
-    # Verify real isolated Python startup for a representative end-to-end read.
-    cold = request.node.originalname == "test_default_limit_rejects_above_100_mib_and_closes_reader"
+    # Verify isolated Python startup for the raw-read and paged-text paths.
+    cold = request.node.originalname in {
+        "test_default_limit_rejects_above_100_mib_and_closes_reader",
+        "test_text_ignores_unread_invalid_suffix",
+    }
 
     async def run(command, **kwargs):
         argv = shlex.split(command)
@@ -214,7 +219,7 @@ async def test_complete_read_retains_path_validation_before_download(guest, tmp_
 async def test_text_caller_budget_defers_whole_lines_and_clips_first_line(guest):
     for line in ("abcd\n", "中文\r\n", "𐐀𐐁\n"):
         content = line * 3 + "tail"
-        guest.reader.path.write_text(content)
+        guest.reader.path.write_bytes(content.encode())
         budget = len(line.encode()) * 2
         first = await guest.files.read_text("/file", line_limit=1000, max_bytes=budget)
         assert first.text == line * 2
@@ -242,12 +247,71 @@ async def test_text_caller_budget_defers_whole_lines_and_clips_first_line(guest)
     assert guest.actions == []
 
 
-@pytest.mark.parametrize("operation", ["text", "append", "patch"])
+@pytest.mark.parametrize("limit", [{"line_limit": 2}, {"line_limit": 200, "max_bytes": 4}])
+def test_guest_text_helper_stops_after_page_on_large_file(tmp_path, monkeypatch, limit):
+    path = tmp_path / "file"
+    with path.open("wb") as source:
+        source.write(b"a\nb\nc\n")
+        source.truncate(128 * 1024 * 1024)
+
+    open_file = Path.open
+    bytes_read = []
+
+    @contextmanager
+    def observe_open(target, mode, **kwargs):
+        with open_file(target, mode, **kwargs) as source:
+            yield source
+            bytes_read.append(source.raw.tell())
+
+    monkeypatch.setattr(Path, "open", observe_open)
+    result = execute(
+        {
+            "configuration": {"root": str(tmp_path), "max_file_bytes": 100 * 1024 * 1024},
+            "action": "read_text",
+            "arguments": {"path": "/file", "line_offset": 0, "max_line_length": 2000, "max_bytes": 8192, **limit},
+        }
+    )
+    assert result == {"data": "YQpiCg==", "line_offset": 0, "lines_read": 2, "has_more": True, "truncated_lines": ()}
+    assert len(bytes_read) == 1
+    assert 0 < bytes_read[0] <= 65_536
+
+
+@pytest.mark.parametrize("invalid", [b"\xff", b"\xe2\x82", b"\0", b"x" * 65_535 + b"\xe2\x82A"])
+async def test_text_ignores_unread_invalid_suffix(guest, invalid):
+    guest.reader.path.write_bytes(b"old\n" + invalid)
+    page = await guest.files.read_text("/file", line_limit=1)
+    assert (page.text, page.lines_read, page.has_more) == ("old\n", 1, True)
+    assert guest.actions == ["read_text"]
+    guest.sandbox.files.read.assert_not_awaited()
+
+    with pytest.raises(EnvironmentError) as caught:
+        await guest.files.read_text("/file", line_offset=1)
+    assert caught.value.code == "environment_unsupported"
+
+
+async def test_text_crlf_counts_cr_toward_line_length_and_provider_byte_budget(guest):
+    guest.reader.path.write_bytes(b"ab\r\ncd\r\n")
+    guest.commands.configuration = guest.commands.configuration.model_copy(update={"max_file_bytes": 4})
+    first = await guest.files.read_text("/file", max_line_length=2, max_bytes=128)
+    assert (first.text, first.lines_read, first.has_more, first.truncated_lines) == ("ab\n", 1, True, (1,))
+    second = await guest.files.read_text("/file", line_offset=1, max_bytes=128)
+    assert (second.text, second.lines_read, second.has_more, second.truncated_lines) == ("cd\r\n", 1, False, ())
+
+
+async def test_text_metadata_limit_keeps_continuation(guest):
+    guest.reader.path.write_bytes(b"ab\n" * 10_001)
+    page = await guest.files.read_text("/file", line_limit=10_001, max_line_length=1)
+    assert (page.lines_read, page.has_more) == (10_000, True)
+    assert page.truncated_lines == tuple(range(1, 10_001))
+    next_page = await guest.files.read_text("/file", line_offset=page.lines_read, max_line_length=1)
+    assert (next_page.text, next_page.lines_read, next_page.has_more) == ("a\n", 1, False)
+    assert next_page.truncated_lines == (10_001,)
+
+
+@pytest.mark.parametrize("operation", ["append", "patch"])
 async def test_text_append_and_patch_use_native_complete_read(guest, operation):
     guest.reader.path.write_text("old\n")
-    if operation == "text":
-        assert (await guest.files.read_text("/file")).text == "old\n"
-    elif operation == "append":
+    if operation == "append":
         await guest.files.write_text("/file", "new\n", mode="append")
         assert guest.reader.path.read_text() == "old\nnew\n"
     else:

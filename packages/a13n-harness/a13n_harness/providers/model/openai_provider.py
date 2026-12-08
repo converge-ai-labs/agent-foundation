@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from importlib import import_module
+from typing import TYPE_CHECKING, cast
 
 import httpx2
 
+from .credentials import ApiKeyCredential
 from .definition import (
+    ConnectionProbeRequest,
+    ModelProviderDefinition,
+    bearer_models_request,
     require_credential,
     require_endpoint,
 )
-from .types import ModelConnection
+from .types import ModelConnection, ProviderConfiguration
 
 
 class ClientEndpointProvider:
@@ -39,6 +44,44 @@ def build[NativeOpenAIProvider: Provider[AsyncOpenAI]](
         default_headers=provider.extra_headers,
     )
     return provider_factory(openai_client=client)
+
+
+def compatible_definition(
+    *,
+    provider_type: str,
+    catalog_providers: tuple[str, ...],
+    display_name: str,
+    setup_url: str,
+    endpoint: str,
+    native_provider: str,
+    connection_probe: Callable[[ModelConnection[ProviderConfiguration, ApiKeyCredential]], ConnectionProbeRequest]
+    | None = bearer_models_request,
+) -> ModelProviderDefinition[ProviderConfiguration, ApiKeyCredential]:
+    def _build_provider(
+        provider: ModelConnection[ProviderConfiguration, ApiKeyCredential],
+        http_client: httpx2.AsyncClient,
+        model_api: str,
+    ) -> Provider[AsyncOpenAI]:
+        module, name = native_provider.rsplit(".", 1)
+        vendor = cast("type[Provider[AsyncOpenAI]]", getattr(import_module(f"pydantic_ai.providers.{module}"), name))
+
+        class CompatibleProvider(ClientEndpointProvider, vendor):
+            pass
+
+        return build(provider, http_client, model_api, CompatibleProvider)
+
+    return ModelProviderDefinition(
+        type=provider_type,
+        catalog_providers=catalog_providers,
+        setup_url=setup_url,
+        display_name=display_name,
+        configuration_model=ProviderConfiguration,
+        credential_model=ApiKeyCredential,
+        supported_model_apis=("openai.chat_completions",),
+        build_provider=_build_provider,
+        endpoint=endpoint,
+        connection_probe=connection_probe,
+    )
 
 
 if TYPE_CHECKING:
