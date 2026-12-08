@@ -266,7 +266,7 @@ async def test_text_view_output_budget_continues_without_skipping_lines(
 async def test_text_view_pages_after_redaction_expands_content_at_eof(tmp_path: Path, file_tools) -> None:
     raw_line = "Bearer a " * 5 + "\n"
     safe_line = "Bearer [REDACTED] " * 5 + "\n"
-    (tmp_path / "notes.txt").write_text(raw_line * 200 + "tail", encoding="utf-8")
+    (tmp_path / "notes.txt").write_text(raw_line * 200 + "tail", encoding="utf-8", newline="\n")
     toolset, ctx = file_tools
 
     first = await toolset.view(ctx, "/notes.txt", line_limit=300)
@@ -289,7 +289,7 @@ async def test_text_view_pages_after_redaction_expands_content_at_eof(tmp_path: 
 async def test_text_view_does_not_resume_inside_a_cross_line_redaction(tmp_path: Path, file_tools) -> None:
     prefix = ("x" * 400 + "\n") * 27
     suffix = " " + "y" * 1500 + "\ntail"
-    (tmp_path / "notes.txt").write_text(prefix + "Bearer\nexample" + suffix, encoding="utf-8")
+    (tmp_path / "notes.txt").write_text(prefix + "Bearer\nexample" + suffix, encoding="utf-8", newline="\n")
     toolset, ctx = file_tools
 
     first = await toolset.view(ctx, "/notes.txt")
@@ -306,7 +306,7 @@ async def test_text_view_does_not_resume_inside_a_cross_line_redaction(tmp_path:
 
 
 async def test_oversized_cross_line_redaction_spills_without_exposing_a_resume_gap(tmp_path: Path, file_tools) -> None:
-    (tmp_path / "notes.txt").write_text("x" * 12000 + " Bearer\nexample\ntail", encoding="utf-8")
+    (tmp_path / "notes.txt").write_text("x" * 12000 + " Bearer\nexample\ntail", encoding="utf-8", newline="\n")
     toolset, ctx = file_tools
     spilled = []
 
