@@ -1,9 +1,9 @@
 """The environment provider types the Service offers, each qualified individually.
 
 `docker` is the managed backend under the operator's engine and host directory choices, and `e2b` reaches the
-E2B cloud or another E2B-compatible service. `daytona`, `modal`, `vercel`, `sprites` and `boxd` compose
-Service management with Harness execution; their accounts name an organization, team or app at a fixed
-vendor API, never an endpoint. `local` is a development-only managed
+E2B cloud or another E2B-compatible service. `daytona`, `modal`, `vercel`, `sprites`, `boxd` and `kosa8`
+compose Service management with Harness execution; their accounts name an organization, team, app or region
+at a fixed vendor API, never an endpoint. `local` is a development-only managed
 directory on the worker host. External envd targets are no provider type (`providers.envd`).
 """
 
@@ -17,6 +17,7 @@ from a13n_service.providers.environments.cloudflare import CLOUDFLARE
 from a13n_service.providers.environments.daytona import DAYTONA
 from a13n_service.providers.environments.docker import DOCKER, docker
 from a13n_service.providers.environments.e2b import E2B
+from a13n_service.providers.environments.kosa8 import KOSA8
 from a13n_service.providers.environments.kubernetes import KUBERNETES, kubernetes
 from a13n_service.providers.environments.local import LOCAL
 from a13n_service.providers.environments.modal import MODAL
@@ -32,6 +33,7 @@ BUILT_IN_ENVIRONMENT_PROVIDERS = (
     VERCEL,
     SPRITES,
     BOXD,
+    KOSA8,
     LOCAL,
     KUBERNETES,
     CLOUDFLARE,

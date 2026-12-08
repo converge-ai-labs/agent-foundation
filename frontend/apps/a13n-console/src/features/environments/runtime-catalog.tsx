@@ -20,6 +20,7 @@ const ownInfrastructure = new Set([
 const cloudServices = new Set([
   "boxd",
   "cloudflare",
+  "kosa8",
   "e2b",
   "daytona",
   "modal",

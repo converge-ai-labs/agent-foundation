@@ -59,6 +59,7 @@ The credential journeys are included in the `docker` selection and require the c
 | `vercel`  | `VERCEL_TOKEN`, `VERCEL_TEAM_ID`, `VERCEL_PROJECT_ID`                                                                                                   |
 | `sprites` | `SPRITES_TOKEN`, `SPRITES_ORGANIZATION`; the token must permit creation with ownership labels (restricted tokens reject labels)                         |
 | `boxd`    | `BOXD_API_KEY`, `BOXD_REGION` (`fra` or `nyc`); optional `BOXD_ORGANIZATION`. The journey uses a 1 vCPU / 4 GiB machine                                 |
+| `kosa8`   | `KOSA8_API_KEY`; optional `KOSA8_REGION` (`us` or `us-ash1`) in the recipe. The journey uses a 2 vCPU / 4 GiB sandbox                                   |
 
 ```sh
 set -a; . ~/.a13n/.env; set +a; make service-e2e SERVICE_E2E_ARGS="-k e2b"      # the E2B journeys

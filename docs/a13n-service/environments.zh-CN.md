@@ -29,7 +29,7 @@ description: 在 Service 中配置 Docker、Kubernetes、E2B、Daytona、Modal�
 
 在 **Workspace settings → Providers → Environment** 添加环境提供方（需要工作区 `write` 权限）：
 
-1. 选择运行时（Docker、E2B、Daytona、Modal、Vercel、Sprites、boxd 或 Local）并填写凭据。
+1. 选择运行时（Docker、E2B、Daytona、Modal、Vercel、Sprites、boxd、kosa8 或 Local）并填写凭据。
 2. 保存并保持启用状态。
 3. 若为 Docker，点击 **Test connection** 验证引擎连通性。
 

@@ -39,7 +39,7 @@ from .stack import docker_host, unavailable
 pytestmark = pytest.mark.anyio
 
 DOCKER_IMAGE = os.environ.get("SANDBOX_IMAGE", "a13n-sandbox:local")
-HOSTED = ("e2b", "daytona", "modal", "vercel", "sprites", "boxd")
+HOSTED = ("e2b", "daytona", "modal", "vercel", "sprites", "boxd", "kosa8")
 
 
 def engine() -> closing[docker.DockerClient]:
@@ -184,6 +184,10 @@ async def hosted_account(provider: str, config: pytest.Config) -> AsyncGenerator
         if organization := os.environ.get("BOXD_ORGANIZATION"):
             account["organization"] = organization
         yield account, {"api_key": key}, {"size": "1x4"}
+    elif provider == "kosa8":
+        [key] = variables(config, provider, "KOSA8_API_KEY")
+        region = os.environ.get("KOSA8_REGION")
+        yield {}, {"api_key": key}, {"size": "2x4", **({"region": region} if region else {})}
     else:
         raise ValueError(f"Unknown hosted Environment Provider: {provider}")
 

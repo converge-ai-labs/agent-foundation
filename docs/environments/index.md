@@ -26,11 +26,11 @@ Follow the [Environment quickstart](getting-started.md) to open a workspace, wri
 
 Environments offers two execution pathways:
 
-- **Native execution:** Uses backend-native file and shell APIs (`direct_local`, `docker`, `e2b`, `vercel`, `sprites`, `boxd`).
+- **Native execution:** Uses backend-native file and shell APIs (`direct_local`, `docker`, `e2b`, `vercel`, `sprites`, `boxd`, `kosa8`).
 - **Envd execution:** Connects over the Environment Interaction Protocol (EIP) to `a13n-envd`—unlocking OS sandboxing, controlled network egress, desktop Computer Use, and live telemetry.
 
 | Provider         | Execution type | Backend mechanism                                               |
-| :--------------- | :------------- | :-------------------------------------------------------------- |
+| ---------------- | -------------- | --------------------------------------------------------------- |
 | `direct_local`   | Native         | Accesses an existing local path under the Host process identity |
 | `local_envd`     | Envd           | Connects to a Host-spawned native `a13n-envd` daemon over stdio |
 | `docker`         | Native / Envd  | Executes inside a managed Docker container                      |
@@ -40,6 +40,7 @@ Environments offers two execution pathways:
 | `vercel`         | Native / Envd  | Runs inside a Vercel Sandbox                                    |
 | `sprites`        | Native / Envd  | Runs inside a Fly.io Sprite                                     |
 | `boxd`           | Native         | Runs inside an isolated boxd VM                                 |
+| `kosa8`          | Native         | Runs inside a kosa8 microVM sandbox                             |
 | `http_envd`      | Envd           | Connects to an existing remote Envd daemon over HTTP(S)         |
 | `websocket_envd` | Envd           | Connects to an Envd daemon reverse-tunneled over WebSocket      |
 
