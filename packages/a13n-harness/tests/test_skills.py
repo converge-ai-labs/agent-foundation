@@ -135,7 +135,6 @@ class _ExternalFileViewRulesCapability(AbstractCapability[AgentContext]):
                 max_line_length=20_000,
                 page_bytes=100_000_000,
                 semantic_output_chars=100_000_000,
-                preserve_complete_lines=True,
             ),
         )
         return self

@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from a13n_harness import AgentContext, AgentSpec, HarnessBuilder, RunBindings
+from a13n_harness._json import redact_bearer
 from a13n_harness._tool_execution import RunToolExecutions
 from a13n_harness.environment import (
     EnvironmentAction,
@@ -30,6 +31,7 @@ from a13n_harness.providers.environment.direct_local.configuration import (
     DirectLocalShellProfile,
 )
 from a13n_harness.tool_execution import ToolExecutionConfig
+from a13n_harness.toolsets.output import tool_output_size
 from a13n_harness.toolsets.process_manager import (
     _await_cleanup_shielded,
     _ProcessController,
@@ -39,7 +41,7 @@ from a13n_harness.toolsets.shell import ShellToolset
 from a13n_harness.toolsets.shell_observation import _project_stream
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import Capability
-from pydantic_ai.messages import ModelMessage
+from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 from pydantic_ai.toolsets import FunctionToolset
 
@@ -225,6 +227,60 @@ async def test_shell_wait_repeats_output_for_repeated_explicit_offsets(tmp_path:
         assert continued["stdout"]["requested_offset"] == len(b"firstsecond")
         assert continued["stdout"]["text"] == ""
         assert continued["stdout"]["next_offset"] == len(b"firstsecond")
+        await toolset.close()
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+async def test_shell_wait_returns_and_backfills_the_same_redacted_byte_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interrupted: bool
+) -> None:
+    raw = b"Bearer a\n" * 1000
+    (tmp_path / "output.txt").write_bytes(raw)
+    async with _bound_process_environment(tmp_path) as environment:
+        toolset = ShellToolset(environment)
+        ctx = _ctx()
+        started = await toolset.shell_exec(ctx, "read release; cat output.txt")
+        process_id = cast(str, started["process_id"])
+        assert (await toolset.shell_input(ctx, process_id, "go\n", close_stdin=True))["ok"]
+        if interrupted:
+            # Make the process output available before cancelling the foreground wait.
+            await toolset._process_controller.wait(process_id, stdout_offset=0, stderr_offset=0, timeout_seconds=2)
+            monkeypatch.setattr(
+                ctx.deps._tool_executions, "wait_control", AsyncMock(side_effect=asyncio.CancelledError)
+            )
+        ctx.tool_call_id = "call_wait"
+        first = await toolset.shell_wait(ctx, process_id, timeout_seconds=2)
+        assert first["ok"] is True
+        stdout = first["stdout"]
+        offset = stdout["next_offset"]
+        assert 0 < offset < len(raw)
+        assert stdout["text"] == redact_bearer(raw[:offset].decode())
+        assert stdout["content_complete"] is False
+        assert tool_output_size(cast(Any, first)) <= 12_000
+        assert "disclosure" not in first
+
+        settled = ctx.deps._tool_executions.settle(
+            [ModelResponse(parts=[ToolCallPart("shell_wait", {"process_id": process_id}, "call_wait")])]
+        )
+        inserted = settled[-1].parts[0]
+        assert isinstance(inserted, ToolReturnPart)
+        assert inserted.content == first
+
+        rendered = [stdout["text"]]
+        for _ in range(8):
+            continued = await toolset.shell_wait(ctx, process_id, stdout_offset=offset, timeout_seconds=0)
+            assert continued["ok"] is True
+            page = continued["stdout"]
+            assert page["start_offset"] == offset < page["next_offset"]
+            assert page["text"] == redact_bearer(raw[offset : page["next_offset"]].decode())
+            rendered.append(page["text"])
+            offset = page["next_offset"]
+            if page["content_complete"]:
+                break
+        else:
+            pytest.fail("The bounded wait pages did not reach the end of process output")
+        assert offset == len(raw)
+        assert "".join(rendered) == redact_bearer(raw.decode())
         await toolset.close()
 
 

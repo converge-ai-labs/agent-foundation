@@ -30,15 +30,15 @@ from a13n_harness.tools.metadata import (
 from ._instructions import InstructionFunctionToolset, section, tool_guidance
 from ._results import ToolFailure, environment_failure
 from .events import ShellStatusEvent
-from .output import DEFAULT_TOOL_OUTPUT_CHARS, disclose_text_paths
+from .output import DEFAULT_TOOL_OUTPUT_CHARS, acknowledge_tool_output, disclose_text_paths
 from .process_manager import _PROCESS_OBSERVATION_ACTIONS, _ProcessController, _project_status
 from .shell_control import ShellControl, ShellTarget
+from .shell_observation import redact_wait_result
 from .shell_results import (
     OutputPageProjection,
     ProcessInfoResult,
     ProcessInputResult,
     ProcessObservationResult,
-    ProcessObservationSuccess,
     ProcessSignalResult,
     ShellExecToolResult,
 )
@@ -416,22 +416,12 @@ class ShellToolset:
                 if _OWNED_TOOL_EXECUTION.get():
                     raise
                 result = await self._control(ctx.deps, process_id, control.model_copy(update={"timeout_seconds": 0}))
+            # Stage the same bounded, redacted page that native history receives.
+            # Interruption can backfill this return before the tool wrapper runs.
+            page = acknowledge_tool_output(redact_wait_result(result))
             if ctx.tool_call_id is not None:
-                ctx.deps._tool_executions.returns[ctx.tool_call_id] = result
-            observation = cast(ProcessObservationSuccess, result)
-            return cast(
-                ProcessObservationResult,
-                await disclose_text_paths(
-                    ctx.deps,
-                    result,
-                    text_paths=(("stdout", "text"), ("stderr", "text")),
-                    content_complete=observation["stdout"]["content_complete"]
-                    and observation["stderr"]["content_complete"],
-                    noun="process observation",
-                    limit=DEFAULT_TOOL_OUTPUT_CHARS,
-                    preserve_tail=True,
-                ),
-            )
+                ctx.deps._tool_executions.returns[ctx.tool_call_id] = page
+            return cast(ProcessObservationResult, page)
         except EnvironmentError as exc:
             return cast(ProcessObservationResult, _environment_error_result(exc))
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections.abc import Iterator
 from dataclasses import is_dataclass
 from functools import lru_cache
 from typing import Any
@@ -14,6 +15,7 @@ from pydantic import BaseModel, JsonValue, TypeAdapter
 _ANY_ADAPTER = TypeAdapter(Any)
 _JSON_ADAPTER = TypeAdapter(JsonValue)
 
+_BEARER_REPLACEMENT = "Bearer [REDACTED]"
 _BEARER_VALUE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
 _SENSITIVE_KEY_SEGMENTS = frozenset(
     {
@@ -87,8 +89,40 @@ def _project_runtime_value(value: Any) -> Any:
 
 
 def redact_bearer(value: str) -> str:
-    """Remove bearer credential material from one text value."""
-    return _BEARER_VALUE.sub("Bearer [REDACTED]", value)
+    """Remove Bearer credentials from one text value."""
+    return _BEARER_VALUE.sub(_BEARER_REPLACEMENT, value)
+
+
+def redact_bearer_lines(value: str) -> tuple[str, set[int]]:
+    """Preserve source line layout and report line offsets inside redacted spans."""
+    protected_offsets: set[int] = set()
+    line_offset = previous_end = 0
+
+    def replacement(match: re.Match[str]) -> str:
+        nonlocal line_offset, previous_end
+        line_offset += value.count("\n", previous_end, match.start())
+        line_feeds = match[0].count("\n")
+        protected_offsets.update(range(line_offset + 1, line_offset + line_feeds + 1))
+        line_offset += line_feeds
+        previous_end = match.end()
+        if line_feeds:
+            return "Bearer" + "\n" * line_feeds + "[REDACTED]"
+        return _BEARER_REPLACEMENT
+
+    return _BEARER_VALUE.sub(replacement, value), protected_offsets
+
+
+def bearer_byte_spans(value: bytes) -> Iterator[tuple[int, int]]:
+    """Locate the same Bearer matches in a stream's original byte coordinates."""
+    # Preserve invalid bytes for offsets; each is a non-word, non-space
+    # character in the matcher, as it would be with replacement decoding.
+    text = value.decode("utf-8", errors="surrogateescape")
+    chars = offset = 0
+    for match in _BEARER_VALUE.finditer(text):
+        offset += len(text[chars : match.start()].encode("utf-8", errors="surrogateescape"))
+        end = offset + len(match[0].encode("utf-8", errors="surrogateescape"))
+        yield offset, end
+        chars, offset = match.end(), end
 
 
 def is_sensitive_key(key: str, *, value: JsonValue = None) -> bool:

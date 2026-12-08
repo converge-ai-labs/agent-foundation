@@ -107,24 +107,15 @@ class DeferredToolResume:
         incorporates it. A later response (including compacted history) has already
         passed this batch; it must not receive the original results again.
         """
-        response_index = next(
-            (index for index in range(len(messages) - 1, -1, -1) if isinstance(messages[index], ModelResponse)),
-            None,
-        )
-        if response_index is None:
+        tail = _deferred_history_tail(messages)
+        if tail is None:
             raise RunError("Deferred input has no response history.", code="deferred_request_missing")
-        response = messages[response_index]
-        assert isinstance(response, ModelResponse)
-        ids = {call.tool_call_id for call in response.tool_calls}
-        completed = {
-            part.tool_call_id
-            for message in messages[response_index + 1 :]
-            if isinstance(message, ModelRequest)
-            for part in message.parts
-            if isinstance(part, ToolReturnPart | RetryPromptPart)
-        }
-        calls = [call for call in self.requests.calls if call.model_call.tool_call_id in ids - completed]
-        approvals = [call for call in self.requests.approvals if call.model_call.tool_call_id in ids - completed]
+        history_calls, completed, _ = tail
+        return self._remaining(history_calls.keys() - completed)
+
+    def _remaining(self, unanswered: set[str]) -> DeferredToolResume | None:
+        calls = [call for call in self.requests.calls if call.model_call.tool_call_id in unanswered]
+        approvals = [call for call in self.requests.approvals if call.model_call.tool_call_id in unanswered]
         if not calls and not approvals:
             return None
         pending = {call.target_call.tool_call_id for call in (*calls, *approvals)}
@@ -206,7 +197,7 @@ class DeferredInputState:
                 }
                 if approval:
                     metadata[target_id].pop("a13n.harness.deferred-function-id", None)
-                result.append(deepcopy(item))
+                result.append(item)
             return result
 
         result = DeferredToolRequests(
@@ -214,6 +205,23 @@ class DeferredInputState:
         )
         validate_deferred_requests(result)
         return deepcopy(result)
+
+
+def _deferred_history_tail(
+    messages: Sequence[ModelMessage],
+) -> tuple[dict[str, ToolCallPart], set[str], bool] | None:
+    """Collect correlation evidence once, stopping at the last model response."""
+    completed: set[str] = set()
+    for message in reversed(messages):
+        if isinstance(message, ModelResponse):
+            response_calls = message.tool_calls
+            calls = {part.tool_call_id: part for part in response_calls}
+            return calls, completed, len(calls) != len(response_calls)
+        if isinstance(message, ModelRequest):
+            completed.update(
+                part.tool_call_id for part in message.parts if isinstance(part, ToolReturnPart | RetryPromptPart)
+            )
+    return None
 
 
 def preflight_deferred_resume(
@@ -227,12 +235,17 @@ def preflight_deferred_resume(
     if previous_state is None:
         raise RunError("Deferred resume requires previous_state.", code="deferred_state_required")
 
+    tail = _deferred_history_tail(previous_state.message_history)
     if resume.recovery:
-        remaining = resume.remaining(previous_state.message_history)
+        if tail is None:
+            raise RunError("Deferred input has no response history.", code="deferred_request_missing")
+        history_calls, completed, _ = tail
+        remaining = resume._remaining(history_calls.keys() - completed)
         if remaining is None:
             return None
-        resume = remaining
-    detached = DeferredToolResume(resume.requests, resume.results, recovery=resume.recovery)
+        detached = remaining
+    else:
+        detached = DeferredToolResume(resume.requests, resume.results)
     call_ids, approval_ids = validate_deferred_requests(detached.requests)
 
     if set(detached.results.calls) != call_ids or set(detached.results.approvals) != approval_ids:
@@ -287,26 +300,14 @@ def preflight_deferred_resume(
         item.model_call.tool_call_id: item.model_call
         for item in (*detached.requests.calls, *detached.requests.approvals)
     }
-    completed: set[str] = set()
-    last_response: ModelResponse | None = None
-    for message in previous_state.message_history:
-        if isinstance(message, ModelResponse):
-            last_response = message
-            completed.clear()
-        elif isinstance(message, ModelRequest):
-            for part in message.parts:
-                if isinstance(part, ToolReturnPart | RetryPromptPart):
-                    completed.add(part.tool_call_id)
-    if last_response is None:
+    if tail is None:
         raise RunError(
             "Prior message history has no response containing the pending calls.",
             code="deferred_request_missing",
         )
-    response_calls = [part for part in last_response.parts if isinstance(part, ToolCallPart)]
-    response_ids = [part.tool_call_id for part in response_calls]
-    if len(set(response_ids)) != len(response_ids):
+    history_calls, completed, duplicate_ids = tail
+    if duplicate_ids:
         raise RunError("Prior message history has duplicate call IDs.", code="deferred_request_duplicate")
-    history_calls = {part.tool_call_id: part for part in response_calls}
 
     for call_id, request in pending.items():
         history = history_calls.get(call_id)

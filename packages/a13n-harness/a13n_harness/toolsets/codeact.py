@@ -424,7 +424,8 @@ class CodeActToolset(WrapperToolset[AgentContext]):
         ] = None,
     ) -> Any:
         try:
-            bounded_json_size(inputs or {}, self.config.max_output_bytes)
+            inputs = inputs or {}
+            input_size = bounded_json_size(inputs, self.config.max_output_bytes)
             program = await load_program_source(ctx, path, max_source_bytes=self.config.max_source_bytes)
         except ProgramValidationError as exc:
             error: dict[str, Any] = {"type": type(exc).__name__, "message": str(exc), "boundary": "source"}
@@ -445,7 +446,8 @@ class CodeActToolset(WrapperToolset[AgentContext]):
             source_digest=program.source_sha256,
             source_path=program.path,
             restart=False,
-            inputs=program_inputs(inputs),
+            inputs=inputs,
+            input_size=input_size,
         )
 
     async def _execute(
@@ -456,7 +458,8 @@ class CodeActToolset(WrapperToolset[AgentContext]):
         source_digest: str,
         source_path: str | None,
         restart: bool,
-        inputs: dict[str, Any] | None = None,
+        inputs: dict[str, JsonValue] | None = None,
+        input_size: int = 0,
     ) -> Any:
         manager = ctx.tool_manager
         if manager is None or manager.tools is None:
@@ -636,7 +639,7 @@ class CodeActToolset(WrapperToolset[AgentContext]):
                 raise RuntimeError(f"Tool {canonical_name!r} was denied: {denial.message}")
             raise AssertionError("CodeAct nested dispatch produced no result")
 
-        boundary = "inputs" if inputs is not None else "sandbox"
+        boundary = "inputs" if source_path is not None else "sandbox"
 
         async def finish(execution: CodeActExecution) -> ToolReturn:
             nonlocal boundary
@@ -659,8 +662,7 @@ class CodeActToolset(WrapperToolset[AgentContext]):
         sequential_names = {name for name, definition in catalog.definitions.items() if definition.sequential}
         global_sequential = manager.get_parallel_execution_mode() == "sequential"
         try:
-            if inputs is not None:
-                input_size = bounded_json_size(inputs, self.config.max_output_bytes)
+            if source_path is not None:
                 await budget.add_bytes(input_size, label="program inputs")
             boundary = "sandbox"
             async with asyncio.timeout(self.config.timeout_seconds):
@@ -682,7 +684,7 @@ class CodeActToolset(WrapperToolset[AgentContext]):
                     execution = await self.state.execute_program(
                         code,
                         script_name=source_path,
-                        inputs=inputs or {},
+                        inputs=program_inputs(inputs if inputs is not None else {}),
                         dispatch=dispatch,
                         admit=admit,
                         prepare_args=prepare_args,

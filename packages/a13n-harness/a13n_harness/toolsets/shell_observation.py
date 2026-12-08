@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import codecs
+from bisect import bisect_left
 from typing import cast
 
 from pydantic import BaseModel, ConfigDict, JsonValue
 
+from a13n_harness._json import bearer_byte_spans, redact_json
 from a13n_harness.environment.commands import ProcessStatus, ProcessStreamRead
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.retention import EnvironmentOutputCapture, EnvironmentOutputSegment
 
-from .output import tool_output_size
+from .output import DEFAULT_TOOL_OUTPUT_CHARS, tool_output_size
 from .shell_control import ShellControl, ShellTarget
 from .shell_results import OutputPageProjection, ProcessObservationSuccess, ProcessStatusProjection
 
@@ -141,38 +143,119 @@ def _process_observation(
     stdout_offset: int,
     stderr_offset: int,
     bound_output: bool = True,
+    redact_output: bool = True,
 ) -> ProcessObservationSuccess:
     stdout_full = b"".join(chunk.data for chunk in stdout.chunks)
     stderr_full = b"".join(chunk.data for chunk in stderr.chunks)
-    budget = len(stdout_full) + len(stderr_full)
+    result: ProcessObservationSuccess = {
+        "ok": True,
+        "process_id": process_id,
+        "status": _project_status(status),
+        "stdin_open": stdin_open,
+        "stdout": _project_stream(
+            stdout, requested_offset=stdout_offset, data=stdout_full, full_page_bytes=len(stdout_full)
+        ),
+        "stderr": _project_stream(
+            stderr, requested_offset=stderr_offset, data=stderr_full, full_page_bytes=len(stderr_full)
+        ),
+    }
+    if not bound_output:
+        return result
+    return _fit_observation(result, stdout_full, stderr_full, redact_output=redact_output)
+
+
+def redact_wait_result(value: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    """Accept a bounded wait page, including one from a pre-upgrade Shell owner."""
+    result = cast(ProcessObservationSuccess, value)
+    safe = _redacted_observation(result)
+    if safe == result and tool_output_size(value) <= DEFAULT_TOOL_OUTPUT_CHARS:
+        return value
+    # An older owner may have cut a recognized credential at its raw page end.
+    raw: list[bytes] = []
+    censored_tail = False
+    for page in (result["stdout"], result["stderr"]):
+        text = page["text"]
+        data = text.encode("utf-8")
+        if page["next_offset"] < page["available_end"]:
+            last_span = None
+            for span in bearer_byte_spans(data):
+                last_span = span
+            if last_span is not None and last_span[1] == len(data):
+                data = data[: last_span[0]]
+                censored_tail = True
+        raw.append(data)
+    if not censored_tail and tool_output_size(cast(dict[str, JsonValue], safe)) <= DEFAULT_TOOL_OUTPUT_CHARS:
+        return cast(dict[str, JsonValue], safe)
+
+    # Legacy projections carry decoded text rather than raw bytes. Reconstruct
+    # offsets only when both original lengths and UTF-8 round trips are exact.
+    for page in (result["stdout"], result["stderr"]):
+        text = page["text"]
+        if "\ufffd" in text or len(text.encode("utf-8")) != page["next_offset"] - page["start_offset"]:
+            raise _legacy_output_unavailable()
+    fitted = _fit_observation(result, raw[0], raw[1], redact_output=True)
+    if censored_tail and all(
+        fitted[name]["next_offset"] == fitted[name]["start_offset"] for name in ("stdout", "stderr")
+    ):
+        raise _legacy_output_unavailable()
+    return cast(dict[str, JsonValue], fitted)
+
+
+def _legacy_output_unavailable() -> EnvironmentError:
+    return EnvironmentError(
+        "The Shell owner's output page cannot be safely bounded. Inspect the retained command result after settlement.",
+        code="environment_unavailable",
+    )
+
+
+def _fit_observation(
+    result: ProcessObservationSuccess, stdout: bytes, stderr: bytes, *, redact_output: bool
+) -> ProcessObservationSuccess:
+    budget = len(stdout) + len(stderr)
+    stdout_spans = list(bearer_byte_spans(stdout)) if redact_output else []
+    stderr_spans = list(bearer_byte_spans(stderr)) if redact_output else []
     while True:
-        stdout_data, stderr_data = _fit_stream_prefixes(stdout_full, stderr_full, budget)
-        result: ProcessObservationSuccess = {
-            "ok": True,
-            "process_id": process_id,
-            "status": _project_status(status),
-            "stdin_open": stdin_open,
-            "stdout": _project_stream(
-                stdout,
-                requested_offset=stdout_offset,
-                data=stdout_data,
-                full_page_bytes=len(stdout_full),
-            ),
-            "stderr": _project_stream(
-                stderr,
-                requested_offset=stderr_offset,
-                data=stderr_data,
-                full_page_bytes=len(stderr_full),
-            ),
+        stdout_data, stderr_data = _fit_stream_prefixes(stdout, stderr, budget)
+        candidate: ProcessObservationSuccess = {
+            **result,
+            "stdout": _prefix_page(result["stdout"], _extend_to_bearer_end(stdout, stdout_data, stdout_spans)),
+            "stderr": _prefix_page(result["stderr"], _extend_to_bearer_end(stderr, stderr_data, stderr_spans)),
         }
-        if not bound_output or tool_output_size(cast(dict[str, JsonValue], result)) <= _MAX_PROJECTED_OUTPUT_CHARS:
-            return result
+        if redact_output:
+            candidate = _redacted_observation(candidate)
+        if tool_output_size(cast(dict[str, JsonValue], candidate)) <= _MAX_PROJECTED_OUTPUT_CHARS:
+            return candidate
         if budget == 0:
             raise EnvironmentError(
                 "The process result metadata exceeds Harness output bounds.",
                 code="environment_provider_failure",
             )
         budget = max(0, int(budget * 0.75) - 1)
+
+
+def _prefix_page(page: OutputPageProjection, data: bytes) -> OutputPageProjection:
+    next_offset = page["start_offset"] + len(data)
+    if next_offset == page["next_offset"]:
+        return page
+    return {
+        **page,
+        "next_offset": next_offset,
+        "content_complete": False,
+        "text": data.decode("utf-8", errors="replace"),
+    }
+
+
+def _redacted_observation(result: ProcessObservationSuccess) -> ProcessObservationSuccess:
+    return cast(ProcessObservationSuccess, redact_json(cast(JsonValue, result)))
+
+
+def _extend_to_bearer_end(data: bytes, prefix: bytes, spans: list[tuple[int, int]]) -> bytes:
+    """Treat matched credentials as indivisible, even when redaction shrinks them."""
+    cut = len(prefix)
+    index = bisect_left(spans, (cut, 0)) - 1
+    if index >= 0 and cut < spans[index][1]:
+        return data[: spans[index][1]]
+    return prefix
 
 
 def _fit_stream_prefixes(stdout: bytes, stderr: bytes, max_bytes: int) -> tuple[bytes, bytes]:

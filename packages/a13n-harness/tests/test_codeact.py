@@ -639,6 +639,43 @@ async def test_inline_delegation_gives_root_and_child_independent_codeact_runtim
     assert calls == [("parent", 2), ("child", 3)]
 
 
+async def test_run_program_budget_counts_user_inputs_without_private_binding(tmp_path: Path) -> None:
+    from a13n_harness.codeact.values import bounded_json_size
+
+    (tmp_path / "job.codeact.py").write_text(
+        "async def main(inputs):\n    return len(inputs['payload'])\n", encoding="utf-8"
+    )
+    inputs = {"payload": "x" * (4096 - len('{"payload":""}'))}
+    assert bounded_json_size(inputs, 4096) == 4096
+
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+        returned = _tool_returns(messages, "run_program")
+        if not returned:
+            yield {
+                0: DeltaToolCall(
+                    name="run_program",
+                    json_args=json.dumps({"path": "/workspace/job.codeact.py", "inputs": inputs}),
+                    tool_call_id="boundary-program",
+                )
+            }
+        else:
+            assert returned[-1].outcome == "success"
+            assert returned[-1].content == len(inputs["payload"])
+            yield "done"
+
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        model=FunctionModel(stream_function=model),
+        # Four output bytes fit in the cumulative budget; the private wrapper would not.
+        capabilities=(CodeActCapability(CodeActConfig(max_output_bytes=4100)),),
+    )
+    result = await executable.run(
+        "run a program", bindings=RunBindings.embedded(environment=_local_environment(tmp_path))
+    )
+    assert result.output_or_raise() == "done"
+
+
 async def test_run_program_unreadable_source_returns_tool_failure_and_continues() -> None:
     requests = 0
 

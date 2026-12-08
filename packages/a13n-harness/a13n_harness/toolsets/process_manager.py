@@ -1086,6 +1086,7 @@ def _process_observation(
     stdout_offset: int,
     stderr_offset: int,
     bound_output: bool = True,
+    redact_output: bool = True,
 ) -> ProcessObservationSuccess:
     info, output = observation
     return _project_observation(
@@ -1097,6 +1098,7 @@ def _process_observation(
         stdout_offset=stdout_offset,
         stderr_offset=stderr_offset,
         bound_output=bound_output,
+        redact_output=redact_output,
     )
 
 
@@ -1112,6 +1114,7 @@ def _shell_exec_result(
         stdout_offset=0,
         stderr_offset=0,
         bound_output=bound_output,
+        redact_output=False,
     )
     result: ShellExecSuccess = {
         "ok": True,

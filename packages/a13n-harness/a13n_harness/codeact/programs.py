@@ -117,6 +117,6 @@ def validate_program_source(source: str) -> None:
             raise ProgramValidationError("Program uses a reserved CodeAct runtime name")
 
 
-def program_inputs(value: dict[str, Any] | None) -> dict[str, Any]:
+def program_inputs(value: dict[str, Any]) -> dict[str, Any]:
     """Build Monty's eager input binding without interpolating user data into source."""
-    return {_INPUT_NAME: value or {}}
+    return {_INPUT_NAME: value}

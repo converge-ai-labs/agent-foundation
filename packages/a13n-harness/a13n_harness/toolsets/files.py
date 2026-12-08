@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from pydantic_ai import RunContext, ToolReturn
 from pydantic_ai.toolsets import FunctionToolset
 
-from a13n_harness._json import redact_json
+from a13n_harness._json import redact_bearer_lines, redact_json
 from a13n_harness.context import AgentContext, ToolMetadataKey
 from a13n_harness.environment._mount_path import normalize_operation_path, operation_path_parent
 from a13n_harness.environment._resources import EnvironmentResources
@@ -77,7 +77,6 @@ from .output import (
     create_tool_output_disclosure,
     disclose_mapping_field,
     disclose_sequence_field,
-    disclose_text_fields,
     fit_text_fields_to_limit,
     tool_output_size,
 )
@@ -118,7 +117,6 @@ class FileViewRule:
     max_line_length: int | None = None
     page_bytes: int | None = None
     semantic_output_chars: int | None = None
-    preserve_complete_lines: bool = False
 
     def __post_init__(self) -> None:
         roots = tuple(self.roots)
@@ -145,7 +143,6 @@ class _FileViewProfile:
     max_line_length: int
     page_bytes: int
     semantic_output_chars: int
-    preserve_complete_lines: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -513,23 +510,9 @@ class FileToolset:
         effective_max_line_length = max(max_line_length, profile.max_line_length)
 
         async def disclose(value: Mapping[str, JsonValue]) -> Mapping[str, JsonValue]:
-            if (
-                profile.preserve_complete_lines
-                or bool(value.get("has_more"))
-                or bool(value.get("truncated_lines"))
-                or tool_output_size(value) > profile.semantic_output_chars
-            ):
-                return await _disclose_line_preserving_file_page(
-                    ctx.deps,
-                    value,
-                    limit=profile.semantic_output_chars,
-                )
-            return await disclose_text_fields(
+            return await _disclose_line_preserving_file_page(
                 ctx.deps,
                 value,
-                text_fields=("content",),
-                content_complete=not bool(value.get("has_more")),
-                noun="file page",
                 limit=profile.semantic_output_chars,
             )
 
@@ -1236,7 +1219,6 @@ def _file_view_profile(context: AgentContext, file_path: str) -> _FileViewProfil
     max_line_length = 0
     page_bytes = _MAX_MODEL_TEXT_PAGE_BYTES
     semantic_output_chars = DEFAULT_TOOL_OUTPUT_CHARS
-    preserve_complete_lines = False
     if not isinstance(context, AgentContext):
         return _FileViewProfile(
             preserve_on_cold_start=False,
@@ -1244,7 +1226,6 @@ def _file_view_profile(context: AgentContext, file_path: str) -> _FileViewProfil
             max_line_length=max_line_length,
             page_bytes=page_bytes,
             semantic_output_chars=semantic_output_chars,
-            preserve_complete_lines=preserve_complete_lines,
         )
     try:
         candidate = context.environment.resolve_path(file_path)
@@ -1255,7 +1236,6 @@ def _file_view_profile(context: AgentContext, file_path: str) -> _FileViewProfil
             max_line_length=max_line_length,
             page_bytes=page_bytes,
             semantic_output_chars=semantic_output_chars,
-            preserve_complete_lines=preserve_complete_lines,
         )
 
     is_skill_file = any(_is_within_environment_root(candidate, skill.directory) for skill in context.skill_paths.values)
@@ -1265,7 +1245,6 @@ def _file_view_profile(context: AgentContext, file_path: str) -> _FileViewProfil
         max_line_length = _SKILL_MARKDOWN_MAX_LINE_LENGTH
         page_bytes = _MAX_MODEL_TEXT_RULE_PAGE_BYTES
         semantic_output_chars = FINAL_TOOL_OUTPUT_HARD_CHARS
-        preserve_complete_lines = True
 
     for rule in context.tool_metadata.values(FILE_VIEW_RULES):
         if suffix not in rule.suffixes or not any(_is_within_environment_root(candidate, root) for root in rule.roots):
@@ -1281,7 +1260,6 @@ def _file_view_profile(context: AgentContext, file_path: str) -> _FileViewProfil
                 semantic_output_chars,
                 min(rule.semantic_output_chars, FINAL_TOOL_OUTPUT_HARD_CHARS),
             )
-        preserve_complete_lines = preserve_complete_lines or rule.preserve_complete_lines
 
     return _FileViewProfile(
         preserve_on_cold_start=is_skill_file,
@@ -1289,7 +1267,6 @@ def _file_view_profile(context: AgentContext, file_path: str) -> _FileViewProfil
         max_line_length=max_line_length,
         page_bytes=page_bytes,
         semantic_output_chars=semantic_output_chars,
-        preserve_complete_lines=preserve_complete_lines,
     )
 
 
@@ -1307,9 +1284,12 @@ async def _disclose_line_preserving_file_page(
     *,
     limit: int,
 ) -> Mapping[str, JsonValue]:
-    safe_value = redact_json(cast(JsonValue, dict(value)))
-    assert isinstance(safe_value, dict)
-    result = safe_value
+    content = value["content"]
+    assert isinstance(content, str)
+    result = redact_json({**value, "content": ""})
+    assert isinstance(result, dict)
+    content, protected_offsets = redact_bearer_lines(content)
+    result["content"] = content
     continuation_hint = "Call view again with next_line_offset as line_offset to continue reading this file."
     shortened = bool(result.get("truncated_lines"))
     if shortened:
@@ -1323,18 +1303,8 @@ async def _disclose_line_preserving_file_page(
     result_fits = tool_output_size(result) <= limit
     if result_fits and not bool(result.get("has_more")):
         return acknowledge_tool_output(result)
-    content = result.get("content")
-    line_offset = result.get("line_offset")
-    lines_read = result.get("lines_read")
-    if not isinstance(content, str) or not isinstance(line_offset, int) or not isinstance(lines_read, int):
-        return await disclose_text_fields(
-            context,
-            result,
-            text_fields=("content",),
-            content_complete=not bool(result.get("has_more")) and not shortened,
-            noun="file page",
-            limit=limit,
-        )
+    line_offset, lines_read = result["line_offset"], result["lines_read"]
+    assert isinstance(line_offset, int) and isinstance(lines_read, int)
 
     if result_fits:
         result["next_line_offset"] = line_offset + lines_read
@@ -1348,16 +1318,8 @@ async def _disclose_line_preserving_file_page(
         if tool_output_size(result) <= limit:
             return acknowledge_tool_output(result)
 
-    lines = _lf_lines(content)
-    if len(lines) != lines_read:
-        return await disclose_text_fields(
-            context,
-            result,
-            text_fields=("content",),
-            content_complete=not bool(result.get("has_more")) and not shortened,
-            noun="file page",
-            limit=limit,
-        )
+    lines = _lf_lines(content) or ([""] if lines_read == 1 else [])
+    assert len(lines) == lines_read
 
     disclosure = continuation_disclosure(
         result,
@@ -1372,33 +1334,29 @@ async def _disclose_line_preserving_file_page(
         "truncated_lines": [],
         "disclosure": cast(JsonValue, disclosure),
     }
+    provider_shortened = cast(list[int], result["truncated_lines"])
     shown = 0
-    selected_content = ""
-    for line in lines:
-        candidate_content = f"{selected_content}{line}"
-        preview["content"] = candidate_content
-        preview["lines_read"] = shown + 1
-        preview["next_line_offset"] = line_offset + shown + 1
-        preview["truncated_lines"] = cast(
-            JsonValue,
-            [
-                item
-                for item in cast(list[JsonValue], result.get("truncated_lines", []))
-                if isinstance(item, int) and line_offset < item <= line_offset + shown + 1
-            ],
+    selected_content = candidate_content = ""
+    for count, line in enumerate(lines, start=1):
+        candidate_content += line
+        if count in protected_offsets:
+            continue
+        preview.update(
+            content=candidate_content,
+            lines_read=count,
+            next_line_offset=line_offset + count,
+            truncated_lines=[number for number in provider_shortened if line_offset < number <= line_offset + count],
         )
         if tool_output_size(preview) > limit:
-            preview["content"] = selected_content
-            preview["lines_read"] = shown
-            preview["next_line_offset"] = line_offset + shown
             break
         selected_content = candidate_content
-        shown += 1
+        shown = count
 
-    if shown == 0:
-        # A single source line exceeds the semantic budget. Spill the fuller
-        # page, but advance only past the one line actually shown, not all
-        # provider rows. Do not insert synthetic lines into source content.
+    if shown == 0 and lines:
+        # Spill an oversized source line or indivisible group of redacted lines.
+        # The continuation cursor must never start inside a matched credential.
+        group_size = next(count for count in range(1, len(lines) + 1) if count not in protected_offsets)
+        group = "".join(lines[:group_size])
         disclosure = await create_tool_output_disclosure(
             context,
             result,
@@ -1406,30 +1364,38 @@ async def _disclose_line_preserving_file_page(
             noun="file page",
         )
         disclosure["hint"] += (
-            " Only a prefix of the source line in truncated_lines is shown because of the model output limit."
+            " Only prefixes of source lines in truncated_lines are shown because of the model output limit."
             " has_more describes later lines; use next_line_offset to continue those lines."
         )
         preview.update(
-            content=lines[0],
-            lines_read=1,
-            has_more=bool(result.get("has_more")) or lines_read > 1,
-            truncated_lines=[line_offset + 1],
+            content=group,
+            lines_read=group_size,
+            has_more=bool(result.get("has_more")) or lines_read > group_size,
+            truncated_lines=list(range(line_offset + 1, line_offset + group_size + 1)),
             disclosure=cast(JsonValue, disclosure),
         )
         if preview["has_more"]:
-            preview["next_line_offset"] = line_offset + 1
+            preview["next_line_offset"] = line_offset + group_size
         else:
             preview.pop("next_line_offset", None)
-        return acknowledge_tool_output(
-            fit_text_fields_to_limit(preview, text_fields=("content",), limit=limit, suffix="")
-        )
-    preview["truncated_lines"] = cast(
-        JsonValue,
-        [
-            item
-            for item in cast(list[JsonValue], result.get("truncated_lines", []))
-            if isinstance(item, int) and line_offset < item <= line_offset + shown
-        ],
+        # Reserve room for source line breaks omitted by the prefix fit.
+        line_feeds = group.count("\n") if group_size > 1 else 0
+        preview = fit_text_fields_to_limit(preview, text_fields=("content",), limit=limit - 2 * line_feeds, suffix="")
+        prefix = cast(str, preview["content"])
+        prefix_line_feeds = prefix.count("\n")
+        complete_lines = group_size if prefix == group else prefix_line_feeds
+        preview["content"] = prefix + "\n" * max(0, line_feeds - prefix_line_feeds)
+        preview["truncated_lines"] = [
+            number
+            for index, number in enumerate(range(line_offset + 1, line_offset + group_size + 1))
+            if number in provider_shortened or index >= complete_lines
+        ]
+        return acknowledge_tool_output(preview)
+    preview.update(
+        content=selected_content,
+        lines_read=shown,
+        next_line_offset=line_offset + shown,
+        truncated_lines=[number for number in provider_shortened if line_offset < number <= line_offset + shown],
     )
     return acknowledge_tool_output(preview)
 
