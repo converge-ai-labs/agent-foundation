@@ -90,6 +90,8 @@ impl Daemon {
         required_methods: &[String],
         vm: Option<eip::VmIsolation>,
     ) -> Result<eip::SessionOpenResult, EIPError> {
+        #[cfg(not(target_os = "linux"))]
+        let _ = policy;
         #[cfg(target_os = "linux")]
         let policy = policy
             .map(crate::egress::policy::Policy::from_request)
@@ -171,12 +173,25 @@ impl Daemon {
                 ))
             }
         } else {
-            Runtime::start(worker, policy, hide, reservation).await
+            Runtime::start(
+                worker,
+                policy,
+                hide,
+                self.config.runtime.clone(),
+                reservation,
+            )
+            .await
         };
         #[cfg(target_os = "macos")]
-        let runtime = Runtime::start(worker, reservation).await;
+        let runtime = Runtime::start(worker, self.config.runtime.as_ref(), reservation).await;
         #[cfg(windows)]
-        let runtime = Runtime::start(worker, &self.config.bootstrap_files, reservation).await;
+        let runtime = Runtime::start(
+            worker,
+            &self.config.bootstrap_files,
+            self.config.runtime.as_ref(),
+            reservation,
+        )
+        .await;
         let runtime = runtime.map_err(|error| {
             eprintln!(
                 "{}",
@@ -235,24 +250,29 @@ impl Daemon {
         session.remote = Some(runtime);
         let descriptor = session.descriptor.clone();
         let session = Arc::new(session);
-        let inserted = {
+        let admission = {
             let mut sessions = self.sessions();
             if carrier.closed.load(Ordering::Acquire)
                 || self.draining.load(Ordering::Acquire)
                 || sessions.len() >= self.config.limits.max_sessions
             {
-                false
+                Err(protocol_error(
+                    ErrorType::Busy,
+                    "Session admission changed while opening",
+                ))
+            } else if !session.session.publish_worker() {
+                Err(protocol_error(
+                    ErrorType::Timeout,
+                    "Session maximum lifetime expired during startup",
+                ))
             } else {
                 sessions.insert(id, session.clone());
-                true
+                Ok(())
             }
         };
-        if !inserted {
+        if let Err(error) = admission {
             session.close(Duration::from_secs(10)).await;
-            return Err(protocol_error(
-                ErrorType::Busy,
-                "Session admission changed while opening",
-            ));
+            return Err(error);
         }
         Ok(eip::SessionOpenResult { descriptor })
     }
@@ -267,6 +287,14 @@ pub(super) fn policy_error(error: crate::egress::policy::PolicyError) -> EIPErro
         }
         PolicyError::Closed => protocol_error(ErrorType::NotInitialized, "egress broker is closed"),
         _ => protocol_error(ErrorType::InvalidParams, "invalid egress policy"),
+    }
+}
+
+impl SessionAdmission {
+    pub(super) fn publish_worker(&self) -> bool {
+        let mut state = self.state();
+        state.last_activity = Instant::now();
+        !state.expired()
     }
 }
 

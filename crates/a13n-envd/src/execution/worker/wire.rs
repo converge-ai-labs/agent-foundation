@@ -10,6 +10,10 @@ pub(super) enum Command {
         payload: Value,
         environment: std::collections::BTreeMap<String, String>,
     },
+    ResetTransfer {
+        ticket: u64,
+        handle: String,
+    },
     Resources {
         ticket: u64,
     },

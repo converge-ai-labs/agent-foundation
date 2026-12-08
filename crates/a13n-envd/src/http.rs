@@ -364,27 +364,23 @@ async fn transfer(request: Request<Incoming>, state: Arc<HttpState>) -> HttpResp
         if read_body_bounded(request.into_body(), 0).await.is_err() {
             return empty_response(StatusCode::BAD_REQUEST);
         }
-        let reset = state
-            .daemon
-            .handle_data_frame(
-                &state.carrier,
-                DataFrame {
-                    session_id: session.selector.clone(),
-                    kind: DataFrameKind::Reset,
-                    handle,
-                    offset: 0,
-                    payload: Vec::new(),
-                    reset_status: Some(DataResetStatus::Cancelled),
-                },
-            )
-            .await;
-        return empty_response(if reset.is_ok() {
-            StatusCode::NO_CONTENT
-        } else {
-            StatusCode::CONFLICT
+        // The owner keeps its admission slot until native cleanup settles even
+        // if the HTTP request times out or the caller disconnects.
+        let cleanup = tokio::spawn(async move {
+            let _permit = permit;
+            state
+                .daemon
+                .delete_transfer(&state.carrier, session.selector.clone(), handle)
+                .await
+        });
+        return empty_response(match timeout(TRANSFER_WAIT_TIMEOUT, cleanup).await {
+            Ok(Ok(Ok(()))) => StatusCode::NO_CONTENT,
+            Ok(Ok(Err(_))) => StatusCode::CONFLICT,
+            Ok(Err(_)) => StatusCode::INTERNAL_SERVER_ERROR,
+            Err(_) => StatusCode::GATEWAY_TIMEOUT,
         });
     }
-    let (tx, rx) = mpsc::channel(16);
+    let (tx, rx) = mpsc::channel(crate::transfer::TRANSFER_ROUTE_FRAMES);
     {
         let mut routes = session.routes.lock().await;
         let key = session.key(&handle);

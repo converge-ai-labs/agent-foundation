@@ -590,6 +590,29 @@ impl Daemon {
         carrier: &Carrier,
         frame: eip::DataFrame,
     ) -> Result<(), TransferError> {
+        self.route_data_frame(carrier, frame, false).await
+    }
+
+    pub(crate) async fn delete_transfer(
+        &self,
+        carrier: &Carrier,
+        session_id: String,
+        handle: String,
+    ) -> Result<(), TransferError> {
+        self.route_data_frame(
+            carrier,
+            eip::DataFrame::cancel_transfer(session_id, handle),
+            true,
+        )
+        .await
+    }
+
+    async fn route_data_frame(
+        &self,
+        carrier: &Carrier,
+        frame: eip::DataFrame,
+        confirm_reset: bool,
+    ) -> Result<(), TransferError> {
         let session = self
             .lookup(&frame.session_id)
             .map_err(|_| TransferError::Protocol)?;
@@ -601,6 +624,12 @@ impl Daemon {
             .ok_or(TransferError::Protocol)?;
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         if let Some(remote) = &session.remote {
+            if confirm_reset {
+                return match remote.client.reset_transfer(frame.handle).await {
+                    Ok(true) => Ok(()),
+                    _ => Err(TransferError::Protocol),
+                };
+            }
             return remote
                 .client
                 .data(frame)
@@ -5021,6 +5050,26 @@ mod tests {
         }
         let reply = fixture.call("session.keepalive", json!({})).await;
         assert_eq!(reply["error"]["data"]["error_type"], "not_initialized");
+    }
+
+    #[tokio::test]
+    async fn worker_publication_starts_idle_time_but_preserves_hard_deadline() {
+        let fixture = Fixture::new(&Config::for_test("env-test"), 7);
+        initialize(&fixture).await;
+        let age = Duration::from_secs(30);
+        {
+            let mut state = fixture.session.state();
+            state.created_at -= age;
+            state.last_activity -= age;
+            state.idle_timeout = age;
+            state.max_lifetime = Some(age * 2);
+            assert!(state.expired());
+        }
+        let creation = fixture.session.state().created_at;
+        assert!(fixture.session.publish_worker());
+        assert_eq!(fixture.session.state().created_at, creation);
+        fixture.session.state().max_lifetime = Some(age);
+        assert!(!fixture.session.publish_worker());
     }
 
     #[tokio::test]

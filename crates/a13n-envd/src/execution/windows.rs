@@ -310,7 +310,11 @@ impl Worker {
         tokio::time::timeout(grace, self.child.wait())
             .await
             .map_err(io::Error::other)??;
-        self.state.take();
+        if let Some(state) = self.state.take()
+            && !super::runtime::remove_state(state).await
+        {
+            return Err(io::Error::other("worker state cleanup incomplete"));
+        }
         Ok(())
     }
 }
@@ -318,7 +322,7 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         if let Some(state) = self.state.take() {
-            std::mem::forget(state);
+            state.retain();
         }
     }
 }
@@ -340,26 +344,27 @@ pub(crate) async fn spawn(
         sources: sources.to_vec(),
         protected: protected.to_vec(),
         egress,
-        state: state.0.clone(),
+        state: state.path.clone(),
         target,
     };
     let bytes = serde_json::to_vec(&launch).map_err(io::Error::other)?;
     if bytes.len() > 16 * 1024 * 1024 {
         return Err(io::Error::other("MXC launcher request exceeds limit"));
     }
-    std::fs::create_dir_all(state.0.join("home"))?;
-    std::fs::create_dir_all(state.0.join("tmp"))?;
+    std::fs::create_dir_all(state.path.join("home"))?;
+    std::fs::create_dir_all(state.path.join("tmp"))?;
     let mut command = tokio::process::Command::new(std::env::current_exe()?);
     command
         .arg("--internal-mxc-launcher")
-        .current_dir(crate::windows_path::ordinary_path(&state.0).as_ref())
+        .current_dir(crate::windows_path::ordinary_path(&state.path).as_ref())
         .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
     crate::windows_path::inherit_system_directories(&mut command);
-    let (child, job) = crate::windows_job::WindowsJob::spawn(&mut command).await?;
+    let (child, job) =
+        crate::windows_job::WindowsJob::spawn_named(&mut command, state.job_name()).await?;
     if let Some(reservation) = &mut reservation {
         reservation.started = true;
     }
@@ -638,10 +643,10 @@ mod tests {
                 .accept()
                 .unwrap();
         }
-        let state = super::super::StateDirectory::new(None).unwrap();
-        let work = state.0.join("work");
+        let state = super::super::StateDirectory::new(None, None).unwrap();
+        let work = state.path.join("work");
         std::fs::create_dir(&work).unwrap();
-        let outside = state.0.join("outside.txt");
+        let outside = state.path.join("outside.txt");
         std::fs::write(&outside, b"host-only sentinel").unwrap();
         let executable = std::env::current_exe().unwrap();
         let mut read = platform_roots().unwrap();
@@ -706,12 +711,12 @@ mod tests {
 
     #[test]
     fn directory_handles_prevent_replacement_and_detect_new_objects() {
-        let state = super::super::StateDirectory::new(None).unwrap();
-        let granted = state.0.join("granted");
+        let state = super::super::StateDirectory::new(None, None).unwrap();
+        let granted = state.path.join("granted");
         std::fs::create_dir(&granted).unwrap();
         let file = open_directory(&granted).unwrap();
         let original = directory_identity(&file).unwrap();
-        let moved = state.0.join("moved");
+        let moved = state.path.join("moved");
         assert!(std::fs::rename(&granted, &moved).is_err());
         drop(file);
         std::fs::rename(&granted, &moved).unwrap();

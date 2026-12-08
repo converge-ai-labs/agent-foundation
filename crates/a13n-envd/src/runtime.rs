@@ -29,6 +29,14 @@ struct RuntimeInner {
 
 impl RuntimeState {
     pub(crate) fn prepare(parent: &Path) -> Result<Self, String> {
+        Self::prepare_directory(parent, true)
+    }
+
+    pub(crate) fn prepare_worker(parent: &Path) -> Result<Self, String> {
+        Self::prepare_directory(parent, false)
+    }
+
+    fn prepare_directory(parent: &Path, broker: bool) -> Result<Self, String> {
         fs::create_dir_all(parent)
             .map_err(|error| format!("cannot create runtime parent: {error}"))?;
         let metadata = fs::symlink_metadata(parent)
@@ -80,6 +88,11 @@ impl RuntimeState {
                     "stale runtime generation is not a real directory: {display_name}"
                 ));
             }
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            if broker {
+                crate::execution::state::reclaim_generation(&parent.join(&name))
+                    .map_err(|error| format!("cannot reclaim native worker state: {error}"))?;
+            }
             #[cfg(all(
                 target_os = "linux",
                 any(feature = "vm-boxlite", feature = "vm-microsandbox")
@@ -125,7 +138,6 @@ impl RuntimeState {
         })
     }
 
-    #[cfg(any(target_os = "linux", test))]
     pub(crate) fn generation(&self) -> &Path {
         &self.inner._generation
     }
@@ -144,7 +156,12 @@ impl Drop for RuntimeInner {
             Ok(mut entries) => entries.next().is_none(),
             Err(error) => error.kind() == io::ErrorKind::NotFound,
         };
-        if vm_state_absent {
+        let workers = self._generation.join("native-workers");
+        let worker_state_absent = match fs::read_dir(workers) {
+            Ok(mut entries) => entries.next().is_none(),
+            Err(error) => error.kind() == io::ErrorKind::NotFound,
+        };
+        if vm_state_absent && worker_state_absent {
             let _ = self.parent_dir.remove_dir_all(&self.generation_name);
         }
         let _ = self._lock.unlock();

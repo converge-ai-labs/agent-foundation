@@ -6,7 +6,7 @@ use crate::{
     stdio::{self, ControlResponse, InboundFrame},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     io,
     sync::{
         Arc, Mutex,
@@ -128,9 +128,10 @@ impl Client {
         });
         let input_state = shared.clone();
         let mut input_closed = shared.closed.subscribe();
+        let forwarding = FileForwarder::new(data.clone(), limits);
         tasks.spawn(async move {
             tokio::select! {
-                _ = read_replies(reader, input_state.clone(), routes, max_response, max_data) => {},
+                _ = read_replies(reader, input_state.clone(), routes, forwarding, max_response, max_data) => {},
                 _ = input_closed.changed() => {},
             }
             input_state.fail();
@@ -206,6 +207,14 @@ impl Client {
         Ok(())
     }
 
+    pub async fn reset_transfer(&self, handle: String) -> io::Result<bool> {
+        let ticket = self.ticket()?;
+        let response = self
+            .call(ticket, Command::ResetTransfer { ticket, handle })
+            .await?;
+        serde_json::from_slice(&response.payload).map_err(io::Error::other)
+    }
+
     pub async fn data(&self, frame: DataFrame) -> io::Result<()> {
         self.data.send(frame).await.map_err(|_| broken())
     }
@@ -234,7 +243,10 @@ impl Client {
         let _pending = PendingCall {
             shared: self.shared.clone(),
             ticket,
-            requires_finish: !matches!(command, Command::Resources { .. }),
+            requires_finish: matches!(
+                command,
+                Command::Request { .. } | Command::Close { .. } | Command::Detach { .. }
+            ),
         };
         tokio::select! {
             result = async {
@@ -253,17 +265,149 @@ impl Drop for Client {
     }
 }
 
+// Keep public delivery in a separately polled future. Waiting for a public slot
+// must never suspend the only reader of private control replies.
+struct FileForwarder {
+    frames: VecDeque<DataFrame>,
+    queued_per_handle: HashMap<String, usize>,
+    resetting: HashSet<String>,
+    cancellations: VecDeque<DataFrame>,
+    to_worker: mpsc::Sender<DataFrame>,
+    transfer_limit: usize,
+    record_limit: usize,
+}
+
+impl FileForwarder {
+    fn new(to_worker: mpsc::Sender<DataFrame>, limits: &DaemonLimits) -> Self {
+        Self {
+            frames: VecDeque::new(),
+            queued_per_handle: HashMap::new(),
+            resetting: HashSet::new(),
+            cancellations: VecDeque::new(),
+            to_worker,
+            transfer_limit: limits.max_concurrent_file_transfers as usize,
+            record_limit: limits.max_file_transfer_records as usize,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.frames.clear();
+        self.queued_per_handle.clear();
+        self.resetting.clear();
+        self.cancellations.clear();
+    }
+
+    fn pop(&mut self) -> DataFrame {
+        let frame = self.frames.pop_front().expect("queued file frame");
+        if frame.kind != crate::eip::DataFrameKind::Reset {
+            let count = self
+                .queued_per_handle
+                .get_mut(&frame.handle)
+                .expect("queued transfer");
+            *count -= 1;
+            if *count == 0 {
+                self.queued_per_handle.remove(&frame.handle);
+            }
+        }
+        frame
+    }
+
+    fn enqueue(
+        &mut self,
+        destination: &mpsc::Sender<DataFrame>,
+        frame: DataFrame,
+    ) -> io::Result<()> {
+        use crate::eip::{DataFrameKind, DataResetStatus};
+        let per_transfer = crate::transfer::TRANSFER_ROUTE_FRAMES
+            .max(crate::eip::EIP_TRANSFER_WINDOW_CHUNKS + 2)
+            .max(destination.max_capacity().div_ceil(self.transfer_limit));
+        let limit = self.transfer_limit.saturating_mul(per_transfer);
+        // RESET has a reserved terminal slot. Preserve its ordering and the
+        // worker's cleanup acknowledgement even when data slots are exhausted.
+        if frame.kind == DataFrameKind::Reset {
+            if self.resetting.remove(&frame.handle) {
+                self.cancellations
+                    .retain(|reset| reset.handle != frame.handle);
+            }
+            if self.frames.len() >= limit.saturating_add(self.record_limit) {
+                return Err(broken());
+            }
+        } else if self.resetting.contains(&frame.handle) {
+            return Ok(());
+        } else if self.frames.len() >= limit
+            || self
+                .queued_per_handle
+                .get(&frame.handle)
+                .copied()
+                .unwrap_or(0)
+                >= per_transfer
+        {
+            if self.resetting.len() >= self.record_limit {
+                return Err(broken());
+            }
+            self.frames.retain(|queued| {
+                queued.handle != frame.handle || queued.kind == DataFrameKind::Reset
+            });
+            self.queued_per_handle.remove(&frame.handle);
+            self.resetting.insert(frame.handle.clone());
+            let mut reset = DataFrame::cancel_transfer(frame.session_id, frame.handle);
+            reset.reset_status = Some(DataResetStatus::Limit);
+            self.cancellations.push_back(reset);
+            return Ok(());
+        } else {
+            *self
+                .queued_per_handle
+                .entry(frame.handle.clone())
+                .or_default() += 1;
+        }
+        self.frames.push_back(frame);
+        Ok(())
+    }
+}
+
 async fn read_replies(
     reader: impl tokio::io::AsyncRead + Unpin,
     shared: Arc<Shared>,
     mut route: watch::Receiver<Option<mpsc::Sender<DataFrame>>>,
+    mut forwarding: FileForwarder,
     max_control: usize,
     max_data: usize,
 ) -> io::Result<()> {
     // Buffer bytewise header reads and retain prefetched bytes across frames.
-    let mut reader = tokio::io::BufReader::new(reader);
+    use futures_util::StreamExt;
+    let reader = tokio::io::BufReader::new(reader);
+    let frames = futures_util::stream::unfold(reader, |mut reader| async move {
+        let frame = stdio::read_frame(&mut reader, max_control, max_data).await;
+        Some((frame, reader))
+    });
+    tokio::pin!(frames);
+    let mut destination = route.borrow_and_update().clone();
     loop {
-        match stdio::read_frame(&mut reader, max_control, max_data).await? {
+        // Polling a pinned stream retains any partially read private frame
+        // when delivery or attachment changes win the select.
+        let frame = tokio::select! {
+            biased;
+            changed = route.changed() => {
+                changed.map_err(|_| broken())?;
+                forwarding.clear();
+                destination = route.borrow_and_update().clone();
+                continue;
+            }
+            permit = forwarding.to_worker.clone().reserve_owned(), if !forwarding.cancellations.is_empty() => {
+                permit.map_err(|_| broken())?.send(forwarding.cancellations.pop_front().unwrap());
+                continue;
+            }
+            permit = async { destination.as_ref().unwrap().clone().reserve_owned().await },
+                if destination.is_some() && !forwarding.frames.is_empty() => {
+                match permit {
+                    Ok(permit) => { permit.send(forwarding.pop()); }
+                    Err(_) => { forwarding.clear(); destination = None; }
+                }
+                continue;
+            }
+            frame = frames.next() => frame.ok_or_else(broken)??,
+        };
+        match frame {
             None => return Err(broken()),
             Some(InboundFrame::Control(bytes)) => {
                 let reply: Reply = serde_json::from_slice(&bytes).map_err(|_| broken())?;
@@ -288,13 +432,8 @@ async fn read_replies(
                 }
             }
             Some(InboundFrame::Data(frame)) => {
-                let destination = route.borrow_and_update().clone();
-                if let Some(destination) = destination {
-                    tokio::select! {
-                        _ = destination.send(frame) => {},
-                        _ = route.changed() => {},
-                        _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => return Err(broken()),
-                    }
+                if let Some(destination) = &destination {
+                    forwarding.enqueue(destination, frame)?;
                 }
             }
         }
@@ -405,11 +544,129 @@ mod tests {
         drop(writer);
         let (_route, routes) = watch::channel(None);
         assert!(
-            read_replies(reader, shared.clone(), routes, 1024, 1024)
-                .await
-                .is_err()
+            read_replies(
+                reader,
+                shared.clone(),
+                routes,
+                FileForwarder::new(mpsc::channel(1).0, &DaemonLimits::default()),
+                1024,
+                1024
+            )
+            .await
+            .is_err()
         );
         assert!(!*shared.closed.borrow());
+    }
+
+    #[test]
+    fn forwarding_window_covers_http_and_the_attached_carrier() {
+        use crate::eip::{DataFrameKind, DataResetStatus};
+        let limits = DaemonLimits {
+            max_concurrent_file_transfers: 1,
+            ..DaemonLimits::default()
+        };
+        for carrier_capacity in [1, 32] {
+            let (public, _rx) = mpsc::channel(carrier_capacity);
+            let mut forwarding = FileForwarder::new(mpsc::channel(1).0, &limits);
+            let frame = DataFrame {
+                kind: DataFrameKind::Chunk,
+                session_id: "session".into(),
+                handle: "reader-a".into(),
+                offset: 0,
+                payload: vec![1],
+                reset_status: None,
+            };
+            let capacity = crate::transfer::TRANSFER_ROUTE_FRAMES.max(carrier_capacity);
+            for _ in 0..capacity {
+                forwarding.enqueue(&public, frame.clone()).unwrap();
+            }
+            assert_eq!(forwarding.frames.len(), capacity);
+            assert!(forwarding.cancellations.is_empty());
+            forwarding.enqueue(&public, frame.clone()).unwrap();
+            forwarding.enqueue(&public, frame.clone()).unwrap();
+            forwarding
+                .enqueue(
+                    &public,
+                    DataFrame {
+                        handle: "reader-b".into(),
+                        ..frame
+                    },
+                )
+                .unwrap();
+            assert_eq!(forwarding.cancellations.len(), 1);
+            assert_eq!(
+                forwarding.cancellations[0].reset_status,
+                Some(DataResetStatus::Limit)
+            );
+            assert_eq!(forwarding.pop().handle, "reader-b");
+        }
+    }
+
+    #[tokio::test]
+    async fn full_public_route_does_not_delay_control_or_leak_data_on_reattach() {
+        let (socket, mut peer) = tokio::io::duplex(65536);
+        reply(&mut peer, 0).await;
+        let (reader, writer) = tokio::io::split(socket);
+        let client = Client::connect(reader, writer, &DaemonLimits::default())
+            .await
+            .unwrap();
+        let (public, mut old) = mpsc::channel(1);
+        let frame = DataFrame {
+            kind: crate::eip::DataFrameKind::Chunk,
+            session_id: "session".into(),
+            handle: "reader".into(),
+            offset: 0,
+            payload: vec![1],
+            reset_status: None,
+        };
+        public.send(frame.clone()).await.unwrap();
+        client.attach(public);
+        let mut answer = Box::pin(client.request(serde_json::json!({}), Default::default()));
+        let ticket = tokio::select! {
+            command = command(&mut peer) => match command { Command::Request {ticket, ..} => ticket, _ => panic!("expected request") },
+            _ = &mut answer => panic!("premature response"),
+        };
+        for handle in ["reader-alpha", "reader-beta"] {
+            for offset in 0..crate::eip::EIP_TRANSFER_WINDOW_CHUNKS {
+                let chunk = DataFrame {
+                    handle: handle.into(),
+                    offset: offset as u64,
+                    ..frame.clone()
+                };
+                let bytes = crate::eip::encode_data_frame(&chunk, 1024).unwrap();
+                let header = format!(
+                    "Content-Length: {}\r\nContent-Type: application/vnd.a13n.eip-data\r\n\r\n",
+                    bytes.len()
+                );
+                peer.write_all(header.as_bytes()).await.unwrap();
+                peer.write_all(&bytes).await.unwrap();
+            }
+        }
+        reply(&mut peer, ticket).await;
+        tokio::time::timeout(std::time::Duration::from_secs(2), answer)
+            .await
+            .unwrap()
+            .unwrap()
+            .handoff
+            .complete();
+        let (public, mut new) = mpsc::channel(1);
+        client.attach(public);
+        // A new control round trip proves the relay observed the new route.
+        let (response, ()) = tokio::join!(
+            client.request(serde_json::json!({}), Default::default()),
+            async {
+                loop {
+                    if let Command::Request { ticket, .. } = command(&mut peer).await {
+                        reply(&mut peer, ticket).await;
+                        break;
+                    }
+                }
+            }
+        );
+        response.unwrap().handoff.complete();
+        assert!(new.try_recv().is_err());
+        old.recv().await.unwrap();
+        assert!(old.try_recv().is_err());
     }
 
     #[tokio::test]

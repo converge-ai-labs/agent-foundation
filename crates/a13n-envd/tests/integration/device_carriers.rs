@@ -752,6 +752,71 @@ async fn reverse_websocket_binary_transfer_survives_sibling_close_and_rejects_cr
     device.stop().await;
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn http_delete_waits_for_the_worker_reader_result() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let limits = json!({"max_concurrent_file_transfers":1});
+    #[cfg(target_os = "linux")]
+    let config = json!({"limits":limits,"execution":{
+        "uid":unsafe {libc::geteuid()}, "gid":unsafe {libc::getegid()}, "allow_sudo":false
+    }});
+    #[cfg(target_os = "macos")]
+    let config = json!({"limits":limits});
+    let device = DeviceProcess::start("http", address, config);
+    wait_for_http(address).await;
+    let descriptor = result(http_control(address, request(None, "initialize", initialize())).await);
+    let cwd = device.path("alpha");
+    let params = open_params(&descriptor["descriptor"], &cwd);
+    #[cfg(target_os = "macos")]
+    let params = {
+        let mut params = params;
+        params["configuration"]["sandbox"] =
+            json!({"mode":"restricted","grants":[{"path":cwd,"access":"read_only"}]});
+        params
+    };
+    let session = result(http_control(address, request(None,"session.open",params)).await)["descriptor"]["session_id"].as_str().unwrap().to_owned();
+    let call = |method, params| http_control(address, request(Some(&session), method, params));
+    result(call("environment.readiness", context("ready")).await);
+    let file = std::path::Path::new(&cwd).join("file");
+    std::fs::write(&file, "file").unwrap();
+    let open = |op| {
+        call(
+            "file.open_reader",
+            json!({"context":context(op)["context"],"path":{"path":file}}),
+        )
+    };
+    let reader = result(open("first").await)["reader"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (handle, expected) in [
+        ("reader-missing", 409),
+        (reader.as_str(), 204),
+        (reader.as_str(), 204),
+    ] {
+        let (status, _, _) = scrape(
+            address,
+            "DELETE",
+            "/eip/transfer",
+            &[
+                ("Authorization", "Bearer carrier-test-credential"),
+                ("Content-Type", "application/octet-stream"),
+                ("EIP-Session", &session),
+                ("EIP-Transfer-Handle", handle),
+                ("EIP-Transfer-Direction", "read"),
+            ],
+        )
+        .await;
+        assert_eq!(status.as_u16(), expected);
+    }
+    result(open("replacement").await);
+    result(call("session.close", json!({})).await);
+    device.stop().await;
+}
+
 async fn wait_for_http(address: SocketAddr) {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = reqwest::Client::builder().no_proxy().build().unwrap();

@@ -12,6 +12,8 @@ A Session has one owning Host execution context spanning Runs. Accepted requests
 
 `session.open.configuration.lifecycle` selects an immutable `idle_timeout_ms` (default 1 hour) and optional `max_lifetime_ms` (default unlimited, hard deadline even during active work) measured on the daemon's monotonic clock. Attach and keepalive leave creation time unchanged; browser presence, output, CPU, sibling traffic, and WebSocket ping/pong count as non-owner activity.
 
+Worker preparation counts toward the Session maximum lifetime. Publication starts the initial idle window. An open whose maximum lifetime has already expired fails and cleans up its worker.
+
 - Active keepalive keeps quiet owned jobs alive; missing keepalive expires the Session at `idle_timeout_ms` even if processes keep producing output.
 - Framed carrier loss or `session.detach` detaches the Session and aborts incomplete transfers while preserving commands and existing deadlines; the authenticated Host can reattach in the same generation before expiry with a strictly newer `owner_epoch` (preserving working directory/policy/resources without restoring transfers).
 - HTTP connection loss leaves the Session attached until close or idle expiry. Explicit close starts cleanup immediately.
@@ -37,6 +39,8 @@ One cleanup path:
 5. Remove owned output, completed records and temporary data, then retire the Session.
 
 Native work still settling keeps its accounting owner until cleanup is proved. A closed selector need not retain a permanent tombstone. A later request receives `session_expired` or an invalid-selector result. Unknown cleanup outcomes remain failures rather than freeing capacity by forgetting them.
+
+Native worker private directories have generation-owned recovery records containing their path and filesystem identity. Session close confirms directory removal after native termination. A cleanup failure retains its record for retry on Device startup. Recovery checks the directory identity before removal and never scans unrelated temporary directories. A Windows recovery record also identifies the outer Job so startup can check that no processes remain.
 
 ### VM Reclamation
 

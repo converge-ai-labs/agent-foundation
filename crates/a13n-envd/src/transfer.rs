@@ -191,6 +191,22 @@ pub(crate) enum TransferError {
     Internal,
 }
 
+/// Buffering for one public transfer route, also used as the worker relay floor.
+pub(crate) const TRANSFER_ROUTE_FRAMES: usize = 16;
+
+impl DataFrame {
+    pub(crate) fn cancel_transfer(session_id: String, handle: String) -> Self {
+        Self {
+            session_id,
+            handle,
+            kind: DataFrameKind::Reset,
+            offset: 0,
+            payload: Vec::new(),
+            reset_status: Some(DataResetStatus::Cancelled),
+        }
+    }
+}
+
 pub(crate) fn reset_status(error: TransferError) -> DataResetStatus {
     match error {
         TransferError::Denied
