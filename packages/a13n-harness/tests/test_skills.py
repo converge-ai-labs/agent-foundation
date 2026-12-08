@@ -29,11 +29,13 @@ from a13n_harness.capabilities import (
     SkillsCapability,
     SubagentCapability,
 )
+from a13n_harness.capabilities.skills import ManifestSkillSource
 from a13n_harness.context import SkillPath
 from a13n_harness.environment import (
     DynamicEnvironmentCapability,
     DynamicEnvironmentConfiguration,
     EnvironmentAction,
+    EnvironmentError,
     EnvironmentMount,
     EnvironmentPermissionSet,
 )
@@ -41,6 +43,9 @@ from a13n_harness.environment.advanced import (
     EnvironmentRuntime,
     create_environment_runtime,
 )
+from a13n_harness.environment.archives import FileArchive
+from a13n_harness.environment.files import FileOperator, FileStatOperation
+from a13n_harness.providers.environment._backend_factory import BackendExecution
 from a13n_harness.providers.environment.direct_local.configuration import (
     DirectLocalEnvironmentConfiguration,
     DirectLocalRootConfiguration,
@@ -493,7 +498,9 @@ async def test_environment_scan_pins_roots_across_bindings(tmp_path: Path) -> No
     assert expected_mounts["project"] != expected_mounts["shared"]
 
 
-async def test_bound_catalog_ignores_unrelated_mount_replacement(tmp_path: Path) -> None:
+async def test_bound_catalog_rechecks_only_when_file_routes_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     default_root = tmp_path / "default"
     shared_root = tmp_path / "shared"
     replacement_root = tmp_path / "replacement"
@@ -518,12 +525,186 @@ async def test_bound_catalog_ignores_unrelated_mount_replacement(tmp_path: Path)
     ) as environment:
         await binding._activate()
         catalog = await SkillManager.default().scan_environment(environment=environment)
-        await binding.replace(
-            "shared",
-            _runtime_mount(replacement_root, environment_id="skills-shared-replacement"),
+        (item,) = catalog.items
+        resolutions: list[str] = []
+        select_files, resolve_path = environment.select_files, environment.resolve_path
+
+        def track_select(path, *, alias=None):
+            resolutions.append(path)
+            return select_files(path, alias=alias)
+
+        def track_resolve(path, *, alias=None):
+            resolutions.append(path)
+            return resolve_path(path, alias=alias)
+
+        monkeypatch.setattr(environment, "select_files", track_select)
+        monkeypatch.setattr(environment, "resolve_path", track_resolve)
+
+        def assert_recheck() -> None:
+            catalog.require_current(environment)
+            catalog.require_current(environment)
+            assert resolutions == [item.path, f"{item.path}/SKILL.md"]
+            resolutions.clear()
+
+        # The public scan already verified these routes.
+        catalog.require_current(environment)
+        assert not resolutions
+
+        await binding.mount("extra", _runtime_mount(replacement_root, environment_id="skills-extra"))
+        assert_recheck()
+        # Even a replacement with identical public metadata changes the mount ID.
+        await binding.replace("shared", _runtime_mount(shared_root, environment_id="skills-shared"))
+        assert_recheck()
+        await binding.unmount("extra")
+        assert_recheck()
+
+        await binding.set_default("shared")
+        with pytest.raises(DefinitionError) as stale:
+            catalog.require_current(environment)
+        assert stale.value.code == "skill_catalog_stale"
+        assert stale.value.details == {"skill": item.name, "mount_id": item.document.mount_id}
+        assert resolutions == [item.path, f"{item.path}/SKILL.md"]
+        resolutions.clear()
+        await binding.set_default("default")
+        assert_recheck()
+
+    with pytest.raises(DefinitionError) as closed:
+        catalog.require_current(environment)
+    assert closed.value.code == "skill_catalog_stale"
+    assert closed.value.details == {"skill": item.name, "environment_code": "environment_closed"}
+    assert resolutions == [item.path]
+
+
+async def test_manifest_route_cache_tracks_first_activation_and_execution_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = "/workspace/.agents/skills"
+    path = f"{root}/review"
+    manager = SkillManager(
+        (
+            ManifestSkillSource(
+                "manifest", (root,), (SkillCatalogItem(name="review", description="Review.", path=path),)
+            ),
         )
+    )
+    instance = AgentInstanceContext(
+        identity=AgentIdentityRef(issuer="test", subject="skill-manager"),
+        agent_instance_id="skill-manager-manifest",
+    )
+    async with (
+        _binding(tmp_path).bind(
+            thread_id="thread-manifest", run_id="host-manifest", instance=instance, host_refs={}
+        ) as environment,
+        _binding(tmp_path).bind(
+            thread_id="thread-manifest", run_id="host-other", instance=instance, host_refs={}
+        ) as other_environment,
+    ):
+        catalog = await manager.scan_environment(environment=environment)
+        (item,) = catalog.items
+        assert item.observed_generation == item.directory.execution_id == "unprepared"
+        assert environment._file_route_stamp == other_environment._file_route_stamp
+        with pytest.raises(DefinitionError) as wrong_environment:
+            catalog.require_current(other_environment)
+        assert wrong_environment.value.code == "skill_catalog_stale"
+        assert wrong_environment.value.details == {"skill": item.name, "mount_id": item.document.mount_id}
 
         catalog.require_current(environment)
+        wrong_item = item.model_copy(update={"path": f"{root}/other"})
+        wrong_catalog = catalog.model_copy(update={"items": (wrong_item,)})
+        with pytest.raises(DefinitionError) as wrong_route:
+            wrong_catalog.require_current(environment)
+        assert wrong_route.value.code == "skill_catalog_stale"
+        assert wrong_route.value.details == {"skill": item.name, "mount_id": item.document.mount_id}
+
+        active = await environment.resolve_files(path)
+        assert active.observed_generation != "unprepared"
+        assert active.resolved_path.execution_id != "unprepared"
+        catalog.require_current(environment)
+
+        # Resolution reads live execution identity, independently of the mount journal.
+        sequence = environment._change_sequence
+        with monkeypatch.context() as patch:
+            patch.setattr(BackendExecution, "execution_id", property(lambda self: "changed-execution"))
+            assert environment._change_sequence == sequence
+            with pytest.raises(DefinitionError, match="mount incarnation") as changed_execution:
+                catalog.require_current(environment)
+            assert changed_execution.value.code == "skill_catalog_stale"
+            assert changed_execution.value.details == {"skill": item.name, "mount_id": item.document.mount_id}
+        catalog.require_current(environment)
+
+
+async def test_environment_scan_preserves_unavailable_nested_root_shadowing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("hidden", "visible"):
+        directory = tmp_path / "skills" / name
+        directory.mkdir(parents=True)
+        (directory / "SKILL.md").write_text(f"---\nname: {name}\ndescription: {name} skill.\n---\n", encoding="utf-8")
+    root = "/workspace/skills"
+    hidden = f"{root}/hidden"
+    manager = SkillManager((FileSkillSource("workspace", (root, hidden), required=False),))
+    instance = AgentInstanceContext(
+        identity=AgentIdentityRef(issuer="test", subject="skill-manager"),
+        agent_instance_id="skill-manager-nested-roots",
+    )
+    binding = _binding(tmp_path)
+    async with binding.bind(
+        thread_id="thread-nested", run_id="host-nested", instance=instance, host_refs={}
+    ) as environment:
+        await binding._activate()
+        select_files = environment.select_files
+
+        def select_with_unavailable_child(path, *, alias=None):
+            if path == hidden:
+                raise EnvironmentError("Test root has no file operations.", code="environment_unsupported")
+            return select_files(path, alias=alias)
+
+        monkeypatch.setattr(environment, "select_files", select_with_unavailable_child)
+        catalog = await manager.scan_environment(environment=environment)
+        (item,) = catalog.items
+        assert item.name == "visible"
+
+        # Only the document is overlaid, so rechecking just the directory would miss it.
+        await binding.mount(
+            "overlay",
+            replace(_runtime_mount(tmp_path, environment_id="skills-overlay"), mount_path=f"{item.path}/SKILL.md"),
+        )
+        with pytest.raises(DefinitionError, match="current Environment route") as stale:
+            catalog.require_current(environment)
+        assert stale.value.code == "skill_catalog_stale"
+        assert stale.value.details == {"skill": item.name, "mount_id": item.document.mount_id}
+
+
+async def test_skill_materializer_rejects_batch_and_archive_crossing_selected_roots(tmp_path: Path) -> None:
+    root = "/workspace/skills"
+    nested = f"{root}/nested"
+    (tmp_path / "skills" / "nested").mkdir(parents=True)
+
+    class Materializer:
+        target_root = root
+        materializer_id = "check-pinned-routes"
+
+        async def materialize(self, *, files: FileOperator) -> None:
+            assert await files.batch(()) == ()
+            result = await files.batch((FileStatOperation(path=root),))
+            assert len(result) == 1
+            with pytest.raises(EnvironmentError, match="across selected roots") as batch:
+                await files.batch((FileStatOperation(path=root), FileStatOperation(path=nested)))
+            assert batch.value.code == "environment_selection_invalid"
+            archive = FileArchive(content=b"", entries=(("nested/SKILL.md", 0),))
+            with pytest.raises(EnvironmentError, match="across selected roots") as write_archive:
+                await files.write_archive(root, archive)
+            assert write_archive.value.code == "environment_selection_invalid"
+
+    manager = SkillManager((FileSkillSource("workspace", (root, nested)),), materializers=(Materializer(),))
+    instance = AgentInstanceContext(
+        identity=AgentIdentityRef(issuer="test", subject="skill-manager"),
+        agent_instance_id="skill-manager-pinned-materializer",
+    )
+    async with _binding(tmp_path).bind(
+        thread_id="thread-materializer", run_id="host-materializer", instance=instance, host_refs={}
+    ) as environment:
+        assert not (await manager.scan_environment(environment=environment)).items
 
 
 async def test_skills_capability_rejects_mount_replacement_during_scan(tmp_path: Path) -> None:
