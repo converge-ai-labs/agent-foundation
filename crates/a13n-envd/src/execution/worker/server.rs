@@ -57,6 +57,7 @@ where
     ));
     let mut requests = JoinSet::<(u64, CarrierResponse)>::new();
     let mut deliveries = BTreeMap::new();
+    let mut resets = JoinSet::new();
     reply(
         &controls,
         0,
@@ -74,6 +75,10 @@ where
     let outcome = async {
         loop {
             tokio::select! {
+                finished = resets.join_next(), if !resets.is_empty() => {
+                    let (ticket, settled) = finished.expect("nonempty reset tasks").map_err(io::Error::other)?;
+                    send_reply(&controls, ticket, serde_json::Value::Bool(settled), false).await?;
+                }
                 finished = requests.join_next(), if !requests.is_empty() => {
                     let (ticket, response) = finished.ok_or_else(|| io::Error::other("worker request disappeared"))?.map_err(io::Error::other)?;
                     let (payload, handoff) = response.into_parts();
@@ -112,6 +117,18 @@ where
                                 requests.spawn(async move {
                                     let (_permit, _pending) = (permit, pending);
                                     (ticket, super::ENVIRONMENT.scope(environment, daemon.handle_payload_for_carrier(&carrier, &payload)).await)
+                                });
+                            }
+                            Command::ResetTransfer {ticket, handle} => {
+                                if resets.len() >= config.limits.max_device_concurrent_operations as usize {
+                                    send_reply(&controls, ticket, serde_json::Value::Bool(false), false).await?;
+                                    continue;
+                                }
+                                let daemon = daemon.clone();
+                                let carrier = carrier.clone();
+                                let frame = DataFrame::cancel_transfer(session_id.clone(), handle);
+                                resets.spawn(async move {
+                                    (ticket, daemon.handle_data_frame(&carrier, frame).await.is_ok())
                                 });
                             }
                             Command::Resources {ticket} => {

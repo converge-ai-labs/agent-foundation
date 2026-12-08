@@ -76,13 +76,13 @@ pub(crate) async fn list(config: &Config, params: DirectoryListParams) -> io::Re
         tokio::process::Command::new(std::env::current_exe()?)
     };
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    let state = super::StateDirectory::new(None)?;
+    let state = super::StateDirectory::new(config.runtime.as_ref(), None)?;
     #[cfg(target_os = "macos")]
     let mut command = tokio::process::Command::from(super::macos::command(
         &config.sandbox,
         &config.grant_sources,
         super::boundary::Egress::Deny {},
-        &state.0,
+        &state.path,
     )?);
     #[cfg(windows)]
     let mut worker = super::windows::spawn(

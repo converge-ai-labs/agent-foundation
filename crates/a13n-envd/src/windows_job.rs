@@ -14,7 +14,10 @@ use std::{
 
 use tokio::process::{Child, Command};
 use windows_sys::Win32::{
-    Foundation::{ERROR_NO_MORE_FILES, HANDLE, INVALID_HANDLE_VALUE},
+    Foundation::{
+        ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, GetLastError, HANDLE,
+        INVALID_HANDLE_VALUE,
+    },
     System::{
         Diagnostics::ToolHelp::{
             CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
@@ -22,9 +25,10 @@ use windows_sys::Win32::{
         JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
             JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
+            JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation, OpenJobObjectW,
             QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
         },
+        SystemServices::JOB_OBJECT_QUERY,
         Threading::{CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME},
     },
 };
@@ -34,10 +38,20 @@ pub(crate) struct WindowsJob {
 }
 
 impl WindowsJob {
-    pub(crate) fn create() -> io::Result<Self> {
-        // No name and no inheritable security attributes: payloads never receive
-        // the handle which controls their own or another command's lifetime.
-        let handle = owned_handle(unsafe { CreateJobObjectW(null(), null()) })?;
+    fn create(name: Option<&str>) -> io::Result<Self> {
+        // Only the outer worker Job has a private recovery name. Command jobs
+        // remain anonymous and all handles are non-inheritable.
+        let name: Option<Vec<u16>> = name.map(|name| name.encode_utf16().chain(Some(0)).collect());
+        let handle =
+            unsafe { CreateJobObjectW(null(), name.as_ref().map_or(null(), |s| s.as_ptr())) };
+        let already_exists = name.is_some() && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+        let handle = owned_handle(handle)?;
+        if already_exists {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "worker Job already exists",
+            ));
+        }
         let job = Self { handle };
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -55,6 +69,34 @@ impl WindowsJob {
         Ok(job)
     }
 
+    pub(crate) fn confirm_empty(name: &str) -> io::Result<()> {
+        let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        let raw = unsafe { OpenJobObjectW(JOB_OBJECT_QUERY, 0, wide.as_ptr()) };
+        if raw.is_null() {
+            let error = io::Error::last_os_error();
+            return if error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) {
+                Ok(())
+            } else {
+                Err(error)
+            };
+        }
+        let job = Self {
+            handle: owned_handle(raw)?,
+        };
+        if job.active_processes()? == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::other("previous worker Job has active processes"))
+        }
+    }
+
+    pub(crate) async fn spawn_named(
+        command: &mut Command,
+        name: &str,
+    ) -> io::Result<(Child, Self)> {
+        Self::spawn_job(command, 0, Self::create(Some(name))?).await
+    }
+
     fn raw(&self) -> HANDLE {
         self.handle.as_raw_handle()
     }
@@ -67,7 +109,10 @@ impl WindowsJob {
         command: &mut Command,
         flags: u32,
     ) -> io::Result<(Child, Self)> {
-        let job = Self::create()?;
+        Self::spawn_job(command, flags, Self::create(None)?).await
+    }
+
+    async fn spawn_job(command: &mut Command, flags: u32, job: Self) -> io::Result<(Child, Self)> {
         command.creation_flags(CREATE_SUSPENDED | flags);
         let mut child = command.spawn()?;
         let result = (|| {

@@ -34,6 +34,41 @@ impl std::ops::Deref for Dir {
     }
 }
 
+fn delete_handle(handle: &std::fs::File) -> io::Result<()> {
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    if unsafe {
+        SetFileInformationByHandle(
+            handle.as_raw_handle(),
+            FileDispositionInfo,
+            (&raw const disposition).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    } == 0
+    {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::PermissionDenied {
+            return Err(error);
+        }
+        let disposition = FILE_DISPOSITION_INFO_EX {
+            Flags: FILE_DISPOSITION_FLAG_DELETE
+                | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
+                | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+        };
+        if unsafe {
+            SetFileInformationByHandle(
+                handle.as_raw_handle(),
+                FileDispositionInfoEx,
+                (&raw const disposition).cast(),
+                size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 impl Dir {
     pub(crate) fn try_clone(&self) -> io::Result<Self> {
         self.0.try_clone().map(Self)
@@ -61,6 +96,23 @@ impl Dir {
         // Preserve std's Windows no-follow recursive removal, using the opened
         // parent's NT name instead of cap-std's denied DOS-volume query.
         std::fs::remove_dir_all(self.native_path()?.join(name))
+    }
+
+    /// The caller verified this exact directory and holds delete access without
+    /// delete sharing. Keep it pinned while removing children and the root.
+    pub(crate) fn remove_open_tree(file: std::fs::File) -> io::Result<()> {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+        let dir = Self(cap_std::fs::Dir::from_std_file(file));
+        for entry in dir.entries()? {
+            let entry = entry?;
+            if entry.metadata()?.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0 {
+                dir.remove_dir_all(entry.file_name())?;
+            } else {
+                dir.remove_file(entry.file_name())?;
+            }
+        }
+        delete_handle(&dir.0.into_std_file())
     }
 
     pub(crate) fn create_dir(&self, name: impl AsRef<Path>) -> io::Result<()> {
@@ -92,38 +144,7 @@ impl Dir {
         if !directory && kind.is_dir() && !kind.is_symlink() {
             return Err(io::Error::from(io::ErrorKind::IsADirectory));
         }
-        let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
-        if unsafe {
-            SetFileInformationByHandle(
-                handle.as_raw_handle(),
-                FileDispositionInfo,
-                (&raw const disposition).cast(),
-                size_of::<FILE_DISPOSITION_INFO>() as u32,
-            )
-        } == 0
-        {
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::PermissionDenied {
-                return Err(error);
-            }
-            let disposition = FILE_DISPOSITION_INFO_EX {
-                Flags: FILE_DISPOSITION_FLAG_DELETE
-                    | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
-                    | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
-            };
-            if unsafe {
-                SetFileInformationByHandle(
-                    handle.as_raw_handle(),
-                    FileDispositionInfoEx,
-                    (&raw const disposition).cast(),
-                    size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
-                )
-            } == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-        }
-        Ok(())
+        delete_handle(&handle)
     }
 
     pub(crate) fn rename(

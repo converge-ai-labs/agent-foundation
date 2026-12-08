@@ -15,7 +15,7 @@ pub(crate) mod namespace;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub(crate) mod runtime;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-mod state;
+pub(crate) mod state;
 #[cfg(all(
     target_os = "linux",
     any(feature = "vm-boxlite", feature = "vm-microsandbox")

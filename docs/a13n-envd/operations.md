@@ -38,6 +38,8 @@ The runtime directory defaults to `A13N_ENVD_RUNTIME_DIR`. The command verifies 
 
 The Host owns download, checksum verification and installation. Restart creates a new daemon generation and ends all old Sessions, processes and retained output. Device identity, credentials and workspace files remain. A new Session does not replay commands or recover old handles. Native daemon restart leaves the outer desktop launcher and display running; an external manager's restart follows that manager's service scope.
 
+If Session close reports incomplete private-directory cleanup, keep the Device runtime directory. On restart, Envd uses the previous generation’s records to verify and remove the remaining worker directories. A replaced directory stops recovery and is reported for inspection.
+
 ## Plan output capacity before daemon launch
 
 Size output capacity for all concurrent commands and retained history. Standalone daemon defaults are:

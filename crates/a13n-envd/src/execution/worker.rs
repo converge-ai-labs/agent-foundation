@@ -90,7 +90,7 @@ impl WorkerConfig {
             session_max_lifetime: self.lifecycle.max_lifetime_ms.map(Duration::from_millis),
             command: self.command.clone(),
             runtime: Some(
-                RuntimeState::prepare(&self.runtime_directory).map_err(io::Error::other)?,
+                RuntimeState::prepare_worker(&self.runtime_directory).map_err(io::Error::other)?,
             ),
         })
     }

@@ -278,6 +278,60 @@ def verify_cleanup(binary, failure):
     print(f"PASS {failure}: managed command stops")
 
 
+def verify_state_recovery(binary, crash):
+    with tempfile.TemporaryDirectory(prefix="a13n-worker-recovery-") as temporary:
+        root = Path(temporary).resolve()
+        scratch = root / "tmp"
+        scratch.mkdir()
+        device = Device(
+            binary,
+            root,
+            execution={},
+            egress="inherit",
+            environment={"TMPDIR": str(scratch)},
+            sandbox={"mode": "restricted", "grants": [{"path": str(root / "workspace"), "access": "read_write"}]},
+        )
+        try:
+            device.open()
+            device.success('mkdir "$HOME/cache" && echo data > "$HOME/cache/entry"')
+            (state,) = scratch.glob("a13n-session-*")
+            assert state.stat().st_mode & 0o777 == 0o700
+            if crash:
+                device.process.kill()
+                device.process.wait(timeout=10)
+            else:
+                device.success('chmod 0555 "$HOME/cache"')
+                device.call("session.close", {}, error="internal_error")
+                assert (state / "home/cache/entry").exists()
+                device.process.stdin.close()
+                device.process.wait(timeout=20)
+            # Reopen the same runtime with a fresh broker and no Session. Only the
+            # recorded directory is owned, even when another name has the same prefix.
+            unrelated = scratch / "a13n-session-unrelated"
+            unrelated.mkdir()
+            device.process.stdin.close()
+            device.process.stdout.close()
+            device.session = None
+            device.process = subprocess.Popen(
+                [binary, "--config", str(root / "envd.json")],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=device.log,
+                env={
+                    "HOME": str(root),
+                    "PATH": os.environ["PATH"],
+                    "TMPDIR": str(scratch),
+                    "A13N_ENVD_RUNTIME_DIR": str(root / "runtime"),
+                },
+            )
+            device.call("initialize", {"client": {"name": "recovery", "version": "1"}})
+            assert not state.exists()
+            assert unrelated.is_dir()
+        finally:
+            device.shutdown()
+    print(f"PASS worker state recovery: crash={crash}")
+
+
 def main():
     from concurrent.futures import ThreadPoolExecutor
 
@@ -295,6 +349,8 @@ def main():
         (verify_cleanup, binary, "close"),
         (verify_cleanup, binary, "worker"),
         (verify_cleanup, binary, "broker"),
+        (verify_state_recovery, binary, False),
+        (verify_state_recovery, binary, True),
     ]
     with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
         futures = [pool.submit(fn, *fn_args) for fn, *fn_args in tasks]

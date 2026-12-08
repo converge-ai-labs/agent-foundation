@@ -26,14 +26,14 @@ pub(crate) struct Runtime {
     policy: Option<Arc<Policy>>,
     clean: Arc<std::sync::atomic::AtomicBool>,
     stop: Option<oneshot::Sender<()>>,
-    dead: watch::Receiver<bool>,
+    dead: watch::Receiver<Option<bool>>,
 }
 
 // Own the process across every bootstrap error and cancelled spawn_blocking future.
 #[cfg(target_os = "linux")]
 struct ChildGuard {
     child: Child,
-    _state: Option<crate::execution::StateDirectory>,
+    state: Option<crate::execution::StateDirectory>,
 }
 #[cfg(target_os = "linux")]
 impl Drop for ChildGuard {
@@ -78,7 +78,7 @@ impl Runtime {
         let deadline = tokio::time::Instant::now() + startup_timeout;
         let (stage, observed_stage) = watch::channel("prepare");
         let (stop, stopped) = oneshot::channel();
-        let (dead_sender, dead) = watch::channel(false);
+        let (dead_sender, dead) = watch::channel(None);
         // The task owns creation before the first SDK await. Cancelling session.open
         // drops the receiver, never a partially completed SDK create/start future.
         tokio::spawn(async move {
@@ -161,7 +161,7 @@ impl Runtime {
             physically_clean.store(true, std::sync::atomic::Ordering::Release);
             drop(reservation);
             drop(state);
-            dead_sender.send_replace(true);
+            dead_sender.send_replace(Some(true));
         });
         let client = tokio::time::timeout_at(deadline, receive_ready)
             .await
@@ -185,14 +185,15 @@ impl Runtime {
     pub async fn start(
         mut config: WorkerConfig,
         protected: &[std::path::PathBuf],
+        runtime: Option<&crate::runtime::RuntimeState>,
         reservation: crate::daemon::execution::Reservation,
     ) -> io::Result<Self> {
         use crate::windows_path::ordinary_path;
         use tokio::io::AsyncWriteExt;
-        let state = super::StateDirectory::new(None)?;
-        config.runtime_directory = state.0.join("state");
-        let home = state.0.join("home");
-        let temporary = state.0.join("tmp");
+        let state = super::StateDirectory::new(runtime, None)?;
+        config.runtime_directory = state.path.join("state");
+        let home = state.path.join("home");
+        let temporary = state.path.join("tmp");
         std::fs::create_dir(&home)?;
         std::fs::create_dir(&temporary)?;
         if let Some(command) = &mut config.command {
@@ -252,7 +253,7 @@ impl Runtime {
         };
         let mut closed = client.closed();
         let (stop, stopped) = oneshot::channel();
-        let (dead_sender, dead) = watch::channel(false);
+        let (dead_sender, dead) = watch::channel(None);
         let observed_clean = clean.clone();
         tokio::spawn(async move {
             tokio::select! {
@@ -262,11 +263,12 @@ impl Runtime {
             }
             // Outer Job includes the launcher, MXC worker and all command trees.
             // Never equate launcher exit with termination of the owned target.
-            if worker.shutdown().await.is_err() {
+            let removed = worker.shutdown().await.is_ok();
+            if !removed {
                 observed_clean.store(false, std::sync::atomic::Ordering::Release);
             }
             drop(worker);
-            dead_sender.send_replace(true);
+            dead_sender.send_replace(Some(removed));
         });
         Ok(Self {
             client,
@@ -281,6 +283,7 @@ impl Runtime {
         mut config: WorkerConfig,
         input: Option<Policy>,
         hide: Vec<std::path::PathBuf>,
+        runtime: Option<crate::runtime::RuntimeState>,
         mut reservation: crate::daemon::execution::Reservation,
     ) -> io::Result<Self> {
         if (input.is_some() || config.sandbox.restricted())
@@ -314,17 +317,21 @@ impl Runtime {
         let (booted, boot) = oneshot::channel();
         // Linux PDEATHSIG follows the spawning thread, not merely its process.
         // Keep that thread alive for the complete child lifetime.
-        let child = tokio::task::spawn_blocking(move || match bootstrap(plan, config) {
-            Ok((child, socket, network, death)) => {
-                if booted.send(Ok((socket, network, death))).is_ok() {
-                    let _ = stopped_child.recv();
+        let child =
+            tokio::task::spawn_blocking(move || match bootstrap(plan, config, runtime.as_ref()) {
+                Ok((mut child, socket, network, death)) => {
+                    if booted.send(Ok((socket, network, death))).is_ok() {
+                        let _ = stopped_child.recv();
+                    }
+                    let state = child.state.take();
+                    drop(child);
+                    Ok(state)
                 }
-                drop(child);
-            }
-            Err(error) => {
-                let _ = booted.send(Err(error));
-            }
-        });
+                Err(error) => {
+                    let _ = booted.send(Err(error));
+                    Err(io::Error::other("worker bootstrap failed"))
+                }
+            });
         let (socket, network, death) = boot.await.map_err(io::Error::other)??;
         socket.set_nonblocking(true)?;
         // SAFETY: AsyncFd owns this pidfd; its descriptor stays open and unchanged.
@@ -363,8 +370,9 @@ impl Runtime {
             tasks.spawn(routes.serve(dns, policy.clone()));
         }
         let (stop, stopped) = oneshot::channel();
-        let (dead_sender, dead) = watch::channel(false);
+        let (dead_sender, dead) = watch::channel(None);
         let owned_policy = policy.clone();
+        let observed_clean = reservation.clean.clone();
         let clean = reservation.clean.clone();
         reservation.started = true;
         tokio::spawn(async move {
@@ -382,10 +390,22 @@ impl Runtime {
             // The pidfd is the definitive worker-death fence, not the wrapper's exit.
             let _ = tokio::time::timeout(Duration::from_secs(4), death.readable()).await;
             drop(stop_child);
-            let _ = child.await;
-            let _ = death.readable().await;
+            let state = child.await;
+            let fenced = death.readable().await.is_ok();
+            let removed = match state {
+                Ok(Ok(Some(state))) if fenced => remove_state(state).await,
+                Ok(Ok(Some(state))) => {
+                    state.retain();
+                    false
+                }
+                Ok(Ok(None)) => fenced,
+                _ => false,
+            };
+            if !removed {
+                observed_clean.store(false, std::sync::atomic::Ordering::Release);
+            }
             drop(reservation);
-            dead_sender.send_replace(true);
+            dead_sender.send_replace(Some(removed));
         });
         Ok(Self {
             clean,
@@ -399,13 +419,14 @@ impl Runtime {
     #[cfg(target_os = "macos")]
     pub async fn start(
         mut config: WorkerConfig,
+        runtime: Option<&crate::runtime::RuntimeState>,
         mut reservation: crate::daemon::execution::Reservation,
     ) -> io::Result<Self> {
         use tokio::io::AsyncWriteExt;
-        let state = super::StateDirectory::new(None)?;
-        config.runtime_directory = state.0.join("state");
-        let home = state.0.join("home");
-        let temporary = state.0.join("tmp");
+        let state = super::StateDirectory::new(runtime, None)?;
+        config.runtime_directory = state.path.join("state");
+        let home = state.path.join("home");
+        let temporary = state.path.join("tmp");
         std::fs::create_dir(&home)?;
         std::fs::create_dir(&temporary)?;
         if let Some(command) = &mut config.command {
@@ -424,7 +445,7 @@ impl Runtime {
             &config.sandbox,
             &config.grant_sources,
             config.egress,
-            &state.0,
+            &state.path,
         )?);
         let mut child = command
             .arg("--internal-session-worker")
@@ -455,9 +476,10 @@ impl Runtime {
         };
         let mut closed = client.closed();
         let (stop, stopped) = oneshot::channel();
-        let (dead_sender, dead) = watch::channel(false);
+        let (dead_sender, dead) = watch::channel(None);
         let clean = reservation.clean.clone();
         reservation.started = true;
+        let observed_clean = clean.clone();
         tokio::spawn(async move {
             tokio::select! {
                 _ = stopped => {},
@@ -466,15 +488,21 @@ impl Runtime {
             }
             // EOF lets the worker drain its supervisors first. Unlike a Linux PID
             // namespace, child exit alone is not evidence of command-tree cleanup.
-            if tokio::time::timeout(Duration::from_secs(4), child.wait())
-                .await
-                .is_err()
-            {
-                let _ = child.kill().await;
+            let reaped = match tokio::time::timeout(Duration::from_secs(4), child.wait()).await {
+                Ok(result) => result.is_ok(),
+                Err(_) => child.kill().await.is_ok(),
+            };
+            let removed = if reaped {
+                remove_state(state).await
+            } else {
+                state.retain();
+                false
+            };
+            if !removed {
+                observed_clean.store(false, std::sync::atomic::Ordering::Release);
             }
-            drop(state);
             drop(reservation);
-            dead_sender.send_replace(true);
+            dead_sender.send_replace(Some(removed));
         });
         Ok(Self {
             client,
@@ -541,13 +569,14 @@ impl Runtime {
 
         self.client.shutdown();
         let mut dead = self.dead.clone();
-        while !*dead.borrow_and_update() {
+        loop {
+            if let Some(removed) = *dead.borrow_and_update() {
+                return removed && self.clean.load(std::sync::atomic::Ordering::Acquire);
+            }
             if dead.changed().await.is_err() {
                 return false;
             }
         }
-        // Worker death fences execution, but cannot prove persistent staging cleanup.
-        self.clean.load(std::sync::atomic::Ordering::Acquire)
     }
 }
 impl Drop for Runtime {
@@ -582,6 +611,7 @@ fn sanitize_environment(command: &mut crate::config::CommandConfig) {
 fn bootstrap(
     mut plan: Option<Mounts>,
     mut config: WorkerConfig,
+    runtime: Option<&crate::runtime::RuntimeState>,
 ) -> io::Result<(ChildGuard, UnixStream, Option<[OwnedFd; 3]>, OwnedFd)> {
     let identity = config
         .execution
@@ -593,14 +623,14 @@ fn bootstrap(
         let identity = config
             .execution
             .ok_or_else(|| io::Error::other("missing execution identity"))?;
-        let state = crate::execution::StateDirectory::new(Some(identity))?;
+        let state = crate::execution::StateDirectory::new(runtime, Some(identity))?;
         config.runtime_directory = if config.sandbox.restricted() {
             super::sandbox::STATE.into()
         } else {
-            state.0.clone()
+            state.path.clone()
         };
         if let Some(plan) = &mut plan {
-            plan.state = Some(state.0.clone());
+            plan.state = Some(state.path.clone());
         }
         Some(state)
     } else {
@@ -615,7 +645,7 @@ fn bootstrap(
             &config.sandbox,
             &config.grant_sources,
             config.egress,
-            state.as_ref().map(|state| state.0.as_path()),
+            state.as_ref().map(|state| state.path.as_path()),
             identity,
             false,
             None,
@@ -666,7 +696,7 @@ fn bootstrap(
     }
     let child = ChildGuard {
         child: command.spawn()?,
-        _state: state,
+        state,
     };
     let (network, death) = if let Some(plan) = plan {
         write(&mut socket, &plan)?;
@@ -703,4 +733,14 @@ fn write(socket: &mut UnixStream, value: &impl serde::Serialize) -> io::Result<(
     let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
     socket.write_all(&(bytes.len() as u32).to_be_bytes())?;
     socket.write_all(&bytes)
+}
+
+pub(super) async fn remove_state(state: super::StateDirectory) -> bool {
+    match tokio::task::spawn_blocking(move || state.remove()).await {
+        Ok(Ok(())) => true,
+        failure => {
+            eprintln!("native worker state cleanup incomplete: {failure:?}");
+            false
+        }
+    }
 }
