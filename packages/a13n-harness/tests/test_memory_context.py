@@ -32,8 +32,7 @@ from a13n_harness.capabilities.memory import (
     _FILE_CONTEXT_FALLBACK,
     _cost,
     _file_item,
-    _fit_index,
-    _items_size,
+    _FileIndex,
     _layout,
     _Snapshot,
 )
@@ -244,15 +243,41 @@ def test_the_index_collapses_the_deepest_directories_first_then_is_cut() -> None
     once = ["a.md", "x/y/ (2 files)", "x/z.md"]
     twice = ["a.md", "x/ (3 files)"]
 
-    assert _fit_index("user", entries, _items_size(full)) == (full, None)
-    assert _fit_index("user", entries, _items_size(full) - 1) == (once, None)
-    assert _fit_index("user", entries, _items_size(once) - 1) == (twice, None)
+    def fit(index: _FileIndex, budget: int) -> tuple[list[str], str | None]:
+        rows, pointer = index.fit("user", budget)
+        return [row.text for row in rows], pointer
 
-    flat = _entries(*(f"f{index:02}.md" for index in range(20)))
+    nested = _FileIndex(entries)
+    full_size = sum(map(_cost, full))
+    assert fit(nested, full_size) == (full, None)
+    assert fit(nested, full_size - 1) == (once, None)
+    assert fit(nested, sum(map(_cost, once)) - 1) == (twice, None)
+
+    flat = _FileIndex(_entries(*(f"f{index:02}.md" for index in range(20))))
     more = '19 more entries; list them with memory_file_view(memory="user", path="")'
-    budget = len(',"more":') + _items_size(["f00.md", more])
-    assert _fit_index("user", flat, budget) == (["f00.md"], more)
-    assert _fit_index("user", flat, budget - 1) == ([], more.replace("19", "20"))
+    budget = len(',"more":') + _cost("f00.md") + _cost(more)
+    assert fit(flat, budget) == (["f00.md"], more)
+    assert fit(flat, budget - 1) == ([], more.replace("19", "20"))
+
+
+def test_only_winning_memory_plan_contributes_observed_versions() -> None:
+    entries = tuple(_entries("top.md", *(f"docs/f{index:02}.md" for index in range(100))))
+    mount = FileMount("user", FakeFileStore(), "read")
+    versions: dict[str, dict[str, str | None]] = {}
+    snapshot = _Snapshot(mount, "cursor", entries, ("missing.md", "top.md"), {})
+    rendered = _layout([snapshot], FileMemoryLimits(), read_versions=versions)
+    assert rendered is not None
+    assert rendered["user"][0] == "changes"
+    assert versions == {"user": {"missing.md": None, "top.md": "v"}}
+
+    # Long changes fall back to a compact full index. Its directory summary
+    # and the deleted path from the rejected plan cannot become observations.
+    snapshot = _Snapshot(mount, "cursor", entries, ("missing.md", *(entry.path for entry in entries)), {})
+    rendered = _layout([snapshot], FileMemoryLimits(context_bytes=512), read_versions=versions)
+    assert rendered is not None
+    assert rendered["user"][0] == "full"
+    assert _parse(rendered["user"][1])[1]["index"] == ["docs/ (100 files)", "top.md"]
+    assert versions == {"user": {"top.md": "v"}}
 
 
 async def test_always_loaded_files_come_first_within_their_allowance() -> None:
@@ -273,7 +298,7 @@ async def test_always_loaded_files_come_first_within_their_allowance() -> None:
     assert big["content"] == "b" * len(big["content"])
     assert "memory_file_view" in big["truncated"]
     assert "clean up redundant or outdated content if writable" in big["truncated"]
-    assert _items_size(body["files"]) <= 300
+    assert sum(map(_cost, body["files"])) <= 300
     assert body["index"] == ["big.md: " + "b" * 200, "other.md: o", "small.md: " + "s" * 40]
 
 

@@ -22,6 +22,7 @@ from a13n_harness.capabilities import (
     WorkingState,
     WorkingStateCapability,
     WorkingStateConfiguration,
+    working_state,
 )
 from a13n_harness.capabilities.working_state import (
     WORKING_STATE_CAPABILITY_ID,
@@ -139,6 +140,26 @@ async def test_embedded_task_cell_linearizes_claims_dependencies_and_allocator()
     detached.pop(first.id)
     assert first.id in (await root.snapshot()).tasks
     assert changed[-1].version == (await root.snapshot()).version
+
+
+async def test_embedded_task_cell_checks_the_graph_once_per_mutation(monkeypatch: pytest.MonkeyPatch) -> None:
+    check_graph = working_state._validate_dependency_graph
+    checks = 0
+
+    def count_checks(tasks):
+        nonlocal checks
+        checks += 1
+        check_graph(tasks)
+
+    monkeypatch.setattr(working_state, "_validate_dependency_graph", count_checks)
+    cell = EmbeddedTaskStateCell()
+    task = await cell.create(CreateTask(subject="First", description="First task", metadata={"nested": [1]}))
+    assert checks == 1
+    updated = await cell.update(task.id, TaskMutation(description="Revised"), task.version)
+    assert checks == 2
+    assert updated.metadata == {"nested": [1]}
+    updated.metadata["nested"] = []
+    assert (await cell.snapshot()).tasks[task.id].metadata == {"nested": [1]}
 
 
 async def test_embedded_task_cell_mutation_is_atomic_and_owner_bound() -> None:

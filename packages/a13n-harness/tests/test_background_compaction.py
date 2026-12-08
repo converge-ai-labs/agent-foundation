@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterable
 from copy import deepcopy
 from io import BytesIO
 
@@ -23,6 +24,7 @@ from a13n_harness.compaction import (
 )
 from a13n_harness.errors import DefinitionError
 from a13n_harness.model_calls import ModelCallCheckError
+from a13n_harness.model_context import _last_complete_history_boundary, _requires_exact_history
 from a13n_harness.state import encode_messages
 from a13n_harness.usage import ModelUsageRecord
 from PIL import Image
@@ -31,8 +33,13 @@ from pydantic_ai.capabilities.model_fallback import ModelFallback
 from pydantic_ai.exceptions import ModelConnectionError, ModelHTTPError
 from pydantic_ai.messages import (
     BinaryContent,
+    ModelMessage,
     ModelRequest,
     ModelResponse,
+    NativeToolCallPart,
+    NativeToolReturnPart,
+    RetryFeedbackPart,
+    RetryInfo,
     TextPart,
     ToolCallPart,
     ToolReturnPart,
@@ -43,6 +50,41 @@ from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.usage import RequestUsage, UsageLimits
 
 pytestmark = pytest.mark.anyio
+
+
+def test_compaction_cutoff_scans_long_unclosed_tail_once() -> None:
+    length = 1_000
+    inspected = 0
+
+    def prefix() -> Iterable[ModelMessage]:
+        nonlocal inspected
+        inspected += 1
+        yield ModelRequest(parts=[UserPromptPart("safe boundary")])
+        inspected += 1
+        yield ModelResponse(parts=[ToolCallPart("tool", {}, "pending")])
+        for _ in range(length):
+            inspected += 1
+            yield ModelResponse(parts=[TextPart("tail")])
+
+    assert _last_complete_history_boundary(prefix()) == 1
+    assert inspected == length + 2
+
+
+def test_compaction_cutoff_respects_retry_native_and_suspended_boundaries() -> None:
+    messages: list[ModelMessage] = [
+        ModelResponse(parts=[ToolCallPart("earlier", {}, "older")]),
+        ModelResponse(parts=[ToolCallPart("rejected", {}, "rejected"), NativeToolCallPart("native", {}, "native")]),
+        ModelRequest(parts=[RetryFeedbackPart("retry the response", retry=RetryInfo("model_retry"))]),
+        ModelRequest(parts=[ToolReturnPart("earlier", "done", "older")]),
+    ]
+    assert _last_complete_history_boundary(messages) == 0
+    assert _requires_exact_history(messages)
+    messages.append(ModelResponse(parts=[NativeToolReturnPart("native", "done", "native")]))
+    assert _last_complete_history_boundary(messages) == 5
+    assert not _requires_exact_history(messages)
+    messages.append(ModelResponse(parts=[], state="suspended"))
+    assert _last_complete_history_boundary(messages) == 5
+    assert _requires_exact_history(messages)
 
 
 async def _pending_checkpoint(state, *, result, state_store=None):
