@@ -209,10 +209,11 @@ class RunBindings:
     )
 
     def __post_init__(self) -> None:
-        from a13n_harness.usage import UsageDeltaReporter, UsageReporter
+        if self.usage_reporter is not None:
+            from a13n_harness.usage import UsageDeltaReporter, UsageReporter
 
-        if self.usage_reporter is not None and not isinstance(self.usage_reporter, (UsageReporter, UsageDeltaReporter)):
-            raise TypeError("RunBindings.usage_reporter must implement UsageReporter or UsageDeltaReporter")
+            if not isinstance(self.usage_reporter, (UsageReporter, UsageDeltaReporter)):
+                raise TypeError("RunBindings.usage_reporter must implement UsageReporter or UsageDeltaReporter")
         if self.model_call_check is not None and not isinstance(self.model_call_check, ModelCallCheck):
             raise TypeError("RunBindings.model_call_check must implement ModelCallCheck")
         if self.codeact_state is not None and not isinstance(self.codeact_state, CodeActStateOwner):
@@ -249,28 +250,43 @@ class RunBindings:
             raise TypeError("observation must be a HarnessObservationContext or None")
         if self.state_store is not None and not isinstance(self.state_store, StateStore):
             raise TypeError("RunBindings.state_store must implement StateStore")
-        from a13n_harness.capabilities.browser import BrowserBackend
-        from a13n_harness.capabilities.skills import _validate_skill_selection
-        from a13n_harness.capabilities.web import WebBinding
-        from a13n_harness.capabilities.working_state import TaskStateBinding
-        from a13n_harness.objects import ObjectStore
-        from a13n_harness.tools.client import ClientToolsetDefinition, _validate_toolsets
-        from a13n_harness.toolsets.documents import DocumentConverter
-        from a13n_harness.toolsets.file_media import MediaUnderstandingProvider
+        if self.browser_backend is not None:
+            from a13n_harness.capabilities.browser import BrowserBackend
 
-        for name, value, expected in (
-            ("browser_backend", self.browser_backend, BrowserBackend),
-            ("web", self.web, WebBinding),
-            ("object_store", self.object_store, ObjectStore),
-            ("document_converter", self.document_converter, DocumentConverter),
-            ("file_media_understanding", self.file_media_understanding, MediaUnderstandingProvider),
-            ("task_state", self.task_state, TaskStateBinding),
-        ):
-            if value is not None and not isinstance(value, expected):
-                raise TypeError(f"RunBindings.{name} must implement {expected.__name__}")
+            if not isinstance(self.browser_backend, BrowserBackend):
+                raise TypeError("RunBindings.browser_backend must implement BrowserBackend")
+        if self.web is not None:
+            from a13n_harness.capabilities.web import WebBinding
+
+            if not isinstance(self.web, WebBinding):
+                raise TypeError("RunBindings.web must implement WebBinding")
+        if self.object_store is not None:
+            from a13n_harness.objects import ObjectStore
+
+            if not isinstance(self.object_store, ObjectStore):
+                raise TypeError("RunBindings.object_store must implement ObjectStore")
+        if self.document_converter is not None:
+            from a13n_harness.toolsets.documents import DocumentConverter
+
+            if not isinstance(self.document_converter, DocumentConverter):
+                raise TypeError("RunBindings.document_converter must implement DocumentConverter")
+        if self.file_media_understanding is not None:
+            from a13n_harness.toolsets.file_media import MediaUnderstandingProvider
+
+            if not isinstance(self.file_media_understanding, MediaUnderstandingProvider):
+                raise TypeError("RunBindings.file_media_understanding must implement MediaUnderstandingProvider")
+        if self.task_state is not None:
+            from a13n_harness.capabilities.working_state import TaskStateBinding
+
+            if not isinstance(self.task_state, TaskStateBinding):
+                raise TypeError("RunBindings.task_state must implement TaskStateBinding")
         if self.skill_selection is not None:
+            from a13n_harness.capabilities.skills import _validate_skill_selection
+
             _validate_skill_selection(self.skill_selection)
         if self.client_toolsets is not None:
+            from a13n_harness.tools.client import ClientToolsetDefinition, _validate_toolsets
+
             toolsets = tuple(deepcopy(self.client_toolsets))
             if not all(isinstance(item, ClientToolsetDefinition) for item in toolsets):
                 raise TypeError("RunBindings.client_toolsets must contain ClientToolsetDefinition values")

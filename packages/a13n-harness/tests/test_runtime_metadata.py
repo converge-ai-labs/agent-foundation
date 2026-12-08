@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import subprocess
+import sys
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
@@ -71,6 +73,35 @@ def test_run_bindings_metadata_detaches_nested_caller_values() -> None:
     assert bindings.metadata == {"correlation": {"labels": ["initial"]}}
     with pytest.raises(TypeError):
         bindings.metadata["other"] = "value"  # type: ignore[index]
+
+
+def test_default_run_bindings_do_not_import_optional_subsystems() -> None:
+    script = """
+import sys
+from a13n_harness.context import RunBindings
+from a13n_harness.identity import AgentIdentityRef, AgentInstanceContext
+
+instance = AgentInstanceContext(
+    identity=AgentIdentityRef(issuer="local", subject="test"), agent_instance_id="test-instance"
+)
+RunBindings(instance)
+RunBindings.embedded()
+optional = {
+    "capabilities.browser",
+    "capabilities.web",
+    "capabilities.skills",
+    "capabilities.working_state",
+    "objects",
+    "tools.client",
+    "toolsets.documents",
+    "toolsets.file_media",
+    "usage",
+}
+loaded = sorted(name for name in optional if "a13n_harness." + name in sys.modules)
+assert not loaded, loaded
+"""
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=30, check=False)
+    assert result.returncode == 0, result.stderr
 
 
 def test_run_bindings_preserves_positional_arguments_before_request_context() -> None:

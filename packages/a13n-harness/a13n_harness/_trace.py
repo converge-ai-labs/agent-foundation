@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from json import dumps
-from math import isfinite
+from types import MappingProxyType
 
 from opentelemetry import context as otel_context
 from opentelemetry import trace
@@ -13,6 +13,8 @@ from opentelemetry.context import Context
 from opentelemetry.trace import Link, Span, SpanKind, Tracer
 from opentelemetry.util._decorator import _agnosticcontextmanager
 from opentelemetry.util.types import AttributeValue
+
+from a13n_harness._observation_validation import is_observation_scalar, is_utf8_text
 
 _CONTEXT_KEY = otel_context.create_key("a13n.trace.metadata")
 _IDENTITY_KEYS = {
@@ -38,25 +40,14 @@ _GROUPING_KEYS = {
     "a13n.observation.labels": "langfuse.trace.tags",
 }
 _METADATA_PREFIX = "a13n.observation.metadata."
+_MAX_ATTRIBUTE_BYTES = 1024
+_MAX_METADATA_ENTRIES = 16
 
 
 @dataclass(frozen=True)
 class _TraceMetadata:
     trace_id: int
     attributes: Mapping[str, AttributeValue]
-
-
-def _bounded(value: AttributeValue) -> bool:
-    if isinstance(value, str):
-        try:
-            return "\x00" not in value and len(value.encode("utf-8")) <= 1024
-        except UnicodeEncodeError:
-            return False
-    return (
-        isinstance(value, bool)
-        or (isinstance(value, int) and -(2**63) <= value < 2**63)
-        or (isinstance(value, float) and isfinite(value))
-    )
 
 
 def _correlation(attributes: Mapping[str, AttributeValue]) -> dict[str, AttributeValue]:
@@ -66,12 +57,13 @@ def _correlation(attributes: Mapping[str, AttributeValue]) -> dict[str, Attribut
         if key in _CORRELATION_KEYS or key in _GROUPING_KEYS:
             if key == "a13n.observation.labels":
                 if not isinstance(value, str) and isinstance(value, Sequence) and len(value) <= 16:
-                    if all(isinstance(label, str) and _bounded(label) for label in value):
-                        result[key] = value
-            elif _bounded(value):
+                    labels = tuple(value)
+                    if all(is_utf8_text(label, _MAX_ATTRIBUTE_BYTES) for label in labels):
+                        result[key] = labels
+            elif is_observation_scalar(value, _MAX_ATTRIBUTE_BYTES):
                 result[key] = value
         elif key.startswith(_METADATA_PREFIX) and len(key) <= len(_METADATA_PREFIX) + 64:
-            if metadata_count < 16 and _bounded(value):
+            if metadata_count < _MAX_METADATA_ENTRIES and is_observation_scalar(value, _MAX_ATTRIBUTE_BYTES):
                 result[key] = value
                 metadata_count += 1
     return result
@@ -150,20 +142,35 @@ class _EnrichedTracer(Tracer):
         own = attributes
         child_context = trace.set_span_in_context(span, context)
         inherited = otel_context.get_value(_CONTEXT_KEY, context)
-        values: dict[str, AttributeValue] = {}
-        if isinstance(inherited, _TraceMetadata) and inherited.trace_id == span.get_span_context().trace_id:
-            values.update(inherited.attributes)
+        trace_id = span.get_span_context().trace_id
+        parent: dict[str, AttributeValue] = {}
+        if isinstance(inherited, _TraceMetadata) and inherited.trace_id == trace_id:
+            parent.update(inherited.attributes)
+        values = _correlation(own)
         if name == "harness.run":
             # A new Run must not inherit absent identity claims from its caller.
             for key in _IDENTITY_KEYS:
-                values.pop(key, None)
-            if values.get("a13n.thread.id") != own.get("a13n.thread.id"):
-                values.pop("a13n.observation.session.id", None)
-                values.pop(f"{_METADATA_PREFIX}subagent_role", None)
-            values.setdefault("a13n.observation.session.id", own.get("a13n.thread.id", ""))
-        # Prefer the child's metadata when the inherited bounded map is full.
-        own_values = _correlation(own)
-        values = _correlation({**own_values, **{key: value for key, value in values.items() if key not in own_values}})
+                parent.pop(key, None)
+            thread = "a13n.thread.id"
+            session = "a13n.observation.session.id"
+            if parent.get(thread) != own.get(thread):
+                parent.pop(session, None)
+                parent.pop(f"{_METADATA_PREFIX}subagent_role", None)
+            if thread in values:
+                parent.setdefault(session, values[thread])
+            elif thread not in own:
+                parent.setdefault(session, "")
+        # Parent values are already validated. Only the shared entry cap must
+        # be enforced again, giving span-local metadata priority.
+        remaining = _MAX_METADATA_ENTRIES - sum(key.startswith(_METADATA_PREFIX) for key in values)
+        for key, value in parent.items():
+            if key in values:
+                continue
+            if key.startswith(_METADATA_PREFIX):
+                if remaining == 0:
+                    continue
+                remaining -= 1
+            values[key] = value
         enrichment = {**values, **_aliases(values)}
         operation = own.get("gen_ai.operation.name")
         observation_type = None
@@ -179,7 +186,7 @@ class _EnrichedTracer(Tracer):
         span.set_attributes({key: value for key, value in enrichment.items() if key not in own})
         child_context = otel_context.set_value(
             _CONTEXT_KEY,
-            _TraceMetadata(span.get_span_context().trace_id, values),
+            _TraceMetadata(trace_id, MappingProxyType(values)),
             child_context,
         )
         return child_context
