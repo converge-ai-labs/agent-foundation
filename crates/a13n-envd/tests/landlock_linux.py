@@ -180,6 +180,43 @@ print('landlock-ready')
     )
 
 
+def verify_discovery_identity(binary, mode="inherit"):
+    """A root broker validates private bootstrap state before dropping to the Session UID."""
+    with tempfile.TemporaryDirectory(prefix="a13n-landlock-identity-", dir="/var/tmp") as temporary:
+        root = Path(temporary)
+        private = root / "private"
+        private.mkdir(mode=0o700)
+        device = Device(
+            binary,
+            root,
+            egress=mode,
+            execution={"uid": 65534, "gid": 65534},
+            sandbox={
+                "mode": "filesystem",
+                "grants": [{"path": str(root / "workspace"), "access": "read_write"}],
+            },
+            bootstrap_directory=private,
+        )
+        try:
+            policy = {"destinations": {"mode": "allowlist", "hosts": []}} if mode == "controlled" else None
+            device.open(policy)
+            assert device.success("id -u").strip() == "65534"
+            read(device, private / "envd.json", "private-bootstrap", error="denied")
+            device.close()
+            discovery = {
+                "expected_device_id": device.descriptor["device_id"],
+                "expected_generation": device.descriptor["generation"],
+                "path": str(device.workspace),
+                "offset": 0,
+                "limit": 100,
+            }
+            device.call("directory.list", discovery)
+            device.call("directory.list", {**discovery, "path": str(private)}, error="denied")
+        finally:
+            device.shutdown()
+    print(f"PASS filesystem+{mode}: root broker, non-root Session/discovery, 0700 bootstrap directory")
+
+
 def verify_unavailable(binary):
     """Emulate provider seccomp denials at each Landlock syscall, without fallback."""
     for syscall, stage in [(444, "ABI query"), (445, "path rule creation"), (446, "restriction installation")]:
@@ -210,6 +247,26 @@ os.execv({binary!r},[{binary!r},*sys.argv[1:]])
             finally:
                 device.shutdown()
         print(f"PASS denied Landlock {stage}: Session rejected, native Session remains usable")
+
+
+def verify_symlinked_home(binary):
+    with (
+        tempfile.TemporaryDirectory(prefix="a13n-landlock-home-") as temporary,
+        tempfile.TemporaryDirectory(prefix="a13n-landlock-home-", dir="/usr/local") as runtime_tree,
+    ):
+        root = Path(temporary)
+        home = root / "home"
+        home.symlink_to(runtime_tree)
+        protected = Path(runtime_tree) / ".a13n"
+        protected.mkdir()
+        (protected / ".env").write_text("synthetic private bootstrap state")
+        device = Device(binary, root, egress="inherit", execution={}, environment={"HOME": str(home)})
+        try:
+            policy = {"mode": "filesystem", "grants": [{"path": str(device.workspace), "access": "read_write"}]}
+            device.call("session.open", request(device, policy), error="unsupported")
+        finally:
+            device.shutdown()
+    print("PASS symlinked HOME into runtime read tree: filesystem Session rejected")
 
 
 def verify_session_selection(binary):
@@ -256,8 +313,11 @@ if __name__ == "__main__":
     arguments = parser.parse_args()
     binary = str(Path(arguments.binary).resolve())
     verify_filesystem(binary, mode=arguments.egress_mode)
+    if os.geteuid() == 0:
+        verify_discovery_identity(binary, mode=arguments.egress_mode)
     if os.geteuid() == 0 and arguments.egress_mode == "inherit":
         verify_filesystem(binary, user=65534)
+        verify_symlinked_home(binary)
     if arguments.egress_mode == "inherit":
         verify_session_selection(binary)
         verify_unavailable(binary)

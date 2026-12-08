@@ -74,6 +74,14 @@ pub(crate) fn close_inherited_descriptors() -> io::Result<()> {
 /// file subtracted from it. Reject such layouts instead of exposing bootstrap data.
 pub(crate) fn validate_protected(protected: &[std::path::PathBuf]) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
+    let protected = protected
+        .iter()
+        .map(|path| match std::fs::canonicalize(path) {
+            Ok(path) => Ok(path),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(path.clone()),
+            Err(error) => Err(error),
+        })
+        .collect::<io::Result<Vec<_>>>()?;
     let executable = std::env::current_exe()?;
     for path in RUNTIME_READ_PATHS
         .iter()
@@ -253,6 +261,20 @@ mod tests {
         validate_protected(std::slice::from_ref(&secret)).unwrap();
         std::fs::hard_link(&secret, directory.path().join("alias")).unwrap();
         assert!(validate_protected(&[secret]).is_err());
+    }
+
+    #[test]
+    fn protected_symlink_targets_cannot_overlap_runtime_grants() {
+        let directory = tempfile::tempdir().unwrap();
+        let alias = directory.path().join("alias");
+        std::os::unix::fs::symlink("/usr", &alias).unwrap();
+        assert!(validate_protected(std::slice::from_ref(&alias)).is_err());
+        assert!(validate_protected(&[alias.join("bin")]).is_err());
+        std::fs::remove_file(&alias).unwrap();
+        let private = directory.path().join("private");
+        std::fs::create_dir(&private).unwrap();
+        std::os::unix::fs::symlink(&private, &alias).unwrap();
+        validate_protected(&[alias, private.join("not-created")]).unwrap();
     }
 
     #[test]

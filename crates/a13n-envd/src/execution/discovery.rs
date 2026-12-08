@@ -173,6 +173,11 @@ fn enter(request: &Request) -> io::Result<()> {
     } else if request.managed {
         crate::execution::namespace::prepare_discovery()?;
     }
+    if request.sandbox.filesystem() {
+        // Inspect broker-owned files in the native view while launcher authority
+        // is still available; the payload UID may not traverse their parents.
+        super::landlock::validate_protected(&request.protected)?;
+    }
     let switched_from_root = unsafe { libc::geteuid() } == 0 && identity.uid != 0;
     super::enter(identity, &mut None)?;
     if request.managed && unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) } != 0 {
@@ -185,7 +190,6 @@ fn enter(request: &Request) -> io::Result<()> {
     }
     super::disable_privilege_gain()?;
     if request.sandbox.filesystem() {
-        super::landlock::validate_protected(&request.protected)?;
         super::landlock::install(&request.sandbox, &request.grant_sources, None)?;
     }
     Ok(())
