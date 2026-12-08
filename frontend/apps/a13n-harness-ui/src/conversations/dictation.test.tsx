@@ -12,9 +12,9 @@ import { TransportContext } from "../transport/context";
 import type { Transport } from "../transport/client";
 import { recordAudio } from "./dictation-audio";
 import { i18n } from "../i18n";
-vi.mock("./dictation-audio", () => ({
+vi.mock("./dictation-audio", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./dictation-audio")>()),
   recordAudio: vi.fn(),
-  encodeAudio: async () => "recorded-audio",
 }));
 afterEach(() => {
   cleanup();
@@ -44,9 +44,11 @@ it("retries with the original audio and reading context and inserts the response
           words: 4,
         }}
         quote={{ source: "reply", start: 6, text: "Pyright", raw: "Pyright" }}
-        readDraft={() => ({ before: "Run ", selected: "Mypy", after: " now" })}
+        captureDraft={() => ({
+          draft: { before: "Run ", selected: "Mypy", after: " now" },
+          insert,
+        })}
         readFocusNames={() => focus}
-        insert={insert}
         onActive={onActive}
       />
     </TransportContext>,
@@ -87,8 +89,10 @@ function setup(post: ReturnType<typeof vi.fn>, insert = vi.fn()) {
       <Dictation
         target={{ words: 4 }}
         onActive={onActive}
-        readDraft={() => ({ before: "Please ", selected: "old", after: "." })}
-        insert={insert}
+        captureDraft={() => ({
+          draft: { before: "Please ", selected: "old", after: "." },
+          insert,
+        })}
       />
     </TransportContext>,
   );
@@ -125,6 +129,34 @@ it("waits for the final text and inserts it once without preview or confirmation
     screen.getByText("Cleanup unavailable; using the original transcript."),
   ).toBeTruthy();
 });
+it("sends distinct audio and delivers each result in two consecutive recordings", async () => {
+  const post = vi
+    .fn()
+    .mockResolvedValueOnce({ data: { text: "First fragment" } })
+    .mockResolvedValueOnce({ data: { text: "Second fragment" } });
+  const { insert } = setup(post);
+  vi.mocked(recordAudio)
+    .mockResolvedValueOnce(async () => new Blob(["first WAV"]))
+    .mockResolvedValueOnce(async () => new Blob(["second WAV"]));
+
+  await record();
+  await waitFor(() =>
+    expect(insert).toHaveBeenNthCalledWith(1, "First fragment", true),
+  );
+  await record();
+  await waitFor(() =>
+    expect(insert).toHaveBeenNthCalledWith(2, "Second fragment", true),
+  );
+
+  expect(insert).toHaveBeenCalledTimes(2);
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(post.mock.calls.map(([, { body }]) => atob(body.audio))).toEqual([
+    "first WAV",
+    "second WAV",
+  ]);
+  expect(post.mock.calls[0][1].signal).not.toBe(post.mock.calls[1][1].signal);
+});
+
 it("cancellation ignores a late server response", async () => {
   let resolve!: (value: unknown) => void;
   const { insert } = setup(

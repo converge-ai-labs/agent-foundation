@@ -11,7 +11,10 @@ function audioFixture() {
   const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
   const microphone = vi.fn(async () => stream);
   const close = vi.fn(async () => {});
-  const port = { postMessage: vi.fn(), onmessage: null };
+  const port = {
+    postMessage: vi.fn(),
+    onmessage: null as ((event: { data: ArrayBuffer | null }) => void) | null,
+  };
   vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: microphone } });
   vi.stubGlobal(
     "AudioContext",
@@ -59,6 +62,33 @@ it("closes the mic and AudioContext immediately on abort", async () => {
   expect(track.stop).toHaveBeenCalled();
   expect(close).toHaveBeenCalledOnce();
   expect(port.postMessage).not.toHaveBeenCalled();
+});
+
+it("writes only the current session's PCM, including its final partial batch", async () => {
+  async function record(samples: number[]) {
+    const { port, track, close } = audioFixture();
+    const stop = await recordAudio(
+      new AbortController().signal,
+      vi.fn(),
+      vi.fn(),
+    );
+    const completed = stop();
+    port.onmessage!({ data: Int16Array.from(samples.slice(0, 2)).buffer });
+    port.onmessage!({ data: Int16Array.from(samples.slice(2)).buffer });
+    port.onmessage!({ data: null });
+    const wav = await (await completed).arrayBuffer();
+    expect(track.stop).toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
+    expect(port.onmessage).toBeNull();
+    const view = new DataView(wav);
+    expect(view.getUint32(40, true)).toBe(samples.length * 2);
+    return Array.from({ length: (wav.byteLength - 44) / 2 }, (_, i) =>
+      view.getInt16(44 + i * 2, true),
+    );
+  }
+
+  expect(await record([250, 510, 1200])).toEqual([250, 510, 1200]);
+  expect(await record([-70, -80, -90])).toEqual([-70, -80, -90]);
 });
 
 it("releases audio if a worklet does not acknowledge Stop", async () => {

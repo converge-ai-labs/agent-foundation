@@ -17,22 +17,25 @@ import styles from "./dictation.module.css";
 // Six CSS pixels per 64 ms of captured audio.
 const pixelsPerMs = 6 / 64;
 
+type DraftCapture = {
+  draft: DictationDraft;
+  insert: (text: string, restoreFocus: boolean) => void;
+};
+
 export function Dictation({
   target,
   quote,
   disabled,
   onActive,
-  readDraft,
+  captureDraft,
   readFocusNames,
-  insert,
 }: {
   target: DictationTarget;
   quote?: ReplyQuote;
   disabled?: boolean;
   onActive: (active: boolean) => void;
-  readDraft: () => DictationDraft | undefined;
+  captureDraft: () => DraftCapture | undefined;
   readFocusNames?: () => readonly string[];
-  insert: (text: string, restoreFocus: boolean) => void;
 }) {
   const { t } = useTranslation();
   const { client } = useTransport();
@@ -42,6 +45,9 @@ export function Dictation({
   const [levels, setLevels] = useState<{ id: number; value: number }[]>([]);
   const bar = useRef<HTMLDivElement>(null);
   const rail = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (phase === "requesting") bar.current?.focus({ preventScroll: true });
+  }, [phase]);
   const firstSampleAt = useRef<number | undefined>(undefined);
   const drawing = useRef(0);
   // Move the whole strip at display cadence. Audio callbacks only append bars.
@@ -63,7 +69,10 @@ export function Dictation({
   const [notice, setNotice] = useState("");
   const controller = useRef<AbortController | null>(null);
   const finish = useRef<() => Promise<void>>(undefined);
-  const pending = useRef<Schema<"DictationInput">>(undefined);
+  const pending = useRef<{
+    body: Schema<"DictationInput">;
+    insert: DraftCapture["insert"];
+  }>(undefined);
   const sending = useRef(false);
   useEffect(
     () => () => {
@@ -82,9 +91,9 @@ export function Dictation({
     [onActive],
   );
   async function transcribe() {
-    const ctl = controller.current,
-      body = pending.current;
-    if (!ctl || !body || sending.current) return;
+    const ctl = controller.current;
+    if (!ctl || !pending.current || sending.current) return;
+    const { body, insert } = pending.current;
     sending.current = true;
     setPhase("transcribing");
     setError("");
@@ -122,8 +131,8 @@ export function Dictation({
   }
   async function start() {
     if (controller.current || !pageVisible()) return;
-    const draft = readDraft();
-    if (!draft) return;
+    const capture = captureDraft();
+    if (!capture) return;
     const ctl = new AbortController();
     controller.current = ctl;
     const fail = (e: unknown) => {
@@ -147,7 +156,7 @@ export function Dictation({
       const context = dictationSnapshot(
         target,
         quote,
-        draft,
+        capture.draft,
         target.words ? readFocusNames?.() : undefined,
       );
       let sequence = 0;
@@ -175,11 +184,14 @@ export function Dictation({
           const audio = await encodeAudio(await stop());
           ctl.signal.throwIfAborted();
           pending.current = {
-            audio,
-            title: target.title ?? "",
-            thread_id: target.threadId,
-            project_id: target.words ? target.projectId : undefined,
-            ...context,
+            body: {
+              audio,
+              title: target.title ?? "",
+              thread_id: target.threadId,
+              project_id: target.words ? target.projectId : undefined,
+              ...context,
+            },
+            insert: capture.insert,
           };
           await transcribe();
         } catch (e) {
