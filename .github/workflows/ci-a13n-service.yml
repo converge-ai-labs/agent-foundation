@@ -376,7 +376,14 @@ jobs:
             fi
           done < "$manifest"
           IFS=' ' read -r -a packages <<< "$DESKTOP_PACKAGES"
-          sudo apt-get -o "Dir::Cache::archives=$archives" install --download-only --no-install-recommends -y "${packages[@]}"
+          download=(apt-get -o "Dir::Cache::archives=$archives" install --download-only --no-install-recommends -y "${packages[@]}")
+          if ! sudo timeout --kill-after=10s 120s "${download[@]}"; then
+            # GitHub's Ubuntu runner uses this mirror list. Keep APT's signed indexes and archive checks.
+            test -f /etc/apt/apt-mirrors.txt
+            echo "::warning::Desktop package download failed or timed out. Retrying via the Ubuntu archive."
+            echo 'https://archive.ubuntu.com/ubuntu/' | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
+            sudo timeout --kill-after=10s 240s "${download[@]}"
+          fi
           sudo apt-get -o "Dir::Cache::archives=$archives" install --no-download --no-install-recommends -y "${packages[@]}"
           sudo chown -R "$(id -u):$(id -g)" "$archives"
 
