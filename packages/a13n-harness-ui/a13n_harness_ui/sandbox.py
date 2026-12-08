@@ -9,7 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from a13n_envd_client.eip.v1 import DisabledSandbox, FilesystemSandbox, GrantAccess, RestrictedSandbox, SandboxGrant
+from a13n_envd_client.eip.v1 import DisabledSandbox, GrantAccess, RestrictedSandbox, SandboxGrant, SandboxPolicy
 from a13n_harness.environment.commands import CommandRequest, ShellCommand
 from a13n_harness.environment.computer import ComputerDescription
 from a13n_harness.environment.envd_policy import EnvdNetworkConfiguration
@@ -46,14 +46,14 @@ def create_sandbox_runtime(
         sandbox=RestrictedSandbox(mode="restricted", grants=(), full_disk_read=sys.platform == "win32"),
         egress=EnvdNetworkConfiguration(mode="inherit"),
     )
-    if isinstance(launch.sandbox, RestrictedSandbox) and sys.platform not in {"linux", "darwin", "win32"}:
+    if not isinstance(launch.sandbox, DisabledSandbox) and sys.platform not in {"linux", "darwin", "win32"}:
         raise _unavailable("Local Sandbox is not available on this platform.")
-    if isinstance(launch.sandbox, FilesystemSandbox) and sys.platform != "linux":
+    if launch.sandbox.mode == "filesystem" and sys.platform != "linux":
         raise _unavailable("filesystem Sandbox requires Linux.")
     canonical = tuple(dict.fromkeys(root.resolve(strict=True) for root in roots))
     if not canonical or any(not root.is_dir() for root in canonical):
         raise _unavailable("Sandbox roots must be existing directories.")
-    if isinstance(launch.sandbox, (RestrictedSandbox, FilesystemSandbox)):
+    if not isinstance(launch.sandbox, DisabledSandbox):
         launch = launch.model_copy(
             update={
                 "sandbox": project_sandbox(
@@ -91,15 +91,17 @@ def create_sandbox_runtime(
 
 
 def project_sandbox(
-    policy: RestrictedSandbox | FilesystemSandbox,
+    policy: SandboxPolicy,
     *,
     roots: tuple[Path, ...],
     protected_roots: tuple[Path, ...] = (),
     thread_files_root: Path | None = None,
     project_access: GrantAccess = GrantAccess.READ_WRITE,
-) -> RestrictedSandbox | FilesystemSandbox:
+) -> SandboxPolicy:
     """Select Session grants without changing the Device's launch authority."""
-    if isinstance(policy, FilesystemSandbox) and sys.platform != "linux":
+    if isinstance(policy, DisabledSandbox):
+        return policy
+    if policy.mode == "filesystem" and sys.platform != "linux":
         raise _unavailable("filesystem Sandbox requires Linux.")
     if sys.platform not in {"linux", "darwin", "win32"}:
         raise _unavailable("Local Sandbox is not available on this platform.")

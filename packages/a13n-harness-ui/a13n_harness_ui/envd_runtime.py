@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 from a13n_envd_client import EIPDeviceConnection
-from a13n_envd_client.eip.v1 import FilesystemSandbox, RestrictedSandbox
+from a13n_envd_client.eip.v1 import DisabledSandbox
 from a13n_harness.environment.errors import EnvironmentProviderError
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.providers.environment.local_envd.configuration import LocalEnvdLaunchConfiguration, local_envd_path
@@ -159,7 +159,7 @@ class EnvdRuntimeManager:
         adapter = LocalEnvdProjectConfiguration.model_validate(profile.adapter_configuration)
         session = selected.session.session
         sandbox = session.sandbox
-        if isinstance(sandbox, (RestrictedSandbox, FilesystemSandbox)):
+        if sandbox is not None and not isinstance(sandbox, DisabledSandbox):
             sandbox = await to_thread.run_sync(
                 partial(
                     project_sandbox,
@@ -271,7 +271,7 @@ class EnvdRuntimeManager:
                 computer_use=runtime.configuration.computer_use,
                 running=runtime.running_device() is not None,
                 roots=tuple(grant.path for grant in runtime.configuration.sandbox.grants)
-                if isinstance(runtime.configuration.sandbox, (RestrictedSandbox, FilesystemSandbox))
+                if not isinstance(runtime.configuration.sandbox, DisabledSandbox)
                 else (),
             )
             for runtime in self._runtimes.values()
