@@ -276,7 +276,11 @@ def test_guest_text_helper_stops_after_page_on_large_file(tmp_path, monkeypatch,
     assert 0 < bytes_read[0] <= 65_536
 
 
-@pytest.mark.parametrize("invalid", [b"\xff", b"\xe2\x82", b"\0", b"x" * 65_535 + b"\xe2\x82A"])
+@pytest.mark.parametrize(
+    "invalid",
+    [b"\xff", b"\xe2\x82", b"\0", b"x" * 65_535 + b"\xe2\x82A"],
+    ids=["bad_byte", "truncated_utf8", "nul_byte", "cross_chunk_utf8"],
+)
 async def test_text_ignores_unread_invalid_suffix(guest, invalid):
     guest.reader.path.write_bytes(b"old\n" + invalid)
     page = await guest.files.read_text("/file", line_limit=1)
