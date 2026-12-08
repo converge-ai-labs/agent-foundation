@@ -502,6 +502,7 @@ it("retains highlighted code and copy state while later prose streams", async ()
 });
 
 it("keeps guest transcript links readable without opening owner pages or Host previews", () => {
+  const onLineJump = vi.fn();
   render(
     <GuestAccessContext
       value={{
@@ -516,9 +517,20 @@ it("keeps guest transcript links readable without opening owner pages or Host pr
         },
       }}
     >
-      <MessageText text="[Report](/threads/other?native=files&native_path=%2Ftmp%2Freport.png) [Settings](/settings) [Broken](http://[) [Local](file:///tmp/guest.png#L10) ![Image](file:///tmp/guest.png) [IDE](vscode://editor/tmp/guest.png) [External](https://example.com)" />
+      <MessageText
+        basePath="/project/index.md"
+        onLineJump={onLineJump}
+        text="[Relative](docs/) ![Diagram](diagram.png) [Heading](#heading) [Lines](#L10) [Report](/threads/other?native=files&native_path=%2Ftmp%2Freport.png) [Settings](/settings) [Broken](http://[) [Local](file:///tmp/guest.png#L10) ![Image](file:///tmp/guest.png) [IDE](vscode://editor/tmp/guest.png) [External](https://example.com)"
+      />
     </GuestAccessContext>,
   );
+  expect(screen.getByText("Relative").tagName).toBe("SPAN");
+  expect(screen.getByText("Heading").tagName).toBe("SPAN");
+  const lines = screen.getByText("Lines");
+  expect(lines.tagName).toBe("SPAN");
+  fireEvent.click(lines);
+  expect(onLineJump).not.toHaveBeenCalled();
+  expect(screen.getByText("[Image: Diagram]").tagName).toBe("SPAN");
   expect(screen.getByText("Report").tagName).toBe("SPAN");
   expect(screen.getByText("Settings").tagName).toBe("SPAN");
   expect(screen.getByText("Local").tagName).toBe("SPAN");
@@ -545,4 +557,137 @@ it("renders fenced HTML as source until preview is available and selected", asyn
   expect(
     (await screen.findByTitle("HTML preview")).getAttribute("srcdoc"),
   ).toContain(html);
+});
+
+it("opens relative Markdown and inline media through Host Files, except on modified clicks", () => {
+  const open = vi.fn();
+  render(
+    <OpenHostFile value={open}>
+      <MessageText
+        basePath="/project/docs/index.md"
+        text={
+          "[Setup](../development.md#code-quality)\n\n![Diagram](./diagram.png)\n\n[Demo](./demo.mp4)"
+        }
+      />
+    </OpenHostFile>,
+  );
+  const setup = screen.getByRole("link", { name: "Setup" });
+  expect(setup.getAttribute("href")).toBe(
+    "/?native=files&native_path=%2Fproject%2Fdevelopment.md#code-quality",
+  );
+  for (const modifier of ["metaKey", "ctrlKey", "shiftKey", "altKey"]) {
+    expect(fireEvent.click(setup, { [modifier]: true })).toBe(true);
+  }
+  expect(fireEvent.click(setup, { button: 1 })).toBe(true);
+  expect(open).not.toHaveBeenCalled();
+  expect(fireEvent.click(setup)).toBe(false);
+  expect(open).toHaveBeenLastCalledWith(
+    "/project/development.md",
+    undefined,
+    "code-quality",
+  );
+  expect(
+    screen.getByLabelText("Preview /project/docs/diagram.png"),
+  ).toBeTruthy();
+  expect(screen.getByLabelText("Preview /project/docs/demo.mp4")).toBeTruthy();
+  fireEvent.click(screen.getByRole("link", { name: "Diagram" }));
+  expect(open).toHaveBeenLastCalledWith("/project/docs/diagram.png", undefined);
+});
+
+it("rejects malformed relative inline links and reference definitions before Markdown escapes them", () => {
+  render(
+    <MessageText
+      basePath="/project/index.md"
+      text={
+        "[bad](bad%.md) [reference][bad-ref] [NUL](a%00.md) [safe](good%25.md)\n\n[bad-ref]: bad%#.md"
+      }
+    />,
+  );
+  expect(screen.getAllByRole("link").map((link) => link.textContent)).toEqual([
+    "safe",
+  ]);
+  expect(
+    screen.getByRole("link", { name: "safe" }).getAttribute("href"),
+  ).toContain("%2Fproject%2Fgood%25.md");
+  for (const label of ["bad", "reference", "NUL"])
+    expect(screen.getByText(label)).toBeTruthy();
+});
+
+it("reserves inline image previews after the relative link limit is reached", () => {
+  const links = Array.from({ length: 9 }, (_, i) => `[Doc ${i}](doc-${i}.md)`);
+  render(
+    <MessageText
+      basePath="/project/index.md"
+      text={[
+        ...links,
+        "![Diagram](diagram.png)",
+        "[Diagram source](diagram.png)",
+      ].join("\n\n")}
+    />,
+  );
+  expect(screen.getByLabelText("Preview /project/doc-7.md")).toBeTruthy();
+  expect(screen.queryByLabelText("Preview /project/doc-8.md")).toBeNull();
+  expect(screen.getByRole("link", { name: "Doc 8" })).toBeTruthy();
+  expect(screen.getAllByLabelText("Preview /project/diagram.png")).toHaveLength(
+    1,
+  );
+  expect(
+    screen.getByRole("link", { name: "Diagram" }).getAttribute("href"),
+  ).toContain("%2Fproject%2Fdiagram.png");
+});
+
+it("trims heading slugs and skips punctuation-only headings", () => {
+  const doc = "## ! Hello\n\n## !?\n\n## !?\n\n## ---";
+  render(<MessageText text={doc} />);
+  expect(
+    screen
+      .getAllByRole("heading")
+      .map((heading) => heading.getAttribute("data-heading-slug")),
+  ).toEqual(["hello", null, null, null]);
+});
+
+it("matches heading fragments case-insensitively within the current Markdown and opens same-file line ranges", () => {
+  const open = vi.fn();
+  const doc =
+    "## Hello, *世界*!\n\n### Hello, 世界!\n\n[Heading](#HELLO-%E4%B8%96%E7%95%8C-1) [Lines](#l10-L20)";
+  const view = render(
+    <OpenHostFile value={open}>
+      <MessageText text={doc} />
+      <MessageText text={doc} basePath="/project/index.md" />
+    </OpenHostFile>,
+  );
+  const headings = screen.getAllByRole("heading");
+  expect(
+    headings.map((heading) => heading.getAttribute("data-heading-slug")),
+  ).toEqual(["hello-世界", "hello-世界-1", "hello-世界", "hello-世界-1"]);
+  expect(view.container.querySelector("h2[id], h3[id]")).toBeNull();
+  const outside = vi.fn();
+  const inside = vi.fn();
+  headings[1]!.scrollIntoView = outside;
+  headings[3]!.scrollIntoView = inside;
+  const link = screen.getAllByRole("link", { name: "Heading" })[1]!;
+  expect(link.getAttribute("target")).toBeNull();
+  expect(fireEvent.click(link)).toBe(false);
+  expect(outside).not.toHaveBeenCalled();
+  expect(inside).toHaveBeenCalledWith({ block: "start" });
+  expect(open).not.toHaveBeenCalled();
+  fireEvent.click(screen.getAllByRole("link", { name: "Lines" })[1]!);
+  expect(open).toHaveBeenCalledWith("/project/index.md", 10);
+});
+
+it("prefers the viewer's same-document line jump over opening a Host file", () => {
+  const open = vi.fn();
+  const onLineJump = vi.fn();
+  render(
+    <OpenHostFile value={open}>
+      <MessageText
+        text="[Lines](#L10)"
+        basePath="/project/index.md"
+        onLineJump={onLineJump}
+      />
+    </OpenHostFile>,
+  );
+  fireEvent.click(screen.getByRole("link", { name: "Lines" }));
+  expect(onLineJump).toHaveBeenCalledExactlyOnceWith(10);
+  expect(open).not.toHaveBeenCalled();
 });

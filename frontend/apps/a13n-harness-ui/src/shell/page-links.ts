@@ -59,8 +59,18 @@ function lineNumber(value: string | null | undefined): number | undefined {
   if (Number.isSafeInteger(line) && line > 0) return line;
 }
 
-function lineAnchor(hash: string): number | undefined {
+export function lineAnchor(hash: string): number | undefined {
   return lineNumber(/^#L(\d+)(?:-L0*[1-9]\d*)?$/i.exec(hash)?.[1]);
+}
+
+export function headingAnchor(hash: string): string | undefined {
+  if (!hash.startsWith("#") || hash.length === 1) return;
+  try {
+    const anchor = decodeURIComponent(hash.slice(1));
+    if (!anchor.includes("\0")) return anchor;
+  } catch {
+    // Malformed fragments do not address a heading.
+  }
 }
 
 export function parseLocalFile(
@@ -91,15 +101,79 @@ export function localFileLink(
 ): string | null {
   const file = parseLocalFile(href);
   if (!file) return null;
-  const { path, line } = file;
+  return hostFileLink(file.path, currentPath, file.line);
+}
+
+function hostFileLink(path: string, currentPath: string, line?: number) {
   const base = isWorkbenchPath(currentPath) ? currentPath : "/";
   return `${base}?native=files&native_path=${encodeURIComponent(path)}${line === undefined ? "" : `&line=${line}`}`;
+}
+
+export function isRelativeFileDestination(href: string): boolean {
+  return !!href && !/^(?:[\\/?#]|[a-z][a-z\d+.-]*:)/i.test(href);
+}
+
+export function relativeFileLink(
+  href: string,
+  currentPath: string,
+  basePath: string,
+): string | null {
+  if (!isRelativeFileDestination(href)) return null;
+  const root = /^(?:[a-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+[\\/]?|\/)/i.exec(
+    basePath,
+  )?.[0];
+  if (!root) return null;
+  const separator = root === "/" ? "/" : "\\";
+  const segments = separator === "/" ? /\// : /[\\/]/;
+  const parts = basePath.slice(root.length).split(segments).slice(0, -1);
+  const resolved: string[] = [];
+  const add = (part: string) => {
+    if (part === "..") resolved.pop();
+    else if (part && part !== ".") resolved.push(part);
+  };
+  parts.forEach(add);
+
+  const hashIndex = href.indexOf("#");
+  const hash = hashIndex === -1 ? "" : href.slice(hashIndex);
+  const path = (hashIndex === -1 ? href : href.slice(0, hashIndex)).split(
+    "?",
+    1,
+  )[0]!;
+  try {
+    for (const segment of path.split("/")) {
+      const part = decodeURIComponent(segment);
+      if (part.includes("\0") || part.includes("/")) return null;
+      // mdast also encodes literal Windows separators as %5C.
+      part.split(segments).forEach(add);
+    }
+    const line = lineAnchor(hash);
+    const anchor = line === undefined ? headingAnchor(hash) : undefined;
+    if (hash.length > 1 && line === undefined && anchor === undefined)
+      return null;
+    const nativeRoot = root.replaceAll("/", separator);
+    const target = nativeRoot.endsWith(separator)
+      ? nativeRoot
+      : nativeRoot + separator;
+    const link = hostFileLink(
+      target + resolved.join(separator),
+      currentPath,
+      line,
+    );
+    return anchor === undefined
+      ? link
+      : `${link}#${encodeURIComponent(anchor)}`;
+  } catch {
+    return null;
+  }
 }
 
 export function linkedHostFile(
   href: string,
   currentHref: string,
-): { path: string; line?: number } | null {
+): { path: string; line?: number; anchor?: string } | null {
+  // A document fragment is not a new Host-file destination, even when the
+  // current workbench URL already has a native Files query.
+  if (href.startsWith("#")) return null;
   let target: URL;
   let current: URL;
   try {
@@ -110,9 +184,9 @@ export function linkedHostFile(
   }
   if (target.origin !== current.origin || !isWorkbenchPath(target.pathname))
     return null;
-  const { pane, path, line } = nativeLink(target.search, target.hash);
+  const { pane, path, line, anchor } = nativeLink(target.search, target.hash);
   return pane === "files" && /^(?:\/|[A-Za-z]:\\|\\\\)/.test(path)
-    ? { path, line }
+    ? { path, line, ...(anchor === undefined ? {} : { anchor }) }
     : null;
 }
 
@@ -123,6 +197,7 @@ export function nativeLink(
   pane: "files" | "changes" | null;
   path: string;
   line?: number;
+  anchor?: string;
   diffPath: string;
   comparison: Schema<"GitDiff">["comparison"] | null;
   terminal: string;
@@ -131,13 +206,17 @@ export function nativeLink(
   const query = new URLSearchParams(search);
   const pane = query.get("native");
   const comparison = query.get("comparison");
+  const line =
+    pane === "files"
+      ? (lineNumber(query.get("line")) ?? lineAnchor(hash))
+      : undefined;
+  const anchor =
+    pane === "files" && line === undefined ? headingAnchor(hash) : undefined;
   return {
     pane: pane === "files" || pane === "changes" ? pane : null,
     path: query.get("native_path") || "",
-    line:
-      pane === "files"
-        ? (lineNumber(query.get("line")) ?? lineAnchor(hash))
-        : undefined,
+    line,
+    ...(anchor === undefined ? {} : { anchor }),
     diffPath: query.get("diff_path") || "",
     comparison:
       comparison === "staged" ||

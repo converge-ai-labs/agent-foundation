@@ -334,6 +334,7 @@ export function NativeWorkspace({
   } | null>(null);
   const [resizing, setResizing] = useState(false);
   const [fileJump, setFileJump] = useState<{ line: number }>();
+  const [fileAnchorJump, setFileAnchorJump] = useState<{ anchor: string }>();
   const [terminalRequest, setTerminalRequest] = useState<TerminalRequest>();
   const [view, setView] = useState<"page" | "file" | "diff">("page");
   const [focusedArea, setFocusedArea] = useState<
@@ -609,7 +610,6 @@ export function NativeWorkspace({
       : emptyTabs(nextTabId());
     dispatchTabs({ type: "restore", state: restored });
     applyTab(restored.items.find((tab) => tab.id === restored.active)!);
-    setFileJump(undefined);
     setTerminalRequest(undefined);
     setTerminalId(saved?.terminalId ?? "");
   }, [workspaceContext, rootsKey, projectLoading, botMode]);
@@ -617,11 +617,12 @@ export function NativeWorkspace({
   useEffect(() => {
     setOpening(false);
     return () => openingRequest.current?.abort();
-  }, [location.pathname, location.search, urlTarget.line]);
+  }, [location.pathname, location.search, urlTarget.line, urlTarget.anchor]);
   const applyTab = (tab: TabContent) => {
     cancelOpening();
     setError(null);
     setFileJump(undefined);
+    setFileAnchorJump(undefined);
     if (tab.kind === "new") {
       setPane(null);
       setSelected(null);
@@ -783,6 +784,7 @@ export function NativeWorkspace({
     line?: number,
     listedFile = false,
     position?: FileListPosition,
+    anchor?: string,
   ) => {
     setSidebarCollapsed(false);
     openingRequest.current?.abort();
@@ -827,15 +829,21 @@ export function NativeWorkspace({
       }
       if (controller.signal.aborted) return;
       const nextRoot = root || (isDirectory ? target : parentPath(target));
+      const replace = activeTab.kind === "new" || activeTab.kind === "files";
       if (isDirectory)
-        navigateTab({ kind: "files", directory: target, root: nextRoot });
-      else
+        revealTab(
+          { kind: "files", directory: target, root: nextRoot },
+          replace,
+        );
+      else {
         revealTab(
           { kind: "file", path: target, root: nextRoot, position },
-          activeTab.kind === "new" || activeTab.kind === "files",
+          replace,
         );
-      // A new request repeats the jump even when the tab and line are unchanged.
-      setFileJump(line === undefined ? undefined : { line });
+        // A fresh request repeats the jump even when the target is unchanged.
+        if (anchor !== undefined) setFileAnchorJump({ anchor });
+        else if (line !== undefined) setFileJump({ line });
+      }
     } catch (failure) {
       if (!controller.signal.aborted) setError(failure);
     } finally {
@@ -871,7 +879,7 @@ export function NativeWorkspace({
               : null,
           choices: [],
         });
-      } else void open(link.path, link.line);
+      } else void open(link.path, link.line, false, undefined, link.anchor);
     }
     if (
       link.background &&
@@ -903,6 +911,7 @@ export function NativeWorkspace({
     location.pathname,
     location.search,
     urlTarget.line,
+    urlTarget.anchor,
     status.data?.features?.host_files,
     status.data?.features?.host_terminal,
   ]);
@@ -927,7 +936,8 @@ export function NativeWorkspace({
   }, [location.pathname, location.search]);
   const openHostFile =
     status.data?.features?.host_files && !projectLoading
-      ? (target: string, line?: number) => void open(target, line)
+      ? (target: string, line?: number, anchor?: string) =>
+          void open(target, line, false, undefined, anchor)
       : undefined;
   const nativeTarget = (): Schema<"PageTarget"> | null =>
     pane === "files" && directory
@@ -2352,6 +2362,7 @@ export function NativeWorkspace({
                           key={path}
                           path={path}
                           lineJump={fileJump}
+                          anchorJump={fileAnchorJump}
                           threadId={threadId}
                           open={(target) => void open(target)}
                         />

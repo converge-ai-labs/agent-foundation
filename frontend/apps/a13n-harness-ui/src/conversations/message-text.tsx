@@ -1,5 +1,6 @@
 import { useTranslation } from "../i18n";
 import {
+  createContext,
   memo,
   useContext,
   useMemo,
@@ -22,7 +23,7 @@ import "katex/dist/katex.min.css";
 import { HtmlPreviewEnabled } from "a13n-ui/html-code-preview";
 import { MarkdownPre, MarkdownTable } from "./markdown-block";
 import styles from "./markdown.module.css";
-import { linkedHostFile } from "../shell/page-links";
+import { headingAnchor, lineAnchor, linkedHostFile } from "../shell/page-links";
 import { OpenHostFile } from "./tool-call";
 import {
   linkedMediaPreviews,
@@ -30,6 +31,12 @@ import {
   rejectInvalidFileLinks,
 } from "./linked-media";
 import { LinkedMediaPreview } from "./linked-media-preview";
+import { markdownHeadings, scrollToMarkdownHeading } from "./markdown-headings";
+
+const MarkdownNavigation = createContext<{
+  basePath?: string;
+  onLineJump?: (line: number) => void;
+}>({});
 
 function MarkdownLink({
   href,
@@ -38,6 +45,7 @@ function MarkdownLink({
 }: ComponentPropsWithoutRef<"a">) {
   const openHostFile = useContext(OpenHostFile);
   const guest = useGuestAccess();
+  const { basePath, onLineJump } = useContext(MarkdownNavigation);
   if (!href) return <span>{children}</span>;
   if (guest) {
     try {
@@ -47,6 +55,32 @@ function MarkdownLink({
       return <span>{children}</span>;
     }
   }
+  if (!guest && href.startsWith("#"))
+    return (
+      <a
+        {...props}
+        href={href}
+        onClick={(event) => {
+          event.preventDefault();
+          const line = lineAnchor(href);
+          if (line !== undefined) {
+            if (onLineJump) {
+              onLineJump(line);
+              return;
+            }
+            if (basePath && openHostFile) {
+              openHostFile(basePath, line);
+              return;
+            }
+          }
+          const anchor = headingAnchor(href);
+          const root = event.currentTarget.closest("[data-markdown-root]");
+          if (root && anchor) scrollToMarkdownHeading(root, anchor);
+        }}
+      >
+        {children}
+      </a>
+    );
   const file = linkedHostFile(href, window.location.href);
   if (file && openHostFile)
     return (
@@ -54,8 +88,17 @@ function MarkdownLink({
         {...props}
         href={href}
         onClick={(event) => {
+          if (
+            event.button !== 0 ||
+            event.metaKey ||
+            event.ctrlKey ||
+            event.shiftKey ||
+            event.altKey
+          )
+            return;
           event.preventDefault();
-          openHostFile(file.path, file.line);
+          if (file.anchor === undefined) openHostFile(file.path, file.line);
+          else openHostFile(file.path, file.line, file.anchor);
         }}
       >
         {children}
@@ -122,10 +165,14 @@ export const MessageText = memo(function MessageText({
   text,
   previewHtml = false,
   citations,
+  basePath,
+  onLineJump,
 }: {
   text: string;
   previewHtml?: boolean;
   citations?: readonly Citation[];
+  basePath?: string;
+  onLineJump?: (line: number) => void;
 }) {
   const guest = useGuestAccess();
   const { t } = useTranslation();
@@ -133,8 +180,11 @@ export const MessageText = memo(function MessageText({
     () => prepareCitations({ text, citations }),
     [text, citations],
   );
+  const fileLinkPlugins: ComponentPropsWithoutRef<
+    typeof Markdown
+  >["remarkPlugins"] = guest ? [] : [[rejectInvalidFileLinks, { basePath }]];
   return (
-    <div className={styles.markdown}>
+    <div className={styles.markdown} data-markdown-root="">
       <CitationMarkdown
         sources={prepared.sources}
         allowLink={(url) => !guest || url.origin !== window.location.origin}
@@ -147,33 +197,39 @@ export const MessageText = memo(function MessageText({
         }}
       >
         <HtmlPreviewEnabled value={previewHtml}>
-          <Markdown
-            remarkPlugins={[
-              remarkGfm,
-              remarkCjkFriendly,
-              remarkMath,
-              remarkLatex,
-              remarkClosedDiagram,
-              [remarkCitations, prepared],
-              ...(guest ? [] : [rejectInvalidFileLinks]),
-            ]}
-            rehypePlugins={
-              guest
-                ? [rehypeKatex]
-                : [
-                    rehypeKatex,
-                    [localFileLinks, { currentPath: window.location.pathname }],
-                    [
-                      linkedMediaPreviews,
-                      { currentHref: window.location.href },
-                    ],
-                  ]
-            }
-            skipHtml
-            components={components}
-          >
-            {prepared.markdown}
-          </Markdown>
+          <MarkdownNavigation value={guest ? {} : { basePath, onLineJump }}>
+            <Markdown
+              remarkPlugins={[
+                remarkGfm,
+                remarkCjkFriendly,
+                remarkMath,
+                remarkLatex,
+                remarkClosedDiagram,
+                [remarkCitations, prepared],
+                ...fileLinkPlugins,
+              ]}
+              rehypePlugins={
+                guest
+                  ? [rehypeKatex]
+                  : [
+                      rehypeKatex,
+                      markdownHeadings,
+                      [
+                        localFileLinks,
+                        { currentPath: window.location.pathname, basePath },
+                      ],
+                      [
+                        linkedMediaPreviews,
+                        { currentHref: window.location.href },
+                      ],
+                    ]
+              }
+              skipHtml
+              components={components}
+            >
+              {prepared.markdown}
+            </Markdown>
+          </MarkdownNavigation>
         </HtmlPreviewEnabled>
       </CitationMarkdown>
     </div>

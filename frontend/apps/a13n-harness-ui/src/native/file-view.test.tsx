@@ -17,6 +17,7 @@ import {
 } from "react";
 import { EditorView, showTooltip } from "@codemirror/view";
 import { ComposerDrafts } from "../conversations/composer";
+import { OpenHostFile } from "../conversations/tool-call";
 import { ThreadDraft } from "../conversations/draft";
 import { DebugProvider } from "../shell/debug";
 import { attachmentSelections } from "../conversations/inline-attachments";
@@ -31,7 +32,10 @@ import { ApiError, type Schema, type Transport } from "../transport/client";
 import { FileBuffer, FileBuffers } from "./buffer";
 import { FileView } from "./file-view";
 
-const find = vi.hoisted(() => vi.fn());
+const { find, applyLineJump } = vi.hoisted(() => ({
+  find: vi.fn(),
+  applyLineJump: vi.fn(),
+}));
 vi.mock("../configuration/editor", async (load) => {
   const actual = await load<typeof import("../configuration/editor")>();
   function StubEditor({
@@ -57,6 +61,9 @@ vi.mock("../configuration/editor", async (load) => {
       () => onCursor?.({ line: 1, column: 1, selected: 0 }),
       [onCursor],
     );
+    useLayoutEffect(() => {
+      if (lineJump) applyLineJump(lineJump.line);
+    }, [lineJump]);
     return (
       <textarea
         aria-label={label}
@@ -804,3 +811,190 @@ it("anchors at the downward selection end and preserves a retry past the first d
   expect(alert.closest(".cm-tooltip")).toBeNull();
   expect(added.disabled).toBe(false);
 });
+
+function pendingFileRead() {
+  let resolve!: (response: { data: Schema<"FileText"> }) => void;
+  const promise = new Promise<{ data: Schema<"FileText"> }>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+it.each(["loaded", "stale buffer"])(
+  "keeps Text selected after leaving Preview with a missing heading (%s)",
+  async (initial) => {
+    const path = "/code/readme.md";
+    const original = file("# Original", "one", path);
+    const updated = file("# Target", "two", path);
+    const stale = initial === "stale buffer";
+    const queries = new QueryClient();
+    const buffers = new Map<string, FileBuffer>();
+    if (stale) buffers.set(path, new FileBuffer(original));
+    const reply = pendingFileRead();
+    const GET = vi.fn(async (url: string) =>
+      !stale
+        ? { data: original }
+        : url === "/api/host/files/text"
+          ? reply.promise
+          : { data: updated },
+    );
+    render(
+      <QueryClientProvider client={queries}>
+        <TransportContext value={{ client: { GET } } as unknown as Transport}>
+          <FileBuffers value={buffers}>
+            <FileView
+              path={path}
+              open={vi.fn()}
+              anchorJump={{ anchor: "target" }}
+            />
+          </FileBuffers>
+        </TransportContext>
+      </QueryClientProvider>,
+    );
+    await screen.findByRole("heading", { name: "Original" });
+    const refresh = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Refresh",
+    });
+    expect(refresh.disabled).toBe(stale);
+    const text = screen.getByRole("button", { name: "Text" });
+    fireEvent.click(text);
+    expect(text.getAttribute("aria-pressed")).toBe("true");
+    const editor = screen.getByRole<HTMLTextAreaElement>("textbox", {
+      name: `File text: ${path}`,
+    });
+    expect(editor.value).toBe(original.text);
+    if (stale) {
+      reply.resolve({ data: updated });
+      await waitFor(() => expect(editor.value).toBe(updated.text));
+      expect(text.getAttribute("aria-pressed")).toBe("true");
+      expect(screen.queryByRole("heading", { name: "Target" })).toBeNull();
+    }
+  },
+);
+
+it("repeats a line jump in a symlinked Markdown viewer without opening the target tab", async () => {
+  const path = "/links/readme.md";
+  const source =
+    "# Start\n\n[Lines](#L10) [Related](other.md)\n\n" +
+    "Paragraph\n\n".repeat(5);
+  const value = file(source, "one", "/resolved/readme.md");
+  const queries = new QueryClient();
+  const buffers = new Map([[path, new FileBuffer(value)]]);
+  const reply = pendingFileRead();
+  const GET = vi.fn(() => reply.promise);
+  const open = vi.fn();
+  const openHostFile = vi.fn();
+  render(
+    <QueryClientProvider client={queries}>
+      <TransportContext value={{ client: { GET } } as unknown as Transport}>
+        <FileBuffers value={buffers}>
+          <OpenHostFile value={openHostFile}>
+            <FileView
+              path={path}
+              open={open}
+              anchorJump={{ anchor: "missing" }}
+            />
+          </OpenHostFile>
+        </FileBuffers>
+      </TransportContext>
+    </QueryClientProvider>,
+  );
+  const refresh = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Refresh",
+  });
+  expect(refresh.disabled).toBe(true);
+  const text = screen.getByRole("button", { name: "Text" });
+  fireEvent.click(screen.getByRole("link", { name: "Lines" }));
+  expect(text.getAttribute("aria-pressed")).toBe("true");
+  const editor = screen.getByRole("textbox", { name: `File text: ${path}` });
+  expect(editor.getAttribute("data-line")).toBe("10");
+
+  fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+  fireEvent.click(screen.getByRole("link", { name: "Lines" }));
+  expect(text.getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByRole("textbox", { name: `File text: ${path}` })).toBe(
+    editor,
+  );
+  expect(applyLineJump.mock.calls).toEqual([[10], [10]]);
+  expect(open).not.toHaveBeenCalled();
+  expect(openHostFile).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+  fireEvent.click(screen.getByRole("link", { name: "Related" }));
+  expect(openHostFile).toHaveBeenCalledExactlyOnceWith(
+    "/resolved/other.md",
+    undefined,
+  );
+  reply.resolve({ data: value });
+  await waitFor(() => expect(refresh.disabled).toBe(false));
+});
+
+it.each(["cold read", "stale buffer"])(
+  "jumps to a heading after loading (%s), after switching from Text, and on repeat requests",
+  async (initial) => {
+    const path = "/code/readme.md";
+    const value = file(
+      "# Start\n\n## Target\n\n[Related](other.md)",
+      "one",
+      "/resolved/readme.md",
+    );
+    const queries = new QueryClient();
+    const buffers = new Map<string, FileBuffer>();
+    if (initial === "stale buffer") {
+      buffers.set(path, new FileBuffer(file("# Old content", "old", path)));
+    }
+    const reply = pendingFileRead();
+    const GET = vi.fn(() => reply.promise);
+    const open = vi.fn();
+    const scrolled: Element[] = [];
+    const descriptor = Object.getOwnPropertyDescriptor(
+      Element.prototype,
+      "scrollIntoView",
+    );
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      value(this: Element) {
+        scrolled.push(this);
+      },
+    });
+    const view = () => (
+      <QueryClientProvider client={queries}>
+        <TransportContext value={{ client: { GET } } as unknown as Transport}>
+          <FileBuffers value={buffers}>
+            <FileView
+              path={path}
+              open={open}
+              anchorJump={{ anchor: "target" }}
+            />
+          </FileBuffers>
+        </TransportContext>
+      </QueryClientProvider>
+    );
+    try {
+      const rendered = render(view());
+      if (initial === "stale buffer") {
+        expect(
+          screen.getByRole("heading", { name: "Old content" }),
+        ).toBeTruthy();
+      }
+      expect(scrolled).toEqual([]);
+      reply.resolve({ data: value });
+      const target = await screen.findByRole("heading", { name: "Target" });
+      expect(scrolled).toEqual([target]);
+      expect(
+        screen.getByRole("link", { name: "Related" }).getAttribute("href"),
+      ).toContain("%2Fresolved%2Fother.md");
+      fireEvent.click(screen.getByRole("button", { name: "Text" }));
+      expect(screen.queryByRole("heading", { name: "Target" })).toBeNull();
+      rendered.rerender(view());
+      const reopened = screen.getByRole("heading", { name: "Target" });
+      expect(scrolled).toEqual([target, reopened]);
+      rendered.rerender(view());
+      expect(scrolled).toEqual([target, reopened, reopened]);
+    } finally {
+      if (descriptor)
+        Object.defineProperty(Element.prototype, "scrollIntoView", descriptor);
+      else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    }
+  },
+);

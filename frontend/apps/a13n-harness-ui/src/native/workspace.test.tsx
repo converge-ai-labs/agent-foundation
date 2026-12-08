@@ -89,11 +89,13 @@ vi.mock("./file-view", () => ({
   FileView: ({
     path,
     lineJump,
+    anchorJump,
     toolbarHost,
     detailsHost,
   }: {
     path: string;
     lineJump?: { line: number };
+    anchorJump?: { anchor: string };
     toolbarHost?: HTMLElement | null;
     detailsHost?: HTMLElement | null;
   }) => (
@@ -103,6 +105,7 @@ vi.mock("./file-view", () => ({
         createPortal(<button>File toolbar action</button>, toolbarHost)}
       {detailsHost && createPortal(<button>File details</button>, detailsHost)}
       {lineJump && <p>Jump to line {lineJump.line}</p>}
+      {anchorJump && <p>Jump to heading {anchorJump.anchor}</p>}
     </>
   ),
 }));
@@ -377,8 +380,8 @@ function setup(
                                   },
                                 }
                               : {
-                                  kind: options?.params?.query?.path?.endsWith(
-                                    ".txt",
+                                  kind: options?.params?.query?.path?.match(
+                                    /\.(?:txt|md)$/,
                                   )
                                     ? "file"
                                     : "directory",
@@ -1007,6 +1010,60 @@ it.each(["&line=3", "#l3-L8"])(
     else expect(screen.getByText("Jump to line 8")).toBeTruthy();
   },
 );
+
+it("opens heading deep links and reuses file and directory tabs from relative links", async () => {
+  setup(
+    "/threads/current?native=files&native_path=%2Fnative%2Ffirst.md#%E7%AB%A0%E8%8A%82",
+    true,
+    undefined,
+    "project-one",
+    "project-one",
+    ["/native"],
+    <MessageText
+      basePath="/native/first.md"
+      text="[Folder](./nested/) [Section](second.md#overview) [Lines](second.md#L4) [Top](second.md)"
+    />,
+  );
+  await screen.findByText("Jump to heading 章节");
+  const fileTab = screen.getByRole("tab", { name: "first.md", selected: true });
+  const click = (name: string) =>
+    fireEvent.click(screen.getByRole("link", { name }));
+  click("Folder");
+  await screen.findByText("Folder /native/nested");
+  expect(fileTab.getAttribute("aria-selected")).toBe("false");
+  const folderTab = screen.getByRole("tab", { name: "Files", selected: true });
+  fireEvent.click(fileTab);
+  await screen.findByText("Editor /native/first.md");
+  expect(screen.queryByText("Jump to heading 章节")).toBeNull();
+  click("Folder");
+  await screen.findByText("Folder /native/nested");
+  expect(screen.getByRole("tab", { name: "Files", selected: true })).toBe(
+    folderTab,
+  );
+  expect(screen.getAllByRole("tab")).toHaveLength(2);
+
+  fireEvent.click(fileTab);
+  click("Section");
+  await screen.findByText("Jump to heading overview");
+  const secondTab = screen.getByRole("tab", {
+    name: "second.md",
+    selected: true,
+  });
+  click("Lines");
+  await screen.findByText("Jump to line 4");
+  expect(screen.queryByText("Jump to heading overview")).toBeNull();
+  click("Section");
+  await screen.findByText("Jump to heading overview");
+  expect(screen.queryByText("Jump to line 4")).toBeNull();
+  click("Top");
+  await waitFor(() =>
+    expect(screen.queryByText("Jump to heading overview")).toBeNull(),
+  );
+  expect(screen.getByRole("tab", { name: "second.md", selected: true })).toBe(
+    secondTab,
+  );
+  expect(screen.getAllByRole("tab")).toHaveLength(3);
+});
 
 it("a native deep link cannot bypass disabled sharing or trigger metadata requests", async () => {
   const { get } = setup(

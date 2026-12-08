@@ -4,6 +4,7 @@ import {
   localFileLink,
   nativeLink,
   pageLink,
+  relativeFileLink,
 } from "./page-links";
 import type { Schema } from "../transport/client";
 
@@ -165,4 +166,96 @@ it("recognizes the background section resource links", () => {
   expect(nativeLink("?native=subagents").background).toBe("subagents");
   expect(nativeLink("?native=tools").background).toBe("tools");
   expect(nativeLink("?native=files").background).toBeNull();
+});
+
+it.each([
+  [
+    "/repo/docs/index.md",
+    "../a%20%23%3F%25界.md?ignored=%#l10-L20",
+    "/repo/a #?%界.md",
+    10,
+    undefined,
+  ],
+  [
+    "/repo/index.md",
+    "../../../%2e/development/#%E7%AB%A0%E8%8A%82",
+    "/development",
+    undefined,
+    "章节",
+  ],
+  ["/index.md", "../", "/", undefined, undefined],
+  [
+    "C:\\code\\docs\\index.md",
+    "../assets/demo.mp4",
+    "C:\\code\\assets\\demo.mp4",
+    undefined,
+    undefined,
+  ],
+  ["D:\\code\\index.md", "../../", "D:\\", undefined, undefined],
+  [
+    "\\\\server\\share\\docs\\index.md",
+    "../../../assets/demo.mp4",
+    "\\\\server\\share\\assets\\demo.mp4",
+    undefined,
+    undefined,
+  ],
+  [
+    "\\\\server\\share\\index.md",
+    "./nested/..",
+    "\\\\server\\share\\",
+    undefined,
+    undefined,
+  ],
+])(
+  "resolves Markdown relative links from %s to %s",
+  (base, href, path, line, anchor) => {
+    const link = relativeFileLink(href, "/threads/thread-a", base)!;
+    expect(link.startsWith("/threads/thread-a?native=files&native_path=")).toBe(
+      true,
+    );
+    const url = new URL(link, "https://harness.example");
+    expect(url.searchParams.get("native_path")).toBe(path);
+    expect(url.hash).toBe(anchor ? `#${encodeURIComponent(anchor)}` : "");
+    expect(linkedHostFile(link, url.href)).toEqual({
+      path,
+      line,
+      ...(anchor ? { anchor } : {}),
+    });
+  },
+);
+
+it.each([
+  "http://example.invalid/file.md",
+  "https://example.invalid/file.md",
+  "mailto:someone@example.invalid",
+  "file:///repo/readme.md",
+  "vscode:notes.md",
+  "javascript:void(0)",
+  "//example.invalid/file.md",
+  "/threads/thread-a",
+  "?line=19",
+  "#section",
+  "a%.md",
+  "a%GG.md",
+  "a%E2.md",
+  "a%00.md",
+  "a\0.md",
+  "a%2F..%2Fb.md",
+  "a.md#bad%",
+  "a.md#%00",
+])("does not resolve %s as a relative Host file link", (href) => {
+  expect(relativeFileLink(href, "/", "/repo/index.md")).toBeNull();
+});
+
+it("decodes heading fragments only on Files deep links without a line jump", () => {
+  const search = "?native=files&native_path=%2Frepo%2Findex.md";
+  expect(nativeLink(search, "#%E7%AB%A0%E8%8A%82").anchor).toBe("章节");
+  expect(nativeLink(`${search}&line=4`, "#heading").anchor).toBeUndefined();
+  expect(nativeLink(search, "#L4-L8").anchor).toBeUndefined();
+  expect(nativeLink(search, "#").anchor).toBeUndefined();
+  expect(nativeLink(search, "#heading%").anchor).toBeUndefined();
+  expect(nativeLink("?native=changes", "#heading").anchor).toBeUndefined();
+  expect(
+    linkedHostFile("#heading", `https://harness.example/${search}`),
+  ).toBeNull();
 });

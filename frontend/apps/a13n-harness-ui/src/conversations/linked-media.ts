@@ -1,16 +1,26 @@
 import {
+  isRelativeFileDestination,
   linkedHostFile,
   localFileLink,
   parseLocalFile,
+  relativeFileLink,
 } from "../shell/page-links";
 
 type DestinationNode = { url?: string; children?: DestinationNode[] };
 
 // Markdown-to-HTML conversion escapes stray percent signs in destinations.
-// Reject invalid file URIs before that would turn them into valid file names.
-export function rejectInvalidFileLinks() {
+// Reject invalid destinations before that would turn them into valid file names.
+export function rejectInvalidFileLinks({ basePath }: { basePath?: string }) {
   return function visit(node: DestinationNode) {
-    if (node.url && /^file:/i.test(node.url) && !parseLocalFile(node.url))
+    const url = node.url;
+    if (
+      url &&
+      (/^file:/i.test(url)
+        ? !parseLocalFile(url)
+        : basePath &&
+          isRelativeFileDestination(url) &&
+          !relativeFileLink(url, "/", basePath))
+    )
       node.url = "";
     node.children?.forEach(visit);
   };
@@ -24,7 +34,13 @@ type MediaNode = {
   children?: MediaNode[];
 };
 
-export function localFileLinks({ currentPath }: { currentPath: string }) {
+export function localFileLinks({
+  currentPath,
+  basePath,
+}: {
+  currentPath: string;
+  basePath?: string;
+}) {
   return (tree: MediaNode) => {
     const visit = (node: MediaNode) => {
       const key =
@@ -32,7 +48,9 @@ export function localFileLinks({ currentPath }: { currentPath: string }) {
       if (key && node.properties) {
         const value = node.properties[key];
         if (typeof value === "string") {
-          const link = localFileLink(value, currentPath);
+          const link =
+            localFileLink(value, currentPath) ??
+            (basePath ? relativeFileLink(value, currentPath, basePath) : null);
           if (link) node.properties[key] = link;
         }
       }
@@ -47,6 +65,9 @@ export function localFileLinks({ currentPath }: { currentPath: string }) {
 export function linkedMediaPreviews({ currentHref }: { currentHref: string }) {
   return (tree: MediaNode) => {
     const seen = new Set<string>();
+    // Links may never resolve to media; reserve capacity for explicit images.
+    let linkCount = 0;
+    let imageCount = 0;
     const collect = (
       node: MediaNode,
       paths: Set<string>,
@@ -57,7 +78,8 @@ export function linkedMediaPreviews({ currentHref }: { currentHref: string }) {
         !["a", "img", "strong", "em", "del", "span"].includes(node.tagName)
       )
         return;
-      const href = node.properties?.[node.tagName === "img" ? "src" : "href"];
+      const isImage = node.tagName === "img";
+      const href = node.properties?.[isImage ? "src" : "href"];
       const path =
         typeof href === "string"
           ? linkedHostFile(href, currentHref)?.path
@@ -65,11 +87,13 @@ export function linkedMediaPreviews({ currentHref }: { currentHref: string }) {
       // Resolve MIME lazily near the viewport, including extensionless links.
       // Unknown files keep their original workbench link, not an inline embed.
       if (path) {
-        if (!seen.has(path) && seen.size < 8) {
+        if (!seen.has(path) && (isImage ? imageCount : linkCount) < 8) {
           seen.add(path);
           paths.add(path);
+          if (isImage) imageCount++;
+          else linkCount++;
         }
-        if (node.tagName === "img") {
+        if (isImage) {
           const name = String(
             node.properties?.alt || path.split(/[\\/]/).at(-1),
           );
