@@ -1521,6 +1521,7 @@ export function Composer({
             </p>
             <Button
               variant="outline"
+              disabled={dictating}
               onClick={() => draft.joinReplacement(true)}
             >
               {t("Keep my input")}
@@ -1528,7 +1529,9 @@ export function Composer({
             <ConfirmAction
               key={draft.replacement.draft_id}
               trigger={
-                <Button variant="ghost">{t("Discard and rejoin")}</Button>
+                <Button variant="ghost" disabled={dictating}>
+                  {t("Discard and rejoin")}
+                </Button>
               }
               title={t("Discard old input?")}
               description={t(
@@ -1963,22 +1966,65 @@ export function Composer({
                     return name ? [name] : [];
                   })
                 }
-                readDraft={() => {
+                captureDraft={() => {
                   const view = editor.current;
-                  if (!view) return;
-                  const { doc, selection } = view.state;
+                  const doc = draft.doc;
+                  if (!view || !isComposerEditorForDoc(view, doc)) return;
+                  const { doc: content, selection } = view.state;
                   const { from, to } = selection.main;
+                  const selected = content.sliceString(from, to);
+                  const text = doc.getText("text");
+                  // Keep the captured range anchored through shared draft edits.
+                  const start = Y.createRelativePositionFromTypeIndex(
+                    text,
+                    from,
+                  );
+                  const end =
+                    from === to
+                      ? start
+                      : Y.createRelativePositionFromTypeIndex(text, to, -1);
+                  const current = () =>
+                    editor.current === view && draft.doc === doc;
                   return {
-                    before: doc.sliceString(0, from),
-                    selected: doc.sliceString(from, to),
-                    after: doc.sliceString(to),
+                    draft: {
+                      before: content.sliceString(0, from),
+                      selected,
+                      after: content.sliceString(to),
+                    },
+                    insert: (transcript, restoreFocus) => {
+                      if (!current()) return;
+                      const left = Y.createAbsolutePositionFromRelativePosition(
+                        start,
+                        doc,
+                      );
+                      const right =
+                        Y.createAbsolutePositionFromRelativePosition(end, doc);
+                      if (!left || !right) return;
+                      const { state } = view;
+                      const from = left.index;
+                      // Keep any edits made by a collaborator within the captured range.
+                      const to =
+                        right.index >= from &&
+                        state.doc.sliceString(from, right.index) === selected
+                          ? right.index
+                          : from;
+                      const insert = state.toText(transcript);
+                      view.dispatch({
+                        changes: { from, to, insert },
+                        selection: { anchor: from + insert.length },
+                        scrollIntoView: restoreFocus,
+                        userEvent: "input",
+                      });
+                      if (restoreFocus)
+                        requestAnimationFrame(() => {
+                          if (
+                            current() &&
+                            document.activeElement === document.body
+                          )
+                            view.focus();
+                        });
+                    },
                   };
-                }}
-                insert={(text, restoreFocus) => {
-                  const view = editor.current;
-                  if (!view) return;
-                  view.dispatch(view.state.replaceSelection(text));
-                  if (restoreFocus) requestAnimationFrame(() => view.focus());
                 }}
               />
             )}

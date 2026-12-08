@@ -1430,17 +1430,10 @@ it.each([[true, true]])(
     typeMessage("Typed while waiting. ");
     finish("Spoken draft");
     await waitFor(() =>
-      expect(draft.doc.getText("text").toString()).toContain("Spoken draft"),
+      expect(draft.doc.getText("text").toString()).toBe(
+        "Typed while waiting. Spoken draft",
+      ),
     );
-    expect(draft.doc.getText("text").toString()).toContain(
-      "Typed while waiting.",
-    );
-    expect(
-      draft.doc
-        .getText("text")
-        .toString()
-        .match(/Spoken draft/g),
-    ).toHaveLength(1);
     expect(requests).toHaveLength(0);
     expect(recordAudio).toHaveBeenCalledTimes(1);
     expect(voiceRequests).toHaveLength(1);

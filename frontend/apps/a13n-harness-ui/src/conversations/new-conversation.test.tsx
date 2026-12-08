@@ -13,6 +13,7 @@ import userEvent from "@testing-library/user-event";
 import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as Y from "yjs";
+import { EditorView } from "@codemirror/view";
 import { GuestAccessContext, TransportContext } from "../transport/context";
 import { createTransport, NetworkError } from "../transport/client";
 import { ConnectivityContext } from "../shell/connection";
@@ -571,6 +572,14 @@ it.each([true])(
       },
     });
     await screen.findByRole("button", { name: "notes.txt - ready to upload" });
+    const editor = EditorView.findFromDOM(
+      view.container.querySelector(".cm-editor")!,
+    )!;
+    const start = editor.state.doc.toString().indexOf("this");
+    expect(start).toBeGreaterThanOrEqual(0);
+    act(() =>
+      editor.dispatch({ selection: { anchor: start, head: start + 4 } }),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
     fireEvent.click(
       await screen.findByRole("button", { name: "Stop recording" }),
@@ -581,6 +590,14 @@ it.each([true])(
     expect(body.project_id).toBe(override ? undefined : "project-one");
     expect(body.thread_id).toBeUndefined();
     expect(body.focus_names).toEqual(["notes.txt"]);
+    await waitFor(() =>
+      expect(values(drafts.get(id)!.doc).prompt.trim()).toBe(
+        "Build Example names",
+      ),
+    );
+    expect(editor.state.selection.main.from).toBe(
+      start + "Example names".length,
+    );
     expect(reads.some((path) => path.includes("/attachments/"))).toBe(false);
   },
 );

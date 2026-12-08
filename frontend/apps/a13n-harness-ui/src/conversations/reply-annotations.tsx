@@ -261,27 +261,30 @@ function SelectionPopup({
       target={dictation}
       quote={session.quote}
       onActive={onDictatingChange}
-      readDraft={() => {
+      captureDraft={() => {
         const field = input.current;
         if (!field) return;
+        const { value, selectionStart: from, selectionEnd: to } = field;
         return {
-          before: field.value.slice(0, field.selectionStart),
-          selected: field.value.slice(field.selectionStart, field.selectionEnd),
-          after: field.value.slice(field.selectionEnd),
+          draft: {
+            before: value.slice(0, from),
+            selected: value.slice(from, to),
+            after: value.slice(to),
+          },
+          insert: (text, restoreFocus) => {
+            if (input.current !== field) return;
+            field.setRangeText(text, from, to, "end");
+            setComment(field.value);
+            if (restoreFocus)
+              requestAnimationFrame(() => {
+                if (
+                  input.current === field &&
+                  document.activeElement === document.body
+                )
+                  field.focus({ preventScroll: true });
+              });
+          },
         };
-      }}
-      insert={(text, restoreFocus) => {
-        const field = input.current;
-        if (!field) return;
-        field.setRangeText(
-          text,
-          field.selectionStart,
-          field.selectionEnd,
-          "end",
-        );
-        setComment(field.value);
-        if (restoreFocus)
-          requestAnimationFrame(() => field.focus({ preventScroll: true }));
       }}
     />
   );

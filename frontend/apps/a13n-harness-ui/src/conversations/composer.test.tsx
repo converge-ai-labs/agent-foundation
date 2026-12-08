@@ -2099,9 +2099,31 @@ it("keeps private quotations on rejection and clears only their accepted version
   draft.doc.destroy();
 });
 
-it.each([false, true])(
-  "dictation inserts the final text at the current selection without confirmation (%s)",
-  async (changed) => {
+it.each([
+  {
+    mode: "selection reset",
+    expectedBefore: "Use Pyright",
+    expectedAfter: " now",
+  },
+  {
+    mode: "preceding edit",
+    expectedBefore: "Please use Pyright",
+    expectedAfter: " now",
+  },
+  {
+    mode: "overlapping edit",
+    expectedBefore: "Use Pyright",
+    expectedAfter: "My-updatedpy now",
+  },
+  {
+    mode: "pending draft rejoin",
+    expectedBefore: "Use Pyright",
+    expectedAfter: " now",
+  },
+])(
+  "dictation keeps the starting selection through a $mode and leaves the caret for the next recording",
+  async ({ mode, expectedBefore, expectedAfter }) => {
+    const user = userEvent.setup();
     const draft = new ThreadDraft();
     vi.spyOn(draft, "connect").mockReturnValue({
       presence: () => {},
@@ -2147,29 +2169,68 @@ it.each([false, true])(
         selection: { anchor: 4, head: 8 },
       }),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
-    fireEvent.click(
+    const frame = {
+      draft_id: "draft-one",
+      participant_id: "participant-one",
+      participants: {},
+      update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
+    };
+    if (mode === "pending draft rejoin") act(() => draft.receive(frame));
+    editor.focus();
+    await user.click(screen.getByRole("button", { name: "Voice input" }));
+    await user.click(
       await screen.findByRole("button", { name: "Stop recording" }),
     );
-    await waitFor(() => expect(post).toHaveBeenCalled());
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
     expect(post.mock.calls[0][1].body.draft).toEqual({
       before: "Use ",
       selected: "Mypy",
       after: " now",
     });
-    act(() =>
-      editor.dispatch(
-        changed
-          ? { changes: { from: 12, insert: "!" }, selection: { anchor: 0 } }
-          : { selection: { anchor: 0 } },
-      ),
-    );
+    act(() => {
+      const text = draft.doc.getText("text");
+      if (mode === "preceding edit") {
+        draft.doc.transact(() => {
+          text.delete(0, 3);
+          text.insert(0, "Please use");
+        });
+      } else if (mode === "overlapping edit") {
+        text.insert(6, "-updated");
+      } else if (mode === "pending draft rejoin") {
+        draft.receive({ ...frame, draft_id: "draft-two" });
+      }
+      editor.dispatch({ selection: { anchor: 0 } });
+    });
+    const rejoinButtons = () => [
+      screen.getByRole<HTMLButtonElement>("button", { name: "Keep my input" }),
+      screen.getByRole<HTMLButtonElement>("button", {
+        name: "Discard and rejoin",
+      }),
+    ];
+    if (mode === "pending draft rejoin")
+      expect(rejoinButtons().every((button) => button.disabled)).toBe(true);
     await act(async () => resolve({ data: { text: "Pyright" } }));
-    expect(editor.state.doc.toString()).toBe(
-      changed ? "PyrightUse Mypy now!" : "PyrightUse Mypy now",
+    if (mode === "pending draft rejoin")
+      expect(rejoinButtons().every((button) => !button.disabled)).toBe(true);
+    expect(editor.state.doc.toString()).toBe(expectedBefore + expectedAfter);
+    expect(editor.state.selection.main.from).toBe(expectedBefore.length);
+    expect(editor.state.selection.main.empty).toBe(true);
+    await waitFor(() => expect(document.activeElement).toBe(editor.contentDOM));
+
+    screen.getByRole("button", { name: "Voice input" }).focus();
+    await user.keyboard("{Enter}");
+    await user.click(
+      await screen.findByRole("button", { name: "Stop recording" }),
     );
-    expect(screen.getByRole("button", { name: "Voice input" })).toBeTruthy();
-    expect(post).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+    expect(post.mock.calls[1][1].body.draft?.before).toBe(expectedBefore);
+    await act(async () => resolve({ data: { text: ", then lint" } }));
+    expect(editor.state.doc.toString()).toBe(
+      expectedBefore + ", then lint" + expectedAfter,
+    );
+    expect(editor.state.selection.main.from).toBe(
+      expectedBefore.length + ", then lint".length,
+    );
   },
 );
 
