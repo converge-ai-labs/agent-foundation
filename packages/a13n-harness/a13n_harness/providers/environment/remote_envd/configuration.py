@@ -50,7 +50,10 @@ class RemoteEnvdConnectionConfiguration(BaseModel):
 
 def is_https_origin(endpoint: str) -> bool:
     """Check that a provider-supplied URL names only a TLS origin."""
-    parsed = urlsplit(endpoint)
+    try:
+        parsed = urlsplit(endpoint)
+    except ValueError:
+        return False
     return (
         parsed.scheme == "https"
         and bool(parsed.hostname)

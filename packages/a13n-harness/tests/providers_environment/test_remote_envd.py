@@ -16,6 +16,7 @@ from a13n_harness.providers.environment.remote_envd import connections as module
 from a13n_harness.providers.environment.remote_envd.configuration import (
     HttpEnvdConnectionConfiguration,
     HttpEnvdCredential,
+    is_https_origin,
 )
 from a13n_harness.providers.environment.remote_envd.connections import WebSocketEnvdConnections
 from a13n_harness.providers.environment.remote_envd.http import HTTP_ENVD, HttpEnvdProviderRuntime
@@ -49,6 +50,11 @@ def state(key="http_envd", native="env-native"):
 def test_http_rejects_unsafe_or_invalid_backend(endpoint):
     with pytest.raises(ValidationError):
         HttpEnvdConnectionConfiguration(endpoint=endpoint)
+
+
+@pytest.mark.parametrize("endpoint", ["https://[bad", "https://[not-an-ip]"])
+def test_https_origin_rejects_malformed_bracketed_hosts(endpoint):
+    assert not is_https_origin(endpoint)
 
 
 @pytest.mark.parametrize("directory", [None, "/project"])
