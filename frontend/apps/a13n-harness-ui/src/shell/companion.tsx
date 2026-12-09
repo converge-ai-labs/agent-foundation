@@ -12,6 +12,7 @@ import {
   ChatCircle,
   SlidersHorizontal,
   Tray,
+  X,
 } from "@phosphor-icons/react";
 import { useNavigate } from "react-router";
 import { markGeometry } from "a13n-ui/brand/mark";
@@ -214,16 +215,24 @@ export function CompanionBubble({
         if (!e.currentTarget.contains(e.relatedTarget)) hold("focus", false);
       }}
     >
-      <div role="status" className={styles.copy}>
-        <strong>{notice.title}</strong>
-        <p>{notice.message}</p>
+      <div className={styles.bubbleHeader}>
+        <div role="status" className={styles.copy}>
+          <strong>{notice.title}</strong>
+          {notice.message && <p>{notice.message}</p>}
+        </div>
+        <Button
+          size="icon"
+          variant="ghost"
+          className={styles.bubbleClose}
+          aria-label={t("Dismiss")}
+          onClick={notice.dismiss}
+        >
+          <X aria-hidden="true" size={14} />
+        </Button>
       </div>
       <div className={styles.actions}>
         <Button size="sm" variant="outline" onClick={notice.open}>
           {t("Open")}
-        </Button>
-        <Button size="sm" variant="ghost" onClick={notice.dismiss}>
-          {t("Dismiss")}
         </Button>
       </div>
     </section>
@@ -264,14 +273,20 @@ function DesktopPet({ anchor }: AnchorProps) {
   const trigger = useRef<HTMLButtonElement>(null);
   const menuId = useId();
   const [menuOpen, setMenuOpen] = useState(false);
-  const [feedback, setFeedback] = useState<"reacting" | "hint" | null>(null);
+  const [feedback, setFeedback] = useState<{
+    phase: "reacting" | "hint";
+    parity: "a" | "b";
+  } | null>(null);
+  const hopParity = useRef<"a" | "b">("a");
   const feedbackTimers = useRef<number[]>([]);
   useEffect(() => () => feedbackTimers.current.forEach(clearTimeout), []);
   function reactToClick() {
     feedbackTimers.current.forEach(clearTimeout);
-    setFeedback("reacting");
+    const parity = hopParity.current === "a" ? "b" : "a";
+    hopParity.current = parity;
+    setFeedback({ phase: "reacting", parity });
     feedbackTimers.current = [
-      window.setTimeout(() => setFeedback("hint"), 420),
+      window.setTimeout(() => setFeedback({ phase: "hint", parity }), 420),
       window.setTimeout(() => setFeedback(null), 2200),
     ];
   }
@@ -329,7 +344,9 @@ function DesktopPet({ anchor }: AnchorProps) {
       data-left={isLeft || undefined}
       data-top={isTop || undefined}
       data-dragging={!!preview || undefined}
-      data-reacting={feedback === "reacting" || undefined}
+      data-reacting={
+        feedback?.phase === "reacting" ? feedback.parity : undefined
+      }
       style={
         {
           "--companion-x": `${pos.x}px`,

@@ -93,7 +93,7 @@ export class AppearanceStore {
   };
 
   private systemDark() {
-    return !!this.host.matchMedia?.("(prefers-color-scheme: dark)").matches;
+    return !!this.host.matchMedia?.("(prefers-color-scheme: dark)")?.matches;
   }
 
   private computeResolved(appearance: Appearance): ResolvedTheme {

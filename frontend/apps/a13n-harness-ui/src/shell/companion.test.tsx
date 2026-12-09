@@ -178,6 +178,12 @@ it("clears the click reaction before the longer status hint", () => {
   vi.useFakeTimers();
   try {
     fireEvent.click(pet, { detail: 1 });
+    const first = pet.parentElement!.getAttribute("data-reacting");
+    expect(first).toBeTruthy();
+    fireEvent.click(pet, { detail: 1 });
+    const second = pet.parentElement!.getAttribute("data-reacting");
+    expect(second).toBeTruthy();
+    expect(second).not.toBe(first);
     act(() => vi.advanceTimersByTime(420));
     expect(pet.parentElement!.hasAttribute("data-reacting")).toBe(false);
     expect(pet.parentElement!.querySelector("[data-clicked]")).not.toBeNull();

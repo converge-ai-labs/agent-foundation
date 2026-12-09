@@ -39,7 +39,7 @@
   pointer-events: auto;
   touch-action: none;
   user-select: none;
-  cursor: grab;
+  cursor: pointer;
 }
 .pet[data-dragging] .trigger {
   cursor: grabbing;
@@ -61,22 +61,31 @@
   --spark-color: var(--bot-waiting);
   --spark-shadow: #b45309;
 }
+.chassis,
 .eyes,
 .spark {
   transform-box: fill-box;
   transform-origin: center;
 }
-@keyframes hop {
+@keyframes hop-a {
   50% {
-    transform: translateY(-3px) rotate(-4deg);
+    transform: translateY(-3.5px) rotate(-4deg);
+  }
+}
+@keyframes hop-b {
+  50% {
+    transform: translateY(-3.5px) rotate(4deg);
   }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .pet[data-reacting] .mark {
-    animation: hop 420ms ease-in-out;
-  }
   .pet[data-phase="idle"] .chassis {
     animation: breathe 4s ease-in-out infinite alternate;
+  }
+  .pet[data-reacting="a"] .chassis {
+    animation: hop-a 420ms ease-in-out;
+  }
+  .pet[data-reacting="b"] .chassis {
+    animation: hop-b 420ms ease-in-out;
   }
   .pet[data-phase="idle"] .eyes {
     animation: blink 6s ease-in-out infinite;
@@ -135,12 +144,17 @@
 }
 .hint {
   display: none;
+  pointer-events: none;
   width: max-content;
-  padding: 4px 8px;
-  border-radius: 8px;
-  color: var(--a13n-surface);
-  background: var(--a13n-text);
+  max-width: min(260px, 44vw);
+  padding: 5px 10px;
+  border-radius: 10px;
+  border: 1px solid rgb(255 255 255 / 10%);
+  color: #fafafa;
+  background: light-dark(#262626, #3a3a40);
+  box-shadow: var(--shadow-overlay);
   font-size: var(--a13n-text-xs);
+  line-height: 1.4;
 }
 .pet:not([data-dragging]):not(:has(.bubble))
   .trigger:is(:hover, :focus-visible)
@@ -153,42 +167,64 @@
 }
 .bubble {
   pointer-events: auto;
-  width: min(280px, 44vw);
+  width: min(296px, 44vw);
   max-height: calc(50dvh - 34px);
   overflow: auto;
-  border-radius: 16px 16px 4px 16px;
-  padding: 12px;
+  border-radius: 14px 14px 4px 14px;
+  padding: 12px 12px 12px 14px;
   background: var(--popover);
   color: var(--popover-foreground);
   border: 1px solid var(--a13n-border);
   box-shadow: var(--shadow-overlay);
 }
 .pet[data-left] .bubble {
-  border-radius: 16px 16px 16px 4px;
+  border-radius: 14px 14px 14px 4px;
 }
 .pet[data-top] .bubble {
-  border-radius: 16px 4px 16px 16px;
+  border-radius: 14px 4px 14px 14px;
 }
 .pet[data-left][data-top] .bubble {
-  border-radius: 4px 16px 16px 16px;
+  border-radius: 4px 14px 14px 14px;
+}
+.bubbleHeader {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.bubbleClose {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin: -2px -2px 0 0;
+  color: var(--a13n-secondary);
 }
 .copy {
+  flex: 1;
+  min-width: 0;
   overflow-wrap: anywhere;
   font-size: var(--a13n-text-sm);
+  line-height: 1.45;
 }
 .copy strong {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
   font-weight: 500;
 }
 .copy p {
-  color: var(--a13n-secondary);
-}
-.copy p {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
   margin: 4px 0 0;
+  color: var(--a13n-secondary);
 }
 .actions {
   display: flex;
-  gap: 4px;
-  margin-top: 8px;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
 }
 .menuStatus {
   display: grid;

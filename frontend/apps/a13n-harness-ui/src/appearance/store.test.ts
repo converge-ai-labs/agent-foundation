@@ -182,3 +182,13 @@ it("persists companion choice and position and resets both", () => {
     companionPosition: null,
   });
 });
+
+it("handles a stubbed matchMedia returning undefined without throwing", () => {
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn(() => undefined),
+  );
+  const store = new AppearanceStore(window);
+  expect(store.getSnapshot().dark).toBe(false);
+  vi.unstubAllGlobals();
+});
