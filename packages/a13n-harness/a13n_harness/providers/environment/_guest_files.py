@@ -39,9 +39,9 @@ from a13n_harness.environment.files import (
     FileWriteTextOperation,
 )
 from a13n_harness.environment.models import EnvironmentError
-from a13n_harness.environment.text import apply_unified_diff, iter_lf_lines
+from a13n_harness.environment.text import apply_unified_diff
 from a13n_harness.environment.trees import list_tree as list_tree_from_operations
-from a13n_harness.providers.environment._guest_commands import FileCommands
+from a13n_harness.providers.environment._guest_commands import FileCommands, decoded_bytes
 
 
 class GuestFiles:
@@ -172,37 +172,17 @@ class GuestFiles:
     ) -> FileTextResult:
         if line_offset < 0 or line_limit <= 0 or max_line_length <= 0 or (max_bytes is not None and max_bytes < 1):
             raise EnvironmentError("Invalid Guest text range.", code="environment_request_invalid")
-        byte_limit = min(
-            self.commands.configuration.max_file_bytes, max_bytes or self.commands.configuration.max_file_bytes
+        result = await self.commands.files(
+            "read_text",
+            {
+                "path": path,
+                "line_offset": line_offset,
+                "line_limit": line_limit,
+                "max_line_length": max_line_length,
+                "max_bytes": max_bytes if max_bytes is not None else self.commands.configuration.max_file_bytes,
+            },
         )
-        text = _text(await self.read_bytes(path))
-        lines = list(iter_lf_lines(text))
-        rendered: list[str] = []
-        truncated_lines: list[int] = []
-        used = 0
-        for index, line in enumerate(lines[line_offset : line_offset + line_limit]):
-            truncated = len(line.rstrip("\r\n")) > max_line_length
-            preview = line[:max_line_length] + ("\n" if line.endswith("\n") else "") if truncated else line
-            encoded = preview.encode("utf-8")
-            if used + len(encoded) > byte_limit:
-                if rendered:
-                    break
-                suffix = "\n" if line.endswith("\n") else ""
-                preview = encoded[: byte_limit - len(suffix)].decode("utf-8", errors="ignore") + suffix
-                encoded = preview.encode("utf-8")
-                truncated = True
-            rendered.append(preview)
-            used += len(encoded)
-            if truncated:
-                truncated_lines.append(line_offset + index + 1)
-        return FileTextResult(
-            path=path,
-            text="".join(rendered),
-            line_offset=line_offset,
-            lines_read=len(rendered),
-            has_more=len(lines) > line_offset + len(rendered),
-            truncated_lines=tuple(truncated_lines),
-        )
+        return FileTextResult.model_validate({**result, "path": path, "text": decoded_bytes(result).decode("utf-8")})
 
     async def write_bytes_stream(
         self, path: str, stream: AsyncIterable[bytes], *, mode: FileWriteMode

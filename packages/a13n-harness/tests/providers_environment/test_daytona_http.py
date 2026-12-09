@@ -149,7 +149,9 @@ async def test_denied_route_does_not_read_credential(peer):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("fault", ["missing", "stopped", "expiring", "credential", "token"])
+@pytest.mark.parametrize(
+    "fault", ["missing", "stopped", "expiring", "preview", "malformed_preview", "credential", "token"]
+)
 async def test_attach_fails_without_bootstrap_or_fallback(peer, fault):
     cloud, guest, lookup, closed, events = peer
     if fault == "missing":
@@ -158,14 +160,22 @@ async def test_attach_fails_without_bootstrap_or_fallback(peer, fault):
         lookup.return_value.state = "stopped"
     elif fault == "expiring":
         lookup.return_value.autoDestroyAt = "soon"
+    elif fault == "preview":
+        cloud.request.return_value["url"] = "https://8888-sandbox.example?unexpected=1"
+    elif fault == "malformed_preview":
+        cloud.request.return_value["url"] = "https://[bad"
     elif fault == "credential":
         guest.request.return_value = {"exitCode": 1, "result": "no credential"}
     else:
         guest.request.return_value = {"exitCode": 0, "result": "invalid token\n"}
-    with pytest.raises(EnvironmentProviderError):
+    with pytest.raises(EnvironmentProviderError) as caught:
         async with http.http_session(reference()):
             pytest.fail("Invalid target")
+    if fault in {"preview", "malformed_preview"}:
+        assert caught.value.code == "provider_response_invalid"
     closed.assert_awaited_once()
     assert not events
     if fault in {"missing", "stopped", "expiring"}:
         cloud.request.assert_not_awaited()
+    if fault not in {"credential", "token"}:
+        guest.request.assert_not_awaited()

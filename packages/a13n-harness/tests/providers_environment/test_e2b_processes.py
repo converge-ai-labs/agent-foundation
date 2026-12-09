@@ -761,6 +761,7 @@ async def test_project_mount_routes_guest_files_and_default_command_cwd(tmp_path
         ).model_dump(mode="json"),
     )
     for directory in ("a", "b", "a"):
+        downloads.reset_mock()
         adapter = E2B.execution_connector(config, environment_id="shared", state=state, runtime=owner)
         runtime = create_environment_runtime(
             mounts={
@@ -775,9 +776,11 @@ async def test_project_mount_routes_guest_files_and_default_command_cwd(tmp_path
         ) as bound:
             assert (await bound.files.read_text("README")).text == directory
             assert (await bound.files.read_text("/workspace/README")).text == directory
-            assert [call.args[0] for call in downloads.await_args_list[-2:]] == [
-                str(tmp_path / directory / "README")
-            ] * 2
+            downloads.assert_not_called()
+
+            assert await bound.files.read_bytes("README") == directory.encode()
+            assert await bound.files.read_bytes("/workspace/README") == directory.encode()
+            assert [call.args[0] for call in downloads.await_args_list] == [str(tmp_path / directory / "README")] * 2
             started = await bound.processes.start(request())
             call = native.calls[-1]
             assert call[0] == "run" and call[2]["cwd"] == str(tmp_path / directory)

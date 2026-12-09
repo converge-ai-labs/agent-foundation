@@ -2,7 +2,6 @@
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from urllib.parse import urlsplit
 
 from pydantic import SecretStr
 
@@ -14,6 +13,7 @@ from a13n_harness.providers.environment.native.errors import failure
 from a13n_harness.providers.environment.remote_envd.configuration import (
     HttpEnvdConnectionConfiguration,
     HttpEnvdCredential,
+    is_https_origin,
 )
 from a13n_harness.providers.environment.remote_envd.environment import REQUIRED_METHODS, RemoteEnvdExecution
 from a13n_harness.providers.environment.remote_envd.managed import HTTP_TOKEN_READ, managed_http_runtime
@@ -22,16 +22,7 @@ from a13n_harness.providers.environment.remote_envd.managed import HTTP_TOKEN_RE
 def tunnel_connection(url: str, timeout: float = 120) -> HttpEnvdConnectionConfiguration:
     """Accept only a TLS tunnel origin before loading any guest credentials."""
     try:
-        parsed = urlsplit(url)
-        if (
-            parsed.scheme != "https"
-            or not parsed.hostname
-            or parsed.username
-            or parsed.password
-            or parsed.query
-            or parsed.fragment
-            or parsed.path not in {"", "/"}
-        ):
+        if not is_https_origin(url):
             raise ValueError("Invalid tunnel origin")
         return HttpEnvdConnectionConfiguration(endpoint=url, request_timeout=timeout)
     except ValueError:

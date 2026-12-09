@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from urllib.parse import urlsplit
+
 from a13n_envd_client.eip.v1.models import AbsoluteEIPPath
 from a13n_envd_client.http import normalize_http_endpoint
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
@@ -44,6 +46,20 @@ class RemoteEnvdConnectionConfiguration(BaseModel):
     initialization_timeout: float = Field(default=10, gt=0, le=300, allow_inf_nan=False)
     request_timeout: float = Field(default=30, gt=0, le=3600, allow_inf_nan=False)
     max_in_flight: int = Field(default=32, ge=1, le=1024)
+
+
+def is_https_origin(endpoint: str) -> bool:
+    """Check that a provider-supplied URL names only a TLS origin."""
+    try:
+        parsed = urlsplit(endpoint)
+    except ValueError:
+        return False
+    return (
+        parsed.scheme == "https"
+        and bool(parsed.hostname)
+        and not (parsed.username or parsed.password or parsed.query or parsed.fragment)
+        and parsed.path in {"", "/"}
+    )
 
 
 class HttpEnvdConnectionConfiguration(RemoteEnvdConnectionConfiguration):

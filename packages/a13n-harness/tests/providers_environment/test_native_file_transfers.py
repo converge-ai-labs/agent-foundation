@@ -19,6 +19,7 @@ import httpx2
 import pytest
 from a13n_harness.environment.errors import EnvironmentProviderError
 from a13n_harness.environment.models import EnvironmentError
+from a13n_harness.providers.environment._guest_files import GuestFiles
 from a13n_harness.providers.environment.native.commands import NativeCommands
 from a13n_harness.providers.environment.native.configuration import NamedTargetState, TokenCredential
 from a13n_harness.providers.environment.native.environment import NativeRuntime
@@ -328,6 +329,24 @@ async def test_missing_native_transport_is_unsupported_without_content_exec():
         await commands.write_stream("/candidate", BytesIO(b"secret"))
     assert caught.value.code == "environment_unsupported"
     execute.assert_not_awaited()
+
+
+async def test_native_text_page_stays_within_command_output_limit(tmp_path):
+    line = "🧪" * 1024 + "\n"
+    (tmp_path / "file").write_bytes(line.encode("utf-8") * 4097)
+
+    async def execute(argv, timeout):
+        result = await run_guest_helper(argv, timeout)
+        assert len(result.encode("utf-8")) < 24 * 1024 * 1024
+        return result
+
+    config = SpritesEnvironmentConfiguration(root=str(tmp_path), python=sys.executable, max_file_bytes=64 * 1024 * 1024)
+    files = GuestFiles(NativeCommands(execute, config, "generation", "exec"))
+    page = await files.read_text("/file", line_limit=4097)
+    assert (page.lines_read, page.has_more) == (4095, True)
+    assert page.text == line * 4095
+    last = await files.read_text("/file", line_offset=page.lines_read)
+    assert (last.text, last.lines_read, last.has_more) == (line * 2, 2, False)
 
 
 @pytest.mark.parametrize("kind", ["raw", "gzip"])

@@ -22,6 +22,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from a13n_harness.environment._zip import extract_zip
 from a13n_harness.providers.environment._file_patterns import PathPattern, PatternError, content_pattern
 from a13n_harness.providers.environment._file_search import search_text_file
+from a13n_harness.providers.environment._file_text import UnsupportedTextError, read_text_stream
 
 
 def resolve(root: Path, value: str, *, follow: bool = True) -> Path:
@@ -38,10 +39,6 @@ class FileRequestError(ValueError):
     def __init__(self, field: str, reason: str, hint: str) -> None:
         self.details = {"field": field, "reason": reason, "hint": hint}
         super().__init__(reason)
-
-
-class UnsupportedTextError(ValueError):
-    pass
 
 
 def require_regular_file(path: Path) -> None:
@@ -278,6 +275,26 @@ def execute(request: dict) -> dict:
         with path.open("rb") as file:
             file.seek(arguments["offset"])
             return {"data": base64.b64encode(file.read(arguments["length"])).decode()}
+    if action == "read_text":
+        require_regular_file(path)
+        line_offset = arguments["line_offset"]
+        with path.open("rb", buffering=65_536) as file:
+            text, lines_read, has_more, truncated_lines = read_text_stream(
+                file,
+                line_offset,
+                # Keep truncation metadata bounded independently of the text budget.
+                min(arguments["line_limit"], 10_000),
+                arguments["max_line_length"],
+                min(arguments["max_bytes"], config["max_file_bytes"]),
+            )
+        return {
+            # Bound wire expansion independently of JSON string escaping.
+            "data": base64.b64encode(text.encode("utf-8")).decode("ascii"),
+            "line_offset": line_offset,
+            "lines_read": lines_read,
+            "has_more": has_more,
+            "truncated_lines": truncated_lines,
+        }
     if action == "publish":
         staged = resolve(root, arguments["staged"])
         require_regular_file(staged)
