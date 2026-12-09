@@ -415,7 +415,7 @@ During managed dispatch, `current_invocation_scope().invocation` exposes the nat
 
 1. Resolve the tool on the current prepared surface and validate its arguments with Pydantic AI. Run the shared permission, optional review, and approval checks on the effective arguments.
 2. For managed tools, verify that typed arguments project to finite JSON and fit in 64 KiB of serialized UTF-8. Pass typed values to the function.
-3. Resolve the dispatch strategy from the validated call before admission. Shell chooses foreground or process-backed execution once, using the mount's effective actions. Validation reads its retention declaration without selecting a mount. The Environment rechecks the expected mount and authorizes the operation before a side effect.
+3. Read the tool's retention declaration during validation. Before runtime admission, Shell uses the current mount's effective actions to choose the foreground wait policy. At execution, Shell resolves the current mount and uses its effective actions to choose foreground or process-backed dispatch. The Environment rechecks the selected mount and authorizes the operation before a side effect.
 4. Dispatch through the owning Toolset. Toolset-owned prechecks run before their effects: file batches check the route and file readiness of all `mkdir`, `move`, `copy`, and `delete` endpoints; document conversion verifies that the source and output parent resolve to the same mount incarnation before invoking the converter. File operations retain their own verification and permissions at execution.
 5. Apply the output policy and settle the native result. The bounded `invocation` events describe managed preparation, dispatch, result rejection or completion, or an unknown outcome.
 

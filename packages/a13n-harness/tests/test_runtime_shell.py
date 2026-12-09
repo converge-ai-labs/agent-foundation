@@ -218,6 +218,51 @@ async def test_inline_foreground_only_target_does_not_handoff(tmp_path, selectio
         await runtime.close()
 
 
+@pytest.mark.parametrize("change", ["add", "replace"])
+async def test_shell_routes_to_live_mount_after_runtime_admission(tmp_path, monkeypatch, change):
+    from a13n_harness.environment import EnvironmentAction, EnvironmentMount, EnvironmentPermissionSet
+    from a13n_harness.environment.advanced import create_environment_runtime
+
+    original, live = tmp_path / "original", tmp_path / "live"
+    original.mkdir()
+    live.mkdir()
+    (original / "marker").write_text("original")
+    (live / "marker").write_text("live")
+    original_mount = EnvironmentMount(source=source(original))
+    live_mount = EnvironmentMount(
+        source=source(live),
+        permission_ceiling=EnvironmentPermissionSet(operations=frozenset({EnvironmentAction.SHELL_EXEC})),
+    )
+    initial_name = "other" if change == "add" else "target"
+    environment = create_environment_runtime(mounts={initial_name: original_mount}, default_mount=initial_name)
+    runtime = ToolExecutionRuntime()
+
+    async def change_mount(record, *, sequential):
+        assert record.tool_name == "shell_exec"
+        assert record.status == "queued"
+        if change == "add":
+            await environment.mount("target", live_mount)
+        else:
+            await environment.replace("target", live_mount)
+
+    monkeypatch.setattr(runtime, "before_dispatch", change_mount)
+    results = []
+    try:
+        async with asyncio.timeout(10):
+            result = await executable(
+                [("shell_exec", {"command": "cat marker", "alias": "target"})],
+                results,
+                wait_seconds=5,
+                mode="inline",
+            ).run("route shell", bindings=bindings(runtime, environment=environment))
+        assert result.output_or_raise() == "done"
+        (response,) = results
+        assert isinstance(response, dict) and response["ok"] is True, response
+        assert response["stdout"]["text"] == "live"
+    finally:
+        await runtime.close()
+
+
 async def test_inline_quick_shell_returns_final_result(tmp_path):
     runtime = ToolExecutionRuntime()
     results = []

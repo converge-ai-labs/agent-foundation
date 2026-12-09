@@ -42,7 +42,7 @@ from a13n_harness._json import (
 from a13n_harness._mcp_types import is_mcp_toolset
 from a13n_harness._retained_scope import RetainedScope
 from a13n_harness._review_context import ReviewEvidence, append_review_evidence, record_approval_denials
-from a13n_harness._tool_execution import ToolDispatchPlan, declared_tool_handoff, plan_tool_dispatch
+from a13n_harness._tool_execution import ToolHandoffMode, declared_tool_handoff, resolve_tool_handoff
 from a13n_harness.context import AgentContext
 from a13n_harness.environment._session_notifications import envd_session_notifications
 from a13n_harness.errors import DefinitionError
@@ -558,9 +558,7 @@ class ToolExecutionBoundaryToolset(WrapperToolset[AgentContext]):
                     reject_non_json=False,
                 )
 
-            return await self._execute_owned(
-                unmanaged, ctx, tool, plan_tool_dispatch(tool_def, tool_args, ctx.tool_call_id)
-            )
+            return await self._execute_owned(unmanaged, ctx, tool, resolve_tool_handoff(tool_def, tool_args))
         managed = normalize_harness_tool_metadata(raw_metadata)
         try:
             typed_arguments = _validate_managed_arguments(tool_args)
@@ -573,7 +571,7 @@ class ToolExecutionBoundaryToolset(WrapperToolset[AgentContext]):
             lambda: self._call_managed(name, typed_arguments, ctx, tool, managed, invocation_id),
             ctx,
             tool,
-            plan_tool_dispatch(tool_def, typed_arguments, ctx.tool_call_id),
+            resolve_tool_handoff(tool_def, typed_arguments),
         )
 
     async def _call_managed(
@@ -610,18 +608,13 @@ class ToolExecutionBoundaryToolset(WrapperToolset[AgentContext]):
 
     async def _execute_owned(
         self,
-        dispatch: Callable[[], Awaitable[Any]],
+        operation: Callable[[], Awaitable[Any]],
         ctx: RunContext[AgentContext],
         tool: ToolsetTool[AgentContext],
-        plan: ToolDispatchPlan,
+        mode: ToolHandoffMode,
     ) -> Any:
-        async def operation() -> Any:
-            with plan.scope():
-                return await dispatch()
-
         runtime = ctx.deps.tool_execution
         state = ctx.deps._tool_executions
-        mode = plan.mode
         if mode in {"control", "process"}:
             state.unblock_handoff(ctx.tool_call_id or tool.tool_def.name)
         # A tool's native sequential declaration orders its model-response batch.

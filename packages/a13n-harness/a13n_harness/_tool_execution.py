@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
-from contextlib import AbstractContextManager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from inspect import iscoroutinefunction
 from typing import Any, Literal, cast
 
@@ -30,7 +29,7 @@ from a13n_harness.tool_execution import (
 )
 
 TOOL_EXECUTION_METADATA_KEY = "a13n.tool-execution"
-PLAN_TOOL_DISPATCH_KEY = "a13n.plan-tool-dispatch"
+RESOLVE_TOOL_HANDOFF_KEY = "a13n.resolve-tool-handoff"
 INSPECT_ON_HANDOFF_KEY = "a13n.inspect-on-handoff"
 _ACP_EXTERNAL_CALL: ContextVar[tuple[str, bool] | None] = ContextVar("a13n_acp_external_call", default=None)
 
@@ -40,14 +39,8 @@ type ToolHandoffMode = (
 )
 
 
-@dataclass(frozen=True)
-class ToolDispatchPlan:
-    mode: ToolHandoffMode
-    scope: Callable[[], AbstractContextManager[None]] = nullcontext
-
-
 def declared_tool_handoff(tool: ToolDefinition) -> ToolHandoffMode:
-    """Read retention metadata without planning provider dispatch during validation."""
+    """Read static retention metadata without consulting runtime state."""
     metadata = tool.metadata or {}
     inspect = metadata.get(INSPECT_ON_HANDOFF_KEY)
     if iscoroutinefunction(inspect):
@@ -58,12 +51,12 @@ def declared_tool_handoff(tool: ToolDefinition) -> ToolHandoffMode:
     return None
 
 
-def plan_tool_dispatch(tool: ToolDefinition, arguments: dict[str, Any], call_id: str | None) -> ToolDispatchPlan:
+def resolve_tool_handoff(tool: ToolDefinition, arguments: dict[str, Any]) -> ToolHandoffMode:
     mode = declared_tool_handoff(tool)
-    planner = (tool.metadata or {}).get(PLAN_TOOL_DISPATCH_KEY)
-    if mode == "owned" and callable(planner):
-        return planner(arguments, call_id)
-    return ToolDispatchPlan(mode)
+    resolver = (tool.metadata or {}).get(RESOLVE_TOOL_HANDOFF_KEY)
+    if mode == "owned" and callable(resolver):
+        return resolver(arguments)
+    return mode
 
 
 class RunToolExecutions:

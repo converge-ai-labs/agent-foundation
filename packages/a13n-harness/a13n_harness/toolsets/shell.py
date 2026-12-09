@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Iterator, Mapping
-from contextlib import contextmanager
-from contextvars import ContextVar
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, cast
 
@@ -13,7 +11,7 @@ from pydantic import Field, JsonValue
 from pydantic_ai import RunContext
 from pydantic_ai.toolsets import FunctionToolset
 
-from a13n_harness._tool_execution import PLAN_TOOL_DISPATCH_KEY, TOOL_EXECUTION_METADATA_KEY, ToolDispatchPlan
+from a13n_harness._tool_execution import RESOLVE_TOOL_HANDOFF_KEY, TOOL_EXECUTION_METADATA_KEY
 from a13n_harness.context import AgentContext
 from a13n_harness.environment.commands import CommandEnvironment, CommandLimits, CommandRequest, ShellCommand
 from a13n_harness.environment.models import EnvironmentAction, EnvironmentError, EnvironmentInvocationError
@@ -108,9 +106,6 @@ class ShellToolset:
         if not isinstance(environment, BoundEnvironment):
             raise TypeError("environment must be a BoundEnvironment")
         self._environment = environment
-        self._dispatch: ContextVar[tuple[str | None, _ShellDispatch | EnvironmentError] | None] = ContextVar(
-            "shell_dispatch", default=None
-        )
         self._execution_guard = execution_guard
         self._process_controller = _ProcessController(environment, execution_guard=self._guard_execution)
 
@@ -257,19 +252,13 @@ class ShellToolset:
     ) -> ShellExecToolResult:
         """Run a command under the Host execution policy, with live process controls where supported."""
         try:
-            planned = self._dispatch.get()
-            if planned is None or planned[0] != ctx.tool_call_id:
-                dispatch = self._select_dispatch(
-                    command,
-                    cwd=cwd,
-                    environment=environment,
-                    execution_timeout_seconds=execution_timeout_seconds,
-                    alias=alias,
-                )
-            else:
-                dispatch = planned[1]
-                if isinstance(dispatch, EnvironmentError):
-                    raise dispatch
+            dispatch = self._select_dispatch(
+                command,
+                cwd=cwd,
+                environment=environment,
+                execution_timeout_seconds=execution_timeout_seconds,
+                alias=alias,
+            )
             request, mount_id = dispatch.request, dispatch.mount_id
             if not dispatch.process_capable:
                 self._guard_execution()
@@ -483,7 +472,7 @@ class ShellToolset:
         name: str | None = None,
     ) -> HarnessTool:
         metadata = (
-            {TOOL_EXECUTION_METADATA_KEY: "owned", PLAN_TOOL_DISPATCH_KEY: self._plan_dispatch}
+            {TOOL_EXECUTION_METADATA_KEY: "owned", RESOLVE_TOOL_HANDOFF_KEY: self._resolve_handoff}
             if tool_id == "environment.shell_exec"
             else {TOOL_EXECUTION_METADATA_KEY: "control"}
         )
@@ -502,23 +491,13 @@ class ShellToolset:
             ),
         )
 
-    def _plan_dispatch(self, arguments: dict[str, Any], call_id: str | None) -> ToolDispatchPlan:
-        dispatch: _ShellDispatch | EnvironmentError
+    def _resolve_handoff(self, arguments: dict[str, Any]) -> Literal["owned", "owned_auto"]:
+        # This only selects the foreground wait policy. Shell resolves its route again at execution.
         try:
             dispatch = self._select_dispatch(**arguments)
-        except EnvironmentError as exc:
-            dispatch = exc
-
-        @contextmanager
-        def scope() -> Iterator[None]:
-            token = self._dispatch.set((call_id, dispatch))
-            try:
-                yield
-            finally:
-                self._dispatch.reset(token)
-
-        mode = "owned_auto" if isinstance(dispatch, _ShellDispatch) and dispatch.process_capable else "owned"
-        return ToolDispatchPlan(mode, scope)
+        except EnvironmentError:
+            return "owned"
+        return "owned_auto" if dispatch.process_capable else "owned"
 
     def _select_dispatch(
         self,
