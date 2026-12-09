@@ -429,22 +429,17 @@ function NewConversation({
         ownerConfiguration?.project_id ??
         defaults.project_id),
   );
-  const inheritedEnvironment = ownerId
+  const previewProjectDirectories =
+    effective?.working_directory_mode === "project" ? effective : undefined;
+  const inheritedDirectories = ownerId
     ? ownerConfiguration
-    : {
-        local_roots: creationProject?.roots,
-        environment_bindings:
-          creationProject?.defaults?.environment_bindings ?? undefined,
-        default_environment: creationProject?.defaults?.default_environment,
-      };
-  const creationEnvironment = {
-    ...inheritedEnvironment,
-    environment_profile_id:
-      creationProject?.defaults?.environment_profile ??
-      (defaults.environment_profile_id == null
-        ? effective?.environment_profile_id
-        : undefined),
-  };
+    : creationProject
+      ? {
+          local_roots: creationProject.roots,
+          environment_bindings: creationProject.defaults?.environment_bindings,
+          default_environment: creationProject.defaults?.default_environment,
+        }
+      : previewProjectDirectories;
   const followDirectories = ownerId
     ? "coordinator"
     : creationProject || defaults.project_id || effective?.project_id
@@ -995,7 +990,10 @@ function NewConversation({
                 catalog={selectors.data}
                 configuration={effective}
                 value={defaults}
-                inherited={creationEnvironment}
+                inheritedDirectories={inheritedDirectories}
+                inheritedProfile={
+                  creationProject?.defaults?.environment_profile ?? undefined
+                }
                 follow={followDirectories}
                 directoriesAvailable={
                   ownerId
@@ -1003,7 +1001,7 @@ function NewConversation({
                       ownerConfiguration.working_directories_available !== false
                     : !followDirectories ||
                       !!creationProject ||
-                      !projects.isSuccess
+                      !!previewProjectDirectories
                 }
                 localAcp={!!acpAgent}
                 disabled={choicesDisabled}

@@ -2620,6 +2620,97 @@ it.each([false, true])(
   },
 );
 
+it.each(["project", "custom"] as const)(
+  "only uses inherited directories from a Project preview when the Project list fails (preview mode: %s)",
+  async (mode) => {
+    const custom = mode === "custom";
+    if (custom) {
+      const draft = creations.current!;
+      draft.defaults = {
+        project_id: "project-one",
+        local_roots: ["/previous-draft"],
+        environment_bindings: [],
+        default_environment: null,
+      };
+      draft.save();
+    }
+    const bindings = [
+      {
+        device_id: "device-build",
+        alias: "build",
+        working_directory: "/remote-project",
+      },
+    ];
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const request = input as Request;
+      const pathname = new URL(request.url).pathname;
+      if (pathname === "/api/projects")
+        return json({ error: { message: "Project list unavailable" } }, 500);
+      if (pathname.endsWith("configuration-preview")) {
+        const response = await original(request);
+        const { configuration } = await response.json();
+        return json({
+          configuration: {
+            ...configuration,
+            working_directory_mode: mode,
+            local_roots: custom ? ["/previous-draft"] : ["/project-root"],
+            environment_bindings: custom ? [] : bindings,
+            default_environment: custom ? null : "build",
+          },
+        });
+      }
+      return original(request);
+    });
+
+    mount();
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await user.click(
+      await screen.findByRole("button", { name: "Chat options" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Environments" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Environments" }));
+    const apply = dialog.getByRole<HTMLButtonElement>("button", {
+      name: "Apply",
+    });
+    expect(queries.getQueryState(["projects"])?.status).toBe("error");
+    expect(queries.getQueryData(["projects"])).toBeUndefined();
+
+    if (custom) {
+      expect(dialog.getByText("/previous-draft")).toBeTruthy();
+      await user.click(dialog.getByRole("button", { name: "Follow Project" }));
+      expect(dialog.getByText("Working directories unavailable")).toBeTruthy();
+      expect(dialog.queryByText("/previous-draft")).toBeNull();
+      expect(apply.disabled).toBe(true);
+    } else {
+      expect(
+        dialog.getByRole("button", { name: "Follow Project", pressed: true }),
+      ).toBeTruthy();
+      expect(dialog.getByText("/project-root")).toBeTruthy();
+      expect(dialog.queryByText("Working directories unavailable")).toBeNull();
+    }
+
+    await user.click(dialog.getByRole("button", { name: "Add folder" }));
+    await user.type(
+      dialog.getByRole("textbox", {
+        name: custom ? "Server directory" : "Additional server directory 1",
+      }),
+      "/added{Enter}",
+    );
+    expect(
+      dialog.getByRole("button", { name: "Custom", pressed: true }),
+    ).toBeTruthy();
+    expect(dialog.queryByText("Working directories unavailable")).toBeNull();
+    await user.click(apply);
+    expect(creations.current!.defaults).toEqual({
+      project_id: "project-one",
+      local_roots: custom ? ["/added"] : ["/project-root", "/added"],
+      environment_bindings: custom ? [] : bindings,
+      default_environment: custom ? null : "build",
+    });
+  },
+);
+
 it("sets the local profile in creation defaults without overriding the first Run", async () => {
   mount();
   await fill();

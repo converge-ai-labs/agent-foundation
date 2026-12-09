@@ -57,7 +57,8 @@ export type CreationEnvironment = Pick<
 export function RunEnvironments({
   catalog,
   configuration,
-  inherited,
+  inheritedDirectories,
+  inheritedProfile: projectProfile,
   follow,
   directoriesAvailable = true,
   localAcp = false,
@@ -68,7 +69,8 @@ export function RunEnvironments({
   catalog?: Schema<"ThreadSelectorCatalog">;
   configuration?:
     Schema<"ThreadConfigurationView"> | Schema<"ResolvedThreadConfiguration">;
-  inherited?: EnvironmentSelection;
+  inheritedDirectories?: Omit<EnvironmentSelection, "environment_profile_id">;
+  inheritedProfile?: string;
   follow?: FollowDirectorySource;
   directoriesAvailable?: boolean;
   localAcp?: boolean;
@@ -83,8 +85,8 @@ export function RunEnvironments({
     configuration?.working_directory_mode === "coordinator"
       ? configuration.working_directory_mode
       : undefined);
-  const effective = configuration ?? inherited;
-  const followed = inherited ?? configuration;
+  const effective = configuration ?? inheritedDirectories;
+  const followed = inheritedDirectories ?? configuration;
   const [editing, setEditing] = useState<{
     custom: EnvironmentSelection | undefined;
     profile: string | undefined;
@@ -109,7 +111,7 @@ export function RunEnvironments({
     environment_profile_id: editing?.profile,
   };
   const inheritedProfile =
-    inherited?.environment_profile_id ??
+    projectProfile ??
     (value?.environment_profile_id == null
       ? configuration?.environment_profile_id
       : undefined);
