@@ -517,7 +517,14 @@ for line in sys.stdin.buffer:
         if MODE == "new-no-system":
             assert blocks in (["guide\n\n", "first"], ["again"]), blocks
         message = (
-            next(block for block in reversed(blocks) if not block.startswith("This input was submitted through "))
+            next(
+                (
+                    block.rstrip("\n")
+                    for block in reversed(blocks)
+                    if not block.startswith(("This input was submitted through ", "<inbox-reminder>"))
+                ),
+                "",
+            )
             if MODE == "ui"
             else blocks[-1]
         )

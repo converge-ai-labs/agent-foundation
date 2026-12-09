@@ -115,10 +115,14 @@ async def test_post_tool_belongs_to_roots_that_report_to_the_human(tmp_path: Pat
             assert "Write both `title` and `message` in the user's language." in description
             assert "standalone Markdown summary" in description
             instructions = tools.get_instructions()
-            assert "Use post_to_inbox as a cross-chat alert once per requested deliverable (result)" in instructions
-            assert "Write both title and message in the user's language." in instructions
-            assert "skip routine chat and quick back-and-forth" in instructions
-            assert "Inbox alerts do not collect answers" in instructions
+            _, inbox = instructions.split("\n\n<inbox>\n")
+            assert inbox.endswith("\n</inbox>")
+            assert "Before ending a turn that delivers a requested result (result)" in inbox
+            assert "pauses for a user decision (needs_human), call post_to_inbox once" in inbox
+            assert "A chat reply alone does not notify the user in Inbox" in inbox
+            assert "Write both title and message in the user's language." in inbox
+            assert "Skip routine chat, quick back-and-forth, and progress updates." in inbox
+            assert "Inbox alerts do not collect answers" in inbox
         managed = await capability(worker.thread_id)
         assert "post_to_inbox" not in managed.get_toolset().tools
         assert "post_to_inbox" not in managed.get_instructions()
@@ -166,25 +170,30 @@ async def test_reminder_follows_inputs_lost_context_and_long_unposted_runs(tmp_p
 
         first = await project(inputs)
         (reminder,) = first
-        assert "Call post_to_inbox once" in reminder.content
+        assert "Before ending a turn" in reminder.content and "call post_to_inbox once" in reminder.content
         assert "major checkpoint (milestone)" in reminder.content
-        assert "Skip routine chat and quick back-and-forth" in reminder.content
+        assert "A chat reply alone does not notify the user in Inbox" in reminder.content
         # Every input repeats it; tool rounds add nothing while it is retained.
         assert await project(inputs, first) == first
         assert await project(results, first) == ()
         # Compaction or handoff replaced the history that held it.
         assert await project(results) == first
 
-        deps.elapsed_seconds = 601.0
+        deps.elapsed_seconds = 600.0
         long_run = await project(results, first)
         (long_reminder,) = long_run
-        assert "10 minutes" in long_reminder.content
-        assert "Call post_to_inbox when" in long_reminder.content
-        assert "pause for a decision" in long_reminder.content
+        assert "at least 10 minutes" in long_reminder.content
+        assert "call post_to_inbox once" in long_reminder.content
+        assert "A chat reply alone does not notify the user in Inbox" in long_reminder.content
         assert await project(results, (*first, *long_run)) == ()
+        assert await project(inputs, first) == long_run
+        assert await project(inputs, long_run) == long_run
+        assert await project(results, long_run) == ()
+        assert await project(results) == first
         posted = await tools.post_to_inbox(context, "result", "Done", "Finished.")
         assert posted["ok"] is True
         assert await project(results, first) == ()
+        assert await project(inputs, long_run) == first
 
 
 async def test_disabled_setting_removes_tool_guidance_and_reminders(tmp_path: Path) -> None:

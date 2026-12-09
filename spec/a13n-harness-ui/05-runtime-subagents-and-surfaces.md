@@ -555,9 +555,9 @@ The hidden `<thread-links>` runtime block projects the current explicit referenc
 
 `post_to_inbox(kind, title, message)` delivers one item to [Inbox](webui/04-workbench-interaction.md#entry-and-navigation) from WebUI ordinary roots, Coordinators, and Bot (excluded from workers, children, Live, Memory, and Terminal; active only when the Run captured `inbox.enabled=true`, [Inbox configuration](01-configuration-and-resource-catalog.md#inbox)). `kind` is `result`, `needs_human`, or `milestone`; `title` is 1–120 chars; `message` is 1–4096 chars of standalone Markdown. Both `title` and `message` use the user's language.
 
-Posting is non-suspending and deduplicates by tool-call ID, emitting an App-wide `inbox` summary event and eligible Web Push. A request-epilogue reminder emits on each input request, after context replacement, and once per Run after 10 minutes without a post.
+Posting is non-suspending and deduplicates by tool-call ID, emitting an App-wide `inbox` summary event and eligible Web Push. Call the tool once before ending a turn that delivers a requested result (`result`), reaches a major checkpoint (`milestone`), or pauses for a user decision (`needs_human`). A chat reply alone does not notify the user in Inbox. Skip routine chat, quick back-and-forth, and progress updates. Inbox items notify the user without collecting the answer; ask separately in chat or with a structured question.
 
-Inbox provides cross-chat alerts: post once per requested deliverable (`result`), major checkpoint (`milestone`), or turn pausing for a user decision (`needs_human`), skipping routine chat and quick back-and-forth. Inbox items notify the user without collecting the answer; answers stay in chat or structured questions. ACP exposes available `harness-host` question and Inbox tools through its prepared catalog.
+Every input request carries a reminder in its epilogue. After at least 10 minutes without an Inbox post in the current Run, the input uses the long-Run reminder. Native tool-result requests restore the generic reminder when context replacement removed both variants, and add the long-Run reminder once it is due and not already retained. [Outbound ACP](14-agent-client-protocol.md#outbound-acp-in-local-chats) exposes the available `harness-host` tools and appends the reminder to every dispatched prompt.
 
 Owner Inbox APIs:
 

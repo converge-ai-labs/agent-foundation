@@ -705,12 +705,14 @@ async def test_multimodal_session_steering_and_prompt_block_separation(tmp_path)
             [schema.TextContentBlock(text="prefix"), schema.TextContentBlock(text="echo-prompt")],
             binding=AcpRunBinding(on_update=updates.append),
             context=("ctx-1", "ctx-2"),
+            epilogue=("epilogue-1", "", "epilogue-2"),
         )
         prompt_payload = json.loads("".join(u.content.text for u in updates if isinstance(u, schema.AgentMessageChunk)))
         assert prompt_payload == [
             {"type": "text", "text": "ctx-1\n\nctx-2\n\n"},
             {"type": "text", "text": "prefix\n\n"},
-            {"type": "text", "text": "echo-prompt"},
+            {"type": "text", "text": "echo-prompt\n\n"},
+            {"type": "text", "text": "epilogue-1\n\nepilogue-2"},
         ]
 
 

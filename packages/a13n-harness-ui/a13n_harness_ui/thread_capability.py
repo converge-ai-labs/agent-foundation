@@ -70,16 +70,18 @@ _THREAD_CAPABILITY_ID = "a13n.harness-ui.thread-collaboration"
 _MAX_OUTPUT_CHARS = 64 * 1024
 _MAX_PENDING_FOLLOWUP_MESSAGES = 64
 _INBOX_REMINDER_SOURCE = "a13n-harness-ui.inbox-reminder"
-_INBOX_REMINDER = (
-    "<inbox-reminder>Call {tool} once when delivering a requested result (result), reaching a major "
-    "checkpoint (milestone), or pausing to wait for a human decision (needs_human). Skip routine chat and "
-    "quick back-and-forth.</inbox-reminder>"
+_INBOX_GUIDANCE = (
+    "Before ending a turn that delivers a requested result (result), reaches a major checkpoint (milestone), "
+    "or pauses for a user decision (needs_human), call {tool} once. A chat reply alone does not notify the user "
+    "in Inbox; they may be viewing another chat. Skip routine chat, quick back-and-forth, and progress updates. "
+    "Write both title and message in the user's language. "
+    "Inbox alerts do not collect answers—ask the user separately when you need an answer."
 )
+_INBOX_REMINDER = f"<inbox-reminder>{_INBOX_GUIDANCE}</inbox-reminder>"
 _INBOX_LONG_RUN_SECONDS = 600
 _INBOX_LONG_RUN_REMINDER = (
-    "<inbox-reminder>This Run has worked for over 10 minutes without an Inbox item. "
-    "Call {tool} when you reach a major checkpoint, deliver the result, or pause for a decision."
-    "</inbox-reminder>"
+    f"<inbox-reminder>This Run has worked for at least 10 minutes without an Inbox item. "
+    f"{_INBOX_GUIDANCE}</inbox-reminder>"
 )
 
 
@@ -946,12 +948,8 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
                         " When carrying out another chat's task, finish it and report back."
                     )
         if self._inbox_available:
-            instructions += (
-                f"\nUse {self._inbox_tool_reference} as a cross-chat alert once per requested deliverable (result), "
-                "major checkpoint (milestone), or turn that pauses for a user decision (needs_human); skip routine "
-                "chat and quick back-and-forth. Write both title and message in the user's language. "
-                "Inbox alerts do not collect answers—ask the user separately when you need an answer."
-            )
+            guidance = _INBOX_GUIDANCE.format(tool=self._inbox_tool_reference)
+            instructions += f"\n\n<inbox>\n{guidance}\n</inbox>"
         return instructions
 
     async def wrap_model_context(
@@ -977,9 +975,6 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
             placement=ModelContextPlacement.REQUEST_EPILOGUE,
             content=_INBOX_REMINDER.format(tool=self._inbox_tool_reference),
         )
-        # Every new input carries it; compaction or handoff can drop it mid-Run.
-        if request.kind is ModelContextRequestKind.INPUT or not request.history.contains(reminder):
-            return (reminder,)
         long_run = ModelContextBlock(
             source_id=_INBOX_REMINDER_SOURCE,
             key="long-run",
@@ -987,13 +982,18 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
             placement=ModelContextPlacement.REQUEST_EPILOGUE,
             content=_INBOX_LONG_RUN_REMINDER.format(tool=self._inbox_tool_reference),
         )
+        is_input = request.kind is ModelContextRequestKind.INPUT
+        has_long_run = request.history.contains(long_run)
+        # Restore the generic reminder on tool rounds after context replacement.
+        if not is_input and not (has_long_run or request.history.contains(reminder)):
+            return (reminder,)
         if (
             not self._inbox_posted
             and ctx.deps.elapsed_seconds >= _INBOX_LONG_RUN_SECONDS
-            and not request.history.contains(long_run)
+            and (is_input or not has_long_run)
         ):
             return (long_run,)
-        return ()
+        return (reminder,) if is_input else ()
 
     async def _bot_note_blocks(
         self, ctx: RunContext[AgentContext], request: ModelContextProjectionRequest
@@ -1120,10 +1120,11 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
     ) -> dict[str, Any]:
         """Post one item to the user's Inbox, where they read outcomes without opening each chat.
 
-        Use `result` for a requested deliverable, `milestone` for a major checkpoint, or `needs_human`
-        when pausing for a user decision. Write both `title` and `message` in the user's language.
-        Make the message a standalone Markdown summary with the conclusion, key evidence, and any action
-        needed. Skip routine progress and short conversational replies.
+        Call once before ending a turn with a requested deliverable (`result`), a major checkpoint (`milestone`),
+        or a pause for a user decision (`needs_human`). A chat reply alone does not notify the user in Inbox.
+        Write both `title` and `message` in the user's language. Make the message a standalone Markdown summary
+        with the conclusion, key evidence, and any action needed. Skip routine chat, quick back-and-forth,
+        and progress updates. Ask separately when you need an answer.
         """
         self._require_context(ctx)
         assert self.controller.inbox is not None and ctx.tool_call_id is not None
