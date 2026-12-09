@@ -919,9 +919,10 @@ it("sends expected_source_digest on Save, binds Overwrite to each refreshed conf
   expect(putCalls[2]!.expected_source_digest).toBe("rev-3");
 });
 
-it("highlights Agents for acp_agent sources and marks affected nav items for unsaved root drafts", async () => {
+it("highlights the source owner and keeps dirty indicators while navigating settings tabs", async () => {
+  const user = userEvent.setup();
   const queries = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
+    defaultOptions: { queries: { staleTime: Infinity } },
   });
   queries.setQueryData(["sources"], {
     sources: [
@@ -946,7 +947,8 @@ it("highlights Agents for acp_agent sources and marks affected nav items for uns
       "config.yaml",
       {
         base: 'schema_version: "1"\nwebui:\n  bot:\n    enabled: false\n',
-        content: 'schema_version: "1"\nwebui:\n  bot:\n    enabled: true\n',
+        content:
+          'schema_version: "1"\nwebui:\n  bot:\n    enabled: true\nagent_creation:\n  default_agent: acp-one\n',
         digest: "d1",
         replacement: false,
       },
@@ -965,9 +967,21 @@ it("highlights Agents for acp_agent sources and marks affected nav items for uns
       </TransportContext>
     </QueryClientProvider>,
   );
-  expect(
-    screen.getByRole("link", { name: "Agents" }).getAttribute("aria-current"),
-  ).toBe("page");
+  const agents = screen.getByRole("link", { name: "Agents" });
+  expect(agents.getAttribute("aria-current")).toBe("page");
+  expect(screen.queryByRole("list")).toBeNull();
+  await user.click(agents);
+  const tabs = within(screen.getByRole("list", { name: "Agent sections" }));
+  expect(tabs.getByRole("link", { current: "page" }).textContent).toBe(
+    "Agents",
+  );
+  expect(agents.hasAttribute("aria-current")).toBe(false);
+  expect(agents.getAttribute("aria-description")).toBe("Unsaved changes");
+  await user.click(tabs.getByRole("link", { name: "Policies & execution" }));
+  expect(tabs.getByRole("link", { current: "page" }).textContent).toBe(
+    "Policies & execution",
+  );
+  expect(agents.getAttribute("aria-description")).toBe("Unsaved changes");
   expect(
     screen.getByRole("link", { name: "Bot" }).getAttribute("aria-description"),
   ).toBe("Unsaved changes");

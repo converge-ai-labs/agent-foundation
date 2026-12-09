@@ -8,6 +8,7 @@ import hi from "./locales/hi.json";
 import { i18n } from "./index";
 import type { Schema } from "../transport/client";
 import { resourceKinds } from "../configuration/documents";
+import { settingsTabSections } from "../configuration/settings-tabs";
 import { inlineLabel } from "../shell/text";
 import {
   composerMessages,
@@ -751,6 +752,13 @@ it("keeps finite translated lookup table values in the catalog", () => {
       `const labels = { ok: "Settings" }; t(labels[status]); t(provider.label);`,
     ),
   ).toEqual([]);
+});
+
+it("keeps Settings tab labels in the catalogs", () => {
+  for (const { label, tabs } of Object.values(settingsTabSections)) {
+    expect(en).toHaveProperty([label]);
+    for (const tab of tabs) expect(en).toHaveProperty([tab.label]);
+  }
 });
 
 it("keeps resource kind labels and their inline variants in both catalogs", () => {

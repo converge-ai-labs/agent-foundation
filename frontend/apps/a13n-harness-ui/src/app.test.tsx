@@ -2522,6 +2522,80 @@ it("synchronizes quick rename with the mounted clean Project editor before savin
   });
 });
 
+it("opens worker selection from Defaults and keeps the unsaved Defaults draft", async () => {
+  window.history.replaceState(null, "", "/settings/defaults");
+  const rootSource = {
+    ...source,
+    relative_path: "config.yaml",
+    resource_kind: "root",
+    resource_ids: [],
+  };
+  vi.mocked(fetch).mockImplementation(async (input) => {
+    const request = input as Request;
+    const path = decodeURIComponent(new URL(request.url).pathname);
+    expect(request.method).toBe("GET");
+    if (path === "/api/configuration/sources")
+      return json({ generation_digest: "g", sources: [rootSource] });
+    if (path === "/api/configuration/sources/config.yaml") {
+      return json({
+        ...rootSource,
+        content: 'schema_version: "1"\n',
+        source_digest: "d1",
+      });
+    }
+    return fixture(request);
+  });
+  render(<BrowserApp />);
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
+  const coordinate = await screen.findByRole("switch", {
+    name: "Coordinate agents by default",
+  });
+  await user.click(coordinate);
+  const shortcut = within(
+    coordinate.closest('[data-slot="settings-row"]')!,
+  ).getByRole("link", {
+    name: "Choose worker agents",
+  });
+  expect(shortcut.getAttribute("href")).toBe("/settings/agents?tab=policies");
+  await user.click(shortcut);
+
+  const heading = await screen.findByRole("heading", {
+    name: "New chats & workers",
+  });
+  const workers = within(heading.closest("section")!);
+  expect(workers.getByRole("button", { name: "All configured" })).toBeTruthy();
+  expect(
+    workers.getByRole("combobox", {
+      name: "Default for agent-created chats & workers",
+    }),
+  ).toBeTruthy();
+  const sidebar = within(
+    screen.getByRole("navigation", { name: "Settings sections" }),
+  );
+  const sidebarTabs = within(
+    sidebar.getByRole("list", { name: "Agent sections" }),
+  );
+  const pageTabs = within(
+    screen.getByRole("navigation", { name: "Agent sections" }),
+  );
+  for (const tabs of [sidebarTabs, pageTabs]) {
+    expect(tabs.getByRole("link", { current: "page" }).textContent).toBe(
+      "Policies & execution",
+    );
+  }
+  const defaults = sidebar.getByRole("link", { name: "Defaults" });
+  expect(defaults.getAttribute("aria-description")).toBe("Unsaved changes");
+  await user.click(defaults);
+  expect(
+    (
+      await screen.findByRole("switch", {
+        name: "Coordinate agents by default",
+      })
+    ).getAttribute("aria-checked"),
+  ).toBe("true");
+  expect(sidebar.queryByRole("list", { name: "Agent sections" })).toBeNull();
+});
+
 it("shares the root draft across Voice and Defaults and summarizes pending sections", async () => {
   window.history.replaceState(null, "", "/settings/voice");
   const rootSource = {
@@ -2573,7 +2647,11 @@ it("shares the root draft across Voice and Defaults and summarizes pending secti
   });
   expect(content).toContain("# Preserve me");
   await user.click(screen.getByRole("link", { name: "Chats" }));
-  await user.click(screen.getByRole("link", { name: "Voice" }));
+  await user.click(
+    within(
+      screen.getByRole("navigation", { name: "Settings sections" }),
+    ).getByRole("link", { name: "Voice" }),
+  );
   expect(
     (await screen.findByRole("switch", { name: "Live" })).getAttribute(
       "aria-checked",

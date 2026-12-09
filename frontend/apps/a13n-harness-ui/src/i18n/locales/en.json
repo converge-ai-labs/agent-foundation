@@ -4030,6 +4030,7 @@
   "Suggest summarizing before a new task": "Suggest summarizing before a new task",
   "When a new run starts with a long history, let the agent decide whether to summarize it before working on the message.": "When a new run starts with a long history, let the agent decide whether to summarize it before working on the message.",
   "Preselect Coordinate agents for new project chats. You can turn it off before sending the first message.": "Preselect Coordinate agents for new project chats. You can turn it off before sending the first message.",
+  "Choose worker agents": "Choose worker agents",
   "Automatically generate chat titles": "Automatically generate chat titles",
   "Use an extra model request to name new chats. You can still generate a title manually when this is off.": "Use an extra model request to name new chats. You can still generate a title manually when this is off.",
   "Input predictions": "Input predictions",

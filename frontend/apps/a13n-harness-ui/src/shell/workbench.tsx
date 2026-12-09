@@ -641,7 +641,6 @@ function WorkbenchContent({
                       path="/settings/appearance"
                       element={
                         <PreferencesPage
-                          initialTab="appearance"
                           profile={profile}
                           onUpdateProfile={updateProfile}
                           presenceState={live.presenceState}
@@ -652,7 +651,6 @@ function WorkbenchContent({
                       path="/settings/notifications"
                       element={
                         <PreferencesPage
-                          initialTab="notifications"
                           profile={profile}
                           onUpdateProfile={updateProfile}
                           presenceState={live.presenceState}
@@ -677,10 +675,7 @@ function WorkbenchContent({
                         )
                       }
                     />
-                    <Route
-                      path="/settings/voice"
-                      element={<ChatsPage initialTab="voice" />}
-                    />
+                    <Route path="/settings/voice" element={<ChatsPage />} />
                     <Route
                       path="/settings/bot"
                       element={<WorkspaceSettingsPage group="bot" />}

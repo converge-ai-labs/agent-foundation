@@ -5,7 +5,11 @@ import {
   SettingsTextField as TextField,
 } from "../shell/settings";
 import { useEffect, useState } from "react";
-import { Link, useSearchParams } from "react-router";
+import {
+  SettingsTabBar,
+  useSettingsTab,
+} from "../configuration/settings-tab-bar";
+import { settingsTabSections } from "../configuration/settings-tabs";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, FormField, Input, ModalFrame } from "a13n-ui";
 import {
@@ -662,8 +666,7 @@ export function ProviderAccount({
 
 export function AccountsPage() {
   const { t } = useTranslation();
-  const [params] = useSearchParams();
-  const tab = params.get("tab") ?? "accounts";
+  const tab = useSettingsTab(settingsTabSections.accounts);
   const { client } = useTransport();
   const choices = useQuery({
     queryKey: ["model-choices"],
@@ -678,26 +681,13 @@ export function AccountsPage() {
           "Connect subscription accounts, account groups, and API keys for models, devices, and web providers.",
         )}
       />
-      <nav
-        className={`${accountStyles.tabs} a13n-scrollbar`}
-        aria-label={t("Account settings")}
-      >
-        {[
-          ["accounts", "Subscription accounts"],
-          ["groups", "Account groups"],
-          ["keys", "API keys"],
-        ].map(([value, label]) => (
-          <Link
-            key={value}
-            to={`?tab=${value}`}
-            aria-current={tab === value ? "page" : undefined}
-          >
-            {t(label)}
-          </Link>
-        ))}
-      </nav>
+      <SettingsTabBar
+        section={settingsTabSections.accounts}
+        activeTab={tab}
+        className={accountStyles.tabs}
+      />
       <ErrorNotice error={choices.error} />
-      {tab !== "groups" && tab !== "keys" && (
+      {tab === "accounts" && (
         <SubscriptionAccounts
           connections={
             choices.data?.connections?.flatMap((item) =>

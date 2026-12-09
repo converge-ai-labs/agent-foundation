@@ -12,7 +12,14 @@ import {
   SettingsSection,
 } from "../shell/settings";
 import { capabilityLabel } from "./capability-label";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   Link,
   Navigate,
@@ -56,6 +63,8 @@ import environmentStyles from "./environments-page.module.css";
 
 import { SettingsSaveDockContext } from "./settings-save-dock";
 import editorStyles from "./resource-editor.module.css";
+import { SettingsTabBar, useSettingsTab } from "./settings-tab-bar";
+import { findSettingsTabSection, settingsTabSections } from "./settings-tabs";
 
 export const profileColors = [
   { value: "#64748b", label: "Slate" },
@@ -75,6 +84,13 @@ export const profileColors = [
 }));
 
 export function SettingsLayout() {
+  const { pathname, search, hash } = useLocation();
+  const content = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!hash && findSettingsTabSection(pathname) && content.current) {
+      content.current.scrollTop = 0;
+    }
+  }, [pathname, search, hash]);
   const [bottomSlot, setBottomSlot] = useState<HTMLDivElement | null>(null);
   const [headerSlot, setHeaderSlotState] = useState<HTMLElement | null>(null);
   const setHeaderSlot = useCallback((slot: HTMLElement) => {
@@ -90,7 +106,10 @@ export function SettingsLayout() {
   return (
     <SettingsSaveDockContext value={slots}>
       <div className={styles.settingsLayout} data-harness-region="settings">
-        <div className={`${styles.settingsContent} a13n-scrollbar`}>
+        <div
+          ref={content}
+          className={`${styles.settingsContent} a13n-scrollbar`}
+        >
           <Outlet />
         </div>
         <div ref={setBottomSlot} className={editorStyles.saveDockSlot} />
@@ -156,26 +175,19 @@ function AppWindowSettings() {
 }
 
 export function PreferencesPage({
-  initialTab = "appearance",
   profile,
   onUpdateProfile,
   presenceState,
 }: {
-  initialTab?: "appearance" | "notifications";
   profile?: Profile;
   onUpdateProfile?: (next: Profile) => void;
   presenceState?: string;
 }) {
   const { t } = useTranslation();
   const location = useLocation();
-  const [params] = useSearchParams();
   const standalone = useStandalone();
   const profileSection = useRef<HTMLElement>(null);
-  const tabParam = params.get("tab");
-  const selectedTab =
-    tabParam === "notifications" || tabParam === "appearance"
-      ? tabParam
-      : initialTab;
+  const selectedTab = useSettingsTab(settingsTabSections.preferences);
   const hasProfile = !!(profile && onUpdateProfile);
   useEffect(() => {
     if (
@@ -213,23 +225,10 @@ export function PreferencesPage({
         title={t("Preferences")}
         description={t("Applies in this browser.")}
       />
-      <nav
-        className={`${layout.tabs} a13n-scrollbar`}
-        aria-label={t("Preference sections")}
-      >
-        {[
-          ["appearance", t("Appearance & profile"), "/settings"],
-          ["notifications", t("Notifications"), "/settings/notifications"],
-        ].map(([value, label, to]) => (
-          <Link
-            key={value}
-            to={to}
-            aria-current={selectedTab === value ? "page" : undefined}
-          >
-            {label}
-          </Link>
-        ))}
-      </nav>
+      <SettingsTabBar
+        section={settingsTabSections.preferences}
+        activeTab={selectedTab}
+      />
       {selectedTab === "appearance" && (
         <>
           <SettingsSection title={t("Language")}>
@@ -350,18 +349,9 @@ export function DefaultsPage() {
   );
 }
 
-export function ChatsPage({
-  initialTab = "behavior",
-}: {
-  initialTab?: "behavior" | "voice" | "shortcuts";
-}) {
+export function ChatsPage() {
   const { t } = useTranslation();
-  const [params] = useSearchParams();
-  const tabParam = params.get("tab");
-  const selectedTab =
-    tabParam === "behavior" || tabParam === "voice" || tabParam === "shortcuts"
-      ? tabParam
-      : initialTab;
+  const selectedTab = useSettingsTab(settingsTabSections.chats);
   const group: RootSettingsGroup =
     selectedTab === "voice"
       ? "voice"
@@ -374,28 +364,10 @@ export function ChatsPage({
         title={t("Chats")}
         description={t("Shared chat behavior, voice, and workbench shortcuts.")}
       />
-      <nav
-        className={`${layout.tabs} a13n-scrollbar`}
-        aria-label={t("Chat sections")}
-      >
-        {[
-          ["behavior", t("Behavior"), "/settings/chats"],
-          ["voice", t("Voice"), "/settings/voice"],
-          [
-            "shortcuts",
-            t("Workbench shortcuts"),
-            "/settings/chats?tab=shortcuts",
-          ],
-        ].map(([value, label, to]) => (
-          <Link
-            key={value}
-            to={to}
-            aria-current={selectedTab === value ? "page" : undefined}
-          >
-            {label}
-          </Link>
-        ))}
-      </nav>
+      <SettingsTabBar
+        section={settingsTabSections.chats}
+        activeTab={selectedTab}
+      />
       <WorkspaceOptions group={group} />
     </div>
   );
@@ -516,8 +488,7 @@ export function DiagnosticsPage({
 
 export function AgentsPage() {
   const { t } = useTranslation();
-  const [params] = useSearchParams();
-  const selectedTab = params.get("tab") === "policies" ? "policies" : "agents";
+  const selectedTab = useSettingsTab(settingsTabSections.agents);
   return (
     <div className={layout.collectionPage}>
       <PageHeader
@@ -536,27 +507,10 @@ export function AgentsPage() {
           ) : undefined
         }
       />
-      <nav
-        className={`${layout.tabs} a13n-scrollbar`}
-        aria-label={t("Agent sections")}
-      >
-        {[
-          ["agents", t("Agents"), "/settings/agents"],
-          [
-            "policies",
-            t("Policies & execution"),
-            "/settings/agents?tab=policies",
-          ],
-        ].map(([value, label, to]) => (
-          <Link
-            key={value}
-            to={to}
-            aria-current={selectedTab === value ? "page" : undefined}
-          >
-            {label}
-          </Link>
-        ))}
-      </nav>
+      <SettingsTabBar
+        section={settingsTabSections.agents}
+        activeTab={selectedTab}
+      />
       {selectedTab === "agents" ? (
         <>
           <SourcesPage
@@ -581,45 +535,17 @@ export function AgentsPage() {
 
 export function ConnectionsPage() {
   const { t } = useTranslation();
-  const [params] = useSearchParams();
-  const rawTab = params.get("tab") ?? "connectors";
-  const selectedTab = [
-    "connectors",
-    "mcp",
-    "web-providers",
-    "plugins",
-  ].includes(rawTab)
-    ? rawTab
-    : "connectors";
+  const selectedTab = useSettingsTab(settingsTabSections.connections);
   return (
     <div className={layout.collectionPage}>
       <PageHeader
         title={t("Connections")}
         description={t("Tools and services your agents can use.")}
       />
-      <nav
-        className={`${layout.tabs} a13n-scrollbar`}
-        aria-label={t("Connection sections")}
-      >
-        {[
-          ["connectors", t("Connectors")],
-          ["mcp", t("MCP servers")],
-          ["web-providers", t("Web providers")],
-          ["plugins", t("Plugins")],
-        ].map(([value, label]) => (
-          <Link
-            key={value}
-            to={
-              value === "connectors"
-                ? "/settings/connections"
-                : `/settings/connections?tab=${value}`
-            }
-            aria-current={selectedTab === value ? "page" : undefined}
-          >
-            {label}
-          </Link>
-        ))}
-      </nav>
+      <SettingsTabBar
+        section={settingsTabSections.connections}
+        activeTab={selectedTab}
+      />
       {selectedTab === "connectors" && <ConnectorsSection />}
       {selectedTab === "mcp" && (
         <SourcesPage
@@ -673,13 +599,10 @@ export function EnvironmentsPage() {
   const selectors = useSelectors();
   const sources = useSources();
   const [params] = useSearchParams();
-  const tab = params.get("tab") ?? "runtime";
-  if (tab === "local") return <Navigate to="/settings/defaults" replace />;
-  const selectedTab = ["runtime", "devices", "profiles", "browser"].includes(
-    tab,
-  )
-    ? tab
-    : "runtime";
+  const selectedTab = useSettingsTab(settingsTabSections.environments);
+  if (params.get("tab") === "local") {
+    return <Navigate to="/settings/defaults" replace />;
+  }
   return (
     <div className={environmentStyles.page}>
       <PageHeader
@@ -688,25 +611,10 @@ export function EnvironmentsPage() {
           "Manage local runtime, remote devices, profiles, and Host browser.",
         )}
       />
-      <nav
-        className={`${layout.tabs} a13n-scrollbar`}
-        aria-label={t("Environment sections")}
-      >
-        {[
-          ["runtime", t("Local runtime")],
-          ["devices", t("Devices")],
-          ["profiles", t("Profiles & extensions")],
-          ["browser", t("Host browser")],
-        ].map(([value, label]) => (
-          <Link
-            key={value}
-            to={`/settings/environments?tab=${value}`}
-            aria-current={selectedTab === value ? "page" : undefined}
-          >
-            {label}
-          </Link>
-        ))}
-      </nav>
+      <SettingsTabBar
+        section={settingsTabSections.environments}
+        activeTab={selectedTab}
+      />
       <ErrorNotice errors={[selectors.error, sources.error]} />
       {selectedTab === "runtime" && <RuntimePage embedded />}
       {selectedTab === "devices" && <DevicesSection />}

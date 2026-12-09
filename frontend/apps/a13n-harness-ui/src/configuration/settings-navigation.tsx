@@ -1,5 +1,5 @@
 import { AppSettingsLinks } from "../app-plugins/slots";
-import { useContext } from "react";
+import { Fragment, useContext } from "react";
 import { useTranslation } from "../i18n";
 import { Link, useLocation } from "react-router";
 import {
@@ -22,6 +22,11 @@ import { useSources } from "../transport/context";
 import { DraftContext, isDraftDirty, useDraftStoreVersion } from "./drafts";
 import { readDocument } from "./documents";
 import { resourceOwnership, summarizeRootDraftChanges } from "./routes";
+import {
+  findSettingsTabSection,
+  resolveSettingsTab,
+  settingsTabSections,
+} from "./settings-tabs";
 import styles from "../shell/workbench.module.css";
 import layout from "./settings.module.css";
 import {
@@ -42,14 +47,22 @@ export function SettingsNavigation({
     {
       label: t("Personal"),
       items: [
-        { path: "/settings", label: t("Preferences"), icon: SlidersHorizontal },
+        {
+          path: settingsTabSections.preferences.path,
+          label: t("Preferences"),
+          icon: SlidersHorizontal,
+        },
       ],
     },
     {
       label: t("Workspace"),
       items: [
         { path: "/settings/defaults", label: t("Defaults"), icon: Faders },
-        { path: "/settings/chats", label: t("Chats"), icon: ChatCircle },
+        {
+          path: settingsTabSections.chats.path,
+          label: t("Chats"),
+          icon: ChatCircle,
+        },
         { path: "/settings/bot", label: t("Bot"), icon: Robot },
         { path: "/settings/memory", label: t("Memory"), icon: Brain },
       ],
@@ -57,16 +70,28 @@ export function SettingsNavigation({
     {
       label: t("Resources"),
       items: [
-        { path: "/settings/agents", label: t("Agents"), icon: HeadCircuit },
-        { path: "/settings/models", label: t("Models"), icon: Cube },
         {
-          path: "/settings/accounts",
+          path: settingsTabSections.agents.path,
+          label: t("Agents"),
+          icon: HeadCircuit,
+        },
+        {
+          path: settingsTabSections.models.path,
+          label: t("Models"),
+          icon: Cube,
+        },
+        {
+          path: settingsTabSections.accounts.path,
           label: t("Accounts & keys"),
           icon: Key,
         },
-        { path: "/settings/connections", label: t("Connections"), icon: Plug },
         {
-          path: "/settings/environments",
+          path: settingsTabSections.connections.path,
+          label: t("Connections"),
+          icon: Plug,
+        },
+        {
+          path: settingsTabSections.environments.path,
           label: t("Environments"),
           icon: Monitor,
         },
@@ -116,13 +141,10 @@ export function SettingsNavigation({
       ? summarizeRootDraftChanges(rootDraft.base, rootDraft.content).navPaths
       : [],
   );
-  const activeRoutePath =
-    location.pathname === "/settings/notifications" ||
-    location.pathname === "/settings/appearance"
-      ? "/settings"
-      : location.pathname === "/settings/voice"
-        ? "/settings/chats"
-        : location.pathname;
+  const activeSection = findSettingsTabSection(location.pathname);
+  const activeTab =
+    activeSection && resolveSettingsTab(activeSection, location);
+  const activeRoutePath = activeSection?.path ?? location.pathname;
 
   return (
     <div className={styles.settingsNavigation}>
@@ -145,6 +167,12 @@ export function SettingsNavigation({
                     (path !== "/settings" &&
                       path !== "/settings/apps" &&
                       activeRoutePath.startsWith(`${path}/`));
+              const expanded = activeSection?.path === path;
+              const rowClass = expanded
+                ? layout.activeSection
+                : active
+                  ? styles.activeNav
+                  : styles.navLink;
               const diagnostics = path === "/settings/diagnostics";
               const hasUnsaved = dirtyNavPaths.has(path);
               const descriptionParts = [
@@ -152,30 +180,55 @@ export function SettingsNavigation({
                 hasUnsaved ? t("Unsaved changes") : undefined,
               ].filter(Boolean);
               return (
-                <Link
-                  key={path}
-                  to={path}
-                  aria-current={active ? "page" : undefined}
-                  aria-description={
-                    descriptionParts.length
-                      ? descriptionParts.join(". ")
-                      : undefined
-                  }
-                  className={`${active ? styles.activeNav : styles.navLink}${diagnostics || hasUnsaved ? ` ${noticeStyles.indicatorRow}` : ""}`}
-                >
-                  <Icon
-                    aria-hidden="true"
-                    size={18}
-                    weight={active ? "duotone" : "regular"}
-                  />
-                  {label}
-                  {hasUnsaved && (
-                    <span className={layout.unsavedDot} aria-hidden="true" />
+                <Fragment key={path}>
+                  <Link
+                    to={path}
+                    aria-current={active && !expanded ? "page" : undefined}
+                    aria-description={
+                      descriptionParts.length
+                        ? descriptionParts.join(". ")
+                        : undefined
+                    }
+                    className={`${rowClass}${diagnostics || hasUnsaved ? ` ${noticeStyles.indicatorRow}` : ""}`}
+                  >
+                    <Icon
+                      aria-hidden="true"
+                      size={18}
+                      weight={active ? "duotone" : "regular"}
+                    />
+                    {label}
+                    {hasUnsaved && (
+                      <span className={layout.unsavedDot} aria-hidden="true" />
+                    )}
+                    {diagnostics && (
+                      <UpdateNoticeIndicator indicator={updateIndicator} />
+                    )}
+                  </Link>
+                  {expanded && (
+                    <ul
+                      className={layout.navTabs}
+                      aria-label={t(activeSection.label)}
+                    >
+                      {activeSection.tabs.map(({ key, label, to }) => (
+                        <li key={key}>
+                          <Link
+                            to={to}
+                            className={
+                              key === activeTab
+                                ? styles.activeNav
+                                : styles.navLink
+                            }
+                            aria-current={
+                              key === activeTab ? "page" : undefined
+                            }
+                          >
+                            {t(label)}
+                          </Link>
+                        </li>
+                      ))}
+                    </ul>
                   )}
-                  {diagnostics && (
-                    <UpdateNoticeIndicator indicator={updateIndicator} />
-                  )}
-                </Link>
+                </Fragment>
               );
             })}
             {group.appGroup && <AppSettingsLinks />}
