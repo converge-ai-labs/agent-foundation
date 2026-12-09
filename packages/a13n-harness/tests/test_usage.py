@@ -26,8 +26,6 @@ from a13n_harness.pricing import (
 from a13n_harness.tools import (
     HarnessTool,
     HarnessToolMetadata,
-    InvocationPolicyCapability,
-    InvocationPolicyDecision,
     ToolOutputPolicy,
 )
 from a13n_harness.usage import (
@@ -52,16 +50,8 @@ pytestmark = pytest.mark.anyio
 def _metadata() -> HarnessToolMetadata:
     return HarnessToolMetadata(
         tool_id="metered.search",
-        effects=frozenset({"read", "external_communication"}),
-        credential_audiences=(),
-        idempotency="read_only",
         output_policy=ToolOutputPolicy(max_inline_bytes=1024, max_output_bytes=4096),
     )
-
-
-async def _allow(*args: Any, **kwargs: Any) -> InvocationPolicyDecision:
-    del args, kwargs
-    return InvocationPolicyDecision.allow()
 
 
 def _mixed_usage_model() -> FunctionModel:
@@ -129,7 +119,7 @@ async def test_each_model_request_reports_mixed_usage_once() -> None:
 
     async with executable.stream(
         "go",
-        bindings=RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=_allow),)),
+        bindings=RunBindings.embedded(),
     ) as stream:
         assert isinstance(stream.context.usage_attribution, RunUsageLedger)
         items = [item async for item in stream]
@@ -158,7 +148,7 @@ async def test_each_model_request_reports_mixed_usage_once() -> None:
 
     repeated = await executable.run(
         "go again",
-        bindings=RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=_allow),)),
+        bindings=RunBindings.embedded(),
     )
     repeated_provider = next(record for record in repeated.usage_records if isinstance(record, ProviderUsageRecord))
     assert repeated_provider.record_id == provider.record_id
@@ -554,7 +544,7 @@ async def test_auxiliary_model_responses_share_pricing_and_ledger_not_native_bud
             Capability(tools=[HarnessTool(metered_search, harness_metadata=_metadata())], id="media-tools"),
         ),
     )
-    bindings = RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=_allow),))
+    bindings = RunBindings.embedded()
     if inline:
 
         async def parent_stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:

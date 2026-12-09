@@ -36,8 +36,6 @@ from a13n_harness.tools.metadata import (
     MAX_OUTPUT_BYTES,
     HarnessTool,
     HarnessToolMetadata,
-    IdempotencySemantics,
-    ToolEffect,
     ToolOutputPolicy,
 )
 from a13n_harness.usage import intersect_usage_limits
@@ -77,23 +75,17 @@ class AsyncSubagentToolset:
 
     def get_toolset(self) -> FunctionToolset[AgentContext]:
         tools = [
-            *(
-                [self._tool(self.delegate, "subagents.async.delegate", {"execute"}, "none")]
-                if self._context.subagents
-                else []
-            ),
-            self._tool(self.subagent_info, "subagents.async.info", {"read"}, "read_only"),
+            *([self._tool(self.delegate, "subagents.async.delegate")] if self._context.subagents else []),
+            self._tool(self.subagent_info, "subagents.async.info"),
             self._tool(
                 self.wait_subagent,
                 "subagents.async.wait",
-                {"read", "execute"},
-                "read_only",
                 output_policy=_WAIT_OUTPUT_POLICY,
                 metadata={TOOL_EXECUTION_METADATA_KEY: "control"},
             ),
-            self._tool(self.steer_subagent, "subagents.async.steer", {"write"}, "none"),
-            self._tool(self.cancel_subagent, "subagents.async.cancel", {"write"}, "none"),
-            self._tool(self.resume_subagent, "subagents.async.resume", {"execute"}, "none"),
+            self._tool(self.steer_subagent, "subagents.async.steer"),
+            self._tool(self.cancel_subagent, "subagents.async.cancel"),
+            self._tool(self.resume_subagent, "subagents.async.resume"),
         ]
         children = tuple(self._context.subagents.values())
         available = (
@@ -308,8 +300,6 @@ class AsyncSubagentToolset:
     def _tool(
         function: Any,
         tool_id: str,
-        effects: set[ToolEffect],
-        idempotency: IdempotencySemantics,
         *,
         output_policy: ToolOutputPolicy = _STATUS_OUTPUT_POLICY,
         metadata: dict[str, Any] | None = None,
@@ -319,9 +309,6 @@ class AsyncSubagentToolset:
             metadata=metadata,
             harness_metadata=HarnessToolMetadata(
                 tool_id=tool_id,
-                effects=frozenset(effects),
-                credential_audiences=(),
-                idempotency=idempotency,
                 output_policy=output_policy,
             ),
         )

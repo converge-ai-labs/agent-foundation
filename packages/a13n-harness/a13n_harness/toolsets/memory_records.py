@@ -21,13 +21,11 @@ if TYPE_CHECKING:
 type RecordToolKey = Literal["search", "list", "add", "update", "delete"]
 
 _TOOLS: dict[RecordToolKey, MemoryTool] = {
-    "search": MemoryTool(
-        "read", frozenset({"read"}), 64 * 1024, "Find the records of a memory closest in meaning to a query."
-    ),
-    "list": MemoryTool("read", frozenset({"read"}), 64 * 1024, "List the records of a memory, one page at a time."),
-    "add": MemoryTool("write", frozenset({"write"}), 4096, "Add one record to a memory."),
-    "update": MemoryTool("write", frozenset({"write"}), 4096, "Replace the whole text of a record."),
-    "delete": MemoryTool("write", frozenset({"delete"}), 4096, "Delete a record."),
+    "search": MemoryTool("read", 64 * 1024, "Find the records of a memory closest in meaning to a query."),
+    "list": MemoryTool("read", 64 * 1024, "List the records of a memory, one page at a time."),
+    "add": MemoryTool("write", 4096, "Add one record to a memory."),
+    "update": MemoryTool("write", 4096, "Replace the whole text of a record."),
+    "delete": MemoryTool("write", 4096, "Delete a record."),
 }
 RECORD_READ_TOOL_NAMES = frozenset(
     memory_tool_name("record", key) for key, spec in _TOOLS.items() if spec.access == "read"

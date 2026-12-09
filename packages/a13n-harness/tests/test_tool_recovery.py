@@ -12,17 +12,10 @@ from a13n_harness import (
     HarnessBuilder,
     HarnessRunResultEvent,
     HarnessState,
-    RunBindings,
 )
 from a13n_harness.recovery import INTERRUPTED_TOOL_RESULT, normalize_interrupted_history
 from a13n_harness.tools import (
     RECOVERY_RETRY_SAFE_METADATA_KEY,
-    CanonicalResource,
-    HarnessTool,
-    HarnessToolMetadata,
-    InvocationPolicyCapability,
-    InvocationPolicyDecision,
-    ToolOutputPolicy,
     recovery_retryable,
 )
 from pydantic_ai import RunContext, Tool
@@ -180,70 +173,6 @@ async def test_plugin_dynamic_tool_declaration_is_resolved_from_current_definiti
         for m in second.all_messages()
         for p in m.parts
     )
-
-
-@pytest.mark.parametrize("decision", ["allow", "deny", "approval_required"])
-async def test_recovery_approval_still_evaluates_current_managed_policy(decision) -> None:
-    executed = []
-    checked = []
-
-    def change() -> str:
-        executed.append("changed")
-        return "changed"
-
-    async def resolve(arguments, *, context):
-        return (CanonicalResource(namespace="test", kind="item", identifier="1"),)
-
-    async def policy(invocation, metadata, *, context):
-        checked.append(invocation)
-        if decision == "deny":
-            return InvocationPolicyDecision.deny("denied")
-        if decision == "approval_required":
-            return InvocationPolicyDecision.require_approval("confirm")
-        return InvocationPolicyDecision.allow()
-
-    async def model(messages, info) -> AsyncIterator[str]:
-        yield "done"
-
-    tool = recovery_retryable(
-        HarnessTool(
-            change,
-            harness_metadata=HarnessToolMetadata(
-                tool_id="test.change",
-                effects=frozenset({"write"}),
-                credential_audiences=(),
-                idempotency="none",
-                output_policy=ToolOutputPolicy(max_inline_bytes=1024, max_output_bytes=4096),
-                resource_resolver=resolve,
-            ),
-        )
-    )
-    executable = HarnessBuilder(instrumentation=None).build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=model),
-        capabilities=[Capability(tools=[tool])],
-    )
-    bindings = RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=policy),))
-    saved = HarnessState.new(message_history=(ModelResponse(parts=[ToolCallPart("change", {}, tool_call_id="old")]),))
-    first = await executable.run(previous_state=saved, bindings=bindings)
-    assert len(checked) == 1, [
-        p.content for m in first.all_messages() for p in m.parts if isinstance(p, ToolReturnPart)
-    ]
-    assert executed == (["changed"] if decision == "allow" else [])
-    if decision == "approval_required":
-        assert first.status == "suspended"
-        assert first.deferred is not None
-        decision = "allow"
-        second = await executable.run(
-            previous_state=first.state,
-            bindings=bindings,
-            deferred_resume=DeferredToolResume(first.deferred, first.deferred.build_results(approve_all=True)),
-        )
-        assert second.output_or_raise() == "done"
-        assert executed == ["changed"]
-    else:
-        assert first.output_or_raise() == "done"
 
 
 @pytest.mark.parametrize("mode", ["allow", "ask", "review"])

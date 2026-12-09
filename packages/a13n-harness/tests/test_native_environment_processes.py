@@ -17,7 +17,6 @@ from a13n_harness.providers.environment._guest_files import GuestFiles
 from a13n_harness.providers.environment.e2b.commands import GuestCommands
 from a13n_harness.providers.environment.e2b.configuration import E2BEnvironmentConfiguration, E2BProviderStateData
 from a13n_harness.providers.environment.e2b.provider import E2B, E2BProviderRuntime
-from a13n_harness.tools import InvocationPolicyCapability, InvocationPolicyDecision
 from pydantic import SecretStr
 from pydantic_ai.messages import ModelRequest, ToolReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
@@ -108,14 +107,9 @@ async def test_cross_run_discovery_authorization_lazy_observation_and_explicit_k
     monkeypatch.setattr("a13n_harness.providers.environment.e2b.execution.open_sandbox", attach)
     monkeypatch.setattr("a13n_harness.providers.environment.e2b.execution.close_sandbox", close)
     sandbox.is_running = ready
-    policy_resources = []
-
-    async def allow(invocation, metadata, *, context):
-        policy_resources.extend(invocation.resources)
-        return InvocationPolicyDecision.allow()
 
     def bindings():
-        return RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=allow),))
+        return RunBindings.embedded()
 
     results = []
 
@@ -200,5 +194,3 @@ async def test_cross_run_discovery_authorization_lazy_observation_and_explicit_k
     assert native.calls.count("connect") == (0 if discovery_only else 1)
     assert native.calls.count("kill") == (0 if discovery_only else 1)
     assert "private" not in json.dumps(results)
-    assert any(resource.kind == "mount" for resource in policy_resources)
-    assert any(resource.kind == "managed-process" for resource in policy_resources)

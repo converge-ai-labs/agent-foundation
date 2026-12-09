@@ -698,11 +698,11 @@ def test_approval_panel_shows_risk_and_command_without_exposing_metadata() -> No
     metadata = {
         "a13n.harness.tool-approval": {"tool_id": "environment.shell_exec"},
         "a13n.harness.tool-review": {"risk": "high", "reason": "Deletes a report"},
-        "a13n.harness.invocation-policy": {"decision": "allow", "metadata": {"token": "details-only"}},
+        "test.private-metadata": {"token": "details-only"},
     }
     interaction = _shell_approval(metadata=metadata)
     source = interaction.display_prompt()
-    assert "details-only" not in source and "invocation-policy" not in source
+    assert "details-only" not in source and "private-metadata" not in source
     assert json.loads(source)["reason"] == "Deletes a report"
     console = Console(width=100, color_system=None)
     with console.capture() as capture:
@@ -723,7 +723,7 @@ def test_shared_approval_reason_renders_without_an_empty_shell_risk_row() -> Non
     interaction = _shell_approval(
         metadata={
             "a13n.harness.tool-approval": {"requested_sources": ["reviewer"]},
-            "a13n.harness.invocation-policy": {"metadata": {"token": "details-only"}},
+            "test.private-metadata": {"token": "details-only"},
             "reason": "Confirm the export destination",
         }
     )

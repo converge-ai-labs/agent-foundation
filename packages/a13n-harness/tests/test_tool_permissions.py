@@ -264,27 +264,20 @@ async def test_inline_native_handler_does_not_need_to_echo_approval_metadata() -
     assert seen == [True]
 
 
-async def test_native_approval_satisfies_review_and_managed_policy() -> None:
+async def test_native_approval_satisfies_managed_review() -> None:
     from a13n_harness.tools import (
         HarnessTool,
         HarnessToolMetadata,
-        InvocationPolicyCapability,
-        InvocationPolicyDecision,
         ToolOutputPolicy,
     )
 
     async def run_case(native_approval: bool, risk: str) -> None:
         seen = []
-        policy_calls = []
         reviewer = _Reviewer(risk=risk)
 
         def execute(ctx: RunContext[AgentContext]) -> str:
             seen.append(ctx.deps.tool_approval.approved)
             return "ok"
-
-        async def policy(invocation, metadata, *, context):
-            policy_calls.append(invocation.tool_id)
-            return InvocationPolicyDecision.require_approval("Approve the managed resource")
 
         executable = HarnessBuilder().build(
             AgentSpec(),
@@ -300,9 +293,6 @@ async def test_native_approval_satisfies_review_and_managed_policy() -> None:
                                     requires_approval=native_approval,
                                     harness_metadata=HarnessToolMetadata(
                                         tool_id="business.execute",
-                                        effects=frozenset({"write"}),
-                                        credential_audiences=(),
-                                        idempotency="none",
                                         output_policy=ToolOutputPolicy(max_inline_bytes=1024, max_output_bytes=4096),
                                     ),
                                 )
@@ -319,12 +309,8 @@ async def test_native_approval_satisfies_review_and_managed_policy() -> None:
             ),
         )
 
-        def bindings():
-            return RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=policy),))
-
-        result = await executable.run("go", bindings=bindings())
+        result = await executable.run("go", bindings=RunBindings.embedded())
         assert result.status == "suspended"
-        assert policy_calls == (["business.execute"] if risk == "low" else [])
         requests = result.deferred
         assert requests is not None
         assert "a13n.harness.tool-approval" not in requests.metadata["call-1"]
@@ -335,12 +321,12 @@ async def test_native_approval_satisfies_review_and_managed_policy() -> None:
                 requests,
                 DeferredToolResults(approvals={"call-1": ToolApproved()}),
             ),
-            bindings=bindings(),
+            bindings=RunBindings.embedded(),
         )
         assert result.status == "completed"
         assert seen == [True]
 
-    for native_approval, risk in ((False, "low"), (True, "extra_high"), (False, "extra_high")):
+    for native_approval, risk in ((True, "extra_high"), (False, "extra_high")):
         await run_case(native_approval, risk)
 
 

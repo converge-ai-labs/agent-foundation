@@ -10,7 +10,6 @@ from unittest.mock import AsyncMock
 import pytest
 from a13n_harness import HarnessBuilder, RunBindings
 from a13n_harness.environment import DynamicEnvironmentCapability, DynamicEnvironmentConfiguration
-from a13n_harness.tools import InvocationPolicyCapability, InvocationPolicyDecision
 from a13n_service.providers.environment.recipes.e2b import E2BRecipe
 from a13n_service.providers.environments.e2b.definition import E2B
 from pydantic_ai.agent.spec import AgentSpec
@@ -54,11 +53,6 @@ async def managed_environment():
             assert (await provider.inspect(configuration, environment_id=identity, state=state)).status == "absent"
 
 
-class _Allow:
-    async def __call__(self, invocation, metadata, *, context):
-        return InvocationPolicyDecision.allow()
-
-
 async def test_harness_shell_uses_native_e2b_and_closes_without_destroying(managed_environment):
     results: list[object] = []
 
@@ -92,7 +86,7 @@ async def test_harness_shell_uses_native_e2b_and_closes_without_destroying(manag
     result = await executable.run(
         "Execute the test command",
         environment=managed_environment,
-        bindings=RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=_Allow()),)),
+        bindings=RunBindings.embedded(),
     )
     assert result.output == "done"
     assert "native-e2b-harness" in json.dumps(results)
@@ -133,7 +127,7 @@ async def test_harness_recovers_native_command_in_a_fresh_run_and_attaches_outpu
         )
 
     def bindings():
-        return RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=_Allow()),))
+        return RunBindings.embedded()
 
     await executable([lambda _: ("shell_exec", {"command": "cat", "yield_time_seconds": 0})]).run(
         "Start an interactive command", environment=managed_environment, bindings=bindings()

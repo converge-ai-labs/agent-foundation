@@ -66,9 +66,6 @@ class BrowserContextCapability(AbstractModelContextCapability):
                     description="Register one handback reminder without accessing the page or waiting. Safe during human takeover; repeated requests coalesce.",
                     harness_metadata=HarnessToolMetadata(
                         tool_id="browser.notify_on_handback",
-                        effects=frozenset({"write"}),
-                        credential_audiences=(),
-                        idempotency="none",
                         output_policy=ToolOutputPolicy(max_inline_bytes=4096, max_output_bytes=4096),
                     ),
                 )

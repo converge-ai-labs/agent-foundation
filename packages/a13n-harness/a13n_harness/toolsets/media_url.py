@@ -67,9 +67,6 @@ class MediaUrlToolset:
             ),
             harness_metadata=HarnessToolMetadata(
                 tool_id=MEDIA_URL_TOOL_ID,
-                effects=frozenset({"read", "external_communication"}),
-                credential_audiences=(),
-                idempotency="read_only",
                 output_policy=ToolOutputPolicy(
                     max_inline_bytes=256 * 1024,
                     max_output_bytes=256 * 1024,

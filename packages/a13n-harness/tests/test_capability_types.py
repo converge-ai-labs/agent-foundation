@@ -48,7 +48,7 @@ class _NativeNameCollision(AbstractCapability[AgentContext]):
 class _HarnessNameCollision(AbstractCapability[AgentContext]):
     @classmethod
     def get_serialization_name(cls) -> str:
-        return "InvocationPolicyCapability"
+        return "ClientToolsCapability"
 
 
 @dataclass

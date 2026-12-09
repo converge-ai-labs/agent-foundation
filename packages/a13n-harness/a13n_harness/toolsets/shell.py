@@ -4,27 +4,24 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from typing import Annotated, Any, Literal, cast
 
 from pydantic import Field, JsonValue
 from pydantic_ai import RunContext
 from pydantic_ai.toolsets import FunctionToolset
 
-from a13n_harness._tool_execution import TOOL_EXECUTION_METADATA_KEY
+from a13n_harness._tool_execution import RESOLVE_TOOL_HANDOFF_KEY, TOOL_EXECUTION_METADATA_KEY
 from a13n_harness.context import AgentContext
-from a13n_harness.environment._resources import EnvironmentResources
 from a13n_harness.environment.commands import CommandEnvironment, CommandLimits, CommandRequest, ShellCommand
 from a13n_harness.environment.models import EnvironmentAction, EnvironmentError, EnvironmentInvocationError
 from a13n_harness.environment.providers import BoundEnvironment
 from a13n_harness.environment.retention import EnvironmentOutputCapture, EnvironmentOutputPolicy
 from a13n_harness.tool_execution import _CURRENT_TOOL_EXECUTION, _OWNED_TOOL_EXECUTION
 from a13n_harness.tools.metadata import (
-    CanonicalResource,
     HarnessTool,
     HarnessToolMetadata,
-    ToolEffect,
     ToolOutputPolicy,
-    ToolResourceResolver,
 )
 
 from ._instructions import InstructionFunctionToolset, section, tool_guidance
@@ -90,6 +87,13 @@ _MountAlias = Annotated[
 ]
 
 
+@dataclass(frozen=True)
+class _ShellDispatch:
+    request: CommandRequest
+    mount_id: str
+    process_capable: bool
+
+
 class ShellToolset:
     """Expose shell execution and independently authorized process observations."""
 
@@ -97,14 +101,11 @@ class ShellToolset:
         self,
         environment: BoundEnvironment,
         *,
-        resource_resolver: Callable[[str], ToolResourceResolver] | None = None,
         execution_guard: Callable[[], None] | None = None,
     ) -> None:
         if not isinstance(environment, BoundEnvironment):
             raise TypeError("environment must be a BoundEnvironment")
         self._environment = environment
-        self._resources = EnvironmentResources(environment)
-        self._resource_resolver = resource_resolver
         self._execution_guard = execution_guard
         self._process_controller = _ProcessController(environment, execution_guard=self._guard_execution)
 
@@ -125,71 +126,27 @@ class ShellToolset:
         return frozenset(names)
 
     def get_toolset(self, *, allowed_names: frozenset[str] | None = None) -> FunctionToolset[AgentContext]:
-        arbitrary_command_effects: set[ToolEffect] = {
-            "read",
-            "write",
-            "delete",
-            "execute",
-            "external_communication",
-        }
-        process_capable = any(
-            _PROCESS_OBSERVATION_ACTIONS <= mount.permission_ceiling.operations
-            for mount in self._environment.snapshot.mounts
-        )
-        shell_callable = self.shell_exec if process_capable else self.shell_exec_foreground
         actions = frozenset(
             action for mount in self._environment.snapshot.mounts for action in mount.permission_ceiling.operations
         )
         names = self.available_names(actions)
         tools: list[HarnessTool] = []
         if "shell_exec" in names:
-            tools.append(
-                self._tool(
-                    shell_callable,
-                    "environment.shell_exec",
-                    arbitrary_command_effects,
-                    "none",
-                    resources=self._command_resources,
-                    name="shell_exec",
-                )
-            )
+            tools.append(self._tool(self.shell_exec, "environment.shell_exec"))
         if "shell_info" in names:
             tools.append(
                 self._tool(
                     self.shell_info if EnvironmentAction.PROCESS_LIST in actions else self.shell_inspect,
                     "environment.process_info",
-                    {"read"},
-                    "read_only",
-                    resources=self._info_resources,
                     name="shell_info",
                 )
             )
         if "shell_wait" in names:
-            tools.append(
-                self._tool(
-                    self.shell_wait,
-                    "environment.process_wait",
-                    {"read"},
-                    "read_only",
-                    resources=self._process_resources,
-                )
-            )
+            tools.append(self._tool(self.shell_wait, "environment.process_wait"))
         if "shell_input" in names:
-            tools.append(
-                self._tool(
-                    self.shell_input, "environment.process_input", {"write"}, "none", resources=self._process_resources
-                )
-            )
+            tools.append(self._tool(self.shell_input, "environment.process_input"))
         if "shell_signal" in names:
-            tools.append(
-                self._tool(
-                    self.shell_signal,
-                    "environment.process_signal",
-                    {"delete", "execute"},
-                    "none",
-                    resources=self._process_resources,
-                )
-            )
+            tools.append(self._tool(self.shell_signal, "environment.process_signal"))
         if allowed_names is not None:
             tools = [tool for tool in tools if tool.name in allowed_names]
         return InstructionFunctionToolset(
@@ -210,9 +167,6 @@ class ShellToolset:
 
     async def close(self) -> None:
         await self._process_controller.close()
-
-    def resolve_process_resource(self, process_id: str) -> str:
-        return self._process_controller.resource_id(process_id)
 
     async def shell_exec_foreground(
         self,
@@ -298,29 +252,19 @@ class ShellToolset:
     ) -> ShellExecToolResult:
         """Run a command under the Host execution policy, with live process controls where supported."""
         try:
-            request = self._command_request(
+            dispatch = self._select_dispatch(
                 command,
                 cwd=cwd,
                 environment=environment,
                 execution_timeout_seconds=execution_timeout_seconds,
-                keep_stdin_open=True,
-            )
-            mount_id, process_capable = self._environment._select_command_actions(
-                request,
                 alias=alias,
-                actions=_PROCESS_OBSERVATION_ACTIONS,
             )
-            _, input_capable = self._environment._select_command_actions(
-                request,
-                alias=alias,
-                actions=frozenset({EnvironmentAction.PROCESS_WRITE_STDIN, EnvironmentAction.PROCESS_CLOSE_STDIN}),
-            )
-            request = request.model_copy(update={"keep_stdin_open": input_capable})
-            if not process_capable:
+            request, mount_id = dispatch.request, dispatch.mount_id
+            if not dispatch.process_capable:
                 self._guard_execution()
                 return await self._execute_foreground_request(
                     ctx,
-                    request.model_copy(update={"keep_stdin_open": False}),
+                    request,
                     alias=alias,
                     expected_mount_id=mount_id,
                 )
@@ -462,35 +406,6 @@ class ShellToolset:
         except EnvironmentError as exc:
             return cast(ProcessSignalResult, _environment_error_result(exc, may_have_effects=True))
 
-    async def _command_resources(
-        self, arguments: Mapping[str, object], *, context: AgentContext
-    ) -> tuple[CanonicalResource, ...]:
-        return (
-            await self._resources.binding(
-                _optional_string_argument(arguments, "alias"), "shell", path=_optional_string_argument(arguments, "cwd")
-            ),
-        )
-
-    async def _info_resources(
-        self, arguments: Mapping[str, object], *, context: AgentContext
-    ) -> tuple[CanonicalResource, ...]:
-        if arguments.get("process_id") is not None:
-            return await self._process_resources(arguments, context=context)
-        return (await self._resources.binding(_optional_string_argument(arguments, "alias"), "processes"),)
-
-    async def _process_resources(
-        self, arguments: Mapping[str, object], *, context: AgentContext
-    ) -> tuple[CanonicalResource, ...]:
-        process_id = _string_argument(arguments, "process_id")
-        owned = await self._runtime_process(context, process_id)
-        return (
-            CanonicalResource(
-                namespace="environment",
-                kind="managed-process",
-                identifier=owned.resource_id if owned is not None else self.resolve_process_resource(process_id),
-            ),
-        )
-
     async def _runtime_process(self, context: AgentContext, process_id: str) -> ShellTarget | None:
         if not process_id.startswith("exec-"):
             return None
@@ -546,54 +461,60 @@ class ShellToolset:
         self,
         function: Callable[..., object],
         tool_id: str,
-        effects: set[ToolEffect],
-        idempotency: Literal["none", "read_only"],
         *,
-        resources: ToolResourceResolver,
         name: str | None = None,
     ) -> HarnessTool:
+        metadata = (
+            {TOOL_EXECUTION_METADATA_KEY: "owned", RESOLVE_TOOL_HANDOFF_KEY: self._resolve_handoff}
+            if tool_id == "environment.shell_exec"
+            else {TOOL_EXECUTION_METADATA_KEY: "control"}
+        )
         return HarnessTool(
             function,
             name=name,
-            metadata={
-                TOOL_EXECUTION_METADATA_KEY: self._execution_mode if tool_id == "environment.shell_exec" else "control",
-            },
+            metadata=metadata,
             harness_metadata=HarnessToolMetadata(
                 tool_id=tool_id,
-                effects=frozenset(effects),
-                credential_audiences=(),
-                idempotency=idempotency,
                 output_policy=ToolOutputPolicy(
                     max_inline_bytes=256 * 1024,
                     max_output_bytes=4 * 1024 * 1024,
                     overflow="truncate",
                     redact=True,
                 ),
-                resource_resolver=(
-                    self._resource_resolver(tool_id)
-                    if self._resource_resolver is not None
-                    else self._resources.resolver(resources)
-                ),
             ),
         )
 
-    def _execution_mode(self, arguments: dict[str, Any]) -> Literal["owned", "owned_auto"]:
-        """Bound process-backed waits without changing foreground-only mounts."""
+    def _resolve_handoff(self, arguments: dict[str, Any]) -> Literal["owned", "owned_auto"]:
+        # This only selects the foreground wait policy. Shell resolves its route again at execution.
         try:
-            request = self._command_request(
-                arguments["command"],
-                cwd=arguments.get("cwd"),
-                environment=arguments.get("environment"),
-                execution_timeout_seconds=arguments.get("execution_timeout_seconds"),
-                keep_stdin_open=False,
-            )
-            _, process_capable = self._environment._select_command_actions(
-                request, alias=arguments.get("alias"), actions=_PROCESS_OBSERVATION_ACTIONS
-            )
+            dispatch = self._select_dispatch(**arguments)
         except EnvironmentError:
-            # Dispatch owns the model-facing selection/request error.
             return "owned"
-        return "owned_auto" if process_capable else "owned"
+        return "owned_auto" if dispatch.process_capable else "owned"
+
+    def _select_dispatch(
+        self,
+        command: str,
+        *,
+        cwd: str | None = None,
+        environment: Mapping[str, str] | None = None,
+        execution_timeout_seconds: float | None = None,
+        alias: str | None = None,
+    ) -> _ShellDispatch:
+        request = self._command_request(
+            command,
+            cwd=cwd,
+            environment=environment,
+            execution_timeout_seconds=execution_timeout_seconds,
+            keep_stdin_open=False,
+        )
+        mount_id, actions = self._environment._select_command_mount(request, alias=alias)
+        process_capable = _PROCESS_OBSERVATION_ACTIONS <= actions
+        stdin_open = (
+            process_capable
+            and {EnvironmentAction.PROCESS_WRITE_STDIN, EnvironmentAction.PROCESS_CLOSE_STDIN} <= actions
+        )
+        return _ShellDispatch(request.model_copy(update={"keep_stdin_open": stdin_open}), mount_id, process_capable)
 
     @staticmethod
     def _command_request(
@@ -670,30 +591,6 @@ def _environment_error_result(error: EnvironmentError, *, may_have_effects: bool
     if may_have_effects and not outcome_known:
         details.setdefault("hint", "Check the original process and its effects before repeating the operation.")
     return result
-
-
-def _string_argument(arguments: Mapping[str, object], name: str) -> str:
-    value = arguments.get(name)
-    if not isinstance(value, str) or not value:
-        raise EnvironmentInvocationError(
-            f"Environment tool argument {name!r} is invalid.",
-            code="environment_request_invalid",
-            details={"field": name, "reason": "invalid_value", "hint": "Supply a non-empty string for this field."},
-        )
-    return value
-
-
-def _optional_string_argument(arguments: Mapping[str, object], name: str) -> str | None:
-    value = arguments.get(name)
-    if value is None:
-        return None
-    if not isinstance(value, str) or not value:
-        raise EnvironmentInvocationError(
-            f"Environment tool argument {name!r} is invalid.",
-            code="environment_request_invalid",
-            details={"field": name, "reason": "invalid_value", "hint": "Supply a non-empty string for this field."},
-        )
-    return value
 
 
 __all__ = ["ShellToolset"]

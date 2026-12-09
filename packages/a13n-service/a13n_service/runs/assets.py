@@ -56,9 +56,6 @@ class AssetsCapability(AbstractCapability[AgentContext]):
             description="Publish a regular file from the environment as an immutable asset of the workspace.",
             harness_metadata=HarnessToolMetadata(
                 tool_id=PUBLISH_ASSET_TOOL_ID,
-                effects=frozenset({"read", "write"}),
-                credential_audiences=(),
-                idempotency="none",
                 output_policy=ToolOutputPolicy(
                     max_inline_bytes=4096, max_output_bytes=4096, overflow="truncate", redact=True
                 ),

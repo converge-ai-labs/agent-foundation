@@ -160,7 +160,7 @@ class AccessibilityToolset:
             name = f"computer_accessibility_{suffix}"
             action = EnvironmentAction(f"environment.computer.a11y_{suffix}")
             if action in actions and (allowed_names is None or name in allowed_names):
-                tools.append(self._tool(name, action.value, model, getattr(self, f"_{suffix}"), read_only=True))
+                tools.append(self._tool(name, action.value, model, getattr(self, f"_{suffix}")))
         for backend, model in _MUTATION_TOOLS.items():
             name = f"computer_{backend}"
             operations = frozenset(
@@ -175,7 +175,6 @@ class AccessibilityToolset:
                         f"environment.computer.{backend}",
                         model,
                         getattr(self, f"_{backend}"),
-                        read_only=False,
                         allowed_ops=operations,
                     )
                 )
@@ -188,7 +187,6 @@ class AccessibilityToolset:
         model: type[BaseModel],
         handler: Callable[..., Awaitable[Any]],
         *,
-        read_only: bool,
         allowed_ops: frozenset[str] | None = None,
     ) -> Tool[AgentContext]:
         schema, validate = self._references.arguments(model, allowed_ops=allowed_ops)
@@ -217,11 +215,6 @@ class AccessibilityToolset:
         tool.metadata = {
             HARNESS_TOOL_METADATA_KEY: HarnessToolMetadata(
                 tool_id=tool_id,
-                effects=frozenset({"read"})
-                if read_only
-                else frozenset({"read", "write", "delete", "execute", "external_communication"}),
-                credential_audiences=(),
-                idempotency="read_only" if read_only else "none",
                 output_policy=ToolOutputPolicy(max_inline_bytes=262144, max_output_bytes=1048576, overflow="fail"),
             )
         }

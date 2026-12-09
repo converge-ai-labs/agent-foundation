@@ -55,8 +55,6 @@ from a13n_harness.pricing import (
 from a13n_harness.state import AgentContextStateSnapshot, CapabilityState
 from a13n_harness.tools import (
     HARNESS_TOOL_METADATA_KEY,
-    InvocationPolicyCapability,
-    InvocationPolicyDecision,
 )
 from a13n_harness.tools.metadata import normalize_harness_tool_metadata
 from a13n_harness.usage import USAGE_CAPABILITY_ID
@@ -77,11 +75,6 @@ from pydantic_ai.output import TextOutput
 from pydantic_ai.usage import UsageLimits
 
 pytestmark = pytest.mark.anyio
-
-
-async def _allow(*args: Any, **kwargs: Any) -> InvocationPolicyDecision:
-    del args, kwargs
-    return InvocationPolicyDecision.allow()
 
 
 def _latest_user_text(messages: list[ModelMessage]) -> str | None:
@@ -236,10 +229,7 @@ def _bindings_factory(
             agent_instance_id=parent_instance_id,
         ),
         environment=EmptyEnvironmentRuntime(),
-        capabilities=(
-            InvocationPolicyCapability(evaluator=_allow),
-            *extra_capabilities,
-        ),
+        capabilities=(*extra_capabilities,),
     )
 
 
@@ -1381,7 +1371,7 @@ async def test_inline_delegation_uses_standard_result_policy() -> None:
 
 
 @pytest.mark.parametrize(
-    "change", ["result_type", "instance", "environment", "configuration", "policy", "shared_tasks", "deferred"]
+    "change", ["result_type", "instance", "environment", "configuration", "shared_tasks", "deferred"]
 )
 async def test_inline_child_binding_factory_preserves_owned_boundaries(change: str) -> None:
     from a13n_harness.capabilities import EmbeddedTaskStateCell, TaskStateBinding
@@ -1422,8 +1412,6 @@ async def test_inline_child_binding_factory_preserves_owned_boundaries(change: s
             from a13n_harness import RunConfiguration
 
             return replace(baseline, configuration=RunConfiguration(allowed_hosts=[]))
-        if change == "policy":
-            return replace(baseline, capabilities=())
         return replace(baseline, task_state=TaskStateBinding(source="embedded_borrowed", cell=EmbeddedTaskStateCell()))
 
     child = _child_definition(working_state=True).with_updates(model=FunctionModel(stream_function=child_model))

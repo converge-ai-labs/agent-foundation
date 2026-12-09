@@ -63,9 +63,6 @@ class _LateOutsideCodeActWrapper(AbstractCapability[Any]):
 def _metadata(tool_id: str, *, superseded_by: frozenset[str] = frozenset()) -> HarnessToolMetadata:
     return HarnessToolMetadata(
         tool_id=tool_id,
-        effects=frozenset({"read"}),
-        credential_audiences=(),
-        idempotency="read_only",
         output_policy=ToolOutputPolicy(max_inline_bytes=512, max_output_bytes=1024),
         superseded_by_tool_ids=superseded_by,
     )

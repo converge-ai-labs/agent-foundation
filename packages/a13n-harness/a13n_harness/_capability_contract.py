@@ -87,7 +87,6 @@ from a13n_harness.pricing import MODEL_COST_CAPABILITY_ID, AbstractModelCostCapa
 from a13n_harness.tools.client import CLIENT_TOOLS_CAPABILITY_ID, ClientToolsCapability
 from a13n_harness.tools.invocation import TOOL_EXECUTION_BOUNDARY_CAPABILITY_ID, ToolExecutionBoundaryCapability
 from a13n_harness.tools.permissions import TOOL_PERMISSIONS_CAPABILITY_ID, ToolPermissionsCapability
-from a13n_harness.tools.policy import INVOCATION_POLICY_CAPABILITY_ID, InvocationPolicyCapability
 from a13n_harness.tools.surface import TOOL_SURFACE_CAPABILITY_ID, ToolSurfaceCapability
 from a13n_harness.usage import USAGE_CAPABILITY_ID, UsageCapability, _RunUsageCapability
 
@@ -135,8 +134,8 @@ _BUILT_OWNERS: dict[str, tuple[type[AbstractCapability[AgentContext]], str]] = {
     MODEL_COST_CAPABILITY_ID: (AbstractModelCostCapability, "model-cost"),
 }
 _POLYMORPHIC_BUILT_TYPES = (ToolExecutionBoundaryCapability, ToolSurfaceCapability, AbstractModelCostCapability)
-_RESERVED_IDS = frozenset((*_BUILT_OWNERS, *_DEFINITION_OWNERS, INVOCATION_POLICY_CAPABILITY_ID, _PREFIX_CAPTURE_ID))
-_RUN_TYPES = (MCP, InvocationPolicyCapability)
+_RESERVED_IDS = frozenset((*_BUILT_OWNERS, *_DEFINITION_OWNERS, _PREFIX_CAPTURE_ID))
+_RUN_TYPES = (MCP,)
 
 
 def _is_run_type(capability: object) -> bool:
@@ -158,7 +157,6 @@ _SOURCE_RESERVED_TYPES = (
             StructuredOutputAutoToolChoiceCapability,
         )
     ),
-    InvocationPolicyCapability,
     _PrefixCapture,
 )
 
@@ -174,7 +172,6 @@ def _reserved_harness_capability_contract() -> tuple[
         ContextRecoveryCapability,
         ModelContextCoordinatorCapability,
         VideoUrlCapability,
-        InvocationPolicyCapability,
         AbstractModelCostCapability,
         ClientToolsCapability,
         CodeActCapability,
@@ -188,7 +185,6 @@ def _reserved_harness_capability_contract() -> tuple[
             *(capability_type.__name__ for capability_type in capability_types),
             *(owner_id for owner_id, types in _DEFINITION_OWNERS.items() if types[0] in capability_types),
             *(owner_id for owner_id, (owner_type, _) in _BUILT_OWNERS.items() if owner_type in capability_types),
-            INVOCATION_POLICY_CAPABILITY_ID,
         }
     )
     return capability_types, names
@@ -268,9 +264,7 @@ def _validate_built_capability_tree(
             continue
 
         allowed_definition_reserved = type(capability) in _DEFINITION_TYPES and capability_id in definition_reserved_ids
-        if (
-            isinstance(capability, InvocationPolicyCapability) or capability_id in _RESERVED_IDS
-        ) and not allowed_definition_reserved:
+        if capability_id in _RESERVED_IDS and not allowed_definition_reserved:
             raise DefinitionError(
                 "A reserved Harness Capability is present in the built Agent tree from the wrong source.",
                 code="capability_scope_invalid",
@@ -432,10 +426,6 @@ def _validate_finalized_capability_provenance(ctx: RunContext[AgentContext]) -> 
         LIFECYCLE_EVENT_CAPABILITY_ID: (
             (_LifecycleEventActiveCapability,),
             None,
-        ),
-        INVOCATION_POLICY_CAPABILITY_ID: (
-            (InvocationPolicyCapability,),
-            provenance.run_ids,
         ),
         _PREFIX_CAPTURE_ID: ((_PrefixCapture,), provenance.run_ids),
         USAGE_CAPABILITY_ID: (

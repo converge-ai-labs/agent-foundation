@@ -37,7 +37,6 @@ from a13n_harness.pricing import (
     ModelCostInput,
     ModelCostQuote,
 )
-from a13n_harness.tools import InvocationPolicyCapability, InvocationPolicyDecision
 from a13n_harness.usage import RunUsageSummary
 from opentelemetry import metrics, trace
 from opentelemetry.sdk.metrics import MeterProvider
@@ -1198,9 +1197,6 @@ async def test_inline_subagent_native_spans_preserve_root_conversation_id() -> N
                 )
             }
 
-    async def allow(*args: Any, **kwargs: Any) -> InvocationPolicyDecision:
-        return InvocationPolicyDecision.allow()
-
     child = AgentDefinition(agent=AgentSpec(name="reviewer"), output_type=str, model=_model())
     parent = AgentDefinition(
         agent=AgentSpec(name="parent"),
@@ -1212,9 +1208,7 @@ async def test_inline_subagent_native_spans_preserve_root_conversation_id() -> N
     executable = HarnessBuilder(instrumentation=HarnessInstrumentation(tracer_provider=provider)).build(parent)
     result = await executable.run(
         "Delegate the review",
-        bindings=RunBindings.embedded(
-            capabilities=(InvocationPolicyCapability(evaluator=allow),),
-        ),
+        bindings=RunBindings.embedded(),
     )
     assert result.output_or_raise() == "parent done"
     assert result.state is not None

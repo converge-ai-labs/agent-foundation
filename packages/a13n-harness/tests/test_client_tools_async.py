@@ -21,8 +21,6 @@ from a13n_harness.tools import (
     ClientToolsCapability,
     ClientToolsetDefinition,
     ClientToolsSpec,
-    InvocationPolicyCapability,
-    InvocationPolicyDecision,
     ToolPermissions,
     ToolPermissionsCapability,
 )
@@ -187,22 +185,14 @@ async def test_invalid_async_question_returns_failure_without_an_execution(argum
 
 
 @pytest.mark.parametrize("mode", ["allow", "deny", "ask"])
-async def test_async_client_obeys_native_permissions_before_admission_and_strict_managed_tools(mode):
+async def test_async_client_obeys_native_permissions_before_admission(mode):
     runtime = ToolExecutionRuntime(max_active=1)
-    policy_calls = []
-
-    async def evaluate(invocation, metadata, *, context):
-        assert metadata.tool_id.startswith("a13n.client-tool.")
-        policy_calls.append(invocation.normalized_arguments)
-        return InvocationPolicyDecision.allow()
-
     permissions = ToolPermissionsCapability(ToolPermissions(rules={"tool/records/lookup": mode}))
     executable, _, returns = _build((_client_tools(), permissions), calls=(("lookup", {"ctx": "ordinary argument"}),))
 
     def bindings():
         return RunBindings.embedded(
             tool_execution=runtime,
-            capabilities=(InvocationPolicyCapability(evaluator=evaluate, strict_managed_tools=True),),
         )
 
     first = await executable.run("go", bindings=bindings())
@@ -211,7 +201,6 @@ async def test_async_client_obeys_native_permissions_before_admission_and_strict
     if mode == "ask":
         assert first.status == "suspended" and first.deferred is not None
         assert not await runtime.summarize(thread_id)
-        assert policy_calls == []
         first = await executable.run(
             bindings=bindings(),
             previous_state=first.state,
@@ -222,9 +211,9 @@ async def test_async_client_obeys_native_permissions_before_admission_and_strict
     assert first.output_or_raise() == "continued"
     rows = await runtime.summarize(thread_id)
     if mode == "deny":
-        assert not rows and not policy_calls
+        assert not rows
         return
-    assert len(rows) == len(policy_calls) == 1
+    assert len(rows) == 1
     assert rows[0].execution_id == returns[0].content["execution_id"]
     assert not runtime.active and not runtime._order
     saved = await runtime.result(thread_id, rows[0].execution_id)

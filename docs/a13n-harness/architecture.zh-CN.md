@@ -88,5 +88,5 @@ sequenceDiagram
 
 当从工具批次中途崩溃的检查点恢复运行（`tool_recovery="declared"`）时，Harness 会扫描 `message_history` 中尚未配对返回值的 `ToolCallPart`：
 
-- 声明为 `HarnessToolMetadata(idempotency="read_only")` 的纯读工具会在**全新** `RunBindings` 权限与审批策略下自动重跑（单次运行授予的临时审批仅在当次运行内有效）。
+- 通过 `recovery_retryable()` 明确标记的工具会在**全新** `RunBindings` 权限与审批策略下自动重跑（单次运行授予的临时审批仅在当次运行内有效）。
 - 带有外部副作用（或未声明幂等）的工具调用则会生成明确的已中断 `ToolReturnPart` 记录，指示模型“前序进程在调用期间异常终止，重试前须先核查外部实际状态”。

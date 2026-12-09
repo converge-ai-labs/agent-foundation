@@ -234,9 +234,6 @@ class SpawnCapability(AbstractCapability[AgentContext]):
                     description="Start a task-specific asynchronous subagent; returns an execution ID for the standard subagent controls.",
                     harness_metadata=HarnessToolMetadata(
                         tool_id="subagents.spawn",
-                        effects=frozenset({"write"}),
-                        credential_audiences=(),
-                        idempotency="provider_key",
                         output_policy=ToolOutputPolicy(
                             max_inline_bytes=4096, max_output_bytes=4096, overflow="truncate"
                         ),

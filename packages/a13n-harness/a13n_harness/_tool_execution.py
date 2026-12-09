@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import replace
 from inspect import iscoroutinefunction
-from typing import Any
+from typing import Any, Literal, cast
 
 from pydantic_ai import ToolReturn
 from pydantic_ai.messages import (
@@ -29,20 +29,34 @@ from a13n_harness.tool_execution import (
 )
 
 TOOL_EXECUTION_METADATA_KEY = "a13n.tool-execution"
+RESOLVE_TOOL_HANDOFF_KEY = "a13n.resolve-tool-handoff"
 INSPECT_ON_HANDOFF_KEY = "a13n.inspect-on-handoff"
 _ACP_EXTERNAL_CALL: ContextVar[tuple[str, bool] | None] = ContextVar("a13n_acp_external_call", default=None)
 
 
-def tool_handoff_mode(tool: ToolDefinition, arguments: dict[str, Any]) -> str | Callable[[], Awaitable[Any]] | None:
-    """Resolve a supported execution mode or the inspection callback of an ordered observation."""
+type ToolHandoffMode = (
+    Literal["owned", "owned_auto", "control", "process", "external"] | Callable[[], Awaitable[Any]] | None
+)
+
+
+def declared_tool_handoff(tool: ToolDefinition) -> ToolHandoffMode:
+    """Read static retention metadata without consulting runtime state."""
     metadata = tool.metadata or {}
     inspect = metadata.get(INSPECT_ON_HANDOFF_KEY)
     if iscoroutinefunction(inspect):
         return inspect
     mode = metadata.get(TOOL_EXECUTION_METADATA_KEY)
-    if callable(mode):
-        mode = mode(arguments)
-    return mode if isinstance(mode, str) and mode in {"owned", "owned_auto", "control", "process", "external"} else None
+    if isinstance(mode, str) and mode in ("owned", "owned_auto", "control", "process", "external"):
+        return cast(ToolHandoffMode, mode)
+    return None
+
+
+def resolve_tool_handoff(tool: ToolDefinition, arguments: dict[str, Any]) -> ToolHandoffMode:
+    mode = declared_tool_handoff(tool)
+    resolver = (tool.metadata or {}).get(RESOLVE_TOOL_HANDOFF_KEY)
+    if mode == "owned" and callable(resolver):
+        return resolver(arguments)
+    return mode
 
 
 class RunToolExecutions:

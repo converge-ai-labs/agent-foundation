@@ -36,9 +36,6 @@ class HandbackNotifications(AbstractCapability[AgentContext]):
                     ),
                     harness_metadata=HarnessToolMetadata(
                         tool_id=COMPUTER_NOTIFY_TOOL_ID,
-                        effects=frozenset({"write"}),
-                        credential_audiences=(),
-                        idempotency="none",
                         output_policy=ToolOutputPolicy(
                             max_inline_bytes=4096, max_output_bytes=4096, overflow="truncate"
                         ),

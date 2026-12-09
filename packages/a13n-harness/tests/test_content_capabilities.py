@@ -35,6 +35,7 @@ from a13n_harness.capabilities import (
     WebSearchResponse,
     WebSearchResult,
 )
+from a13n_harness.capabilities.tool_review import ToolReviewAssessment, ToolReviewResult
 from a13n_harness.environment import (
     EnvironmentAction,
     EnvironmentMount,
@@ -47,7 +48,7 @@ from a13n_harness.providers.environment.direct_local.configuration import (
     DirectLocalEnvironmentConfiguration,
     DirectLocalRootConfiguration,
 )
-from a13n_harness.tools import InvocationPolicyCapability, InvocationPolicyDecision
+from a13n_harness.tools import ToolPermissions, ToolPermissionsCapability
 from a13n_harness.usage import (
     ProviderUsage,
     ProviderUsageRecord,
@@ -60,12 +61,6 @@ from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls
 from .environment_helpers import DirectLocalSource
 
 pytestmark = pytest.mark.anyio
-
-
-class _Allow:
-    async def __call__(self, invocation, metadata, *, context):
-        del invocation, metadata, context
-        return InvocationPolicyDecision.allow()
 
 
 class _DocumentConverter:
@@ -170,10 +165,6 @@ def _replacement_mount(root: Path) -> EnvironmentMount:
     )
 
 
-def _policy() -> InvocationPolicyCapability:
-    return InvocationPolicyCapability(evaluator=_Allow(), max_dispatch_retries=0)
-
-
 def _one_tool_model(
     name: str,
     arguments: dict[str, object],
@@ -259,7 +250,6 @@ async def test_documents_capability_publishes_one_complete_environment_tree(tmp_
         "Convert",
         bindings=RunBindings.embedded(
             environment=_binding(tmp_path),
-            capabilities=(_policy(),),
             document_converter=converter,
         ),
     )
@@ -338,7 +328,6 @@ async def test_pdf_page_ranges_publish_to_distinct_agent_usable_exports(tmp_path
         "Convert ranges",
         bindings=RunBindings.embedded(
             environment=_binding(tmp_path),
-            capabilities=(_policy(),),
             document_converter=converter,
         ),
     )
@@ -379,7 +368,6 @@ async def test_documents_capability_removes_partial_staging_tree(tmp_path: Path)
         "Convert",
         bindings=RunBindings.embedded(
             environment=_binding(tmp_path),
-            capabilities=(_policy(),),
             document_converter=converter,
         ),
     )
@@ -419,14 +407,6 @@ async def test_documents_retains_operation_scope_through_conversion_and_publicat
                     page_end=1,
                 )
 
-        resources: list[Any] = []
-
-        class CapturePolicy:
-            async def __call__(self, invocation, metadata, *, context):
-                del metadata, context
-                resources.extend(invocation.resources)
-                return InvocationPolicyDecision.allow()
-
         seen: list[list[ModelMessage]] = []
         executable = HarnessBuilder().build(
             AgentSpec(),
@@ -442,7 +422,6 @@ async def test_documents_retains_operation_scope_through_conversion_and_publicat
             "Convert",
             bindings=RunBindings.embedded(
                 environment=binding,
-                capabilities=(InvocationPolicyCapability(evaluator=CapturePolicy(), max_dispatch_retries=0),),
                 document_converter=RefreshingConverter(),
             ),
         )
@@ -450,9 +429,6 @@ async def test_documents_retains_operation_scope_through_conversion_and_publicat
         assert result.output_or_raise() == "done"
         tool_result = next(item for item in _tool_contents(seen) if isinstance(item, dict))
         assert tool_result["ok"] is True
-        assert len(resources) == 2
-        assert all(resource.identifier for resource in resources)
-        assert resources[0].kind == "file"
         assert [path.read_text() for path in root_a.glob("export_*/report.md")] == ["# Revision A"]
         assert not list(root_b.glob("export_*"))
 
@@ -484,14 +460,6 @@ async def test_web_download_retains_operation_scope_through_request_and_writing(
                     body=_body(b"payload"),
                 )
 
-        resources: list[Any] = []
-
-        class CapturePolicy:
-            async def __call__(self, invocation, metadata, *, context):
-                del metadata, context
-                resources.extend(invocation.resources)
-                return InvocationPolicyDecision.allow()
-
         seen: list[list[ModelMessage]] = []
         executable = HarnessBuilder().build(
             AgentSpec(),
@@ -507,7 +475,6 @@ async def test_web_download_retains_operation_scope_through_request_and_writing(
             "Download",
             bindings=RunBindings.embedded(
                 environment=binding,
-                capabilities=(InvocationPolicyCapability(evaluator=CapturePolicy(), max_dispatch_retries=0),),
                 web=WebBinding(client=RefreshingClient(), policy=_WebPolicy()),
             ),
         )
@@ -515,8 +482,6 @@ async def test_web_download_retains_operation_scope_through_request_and_writing(
         assert result.output_or_raise() == "done"
         tool_result = next(item for item in _tool_contents(seen) if isinstance(item, list))
         assert tool_result[0]["ok"] is True
-        assert len(resources) == 1
-        assert resources[0].kind == "file"
         assert [path.read_bytes() for path in (root_a / "downloads").iterdir()] == [b"payload"]
         assert not (root_b / "downloads").exists()
 
@@ -562,7 +527,6 @@ async def test_web_capability_composes_search_and_scrape_providers() -> None:
     result = await executable.run(
         "Search",
         bindings=RunBindings.embedded(
-            capabilities=(_policy(),),
             web=WebBinding(
                 client=client,
                 policy=policy,
@@ -627,7 +591,6 @@ async def test_web_fetch_rechecks_final_url_and_rejects_binary_content() -> None
     result = await executable.run(
         "Fetch",
         bindings=RunBindings.embedded(
-            capabilities=(_policy(),),
             web=WebBinding(client=client, policy=policy),
         ),
     )
@@ -677,7 +640,6 @@ async def test_web_download_enforces_stream_limit_and_removes_partial_file(tmp_p
         "Download",
         bindings=RunBindings.embedded(
             environment=_binding(tmp_path),
-            capabilities=(_policy(),),
             web=WebBinding(client=client, policy=policy),
         ),
     )
@@ -729,7 +691,6 @@ async def test_web_download_isolates_batch_failures_and_uses_response_media_type
         "Download",
         bindings=RunBindings.embedded(
             environment=_binding(tmp_path),
-            capabilities=(_policy(),),
             web=WebBinding(client=client, policy=_WebPolicy()),
         ),
     )
@@ -772,7 +733,6 @@ async def test_web_fetch_body_deadline_is_finite() -> None:
     result = await executable.run(
         "Fetch",
         bindings=RunBindings.embedded(
-            capabilities=(_policy(),),
             web=WebBinding(client=client, policy=_WebPolicy()),
         ),
     )
@@ -793,7 +753,6 @@ async def test_content_tool_approval_is_independent_of_backing_identity(
     cases = (
         ("same", "download", True),
         ("backing", "pdf_convert", False),
-        ("deny", "download", False),
         ("legacy", "pdf_convert", True),
     )
 
@@ -839,34 +798,17 @@ async def test_content_tool_approval_is_independent_of_backing_identity(
         )
         web = WebBinding(client=client, policy=_WebPolicy()) if is_download else None
         document_converter = None if is_download else converter
-        captured = []
-
-        class ApprovalPolicy:
-            async def __call__(self, invocation, metadata, *, context):
-                captured.append(invocation.resources)
-                return InvocationPolicyDecision.require_approval()
-
-        class ResumePolicy:
-            async def __call__(self, invocation, metadata, *, context):
-                captured.append(invocation.resources)
-                return (
-                    InvocationPolicyDecision.deny("current policy denies")
-                    if change == "deny"
-                    else InvocationPolicyDecision.allow()
-                )
-
         seen = []
         executable = HarnessBuilder().build(
             AgentSpec(),
             output_type=str,
             model=_one_tool_model(tool_name, arguments, seen=seen),
-            capabilities=(capability,),
+            capabilities=(capability, ToolPermissionsCapability(ToolPermissions(default="ask"))),
         )
         first = await executable.run(
             "Run the tool",
             bindings=RunBindings.embedded(
                 environment=_binding(original),
-                capabilities=(InvocationPolicyCapability(evaluator=ApprovalPolicy()),),
                 web=web,
                 document_converter=document_converter,
             ),
@@ -874,8 +816,6 @@ async def test_content_tool_approval_is_independent_of_backing_identity(
         requests = first.deferred
         assert requests is not None
         assert not converter.requests and not client.requests
-        assert len(captured[0]) == (1 if is_download else 2)
-        assert all(resource.identifier for resource in captured[0])
         if change == "legacy":
             for metadata in requests.metadata.values():
                 metadata.clear()
@@ -884,33 +824,24 @@ async def test_content_tool_approval_is_independent_of_backing_identity(
             deferred_resume=DeferredToolResume(requests, requests.build_results(approve_all=True)),
             bindings=RunBindings.embedded(
                 environment=_binding(replacement if change == "backing" else original),
-                capabilities=(InvocationPolicyCapability(evaluator=ResumePolicy()),),
                 web=web,
                 document_converter=document_converter,
             ),
         )
         assert resumed.output_or_raise() == "done"
-        allowed = change in {"same", "backing", "legacy"}
-        assert bool(client.requests if is_download else converter.requests) == allowed
-        if allowed:
-            assert captured[0][0].identifier != captured[-1][0].identifier
-            # User-published output is not a run-private spill and survives cleanup.
-            target = replacement if change == "backing" else original
-            if is_download:
-                assert [path.read_bytes() for path in (target / "downloads").iterdir()] == [b"download"]
-            else:
-                assert list(target.glob("export_*/**/*.md"))
+        assert client.requests if is_download else converter.requests
+        # User-published output is not a run-private spill and survives cleanup.
+        target = replacement if change == "backing" else original
+        if is_download:
+            assert [path.read_bytes() for path in (target / "downloads").iterdir()] == [b"download"]
         else:
-            assert not list(original.glob("export_*"))
-            assert not (original / "downloads").exists()
-            assert not list(replacement.glob("export_*"))
-            assert not (replacement / "downloads").exists()
+            assert list(target.glob("export_*/**/*.md"))
 
     for change, tool_name, has_backing_identity in cases:
         await run_case(change, tool_name, has_backing_identity)
 
 
-async def test_content_dispatch_uses_current_route_after_policy_wait(tmp_path: Path) -> None:
+async def test_content_dispatch_uses_current_route_after_review(tmp_path: Path) -> None:
     async def run_case(tool: str, change: str) -> None:
         case_dir = tmp_path / f"{tool}_{change}"
         original, replacement = case_dir / "original", case_dir / "replacement"
@@ -928,17 +859,15 @@ async def test_content_dispatch_uses_current_route_after_policy_wait(tmp_path: P
                 permission_ceiling=EnvironmentPermissionSet(operations=frozenset()),
                 working_directory="/",
             )
-        resources: list[Any] = []
 
-        class ChangeOnAuthorize:
-            async def __call__(self, invocation, metadata, *, context):
-                del metadata, context
-                resources.extend(invocation.resources)
+        class RefreshingReviewer:
+            async def review(self, request, *, context):
+                del request, context
                 if change == "default":
                     await binding.mount("other", mount, make_default=True)
                 else:
                     await binding.replace("local", mount)
-                return InvocationPolicyDecision.allow()
+                return ToolReviewResult(assessment=ToolReviewAssessment(risk="low", reason="test review"))
 
         converter = _DocumentConverter(
             DocumentConversionResult(markdown="# Converted", total_pages=1, converted_pages=1, page_start=1, page_end=1)
@@ -972,13 +901,13 @@ async def test_content_dispatch_uses_current_route_after_policy_wait(tmp_path: P
                 WebCapability(WebConfiguration(search=WebSearchConfiguration(mode="off")))
                 if download
                 else DocumentsCapability(),
+                ToolPermissionsCapability(ToolPermissions(default="review"), reviewer=RefreshingReviewer()),
             ),
         )
         result = await executable.run(
             "Execute",
             bindings=RunBindings.embedded(
                 environment=binding,
-                capabilities=(InvocationPolicyCapability(evaluator=ChangeOnAuthorize(), max_dispatch_retries=0),),
                 web=WebBinding(client=client, policy=_WebPolicy()) if download else None,
                 document_converter=None if download else converter,
             ),
@@ -988,7 +917,6 @@ async def test_content_dispatch_uses_current_route_after_policy_wait(tmp_path: P
         outcome = next(item for item in contents if isinstance(item, list if download else dict))
         if download:
             outcome = outcome[0]
-        assert resources
         if change == "denied":
             assert outcome["error"]["code"] == "environment_denied"
             assert not client.requests
@@ -1014,3 +942,40 @@ async def test_content_dispatch_uses_current_route_after_policy_wait(tmp_path: P
         ("pdf_convert", "denied"),
     ):
         await run_case(tool, change)
+
+
+async def test_document_parent_generation_is_checked_before_conversion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    from a13n_harness.environment.coordinator import CompositeBoundEnvironment
+    from a13n_harness.environment.providers import FileScopeSelection
+
+    original_select_files = CompositeBoundEnvironment.select_files
+
+    def select_files(self: CompositeBoundEnvironment, path: str, *, alias: str | None = None) -> FileScopeSelection:
+        selection = original_select_files(self, path, alias=alias)
+        if path == "/workspace":
+            return replace(selection, observed_generation=f"{selection.observed_generation}-changed")
+        return selection
+
+    monkeypatch.setattr(CompositeBoundEnvironment, "select_files", select_files)
+    (tmp_path / "report.docx").write_bytes(b"source")
+    converter = _DocumentConverter(DocumentConversionResult(markdown="# Report"))
+    seen: list[list[ModelMessage]] = []
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        model=_one_tool_model("office_to_markdown", {"file_path": "/workspace/report.docx"}, seen=seen),
+        capabilities=(DocumentsCapability(),),
+    )
+    result = await executable.run(
+        "Convert", bindings=RunBindings.embedded(environment=_binding(tmp_path), document_converter=converter)
+    )
+    assert result.output_or_raise() == "done"
+    (outcome,) = _tool_contents(seen)
+    assert outcome["error"]["code"] == "environment_stale_mount"
+    assert outcome["error"]["source"] == "system"
+    assert not converter.requests
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["report.docx"]

@@ -40,6 +40,12 @@ def environment_failure(exc: EnvironmentError) -> ToolFailure:
     return reported_failure(error)
 
 
+def environment_precheck_failure(exc: EnvironmentError) -> ToolFailure:
+    error = cast(ToolError, exc.safe_projection())
+    error["source"] = "system"
+    return reported_failure(error, stage="preparation")
+
+
 def validation_failure(code: str, exc: ValidationError) -> ToolFailure:
     """Expose a bounded field/type pair, never validation input or custom messages."""
     first = exc.errors(include_input=False, include_context=False, include_url=False)[0]
@@ -58,4 +64,11 @@ def validation_failure(code: str, exc: ValidationError) -> ToolFailure:
     return tool_failure(code, "Tool input is invalid.", details=details)
 
 
-__all__ = ["ToolError", "ToolFailure", "environment_failure", "tool_failure", "validation_failure"]
+__all__ = [
+    "ToolError",
+    "ToolFailure",
+    "environment_failure",
+    "environment_precheck_failure",
+    "tool_failure",
+    "validation_failure",
+]

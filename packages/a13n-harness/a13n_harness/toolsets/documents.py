@@ -14,6 +14,7 @@ from pydantic_ai import RunContext
 from pydantic_ai.toolsets import FunctionToolset
 
 from a13n_harness.context import AgentContext
+from a13n_harness.environment._mount_path import normalize_operation_path, operation_path_parent
 from a13n_harness.environment.files import FileOperator
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.providers import FileScopeProvider
@@ -21,15 +22,12 @@ from a13n_harness.errors import RunError
 from a13n_harness.tools.metadata import (
     HarnessTool,
     HarnessToolMetadata,
-    IdempotencySemantics,
-    ToolEffect,
     ToolOutputPolicy,
-    ToolResourceResolver,
 )
 from a13n_harness.usage import ProviderUsage
 
 from ._instructions import InstructionFunctionToolset, section, tool_guidance
-from ._results import ToolFailure, environment_failure, tool_failure
+from ._results import ToolFailure, environment_failure, environment_precheck_failure, tool_failure
 from ._scoped_files import ScopedFileAccess
 
 _DOCUMENT_GUIDANCE = tool_guidance(
@@ -143,14 +141,6 @@ class DocumentConverter(Protocol):
     async def convert(self, request: DocumentConversionRequest) -> DocumentConversionResult: ...
 
 
-class _DocumentToolMetadata(TypedDict):
-    effects: frozenset[ToolEffect]
-    credential_audiences: tuple[str, ...]
-    idempotency: IdempotencySemantics
-    output_policy: ToolOutputPolicy
-    resource_resolver: ToolResourceResolver | None
-
-
 class DocumentsConfiguration(BaseModel):
     """Definition-owned source, result, and publication bounds."""
 
@@ -195,33 +185,30 @@ class DocumentsToolset:
         file_scopes: FileScopeProvider | None = None,
     ) -> None:
         self._converter = converter
+        self._file_scopes = file_scopes
         self._file_access = ScopedFileAccess(files, file_scopes)
         self.configuration = (configuration or DocumentsConfiguration()).model_copy(deep=True)
 
     def get_toolset(self) -> FunctionToolset[AgentContext]:
-        common: _DocumentToolMetadata = {
-            "effects": frozenset({"read", "write"}),
-            "credential_audiences": (),
-            "idempotency": "none",
-            "output_policy": ToolOutputPolicy(
-                max_inline_bytes=64 * 1024,
-                max_output_bytes=256 * 1024,
-                overflow="truncate",
-                redact=True,
-            ),
-            "resource_resolver": self._file_access.resource_resolver("file_path", include_parent=True),
-        }
+        output_policy = ToolOutputPolicy(
+            max_inline_bytes=64 * 1024,
+            max_output_bytes=256 * 1024,
+            overflow="truncate",
+            redact=True,
+        )
         return InstructionFunctionToolset(
             tools=[
                 HarnessTool(
                     self.pdf_convert,
-                    harness_metadata=HarnessToolMetadata(tool_id="document.pdf_convert", **common),
+                    harness_metadata=HarnessToolMetadata(tool_id="document.pdf_convert", output_policy=output_policy),
                     name="pdf_convert",
                     description="Convert a bounded PDF page range to Markdown and publish extracted assets.",
                 ),
                 HarnessTool(
                     self.office_to_markdown,
-                    harness_metadata=HarnessToolMetadata(tool_id="document.office_to_markdown", **common),
+                    harness_metadata=HarnessToolMetadata(
+                        tool_id="document.office_to_markdown", output_policy=output_policy
+                    ),
                     name="office_to_markdown",
                     description="Convert a bounded Office document or EPUB to Markdown and publish extracted assets.",
                 ),
@@ -266,7 +253,25 @@ class DocumentsToolset:
                 return _document_error("document_format_invalid")
             if kind == "office" and extension not in _SUPPORTED_OFFICE_EXTENSIONS:
                 return _document_error("document_format_unsupported")
-            async with self._file_access.scope(file_path) as files:
+            scopes = self._file_scopes
+            source_selection = None
+            if scopes is not None:
+                try:
+                    source_selection = await scopes.resolve_files(file_path)
+                    output_selection = scopes.select_files(
+                        operation_path_parent(normalize_operation_path(file_path)) or "."
+                    )
+                    if (
+                        output_selection.resolved_path.mount_id != source_selection.resolved_path.mount_id
+                        or output_selection.observed_generation != source_selection.observed_generation
+                    ):
+                        raise EnvironmentError(
+                            "Document output parent is not on the selected source mount incarnation.",
+                            code="environment_stale_mount",
+                        )
+                except EnvironmentError as exc:
+                    return environment_precheck_failure(exc)
+            async with self._file_access.scope(file_path, selection=source_selection) as files:
                 metadata = await files.stat(file_path)
                 if metadata.kind != "file":
                     return _document_error("document_source_invalid")

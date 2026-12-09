@@ -10,7 +10,14 @@ from a13n_harness.capabilities import ToolReviewAssessment, ToolReviewResult
 from a13n_harness.capabilities.steering import SteeringCapability, steering_input_ids
 from a13n_harness.capabilities.tool_execution import ToolExecutionCapability
 from a13n_harness.tool_execution import ToolExecutionRuntime
-from a13n_harness.tools import ToolPermissions, ToolPermissionsCapability
+from a13n_harness.tools import (
+    HarnessTool,
+    HarnessToolMetadata,
+    ToolOutputPolicy,
+    ToolPermissions,
+    ToolPermissionsCapability,
+    current_invocation_scope,
+)
 from pydantic_ai import Agent, Tool
 from pydantic_ai.capabilities import AbstractCapability, Capability
 from pydantic_ai.exceptions import ApprovalRequired, ToolFailed
@@ -52,10 +59,14 @@ async def test_review_handoff_covers_whole_batch_and_does_not_leak_to_next_batch
         return ToolReviewResult(assessment=ToolReviewAssessment(risk="low", reason="allowed"))
 
     async def lookup(value: int):
+        scope = current_invocation_scope()
+        assert scope.invocation.tool_name == "lookup"
+        assert scope.invocation.tool_call_id == {1: "call-0", 2: "call-1", 3: "next"}[value]
         effects.append(value)
         if value == 3:
             next_started.set()
         await finish.wait()
+        assert current_invocation_scope() is scope
         return value
 
     async def model(messages, info):
@@ -87,7 +98,15 @@ async def test_review_handoff_covers_whole_batch_and_does_not_leak_to_next_batch
     runtime = ToolExecutionRuntime()
     executable = build(
         model,
-        [Tool(lookup, metadata={TOOL_EXECUTION_METADATA_KEY: "owned"})],
+        [
+            HarnessTool(
+                lookup,
+                harness_metadata=HarnessToolMetadata(
+                    tool_id="lookup", output_policy=ToolOutputPolicy(max_inline_bytes=512, max_output_bytes=1024)
+                ),
+                metadata={TOOL_EXECUTION_METADATA_KEY: "owned"},
+            )
+        ],
         ToolPermissionsCapability(ToolPermissions(default="review"), reviewer=SimpleNamespace(review=review)),
     )
     try:

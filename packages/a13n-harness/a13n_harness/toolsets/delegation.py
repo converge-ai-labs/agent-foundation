@@ -88,9 +88,6 @@ class DelegationToolset:
             self.delegate,
             harness_metadata=HarnessToolMetadata(
                 tool_id="delegation.inline",
-                effects=frozenset({"execute"}),
-                credential_audiences=(),
-                idempotency="none",
                 output_policy=_INLINE_RESULT_POLICY,
             ),
             name="delegate",
@@ -100,9 +97,6 @@ class DelegationToolset:
             self.resume_subagent,
             harness_metadata=HarnessToolMetadata(
                 tool_id="delegation.inline.resume",
-                effects=frozenset({"execute"}),
-                credential_audiences=(),
-                idempotency="none",
                 output_policy=_INLINE_RESULT_POLICY,
             ),
             name="resume_subagent",
@@ -560,7 +554,6 @@ def _create_inline_child_bindings(
     continuation: bool,
 ) -> RunBindings:
     from a13n_harness.builder import derive_child_identity
-    from a13n_harness.tools.policy import INVOCATION_POLICY_CAPABILITY_ID, InvocationPolicyCapability
 
     parent = ctx.deps
     identity = derive_child_identity(
@@ -568,12 +561,6 @@ def _create_inline_child_bindings(
         child.definition.definition_id,
         child.declaration.identity,
     )
-    invocation_policy = ctx.capabilities.get(INVOCATION_POLICY_CAPABILITY_ID)
-    if invocation_policy is not None and type(invocation_policy) is not InvocationPolicyCapability:
-        raise DefinitionError(
-            "Inline delegation found an incompatible invocation policy.",
-            code="capability_type_mismatch",
-        )
     bindings = RunBindings(
         instance=AgentInstanceContext(
             identity=identity,
@@ -598,7 +585,6 @@ def _create_inline_child_bindings(
         ),
         deferred_tools_supported=False,
         unattended=parent.unattended,
-        capabilities=(invocation_policy,) if invocation_policy is not None else (),
         metadata=parent.metadata,
         request_context=parent.request_context,
         configuration=parent.configuration,
@@ -628,11 +614,6 @@ def _create_inline_child_bindings(
         raise DefinitionError("Child bindings cannot replace the usage reporter.", code="subagent_binding_invalid")
     if resolved.state_store is not bindings.state_store:
         raise DefinitionError("Child bindings cannot replace the state store.", code="subagent_binding_invalid")
-    if invocation_policy is not None and not any(item is invocation_policy for item in resolved.capabilities):
-        raise DefinitionError(
-            "Child run bindings factory cannot remove or replace the inherited invocation policy.",
-            code="subagent_binding_invalid",
-        )
     return resolved
 
 

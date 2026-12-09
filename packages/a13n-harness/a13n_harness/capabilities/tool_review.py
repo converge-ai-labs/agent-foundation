@@ -28,8 +28,9 @@ from a13n_harness.model_calls import ModelCallCheckError
 from a13n_harness.models.binding import selected_model
 from a13n_harness.models.structured_output import StructuredOutputAutoToolChoiceModel
 from a13n_harness.observation import _auxiliary_agent_capabilities
-from a13n_harness.tools.policy import InvocationDecisionKind
 from a13n_harness.usage import ProviderUsage, UsageReportError
+
+type ToolReviewDecisionKind = Literal["allow", "deny", "approval_required"]
 
 
 class ToolCallSource(BaseModel):
@@ -109,7 +110,7 @@ class ToolReviewPolicy(BaseModel):
             validate_selector(selector)
         return rules
 
-    def decision_for(self, tool_id: str, risk: ToolRiskLevel) -> InvocationDecisionKind:
+    def decision_for(self, tool_id: str, risk: ToolRiskLevel) -> ToolReviewDecisionKind:
         rule = match_selector(self.rules, tool_id)
         threshold = rule.risk_threshold if rule is not None and rule.risk_threshold is not None else self.risk_threshold
         action = rule.on_flagged if rule is not None and rule.on_flagged is not None else self.on_flagged
@@ -175,7 +176,7 @@ class ToolReviewResultPayload(BaseModel):
     status: Literal["completed", "error"]
     result: ToolReviewResult | None
     error_code: str | None = None
-    decision: InvocationDecisionKind | None = None
+    decision: ToolReviewDecisionKind | None = None
 
 
 @runtime_checkable

@@ -2,30 +2,29 @@
 
 ## Design Position
 
-Pydantic AI owns function-tool schema validation, Toolset composition, the Tool Manager, native external and approval deferral, and result integration. Its public deferred contract validates message-level call identity and completeness, but it does not validate `ExternalToolset` arguments against the declaration's JSON Schema, preserve request categories in message history, authenticate results, or prove exact remounted surface identity. Native Pydantic function tools and Toolsets run directly without adopting a Harness base class or metadata schema. Function tools that opt into Harness-managed identity, authorization, credentials, side-effect, retry, and result-safety behavior attach `HarnessToolMetadata`; one Harness-owned outer `WrapperToolset` recognizes that metadata and performs the additional preparation and dispatch checks.
+Pydantic AI owns function-tool schema validation, Toolset composition, the Tool Manager, native external and approval deferral, and result integration. Its public deferred contract validates message-level call identity and completeness, but it does not validate `ExternalToolset` arguments against the declaration's JSON Schema, preserve request categories in message history, authenticate results, or prove exact remounted surface identity. Native Pydantic function tools and Toolsets run directly without adopting a Harness base class or metadata schema. Function tools that opt into a stable Harness identity and a per-tool result policy attach `HarnessToolMetadata`; one Harness-owned outer `WrapperToolset` recognizes that metadata and performs the additional preparation and dispatch checks.
 
 Client-side implementations and execution authority remain outside the Agent process. Blocking declarations use Pydantic AI `ExternalToolset` and `DeferredToolResults.calls`; Harness exposes their pending calls through `DeferredToolRequests.calls` as described under [Approval and Deferred Calls](#approval-and-deferred-calls). Asynchronous declarations use managed function tools that admit [ownerless external executions](#ownerless-external-executions) through the Host-bound Tool Execution runtime.
 
 The built-in `UserInteractionCapability` validates and normalizes `ask_user_question` arguments before native external deferral. The request must satisfy the complete structured-question model, including non-blank text and uniqueness of question texts and option labels after whitespace normalization. Invalid requests return a bounded native tool failure to the model for correction; they never become pending Host questions. Valid requests retain native external suspension and result correlation.
 
-The function-tool wrapper is an Agent invocation boundary, not Python isolation. An unannotated native function tool is treated like other trusted in-process plugin code: it keeps Pydantic AI semantics but is outside Harness-managed authorization and side-effect guarantees. Installing or supplying that code grants process authority, whether or not it is model-visible.
+The function-tool wrapper is an Agent invocation boundary, not Python isolation. An unannotated native function tool is treated like other trusted in-process plugin code: it keeps Pydantic AI semantics and crosses the shared permission and result boundaries. Installing or supplying that code grants process authority, whether or not it is model-visible.
 
 ## Boundary
 
-| Concern                                                            | Owner                                                            |
-| ------------------------------------------------------------------ | ---------------------------------------------------------------- |
-| Function-tool definition/validation, tool manager, deferred values | Pydantic AI                                                      |
-| Optional Harness tool metadata and effective-surface resolution    | Harness                                                          |
-| Managed invocation wrapper and final tool-surface recording        | Harness                                                          |
-| Agent policy and credential decisions for managed tools            | Harness default plus optional fresh `InvocationPolicyCapability` |
-| Optional tool risk assessment                                      | Optional review in `ToolPermissionsCapability`                   |
-| Remote operation and side-effect evidence                          | Tool provider                                                    |
-| Grant signing and authenticated transport                          | Host security or provider adapter                                |
-| Direct I/O by trusted Python plugins                               | Plugin process trust boundary                                    |
-| Client-side definition/run selection and Toolset composition       | Client Tools Capability                                          |
-| Client-side model schemas, instructions, and external deferral     | Client Tools Toolset and Pydantic AI                             |
-| Client-side execution, authorization, and result production        | External executor or Service client                              |
-| Durable client-call waiting, delivery, and feedback correlation    | Host                                                             |
+| Concern                                                            | Owner                                          |
+| ------------------------------------------------------------------ | ---------------------------------------------- |
+| Function-tool definition/validation, tool manager, deferred values | Pydantic AI                                    |
+| Optional Harness tool metadata and effective-surface resolution    | Harness                                        |
+| Managed invocation wrapper and final tool-surface recording        | Harness                                        |
+| Agent tool permissions                                             | `ToolPermissionsCapability`                    |
+| Optional tool risk assessment                                      | Optional review in `ToolPermissionsCapability` |
+| Remote operation and side-effect evidence                          | Tool provider                                  |
+| Direct I/O by trusted Python plugins                               | Plugin process trust boundary                  |
+| Client-side definition/run selection and Toolset composition       | Client Tools Capability                        |
+| Client-side model schemas, instructions, and external deferral     | Client Tools Toolset and Pydantic AI           |
+| Client-side execution, authorization, and result production        | External executor or Service client            |
+| Durable client-call waiting, delivery, and feedback correlation    | Host                                           |
 
 ## Tool Extensions
 
@@ -104,28 +103,11 @@ A Host-owned MCP tool call can receive a SEP-2663 task handle on the modern MCP 
 
 ## Tool Metadata
 
+The conceptual types below describe trusted in-process metadata:
+
 ```python
-type ToolEffect = Literal[
-    "read",
-    "write",
-    "delete",
-    "execute",
-    "external_communication",
-]
-
-type IdempotencySemantics = Literal[
-    "none", "read_only", "provider_key"
-]
-
-
-class CanonicalResource(BaseModel):
-    namespace: str
-    kind: str
-    identifier: str
-
-
 class ToolOutputPolicy(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     max_inline_bytes: int
     max_output_bytes: int
@@ -133,40 +115,22 @@ class ToolOutputPolicy(BaseModel):
     redact: bool = True
 
 
-@runtime_checkable
-class ToolResourceResolver(Protocol):
-    async def __call__(
-        self,
-        arguments: Mapping[str, object],
-        *,
-        context: AgentContext,
-    ) -> tuple[CanonicalResource, ...]: ...
-
-
 @dataclass(frozen=True)
 class HarnessToolMetadata:
     tool_id: str
-    effects: frozenset[ToolEffect]
-    credential_audiences: tuple[str, ...]
-    idempotency: IdempotencySemantics
     output_policy: ToolOutputPolicy
-    resource_resolver: ToolResourceResolver | None = None
     superseded_by_tool_ids: frozenset[str] = frozenset()
 ```
 
-`HarnessToolMetadata` is stored under a reserved key in Pydantic AI `ToolDefinition.metadata`; there is no parallel tool binding object. Pydantic fields retain ownership of name, schema, kind, strictness, timeout, sequential execution, deferred loading, and the optional runtime `toolset_id`. `tool_id` is the stable policy identity before model-visible renaming or prefixing. It is unique within one prepared candidate surface: a second function-tool definition with the same ID fails before surface resolution, even when visible names differ. Intentional aliases therefore use distinct policy IDs and can share a host-owned implementation reference outside this contract.
+`HarnessTool` is an optional Pydantic AI `Tool[AgentContext]` authoring helper. Any Toolset can supply a validated metadata instance or a raw mapping under `HARNESS_TOOL_METADATA_KEY` (`a13n.harness.tool`). The boundary validates mappings before model exposure and rejects malformed values; it reuses exact validated, immutable metadata. Pydantic AI continues to own name, schema, kind, timeout, sequential execution, deferral, and `toolset_id`.
 
-`ToolEffect` is a small conservative policy hint, not an execution result or authorization grant. `read` observes state; `write` creates or changes state; `delete` removes state; `execute` starts code or a process; and `external_communication` sends data or a message outside the selected Environment. A tool declares every applicable value, so a shell command commonly declares `execute` plus `write`, and an HTTP-post tool commonly declares `external_communication` plus `write`. The actual provider receipt remains the evidence of what occurred. The former `create` and `update` distinction is intentionally collapsed because generic policy cannot classify upsert, patch, append, and replacement consistently before provider resolution.
+`tool_id` is the stable permission identity, independent of model-visible names or grouping aliases. IDs are unique in the prepared candidate surface, and final surface checks also validate kind and provenance. `superseded_by_tool_ids` names present candidates that can hide this tool under [Tool Surface Resolution](#tool-surface-resolution).
 
-`CanonicalResource` compares by the exact `(namespace, kind, identifier)` tuple after provider-aware resolution and contains no credential or display-only alias. `IdempotencySemantics` distinguishes no replay guarantee, non-mutating replay, and mutation replay under the same provider key. `ToolOutputPolicy` defines the final per-tool serialized text/JSON safety boundary, explicit overflow behavior, and whether the managed redaction pass is required. It is not the normal presentation budget for a first-party Toolset. It does not meter or rewrite native multimodal content; the definition-selected request content filter owns model compatibility, validation, and media limits at the later model-request boundary. The policy is frozen, and Toolset preparation defensively normalizes metadata so a caller cannot mutate nested policy after validation. `max_inline_bytes` must be at least 512 and no greater than `max_output_bytes`; both are narrowed by finite Harness hard ceilings that cannot be disabled by tool metadata or Host configuration. Positive bounds and non-empty identity/resource fields are validated at Toolset preparation. Harness metadata supplies only semantics absent upstream and grants no authority. The metadata and optional resolver are trusted process objects rather than durable definition state; the resolver receives the same schema-validated, type-converted argument mapping that Pydantic will dispatch plus trusted `AgentContext`, not credentials or raw model text.
+`ToolOutputPolicy` sets the final text/JSON size and overflow policy. `max_inline_bytes` is at least 512 and at most `max_output_bytes`; finite Harness ceilings constrain both. Model compatibility and media limits for native multimodal values belong to the request content filter. Function tools without managed metadata use the finite default truncating policy for text and JSON, including local MCP tools.
 
-Recovery retry safety is a separate optional tool metadata declaration, `a13n.harness.recovery_retry_safe`, named by `RECOVERY_RETRY_SAFE_METADATA_KEY`. `recovery_retryable()` attaches it to an individual callable or a copied native `Tool`, including tools contributed by Capabilities and Plugins. It does not opt an otherwise unmanaged tool into managed dispatch and is not derived from `IdempotencySemantics`. [Restored Pending Tool Calls](10-snapshot-and-resume.md#restored-pending-tool-calls) owns its per-run automatic recovery behavior.
+`recovery_retryable()` sets the independent `RECOVERY_RETRY_SAFE_METADATA_KEY` on a callable or a copy of a native `Tool`. [Restored Pending Tool Calls](10-snapshot-and-resume.md#restored-pending-tool-calls) owns recovery after interruption.
 
-`HarnessTool` is an optional thin subclass of Pydantic AI `Tool[AgentContext]` that attaches complete Harness metadata for first-party or policy-managed tools. Using that subclass is not required: any Toolset that places a structurally valid `HarnessToolMetadata` instance or mapping under the reserved key participates through duck typing. The Harness does not infer managed authorization metadata from function names, Python annotations, JSON schemas, or module origin. The separate permission identity derives only from an explicit stable ID or the source/original-name convention above; it implies no effects, credentials, resources, or idempotency. A reserved key with an invalid or incomplete value fails toolset assembly instead of silently downgrading the tool to unmanaged dispatch.
-
-An ordinary function-tool definition without the reserved metadata remains callable and is not assigned guessed authorization metadata. Its native JSON and `ToolReturn` textual fields still cross the code-owned default truncating output boundary; arbitrary non-JSON native return values retain Pydantic semantics. This includes dynamically discovered locally executable tools from Pydantic AI `MCPToolset`; the Harness neither guesses managed metadata from MCP provenance nor adds an MCP-only result path. When `resource_resolver` is absent, managed authorization is explicitly tool- and action-level and `resources` is empty; provider-specific resource enforcement still applies. The current run's `InvocationPolicyCapability` can select a strict profile that rejects unannotated model-visible function tools. Static, dynamic, and deferred definitions are checked at their run-time Toolset preparation boundary before they can enter a model request; strictness is not a hidden builder option or immutable executable field. This is an explicit run policy rather than the base behavior.
-
-Capability authors assign any required timeout on their owned `Tool`, `FunctionToolset`, or custom Toolset. `AgentSpec.tool_timeout` configures native Agent-level tools and does not implicitly propagate into Capability-owned Toolsets; because the Harness exposes no top-level Agent tools, a feature must not rely on that field for its dispatch deadline.
+Assign timeouts on the owning `Tool`, `FunctionToolset`, or custom Toolset. `AgentSpec.tool_timeout` configures upstream Agent-level tools and does not propagate into Capability-owned Toolsets.
 
 ### Tool Surface Resolution
 
@@ -174,7 +138,7 @@ Every run-step has a **candidate tool surface** produced after Pydantic prepares
 
 A Run with `RunBindings.deferred_tools_supported=False` cannot expose a model-visible tool whose prepared Pydantic `ToolDefinition.defer` property is true. Mandatory surface resolution uses that canonical upstream property, rather than a Harness-owned list of kinds, and removes every declaratively external or approval-gated candidate before supersession, CodeAct catalog construction, execution-boundary wrapping, and model-request assembly. Ordinary `function` tools and provider-native tools remain eligible. First-party Toolsets also omit their external-tool or approval guidance for an unsupported Run, and the first-party User Interaction Capability contributes neither instructions nor tools. These rules are invocation-scoped safeguards over a complete definition. They do not mutate definitions or infer Host support from instance lineage.
 
-Declarative filtering cannot predict argument-sensitive or policy-sensitive deferral. If a remaining function in an unsupported Run, argument validator, Capability hook, custom Toolset, or managed invocation policy raises `CallDeferred` or `ApprovalRequired` at runtime, the mandatory outer `ToolExecutionBoundaryCapability.handle_deferred_tool_calls()` resolves each approval with `ToolDenied` and each external call with `ToolFailed`. Pydantic records the results and continues its model loop inside the same Run. The boundary returns `None` for a supported invocation, preserving native accumulation dispatch and Host-configured deferred handlers. Because the mandatory boundary is ordered before user Capabilities and completely resolves an unsupported batch, a user `HandleDeferredToolCalls` Capability cannot bypass the current Host support setting. This resolution does not permanently hide the function: deferral may depend on arguments or current policy, and repeated model attempts remain bounded by native usage limits.
+Declarative filtering cannot predict argument-sensitive or policy-sensitive deferral. If a remaining function in an unsupported Run, argument validator, Capability hook, custom Toolset, or review gate raises `CallDeferred` or `ApprovalRequired` at runtime, the mandatory outer `ToolExecutionBoundaryCapability.handle_deferred_tool_calls()` resolves each approval with `ToolDenied` and each external call with `ToolFailed`. Pydantic records the results and continues its model loop inside the same Run. The boundary returns `None` for a supported invocation, preserving native accumulation dispatch and Host-configured deferred handlers. Because the mandatory boundary is ordered before user Capabilities and completely resolves an unsupported batch, a user `HandleDeferredToolCalls` Capability cannot bypass the current Host support setting. This resolution does not permanently hide the function: deferral may depend on arguments or current policy, and repeated model attempts remain bounded by native usage limits.
 
 For a managed function or unapproved tool, `superseded_by_tool_ids` names exact stable managed `tool_id` values whose prepared presence makes the declaring candidate redundant. Resolution performs these steps over one complete prepared candidate mapping:
 
@@ -184,7 +148,7 @@ For a managed function or unapproved tool, `superseded_by_tool_ids` names exact 
 4. validate that no declaration targets its own ID and that present declarations do not form a directed supersession cycle; and
 5. omit each managed candidate whose `superseded_by_tool_ids` intersects the prepared ID set, preserving every other candidate unchanged.
 
-A target does not need to be present or known to the current executable; an absent target has no effect. Presence means that the target survived its owning Toolset's normal run-step preparation and appears in the same candidate surface. It does not mean that invocation policy will authorize the target, that an Environment currently has a ready binding, or that the target will succeed. Supersession is therefore a schema and routing simplification, not fallback selection, authorization, capability discovery, name-collision handling, or runtime health checking.
+A target does not need to be present or known to the current executable; an absent target has no effect. Presence means that the target survived its owning Toolset's normal run-step preparation and appears in the same candidate surface. It does not mean that the permission gate will authorize the target, that an Environment currently has a ready binding, or that the target will succeed. Supersession is therefore a schema and routing simplification, not fallback selection, authorization, capability discovery, name-collision handling, or runtime health checking.
 
 Only managed function and unapproved tools participate. External client tools, provider-native tools, output tools, and unmanaged native tools neither declare nor satisfy this relation. A candidate visible-name collision remains owned by Pydantic Toolset composition and fails independently; supersession never chooses a winner by name. Toolsets must keep any guidance required to invoke a supersedable tool in that tool's own description or schema rather than publishing unconditional standalone instructions that become false when the tool is absent.
 
@@ -276,13 +240,9 @@ This registry is not Pydantic `ToolDefinition.metadata`, which describes one ass
 
 The Harness always installs exactly one code-owned `ToolExecutionBoundaryCapability`. Its `get_wrapper_toolset()` contribution is a `ToolExecutionBoundaryToolset` ordered outermost around the effective non-output Toolset after per-step preparation, mandatory surface resolution, and optional ToolSearch and CodeAct composition; Host code cannot replace its preparation, dispatch, or textual-result algorithm. It declares `CapabilityOrdering(position="outermost", wraps=(AbstractCapability,))`, so it sorts before AgentSpec, definition, plugin, run, instrumentation, and other same-tier Capabilities regardless of contribution order. An incompatible Capability that attempts to wrap this boundary creates an ordering cycle and fails run setup before tool exposure rather than weakening the boundary. The wrapper therefore sees function, unapproved, and external definitions, branches on `ToolDefinition.kind`, and never intercepts output or provider-native tools. It normalizes managed function metadata, enforces final client-tool names, and delegates ordinary external deferral to Pydantic without calling an external function body.
 
-A run supplies at most one fresh `InvocationPolicyCapability` through `RunBindings.capabilities`; feature-specific setup and dispatch require its documented public type and stable Capability ID and reject incompatible values before model exposure. The optional policy Capability can retain a typed evaluator, credential broker, and invocation-grant broker, but those grant nothing without the current run's Identity and invocation context. When no explicit policy is supplied, managed metadata-aware tools use the code-owned default allow decision with no dispatch retries, while credentials, approvals, grants, and Provider authorization remain independently required when applicable. An embedded caller that enables managed Environment tools therefore needs no local allow-policy boilerplate; the live `BoundEnvironment` still narrows every call through captured Identity, effective mount actions, readiness, and Provider policy. A supplied policy can only narrow or condition this default. There is no specialized local-policy Capability, class-free role registry, serialized component bundle, or model-authored ID that can create broader authority.
-
-Known `EnvironmentError` failures during managed resource preparation use the same public operation-error projection as dispatched first-party tools: a bounded, redacted failure with the public error code, code-owned safe message, optional retry hint, and safe structured details. They emit `preparation_failed` and do not proceed to policy evaluation, credential acquisition, or dispatch. Provider exception text and arbitrary details are not exposed. Unexpected resolver exceptions retain the generic preparation-failure message. Multi-path tools still resolve every endpoint before any mutation; an invalid endpoint never permits partial dispatch.
-
 ### Tool Permissions and Review
 
-Every locally executable function or unapproved tool has one trusted `ToolIdentity` and passes the same permission gate, including ordinary Pydantic tools, local MCP tools, and targets reached through ToolSearch or CodeAct. This gate is independent from the richer managed invocation policy. External client tools, output tools, and provider-native tools retain their separate authority boundaries. External declarations can be denied before deferral, but local `ask` and `review` modes are unsupported and fail preparation instead of inventing local approval for client execution.
+Every locally executable function or unapproved tool has one trusted `ToolIdentity` and passes the same permission gate, including ordinary Pydantic tools, local MCP tools, and targets reached through ToolSearch or CodeAct. External client tools, output tools, and provider-native tools retain their separate authority boundaries. External declarations can be denied before deferral, but local `ask` and `review` modes are unsupported and fail preparation instead of inventing local approval for client execution.
 
 Managed tools retain `HarnessToolMetadata.tool_id`. Other tools use `tool/<source-id>/<original-name>` or `mcp/<source-id>/<original-name>`, with each source/name segment percent-encoded. MCP sources require an explicit stable source ID; ordinary sources without an ID use `native`. Native prefix/rename wrappers preserve identity. Hosts apply `ToolIdentityToolset` before custom presentation wrappers that cannot preserve original identity themselves. Explicit identity metadata is trusted code, not model input; duplicate effective identities fail preparation rather than selecting an arbitrary tool.
 
@@ -305,7 +265,7 @@ Runtime Capability configuration takes precedence over native declarative approv
 
 This precedence changes declarations only. Tool-owned validators, tool bodies, and approval wrappers may still raise `ApprovalRequired` at runtime. An automatic permission or review allow is not a human approval and does not set the call's approved flag. External and output tool kinds are not converted.
 
-The order is native structural validation and conversion, permission/review, tool-owned argument validation, managed resource resolution and current invocation policy where present, credentials/grants, then dispatch. A front permission denial incurs no review cost. An invocation-policy denial may occur after review because that policy needs resolved resources. No mode or reviewer outcome bypasses runtime business confirmation, managed invocation authorization, or Host, Environment, or Provider authority.
+The order is native structural validation and conversion, permission and review, tool-owned argument validation, then managed argument checks and dispatch. A permission denial incurs no review cost. Toolsets, the Host, the Environment, and Providers retain their operation-level checks.
 
 `ToolPermissionsCapability` owns permission selection and optional review for all local tools in one definition-selected Capability. There is no independent reviewer Capability registration or lookup. Its `review` configuration accepts `ToolReviewConfig`; code-first construction also supports a default `ToolReviewer`, selector-specific reviewer implementations with the same specificity rules, and `ToolReviewPolicy` for custom reviewers. The same Capability binds reviewers to each Run, resolves the auxiliary Model, and executes bounded review. Shell commands share the risk model, policy, history, and execution gate; only input rendering and relevant review criteria specialize shell behavior. The conceptual review values are:
 
@@ -358,7 +318,7 @@ The reviewer returns risk and an optional reason, never an authorization decisio
 
 ### Review Context and History
 
-`ToolReviewer.review(request, *, context: AgentContext)` returns `ToolReviewResult`. Requests project converted arguments and the original parameter schema, not canonical resources or live clients. Environment variable values are omitted. Input includes the latest task/correction text (at most two requests with displayable input text, 2048 characters each), a bounded description, and a passive snapshot of at most 16 Environment mounts with provider types, roots, working directories, and operation ceilings. Task text joins multipart input through canonical content annotations and excludes hidden generated context. Constructing context performs no Environment I/O. Business system prompts, AGENTS guidance, model thinking, and raw conversation history are not inherited by the model reviewer.
+`ToolReviewer.review(request, *, context: AgentContext)` returns `ToolReviewResult`. Requests project converted arguments and the original parameter schema. Environment variable values and live clients are excluded. Input includes the latest task/correction text (at most two requests with displayable input text, 2048 characters each), a bounded description, and a passive snapshot of at most 16 Environment mounts with provider types, roots, working directories, and operation ceilings. Task text joins multipart input through canonical content annotations and excludes hidden generated context. Constructing context performs no Environment I/O. Business system prompts, AGENTS guidance, model thinking, and raw conversation history are not inherited by the model reviewer.
 
 `source` is a bounded immutable projection of the native response that issued this exact tool call, not the latest response in the Run. It is excluded from the review prompt. Nested local CodeAct and ToolSearch calls inherit the enclosing model-generated call's source within the same Agent context; concurrent tasks and child Agents do not share a mutable last-response pointer. Recovery derives the source from retained native message history. Missing or oversized identities remain unavailable rather than being invented or truncated. The reference grants no authority and does not certify provider billing eligibility.
 
@@ -368,7 +328,7 @@ Review history is compact advisory evidence in existing portable `HarnessState`,
 
 Observed dispatch starts as `unknown` and becomes `tool_returned` or `tool_reported_failure` only when the local tool returns. A returned value is not proof that an external effect succeeded; exceptions and cancellation leave the outcome unknown. Reviews and confirmed human denials are `not_executed`. Actual root human denials are recorded from native typed results, with optional pending-request display metadata, including inline and resumed paths; response text or model-supplied metadata never creates approval facts. Nested ToolSearch and CodeAct local calls use the same history boundary. Concurrent record updates do not lose evidence; no history lock is held across model or tool I/O.
 
-History does not grant permission, lower a risk threshold, automatically reuse a review, or prove execution. Fresh review runs again after approval resume; a current denial wins over earlier approval. A missing matching reviewer adds no restriction and emits no assessment. This skips only optional review; tool-owned validation, managed invocation policy, and Environment authority still apply. Failures from a selected reviewer retain the error and timeout behavior below.
+History does not grant permission, lower a risk threshold, automatically reuse a review, or prove execution. Fresh review runs again after approval resume; a current denial wins over earlier approval. A missing matching reviewer adds no restriction and emits no assessment. This skips only optional review; tool-owned validation and Environment authority still apply. Failures from a selected reviewer retain the error and timeout behavior below.
 
 ### Model-backed Review and Shell Specialization
 
@@ -380,7 +340,7 @@ Text-capable Models return structured risk and an optional reason. Models declar
 
 Invalid output and non-timeout failures follow `on_error` (`approval_required` by default, or `deny` or explicit `allow`). The review deadline defaults to and is capped at 120 seconds, including custom reviewers. Reviewer timeout always denies before dispatch regardless of `on_error` or earlier approval. Cancellation propagates. `ToolReviewError` can retain proven usage without exposing raw provider errors. Human interaction timeout belongs to the Host, not the reviewer or tool profile. [Events and Usage](12-events-observability-and-usage.md#tool-review-results) owns risk/result and independent effective-decision observations and accounting.
 
-Pydantic output tools remain part of output validation, not general side-effect dispatch, and provider-native server-side tools remain model/provider configuration. A deployment that needs Harness invocation policy for a provider-native operation exposes a metadata-aware function-tool adapter instead of pretending the function wrapper intercepts provider-internal execution.
+Pydantic output tools remain part of output validation, not general side-effect dispatch, and provider-native server-side tools remain model/provider configuration. To apply Harness tool permissions to a provider operation, expose it through a locally executable function-tool adapter.
 
 Pydantic Toolset composition owns collision handling and final model-visible names. Dynamic discovery changes visibility, not registration or authorization. First-party Environment and remote-provider tools attach Harness metadata because the platform claims identity and policy enforcement for those surfaces.
 
@@ -418,7 +378,7 @@ Async declarations preserve their model-facing schemas and source permission ide
 
 A client declaration's `permission` sets its canonical source identity's default: `allow` and `deny` retain those meanings, and `inherit` uses the existing `allow` default. The configured Agent `ToolPermissions` rules/default remain the sole precedence owner and may explicitly override this declaration default. It is not an additional authority ceiling. Effective `ask` or `review` is unsupported for blocking external tools. Client metadata cannot inject the trusted tool identity, including through nested values; native materialization supplies it from the stable toolset ID and original declared name.
 
-Toolset IDs and model-visible names are unique in the effective client surface. The Harness validates bounded JSON Schema objects with `type="object"`, while upstream `ExternalToolset` deliberately uses an unconstrained local validator and treats that schema as model-facing guidance. Descriptions, instructions, and metadata are bounded JSON-safe content. Final collision detection remains Pydantic-owned across the complete assembled surface, including native, Capability, MCP, Environment, external, discovered, and output tools. Client metadata is non-authoritative public data. It cannot contain a credential, invocation grant, policy claim, server-only correlation value, or reserved `HarnessToolMetadata`; external tools never masquerade as Harness-managed function tools.
+Toolset IDs and model-visible names are unique in the effective client surface. The Harness validates bounded JSON Schema objects with `type="object"`, while upstream `ExternalToolset` deliberately uses an unconstrained local validator and treats that schema as model-facing guidance. Descriptions, instructions, and metadata are bounded JSON-safe content. Final collision detection remains Pydantic-owned across the complete assembled surface, including native, Capability, MCP, Environment, external, discovered, and output tools. Client metadata is non-authoritative public data. It cannot contain credentials, approval or policy claims, server-only correlation values, or reserved `HarnessToolMetadata`; external tools never masquerade as Harness-managed function tools.
 
 For each run, `RunBindings.client_toolsets` has deterministic whole-list semantics:
 
@@ -433,7 +393,7 @@ For each run, `RunBindings.client_toolsets` has deterministic whole-list semanti
 
 The run attachment is trusted Host input for one run, but its descriptions, schemas, instructions, and metadata remain untrusted model content. It carries no Python handler, client credential, connection, callback, or side-effect authority. The effective surface is fixed before the first model request and cannot change through enqueue or Environment mount-set mutations. A child receives no client surface from its parent unless the child definition independently enables the Capability and the Host supplies the child's fresh typed run attachment.
 
-Every built Harness Agent includes native Pydantic `DeferredToolRequests` beside its fixed business output in the construction-time Pydantic output contract; runs do not widen or override it. Pydantic marks blocking client definitions `kind="external"` and places selected calls in `DeferredToolRequests.calls` without invoking a function body. The Harness does not recreate `CallDeferred`, an external-tool dispatcher, a prompt language, or a client callback protocol. The invocation-policy strict profile applies to function tools; it neither converts an external tool into a managed function tool nor authorizes its external side effect.
+Every built Harness Agent includes native Pydantic `DeferredToolRequests` beside its fixed business output in the construction-time Pydantic output contract; runs do not widen or override it. Pydantic marks blocking client definitions `kind="external"` and places selected calls in `DeferredToolRequests.calls` without invoking a function body. The Harness does not recreate `CallDeferred`, an external-tool dispatcher, a prompt language, or a client callback protocol.
 
 For an invocation with deferred support, the resulting `HarnessRunResult` is suspended with `suspend_reason="deferred"`, complete `DeferredToolRequests`, and `HarnessState`. Ordinary tool-call and deferred events are observations only. The terminal result and any Host-accepted durable record determine whether external execution may proceed. Supported child invocations use the same native boundary. Child execution modes and Host feedback ownership follow [Delegation and Subagents](11-delegation-and-subagents.md#host-owned-deferred-support). Runtime `CallDeferred` from a function retains its stable tool identity in request metadata, whether raised during argument validation, post-validation hooks, or execution, including after inline approval. Capture uses the actual target definition before validation; approval waits remain a separate category. Resume requires that same function identity rather than treating it as a declaratively external tool.
 
@@ -449,85 +409,19 @@ a13n Service durability, delivery, and the answers that resume the exact waiting
 
 ## Invocation Context
 
-```python
-class ToolInvocationContext(BaseModel):
-    invocation_id: str
-    tool_call_id: str
-    run_id: str
-    instance: AgentInstanceContext
-    tool_id: str
-    toolset_id: str | None
-    tool_name: str
-    normalized_arguments: Mapping[str, JsonValue]
-    arguments_digest: str
-    resources: tuple[CanonicalResource, ...]
-    idempotency_key: str | None
-    deadline: datetime | None
-```
-
-`tool_call_id` follows Pydantic AI messages. `invocation_id` identifies one provider dispatch and receipt. `tool_id` comes from validated Harness metadata; `toolset_id` and `tool_name` retain the assembled Pydantic location and visible name for diagnostics. Agent Identity comes from `instance`; model arguments cannot replace any of these values. The context is derived inside the authorization Capability and is not accepted as model input.
+During managed dispatch, `current_invocation_scope().invocation` exposes the native `tool_call_id` and assembled `tool_name` to in-process adapters. The binding follows the active call through ToolSearch, CodeAct, and retained dispatch. Nested calls temporarily replace the outer binding and restore it when they finish; outside managed dispatch the lookup raises. This identity provides correlation only.
 
 ## Execution Pipeline
 
-```mermaid
-sequenceDiagram
-    participant PAI as Pydantic AI Tool Manager
-    participant Wrapper as Harness WrapperToolset
-    participant Policy as Selected or default policy
-    participant Broker as Credential Broker
-    participant Provider
-
-    PAI->>Wrapper: structurally validated tool call
-    Wrapper->>Wrapper: stable identity and permission/review gate
-    Note over PAI,Wrapper: Deny or suspend before custom validation and resource resolution
-    Wrapper->>Wrapper: tool-owned argument validation
-    alt Harness metadata absent
-        Wrapper->>Provider: native Pydantic tool dispatch
-        Provider-->>Wrapper: native result or failure
-        Wrapper->>Wrapper: apply default text/JSON result policy
-        Wrapper-->>PAI: bounded native Pydantic outcome
-    else Harness metadata present
-        Wrapper->>Wrapper: apply bounds and invoke optional resource resolver
-        Wrapper->>Policy: tool identity, instance, effects, resources, argument digest
-        Policy-->>Wrapper: deny, allow, or approval required
-        alt Approval required
-            Wrapper-->>PAI: ApprovalRequired
-        else Allowed
-            Wrapper->>Broker: request audience-bound credential handle
-            Broker-->>Wrapper: handle or no credential required
-            Wrapper->>Provider: dispatch with deadline and cancellation
-            Provider-->>Wrapper: result and optional receipt
-            Wrapper->>Wrapper: validate, redact, and bound result
-            Wrapper-->>PAI: tool return or typed failure
-        end
-    end
-```
-
-Pydantic structural validation precedes every dispatch. Every locally executable function or unapproved tool return crosses the same outer result boundary. Managed metadata selects authorization, dispatch retry, events, strict JSON validation, and a per-tool `ToolOutputPolicy`; metadata-absent tools receive the finite code-owned default truncation policy for native JSON values and textual/JSON fields of `ToolReturn`, while arbitrary non-JSON return objects remain native. For a managed tool, the wrapper creates a bounded Pydantic JSON projection of the type-converted arguments for policy, digest, events, and state; a value that cannot be projected fails before authorization. Harness declaration-level bounds and the optional resource resolver then precede policy and provider work. The resolver sees the typed arguments, while `ToolInvocationContext.normalized_arguments` contains only their safe JSON projection. Resolver failure stops before authorization or dispatch. Providers remain responsible for canonicalization that depends on remote state; a central policy that requires such a canonical value uses an explicit provider resolution operation before its final decision. An unmanaged tool receives no implied Harness authorization, credential broker, idempotency, semantic retry, or invocation event; the shared permission/review gate and mandatory default text/JSON result boundary still apply.
-
-When no fresh `InvocationPolicyCapability` is supplied, managed invocations use a Harness-owned allow decision with no dispatch retries. This default makes first-party managed tools usable out of the box; it does not supply credentials, approvals, grants, or Provider authority. A fresh explicit policy can only narrow or condition dispatch through deny, approval, credential, grant, strict-surface, or retry decisions. Provider and Environment enforcement still run for every dispatched operation.
-
-Current arguments, policy, and resources are evaluated again on resume. Credentials resolve only after validation, authorization, and approval, immediately before dispatch. Live deny and cancellation are checked at that boundary.
+1. Resolve the tool on the current prepared surface and validate its arguments with Pydantic AI. Run the shared permission, optional review, and approval checks on the effective arguments.
+2. For managed tools, verify that typed arguments project to finite JSON and fit in 64 KiB of serialized UTF-8. Pass typed values to the function.
+3. Read the tool's retention declaration during validation. Before runtime admission, Shell uses the current mount's effective actions to choose the foreground wait policy. At execution, Shell resolves the current mount and uses its effective actions to choose foreground or process-backed dispatch. The Environment rechecks the selected mount and authorizes the operation before a side effect.
+4. Dispatch through the owning Toolset. Toolset-owned prechecks run before their effects: file batches check the route and file readiness of all `mkdir`, `move`, `copy`, and `delete` endpoints; document conversion verifies that the source and output parent resolve to the same mount incarnation before invoking the converter. File operations retain their own verification and permissions at execution.
+5. Apply the output policy and settle the native result. The bounded `invocation` events describe managed preparation, dispatch, result rejection or completion, or an unknown outcome.
 
 Supplemental `ToolReturn.content` is model context, never authored input. At native settlement, Harness lowers the original execution value followed by supplemental native values into one multimodal `ToolReturnPart.content`. Only native `CachePoint` request-control markers may remain in the supplemental field so adapters retain their cache semantics; markers are model-only control, never authored input or tool data. `ToolReturnPart.metadata['a13n.tool-content']` explicitly records `result_index` and ordered supplemental item annotations. Readable result projections use that execution-value boundary, never an unmarked first-array-item guess; media payloads are not serialized into presentation events. Supplemental text application references remain annotations, and media `vendor_metadata` remains provider options only.
 
 The same settlement applies to ordinary tools, results replaced by Capability after-execution hooks, accepted `DeferredToolResume`, native inline deferred results, and the outer CodeAct runner. Nested CodeAct calls retain the original scalar, dictionary, or list execution value for Python evaluation; their supplements accumulate only for the outer native settlement. Genuine steering remains independent native user input. Renderers do not infer provenance from role, neighboring results, equal text, or media bytes. Previously unmarked imported history is not guessed or rewritten; callers supplying application media metadata migrate to the Harness-owned annotation boundary.
-
-## Authorization and Grants
-
-In-process tools are trusted code. The wrapper governs metadata-aware calls made through the assembled tool surface but cannot prevent installed code, including an unmanaged native tool, from using Python libraries, local files, or captured clients directly.
-
-Out-of-process operations can receive an opaque reference to a host-issued invocation grant:
-
-```python
-class InvocationGrantRef(BaseModel):
-    grant_id: str
-    audience: str
-    claims_digest: str
-    expires_at: datetime
-```
-
-The host security adapter defines claims, signing, authenticated transport, and verification. The harness binds the request to the current instance, canonical action/resource inputs, argument digest, approval reference, and constraints before asking for the grant. Provider transport credentials, invocation grants, and business credentials remain distinct.
 
 ## Approval and Deferred Calls
 
@@ -545,9 +439,9 @@ This is a breaking pending-request format change. Older native request arrays la
 
 Deferred-resume validation correlates pending calls with the latest response and its trailing results, not completed calls from earlier responses. Tool-call IDs need not be unique across the whole Thread. The pending batch must match the current prepared tool surface before integration; after consumption, later model steps may prepare a different surface without being constrained by the old envelope.
 
-Pending requests must match their corresponding calls in the latest legal message history, including call IDs, tool names, and arguments. Host edits must keep those structures consistent. Native argument overrides pass through current schema validation, optional resource resolution, policy, and credential resolution again. Current tool existence, category, and `target_identity` must match. This identity is the current stable tool identity, not a historical authorization attestation or a guarantee that external resources are unchanged.
+Pending requests must match their corresponding calls in the latest legal message history, including call IDs, tool names, and arguments. Host edits must keep those structures consistent. Native argument overrides pass through current schema validation, permissions, and review again. Current tool existence, category, and `target_identity` must match. This identity is the current stable tool identity, not a historical authorization attestation or a guarantee that external resources are unchanged.
 
-Approval does not reserve a credential or override a current deny. Environment resources are current observations, not reserved execution targets. Standard Environment dispatch selects its current route after invocation waits; exact-target Host policy must be enforced on the execution path rather than inferred from canonical metadata. Execution-local scopes and handles retain their own identity independently of approval. Current definition, argument, resource, or Environment constraints can still prevent execution. An approved function tool later executes under fresh server authority; an external client tool never becomes server-executable merely because another deferred entry was approved.
+Approval applies to the correlated call under current permissions. Providers and Toolsets still check current execution constraints. Environment operations select their route after review and validation, and execution scopes and handles preserve the identity of the selected target. An approved function tool runs under fresh server authority; external approval never turns a client tool into a server-executable function.
 
 ### Structured User Questions
 
@@ -565,25 +459,17 @@ Pydantic AI deferred Capability loading and tool-search primitives are the defau
 
 A fixed-catalog proxy Capability remains available for deployments that expose a stable search/execute pair, cache remote definitions, or hide provider tools from direct model invocation. It preserves the underlying tool identity and any Harness metadata; discovery or proxy ownership never upgrades an unmanaged tool into a managed one or bypasses authorization for a managed tool.
 
-Programmatic dispatch uses Pydantic AI `RunContext.tool_manager`. It crosses the same prepared definition, validation, Capability hooks, managed-or-native dispatch choice, owning Toolset, event, and successful-call accounting path as model-selected calls. A proxy-only grant is scoped to its owning wrapper and target managed tool and is not a general host-call bypass.
+Programmatic dispatch uses Pydantic AI `RunContext.tool_manager`. It crosses the same prepared definition, validation, Capability hooks, managed-or-native dispatch choice, owning Toolset, event, and successful-call accounting path as model-selected calls.
 
 The optional restricted Python orchestration surface is owned by [Restricted CodeAct Orchestration](18-codeact.md). CodeAct adds typed deny-by-default eligibility, run-local Monty sessions, bounded nested dispatch, and inline/file runner semantics without creating another tool router or widening the authority defined here.
 
-## Credentials
-
-The broker returns an opaque, audience-bound lease or injection handle. Credential material is absent from prompts, model arguments, results, `HarnessState`, events, traces, and normal logs. Redirects do not forward it to another audience, and failure does not fall back to ambient host credentials.
-
-Environment-variable projection is an explicit compatibility mode for a specific dispatch adapter, not a default tool behavior.
-
 ## Dispatch, Retry, and Results
 
-Local tools execute through the Pydantic AI toolset interface. Remote adapters receive validated input, the optional grant reference, a credential handle, cancellation, and deadline.
+Local tools execute through the Pydantic AI Toolset interface. The managed boundary dispatches once. A `TimeoutError` during dispatch yields a bounded failure that calls for reconciliation; cancellation propagates. Both emit a process-local `unknown_outcome` observation, best-effort during cancellation. Provider receipts and Host execution state supply durable reconciliation evidence. [Restored Pending Tool Calls](10-snapshot-and-resume.md#restored-pending-tool-calls) defines the independent, opt-in recovery path.
 
-Read and mutation retry behavior comes from declared provider semantics. A mutation repeats only when the provider supports the same idempotency key and semantic request. Timeout, cancellation, or transport loss after dispatch is unknown without provider evidence and is reconciled rather than assumed failed. A non-cancelled run receives a bounded safe `unknown_outcome` tool failure plus an `invocation` observation. When external task cancellation must propagate, the wrapper emits the same bounded observation before re-raising when the dispatch boundary is known, but that event remains best-effort process-local telemetry rather than a durable receipt. Provider receipts or a Host-owned dispatch/idempotency ledger are the durable reconciliation authority; cancellation and event loss never cause `HarnessState` to fabricate one.
+Concurrency follows native sequential declarations, Host execution settings, and Toolset and Provider limits.
 
-Parallel model tool calls do not imply safe parallel effects. Effect metadata, semantic resources, and provider limits determine concurrency.
-
-Managed-tool results pass through declared output validation, text/JSON redaction, final size policy, optional controlled spill, and event emission. Metadata-absent function results receive the same textual/JSON redaction and finite default final policy with `overflow="truncate"`, but no managed identity, authorization, credential, retry, invocation event, or spill file is fabricated. Truncation and managed spill failure remain explicit. Effective limits are the minimum of implementation hard ceilings, Host runtime ceilings, provider-advertised limits, and the selected per-tool or code-owned default policy; no layer can widen an upstream ceiling. Provider-native tools do not execute through this local function-tool boundary; their provider request and result integration remain upstream behavior.
+Managed-tool results pass through declared output validation, text/JSON redaction, final size policy, optional controlled spill, and event emission. Metadata-absent function results receive the same textual/JSON redaction and finite default final policy with `overflow="truncate"`, and use the same permission gate. Truncation and managed spill failure remain explicit. Effective limits are the minimum of implementation hard ceilings, Host runtime ceilings, provider-advertised limits, and the selected per-tool or code-owned default policy; no layer can widen an upstream ceiling. Provider-native tools do not execute through this local function-tool boundary; their provider request and result integration remain upstream behavior.
 
 First-party Toolsets own normal model-facing progressive disclosure because only the semantic owner knows whether to page complete entries, preserve whole lines, retain a continuous process-output prefix, keep log head and tail, or direct the model to a narrower follow-up operation. A shared public Toolset helper supplies strict serialized JSON character measurement, redacted best-effort run-private file writing, exact field/collection fitting, consistent guidance, and a typed disclosure value. Its ordinary semantic target is 12,000 serialized JSON characters; UTF-8 byte ceilings remain separate transport, provider, and spill constraints.
 
@@ -636,25 +522,24 @@ Shell failures report `outcome_known=true` only when the Environment has evidenc
 
 For a returned first-party system failure, the execution boundary marks native return metadata with `a13n.system-failure=true`. The Stream Protocol carries this signal in tool-result event metadata, so debug display can show failure even when a native callback returned normally. An application payload with identical JSON does not confer this signal. Review evidence likewise requires an owner-reported failure.
 
-Stable harness categories cover invalid input, unavailable tool, denied, approval required, invalid external-tool declaration or result correlation, credential unavailable, provider failure, timeout, cancellation, unknown outcome, invalid result, duplicate managed identity, and internal wrapper failure. Duplicate `tool_id` values, invalid Harness metadata, invalid client declarations, and assembled name collisions fail at their owning static or per-run Toolset preparation boundary before model exposure. Provider-specific codes and protected causes remain safe extensions rather than expanding the core taxonomy.
+Stable harness categories cover invalid input, unavailable tool, denied, approval required, invalid external-tool declaration or result correlation, provider failure, timeout, cancellation, unknown outcome, invalid result, duplicate managed identity, and internal wrapper failure. Duplicate `tool_id` values, invalid Harness metadata, invalid client declarations, and assembled name collisions fail at their owning static or per-run Toolset preparation boundary before model exposure. Provider-specific codes and protected causes remain safe extensions rather than expanding the core taxonomy.
 
 ## Trade-offs
 
 - Reusing Pydantic AI tools avoids a second execution framework, while Harness metadata and its optional authoring helper remain additive.
-- Metadata-aware wrapping makes policy consistent for managed tools without pretending to sandbox or govern arbitrary trusted plugin code.
-- Opaque grant and credential references keep transport security outside model-controlled data.
-- Deferred approval and client-side execution create another run boundary instead of retaining live tasks and credentials.
+- The shared permission and result boundaries govern tool calls; trusted plugins retain their process authority.
+- Deferred approval and client-side execution use a new Run with fresh bindings.
 - Reusing `ExternalToolset` avoids the former custom client Toolset and result-correlation state machine, while durable Hosts still own authenticated delivery and feedback.
 
 ## Invariants
 
 01. Every model-selected function-tool call resolves to one Pydantic AI `ToolDefinition`; Harness metadata is optional and never inferred.
-02. Every valid Capability graph sorts the tool execution boundary outside all other wrappers; every locally executable function-tool call therefore crosses that dispatcher, which always applies the text/JSON result boundary and applies authorization, managed retry, and invocation events only when valid Harness metadata is present.
+02. The outer dispatcher applies the shared permission and result boundaries to locally executable function tools; managed metadata adds finite argument validation, invocation identity, and a per-tool output policy.
 03. Managed `tool_id` values are unique within one assembled run and are checked again whenever dynamic or deferred Toolsets prepare definitions.
-04. A host that requires all model-visible function tools to be managed rejects each unannotated definition at the authoritative per-run or per-step Toolset preparation boundary before model exposure; eager checks of direct static `Tool` inputs are only an optimization.
+04. Raw metadata is validated before model exposure. Candidate uniqueness and final kind and provenance checks still run for reused metadata.
 05. Approval for a managed tool binds effective input and never overrides live deny policy.
-06. Managed credentials are audience-bound and never fall back to ambient authority.
-07. Managed remote retry follows provider idempotency or reconciliation evidence.
+06. File batch routing and readiness checks complete before the first mutation, and document conversion checks output-parent mount identity and generation before the converter runs.
+07. Managed dispatch never replays an uncertain outcome. Recovery uses its separate retry-safe declaration.
 08. Trusted plugin code, unmanaged tool dispatch, and direct Python I/O are not represented as wrapper-enforced isolation.
 09. Every client-side tool is an upstream external tool: no handler runs in the Harness process, its declared name is preserved for client execution even when proxy grouping changes its registered name, and external calls never share approval semantics.
 10. A run-specific client-tool replacement is accepted only when the materialized Client Tools Capability permits it; the effective whole surface is fixed for that run and remounted exactly for deferred resume.

@@ -28,7 +28,7 @@ from a13n_harness.environment.providers import FileScopeProvider
 from a13n_harness.errors import DefinitionError, RunError
 from a13n_harness.media_types import is_text_media_type, text_charset
 from a13n_harness.providers.web.contracts import _validate_headers
-from a13n_harness.tools.metadata import HarnessTool, HarnessToolMetadata, ToolEffect, ToolOutputPolicy
+from a13n_harness.tools.metadata import HarnessTool, HarnessToolMetadata, ToolOutputPolicy
 
 from ._instructions import InstructionFunctionToolset, section, tool_guidance
 from ._results import ToolFailure, environment_failure, tool_failure
@@ -190,7 +190,6 @@ class WebToolset:
                     self.search,
                     tool_id="web.search",
                     name="search",
-                    effects=frozenset({"read", "external_communication"}),
                     prepare=_prefer_native_web_search if self.configuration.search.has_native else None,
                 )
             )
@@ -200,7 +199,6 @@ class WebToolset:
                     self.scrape,
                     tool_id="web.scrape",
                     name="scrape",
-                    effects=frozenset({"read", "external_communication"}),
                     prepare=_prefer_native_web_fetch if self.configuration.scrape.has_native else None,
                 )
             )
@@ -210,7 +208,6 @@ class WebToolset:
                     self.fetch,
                     tool_id="web.fetch",
                     name="fetch",
-                    effects=frozenset({"read", "external_communication"}),
                 )
             )
         if self.configuration.download.enabled:
@@ -219,7 +216,6 @@ class WebToolset:
                     self.download,
                     tool_id="web.download",
                     name="download",
-                    effects=frozenset({"read", "write", "external_communication"}),
                 )
             )
         return _WebFunctionToolset(tools, native_tools)
@@ -230,23 +226,18 @@ class WebToolset:
         *,
         tool_id: str,
         name: str,
-        effects: frozenset[ToolEffect],
         prepare: Callable[[RunContext[AgentContext], ToolDefinition], ToolDefinition] | None = None,
     ) -> HarnessTool:
         return HarnessTool(
             function,
             harness_metadata=HarnessToolMetadata(
                 tool_id=tool_id,
-                effects=effects,
-                credential_audiences=(),
-                idempotency="read_only" if "write" not in effects else "none",
                 output_policy=ToolOutputPolicy(
                     max_inline_bytes=256 * 1024,
                     max_output_bytes=4 * 1024 * 1024,
                     overflow="truncate" if name != "fetch" else "fail",
                     redact=True,
                 ),
-                resource_resolver=(self._file_access.resource_resolver("save_dir") if name == "download" else None),
             ),
             name=name,
             prepare=prepare,

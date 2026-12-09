@@ -26,8 +26,6 @@ from a13n_harness.tools import (
     ClientToolsSpec,
     HarnessTool,
     HarnessToolMetadata,
-    InvocationPolicyCapability,
-    InvocationPolicyDecision,
     ToolOutputPolicy,
 )
 from pydantic import ValidationError
@@ -428,11 +426,6 @@ async def test_mixed_external_and_approval_batch_resumes_through_native_categori
         else:
             yield "done"
 
-    class Allow:
-        async def __call__(self, invocation, metadata, *, context):
-            del invocation, metadata, context
-            return InvocationPolicyDecision.allow()
-
     spec = ClientToolsSpec(default_toolsets=(_toolset("client_action"),))
     executable = HarnessBuilder().build(
         AgentSpec(),
@@ -446,9 +439,6 @@ async def test_mixed_external_and_approval_batch_resumes_through_native_categori
                         managed_change,
                         harness_metadata=HarnessToolMetadata(
                             tool_id="managed.change",
-                            effects=frozenset({"write"}),
-                            credential_audiences=(),
-                            idempotency="provider_key",
                             output_policy=ToolOutputPolicy(max_inline_bytes=1024, max_output_bytes=4096),
                         ),
                         requires_approval=True,
@@ -465,7 +455,7 @@ async def test_mixed_external_and_approval_batch_resumes_through_native_categori
 
     requests = first.deferred
     second = await executable.run(
-        bindings=RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=Allow()),)),
+        bindings=RunBindings.embedded(),
         previous_state=first.state,
         deferred_resume=DeferredToolResume(
             requests,

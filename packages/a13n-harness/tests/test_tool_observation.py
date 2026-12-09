@@ -244,41 +244,37 @@ async def test_tool_metadata_failures_are_failsoft(monkeypatch: pytest.MonkeyPat
     assert "environment_denied" in result.output_or_raise()
 
 
-async def test_preparation_failure_is_reported_without_dispatch() -> None:
-    from a13n_harness.tools import HarnessTool, HarnessToolMetadata, ToolOutputPolicy
-
+async def test_batch_precheck_failure_is_reported_before_mutation(tmp_path: Path) -> None:
     provider, exporter = _provider()
 
-    def action() -> str:
-        pytest.fail("preparation failure must not dispatch the tool")
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+        for message in messages:
+            for part in message.parts:
+                if isinstance(part, ToolReturnPart):
+                    assert part.content["error"]["code"] == "environment_selection_invalid"
+                    assert part.content["error"]["source"] == "system"
+                    yield "recovered"
+                    return
+        yield {
+            0: DeltaToolCall(
+                name="mkdir",
+                json_args=json.dumps({"paths": ["/workspace/untouched", "/unmounted/path"]}),
+                tool_call_id="mkdir-1",
+            )
+        }
 
-    async def resources(arguments: Any, *, context: Any) -> Any:
-        raise EnvironmentError(
-            "private resolution error",
-            code="environment_selection_invalid",
-            details={"reason": "mount_selection_unavailable"},
-        )
-
-    tool = HarnessTool(
-        action,
-        harness_metadata=HarnessToolMetadata(
-            tool_id="test.preparation",
-            effects=frozenset({"read"}),
-            credential_audiences=(),
-            idempotency="read_only",
-            resource_resolver=resources,
-            output_policy=ToolOutputPolicy(max_inline_bytes=1024, max_output_bytes=4096),
-        ),
-    )
     executable = HarnessBuilder(instrumentation=HarnessInstrumentation(tracer_provider=provider)).build(
-        AgentSpec(), output_type=str, model=TestModel(), capabilities=[Capability(tools=[tool])]
+        AgentSpec(),
+        output_type=str,
+        model=FunctionModel(stream_function=model),
+        capabilities=[DynamicEnvironmentCapability(DynamicEnvironmentConfiguration())],
     )
-    result = await executable.run("inspect")
-    assert result.status == "completed"
-    assert "environment_selection_invalid" in result.output_or_raise()
-    span = next(span for span in exporter.get_finished_spans() if span.attributes.get("gen_ai.tool.name") == "action")
+    result = await executable.run("inspect", bindings=RunBindings.embedded(environment=_environment(tmp_path)))
+    assert result.output_or_raise() == "recovered"
+    assert not (tmp_path / "untouched").exists()
+    span = next(span for span in exporter.get_finished_spans() if span.attributes.get("gen_ai.tool.name") == "mkdir")
     assert span.attributes["a13n.tool.failure.stage"] == "preparation"
-    assert span.attributes["a13n.tool.failure.reason"] == "mount_selection_unavailable"
+    assert span.attributes["a13n.tool.failure.reason"] == "path_outside_mounts"
     assert span.status.status_code is StatusCode.ERROR
 
 

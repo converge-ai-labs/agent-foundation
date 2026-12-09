@@ -19,7 +19,6 @@ from a13n_harness.providers.memory import MemoryAccess
 from a13n_harness.tools.metadata import (
     HarnessTool,
     HarnessToolMetadata,
-    ToolEffect,
     ToolOutputPolicy,
     recovery_retryable,
 )
@@ -37,7 +36,6 @@ class Mount(Protocol):
 @dataclass(frozen=True, slots=True)
 class MemoryTool:
     access: MemoryAccess
-    effects: frozenset[ToolEffect]
     max_output_bytes: int
     description: str
 
@@ -86,9 +84,6 @@ def _tool(function: Callable[..., Any], kind: str, key: str, spec: MemoryTool, n
         prepare=prepare,
         harness_metadata=HarnessToolMetadata(
             tool_id=f"memory.{kind}.{key}",
-            effects=spec.effects,
-            credential_audiences=(),
-            idempotency="read_only" if spec.access == "read" else "none",
             output_policy=ToolOutputPolicy(
                 max_inline_bytes=spec.max_output_bytes,
                 max_output_bytes=spec.max_output_bytes,

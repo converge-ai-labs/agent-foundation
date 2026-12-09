@@ -427,18 +427,14 @@ async def test_element_and_tab_refs_never_alias_later_targets():
         await call("browser_tabs", action="close", tab="t1")
 
 
-async def test_browser_tool_effects_cover_network_and_host_upload_reads():
+async def test_browser_tools_have_stable_managed_ids():
     from a13n_harness.tools.metadata import HARNESS_TOOL_METADATA_KEY
 
     tools = BrowserUseCapability(AsyncMock(spec=BrowserBackend)).get_toolset().tools
     assert len(tools) == 11
-    for name in ("navigate", "act", "files", "tabs", "dialog", "js", "cdp"):
-        metadata = tools[f"browser_{name}"].metadata[HARNESS_TOOL_METADATA_KEY]
-        assert {"execute", "external_communication"} <= metadata.effects
-        assert metadata.idempotency == "none"
-    assert "read" in tools["browser_files"].metadata[HARNESS_TOOL_METADATA_KEY].effects
-    for name in ("observe", "read", "wait", "screenshot"):
-        assert tools[f"browser_{name}"].metadata[HARNESS_TOOL_METADATA_KEY].effects == {"read"}
+    for name, tool in tools.items():
+        metadata = tool.metadata[HARNESS_TOOL_METADATA_KEY]
+        assert metadata.tool_id == f"browser.{name.removeprefix('browser_')}"
 
 
 async def test_host_can_return_takeover_guidance_without_waiting_or_replaying():

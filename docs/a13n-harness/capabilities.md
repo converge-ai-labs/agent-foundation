@@ -58,12 +58,12 @@ asyncio.run(main())
 
 ## Composition sources
 
-| Source                 | How to attach                                                      |
-| ---------------------- | ------------------------------------------------------------------ |
-| Python application     | `HarnessBuilder.build(..., capabilities=...)`                      |
-| Portable `AgentSpec`   | `AgentSpec.capabilities` (serialized built-in Capability specs)    |
-| Enabled Harness plugin | Return instances from `plugin.get_capabilities()`                  |
-| Per-Run policy / MCP   | `RunBindings.capabilities` (invocation policy and MCP composition) |
+| Source                 | How to attach                                                   |
+| ---------------------- | --------------------------------------------------------------- |
+| Python application     | `HarnessBuilder.build(..., capabilities=...)`                   |
+| Portable `AgentSpec`   | `AgentSpec.capabilities` (serialized built-in Capability specs) |
+| Enabled Harness plugin | Return instances from `plugin.get_capabilities()`               |
+| Per-Run MCP            | `RunBindings.capabilities` (MCP composition)                    |
 
 Pass feature clients (such as `web`, `document_converter`, `skill_selection`, `task_state`) on their dedicated typed `RunBindings` fields.
 

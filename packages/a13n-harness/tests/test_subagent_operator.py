@@ -4,7 +4,6 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from dataclasses import replace
-from typing import Any
 
 import pytest
 from a13n_harness import (
@@ -43,8 +42,6 @@ from a13n_harness.environment.advanced import EmptyEnvironmentRuntime
 from a13n_harness.tool_execution import ToolExecutionRuntime
 from a13n_harness.tools import (
     HARNESS_TOOL_METADATA_KEY,
-    InvocationPolicyCapability,
-    InvocationPolicyDecision,
 )
 from a13n_harness.tools.metadata import normalize_harness_tool_metadata
 from pydantic_ai import RunContext, Tool
@@ -55,11 +52,6 @@ from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls
 from pydantic_ai.usage import UsageLimits
 
 pytestmark = pytest.mark.anyio
-
-
-async def _allow(*args: Any, **kwargs: Any) -> InvocationPolicyDecision:
-    del args, kwargs
-    return InvocationPolicyDecision.allow()
 
 
 class RecordingSubagentOperator(SubagentOperator):
@@ -228,7 +220,6 @@ def _bindings() -> RunBindings:
             host_refs={"session_id": "session-parent"},
         ),
         environment=EmptyEnvironmentRuntime(),
-        capabilities=(InvocationPolicyCapability(evaluator=_allow),),
         metadata={"request": "request-1"},
     )
 

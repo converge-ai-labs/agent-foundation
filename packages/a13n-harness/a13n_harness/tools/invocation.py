@@ -4,17 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-import hashlib
 from collections.abc import AsyncIterable, Awaitable, Callable, Generator, Mapping
 from contextlib import AsyncExitStack, contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import Any, Self, cast
+from typing import Any, Self
 from uuid import uuid4
 
-from a13n_logging import exception_details, get_logger
+from a13n_logging import get_logger
 from pydantic import JsonValue, TypeAdapter, ValidationError
 from pydantic_ai import CallToolsNode, RunContext, ToolReturn
 from pydantic_ai.capabilities import (
@@ -44,11 +42,10 @@ from a13n_harness._json import (
 from a13n_harness._mcp_types import is_mcp_toolset
 from a13n_harness._retained_scope import RetainedScope
 from a13n_harness._review_context import ReviewEvidence, append_review_evidence, record_approval_denials
-from a13n_harness._tool_execution import tool_handoff_mode
+from a13n_harness._tool_execution import declared_tool_handoff, resolve_tool_handoff
 from a13n_harness.context import AgentContext
 from a13n_harness.environment._session_notifications import envd_session_notifications
-from a13n_harness.environment.models import EnvironmentError
-from a13n_harness.errors import DefinitionError, EnvironmentActivationError
+from a13n_harness.errors import DefinitionError
 from a13n_harness.events import HarnessExtensionEvent
 from a13n_harness.guidance import TOOL_GUIDANCE_KEY, hinted_retry_text
 from a13n_harness.tool_execution import _OWNED_TOOL_EXECUTION
@@ -69,29 +66,17 @@ from a13n_harness.tools.approval import (
 from a13n_harness.tools.diagnostics import (
     INVALID_ARGUMENT,
     ReportedToolFailure,
-    ToolError,
-    reported_failure,
     system_failure,
 )
 from a13n_harness.tools.identity import identify_tool, tool_identity
 from a13n_harness.tools.metadata import (
     HARNESS_TOOL_METADATA_KEY,
     RECOVERY_RETRY_SAFE_METADATA_KEY,
-    CanonicalResource,
     HarnessToolMetadata,
     ToolOutputPolicy,
     normalize_harness_tool_metadata,
 )
 from a13n_harness.tools.permission_gate import check_permission, gate_tool, permission_mode, tool_annotation_risk
-from a13n_harness.tools.policy import (
-    INVOCATION_POLICY_CAPABILITY_ID,
-    CredentialLease,
-    InvocationGrantRef,
-    InvocationPolicyCapability,
-    InvocationPolicyDecision,
-    InvocationScope,
-    ToolInvocationContext,
-)
 
 TOOL_EXECUTION_BOUNDARY_CAPABILITY_ID = "a13n.tool-execution-boundary"
 logger = get_logger(__name__)
@@ -115,44 +100,18 @@ _TOOL_EXECUTION_DISABLED: contextvars.ContextVar[bool] = contextvars.ContextVar(
 
 
 @dataclass(frozen=True, slots=True)
-class _PreparedInvocation:
-    context: ToolInvocationContext
-    typed_arguments: dict[str, Any]
+class ToolInvocationContext:
+    tool_call_id: str
+    tool_name: str
 
 
-async def _allow_managed_invocation(
-    invocation: ToolInvocationContext,
-    metadata: HarnessToolMetadata,
-    *,
-    context: AgentContext,
-) -> InvocationPolicyDecision:
-    del invocation, metadata, context
-    return InvocationPolicyDecision.allow()
-
-
-_DEFAULT_INVOCATION_POLICY = InvocationPolicyCapability(
-    evaluator=_allow_managed_invocation,
-    max_dispatch_retries=0,
-)
-
-
-class ManagedToolProviderError(Exception):
-    """Typed provider failure carrying only retry and outcome evidence."""
-
-    def __init__(
-        self,
-        message: str = "Managed tool provider failed.",
-        *,
-        retryable: bool = False,
-        outcome_known: bool = True,
-    ) -> None:
-        super().__init__(message)
-        self.retryable = retryable
-        self.outcome_known = outcome_known
+@dataclass(frozen=True, slots=True)
+class InvocationScope:
+    invocation: ToolInvocationContext
 
 
 def current_invocation_scope() -> InvocationScope:
-    """Return task-local managed authority for a first-party dispatch adapter."""
+    """Return task-local invocation identity for a first-party dispatch adapter."""
     scope = _INVOCATION_SCOPE.get()
     if scope is None:
         raise RuntimeError("No managed tool invocation is active in this task")
@@ -449,7 +408,6 @@ class ToolExecutionBoundaryToolset(WrapperToolset[AgentContext]):
         _validate_final_toolset_wrapper_order(self.wrapped)
         _validate_client_run_attachment(ctx)
         tools = await self.wrapped.get_tools(ctx)
-        policy = _resolve_policy(ctx)
         managed_ids: dict[str, str] = {}
         normalized: dict[str, ToolsetTool[AgentContext]] = {}
 
@@ -480,12 +438,6 @@ class ToolExecutionBoundaryToolset(WrapperToolset[AgentContext]):
                 continue
 
             if not reserved_present:
-                if policy is not None and policy.strict_managed_tools:
-                    raise DefinitionError(
-                        "The current invocation policy requires every function tool to be managed.",
-                        code="unmanaged_tool_rejected",
-                        details={"tool_name": tool_def.name},
-                    )
                 normalized[name] = tool
                 continue
 
@@ -536,7 +488,7 @@ class ToolExecutionBoundaryToolset(WrapperToolset[AgentContext]):
             ctx.usage_limits.check_before_tool_call(projected)
         state.usage_pending += 1
         call_id = ctx.tool_call_id or name
-        mode = tool_handoff_mode(tool.tool_def, tool_args)
+        mode = declared_tool_handoff(tool.tool_def)
         unsupported = not _OWNED_TOOL_EXECUTION.get() and (
             mode in {None, "external"} or (mode in {"owned", "owned_auto"} and self._scope is None)
         )
@@ -576,7 +528,6 @@ class ToolExecutionBoundaryToolset(WrapperToolset[AgentContext]):
                         APPROVAL_PRESENTATION_KEY: approval_presentation(
                             tool_args,
                             tool_id=check.approval.tool_id,
-                            reason="policy" if _POLICY_APPROVAL_METADATA_KEY in (exc.metadata or {}) else None,
                             risk=tool_annotation_risk(tool.tool_def),
                         ),
                     },
@@ -609,134 +560,51 @@ class ToolExecutionBoundaryToolset(WrapperToolset[AgentContext]):
 
             return await self._execute_owned(unmanaged, ctx, tool, tool_args)
         managed = normalize_harness_tool_metadata(raw_metadata)
-        policy = _resolve_policy(ctx) or _DEFAULT_INVOCATION_POLICY
-
         try:
-            prepared = await _prepare_invocation(ctx, tool_def.name, tool_def.toolset_id, tool_args, managed)
-        except EnvironmentError as exc:
-            await _emit(ctx, managed, "preparation_failed")
-            # Known Environment failures are actionable even before dispatch.
-            # Project only public details, never raw provider exception text.
-            error = cast(ToolError, exc.safe_projection())
-            error["source"] = "system"
-            return await _apply_result_policy(
-                reported_failure(error, stage="preparation"),
-                managed.output_policy,
-                context=ctx.deps,
-                reject_non_json=True,
-            )
+            typed_arguments = _validate_managed_arguments(tool_args)
         except ToolFailed:
             await _emit(ctx, managed, "preparation_failed")
             raise
-        invocation = prepared.context
-        await _emit(ctx, managed, "prepared", invocation_id=invocation.invocation_id)
-        policy_decision = await _evaluate_policy(ctx, policy, invocation, managed)
-        if policy_decision.decision == "deny":
-            await _emit(ctx, managed, "denied", invocation_id=invocation.invocation_id)
-            raise system_failure("tool_denied", "Managed tool invocation was denied.")
-        requires_approval = policy_decision.decision == "approval_required" and not ctx.tool_call_approved
-        if requires_approval:
-            await _emit(ctx, managed, "approval_required", invocation_id=invocation.invocation_id)
-            metadata: dict[str, JsonValue] = {
-                **dict(policy_decision.approval_metadata),
-                _POLICY_APPROVAL_METADATA_KEY: {
-                    "decision": policy_decision.decision,
-                    "metadata": dict(policy_decision.approval_metadata),
-                },
-            }
-            raise ApprovalRequired(metadata=metadata)
-        await _emit(ctx, managed, "authorized", invocation_id=invocation.invocation_id)
+        invocation_id = str(uuid4())
+        await _emit(ctx, managed, "prepared", invocation_id=invocation_id)
         return await self._execute_owned(
-            lambda: self._call_managed(name, prepared, ctx, tool, managed, policy), ctx, tool, tool_args
+            lambda: self._call_managed(name, typed_arguments, ctx, tool, managed, invocation_id),
+            ctx,
+            tool,
+            typed_arguments,
         )
 
     async def _call_managed(
         self,
         name: str,
-        prepared: _PreparedInvocation,
+        tool_args: dict[str, Any],
         ctx: RunContext[AgentContext],
         tool: ToolsetTool[AgentContext],
         managed: HarnessToolMetadata,
-        policy: InvocationPolicyCapability,
+        invocation_id: str,
     ) -> Any:
-        invocation = prepared.context
-        leases: list[CredentialLease] = []
-        lease_stack = AsyncExitStack()
-        grant = None
+        scope = InvocationScope(
+            ToolInvocationContext(ctx.tool_call_id or f"programmatic:{invocation_id}", tool.tool_def.name)
+        )
+        token = _INVOCATION_SCOPE.set(scope)
         try:
-            if policy.credential_broker is not None:
-                for audience in managed.credential_audiences:
-                    try:
-                        lease = await policy.credential_broker.acquire(audience, invocation, context=ctx.deps)
-                    except (DefinitionError, ToolFailed):
-                        raise
-                    except Exception as exc:
-                        raise system_failure(
-                            "credential_unavailable", "A required managed tool credential is unavailable."
-                        ) from exc
-                    if not isinstance(lease, CredentialLease):
-                        raise DefinitionError(
-                            "Credential broker returned an invalid lease.",
-                            code="credential_lease_invalid",
-                        )
-                    lease_stack.push_async_callback(lease.close)
-                    if lease.audience != audience:
-                        raise DefinitionError(
-                            "Credential broker returned a lease for the wrong audience.",
-                            code="credential_lease_invalid",
-                        )
-                    leases.append(lease)
-            elif managed.credential_audiences:
-                raise system_failure("credential_unavailable", "A required managed tool credential is unavailable.")
-
-            if policy.grant_broker is not None:
-                try:
-                    grant = await policy.grant_broker.issue(invocation, managed, context=ctx.deps)
-                except (DefinitionError, ToolFailed):
-                    raise
-                except Exception as exc:
-                    raise system_failure(
-                        "grant_unavailable", "A managed tool invocation grant is unavailable."
-                    ) from exc
-                if grant is not None and not isinstance(grant, InvocationGrantRef):
-                    raise DefinitionError(
-                        "Invocation grant broker returned an invalid value.",
-                        code="invocation_grant_invalid",
-                    )
-                if grant is not None and grant.expires_at <= datetime.now(UTC):
-                    raise system_failure("grant_unavailable", "A managed tool invocation grant is unavailable.")
-
-            scope = InvocationScope(
-                invocation=invocation,
-                credentials={lease.audience: lease.value for lease in leases},
-                grant=grant,
-            )
-            token = _INVOCATION_SCOPE.set(scope)
-            try:
-                result = await self._dispatch(
-                    name,
-                    prepared.typed_arguments,
-                    ctx,
-                    tool,
-                    managed,
-                    invocation,
-                    policy,
-                )
-            finally:
-                _INVOCATION_SCOPE.reset(token)
-            try:
-                safe_result = await _apply_result_policy(
-                    result,
-                    managed.output_policy,
-                    context=ctx.deps,
-                )
-            except ToolFailed:
-                await _emit(ctx, managed, "result_rejected", invocation_id=invocation.invocation_id)
-                raise
-            await _emit(ctx, managed, "completed", invocation_id=invocation.invocation_id)
-            return safe_result
+            await _emit(ctx, managed, "dispatching", invocation_id=invocation_id)
+            result = await self._call_observed(name, tool_args, ctx, tool)
+        except asyncio.CancelledError:
+            await _emit_best_effort(ctx, managed, "unknown_outcome", invocation_id=invocation_id)
+            raise
+        except TimeoutError as exc:
+            await _emit(ctx, managed, "unknown_outcome", invocation_id=invocation_id)
+            raise ToolFailed("Managed tool outcome is unknown and requires reconciliation.") from exc
         finally:
-            await lease_stack.aclose()
+            _INVOCATION_SCOPE.reset(token)
+        try:
+            safe_result = await _apply_result_policy(result, managed.output_policy, context=ctx.deps)
+        except ToolFailed:
+            await _emit(ctx, managed, "result_rejected", invocation_id=invocation_id)
+            raise
+        await _emit(ctx, managed, "completed", invocation_id=invocation_id)
+        return safe_result
 
     async def _execute_owned(
         self,
@@ -747,7 +615,7 @@ class ToolExecutionBoundaryToolset(WrapperToolset[AgentContext]):
     ) -> Any:
         runtime = ctx.deps.tool_execution
         state = ctx.deps._tool_executions
-        mode = tool_handoff_mode(tool.tool_def, tool_args)
+        mode = declared_tool_handoff(tool.tool_def)
         if mode in {"control", "process"}:
             state.unblock_handoff(ctx.tool_call_id or tool.tool_def.name)
         # A tool's native sequential declaration orders its model-response batch.
@@ -766,9 +634,10 @@ class ToolExecutionBoundaryToolset(WrapperToolset[AgentContext]):
         if self._scope is None or mode not in {"owned", "owned_auto"}:
             run_inline = partial(runtime.inline, operation, thread_id=ctx.deps.thread_id, sequential=sequential)
             if callable(mode):
-                return await state.wait_or_inspect(run_inline, cast(Callable[[], Awaitable[Any]], mode))
+                return await state.wait_or_inspect(run_inline, mode)
             return await run_inline()
         assert ctx.tool_call_id is not None
+        mode = resolve_tool_handoff(tool.tool_def, tool_args)
         resources = AsyncExitStack()
         resources.push_async_callback(state.retain())
         try:
@@ -842,160 +711,17 @@ class ToolExecutionBoundaryToolset(WrapperToolset[AgentContext]):
         await append_review_evidence(ctx.deps, evidence.model_copy(update={"outcome": outcome}))
         return result
 
-    async def _dispatch(
-        self,
-        name: str,
-        tool_args: dict[str, Any],
-        ctx: RunContext[AgentContext],
-        tool: ToolsetTool[AgentContext],
-        metadata: HarnessToolMetadata,
-        invocation: ToolInvocationContext,
-        policy: InvocationPolicyCapability,
-    ) -> Any:
-        replay_safe = metadata.idempotency in {"read_only", "provider_key"}
-        attempts = 1 + (policy.max_dispatch_retries if replay_safe else 0)
-        for attempt in range(attempts):
-            try:
-                await _emit(
-                    ctx,
-                    metadata,
-                    "dispatching",
-                    invocation_id=invocation.invocation_id,
-                    attempt=attempt,
-                )
-                return await self._call_observed(name, deepcopy(tool_args), ctx, tool)
-            except asyncio.CancelledError:
-                await _emit_best_effort(
-                    ctx,
-                    metadata,
-                    "unknown_outcome",
-                    invocation_id=invocation.invocation_id,
-                )
-                raise
-            except TimeoutError as exc:
-                await _emit(ctx, metadata, "unknown_outcome", invocation_id=invocation.invocation_id)
-                raise ToolFailed("Managed tool outcome is unknown and requires reconciliation.") from exc
-            except ManagedToolProviderError as exc:
-                if not exc.outcome_known:
-                    await _emit(ctx, metadata, "unknown_outcome", invocation_id=invocation.invocation_id)
-                    raise ToolFailed("Managed tool outcome is unknown and requires reconciliation.") from exc
-                if exc.retryable and replay_safe and attempt + 1 < attempts:
-                    await _emit(
-                        ctx,
-                        metadata,
-                        "retrying",
-                        invocation_id=invocation.invocation_id,
-                        attempt=attempt + 1,
-                    )
-                    continue
-                await _emit(ctx, metadata, "provider_failed", invocation_id=invocation.invocation_id)
-                raise ToolFailed("Managed tool provider failed.") from exc
-        raise AssertionError("unreachable")
 
-
-_POLICY_APPROVAL_METADATA_KEY = "a13n.harness.invocation-policy"
-
-
-async def _evaluate_policy(
-    ctx: RunContext[AgentContext],
-    policy: InvocationPolicyCapability,
-    invocation: ToolInvocationContext,
-    metadata: HarnessToolMetadata,
-) -> InvocationPolicyDecision:
-    decision = await policy.evaluator(invocation, metadata, context=ctx.deps)
-    if not isinstance(decision, InvocationPolicyDecision):
-        raise DefinitionError("Invocation policy returned an invalid decision.", code="invocation_policy_invalid")
-    return decision
-
-
-def _resolve_policy(ctx: RunContext[AgentContext]) -> InvocationPolicyCapability | None:
-    value = ctx.capabilities.get(INVOCATION_POLICY_CAPABILITY_ID)
-    if value is None:
-        return None
-    if type(value) is not InvocationPolicyCapability:
-        raise DefinitionError(
-            "The invocation policy Capability changed protected type during run binding.",
-            code="capability_scope_invalid",
-        )
-    if INVOCATION_POLICY_CAPABILITY_ID not in ctx.deps._capability_provenance.run_ids:
-        raise DefinitionError(
-            "InvocationPolicyCapability must originate from RunBindings.",
-            code="capability_scope_invalid",
-        )
-    return value
-
-
-async def _prepare_invocation(
-    ctx: RunContext[AgentContext],
-    tool_name: str,
-    toolset_id: str | None,
-    tool_args: dict[str, Any],
-    metadata: HarnessToolMetadata,
-) -> _PreparedInvocation:
+def _validate_managed_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
     try:
-        typed_arguments = deepcopy(tool_args)
-        projected = project_json(typed_arguments)
-        normalized = _JSON_OBJECT_ADAPTER.validate_python(projected, strict=True)
-        encoded = dump_json_bytes(normalized, sort_keys=True)
-    except (TypeError, ValueError, ValidationError) as exc:
+        typed_arguments = deepcopy(arguments)
+        normalized = _JSON_OBJECT_ADAPTER.validate_python(project_json(typed_arguments), strict=True)
+        encoded = dump_json_bytes(normalized)
+    except (TypeError, ValueError, ValidationError, RecursionError) as exc:
         raise system_failure(INVALID_ARGUMENT, "Managed tool arguments cannot be represented safely.") from exc
     if len(encoded) > MAX_ARGUMENT_BYTES:
         raise system_failure("arguments_too_large", "Managed tool arguments exceed the supported size.")
-    digest = hashlib.sha256(encoded).hexdigest()
-
-    resources: tuple[CanonicalResource, ...] = ()
-    if metadata.resource_resolver is not None:
-        try:
-            resolved = await metadata.resource_resolver(deepcopy(typed_arguments), context=ctx.deps)
-        except (EnvironmentError, EnvironmentActivationError):
-            raise
-        except Exception as exc:
-            logger.warning(
-                "managed_tool_resource_resolution_failed",
-                extra={
-                    "run_id": ctx.deps.run_id,
-                    "tool_call_id": ctx.tool_call_id,
-                    "tool_name": tool_name,
-                    "exception_chain": exception_details(exc),
-                },
-            )
-            raise system_failure("resource_resolution_failed", "Managed tool resources could not be resolved.") from exc
-        if not isinstance(resolved, tuple) or not all(isinstance(item, CanonicalResource) for item in resolved):
-            raise DefinitionError(
-                "Managed resource resolver returned an invalid value.",
-                code="resource_resolution_invalid",
-            )
-        resources = tuple(item.model_copy(deep=True) for item in resolved)
-
-    tool_call_id = ctx.tool_call_id or f"programmatic:{uuid4()}"
-    idempotency_key = None
-    if metadata.idempotency in {"read_only", "provider_key"}:
-        instance = ctx.deps.instance
-        key_source = (
-            f"{instance.identity.issuer}:{instance.identity.subject}:"
-            f"{instance.agent_instance_id}:{tool_call_id}:{metadata.tool_id}:{digest}"
-        ).encode()
-        idempotency_key = hashlib.sha256(key_source).hexdigest()
-    prepared_tool = ctx.tools.get(tool_name)
-    timeout = prepared_tool.timeout if prepared_tool is not None else None
-    deadline = datetime.now(UTC) + timedelta(seconds=timeout) if timeout is not None else None
-    return _PreparedInvocation(
-        context=ToolInvocationContext(
-            invocation_id=str(uuid4()),
-            tool_call_id=tool_call_id,
-            run_id=ctx.deps.run_id,
-            instance=ctx.deps.instance,
-            tool_id=metadata.tool_id,
-            toolset_id=toolset_id,
-            tool_name=tool_name,
-            normalized_arguments=normalized,
-            arguments_digest=digest,
-            resources=resources,
-            idempotency_key=idempotency_key,
-            deadline=deadline,
-        ),
-        typed_arguments=typed_arguments,
-    )
+    return typed_arguments
 
 
 async def _emit(

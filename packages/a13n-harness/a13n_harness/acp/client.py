@@ -420,10 +420,10 @@ class AcpEnvironmentClient:
         )
         mount_id = None
         if binding.review_command is not None:
-            mount_id, can_start = environment._select_command_actions(
-                request, alias=binding.terminal_alias, actions=frozenset({EnvironmentAction.PROCESS_START})
-            )
-            if not can_start or not await self._interact(binding.review_command(request), binding):
+            mount_id, actions = environment._select_command_mount(request, alias=binding.terminal_alias)
+            if EnvironmentAction.PROCESS_START not in actions or not await self._interact(
+                binding.review_command(request), binding
+            ):
                 raise RequestError.invalid_request({"code": "acp_command_denied"})
         if self.binding is not binding:
             raise RequestError.invalid_request({"code": "acp_run_inactive"})

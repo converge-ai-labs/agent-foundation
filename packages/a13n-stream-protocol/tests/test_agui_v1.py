@@ -18,7 +18,6 @@ from a13n_harness import (
 from a13n_harness.capabilities import SubagentCapability
 from a13n_harness.content import ContentItem, ContentMetadata
 from a13n_harness.events import InlineDelegationPayload
-from a13n_harness.tools import InvocationPolicyCapability, InvocationPolicyDecision
 from a13n_harness.usage import RunUsageSummary
 from a13n_stream_protocol import (
     AguiObservationError,
@@ -239,9 +238,6 @@ async def test_real_inline_harness_stream_projects_child_before_authoritative_te
                 )
             }
 
-    async def allow(*args, **kwargs):
-        return InvocationPolicyDecision.allow()
-
     child = AgentDefinition(agent=AgentSpec(), output_type=str, model=FunctionModel(stream_function=child_stream))
     parent = AgentDefinition(
         agent=AgentSpec(),
@@ -252,9 +248,7 @@ async def test_real_inline_harness_stream_projects_child_before_authoritative_te
     )
     executable = HarnessBuilder().build(parent)
     observer = HarnessAguiStreamObserver()
-    async with executable.stream(
-        "review", bindings=RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=allow),))
-    ) as stream:
+    async with executable.stream("review", bindings=RunBindings.embedded()) as stream:
         async for item in stream:
             observer.observe(item)
     events = observer.snapshot()

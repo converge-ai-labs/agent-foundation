@@ -431,25 +431,14 @@ async def test_empty_memory_tool_surface_is_reused(monkeypatch: pytest.MonkeyPat
     assert builds == 1
 
 
-async def test_tool_metadata_declares_effects_and_recovery() -> None:
+async def test_tool_metadata_declares_identity_output_and_recovery() -> None:
     toolset = _tools(FileMount("user", FakeFileStore(), "write")).get_toolset()
     assert toolset is not None
-    effects = {
-        "view": {"read"},
-        "grep": {"read"},
-        "create": {"write"},
-        "edit": {"read", "write"},
-        "append": {"read", "write"},
-        "move": {"read", "write", "delete"},
-        "delete": {"delete"},
-    }
-    for key, expected in effects.items():
+    for key in ("view", "grep", "create", "edit", "append", "move", "delete"):
         tool = toolset.tools[f"memory_file_{key}"]
         metadata = (tool.metadata or {})[HARNESS_TOOL_METADATA_KEY]
         reads = key in {"view", "grep"}
         assert metadata.tool_id == f"memory.file.{key}"
-        assert metadata.effects == expected
-        assert metadata.idempotency == ("read_only" if reads else "none")
         assert metadata.output_policy.overflow == "truncate"
         assert isinstance(metadata.output_policy, ToolOutputPolicy)
         assert (tool.metadata or {}).get(RECOVERY_RETRY_SAFE_METADATA_KEY, False) is reads

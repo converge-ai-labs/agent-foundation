@@ -36,8 +36,6 @@ from a13n_harness.token_pricing import TokenPricingCapability
 from a13n_harness.tools import (
     HarnessTool,
     HarnessToolMetadata,
-    InvocationPolicyCapability,
-    InvocationPolicyDecision,
     ToolOutputPolicy,
     ToolPermissions,
     ToolPermissionsCapability,
@@ -86,22 +84,8 @@ def _tool_model(arguments: Mapping[str, Any]) -> FunctionModel:
 def _metadata() -> HarnessToolMetadata:
     return HarnessToolMetadata(
         tool_id="environment.shell_exec",
-        effects=frozenset({"read", "write", "delete", "execute", "external_communication"}),
-        credential_audiences=(),
-        idempotency="none",
         output_policy=ToolOutputPolicy(max_inline_bytes=1024, max_output_bytes=4096),
     )
-
-
-@dataclass
-class _Policy:
-    decision: InvocationPolicyDecision
-    calls: int = 0
-
-    async def __call__(self, invocation, metadata, *, context):
-        del invocation, metadata, context
-        self.calls += 1
-        return self.decision
 
 
 @dataclass
@@ -290,9 +274,7 @@ async def test_shell_review_model_uses_builder_gateway_provider_factory(
     )
     result = await executable.run(
         "go",
-        bindings=RunBindings.embedded(
-            capabilities=(InvocationPolicyCapability(evaluator=_Policy(InvocationPolicyDecision.allow())),)
-        ),
+        bindings=RunBindings.embedded(),
     )
 
     assert result.status == "completed"
@@ -430,23 +412,6 @@ async def test_default_reviewer_logs_safe_failure_metadata(
     assert "private-command-value" not in caplog.text
 
 
-async def test_policy_deny_still_blocks_dispatch_after_front_review() -> None:
-    reviewer = _Reviewer([_result(ToolRiskLevel.LOW)])
-    executed: list[dict[str, Any]] = []
-    executable = _build(reviewer, executed)
-    policy = _Policy(InvocationPolicyDecision.deny("blocked"))
-
-    result = await executable.run(
-        "go",
-        bindings=RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=policy),)),
-    )
-
-    assert result.status == "completed"
-    assert policy.calls == 1
-    assert len(reviewer.requests) == 1
-    assert executed == []
-
-
 async def test_below_threshold_dispatches_without_environment_values_and_attributes_usage() -> None:
     receipt = ProviderUsage(
         usage_id="shell-review-usage-1",
@@ -461,9 +426,7 @@ async def test_below_threshold_dispatches_without_environment_values_and_attribu
 
     result = await executable.run(
         "go",
-        bindings=RunBindings.embedded(
-            capabilities=(InvocationPolicyCapability(evaluator=_Policy(InvocationPolicyDecision.allow())),)
-        ),
+        bindings=RunBindings.embedded(),
     )
 
     assert result.status == "completed"
@@ -523,7 +486,6 @@ async def test_default_reviewer_in_a_run_is_a_checked_priced_model_request_of_th
         "go",
         bindings=RunBindings.embedded(
             model_call_check=_Check(),
-            capabilities=(InvocationPolicyCapability(evaluator=_Policy(InvocationPolicyDecision.allow())),),
         ),
     )
 
@@ -541,21 +503,12 @@ async def test_default_reviewer_in_a_run_is_a_checked_priced_model_request_of_th
     assert record.request_usage.cost is not None and record.request_usage.cost > 0
 
 
-async def test_flagged_deny_outranks_policy_approval() -> None:
+async def test_flagged_review_denial_blocks_dispatch() -> None:
     reviewer = _Reviewer([_result(ToolRiskLevel.HIGH)])
     executed: list[dict[str, Any]] = []
     executable = _build(reviewer, executed, on_flagged="deny")
 
-    result = await executable.run(
-        "go",
-        bindings=RunBindings.embedded(
-            capabilities=(
-                InvocationPolicyCapability(
-                    evaluator=_Policy(InvocationPolicyDecision.require_approval("confirm command"))
-                ),
-            )
-        ),
-    )
+    result = await executable.run("go", bindings=RunBindings.embedded())
 
     assert result.status == "completed"
     assert executed == []
@@ -569,9 +522,7 @@ async def test_review_error_uses_configured_fail_closed_action(error: Exception)
 
     result = await executable.run(
         "go",
-        bindings=RunBindings.embedded(
-            capabilities=(InvocationPolicyCapability(evaluator=_Policy(InvocationPolicyDecision.allow())),)
-        ),
+        bindings=RunBindings.embedded(),
     )
 
     assert result.status == "completed"
@@ -579,48 +530,6 @@ async def test_review_error_uses_configured_fail_closed_action(error: Exception)
 
 
 # Every policy action stays; both review failure forms become the same skipped review, so each appears once.
-@pytest.mark.parametrize(
-    ("outcome", "policy_action"),
-    [
-        (ToolReviewError("tool_review_failed"), "allow"),
-        (ValueError("invalid assessment"), "approval_required"),
-        (ToolReviewError("tool_review_failed"), "deny"),
-    ],
-    ids=["failed-allow", "invalid-approval_required", "failed-deny"],
-)
-async def test_skip_adds_no_restriction_and_preserves_invocation_policy(
-    outcome: ToolReviewResult | Exception, policy_action: str
-) -> None:
-    reviewer = _Reviewer([outcome])
-    executed: list[dict[str, Any]] = []
-    executable = _build(reviewer, executed, on_error="allow")
-    decision = (
-        InvocationPolicyDecision.allow()
-        if policy_action == "allow"
-        else InvocationPolicyDecision.require_approval("confirm command", metadata={"policy_token": "p-1"})
-        if policy_action == "approval_required"
-        else InvocationPolicyDecision.deny("blocked")
-    )
-    policy = _Policy(decision)
-    result = await executable.run(
-        "go",
-        bindings=RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=policy),)),
-    )
-
-    assert policy.calls == 1
-    assert len(reviewer.requests) == 1
-    assert len(executed) == (1 if policy_action == "allow" else 0)
-    if policy_action == "approval_required":
-        assert result.status == "suspended"
-        assert result.deferred is not None
-        metadata = result.deferred.metadata["shell-call-1"]
-        assert metadata["policy_token"] == "p-1"
-        assert "a13n.harness.shell-review" not in metadata
-    else:
-        assert result.status == "completed"
-        assert result.deferred is None
-
-
 async def test_skip_on_error_does_not_change_flagged_default() -> None:
     reviewer = _Reviewer([_result(ToolRiskLevel.EXTRA_HIGH)])
     executed: list[dict[str, Any]] = []
@@ -635,42 +544,22 @@ async def test_skip_on_error_does_not_change_flagged_default() -> None:
     assert executed == []
 
 
-async def test_native_approval_satisfies_review_and_current_policy() -> None:
+async def test_native_approval_satisfies_fresh_review() -> None:
     reviewer = _Reviewer([_result(ToolRiskLevel.HIGH) for _ in range(3)])
     executed: list[dict[str, Any]] = []
     executable = _build(reviewer, executed)
-    first_policy = _Policy(
-        InvocationPolicyDecision.require_approval(
-            "confirm command",
-            metadata={"policy_token": "p-1"},
-        )
-    )
-
     first = await executable.run(
         "go",
-        bindings=RunBindings.embedded(capabilities=(InvocationPolicyCapability(evaluator=first_policy),)),
+        bindings=RunBindings.embedded(),
     )
     assert first.status == "suspended"
     assert first.state is not None and first.deferred is not None
     call_id = first.deferred.approvals[0].target_call.tool_call_id
     metadata = first.deferred.metadata[call_id]
-    assert first_policy.calls == 0
     assert metadata["a13n.harness.approval-presentation"]["reason"] == "Tool reviewer requires approval."
 
-    second_policy = _Policy(
-        InvocationPolicyDecision.require_approval(
-            "confirm command",
-            metadata={"policy_token": "p-2"},
-        )
-    )
     second = await executable.run(
-        bindings=RunBindings.embedded(
-            capabilities=(
-                InvocationPolicyCapability(
-                    evaluator=second_policy,
-                ),
-            )
-        ),
+        bindings=RunBindings.embedded(),
         previous_state=first.state,
         deferred_resume=DeferredToolResume(
             first.deferred,
@@ -682,7 +571,6 @@ async def test_native_approval_satisfies_review_and_current_policy() -> None:
     )
 
     assert second.status == "completed"
-    assert second_policy.calls == 1
     assert len(reviewer.requests) == 2
     assert len(executed) == 1
 
@@ -709,13 +597,8 @@ def test_plugin_cannot_contribute_reserved_shell_review_capability() -> None:
 
 
 # Only the non-deny error actions can be overridden: without the timeout rule each would execute or suspend.
-@pytest.mark.parametrize(
-    ("on_error", "policy_requires_approval"),
-    [("allow", False), ("allow", True), ("approval_required", True)],
-)
-async def test_timeout_denies_even_when_policy_requires_approval_and_preserves_usage(
-    on_error, policy_requires_approval: bool
-) -> None:
+@pytest.mark.parametrize("on_error", ["allow", "approval_required"])
+async def test_timeout_denies_regardless_of_error_action_and_preserves_usage(on_error) -> None:
     receipt = ProviderUsage(
         usage_id="review-timeout-usage",
         provider="review-provider",
@@ -727,20 +610,7 @@ async def test_timeout_denies_even_when_policy_requires_approval_and_preserves_u
     executable = _build(
         _Reviewer([ToolReviewError("tool_review_timeout", usage=(receipt,))]), executed, on_error=on_error
     )
-    result = await executable.run(
-        "go",
-        bindings=RunBindings.embedded(
-            capabilities=(
-                InvocationPolicyCapability(
-                    evaluator=_Policy(
-                        InvocationPolicyDecision.require_approval("confirm")
-                        if policy_requires_approval
-                        else InvocationPolicyDecision.allow()
-                    ),
-                ),
-            )
-        ),
-    )
+    result = await executable.run("go", bindings=RunBindings.embedded())
     assert result.status == "completed"
     assert result.deferred is None
     assert executed == []

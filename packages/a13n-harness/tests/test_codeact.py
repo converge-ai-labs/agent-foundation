@@ -39,7 +39,6 @@ from a13n_harness.providers.environment.direct_local.configuration import (
     DirectLocalEnvironmentConfiguration,
     DirectLocalRootConfiguration,
 )
-from a13n_harness.tools import InvocationPolicyCapability, InvocationPolicyDecision
 from a13n_harness.toolsets import (
     CodeActPolicyToolset,
     CodeActToolPolicy,
@@ -602,10 +601,6 @@ async def test_inline_delegation_gives_root_and_child_independent_codeact_runtim
         else:
             yield "parent-done"
 
-    async def allow(*args: Any, **kwargs: Any) -> InvocationPolicyDecision:
-        del args, kwargs
-        return InvocationPolicyDecision.allow()
-
     parent = AgentDefinition(
         agent=AgentSpec(),
         output_type=str,
@@ -631,7 +626,6 @@ async def test_inline_delegation_gives_root_and_child_independent_codeact_runtim
             agent_instance_id="parent-1",
         ),
         environment=EmptyEnvironmentRuntime(),
-        capabilities=(InvocationPolicyCapability(evaluator=allow),),
     )
     result = await HarnessBuilder().build(parent).run("start", bindings=bindings)
 

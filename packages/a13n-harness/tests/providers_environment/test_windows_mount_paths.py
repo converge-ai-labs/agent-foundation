@@ -89,9 +89,7 @@ async def test_windows_bootstrap_keeps_root_and_relative_path(windows_mount, mou
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("mount_path,provider_root", [("C:/", "/C:/"), ("//server/share/", "/UNC/server/share/")])
-async def test_windows_file_resources_and_skills_keep_anchor_separator(
-    windows_mount, mount_path, provider_root, monkeypatch
-):
+async def test_windows_file_operations_and_skills_keep_anchor_separator(windows_mount, mount_path, provider_root):
     from unittest.mock import AsyncMock
 
     from a13n_harness.capabilities.skills import FileSkillSource, _PinnedSkillFileOperator, _SkillFileRoute
@@ -101,16 +99,11 @@ async def test_windows_file_resources_and_skills_keep_anchor_separator(
     tools = FileToolset(windows_mount.files, file_scopes=windows_mount)
     access = tools._file_access
     skill_path = mount_path + "SKILL.md"
-    # Resolving the file is the only resource operation which may prepare the mount.
-    resolver = access.resource_resolver("path", include_parent=True)
-    assert resolver is not None
-    monkeypatch.setattr(windows_mount, "resolve_files", AsyncMock(side_effect=windows_mount.select_files))
-    _resource, parent = await resolver({"path": skill_path}, context=None)
-    assert parent.identifier.endswith(":" + provider_root)
     selection = windows_mount.select_files(skill_path)
     files = AsyncMock()
     token = access._selection.set(selection)
     try:
+        assert windows_mount.select_files(mount_path).resolved_path.path == provider_root
         assert access.has_mount_root_parent(skill_path)
         await tools._ensure_parent(files, skill_path)
     finally:

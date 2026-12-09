@@ -131,7 +131,7 @@ Opting out retains TLS encryption but removes server authentication, exposing cr
 
 ## Credential Boundary
 
-Credentials and current credential resolvers are absent from `AgentDefinition`, instructions, model input, plugin metadata, events, results, and `HarnessState`. A fresh model resolver, managed invocation policy, or provider adapter requests action- and audience-scoped credentials under current Identity and policy.
+Credentials and current credential resolvers are absent from `AgentDefinition`, instructions, model input, plugin metadata, events, results, and `HarnessState`. A fresh model resolver or provider adapter requests action- and audience-scoped credentials under current Identity and policy.
 
 The default shell path projects no credential. A provider that must inject one owns final environment/file injection and prevents caller override.
 

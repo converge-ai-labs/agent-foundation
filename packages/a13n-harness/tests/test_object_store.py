@@ -470,22 +470,17 @@ async def test_opt_in_preserves_native_json_mode_without_refs():
     assert seen == [datetime(2026, 11, 13, 12)]
 
 
-async def test_ref_validation_preserves_defaults_coercion_and_managed_resolver_contract():
+async def test_managed_ref_validation_preserves_defaults_and_coercion():
     from a13n_harness.tools import HarnessTool, HarnessToolMetadata, ToolOutputPolicy
     from pydantic import AfterValidator
 
-    store, seen, resolved, validated = Store(), [], [], []
+    store, seen, validated = Store(), [], []
     item = await store.put(PAYLOAD, media_type="image/png")
 
     def validate_payload(value):
         assert store.reads == 0
         validated.append(value)
         return value
-
-    async def resources(arguments, *, context):
-        assert store.reads == 0
-        resolved.append(dict(arguments))
-        return ()
 
     def send(data_base64, destination="default-recipient", copies=1):
         seen.append((base64.b64decode(data_base64), destination, copies))
@@ -500,11 +495,7 @@ async def test_ref_validation_preserves_defaults_coercion_and_managed_resolver_c
         send,
         harness_metadata=HarnessToolMetadata(
             tool_id="test.media-send",
-            effects=frozenset({"read"}),
-            credential_audiences=(),
-            idempotency="none",
             output_policy=ToolOutputPolicy(max_inline_bytes=1024, max_output_bytes=4096),
-            resource_resolver=resources,
         ),
         metadata={SUPPORTS_OBJECT_REFS: True},
     )
@@ -517,7 +508,6 @@ async def test_ref_validation_preserves_defaults_coercion_and_managed_resolver_c
     result = await executable.run("send", bindings=RunBindings.embedded(object_store=store))
     assert result.output_or_raise() == "done"
     assert seen == [(PAYLOAD, "default-recipient", 2)], result.all_messages()
-    assert resolved == [{"data_base64": item.ref, "destination": "default-recipient", "copies": 2}]
     assert validated == [item.ref]
     assert store.reads == 1
 
