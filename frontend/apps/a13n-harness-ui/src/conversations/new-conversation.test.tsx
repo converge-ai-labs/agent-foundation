@@ -3653,6 +3653,109 @@ it("shares cached ACP defaults across drafts, separately from overrides, and res
   expect(JSON.parse(localStorage.getItem(storageKey)!).acp).toBeUndefined();
 }, 15_000);
 
+it("preserves invalid ACP options until the previous creation attempt is ruled out", async () => {
+  const storageKey = "a13n-harness-ui.new-draft";
+  const savedAcp = {
+    key: JSON.stringify(["acp-fixture", "project-one", null, null]),
+    selection: { scope: "previous-scope", values: { model: "removed" } },
+  };
+  const draft = creations.current!;
+  draft.defaults = { project_id: "project-one" };
+  draft.attempted = true;
+  draft.acp = savedAcp;
+  draft.save();
+  readMissing = true;
+
+  const readOptions = vi.fn(
+    (body: { selection?: typeof savedAcp.selection }) =>
+      body.selection
+        ? json(
+            {
+              error: {
+                code: "acp_option_invalid",
+                message: "Model unavailable",
+              },
+            },
+            409,
+          )
+        : json({
+            scope: "current-scope",
+            selections: {},
+            options: [
+              {
+                id: "model",
+                name: "Model",
+                category: "model",
+                value: "default",
+                choices: [{ value: "default", name: "Default model" }],
+              },
+            ],
+          }),
+  );
+  const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const pathname = new URL(request.url).pathname;
+    if (pathname === "/api/selectors")
+      return json({
+        agents: [
+          { agent_id: "acp-fixture", kind: "acp_agent", name: "Fixture" },
+        ],
+        environments: [],
+        models: [],
+      });
+    if (pathname.endsWith("configuration-preview"))
+      return json({
+        configuration: {
+          project_id: "project-one",
+          agent_source: { kind: "acp_agent", id: "acp-fixture" },
+          environment_profile_id: "environment-native",
+        },
+      });
+    if (pathname === "/api/acp-agents/acp-fixture/options")
+      return readOptions(await request.json());
+    return originalFetch(input, init);
+  });
+
+  reload();
+  const trigger = await screen.findByRole("button", {
+    name: "Agent & Model settings",
+  });
+  await screen.findByText("Could not load Fixture options.");
+  expect(screen.getByText("Model unavailable")).toBeTruthy();
+  expect(trigger.querySelector("[data-acp-loading]")).toBeNull();
+  expect(creations.current?.attempted).toBe(true);
+  expect(creations.current?.acp).toEqual(savedAcp);
+
+  await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await screen.findByText("Could not load Fixture options.");
+  expect(readOptions).toHaveBeenCalledTimes(2);
+  expect(readOptions.mock.calls.map(([body]) => body.selection)).toEqual([
+    savedAcp.selection,
+    savedAcp.selection,
+  ]);
+  expect(JSON.parse(localStorage.getItem(storageKey)!).acp).toEqual(savedAcp);
+
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Check chat status" }),
+  );
+  await screen.findByText(
+    "No chat found. You can change projects now. Your input is saved here.",
+  );
+  await waitFor(() => expect(trigger.textContent).toContain("Default model"));
+  expect(readOptions.mock.calls.map(([body]) => body.selection)).toEqual([
+    savedAcp.selection,
+    savedAcp.selection,
+    undefined,
+  ]);
+  expect(creations.current?.attempted).toBe(false);
+  expect(creations.current?.acp).toBeUndefined();
+  expect(JSON.parse(localStorage.getItem(storageKey)!)).not.toHaveProperty(
+    "acp",
+  );
+  expect(writes).toHaveLength(0);
+});
+
 it("blocks sending while ACP options load, authenticate, update, or fail on New Chat and isolates agent switches", async () => {
   const user = userEvent.setup({ pointerEventsCheck: 0 });
   let resolveOptions!: (response: Response) => void;

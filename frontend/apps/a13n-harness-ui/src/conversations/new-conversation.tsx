@@ -576,15 +576,12 @@ function NewConversation({
   });
   const overrideError = acpOverride.error;
   const resettingOverride =
+    !draft.attempted &&
     !!override &&
     overrideError instanceof ApiError &&
     overrideError.code === "acp_option_invalid";
   useEffect(() => {
-    if (
-      resettingOverride &&
-      !draft.attempted &&
-      draft.acp?.selection === override
-    ) {
+    if (resettingOverride && draft.acp?.selection === override) {
       draft.acp = undefined;
       draft.save();
       composerDraft.notify();
