@@ -20,7 +20,17 @@ if (window.origin === "null" && parent !== window) {
         event.data?.kind !== "render-mermaid"
       )
         return;
-      const { id, source, dark } = event.data;
+      const { id, source, dark, themeVariables } = event.data;
+      const overrides = themeVariables
+        ? Object.fromEntries(
+            Object.entries(themeVariables).filter(
+              ([key, value]) =>
+                key !== "fontFamily" &&
+                typeof value === "string" &&
+                value.trim().length > 0,
+            ),
+          )
+        : undefined;
       mermaid.initialize({
         startOnLoad: false,
         securityLevel: "strict",
@@ -30,7 +40,8 @@ if (window.origin === "null" && parent !== window) {
         theme: "base",
         htmlLabels: true,
         flowchart: { curve: "basis", padding: 18 },
-        fontFamily: "system-ui, sans-serif",
+        fontFamily:
+          themeVariables?.fontFamily?.trim() || "system-ui, sans-serif",
         themeVariables: {
           darkMode: dark,
           fontSize: "14px",
@@ -41,6 +52,7 @@ if (window.origin === "null" && parent !== window) {
           secondaryColor: dark ? "#243044" : "#eff6ff",
           tertiaryColor: dark ? "#202024" : "#fafafa",
           background: dark ? "#18181b" : "#ffffff",
+          ...overrides,
         },
       });
       const host = document.createElement("div");

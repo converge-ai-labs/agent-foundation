@@ -2131,7 +2131,7 @@ dl.detailGrid > .detailLongRow dd {
 }
 
 .contextActivity {
-  --context-accent: #6476b5;
+  --context-accent: var(--harness-context-accent);
   border: 1px solid color-mix(in srgb, var(--context-accent) 24%, transparent);
   border-radius: 10px;
   background: color-mix(in srgb, var(--context-accent) 7%, var(--a13n-surface));
@@ -2140,7 +2140,7 @@ dl.detailGrid > .detailLongRow dd {
   min-width: 0;
 }
 .contextActivity[data-kind="compaction"] {
-  --context-accent: #43928a;
+  --context-accent: var(--harness-compaction-accent);
 }
 .contextActivity > summary {
   color: var(--harness-log-text);

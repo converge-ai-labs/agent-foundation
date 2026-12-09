@@ -12,7 +12,7 @@ The host discovers installed `a13n_harness_ui.app_plugins` entry points by App I
 
 `app_plugins.apps.<app_id>` supplies `enabled` and `harness_plugin` (both default to true), optional `configuration`, and optional `development_assets`. A disabled App contributes no code or views; disabling its Harness contribution leaves its WebUI contribution available. Changes to discovery, versions, enablement, backend configuration, and attachment rules take effect at process restart. A development asset directory serves its current bytes on browser reload under the same asset access rules.
 
-Manifest claims identify the exclusive surfaces supplied by a frontend: `home` and `notification_presenter`. Configuration at `app_plugins.surfaces.<surface>` selects `core` or an App ID explicitly. Without a selection, one enabled claimant owns the surface; zero claimants use core; multiple claimants use core and produce a conflict diagnostic. Unavailable or mismatched selections use core and report their failure.
+Manifest claims identify the exclusive surfaces supplied by a frontend: `home` and `notification_presenter`. Configuration at `app_plugins.surfaces.<surface>` selects `core` or an App ID explicitly. Without a selection, one enabled claimant owns the surface; zero claimants use core; multiple claimants use core and produce a conflict diagnostic. Unavailable or mismatched selections use core and report their failure. `app_plugins.surfaces.theme` configures a live global default theme (`core` or `<app_id>:<theme_id>`) without restarting WebUI.
 
 ## Native Harness Attachment
 
@@ -60,7 +60,7 @@ The owner request to `GET /api/app-plugins` redirects to the canonical inventory
 
 The authenticated owner shell loads prebuilt, same-origin ESM using the version-one import map and the `@a13n/harness-ui` bridge. The host CSP permits that exact import map by SHA-256 digest. The bridge shares the host React runtime. The installed host exports the versioned TypeScript declarations. Plugins ship their chunks and styles in their Python distribution; installing a plugin requires no rebuild of the host WebUI. Guest routes do not discover, preload, mount, or fetch plugin content. A share grant never grants access to plugin routes, sessions, assets, or diagnostics.
 
-The bridge supplies the active Project and Thread (including `activeProjectId` and `activeThreadId`), available Projects, host events, theme, language and mobile state. `request(path, init?)` resolves paths under `/api/apps/{app_id}/`; `hostRequest(path, init?)` resolves paths under the owner listener’s `/api/`. Both use current owner authorization and standard Fetch redirect behavior. The bridge also provides App WebSocket authentication, asset URLs, scoped browser storage and peer calls.
+The bridge supplies the active Project and Thread (including `activeProjectId` and `activeThreadId`), available Projects, host events, theme, active `skin` (`{ appId, themeId } | null`), language and mobile state. `request(path, init?)` resolves paths under `/api/apps/{app_id}/`; `hostRequest(path, init?)` resolves paths under the owner listener’s `/api/`. Both use current owner authorization and standard Fetch redirect behavior. The bridge also provides App WebSocket authentication, asset URLs, scoped browser storage and peer calls.
 
 `HostContext.activeWorkbenchTab` identifies the visible native workbench selection: `file` with its path, `files`, `changes` with an optional path, `terminal`, `browser`, or `app` with App ID, tab ID, and optional instance key. A collapsed panel or launcher has no active tab.
 
@@ -94,6 +94,12 @@ The host filters and deduplicates eligible Inbox and Run notices, manages their 
 `useHostNotifications(listener)` observes the foreground lifecycle regardless of presenter selection. Observers receive the notice metadata; the presenter and host own the open and dismiss actions. `AppNotification` carries optional `threadId`, `projectId`, `inboxItemId`, and the `urgent` flag. Each notice emits `arrived` once, followed by one `opened` or `dismissed`; switching to core preserves the same notice and emits no new arrival.
 
 `app_plugins.surfaces.notification_urgent` selects `core` (default) or `presenter` for needs-human and suspended notices. Settings offers this choice. Authentication, first-use setup, accessibility controls, connection and security indicators, permission prompts, and the settings shell remain host-owned.
+
+### Themes and Skins
+
+`FrontendAssets.themes` declares one or more selectable WebUI themes, each with a unique `id`, `label`, optional `description`, `appearance` (`light`, `dark`, or `both`), a `.css` `stylesheet`, optional `preview` color swatches, and optional `title`, `logo`, and `favicon` overrides. A theme-only App Plugin may omit `frontend.entry` and ship CSS, font, and image assets without a JavaScript module.
+
+Themes apply only inside the authenticated owner workbench; login screens and Guest shares never load or apply plugin themes. Only the active theme’s stylesheet is mounted in the document, swapped atomically on change, and removed when switching back to `core` or on load failure. Single-scheme themes (`light` or `dark`) lock effective light/dark mode while active without overwriting the viewer’s stored color-theme preference. Browser-local selection in Settings → Appearance overrides `app_plugins.surfaces.theme`; when unset (`default`), the workbench follows `app_plugins.surfaces.theme` (or `core` when unavailable). Passing `?skin=core` in the URL bypasses custom themes for recovery.
 
 ### Transcript Cards
 

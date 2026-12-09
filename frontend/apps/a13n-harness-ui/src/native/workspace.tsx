@@ -106,6 +106,7 @@ import { BrowserActivity } from "../browser/activity";
 import { usePanelSize } from "./panel-size";
 import { panelResize } from "./panel-resize";
 import { workspaceDocumentTitle } from "./workspace-title";
+import { useAppSkin } from "../app-plugins/skins";
 import {
   emptyTabs,
   reanchorWorkspaceTabs,
@@ -1089,12 +1090,14 @@ export function NativeWorkspace({
             ? t("Project settings")
             : t("Page not found"));
   const ToolbarTitle = isWorkspace || threadId ? "h1" : "span";
+  const { activeSkin } = useAppSkin();
   useEffect(() => {
-    document.title = workspaceDocumentTitle(title);
+    const brand = activeSkin?.title ?? "Harness UI";
+    document.title = workspaceDocumentTitle(title, brand);
     return () => {
       document.title = "Harness UI";
     };
-  }, [title]);
+  }, [title, activeSkin?.title]);
   const runState = thread.data?.thread.root_activity?.state;
   const previousRun = useRef({ threadId, state: runState });
   useEffect(() => {
@@ -1660,6 +1663,7 @@ export function NativeWorkspace({
             onLostPointerCapture={(event) => finishResize(event.pointerId)}
           >
             <header
+              data-harness-region="header"
               className={`${styles.workToolbar} ${!isWorkspace && !threadId ? styles.documentToolbar : ""}`}
             >
               {navigation}
@@ -2097,6 +2101,7 @@ export function NativeWorkspace({
             {isWorkspace && pane === "work-notes" && (
               <aside
                 id={`${workspaceId}-native`}
+                data-harness-region="workbench-panel"
                 role="tabpanel"
                 aria-labelledby={`${workspaceId}-${tabs.active}-tab`}
                 hidden={!supportingExpanded}
@@ -2111,6 +2116,7 @@ export function NativeWorkspace({
             {isWorkspace && pane === "browser" && (
               <aside
                 id={`${workspaceId}-native`}
+                data-harness-region="workbench-panel"
                 role="tabpanel"
                 aria-labelledby={`${workspaceId}-${tabs.active}-tab`}
                 hidden={!supportingExpanded}
@@ -2141,6 +2147,7 @@ export function NativeWorkspace({
             {isWorkspace && pane === "app" && activeTab.kind === "app" && (
               <aside
                 id={`${workspaceId}-native`}
+                data-harness-region="workbench-panel"
                 role="tabpanel"
                 aria-labelledby={`${workspaceId}-${tabs.active}-tab`}
                 hidden={!supportingExpanded}
@@ -2161,6 +2168,7 @@ export function NativeWorkspace({
               activeTab.kind === "background" && (
                 <aside
                   id={`${workspaceId}-native`}
+                  data-harness-region="workbench-panel"
                   role="tabpanel"
                   aria-labelledby={`${workspaceId}-${tabs.active}-tab`}
                   hidden={!supportingExpanded}
@@ -2192,6 +2200,7 @@ export function NativeWorkspace({
               pane !== "app" && (
                 <aside
                   id={`${workspaceId}-native`}
+                  data-harness-region="workbench-panel"
                   role="tabpanel"
                   aria-labelledby={`${workspaceId}-${tabs.active}-tab`}
                   hidden={!supportingExpanded}
@@ -2502,6 +2511,7 @@ export function NativeWorkspace({
               )}
             {terminalOpened && status.data?.features?.host_terminal && (
               <aside
+                data-harness-region="workbench-panel"
                 className={`${styles.pane} ${styles.terminalPane}`}
                 ref={pane === "terminal" ? paneElement : undefined}
                 tabIndex={-1}

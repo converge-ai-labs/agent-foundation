@@ -1,9 +1,11 @@
 import {
   defaultAppearance,
+  isSkinSelection,
   parseAppearance,
   validSize,
   type Appearance,
   type SizeRegion,
+  type SkinSelection,
   type Theme,
 } from "./model";
 
@@ -12,6 +14,7 @@ export const LEGACY_THEME_KEY = "a13n-harness-ui.theme";
 type Snapshot = {
   appearance: Appearance;
   dark: boolean;
+  darkLocked: boolean;
   terminalDark: boolean;
   saveFailed: boolean;
 };
@@ -30,6 +33,7 @@ export class AppearanceStore {
   private listeners = new Set<() => void>();
   private media: MediaQueryList | undefined;
   private started = false;
+  private darkOverride: boolean | null = null;
   constructor(private host: Window) {
     let appearance = defaultAppearance();
     let migrate = false;
@@ -50,6 +54,7 @@ export class AppearanceStore {
     this.snapshot = {
       appearance,
       dark,
+      darkLocked: false,
       terminalDark: this.resolveTerminalDark(appearance, dark),
       saveFailed: false,
     };
@@ -63,6 +68,7 @@ export class AppearanceStore {
     };
   };
   private resolveDark(theme: Theme) {
+    if (this.darkOverride !== null) return this.darkOverride;
     return (
       theme === "dark" ||
       (theme === "system" &&
@@ -76,13 +82,25 @@ export class AppearanceStore {
         ? false
         : appDark;
   }
-  private paint() {
+  syncThemeColor = () => {
     const root = this.host.document.documentElement;
-    root.classList.toggle("dark", this.snapshot.dark);
+    const computed = this.host.getComputedStyle?.(root);
+    const explicit = computed?.getPropertyValue("--harness-theme-color").trim();
+    const skinBg = root.dataset.skin
+      ? computed?.getPropertyValue("--background").trim()
+      : "";
     // Mobile browser chrome and installed-app status bars follow the canvas.
     this.host.document
       .querySelector('meta[name="theme-color"]')
-      ?.setAttribute("content", this.snapshot.dark ? "#1c1c1c" : "#fbfbfd");
+      ?.setAttribute(
+        "content",
+        explicit || skinBg || (this.snapshot.dark ? "#1c1c1c" : "#fbfbfd"),
+      );
+  };
+  private paint() {
+    const root = this.host.document.documentElement;
+    root.classList.toggle("dark", this.snapshot.dark);
+    this.syncThemeColor();
     for (const region of Object.keys(variables) as SizeRegion[]) {
       root.style.setProperty(
         variables[region],
@@ -120,6 +138,7 @@ export class AppearanceStore {
     this.snapshot = {
       appearance,
       dark,
+      darkLocked: this.darkOverride !== null,
       terminalDark: this.resolveTerminalDark(appearance, dark),
       saveFailed: false,
     };
@@ -183,6 +202,22 @@ export class AppearanceStore {
     this.update({ ...this.snapshot.appearance, theme });
   setTerminalTheme = (terminalTheme: Theme) =>
     this.update({ ...this.snapshot.appearance, terminalTheme });
+  setSkin = (skin: SkinSelection) => {
+    if (!isSkinSelection(skin)) return;
+    this.update({ ...this.snapshot.appearance, skin });
+  };
+  setDarkOverride = (override: boolean | null) => {
+    if (this.darkOverride === override) return;
+    this.darkOverride = override;
+    const dark = this.resolveDark(this.snapshot.appearance.theme);
+    this.snapshot = {
+      ...this.snapshot,
+      dark,
+      darkLocked: override !== null,
+      terminalDark: this.resolveTerminalDark(this.snapshot.appearance, dark),
+    };
+    this.notify();
+  };
   setSize = (region: SizeRegion, size: number) => {
     if (!validSize(region, size)) return;
     this.update({

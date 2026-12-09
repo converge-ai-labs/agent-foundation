@@ -11,10 +11,71 @@ import { HtmlCodePreview } from "a13n-ui/html-code-preview";
 import { markdownCodeText } from "a13n-ui/markdown-extensions";
 import { ArrowsOut, Copy, Code } from "@phosphor-icons/react";
 import { ImagePreview } from "../shell/image-preview";
-import { renderDiagram } from "a13n-ui/mermaid-render";
+import {
+  renderDiagram,
+  type MermaidThemeVariables,
+} from "a13n-ui/mermaid-render";
 import { SyntaxCode } from "./syntax-code";
 import styles from "./markdown.module.css";
 import { copyText } from "../platform";
+
+const mermaidColorFormat =
+  /^(?:#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})|rgba?\(\s*\d+\s*,\s*\d+\s*,\s*\d+(?:\s*,\s*[\d.]+)?\s*\))$/i;
+
+function resolveMermaidColor(
+  probe: HTMLElement,
+  value: string,
+): string | undefined {
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (mermaidColorFormat.test(trimmed)) return trimmed;
+  probe.style.color = "";
+  probe.style.color = trimmed;
+  if (!probe.style.color) return undefined;
+  const resolved = getComputedStyle(probe).color.trim();
+  return mermaidColorFormat.test(resolved) ? resolved : undefined;
+}
+
+export function readSkinDiagramTheme(): MermaidThemeVariables | undefined {
+  const root = document.documentElement;
+  if (!root.dataset.skin) return undefined;
+  const computed = getComputedStyle(root);
+  const probe = document.createElement("span");
+  probe.style.cssText = "position:fixed;visibility:hidden;pointer-events:none";
+  root.append(probe);
+  try {
+    const color = (...names: string[]) => {
+      for (const name of names) {
+        const resolved = resolveMermaidColor(
+          probe,
+          computed.getPropertyValue(name),
+        );
+        if (resolved) return resolved;
+      }
+      return undefined;
+    };
+    const theme: MermaidThemeVariables = {};
+    const fontFamily = computed.getPropertyValue("--a13n-font").trim();
+    if (fontFamily) theme.fontFamily = fontFamily;
+    const background = color("--background");
+    if (background) theme.background = background;
+    const primaryColor = color("--card", "--muted");
+    if (primaryColor) theme.primaryColor = primaryColor;
+    const primaryTextColor = color("--foreground");
+    if (primaryTextColor) theme.primaryTextColor = primaryTextColor;
+    const primaryBorderColor = color("--border", "--muted-foreground");
+    if (primaryBorderColor) theme.primaryBorderColor = primaryBorderColor;
+    const lineColor = color("--muted-foreground", "--foreground");
+    if (lineColor) theme.lineColor = lineColor;
+    const secondaryColor = color("--accent", "--muted");
+    if (secondaryColor) theme.secondaryColor = secondaryColor;
+    const tertiaryColor = color("--muted", "--sidebar");
+    if (tertiaryColor) theme.tertiaryColor = tertiaryColor;
+    return Object.keys(theme).length > 0 ? theme : undefined;
+  } finally {
+    probe.remove();
+  }
+}
 
 function Diagram({
   source,
@@ -26,9 +87,10 @@ function Diagram({
   children: ReactNode;
 }) {
   const { t } = useTranslation();
-  const [dark, setDark] = useState(() =>
-    document.documentElement.classList.contains("dark"),
-  );
+  const [themeState, setThemeState] = useState(() => ({
+    dark: document.documentElement.classList.contains("dark"),
+    skin: document.documentElement.dataset.skin ?? "",
+  }));
   const [result, setResult] = useState<{
     source: string;
     preview: Awaited<ReturnType<typeof renderDiagram>>;
@@ -36,24 +98,31 @@ function Diagram({
   const [original, setOriginal] = useState(false);
   const [expanded, setExpanded] = useState(false);
   useEffect(() => {
-    const observer = new MutationObserver(() =>
-      setDark(document.documentElement.classList.contains("dark")),
-    );
+    const sync = () =>
+      setThemeState({
+        dark: document.documentElement.classList.contains("dark"),
+        skin: document.documentElement.dataset.skin ?? "",
+      });
+    const observer = new MutationObserver(sync);
     observer.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["class"],
+      attributeFilter: ["class", "data-skin"],
     });
     return () => observer.disconnect();
   }, []);
   useEffect(() => {
     let active = true;
-    void renderDiagram(source, dark).then((preview) => {
+    const variables = themeState.skin ? readSkinDiagramTheme() : undefined;
+    const promise = variables
+      ? renderDiagram(source, themeState.dark, variables)
+      : renderDiagram(source, themeState.dark);
+    void promise.then((preview) => {
       if (active) setResult({ source, preview });
     });
     return () => {
       active = false;
     };
-  }, [source, dark]);
+  }, [source, themeState.dark, themeState.skin]);
   // Retain the previous theme's image during recoloring, but never a different diagram.
   const current = result?.source === source ? result.preview : undefined;
   return (

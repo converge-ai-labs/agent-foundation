@@ -4275,7 +4275,7 @@
   "Exclusive surfaces": "独占界面",
   "Frontend": "前端",
   "Home": "主页",
-  "Home and presenter changes apply after restarting WebUI. Urgent alert routing updates while WebUI is running.": "主页和展示器的更改在重启 WebUI 后生效。紧急提醒的展示方式会立即更新。",
+  "Home and presenter changes apply after restarting WebUI. Urgent alert routing and default theme update while WebUI is running.": "首页与通知展示器更改将在重启 WebUI 后生效。紧急提醒路由和默认主题可在 WebUI 运行时实时更新。",
   "Installed Apps": "已安装的 App",
   "Loading": "加载中",
   "Loading Apps…": "正在加载 App 插件…",
@@ -4380,5 +4380,12 @@
   "Other YAML changes": "其他 YAML 修改",
   "Server origins": "服务端来源",
   "Process settings": "进程设置",
-  "Formatting": "格式"
+  "Formatting": "格式",
+  "Default theme": "默认主题",
+  "Skin": "皮肤",
+  "Server default": "服务端默认",
+  "Server default ({{name}})": "服务端默认（{{name}}）",
+  "Custom skin is bypassed via URL (?skin=core).": "已通过 URL 参数（?skin=core）临时跳过自定义皮肤。",
+  "Locked to Dark by the active skin.": "当前皮肤已锁定为深色模式。",
+  "Locked to Light by the active skin.": "当前皮肤已锁定为浅色模式。"
 }

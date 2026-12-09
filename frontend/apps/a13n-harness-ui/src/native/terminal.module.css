@@ -90,16 +90,16 @@
   background: var(--a13n-tertiary, #a1a1aa);
 }
 .statusDot[data-tone="active"] {
-  background: #10b981;
+  background: var(--a13n-success);
 }
 .statusDot[data-tone="pending"] {
-  background: #f59e0b;
+  background: var(--a13n-warning);
 }
 .statusDot[data-tone="viewer"] {
-  background: #64748b;
+  background: var(--a13n-secondary);
 }
 .statusDot[data-tone="disconnected"] {
-  background: #ef4444;
+  background: var(--destructive);
 }
 .actions {
   display: flex;

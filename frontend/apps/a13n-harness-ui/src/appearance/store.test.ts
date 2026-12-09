@@ -127,3 +127,35 @@ it("listens to system theme only while selected and cleans up", () => {
   expect(callbacks.size).toBe(0);
   vi.unstubAllGlobals();
 });
+it("locks effective dark mode for single-scheme skins without changing stored theme", () => {
+  const themeColor = document.createElement("meta");
+  themeColor.name = "theme-color";
+  themeColor.content = "#fbfbfd";
+  document.head.append(themeColor);
+  const store = new AppearanceStore(window);
+  stop = store.start();
+  store.setSkin("skins:mocha");
+  expect(store.getSnapshot().appearance.skin).toBe("skins:mocha");
+  expect(store.getSnapshot().appearance.theme).toBe("light");
+  store.setDarkOverride(true);
+  expect(store.getSnapshot()).toMatchObject({
+    dark: true,
+    darkLocked: true,
+    terminalDark: true,
+    appearance: { theme: "light", skin: "skins:mocha" },
+  });
+  expect(document.documentElement.classList.contains("dark")).toBe(true);
+  document.documentElement.style.setProperty(
+    "--harness-theme-color",
+    "#1e1e2e",
+  );
+  store.syncThemeColor();
+  expect(themeColor.content).toBe("#1e1e2e");
+  store.setDarkOverride(null);
+  expect(store.getSnapshot()).toMatchObject({
+    dark: false,
+    darkLocked: false,
+    appearance: { theme: "light", skin: "skins:mocha" },
+  });
+  themeColor.remove();
+});

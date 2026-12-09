@@ -5,11 +5,14 @@ import {
   ChatCircle,
   FolderSimple,
 } from "@phosphor-icons/react";
+import { appText } from "../app-plugins/contract";
+import { useAppSkin } from "../app-plugins/skins";
 import { useAppearance } from "../appearance/react";
 import {
   regions,
   sizeRules,
   type SizeRegion,
+  type SkinSelection,
   type Theme,
 } from "../appearance/model";
 import { useTranslation } from "../i18n";
@@ -89,14 +92,98 @@ function SizeControl({ region }: { region: SizeRegion }) {
   );
 }
 export function AppearanceSettings() {
-  const { t } = useTranslation();
-  const { appearance, terminalDark, store, saveFailed } = useAppearance();
+  const { t, i18n } = useTranslation();
+  const language = i18n.resolvedLanguage ?? "en";
+  const { appearance, dark, darkLocked, terminalDark, store, saveFailed } =
+    useAppearance();
+  const { activeSkin, skins, defaultRef, bypassActive, clearBypass } =
+    useAppSkin();
+  const multiApp = new Set(skins.map((skin) => skin.appId)).size > 1;
+  const defaultSkin = skins.find((skin) => skin.ref === defaultRef);
+  const skinLabel = (skin: (typeof skins)[number]) => {
+    const base = appText(skin.theme.label, language);
+    return multiApp ? `${base} (${skin.appName})` : base;
+  };
+  const showSkinRow =
+    skins.length > 0 || appearance.skin !== "default" || bypassActive;
+  const skinOptions = [
+    ...(defaultRef !== "core"
+      ? [
+          {
+            value: "default",
+            label: defaultSkin
+              ? t("Server default ({{name}})", { name: skinLabel(defaultSkin) })
+              : t("Server default"),
+          },
+        ]
+      : []),
+    { value: "core", label: t("Built-in") },
+    ...skins.map((skin) => ({ value: skin.ref, label: skinLabel(skin) })),
+  ];
+  const selectedSkinValue =
+    appearance.skin === "default" && defaultRef === "core"
+      ? "core"
+      : appearance.skin;
+  if (!skinOptions.some((option) => option.value === selectedSkinValue)) {
+    skinOptions.push({
+      value: selectedSkinValue,
+      label: t("{{app}} (unavailable)", { app: selectedSkinValue }),
+    });
+  }
+  const activeEntry = activeSkin
+    ? skins.find((skin) => skin.ref === activeSkin.ref)
+    : undefined;
+  const skinDescription = bypassActive
+    ? t("Custom skin is bypassed via URL (?skin=core).")
+    : activeEntry?.theme.description
+      ? appText(activeEntry.theme.description, language)
+      : undefined;
+  const colorThemeDescription = darkLocked
+    ? dark
+      ? t("Locked to Dark by the active skin.")
+      : t("Locked to Light by the active skin.")
+    : undefined;
   return (
     <div className={styles.page}>
       <SettingsSection title={t("Theme")}>
+        {showSkinRow && (
+          <SettingsChoice
+            label={t("Skin")}
+            description={
+              activeEntry?.theme.preview?.length ? (
+                <span className={styles.skinMeta}>
+                  {skinDescription && <span>{skinDescription}</span>}
+                  <span className={styles.swatches} aria-hidden="true">
+                    {activeEntry.theme.preview.map((color, index) => (
+                      <span
+                        key={`${color}-${index}`}
+                        className={styles.swatch}
+                        style={{ backgroundColor: color }}
+                      />
+                    ))}
+                  </span>
+                </span>
+              ) : (
+                skinDescription
+              )
+            }
+            value={selectedSkinValue}
+            onValueChange={(value) => {
+              clearBypass();
+              store.setSkin(
+                (defaultRef === "core" && value === "core"
+                  ? "default"
+                  : value) as SkinSelection,
+              );
+            }}
+            options={skinOptions}
+          />
+        )}
         <SettingsChoice
           label={t("Color theme")}
-          value={appearance.theme}
+          description={colorThemeDescription}
+          disabled={darkLocked}
+          value={darkLocked ? (dark ? "dark" : "light") : appearance.theme}
           onValueChange={(value) => store.setTheme(value as Theme)}
           options={[
             { value: "light", label: t("Light") },

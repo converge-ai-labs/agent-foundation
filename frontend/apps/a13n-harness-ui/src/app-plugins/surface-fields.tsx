@@ -1,6 +1,7 @@
 import { useTranslation } from "../i18n";
 import { readDocument, updateDocument } from "../configuration/documents";
 import { SettingsChoice, SettingsSection } from "../shell/settings";
+import { appText } from "./contract";
 import { useAppRegistry } from "./registry";
 import styles from "./settings.module.css";
 
@@ -11,7 +12,8 @@ export function AppSurfaceFields({
   source: string;
   onChange(source: string): void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const language = i18n.resolvedLanguage ?? "en";
   const { inventory } = useAppRegistry();
   const document = readDocument(source);
   return (
@@ -21,15 +23,25 @@ export function AppSurfaceFields({
           ["home", t("Home")],
           ["notification_presenter", t("Notification presenter")],
           ["notification_urgent", t("Urgent alerts")],
+          ["theme", t("Default theme")],
         ] as const
       ).map(([surface, label]) => {
         const path = ["app_plugins", "surfaces", surface];
         const selected = document?.getIn(path);
         const urgent = surface === "notification_urgent";
+        const isTheme = surface === "theme";
         const options = [{ value: "core", label: t("Built-in") }];
         if (urgent)
           options.push({ value: "presenter", label: t("App presenter") });
-        else {
+        else if (isTheme) {
+          for (const app of inventory?.apps ?? [])
+            if (app.enabled)
+              for (const theme of app.themes ?? [])
+                options.push({
+                  value: `${app.app_id}:${theme.id}`,
+                  label: `${appText(theme.label, language)} (${app.name})`,
+                });
+        } else {
           options.unshift({ value: "", label: t("Automatic") });
           for (const app of inventory?.apps ?? [])
             if (app.surfaces?.includes(surface))
@@ -44,20 +56,28 @@ export function AppSurfaceFields({
             label: t("{{app}} (unavailable)", { app: selected }),
           });
         const active = inventory?.surfaces[surface];
+        const activeThemeOption = isTheme
+          ? options.find(({ value }) => value === active)?.label
+          : undefined;
         const activeName =
           active === "core"
             ? t("Built-in")
             : active === "presenter"
               ? t("App presenter")
-              : (inventory?.apps.find(({ app_id }) => app_id === active)
-                  ?.name ?? active);
+              : (activeThemeOption ??
+                inventory?.apps.find(({ app_id }) => app_id === active)?.name ??
+                active);
         return (
           <SettingsChoice
             key={surface}
             label={label}
             options={options}
             value={
-              typeof selected === "string" ? selected : urgent ? "core" : ""
+              typeof selected === "string"
+                ? selected
+                : urgent || isTheme
+                  ? "core"
+                  : ""
             }
             description={
               activeName
@@ -65,14 +85,20 @@ export function AppSurfaceFields({
                 : undefined
             }
             onValueChange={(value) =>
-              onChange(updateDocument(source, path, value || undefined))
+              onChange(
+                updateDocument(
+                  source,
+                  path,
+                  isTheme && value === "core" ? undefined : value || undefined,
+                ),
+              )
             }
           />
         );
       })}
       <p className={styles.surfaceNote}>
         {t(
-          "Home and presenter changes apply after restarting WebUI. Urgent alert routing updates while WebUI is running.",
+          "Home and presenter changes apply after restarting WebUI. Urgent alert routing and default theme update while WebUI is running.",
         )}
       </p>
     </SettingsSection>

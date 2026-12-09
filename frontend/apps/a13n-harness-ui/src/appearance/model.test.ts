@@ -56,4 +56,15 @@ it("defaults all six regions independently and validates each field", () => {
   expect(
     parseAppearance('{"version":1,"theme":"light","terminalTheme":"dark"}'),
   ).toEqual({ ...defaults, theme: "light", terminalTheme: "dark" });
+  expect(parseAppearance('{"version":1,"skin":"skins:mocha"}')).toEqual({
+    ...defaults,
+    skin: "skins:mocha",
+  });
+  expect(parseAppearance('{"version":1,"skin":"core"}')).toEqual({
+    ...defaults,
+    skin: "core",
+  });
+  expect(parseAppearance('{"version":1,"skin":"invalid skin"}')).toEqual(
+    defaults,
+  );
 });

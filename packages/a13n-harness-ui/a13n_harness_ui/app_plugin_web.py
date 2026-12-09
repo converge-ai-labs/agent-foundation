@@ -30,7 +30,13 @@ from starlette.routing import get_route_path
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from a13n_harness_ui.app_cards import AppCard, AppCardAnchor
-from a13n_harness_ui.app_plugin_types import AppModelProfile, AppPluginDiagnostic, AppSurface
+from a13n_harness_ui.app_plugin_types import (
+    AppModelProfile,
+    AppPluginDiagnostic,
+    AppSurface,
+    AppText,
+    AppThemeAppearance,
+)
 from a13n_harness_ui.app_plugins import AppInstallation, load_app_reference
 from a13n_harness_ui.errors import LivePresentationError, ThreadError
 from a13n_harness_ui.inbox_models import InboxItem, InboxKind, InboxMessage, InboxTitle
@@ -67,9 +73,31 @@ _ASSET_MEDIA_TYPES = {
     ".json": "application/json",
     ".wasm": "application/wasm",
     ".svg": "image/svg+xml",
+    ".woff2": "font/woff2",
+    ".woff": "font/woff",
+    ".ttf": "font/ttf",
+    ".otf": "font/otf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".avif": "image/avif",
+    ".ico": "image/x-icon",
 }
 _JSON = TypeAdapter(JsonValue)
 _PEER_PATH: ContextVar[frozenset[str]] = ContextVar("a13n_app_peer", default=frozenset())
+
+
+class AppThemeInventoryEntry(BaseModel):
+    id: str
+    label: AppText
+    description: AppText | None = None
+    appearance: AppThemeAppearance = "both"
+    stylesheet_url: str
+    preview: tuple[str, ...] = ()
+    title: str | None = None
+    logo_url: str | None = None
+    favicon_url: str | None = None
 
 
 class AppInventoryEntry(BaseModel):
@@ -85,6 +113,7 @@ class AppInventoryEntry(BaseModel):
     backend: Literal["starting", "ready", "degraded", "failed", "disabled", "absent"]
     entry_url: str | None = None
     styles: tuple[str, ...] = ()
+    themes: tuple[AppThemeInventoryEntry, ...] = ()
     bridge: Literal[1] = 1
     model_profile: AppModelProfile | None = None
 
@@ -128,6 +157,7 @@ class _App:
     assets: Path | None = None
     entry_url: str | None = None
     styles: tuple[str, ...] = ()
+    themes: tuple[AppThemeInventoryEntry, ...] = ()
     exports: dict[tuple[str, int], AppExport] = field(default_factory=dict)
     stop: Event = field(default_factory=Event)
     closed: Event = field(default_factory=Event)
@@ -512,12 +542,35 @@ class AppWebRuntime:
             else:
                 raise ValueError("Installed package assets require a package resource")
             root = root.resolve(strict=True)
-            if not root.is_dir() or any(_asset_path(root, item) is None for item in (frontend.entry, *frontend.styles)):
+            required_assets: list[str] = [*frontend.styles]
+            if frontend.entry is not None:
+                required_assets.append(frontend.entry)
+            for theme in frontend.themes:
+                required_assets.append(theme.stylesheet)
+                if theme.logo is not None:
+                    required_assets.append(theme.logo)
+                if theme.favicon is not None:
+                    required_assets.append(theme.favicon)
+            if not root.is_dir() or any(_asset_path(root, item) is None for item in required_assets):
                 raise ValueError("The App's frontend files are missing")
             app.assets = root
             prefix = f"{_COOKIE_PATH}{installation.definition.app_id}/assets/{installation.definition.version}/"
-            app.entry_url = prefix + quote(frontend.entry, safe="/")
+            app.entry_url = prefix + quote(frontend.entry, safe="/") if frontend.entry is not None else None
             app.styles = tuple(prefix + quote(item, safe="/") for item in frontend.styles)
+            app.themes = tuple(
+                AppThemeInventoryEntry(
+                    id=theme.id,
+                    label=theme.label,
+                    description=theme.description,
+                    appearance=theme.appearance,
+                    stylesheet_url=prefix + quote(theme.stylesheet, safe="/"),
+                    preview=theme.preview,
+                    title=theme.title,
+                    logo_url=prefix + quote(theme.logo, safe="/") if theme.logo is not None else None,
+                    favicon_url=prefix + quote(theme.favicon, safe="/") if theme.favicon is not None else None,
+                )
+                for theme in frontend.themes
+            )
         except Exception:
             self._diagnose(app, "frontend", "assets_invalid", "Cannot load the App's frontend assets.", exc_info=True)
 
@@ -614,12 +667,34 @@ class AppWebRuntime:
     async def inventory(self) -> AppInventory:
         catalog = self.host.app_plugins
         current = await self.host.current_configuration()
-        notification_config = current.document.app_plugins if current is not None else catalog.configuration
+        live_config = current.document.app_plugins if current is not None else catalog.configuration
         surfaces = {
             "home": "core",
             "notification_presenter": "core",
-            "notification_urgent": notification_config.surfaces.notification_urgent,
+            "notification_urgent": live_config.surfaces.notification_urgent,
+            "theme": "core",
         }
+        extra_diagnostics: list[AppPluginDiagnostic] = []
+        available_themes = {
+            f"{app_id}:{theme.id}"
+            for app_id, app in self.apps.items()
+            if app.installation.options.enabled
+            for theme in app.themes
+        }
+        configured_theme = live_config.surfaces.theme
+        if configured_theme in available_themes and configured_theme is not None:
+            surfaces["theme"] = configured_theme
+        elif configured_theme not in {None, "core"}:
+            assert configured_theme is not None
+            extra_diagnostics.append(
+                AppPluginDiagnostic(
+                    app_id=configured_theme.partition(":")[0],
+                    origin="app_plugins.surfaces",
+                    layer="surface",
+                    code="theme_unavailable",
+                    message="The configured default theme is unavailable; using core.",
+                )
+            )
         for surface in ("home", "notification_presenter"):
             configured = getattr(catalog.configuration.surfaces, surface)
             claimants = [
@@ -667,11 +742,12 @@ class AppWebRuntime:
                     model_profile=app.installation.definition.model_profile,
                     entry_url=app.entry_url,
                     styles=app.styles,
+                    themes=app.themes,
                 )
                 for app_id, app in self.apps.items()
             ),
             surfaces=surfaces,
-            diagnostics=catalog.diagnostics,
+            diagnostics=(*catalog.diagnostics, *extra_diagnostics),
         )
 
     def asset(self, app_id: str, version: str, filename: str) -> Response:

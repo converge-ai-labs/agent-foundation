@@ -446,6 +446,7 @@ def test_owner_web_runtime_routes_peer_assets_and_degradation(tmp_path: Path, ca
             "home": "core",
             "notification_presenter": "other",
             "notification_urgent": "core",
+            "theme": "core",
         }
         assert {item["app_id"]: item["backend"] for item in inventory["apps"]} == {
             "bad-life": "failed",
@@ -1338,3 +1339,222 @@ async def test_bare_profile_only_exposes_its_explicit_app_tools(
         done = await app.wait_root_operation(receipt.receipt_id)
         assert done.status is RootOperationStatus.completed, done.failure
         assert visible_tools == [{"companion_tool"}]
+
+
+def test_theme_manifest_validation() -> None:
+    from a13n_harness_ui.app_plugin_types import AppSurfaces, AppThemeDefinition, FrontendAssets
+    from pydantic import ValidationError
+
+    pure_skin = FrontendAssets(
+        directory="themes",
+        themes=(
+            AppThemeDefinition(
+                id="mocha",
+                label={"en": "Mocha", "zh-CN": "摩卡"},
+                appearance="dark",
+                stylesheet="mocha.css",
+                preview=("#1e1e2e", "#cba6f7"),
+                title="Mocha Studio",
+                logo="logo.svg",
+                favicon="favicon.svg",
+            ),
+        ),
+    )
+    assert pure_skin.entry is None
+
+    legacy_js = FrontendAssets(directory="dist")
+    assert legacy_js.entry == "index.js"
+
+    with pytest.raises(ValidationError, match="Duplicate theme ID"):
+        FrontendAssets(
+            directory="themes",
+            themes=(
+                AppThemeDefinition(id="dup", label="One", stylesheet="a.css"),
+                AppThemeDefinition(id="dup", label="Two", stylesheet="b.css"),
+            ),
+        )
+
+    with pytest.raises(ValidationError, match="entry module"):
+        FrontendAssets(
+            directory="themes",
+            surfaces=("home",),
+            themes=(AppThemeDefinition(id="mocha", label="Mocha", stylesheet="mocha.css"),),
+        )
+
+    with pytest.raises(ValidationError, match="entry module"):
+        FrontendAssets(
+            directory="themes",
+            styles=("extra.css",),
+            themes=(AppThemeDefinition(id="mocha", label="Mocha", stylesheet="mocha.css"),),
+        )
+
+    with pytest.raises(ValidationError, match="Theme title"):
+        AppThemeDefinition(id="blank-title", label="Blank", stylesheet="a.css", title="   ")
+
+    with pytest.raises(ValidationError, match=r"\.css"):
+        AppThemeDefinition(id="bad", label="Bad", stylesheet="theme.js")
+
+    assert AppSurfaces(theme="core").theme == "core"
+    assert AppSurfaces(theme="skins:mocha").theme == "skins:mocha"
+    with pytest.raises(ValidationError):
+        AppSurfaces(theme="invalid theme ref")
+
+
+def test_theme_only_plugin_inventory_assets_and_live_default_surface(tmp_path: Path) -> None:
+    config = _write_configuration(tmp_path)
+    plugin_dir = tmp_path / "app-plugins" / "skins"
+    themes_dir = plugin_dir / "themes"
+    (themes_dir / "fonts").mkdir(parents=True)
+    (themes_dir / "mocha.css").write_text(":root { --background: #1e1e2e; }\n")
+    (themes_dir / "latte.css").write_text(":root { --background: #eff1f5; }\n")
+    (themes_dir / "logo.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'></svg>")
+    (themes_dir / "favicon.ico").write_bytes(b"\x00\x00\x01\x00")
+    (themes_dir / "fonts" / "custom.woff2").write_bytes(b"wOF2")
+    (plugin_dir / "app.toml").write_text(
+        'app_id = "skins"\n'
+        'name = "Skins"\n'
+        'version = "1"\n\n'
+        "[frontend]\n"
+        'directory = "themes"\n\n'
+        "[[frontend.themes]]\n"
+        'id = "mocha"\n'
+        'appearance = "dark"\n'
+        'stylesheet = "mocha.css"\n'
+        'preview = ["#1e1e2e", "#cba6f7"]\n'
+        'title = "Mocha Studio"\n'
+        'logo = "logo.svg"\n'
+        'favicon = "favicon.ico"\n'
+        "[frontend.themes.label]\n"
+        'en = "Mocha"\n'
+        'zh-CN = "摩卡"\n\n'
+        "[[frontend.themes]]\n"
+        'id = "latte"\n'
+        'label = "Latte"\n'
+        'appearance = "light"\n'
+        'stylesheet = "latte.css"\n'
+    )
+    static = tmp_path / "static"
+    static.mkdir()
+    (static / "index.html").write_text("<!doctype html><head></head><div id='root'></div>")
+
+    def factory():
+        settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+        return open_harness_ui_app(settings, configuration_path=config, host_mode="webui", instrumentation=None)
+
+    server = create_webui(factory, api_key=_SECRET, static_root=static, no_update_check=True)
+    with TestClient(server, base_url="http://localhost") as client:
+        response = client.get("/api/app-plugins/", headers=_OWNER)
+        assert response.status_code == 200
+        inventory = response.json()
+        assert inventory["surfaces"]["theme"] == "core"
+        skins = next(item for item in inventory["apps"] if item["app_id"] == "skins")
+        assert skins["entry_url"] is None
+        assert len(skins["themes"]) == 2
+        mocha = skins["themes"][0]
+        assert mocha["id"] == "mocha"
+        assert mocha["label"] == {"en": "Mocha", "zh-CN": "摩卡"}
+        assert mocha["appearance"] == "dark"
+        assert mocha["stylesheet_url"] == "/api/app-plugins/skins/assets/1/mocha.css"
+        assert mocha["logo_url"] == "/api/app-plugins/skins/assets/1/logo.svg"
+        assert mocha["favicon_url"] == "/api/app-plugins/skins/assets/1/favicon.ico"
+        assert mocha["title"] == "Mocha Studio"
+
+        css_res = client.get(mocha["stylesheet_url"])
+        assert css_res.status_code == 200
+        assert css_res.headers["content-type"].startswith("text/css")
+        font_res = client.get("/api/app-plugins/skins/assets/1/fonts/custom.woff2")
+        assert font_res.status_code == 200
+        assert font_res.headers["content-type"] == "font/woff2"
+        assert font_res.headers["x-content-type-options"] == "nosniff"
+        ico_res = client.get(mocha["favicon_url"])
+        assert ico_res.status_code == 200
+        assert ico_res.headers["content-type"] == "image/x-icon"
+
+        base_config = config.read_text()
+        live_set = client.put(
+            "/api/configuration/sources/" + config.name,
+            headers=_OWNER,
+            json={"content": base_config + "\napp_plugins:\n  surfaces:\n    theme: skins:mocha\n"},
+        )
+        assert live_set.status_code == 200, live_set.text
+        after_set = client.get("/api/app-plugins/", headers=_OWNER).json()
+        assert after_set["surfaces"]["theme"] == "skins:mocha"
+        assert not any(d["code"] == "theme_unavailable" for d in after_set["diagnostics"])
+
+        live_missing = client.put(
+            "/api/configuration/sources/" + config.name,
+            headers=_OWNER,
+            json={"content": base_config + "\napp_plugins:\n  surfaces:\n    theme: skins:missing\n"},
+        )
+        assert live_missing.status_code == 200, live_missing.text
+        after_missing = client.get("/api/app-plugins/", headers=_OWNER).json()
+        assert after_missing["surfaces"]["theme"] == "core"
+        assert any(d["code"] == "theme_unavailable" for d in after_missing["diagnostics"])
+
+        live_reset = client.put(
+            "/api/configuration/sources/" + config.name,
+            headers=_OWNER,
+            json={"content": base_config + "\napp_plugins:\n  surfaces:\n    theme: core\n"},
+        )
+        assert live_reset.status_code == 200, live_reset.text
+        after_reset = client.get("/api/app-plugins/", headers=_OWNER).json()
+        assert after_reset["surfaces"]["theme"] == "core"
+        assert not any(d["code"] == "theme_unavailable" for d in after_reset["diagnostics"])
+
+
+def test_theme_plugin_missing_asset_and_disabled_state(tmp_path: Path) -> None:
+    config = _write_configuration(tmp_path)
+    with config.open("a") as stream:
+        stream.write(
+            "\napp_plugins:\n"
+            "  apps:\n"
+            "    disabled-skin:\n"
+            "      enabled: false\n"
+            "  surfaces:\n"
+            "    theme: disabled-skin:dark\n"
+        )
+    broken = tmp_path / "app-plugins" / "broken-skin"
+    (broken / "themes").mkdir(parents=True)
+    (broken / "app.toml").write_text(
+        'app_id = "broken-skin"\n'
+        'name = "Broken"\n'
+        'version = "1"\n'
+        "[frontend]\n"
+        'directory = "themes"\n'
+        "[[frontend.themes]]\n"
+        'id = "missing"\n'
+        'label = "Missing"\n'
+        'stylesheet = "../outside.css"\n'
+    )
+    disabled = tmp_path / "app-plugins" / "disabled-skin"
+    (disabled / "themes").mkdir(parents=True)
+    (disabled / "themes" / "dark.css").write_text(":root { --background: #111; }\n")
+    (disabled / "app.toml").write_text(
+        'app_id = "disabled-skin"\n'
+        'name = "Disabled"\n'
+        'version = "1"\n'
+        "[frontend]\n"
+        'directory = "themes"\n'
+        "[[frontend.themes]]\n"
+        'id = "dark"\n'
+        'label = "Dark"\n'
+        'stylesheet = "dark.css"\n'
+    )
+    static = tmp_path / "static"
+    static.mkdir()
+    (static / "index.html").write_text("<!doctype html><head></head><div id='root'></div>")
+
+    def factory():
+        settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+        return open_harness_ui_app(settings, configuration_path=config, host_mode="webui", instrumentation=None)
+
+    server = create_webui(factory, api_key=_SECRET, static_root=static, no_update_check=True)
+    with TestClient(server, base_url="http://localhost") as client:
+        inventory = client.get("/api/app-plugins/", headers=_OWNER).json()
+        assert inventory["surfaces"]["theme"] == "core"
+        codes = {(d["app_id"], d["code"]) for d in inventory["diagnostics"]}
+        assert ("broken-skin", "assets_invalid") in codes
+        assert ("disabled-skin", "theme_unavailable") in codes
+        disabled_entry = next(item for item in inventory["apps"] if item["app_id"] == "disabled-skin")
+        assert disabled_entry["enabled"] is False
+        assert disabled_entry["themes"] == []

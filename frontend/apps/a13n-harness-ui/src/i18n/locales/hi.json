@@ -4313,7 +4313,7 @@
   "Exclusive surfaces": "विशिष्ट इंटरफ़ेस",
   "Frontend": "फ़्रंटएंड",
   "Home": "होम",
-  "Home and presenter changes apply after restarting WebUI. Urgent alert routing updates while WebUI is running.": "होम और प्रस्तुतकर्ता के बदलाव WebUI को फिर से शुरू करने पर लागू होते हैं। ज़रूरी सूचनाओं का तरीका चलते WebUI में ही बदल जाता है।",
+  "Home and presenter changes apply after restarting WebUI. Urgent alert routing and default theme update while WebUI is running.": "होम और प्रेज़ेंटर बदलाव WebUI को पुनः प्रारंभ करने के बाद लागू होते हैं। अत्यावश्यक अलर्ट रूटिंग और डिफ़ॉल्ट थीम WebUI चलते समय ही अपडेट हो जाते हैं।",
   "Installed Apps": "इंस्टॉल किए गए Apps",
   "Loading": "लोड हो रहा है",
   "Loading Apps…": "Apps लोड हो रहे हैं…",
@@ -4419,5 +4419,12 @@
   "Other YAML changes": "अन्य YAML परिवर्तन",
   "Server origins": "सर्वर ऑरिजिन",
   "Process settings": "प्रोसेस सेटिंग्स",
-  "Formatting": "फ़ॉर्मेटिंग"
+  "Formatting": "फ़ॉर्मेटिंग",
+  "Default theme": "डिफ़ॉल्ट थीम",
+  "Skin": "स्किन",
+  "Server default": "सर्वर डिफ़ॉल्ट",
+  "Server default ({{name}})": "सर्वर डिफ़ॉल्ट ({{name}})",
+  "Custom skin is bypassed via URL (?skin=core).": "कस्टम स्किन URL (?skin=core) द्वारा बायपास की गई है।",
+  "Locked to Dark by the active skin.": "सक्रिय स्किन द्वारा डार्क मोड पर लॉक किया गया है।",
+  "Locked to Light by the active skin.": "सक्रिय स्किन द्वारा लाइट मोड पर लॉक किया गया है।"
 }
