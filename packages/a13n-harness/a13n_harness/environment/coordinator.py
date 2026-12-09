@@ -307,6 +307,12 @@ class CompositeBoundEnvironment(BoundEnvironment):
             observe,
         )
 
+    @property
+    def _file_route_stamp(self) -> tuple[int, bool, tuple[str, ...]]:
+        # The journal covers topology, default routing, and published generations.
+        # Execution identity is visible to resolution even before readiness publishes it.
+        return self._change_sequence, self._closed, tuple(item.provider.execution_id for item in self._entered.values())
+
     def select_files(self, path: str, *, alias: str | None = None) -> FileScopeSelection:
         route = self._resolve_path(path, alias=alias)
         return FileScopeSelection(

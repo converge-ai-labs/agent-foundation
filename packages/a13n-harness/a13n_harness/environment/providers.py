@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Hashable, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol
@@ -259,6 +259,15 @@ class BoundEnvironment(ABC):
 
     def bootstrap_context(self, path: str, actions: frozenset[EnvironmentAction]) -> BootstrapContext | None:
         """Return bootstrap context for a Host that supports deferred observation."""
+        return None
+
+    @property
+    def _file_route_stamp(self) -> Hashable | None:
+        """Track synchronous file resolution changes, or return None if untracked.
+
+        An equal non-None stamp on this instance guarantees that select_files
+        and resolve_path still report the same routes and mount incarnations.
+        """
         return None
 
     @abstractmethod

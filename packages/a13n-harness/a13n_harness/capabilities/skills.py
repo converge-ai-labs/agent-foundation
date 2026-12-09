@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterable, AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterable, AsyncIterator, Callable, Hashable, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from html import escape
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast, runtime_checkable
+from weakref import ReferenceType, ref
 
 import yaml
 from a13n_logging import get_logger
@@ -131,6 +132,14 @@ class BoundSkillCatalogItem(BaseModel):
     observed_generation: str = Field(min_length=1)
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class _VerifiedSkillRoutes:
+    catalog: ReferenceType[BoundSkillCatalog]
+    environment: ReferenceType[BoundEnvironment]
+    stamp: Hashable
+    activated_count: int
+
+
 class BoundSkillCatalog(BaseModel):
     """A deterministic catalog bound to the Environment routes used during scanning."""
 
@@ -139,6 +148,7 @@ class BoundSkillCatalog(BaseModel):
     items: tuple[BoundSkillCatalogItem, ...]
     mcp_items: tuple[MCPSkillCatalogItem, ...] = Field(default=(), exclude_if=lambda items: not items)
     _activated: dict[str, tuple[str, str]] = PrivateAttr(default_factory=dict)
+    _verified_routes: _VerifiedSkillRoutes | None = PrivateAttr(default=None)
 
     @model_validator(mode="after")
     def _unique_names(self) -> BoundSkillCatalog:
@@ -160,6 +170,22 @@ class BoundSkillCatalog(BaseModel):
         """Fail if a selected logical path no longer resolves to its scanned revision."""
         if not isinstance(environment, BoundEnvironment):
             raise TypeError("environment must be a BoundEnvironment")
+        if not self.items:
+            return
+        stamp = environment._file_route_stamp
+        verified = self._verified_routes
+        if (
+            stamp is not None
+            and verified is not None
+            and verified.catalog() is self
+            and verified.environment() is environment
+            and verified.stamp == stamp
+            and verified.activated_count == len(self._activated)
+        ):
+            return
+        # Copies (including select()) must verify their own items. Shallow copies
+        # can share the append-only activation records, which also affect validity.
+        self._verified_routes = None
         for item in self.items:
             try:
                 current = environment.select_files(item.path)
@@ -170,17 +196,20 @@ class BoundSkillCatalog(BaseModel):
                     code="skill_catalog_stale",
                     details={"skill": item.name, "environment_code": exc.code},
                 ) from exc
+            directory = current.resolved_path
             if (
-                current.resolved_path.model_copy(update={"execution_id": item.directory.execution_id}) != item.directory
-                or document.model_copy(update={"execution_id": item.document.execution_id}) != item.document
-                or document.execution_id != current.resolved_path.execution_id
+                directory.mount_id != item.directory.mount_id
+                or directory.path != item.directory.path
+                or document.mount_id != item.document.mount_id
+                or document.path != item.document.path
+                or document.execution_id != directory.execution_id
             ):
                 raise DefinitionError(
                     "A bound skill catalog no longer matches the current Environment route.",
                     code="skill_catalog_stale",
                     details={"skill": item.name, "mount_id": item.document.mount_id},
                 )
-            generation = (current.observed_generation, current.resolved_path.execution_id)
+            generation = (current.observed_generation, directory.execution_id)
             expected = (item.observed_generation, item.directory.execution_id)
             if item.observed_generation == "unprepared":
                 if current.observed_generation != "unprepared":
@@ -193,6 +222,8 @@ class BoundSkillCatalog(BaseModel):
                     code="skill_catalog_stale",
                     details={"skill": item.name, "mount_id": item.document.mount_id},
                 )
+        if stamp is not None:
+            self._verified_routes = _VerifiedSkillRoutes(ref(self), ref(environment), stamp, len(self._activated))
 
 
 @dataclass(kw_only=True)
@@ -375,12 +406,10 @@ class _PinnedSkillFileOperator:
         routes: Sequence[_SkillFileRoute],
         unavailable: dict[str, str],
     ) -> None:
-        self._routes = tuple(sorted(routes, key=lambda item: len(item.root), reverse=True))
-        self._unavailable = dict(unavailable)
-        self._known_roots = tuple(
+        self._routes = tuple(
             sorted(
-                (*[item.root for item in self._routes], *self._unavailable),
-                key=len,
+                (*((route.root, route) for route in routes), *unavailable.items()),
+                key=lambda item: len(item[0]),
                 reverse=True,
             )
         )
@@ -400,33 +429,30 @@ class _PinnedSkillFileOperator:
         return self._route(path).selection.observed_generation
 
     def _route(self, path: str) -> _SkillFileRoute:
-        root = next((item for item in self._known_roots if _is_path_within_root(path, item)), None)
-        if root is None:
-            raise EnvironmentError(
-                "The file path is outside the selected skill roots.",
-                code="environment_selection_invalid",
-            )
-        unavailable_code = self._unavailable.get(root)
-        if unavailable_code is not None:
-            raise EnvironmentError(
-                "The selected skill root is unavailable.",
-                code=unavailable_code,
-                details={"root": root},
-            )
-        return next(item for item in self._routes if item.root == root)
+        for root, route in self._routes:
+            if not _is_path_within_root(path, root):
+                continue
+            if isinstance(route, str):
+                raise EnvironmentError(
+                    "The selected skill root is unavailable.",
+                    code=route,
+                    details={"root": root},
+                )
+            return route
+        raise EnvironmentError(
+            "The file path is outside the selected skill roots.",
+            code="environment_selection_invalid",
+        )
 
-    def _same_route(self, source: str, destination: str) -> _SkillFileRoute:
-        source_route = self._route(source)
-        destination_route = self._route(destination)
-        if source_route is not destination_route:
+    def _require_same_route(self, route: _SkillFileRoute, path: str) -> None:
+        if self._route(path) is not route:
             raise EnvironmentError(
                 "A skill materializer cannot move or copy across selected roots.",
                 code="environment_selection_invalid",
             )
-        return source_route
 
     def discover_documents(self, request: FileDocumentRequest) -> AsyncIterator[FileDocument]:
-        if any(root != request.root and _is_path_within_root(root, request.root) for root in self._known_roots):
+        if any(root != request.root and _is_path_within_root(root, request.root) for root, _ in self._routes):
             return discover_documents(self, request)
         return self._route(request.root).files.discover_documents(request)
 
@@ -466,17 +492,19 @@ class _PinnedSkillFileOperator:
         return await self._route(path).files.write_text(path, text, mode=mode)
 
     async def batch(self, operations: Sequence[FileOperation]) -> tuple[FileBatchValue, ...]:
-        if not operations:
+        remaining = iter(operations)
+        first = next(remaining, None)
+        if first is None:
             return ()
-        route = self._route(operations[0].path)
-        for item in operations:
-            self._same_route(operations[0].path, item.path)
+        route = self._route(first.path)
+        for item in remaining:
+            self._require_same_route(route, item.path)
         return await route.files.batch(operations)
 
     async def write_archive(self, path: str, archive: FileArchive) -> FileMutationResult:
         route = self._route(path)
         for name, _ in archive.entries:
-            self._same_route(path, f"{path.rstrip('/')}/{name}")
+            self._require_same_route(route, f"{path.rstrip('/')}/{name}")
         return await route.files.write_archive(path, archive)
 
     async def patch_text(self, path: str, patch: str) -> FilePatchResult:
@@ -520,14 +548,16 @@ class _PinnedSkillFileOperator:
         return await self._route(path).files.mkdir(path, parents=parents, exist_ok=exist_ok)
 
     async def move(self, source: str, destination: str, *, replace: bool = False) -> FileMutationResult:
-        route = self._same_route(source, destination)
+        route = self._route(source)
+        self._require_same_route(route, destination)
         return await route.files.move(source, destination, replace=replace)
 
     async def remove(self, path: str, *, recursive: bool = False) -> FileMutationResult:
         return await self._route(path).files.remove(path, recursive=recursive)
 
     async def copy(self, source: str, destination: str, *, replace: bool = False) -> FileCopyResult:
-        route = self._same_route(source, destination)
+        route = self._route(source)
+        self._require_same_route(route, destination)
         return await route.files.copy(source, destination, replace=replace)
 
 
@@ -686,7 +716,7 @@ class SkillManager:
             source_roots = self._source_roots[source.source_id]
             for raw_entry in entries:
                 parsed = (
-                    raw_entry.model_copy(deep=True)
+                    raw_entry
                     if isinstance(raw_entry, SkillCatalogItem)
                     else SkillCatalogItem.model_validate(raw_entry, strict=True)
                 )
@@ -1116,9 +1146,11 @@ async def _read_environment_skill_text(
     environment: BoundEnvironment, item: BoundSkillCatalogItem, path: str, max_bytes: int
 ) -> str:
     selection = environment.select_files(item.path)
-    if selection.resolved_path.model_copy(
-        update={"execution_id": item.directory.execution_id}
-    ) != item.directory or item.observed_generation not in {"unprepared", selection.observed_generation}:
+    if (
+        selection.resolved_path.mount_id != item.directory.mount_id
+        or selection.resolved_path.path != item.directory.path
+        or item.observed_generation not in {"unprepared", selection.observed_generation}
+    ):
         raise DefinitionError("The selected skill directory changed.", code="skill_catalog_stale")
     # Pin the existing mount and reject overlays and symlinks along the selected
     # path. The provider remains responsible for confinement during actual I/O.
