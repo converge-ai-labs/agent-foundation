@@ -4,13 +4,14 @@ import asyncio
 
 import pytest
 from a13n_harness import AgentSpec, HarnessBuilder, HarnessEvent, HarnessExtensionEvent, RunBindings
-from a13n_harness.mcp import InitializationRetryClient, MCPServer, ProgressMCPToolset
+from a13n_harness.mcp import InitializationRetryClient, MCPServer
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.mcp_apps.connections import Connections as AppConnections
 from a13n_harness_ui.mcp_runtime.connections import Connections, HostClient, Operation, operation_context
 from a13n_harness_ui.mcp_runtime.inputs import Inputs, McpInputResponse
 from a13n_harness_ui.mcp_runtime.projection import HostToolset
 from fastmcp.client.transports import FastMCPTransport
+from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from .mcp_input_server import create_server
@@ -455,7 +456,7 @@ async def test_harness_ui_mcp_progress_correlates_model_call(retained):
                     ctx.deps.thread_id, "scan", "recipe", FastMCPTransport(create_server())
                 )
                 return HostToolset(connection)
-            return ProgressMCPToolset(InitializationRetryClient(FastMCPTransport(create_server())), id="scan")
+            return MCPToolset(InitializationRetryClient(FastMCPTransport(create_server())), id="scan")
 
         return create
 

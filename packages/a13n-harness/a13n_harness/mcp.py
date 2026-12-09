@@ -29,7 +29,15 @@ from pydantic_ai import RunContext
 from pydantic_ai.capabilities import MCP as NativeMCP
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.mcp import MCPToolset
-from pydantic_ai.toolsets import AbstractToolset, FunctionToolset, ToolsetTool, WrapperToolset
+from pydantic_ai.toolsets import (
+    AbstractToolset,
+    ApprovalRequiredToolset,
+    FunctionToolset,
+    PrefixedToolset,
+    RenamedToolset,
+    ToolsetTool,
+    WrapperToolset,
+)
 
 from a13n_harness._json import dump_json_text
 from a13n_harness.context import AgentContext
@@ -697,20 +705,31 @@ class MCPServer(NativeMCP[AgentContext]):
                 else NativeMCP[AgentContext](
                     id=self.id,
                     native=False,
-                    # MCP accepts any AbstractToolset at runtime, not just MCPToolset.
-                    local=_ProgressToolset(toolset),  # ty: ignore[invalid-argument-type]
+                    local=toolset,
                     allowed_tools=list(self._selected_tools) if self._selected_tools is not None else None,
                     defer_loading=self.defer_loading,
                 )
             )
+            bound = replacement.with_authority(self._effective_authority)
+            if isinstance(local := bound.local, AbstractToolset):
+                # Follow only known dispatch delegates. A Host can reuse a wrapped
+                # toolset for discovery but dispatch through a different path.
+                scoped = local
+                while isinstance(scoped, WrapperToolset) and type(scoped).call_tool in (
+                    WrapperToolset.call_tool,
+                    ApprovalRequiredToolset.call_tool,
+                    PrefixedToolset.call_tool,
+                    RenamedToolset.call_tool,
+                ):
+                    scoped = scoped.wrapped
+                if type(scoped).call_tool not in (_ProgressToolset.call_tool, ProgressMCPToolset.call_tool):
+                    bound.local = _ProgressToolset(local)
+
             # Inspect the entered transport without unwrapping the tool projection.
             source: AbstractToolset[AgentContext] = toolset
             while isinstance(source, WrapperToolset):
                 source = source.wrapped
-            return _StartedMCPServer(
-                replacement.with_authority(self._effective_authority),
-                source.client if isinstance(source, MCPToolset) else None,
-            )
+            return _StartedMCPServer(bound, source.client if isinstance(source, MCPToolset) else None)
 
 
 __all__ = [

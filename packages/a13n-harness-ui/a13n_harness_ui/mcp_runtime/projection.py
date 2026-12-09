@@ -6,7 +6,6 @@ from collections.abc import Awaitable, Callable
 from typing import Any, Self
 
 from a13n_harness.context import AgentContext
-from a13n_harness.mcp import tool_progress
 from a13n_harness.mcp_tasks import enable_task_ownership, has_tasks
 from anyio import CancelScope
 from pydantic_ai import RunContext
@@ -79,7 +78,6 @@ class HostToolset(MCPToolset[AgentContext]):
     ) -> Any:
         token = operation_context.set(Operation(run_id=ctx.deps.run_id, tool_call_id=ctx.tool_call_id))
         try:
-            async with tool_progress(ctx):
-                return await super().call_tool(name, tool_args, ctx, tool)
+            return await super().call_tool(name, tool_args, ctx, tool)
         finally:
             operation_context.reset(token)
