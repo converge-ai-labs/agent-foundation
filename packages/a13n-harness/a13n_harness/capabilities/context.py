@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from copy import copy, deepcopy
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from itertools import islice
 from secrets import token_urlsafe
 from typing import Any, Literal, cast
 from xml.etree.ElementTree import Element, SubElement, tostring
@@ -101,8 +102,9 @@ from a13n_harness.model_context import (
     ModelContextProjection,
     ModelContextProjectionRequest,
     ModelContextRequestKind,
+    _last_complete_history_boundary,
+    _replace_messages,
     _requires_exact_boundary,
-    _requires_exact_history,
 )
 from a13n_harness.observation import observe_operation, observe_output, record_span_metadata
 from a13n_harness.recovery import is_recoverable_model_failure
@@ -1153,10 +1155,8 @@ class CompactionCapability(AbstractCapability[AgentContext]):
             await ctx.deps._steering.resolve_delivered(ctx.messages)
             # The outgoing request can still acquire native parts. Keep it and
             # any tool batch crossing it in delta, never inside the fixed prefix.
-            cutoff = len(ctx.messages) - 1
-            while cutoff > 0 and _requires_exact_history(ctx.messages[:cutoff]):
-                cutoff -= 1
-            if cutoff <= 0:
+            cutoff = _last_complete_history_boundary(islice(ctx.messages, max(0, len(ctx.messages) - 1)))
+            if cutoff == 0:
                 return request
             prefix = ctx.messages[:cutoff]
             summary_messages = _project_compaction_video(ctx, prefix, request.model)
@@ -1448,7 +1448,7 @@ async def _restore_compacted_state(ctx: RunContext[AgentContext], request: Model
 
     discovery, names = await retain_discovery(ctx, request, restore=True)
     # Compaction leaves the discovery slot immediately after the summary.
-    messages = _mark_current_restored_boundary([*ctx.messages[:2], *discovery, *ctx.messages[2:]])
+    messages = _mark_current_restored_boundary(deepcopy([*ctx.messages[:2], *discovery, *ctx.messages[2:]]))
     replacement = _replace_context_history(
         replace(ctx, messages=messages, discovered_tool_names=ctx.discovered_tool_names | names),
         request,
@@ -1680,21 +1680,25 @@ def _build_restored_history(
             "immediately.</system-reminder>"
         )
     )
-    metadata = deepcopy(template.metadata) if template.metadata is not None else {}
     # Replacement parts have their own annotations; retained requests carry
     # their own content annotations and delivered steering identities.
-    metadata.pop("a13n.model-context-overlay", None)
-    metadata.pop(CONTENT_METADATA_KEY, None)
-    metadata.pop("a13n.steering-input", None)
+    metadata = deepcopy(
+        {
+            key: value
+            for key, value in (template.metadata or {}).items()
+            if key not in {"a13n.model-context-overlay", CONTENT_METADATA_KEY, "a13n.steering-input"}
+        }
+    )
     metadata[_HANDOFF_METADATA_KEY] = "handoff"
     metadata[_RESTORED_BOUNDARY_METADATA_KEY] = _RESTORED_BOUNDARY_VERSION
     restored = replace(
-        deepcopy(template),
+        template,
         parts=tuple(parts),
         metadata=metadata,
         state="complete",
     )
-    return _mark_current_restored_boundary([restored, *(retained_discovery or []), *deepcopy(retained_requests)])
+    retained = deepcopy([*(retained_discovery or []), *retained_requests])
+    return _mark_current_restored_boundary([restored, *retained])
 
 
 def restored_history_summary(messages: Sequence[ModelMessage]) -> str | None:
@@ -1808,28 +1812,28 @@ def _compaction_snapshot(
 
 
 def _mark_current_restored_boundary(messages: list[ModelMessage]) -> list[ModelMessage]:
-    copied = deepcopy(list(messages))
+    """Mark the final request of a history already detached by its caller."""
     handoff_kind = next(
         (
             message.metadata.get(_HANDOFF_METADATA_KEY)
-            for message in copied
+            for message in messages
             if isinstance(message, ModelRequest)
             and message.metadata is not None
             and message.metadata.get(_HANDOFF_METADATA_KEY) in {"summary", "compaction"}
         ),
         None,
     )
-    for index in range(len(copied) - 1, -1, -1):
-        message = copied[index]
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
         if not isinstance(message, ModelRequest):
             continue
-        metadata = deepcopy(message.metadata) if message.metadata is not None else {}
+        metadata = dict(message.metadata or {})
         metadata[_RESTORED_BOUNDARY_METADATA_KEY] = _RESTORED_BOUNDARY_VERSION
         if handoff_kind is not None:
             metadata[_HANDOFF_METADATA_KEY] = handoff_kind
-        copied[index] = replace(message, metadata=metadata)
-        return copied
-    return copied
+        messages[index] = replace(message, metadata=metadata)
+        break
+    return messages
 
 
 def _has_ordinary_user_boundary(ctx: RunContext[AgentContext], messages: list[ModelMessage]) -> bool:
@@ -1844,12 +1848,6 @@ def _has_ordinary_user_boundary(ctx: RunContext[AgentContext], messages: list[Mo
     if not any(isinstance(part, UserPromptPart) for part in final.parts):
         return False
     return not any(isinstance(part, BaseToolReturnPart) for part in final.parts)
-
-
-def _replace_messages(request_context: ModelRequestContext, messages: list[ModelMessage]) -> ModelRequestContext:
-    updated = copy(request_context)
-    updated.messages = messages
-    return updated
 
 
 __all__ = [

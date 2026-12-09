@@ -634,6 +634,15 @@ class Chromium:
             raise BrowserError("The page script failed. Observe before retrying.")
         return result.get("result", {}).get("value")
 
+    async def _iframe_session(self, page: Page, identity: str) -> str:
+        if identity not in page.frame_sessions:
+            attached = await self.send("Target.attachToTarget", {"targetId": identity, "flatten": True})
+            page.frame_sessions[identity] = attached["sessionId"]
+            frame = Frame(identity, attached["sessionId"])
+            await self.send("Page.enable", page=frame)
+            await self.send("Runtime.enable", page=frame)
+        return page.frame_sessions[identity]
+
     async def documents(self, page: Page) -> tuple[Frame, ...]:
         self.require_document(page)
         tree = (await self.send("Page.getFrameTree", page=page))["frameTree"]
@@ -653,15 +662,7 @@ class Chromium:
             identity = info["id"]
             session = inherited_session
             if identity in iframe_targets:
-                if identity not in page.frame_sessions:
-                    attached = await self.send("Target.attachToTarget", {"targetId": identity, "flatten": True})
-                    page.frame_sessions[identity] = attached["sessionId"]
-                    child = Frame(
-                        identity, attached["sessionId"], parent, info.get("url", "") + info.get("urlFragment", "")
-                    )
-                    await self.send("Page.enable", page=child)
-                    await self.send("Runtime.enable", page=child)
-                session = page.frame_sessions[identity]
+                session = await self._iframe_session(page, identity)
             frame = Frame(identity, session, parent, info.get("url", "") + info.get("urlFragment", ""))
             if parent:
                 page.frame_parents[identity] = parent
@@ -682,13 +683,7 @@ class Chromium:
             if not pending or len(frames) >= 32:
                 break
             for identity, parent in pending[: max(0, 32 - len(frames))]:
-                if identity not in page.frame_sessions:
-                    attached = await self.send("Target.attachToTarget", {"targetId": identity, "flatten": True})
-                    page.frame_sessions[identity] = attached["sessionId"]
-                    frame = Frame(identity, attached["sessionId"], parent)
-                    await self.send("Page.enable", page=frame)
-                    await self.send("Runtime.enable", page=frame)
-                frame = Frame(identity, page.frame_sessions[identity], parent)
+                frame = Frame(identity, await self._iframe_session(page, identity), parent)
                 child = (await self.send("Page.getFrameTree", page=frame))["frameTree"]
                 await visit(child, frame.session, parent)
         page.frames = frames

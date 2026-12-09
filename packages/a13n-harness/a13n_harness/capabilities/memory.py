@@ -8,6 +8,7 @@ import json
 import re
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from html import escape
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
@@ -466,6 +467,88 @@ async def _snapshot(mount: FileMount, since: str | None) -> _Snapshot:
     return _Snapshot(mount, feed.cursor, entries, changed, loaded)
 
 
+@dataclass(frozen=True, slots=True)
+class _IndexLine:
+    text: str
+    cost: int
+    observed: tuple[str, str | None] | None = None
+
+    @classmethod
+    def make(cls, text: str, observed: tuple[str, str | None] | None = None) -> _IndexLine:
+        return cls(text, _cost(text), observed)
+
+
+class _FileIndex:
+    """Reuse normalized rows and candidate costs for one layout, including retries."""
+
+    def __init__(self, entries: Sequence[FileEntry], changed: tuple[str, ...] = ()) -> None:
+        self.entries = {entry.path: entry for entry in entries}
+        self.changed = changed
+        self._files: dict[str, _IndexLine] = {}
+        self._depths: dict[int | None, tuple[list[_IndexLine], int]] = {}
+
+    def _file(self, path: str) -> _IndexLine:
+        row = self._files.get(path)
+        if row is None:
+            entry = self.entries[path]
+            text = f"{path}: {entry.description}" if entry.description else path
+            self._files[path] = row = _IndexLine.make(text, (path, entry.version))
+        return row
+
+    @cached_property
+    def changes(self) -> tuple[list[_IndexLine], int]:
+        lines = [
+            self._file(path) if path in self.entries else _IndexLine.make(f"{path} (deleted)", (path, None))
+            for path in sorted(set(self.changed))
+        ]
+        return lines, sum(line.cost for line in lines)
+
+    def at_depth(self, depth: int | None = None) -> tuple[list[_IndexLine], int]:
+        cached = self._depths.get(depth)
+        if cached is not None:
+            return cached
+        lines: dict[str, _IndexLine] = {}
+        counts: dict[str, int] = {}
+        for path in self.entries:
+            segments = path.split("/")
+            if depth is None or len(segments) - 1 <= depth:
+                lines[path] = self._file(path)
+            else:
+                directory = "/".join(segments[: depth + 1]) + "/"
+                counts[directory] = counts.get(directory, 0) + 1
+        for directory, count in counts.items():
+            lines[directory] = _IndexLine.make(f"{directory} ({count} file{'' if count == 1 else 's'})")
+        ordered = [lines[key] for key in sorted(lines)]
+        result = ordered, sum(line.cost for line in ordered)
+        self._depths[depth] = result
+        return result
+
+    def fit(self, name: str, budget: int) -> tuple[list[_IndexLine], str | None]:
+        """Collapse deepest directories first, then cut the list with a pointer."""
+        deepest = max((path.count("/") for path in self.entries), default=0)
+        lines: list[_IndexLine] = []
+        for depth in (None, *range(deepest - 1, -1, -1)):
+            lines, cost = self.at_depth(depth)
+            if cost <= budget:
+                return lines, None
+        used = _size(',"more":') + _cost(_pointer(name, len(lines)))
+        kept: list[_IndexLine] = []
+        for line in lines:
+            used += line.cost
+            if used > budget:
+                break
+            kept.append(line)
+        return kept, _pointer(name, len(lines) - len(kept))
+
+
+@dataclass(frozen=True, slots=True)
+class _MemoryPlan:
+    kind: str
+    files: list[JsonValue]
+    lines: list[_IndexLine]
+    more: str | None = None
+
+
 def _layout(
     snapshots: Sequence[_Snapshot],
     limits: FileMemoryLimits,
@@ -473,109 +556,104 @@ def _layout(
     file_sources: dict[str, list[JsonValue]] | None = None,
     read_versions: dict[str, dict[str, str | None]] | None = None,
 ) -> dict[str, tuple[str, str]] | None:
-    """Each memory's bounded block, or None to deliver one fixed-size view/cleanup reminder.
-
-    A change list that does not fit its share becomes full context, whose index
-    collapses directories and is cut when it still does not fit.
-    """
+    """Each memory's bounded block, or None to deliver one fixed-size view/cleanup reminder."""
+    indexes = {
+        snapshot.mount.name: _FileIndex(snapshot.entries, snapshot.changed or ())
+        for snapshot in snapshots
+        if snapshot.changed != ()
+    }
     full = {snapshot.mount.name for snapshot in snapshots if snapshot.changed is None}
     while True:
-        rendered, overflow = _render(snapshots, full, limits, file_sources=file_sources, read_versions=read_versions)
+        plans, overflow = _plan_layout(snapshots, full, limits, indexes)
         if not overflow:
-            return rendered
+            break
         full |= overflow
+    if plans is None:
+        return None
+    rendered: dict[str, tuple[str, str]] = {}
+    for snapshot in snapshots:
+        name = snapshot.mount.name
+        if name not in plans:
+            continue
+        plan = plans[name]
+        rendered[name] = (
+            plan.kind,
+            _block(name, plan.kind, _body(plan.kind, plan.files, [line.text for line in plan.lines], plan.more)),
+        )
+        if read_versions is not None:
+            versions = dict(line.observed for line in plan.lines if line.observed is not None)
+            # An autoload read can be newer than the listing of that path.
+            for item in plan.files:
+                if isinstance(item, dict) and "content" in item:
+                    path = str(item["path"])
+                    versions[path] = snapshot.loaded[path].version
+            read_versions[name] = versions
+        if file_sources is not None:
+            file_sources[name] = [
+                {
+                    "path": item["path"],
+                    "sha256": hashlib.sha256(text.encode()).hexdigest(),
+                    "bytes": _size(text),
+                    "truncated": "truncated" in item,
+                }
+                for item in plan.files
+                if isinstance(item, dict) and isinstance(text := item.get("content"), str)
+            ]
+    return rendered
 
 
-def _render(
+def _plan_layout(
     snapshots: Sequence[_Snapshot],
     full: set[str],
     limits: FileMemoryLimits,
-    *,
-    file_sources: dict[str, list[JsonValue]] | None = None,
-    read_versions: dict[str, dict[str, str | None]] | None = None,
-) -> tuple[dict[str, tuple[str, str]] | None, set[str]]:
-    if read_versions is not None:
-        read_versions.clear()
+    indexes: Mapping[str, _FileIndex],
+) -> tuple[dict[str, _MemoryPlan] | None, set[str]]:
     kinds = {
         snapshot.mount.name: "full" if snapshot.mount.name in full else "changes"
         for snapshot in snapshots
         if snapshot.mount.name in full or snapshot.changed
     }
     shown: list[_Snapshot] = []
-    lists: dict[str, list[str]] = {}
+    lists: dict[str, tuple[list[_IndexLine], int]] = {}
     reserved: dict[str, int] = {}
-    overflow: set[str] = set()
     remaining = limits.context_bytes
     for snapshot in snapshots:
         name = snapshot.mount.name
         if name not in kinds:
             continue
         kind = kinds[name]
-        lines = _index(snapshot.entries) if kind == "full" else _changes(snapshot)
+        index = indexes[name]
+        lines, cost = index.at_depth() if kind == "full" else index.changes
         # Reserve a discoverable index (or one shared view-tool pointer) before
         # files consume the budget. Individual omission notices may not fit.
-        compact = _index(snapshot.entries, depth=0)
-        minimum = min(_items_size(compact), _size(',"more":') + _cost(_pointer(name, len(compact))))
-        minimum = min(minimum, _items_size(lines))
-        cost = _size(_block(name, kind, _body(kind, [], []))) + minimum
-        remaining -= cost
+        compact, compact_cost = index.at_depth(0)
+        minimum = min(compact_cost, _size(',"more":') + _cost(_pointer(name, len(compact))), cost)
+        remaining -= _size(_block(name, kind, _body(kind, [], []))) + minimum
         shown.append(snapshot)
-        lists[name] = lines
+        lists[name] = lines, cost
         reserved[name] = minimum
     if remaining < 0:
         # Try full context first, then one fixed-size reminder for all mounts.
         # Budget pressure must not interrupt the agent or grow a list of hints.
-        overflow = {name for name, kind in kinds.items() if kind == "changes"}
-        if overflow:
-            return {}, overflow
-        return None, set()
+        return None, {name for name, kind in kinds.items() if kind == "changes"}
     files: dict[str, list[JsonValue]] = {}
     for snapshot in shown:
         name = snapshot.mount.name
         files[name], remaining = _files(snapshot, kinds[name] == "full", limits.always_load_bytes, remaining)
-    shares = _shares(remaining, {name: _items_size(lines) - reserved[name] for name, lines in lists.items()})
-    shares = {name: share + reserved[name] for name, share in shares.items()}
-    rendered: dict[str, tuple[str, str]] = {}
-    for snapshot in shown:
-        name, kind = snapshot.mount.name, kinds[snapshot.mount.name]
+    shares = _shares(remaining, {name: cost - reserved[name] for name, (_, cost) in lists.items()})
+    plans: dict[str, _MemoryPlan] = {}
+    overflow: set[str] = set()
+    for name, (lines, cost) in lists.items():
+        kind = kinds[name]
+        share = shares[name] + reserved[name]
         if kind == "full":
-            body = _body(kind, files[name], *_fit_index(name, snapshot.entries, shares[name]))
-        elif _items_size(lists[name]) <= shares[name]:
-            body = _body(kind, files[name], lists[name])
+            fitted, more = indexes[name].fit(name, share)
+            plans[name] = _MemoryPlan(kind, files[name], fitted, more)
+        elif cost <= share:
+            plans[name] = _MemoryPlan(kind, files[name], lines)
         else:
             overflow.add(name)
-            continue
-        rendered[name] = (kind, _block(name, kind, body))
-        if read_versions is not None:
-            lines_shown = body["index" if kind == "full" else "changed"]
-            assert isinstance(lines_shown, list)
-            versions: dict[str, str | None] = {
-                entry.path: entry.version for entry in snapshot.entries if _line(entry) in lines_shown
-            }
-            for path in snapshot.changed or ():
-                if f"{path} (deleted)" in lines_shown:
-                    versions[path] = None
-            for item in files[name]:
-                if isinstance(item, dict) and "content" in item:
-                    path = str(item["path"])
-                    versions[path] = snapshot.loaded[path].version
-            read_versions[name] = versions
-    if not overflow and file_sources is not None:
-        file_sources.clear()
-        for name in rendered:
-            refs: list[JsonValue] = []
-            for item in files[name]:
-                if isinstance(item, dict) and isinstance(text := item.get("content"), str):
-                    refs.append(
-                        {
-                            "path": item["path"],
-                            "sha256": hashlib.sha256(text.encode()).hexdigest(),
-                            "bytes": _size(text),
-                            "truncated": "truncated" in item,
-                        }
-                    )
-            file_sources[name] = refs
-    return rendered, overflow
+    return plans, overflow
 
 
 def _files(snapshot: _Snapshot, full: bool, allowance: int, remaining: int) -> tuple[list[JsonValue], int]:
@@ -635,51 +713,6 @@ def _shares(total: int, needs: Mapping[str, int]) -> dict[str, int]:
         shares[name] = min(need, left // (len(pending) - position))
         left -= shares[name]
     return shares
-
-
-def _index(entries: Sequence[FileEntry], depth: int | None = None) -> list[str]:
-    """One line per file; files below `depth` directories collapse into `dir/ (n files)`."""
-    lines: dict[str, str] = {}
-    counts: dict[str, int] = {}
-    for entry in entries:
-        segments = entry.path.split("/")
-        if depth is None or len(segments) - 1 <= depth:
-            lines[entry.path] = _line(entry)
-        else:
-            directory = "/".join(segments[: depth + 1]) + "/"
-            counts[directory] = counts.get(directory, 0) + 1
-    for directory, count in counts.items():
-        lines[directory] = f"{directory} ({count} file{'' if count == 1 else 's'})"
-    return [lines[key] for key in sorted(lines)]
-
-
-def _fit_index(name: str, entries: Sequence[FileEntry], budget: int) -> tuple[list[str], str | None]:
-    """The index within `budget`: directories collapse deepest first, then the list is cut with a pointer."""
-    deepest = max((entry.path.count("/") for entry in entries), default=0)
-    lines: list[str] = []
-    for depth in (None, *range(deepest - 1, -1, -1)):
-        lines = _index(entries, depth)
-        if _items_size(lines) <= budget:
-            return lines, None
-    used = _size(',"more":') + _cost(_pointer(name, len(lines)))
-    kept: list[str] = []
-    for line in lines:
-        used += _cost(line)
-        if used > budget:
-            break
-        kept.append(line)
-    return kept, _pointer(name, len(lines) - len(kept))
-
-
-def _changes(snapshot: _Snapshot) -> list[str]:
-    current = {entry.path: entry for entry in snapshot.entries}
-    return [
-        _line(current[path]) if path in current else f"{path} (deleted)" for path in sorted(set(snapshot.changed or ()))
-    ]
-
-
-def _line(entry: FileEntry) -> str:
-    return f"{entry.path}: {entry.description}" if entry.description else entry.path
 
 
 def _pointer(name: str, count: int) -> str:
@@ -1011,10 +1044,6 @@ def _encode(value: JsonValue) -> str:
 def _cost(value: JsonValue) -> int:
     """Bytes one list item adds, with its separator."""
     return _size(_encode(value)) + 1
-
-
-def _items_size(items: Sequence[JsonValue]) -> int:
-    return sum(_cost(item) for item in items)
 
 
 def _size(text: str) -> int:

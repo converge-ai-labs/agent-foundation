@@ -590,11 +590,17 @@ def _is_deferred_result_boundary(ctx: RunContext[AgentContext], messages: list[M
 
 
 def _requires_exact_history(messages: list[ModelMessage]) -> bool:
-    if messages and isinstance(messages[-1], ModelResponse) and messages[-1].state == "suspended":
+    if messages and isinstance(last := messages[-1], ModelResponse) and last.state == "suspended":
         return True
+    return _last_complete_history_boundary(messages) != len(messages)
+
+
+def _last_complete_history_boundary(messages: Iterable[ModelMessage]) -> int:
+    """Return the longest prefix with no pending tool calls or suspended final response."""
+    boundary = 0
     pending: set[str] = set()
     previous_response_calls: set[str] = set()
-    for message in messages:
+    for index, message in enumerate(messages, 1):
         if isinstance(message, ModelResponse):
             pending.update(part.tool_call_id for part in message.parts if isinstance(part, BaseToolCallPart))
             previous_response_calls = {part.tool_call_id for part in message.parts if isinstance(part, ToolCallPart)}
@@ -612,7 +618,9 @@ def _requires_exact_history(messages: list[ModelMessage]) -> bool:
         pending.difference_update(
             part.tool_call_id for part in message.parts if isinstance(part, BaseToolReturnPart | RetryPromptPart)
         )
-    return bool(pending)
+        if not pending and not (isinstance(message, ModelResponse) and message.state == "suspended"):
+            boundary = index
+    return boundary
 
 
 def _replace_messages(request_context: ModelRequestContext, messages: list[ModelMessage]) -> ModelRequestContext:

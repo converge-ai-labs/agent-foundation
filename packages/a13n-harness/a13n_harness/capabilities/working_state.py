@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from copy import deepcopy
 from dataclasses import dataclass, field
 from html import escape
 from typing import Any, Literal, Protocol, runtime_checkable
@@ -17,6 +16,7 @@ from pydantic import (
     JsonValue,
     TypeAdapter,
     ValidationError,
+    ValidationInfo,
     computed_field,
     field_validator,
     model_validator,
@@ -24,6 +24,7 @@ from pydantic import (
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.toolsets import AbstractToolset
+from pydantic_core import PydanticCustomError
 
 from a13n_harness._json import dump_json_bytes
 from a13n_harness.context import AgentContext
@@ -139,25 +140,24 @@ class TaskState(BaseModel):
 
     @field_validator("tasks_json", mode="before")
     @classmethod
-    def _encode_tasks(cls, value: Any) -> bytes:
+    def _encode_tasks(cls, value: Any, info: ValidationInfo) -> bytes:
         tasks = (
             _TASKS_ADAPTER.validate_json(value) if isinstance(value, bytes) else _TASKS_ADAPTER.validate_python(value)
         )
         for task_id, task in tasks.items():
             if task_id != task.id:
                 raise ValueError("task map keys must match Task.id")
-        return _TASKS_ADAPTER.dump_json(tasks)
-
-    @model_validator(mode="after")
-    def _validate_allocator_and_versions(self) -> TaskState:
-        tasks = self.tasks
-        sequences = [_task_sequence(task_id) for task_id in tasks]
-        if sequences and self.next_task_sequence <= max(sequences):
+        next_sequence = info.data.get("next_task_sequence")
+        if next_sequence is not None and any(_task_sequence(task_id) >= next_sequence for task_id in tasks):
             raise ValueError("next_task_sequence must remain above every allocated task reference")
-        if any(task.version > self.version for task in tasks.values()):
+        version = info.data.get("version")
+        if version is not None and any(task.version > version for task in tasks.values()):
             raise ValueError("task versions cannot exceed the task-state version")
-        _validate_dependency_graph(tasks)
-        return self
+        try:
+            _validate_dependency_graph(tasks)
+        except ValueError as exc:
+            raise PydanticCustomError("task_dependency_invalid", "{reason}", {"reason": str(exc)}) from exc
+        return _TASKS_ADAPTER.dump_json(tasks)
 
     @computed_field
     @property
@@ -370,14 +370,9 @@ class EmbeddedTaskStateCell:
                     version=version,
                     blocks=_add_ref(tasks[other_id].blocks, task_id),
                 )
-            _require_valid_dependency_graph(tasks)
-            state = TaskState(
-                version=version,
-                next_task_sequence=current.next_task_sequence + 1,
-                tasks=tasks,
-            )
+            state = _build_mutated_task_state(tasks, version, current.next_task_sequence + 1)
             await self._commit(state)
-            return state.tasks[task_id]
+            return created
 
     async def mutate(
         self,
@@ -452,9 +447,6 @@ class EmbeddedTaskStateCell:
                     },
                 )
 
-            metadata = staged.metadata
-            if mutation.metadata is not None:
-                metadata.update(deepcopy(mutation.metadata))
             updates: dict[str, Any] = {
                 "blocks": _mutate_refs(staged.blocks, mutation.add_blocks, mutation.remove_blocks),
                 "blocked_by": _mutate_refs(
@@ -462,8 +454,9 @@ class EmbeddedTaskStateCell:
                     mutation.add_blocked_by,
                     mutation.remove_blocked_by,
                 ),
-                "metadata": metadata,
             }
+            if mutation.metadata is not None:
+                updates["metadata"] = staged.metadata | mutation.metadata
             for name in ("subject", "description", "status"):
                 value = getattr(mutation, name)
                 if value is not None:
@@ -477,22 +470,11 @@ class EmbeddedTaskStateCell:
             if staged == task:
                 return task
             version = current.version + 1
-            tasks[task_id] = _task_with(staged, version=version)
-            _update_reciprocal_dependencies(
-                tasks,
-                task_id=task_id,
-                previous=task,
-                current=tasks[task_id],
-                version=version,
-            )
-            _require_valid_dependency_graph(tasks)
-            state = TaskState(
-                version=version,
-                next_task_sequence=current.next_task_sequence,
-                tasks=tasks,
-            )
+            changed = tasks[task_id] = _task_with(staged, version=version)
+            _update_reciprocal_dependencies(tasks, task_id=task_id, previous=task, current=changed, version=version)
+            state = _build_mutated_task_state(tasks, version, current.next_task_sequence)
             await self._commit(state)
-            return state.tasks[task_id]
+            return changed
 
     async def claim(self, task_id: str, expected_version: int | None = None) -> Task:
         return await self.mutate(task_id, TaskMutation(), expected_version, claim=True)
@@ -802,9 +784,12 @@ def _working_state_with(state: WorkingState, **updates: Any) -> WorkingState:
 
 
 def _task_with(task: Task, **updates: Any) -> Task:
-    data = task.model_dump(mode="python")
-    data.update(updates)
-    return Task.model_validate(data)
+    data = task.model_dump(mode="python", exclude={"metadata"})
+    updated = Task.model_validate(data | updates)
+    if "metadata" not in updates:
+        # The unchanged payload is already validated, immutable JSON bytes.
+        updated = updated.model_copy(update={"metadata_json": task.metadata_json})
+    return updated
 
 
 def _task_sequence(task_id: str) -> int:
@@ -879,14 +864,13 @@ def _update_reciprocal_dependencies(
             tasks[other_id] = _task_with(other, version=version, blocks=blocks)
 
 
-def _require_valid_dependency_graph(tasks: Mapping[str, Task]) -> None:
+def _build_mutated_task_state(tasks: dict[str, Task], version: int, next_sequence: int) -> TaskState:
     try:
-        _validate_dependency_graph(tasks)
-    except ValueError as exc:
-        raise TaskStateError(
-            "Task dependency mutation is invalid.",
-            code="task_dependency_invalid",
-        ) from exc
+        return TaskState(version=version, next_task_sequence=next_sequence, tasks=tasks)
+    except ValidationError as exc:
+        if not any(error["type"] == "task_dependency_invalid" for error in exc.errors(include_input=False)):
+            raise
+        raise TaskStateError("Task dependency mutation is invalid.", code="task_dependency_invalid") from exc
 
 
 def _validate_dependency_graph(tasks: Mapping[str, Task]) -> None:

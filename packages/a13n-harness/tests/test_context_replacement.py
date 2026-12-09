@@ -91,6 +91,30 @@ def test_replacement_drops_only_legacy_metadata_without_inspecting_discarded_par
     assert ModelMessagesTypeAdapter.dump_json(messages) == before
 
 
+def test_handoff_keeps_retained_parts_and_nested_metadata_detached() -> None:
+    historical = ModelRequest(
+        parts=[SystemPromptPart("standing instructions"), UserPromptPart("dropped content")],
+        metadata={"nested": {"values": [1]}},
+    )
+    retained = ModelRequest(parts=[UserPromptPart(["kept"])], metadata={"nested": {"values": [2]}})
+    discovery = ModelResponse(parts=[TextPart("discovery")], metadata={"nested": {"values": [3]}})
+    original = ModelMessagesTypeAdapter.dump_json([historical, discovery, retained])
+
+    restored = _build_restored_history(
+        [historical],
+        _HandoffState(operation_id="handoff-test", summary="Continuation summary"),
+        retained_requests=(retained,),
+        retained_discovery=[discovery],
+    )
+    for message in restored:
+        assert message.metadata is not None
+        message.metadata["nested"]["values"].append(4)
+    assert isinstance(restored[-1].parts[0], UserPromptPart)
+    assert isinstance(restored[-1].parts[0].content, list)
+    restored[-1].parts[0].content.append("local change")
+    assert ModelMessagesTypeAdapter.dump_json([historical, discovery, retained]) == original
+
+
 # Compaction drops legacy metadata before either handoff path, so the two dimensions are covered pairwise.
 @pytest.mark.parametrize(("legacy", "resume"), [(False, True), (True, False)])
 async def test_compaction_then_handoff_preserves_raw_input_not_old_overlays(legacy: bool, resume: bool) -> None:
