@@ -1,5 +1,6 @@
 import { SparkleIcon } from "@phosphor-icons/react";
 import {
+  Badge,
   Checkbox,
   ChoiceField,
   FormField,
@@ -8,6 +9,7 @@ import {
   OrderedList,
 } from "a13n-ui";
 import { useState } from "react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useWorkspace } from "../../layout/workspace";
 import type { Schema } from "../../shared/api";
@@ -16,7 +18,8 @@ import { ByteSizeField, FieldHelp } from "../../shared/forms";
 import { ProviderIcon } from "../../shared/identity";
 import { providersPath } from "../providers/navigation";
 import {
-  eligibleWebProvider,
+  webProviderIssue,
+  webCatalogReason,
   restrictedDomains,
   webBackends,
   withWebBackends,
@@ -41,6 +44,8 @@ export function WebToolSettings({
   readOnly,
   nativeAllowed,
   enabled,
+  validation,
+  hasOperationError,
 }: {
   operation: WebOperation;
   providers: WebProvider[];
@@ -53,24 +58,33 @@ export function WebToolSettings({
   readOnly: boolean;
   nativeAllowed: boolean;
   enabled: boolean;
+  validation?: { backend: number; message: string };
+  hasOperationError?: boolean;
 }) {
   const { t } = useTranslation();
   const { workspace, can } = useWorkspace();
   const backends = webBackends(config);
   const useNative = backends[0] === "native";
-  const hostBackends = backends.filter((id) => id !== "native");
+  const hostBackends = useNative ? backends.slice(1) : backends;
   const restricted = restrictedDomains(config);
   const hostRequired = restricted || !nativeAllowed;
-  const eligible = providers.filter((provider) =>
-    eligibleWebProvider(provider, types, operation, restricted),
-  );
-  const options = eligible
-    .filter((provider) => !hostBackends.includes(provider.id))
-    .map((provider) => ({
-      value: provider.id,
-      label: `${provider.name} · ${t(provider.workspace_id ? "Workspace" : "Organization")}`,
-      icon: <ProviderIcon type={provider.type} />,
-    }));
+  const catalogReady = !providersPending && !providerError;
+  const issueOf = (provider: WebProvider) =>
+    webProviderIssue(provider, types, operation, restricted);
+  const options = catalogReady
+    ? providers
+        .filter((provider) => !hostBackends.includes(provider.id))
+        .map((provider) => {
+          const issue = issueOf(provider);
+          return {
+            value: provider.id,
+            label: `${provider.name} · ${t(provider.workspace_id ? "Workspace" : "Organization")}`,
+            icon: <ProviderIcon type={provider.type} />,
+            disabled: !!issue,
+            hint: issue && providerIssueLabel(t, issue, operation),
+          };
+        })
+    : [];
   const nameOf = (id: string) =>
     id === "native"
       ? t("Native")
@@ -90,9 +104,6 @@ export function WebToolSettings({
     else delete updated.native;
     onChange(updated);
   };
-  const unavailable = hostBackends.some(
-    (id) => !eligible.some((provider) => provider.id === id),
-  );
   return (
     <>
       <div className={styles.webBackendEditor}>
@@ -136,10 +147,16 @@ export function WebToolSettings({
             {hostRequired && (
               <p
                 className={styles.webBackendHint}
-                role={useNative && !hostBackends.length ? "alert" : undefined}
+                role={
+                  useNative && !hostBackends.length && !hasOperationError
+                    ? "alert"
+                    : undefined
+                }
               >
                 {t(
-                  "Domain restrictions or tool permissions require a Host backend.",
+                  restricted
+                    ? "Domain restrictions require a Host backend."
+                    : "This tool permission requires a Host backend.",
                 )}
               </p>
             )}
@@ -215,22 +232,75 @@ export function WebToolSettings({
             </h5>
             {hostBackends.length > 0 ? (
               <OrderedList
-                items={hostBackends.map((id) => {
+                items={hostBackends.map((id, index) => {
                   const provider = providers.find((item) => item.id === id);
+                  const issue =
+                    provider &&
+                    (catalogReady
+                      ? issueOf(provider)
+                      : !provider.enabled
+                        ? "disabled"
+                        : undefined);
+                  const hint = issue
+                    ? providerIssueLabel(t, issue, operation)
+                    : !provider && catalogReady
+                      ? t("Provider is not in the workspace catalog.")
+                      : undefined;
+                  const rowError =
+                    validation?.backend === index + Number(useNative)
+                      ? validation
+                      : undefined;
+                  const reportedReason = rowError?.message;
+                  const badge =
+                    issue && issue !== "unknown-type" ? hint : undefined;
+                  const matchesCatalog =
+                    !!hint &&
+                    !!reportedReason &&
+                    reportedReason ===
+                      webCatalogReason(id, provider, issue, operation);
+                  const message = [
+                    badge ? undefined : hint,
+                    matchesCatalog ? undefined : reportedReason,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
                   return {
                     id,
                     label: nameOf(id),
                     identity: provider ? (
-                      <span className="flex min-w-0 items-center gap-2">
+                      <span
+                        className={`inline-flex min-w-0 max-w-full items-center gap-2 ${styles.webProviderIdentity}`}
+                      >
                         <ProviderIcon type={provider.type} />
                         <span className="truncate">{provider.name}</span>
                       </span>
                     ) : undefined,
+                    status: badge && (
+                      <Badge
+                        key={matchesCatalog ? "refusal" : "catalog"}
+                        variant="error"
+                        size="sm"
+                        className={`h-auto min-h-5 max-w-full whitespace-normal wrap-anywhere sm:h-auto sm:min-h-4 ${styles.webProviderStatus}`}
+                        role={matchesCatalog ? "alert" : undefined}
+                      >
+                        {badge}
+                      </Badge>
+                    ),
+                    detail: message && (
+                      <p
+                        role={rowError ? "alert" : undefined}
+                        className={styles.webBackendError}
+                      >
+                        {message}
+                      </p>
+                    ),
                     removeDisabled:
                       useNative &&
                       hostRequired &&
                       hostBackends.length === 1 &&
-                      eligible.some((item) => item.id === id),
+                      !!provider &&
+                      catalogReady &&
+                      !issue,
                   };
                 })}
                 onChange={setHosts}
@@ -259,6 +329,7 @@ export function WebToolSettings({
                       label={t("Add backend")}
                       placeholder={t("Add backend")}
                       disabled={!options.length}
+                      popupClassName={styles.webProviderChoices}
                       options={options}
                       onValueChange={(id) => setHosts([...hostBackends, id])}
                     />
@@ -273,14 +344,13 @@ export function WebToolSettings({
                 )}
               </div>
             )}
-            {!providersPending && !providerError && unavailable && (
-              <p role="alert" className="text-sm text-destructive">
-                {t(
-                  "A selected backend is unavailable or does not support this operation and its restrictions.",
-                )}
-              </p>
+            {providerError && (
+              <ErrorNotice
+                error={providerError}
+                description={t("Could not load Web Providers.")}
+                retry={retryProviders}
+              />
             )}
-            <ErrorNotice error={providerError} retry={retryProviders} />
           </div>
         </div>
       </div>
@@ -309,6 +379,27 @@ export function WebToolSettings({
       <DomainSettings config={config} onChange={onChange} readOnly={readOnly} />
     </>
   );
+}
+
+function providerIssueLabel(
+  t: TFunction,
+  issue: NonNullable<ReturnType<typeof webProviderIssue>>,
+  operation: WebOperation,
+) {
+  switch (issue) {
+    case "disabled":
+      return t("Disabled");
+    case "missing-credential":
+      return t("Missing credentials");
+    case "unsupported-operation":
+      return operation === "search"
+        ? t("Search not supported")
+        : t("Scrape not supported");
+    case "unsupported-restricted-scrape":
+      return t("Restricted scrape not supported");
+    case "unknown-type":
+      return t("Provider type is not in the catalog.");
+  }
 }
 
 function WebContentSize({

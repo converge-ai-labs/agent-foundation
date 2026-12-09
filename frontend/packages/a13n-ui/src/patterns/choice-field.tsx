@@ -184,7 +184,10 @@ function ChoiceControl({
                       {option.label}
                     </span>
                     {option.hint && (
-                      <span className="shrink-0 text-xs text-muted-foreground">
+                      <span
+                        data-slot="choice-option-hint"
+                        className="shrink-0 text-xs text-muted-foreground"
+                      >
                         {option.hint}
                       </span>
                     )}
