@@ -84,11 +84,9 @@ flowchart TB
 
 ## 智能体与模型设置
 
-点击输入框底部的当前模型，可为后续轮次切换 **Agent**、**Model**、**Thinking** 级别或 **Fast** 模式。打开 **Chat options** 可配置 **Goal**、**Coordinate agents**、**Environment** 以及 **Clear context**（清空模型上下文同时保留对话记录与文件）。
+点击输入框底部的当前模型，即可选择 **Agent**、**Model**，以及模型支持的 **Thinking**、**Fast** 等选项。修改会保存到当前对话，从下一次运行起生效。选择 **Agent default** 可跟随智能体的模型；在某个选项中选择 **Default** 可继承模型配置。切换智能体或模型会重置已保存的模型选项。
 
-- **对话默认模型与输入框覆盖：** 可在对话设置中指定 **Default model**；在输入框切换模型会临时覆盖当前对话的模型直至清除。
-- **思考深度与快速模式：** 保持 **Default** 继承模型配置，或选择支持的思考档位与速度模式（`Fast`、`Ultrafast`）。切换智能体或模型会重置临时覆盖。
-- **运行环境：** 在输入框打开 **Environments**，可在 **Sandbox**、**Full Control** 或已配置的设备/配置集间切换。
+打开 **Chat options → Environments**，可选择本地执行模式和工作目录。选择 **Follow Project** 可跟随项目目录；受协调者管理的工作者还可以选择 **Follow Coordinator**。选择 **Custom** 可复制当前目录供本对话编辑，完成后点 **Save**。也可以在 **Chat Details → Configuration** 查看和修改同一组设置。运行期间仍可修改，当前运行保留原有配置。ACP 智能体自身的模型等选项需在对话空闲时修改。
 
 ## 工具执行与实时引导
 

@@ -414,7 +414,8 @@ async def test_shared_options_validate_atomically_and_guests_cannot_supply_optio
         await draft.command(participant, command, valid, edit_options=False)
     assert draft.frame(participant) == before
     await draft.command(participant, command, valid)
-    assert composer_options(draft.options).model.thinking == "high"
+    assert draft.options.get("options", type=Map)["model"]["thinking"] == "high"
+    assert "model" not in composer_options(draft.options).model_dump()
     # Even replayed or losing option history is rejected by the separate write boundary.
     with pytest.raises(HarnessUiError, match="cannot change"):
         await draft.command(participant, command, valid, edit_options=False)
@@ -468,7 +469,8 @@ async def test_captured_options_clear_only_the_observed_goal_choice() -> None:
     await draft.clear(clear)
     assert composer_values(draft.document) == ("", ())
     assert composer_options(draft.options).mode == "goal"
-    assert composer_options(draft.options).model.thinking == "high"
+    assert draft.options.get("options", type=Map)["model"]["thinking"] == "high"
+    assert "model" not in composer_options(draft.options).model_dump()
 
 
 async def test_saved_composer_restarts_with_choices_and_protects_unsubmitted_attachments(tmp_path) -> None:
@@ -514,7 +516,7 @@ async def test_saved_composer_restarts_with_choices_and_protects_unsubmitted_att
         restored = await app.shared_draft(thread.thread_id)
         assert restored.draft_id == draft_id
         assert composer_values(restored.document)[0].startswith("unsent")
-        assert composer_options(restored.options).model.fast is False
+        assert restored.options.get("options", type=Map)["model"]["fast"] is False
         assert composer_options(restored.options).mode == "goal"
         metadata, data = await app.read_thread_attachment(
             thread_id=thread.thread_id, attachment_id=attachment.attachment_id

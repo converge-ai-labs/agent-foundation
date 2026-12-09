@@ -44,7 +44,8 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 
-from a13n_harness_ui.acp_sessions import AcpOption, AcpSessions, AcpSessionState, acp_options_scope, acp_session_digest
+from a13n_harness_ui.acp_saved_selection import saved_acp_selection_matches
+from a13n_harness_ui.acp_sessions import AcpOption, AcpSessions, AcpSessionState, acp_options_scope
 from a13n_harness_ui.background_input import ACTIVITY_SOURCES
 from a13n_harness_ui.composition import CompositionAcceptanceService
 from a13n_harness_ui.composition.models import ResolvedAcpNode, ResolvedRunComposition
@@ -58,7 +59,7 @@ from a13n_harness_ui.conversation import (
 )
 from a13n_harness_ui.display_history import DisplayHistory
 from a13n_harness_ui.environment_profiles import FULL_CONTROL_PROFILE_ID
-from a13n_harness_ui.errors import StoreConflictError, StoreIntegrityError, ThreadError
+from a13n_harness_ui.errors import StoreConflictError, ThreadError
 from a13n_harness_ui.mcp_apps.models import AppReference
 from a13n_harness_ui.mcp_apps.snapshots import app_references
 from a13n_harness_ui.storage import (
@@ -69,7 +70,6 @@ from a13n_harness_ui.storage import (
     StoredThreadInitialState,
     Thread,
 )
-from a13n_harness_ui.storage.continuations import ContinuationPayload
 from a13n_harness_ui.storage.contracts import (
     ChildExecutionHead,
     Coordinator,
@@ -493,6 +493,17 @@ class ThreadProjectionService:
             else None,
         )
 
+    def active_acp_model_display(self, thread_id: str, *, agent_name: str, preset: str | None) -> ThreadModelDisplay:
+        """Project the resident for a caller that has checked the active receipt."""
+        model, thinking = _acp_option_display(self._acp_sessions.options(thread_id))
+        return ThreadModelDisplay(
+            agent_name=agent_name,
+            model_name=model,
+            model_identity=preset if preset != "custom" else None,
+            thinking_summary=thinking,
+            external=True,
+        )
+
     async def _acp_model_display(
         self, thread: Thread, configuration: ThreadConfigurationView
     ) -> ThreadModelDisplay | None:
@@ -504,6 +515,7 @@ class ThreadProjectionService:
         display = ThreadModelDisplay(
             agent_name=resource.name if resource is not None else agent_id,
             model_identity=resource.preset if resource is not None and resource.preset != "custom" else None,
+            external=True,
         )
         if (
             resource is None
@@ -516,47 +528,15 @@ class ThreadProjectionService:
         options = self._acp_sessions.options(thread.thread_id, scope=scope)
         model_name = thinking_summary = None
         if options:
-            model = next((item for item in options if item.is_model), None)
-            thinking = next(
-                (
-                    item
-                    for item in options
-                    if item.category == "thought_level" or item.id in {"thought_level", "reasoning_effort"}
-                ),
-                None,
-            )
-            model_name = _acp_option_label(model)
-            thinking_summary = _acp_option_label(thinking)
+            model_name, thinking_summary = _acp_option_display(options)
         elif (raw := await self._store.threads.acp_state(thread.thread_id)) is not None:
             saved = AcpSessionState.model_validate_json(raw)
-            if (saved.options_scope or saved.digest) == scope or (
-                saved.options_scope is None
-                and saved.session_id is not None
-                and await self._legacy_acp_options_match(thread, saved, scope)
-            ):
+            if await saved_acp_selection_matches(self._store, self._thread_files, thread, saved, scope):
                 model_name = _nonblank(saved.options.get("model"))
                 thinking_summary = _nonblank(
                     saved.options.get("thought_level") or saved.options.get("reasoning_effort")
                 )
         return display.model_copy(update={"model_name": model_name, "thinking_summary": thinking_summary})
-
-    async def _legacy_acp_options_match(self, thread: Thread, saved: AcpSessionState, scope: str) -> bool:
-        # Older sessions retain only the execution digest; verify it against the selected Run.
-        if thread.continuation is None:
-            return False
-        try:
-            manifest = (await self._store.objects.read_model(thread.continuation, ContinuationPayload)).root
-            composition = await self._store.objects.read_model(manifest.run_composition, ResolvedRunComposition)
-        except StoreIntegrityError:
-            return False
-        if composition.thread_id != thread.thread_id or not isinstance(composition.root, ResolvedAcpNode):
-            return False
-        roots = composition.project_roots
-        cwd = roots[0] if roots else str(self._store.settings.data_root)
-        files = self._thread_files.directory(thread.thread_id) if self._thread_files is not None else None
-        return acp_options_scope(composition.root.resource, cwd) == scope and (
-            acp_session_digest(composition.root, cwd, roots[1:], files, composition.role) == saved.digest
-        )
 
     async def retains_mcp_app(self, reference: AppReference) -> bool:
         """Search the selected display history, including entries outside the visible page."""
@@ -1359,6 +1339,19 @@ def _nonblank(value: str | bool | None) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
 
 
+def _acp_option_display(options: tuple[AcpOption, ...]) -> tuple[str | None, str | None]:
+    model = next((item for item in options if item.is_model), None)
+    thinking = next(
+        (
+            item
+            for item in options
+            if item.category == "thought_level" or item.id in {"thought_level", "reasoning_effort"}
+        ),
+        None,
+    )
+    return _acp_option_label(model), _acp_option_label(thinking)
+
+
 def _acp_option_label(option: AcpOption | None) -> str | None:
     if option is None or (value := _nonblank(option.value)) is None:
         return None
@@ -1382,6 +1375,7 @@ def _configuration(value: ResolvedThreadConfiguration) -> ThreadConfigurationVie
         project_id=value.project_id,
         agent_source=AgentSourceView.from_stored(value.agent_source),
         default_model_id=value.default_model_id,
+        model_controls=value.model_controls,
         working_directory_mode=value.working_directory_mode,
         local_roots=value.local_roots,
         environment_profile_id=value.environment_profile_id,

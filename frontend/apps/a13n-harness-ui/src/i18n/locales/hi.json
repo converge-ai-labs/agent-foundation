@@ -1,4 +1,8 @@
 {
+  "Applies to next run": "अगले रन पर लागू होगा",
+  "Clear saved model controls": "सहेजे गए मॉडल नियंत्रण हटाएँ",
+  "Refresh settings": "सेटिंग्स रीफ़्रेश करें",
+  "Refresh settings before trying again.": "फिर से कोशिश करने से पहले सेटिंग्स रीफ़्रेश करें।",
   "Installed": "इंस्टॉल है",
   "Can run with npx": "npx से चला सकते हैं",
   "Install required": "इंस्टॉल करना ज़रूरी है",
@@ -2430,7 +2434,7 @@
   "Reset to defaults": "डिफ़ॉल्ट पर रीसेट करें",
   "Apply": "लागू करें",
   "Use chat default": "चैट डिफ़ॉल्ट उपयोग करें",
-  "Applies to upcoming runs in this tab.": "इस टैब के आगामी Runs पर लागू होता है।",
+  "Applies when this chat is created.": "यह चैट बनाते समय लागू होता है।",
   "About local environments": "लोकल एनवायरनमेंट के बारे में",
   "The computer running Harness.": "वह कंप्यूटर जिस पर Harness चल रहा है।",
   "Local mode": "लोकल मोड",

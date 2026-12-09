@@ -16817,6 +16817,20 @@
             "title": "Default Model Id",
             "default": "agent"
           },
+          "model_controls": {
+            "type": "string",
+            "enum": [
+              "explicit",
+              "project",
+              "coordinator",
+              "agent",
+              "global",
+              "builtin",
+              "thread"
+            ],
+            "title": "Model Controls",
+            "default": "agent"
+          },
           "local_roots": {
             "type": "string",
             "enum": [
@@ -20153,6 +20167,17 @@
           "state"
         ],
         "title": "FastControl"
+      },
+      "FastSelection": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "const": "ultrafast",
+            "type": "string"
+          }
+        ]
       },
       "FastState": {
         "enum": [
@@ -23514,6 +23539,43 @@
         ],
         "title": "ModelConnection"
       },
+      "ModelControlSelection": {
+        "additionalProperties": false,
+        "properties": {
+          "thinking": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ThinkingSelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fast": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FastSelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reasoning_mode": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReasoningMode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "ModelControlSelection",
+        "type": "object"
+      },
       "ModelOptions": {
         "properties": {
           "base_model": {
@@ -25516,6 +25578,16 @@
             ],
             "title": "Default Model Id"
           },
+          "model_controls": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelControlSelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "local_roots": {
             "anyOf": [
               {
@@ -25872,6 +25944,13 @@
         ],
         "title": "RatePoint"
       },
+      "ReasoningMode": {
+        "enum": [
+          "standard",
+          "pro"
+        ],
+        "type": "string"
+      },
       "ReasoningModeControl": {
         "properties": {
           "supported": {
@@ -26112,6 +26191,9 @@
               }
             ],
             "title": "Default Model Id"
+          },
+          "model_controls": {
+            "$ref": "#/components/schemas/ModelControlSelection"
           },
           "environment_profile_id": {
             "type": "string",
@@ -29637,6 +29719,17 @@
             ],
             "title": "Next Model Id"
           },
+          "next_model_controls_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Model Controls Error"
+          },
           "next_capability_ids": {
             "items": {
               "type": "string"
@@ -29776,6 +29869,9 @@
             ],
             "default": null,
             "title": "Default Model Id"
+          },
+          "model_controls": {
+            "$ref": "#/components/schemas/ModelControlSelection"
           },
           "working_directory_mode": {
             "default": "custom",
@@ -30377,6 +30473,11 @@
           "fast": {
             "$ref": "#/components/schemas/FastState",
             "default": "default"
+          },
+          "external": {
+            "default": false,
+            "title": "External",
+            "type": "boolean"
           }
         },
         "title": "ThreadModelDisplay",
@@ -36867,92 +36968,6 @@
         "title": "AcpOptionSelection",
         "type": "object"
       },
-      "AcpOptionPreviewChange": {
-        "additionalProperties": false,
-        "properties": {
-          "selection": {
-            "$ref": "#/components/schemas/AcpOptionSelection"
-          },
-          "change": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/AcpOptionChange"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "selection"
-        ],
-        "title": "AcpOptionPreviewChange",
-        "type": "object"
-      },
-      "AcpAuthRequest": {
-        "properties": {
-          "action": {
-            "enum": [
-              "probe",
-              "login",
-              "logout"
-            ],
-            "title": "Action",
-            "type": "string"
-          },
-          "method_id": {
-            "anyOf": [
-              {
-                "maxLength": 256,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Method Id"
-          },
-          "installed_only": {
-            "default": false,
-            "title": "Installed Only",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "action"
-        ],
-        "title": "AcpAuthRequest",
-        "type": "object"
-      },
-      "ResourceMutationRequest": {
-        "additionalProperties": false,
-        "description": "Replacement content for a create or update.",
-        "properties": {
-          "content": {
-            "title": "Content",
-            "type": "string"
-          },
-          "expected_source_digest": {
-            "anyOf": [
-              {
-                "pattern": "^[0-9a-f]{64}$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Expected Source Digest"
-          }
-        },
-        "required": [
-          "content"
-        ],
-        "title": "ResourceMutationRequest",
-        "type": "object"
-      },
       "NewThreadDefaults": {
         "additionalProperties": false,
         "properties": {
@@ -36994,6 +37009,9 @@
               }
             ],
             "title": "Default Model Id"
+          },
+          "model_controls": {
+            "$ref": "#/components/schemas/ModelControlSelection"
           },
           "local_roots": {
             "anyOf": [
@@ -37090,6 +37108,106 @@
           }
         },
         "title": "NewThreadDefaults",
+        "type": "object"
+      },
+      "AcpOptionPreviewChange": {
+        "additionalProperties": false,
+        "properties": {
+          "selection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AcpOptionSelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "change": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AcpOptionChange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "defaults": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NewThreadDefaults"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "AcpOptionPreviewChange",
+        "type": "object"
+      },
+      "AcpAuthRequest": {
+        "properties": {
+          "action": {
+            "enum": [
+              "probe",
+              "login",
+              "logout"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "method_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Method Id"
+          },
+          "installed_only": {
+            "default": false,
+            "title": "Installed Only",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "AcpAuthRequest",
+        "type": "object"
+      },
+      "ResourceMutationRequest": {
+        "additionalProperties": false,
+        "description": "Replacement content for a create or update.",
+        "properties": {
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "expected_source_digest": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Source Digest"
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "title": "ResourceMutationRequest",
         "type": "object"
       },
       "EnvironmentSelectionPatch": {
@@ -37192,6 +37310,16 @@
               }
             ],
             "title": "Default Model Id"
+          },
+          "model_controls": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelControlSelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "working_directory_mode": {
             "anyOf": [
@@ -38018,24 +38146,6 @@
         ],
         "title": "ThreadMetadataMutation",
         "type": "object"
-      },
-      "FastSelection": {
-        "anyOf": [
-          {
-            "type": "boolean"
-          },
-          {
-            "const": "ultrafast",
-            "type": "string"
-          }
-        ]
-      },
-      "ReasoningMode": {
-        "enum": [
-          "standard",
-          "pro"
-        ],
-        "type": "string"
       },
       "SubmitRequest": {
         "additionalProperties": false,

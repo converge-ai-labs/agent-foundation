@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { encode, ThreadDraft, values } from "./draft";
-import { NewDraftStore } from "./new-draft";
+import { migrateLegacyModel, NewDraftStore } from "./new-draft";
 
 const stores: NewDraftStore[] = [];
 const composers = new Map<string, ThreadDraft>();
@@ -43,10 +43,11 @@ it("persists only one slot and registers its recovered composer before saved Thr
     project_id: "project-one",
     agent_id: "writer",
     environment_profile_id: "local",
+    default_model_id: "chosen-model",
+    model_controls: { fast: false },
   };
   original.composer.doc.getText("text").insert(0, "Keep this");
   original.composer.draftId = "shared-incarnation";
-  original.composer.modelId = "chosen-model";
   original.composer.mode = "goal";
   original.created = true;
   original.attempted = true;
@@ -59,7 +60,6 @@ it("persists only one slot and registers its recovered composer before saved Thr
   expect(composers.get(original.threadId)).toBe(recovered.composer);
   expect(recovered.composer.submission.kind).toBe("unknown");
   expect(recovered.composer.draftId).toBe("shared-incarnation");
-  expect(recovered.composer.modelId).toBe("chosen-model");
   expect(recovered.composer.mode).toBe("goal");
   expect(values(recovered.composer.doc).prompt).toBe("Keep this");
   // Restoring the same Yjs identities must not duplicate text on reconnect.
@@ -248,4 +248,45 @@ it("discards a deleted Thread without reviving it from late composer edits", () 
   const replacement = owner.get(composers);
   expect(replacement.threadId).not.toBe(deleted.threadId);
   expect(values(replacement.composer.doc).prompt).toBe("");
+});
+
+it("restores scoped v1 controls without applying them until the Agent and effective Model match", () => {
+  const initial = store().get(composers);
+  const model = {
+    agent: "agent-old",
+    effective_model: "model-original",
+    fast: false,
+    reasoning_mode: "pro",
+  };
+  initial.composer.optionsDoc.getMap("options").set("model", model);
+  initial.composer.doc.getText("text").insert(0, "Keep the prompt");
+  initial.save();
+  const recovered = store().get(composers);
+  expect(recovered.defaults.model_controls).toBeUndefined();
+  expect(recovered.legacyModel).toEqual(model);
+  expect(values(recovered.composer.doc).prompt).toBe("Keep the prompt");
+  const legacy = recovered.legacyModel!;
+  expect(
+    migrateLegacyModel(
+      legacy,
+      {},
+      { agent_id: "agent-changed", model_id: "model-original" },
+    ),
+  ).toEqual({});
+  expect(
+    migrateLegacyModel(
+      legacy,
+      {},
+      { agent_id: "agent-old", model_id: "model-changed" },
+    ),
+  ).toEqual({});
+  expect(
+    migrateLegacyModel(
+      legacy,
+      {},
+      { agent_id: "agent-old", model_id: "model-original" },
+    ),
+  ).toEqual({
+    model_controls: { fast: false, reasoning_mode: "pro" },
+  });
 });

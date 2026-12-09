@@ -32,6 +32,8 @@ Switch models, reasoning tiers, and runtime inspection on the fly (see the full 
 
 ## Approvals and questions
 
+In a saved chat, `/model`, `/thinking`, `/fast`, and `/pro` save the choice for future Runs. Use `/model default` to follow the Agent’s Model. The Project’s remembered Model is used when starting a new chat.
+
 Async questions appear in the composer hint while the Agent keeps working. Press **F3**, **Alt+Q**, or enter `/questions` to open the card. If several requests are open, choose one from the list.
 
 - Use **Up/Down** to choose an option, **Space** to toggle a multi-select option, or **Tab** to type a custom answer. **Enter** confirms the answer and advances; confirming the final answer sends the response, even during a Run.

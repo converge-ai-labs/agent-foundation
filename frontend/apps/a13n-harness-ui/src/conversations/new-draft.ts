@@ -5,9 +5,45 @@ import { attachmentToken } from "./inline-attachments";
 
 const STORAGE_KEY = "a13n-harness-ui.new-draft";
 
+type LegacyModel = Schema<"ModelControlSelection"> & {
+  model_id?: string;
+  agent?: string;
+  effective_model?: string;
+};
+
+export function migrateLegacyModel(
+  choice: LegacyModel,
+  defaults: Schema<"NewThreadDefaults">,
+  agent?: Pick<Schema<"AgentSummary">, "agent_id" | "model_id">,
+  models?: readonly Pick<Schema<"ModelSummary">, "model_id">[],
+): Schema<"NewThreadDefaults"> {
+  const model =
+    "default_model_id" in defaults
+      ? defaults.default_model_id
+      : choice.model_id;
+  if (
+    (choice.agent && choice.agent !== agent?.agent_id) ||
+    (choice.effective_model &&
+      choice.effective_model !== (model ?? agent?.model_id)) ||
+    (model && models && !models.some(({ model_id }) => model_id === model))
+  )
+    return {};
+  const { thinking, fast, reasoning_mode } = choice;
+  return {
+    ...(!("default_model_id" in defaults) && choice.model_id
+      ? { default_model_id: choice.model_id }
+      : {}),
+    ...(!("model_controls" in defaults) &&
+    (thinking != null || fast != null || reasoning_mode != null)
+      ? { model_controls: { thinking, fast, reasoning_mode } }
+      : {}),
+  };
+}
+
 export type NewDraft = {
   threadId: string;
   defaults: Schema<"NewThreadDefaults">;
+  legacyModel?: LegacyModel;
   coordinatorThreadId?: string;
   retainedCoordinatorDefault?: boolean;
   acp?: { key: string; selection: Schema<"AcpOptionSelection"> };
@@ -37,6 +73,8 @@ function restore(): Omit<NewDraft, "save"> | undefined {
   for (const key of [
     "project_id",
     "agent_id",
+    "default_model_id",
+    "default_environment",
     "environment_profile_id",
   ] as const) {
     const value = saved.defaults[key];
@@ -44,6 +82,30 @@ function restore(): Omit<NewDraft, "save"> | undefined {
       return;
     if (value !== undefined) defaults[key] = value;
   }
+  for (const name of [
+    "local_roots",
+    "harness_plugin_ids",
+    "environment_run_extension_ids",
+    "mcp_server_ids",
+  ] as const) {
+    const value = saved.defaults[name];
+    if (
+      value === null ||
+      (Array.isArray(value) && value.every((item) => typeof item === "string"))
+    )
+      defaults[name] = value;
+  }
+  if (
+    saved.defaults.environment_bindings === null ||
+    Array.isArray(saved.defaults.environment_bindings)
+  )
+    defaults.environment_bindings = saved.defaults.environment_bindings;
+  if (
+    saved.defaults.model_controls &&
+    typeof saved.defaults.model_controls === "object" &&
+    !Array.isArray(saved.defaults.model_controls)
+  )
+    defaults.model_controls = saved.defaults.model_controls;
   if (
     saved.coordinatorThreadId !== undefined &&
     typeof saved.coordinatorThreadId !== "string"
@@ -79,15 +141,53 @@ function restore(): Omit<NewDraft, "save"> | undefined {
   if (saved.coordinatorThreadId) composer.coordinator = false;
   else if (typeof saved.coordinator === "boolean")
     composer.coordinator = saved.coordinator;
-  if (!saved.optionsUpdate && typeof saved.modelId === "string")
-    composer.modelId = saved.modelId;
+  let legacyModel: LegacyModel | undefined;
   if (
-    !saved.optionsUpdate &&
-    saved.environment &&
-    typeof saved.environment === "object" &&
-    !Array.isArray(saved.environment)
-  )
-    composer.environment = saved.environment;
+    !saved.attempted &&
+    !saved.created &&
+    !["pending", "unknown"].includes(saved.submission)
+  ) {
+    // The browser-local v1 draft has no server head until its first creation.
+    // Import only its creation choices; retained submitted defaults stay exact.
+    const legacy = composer.optionsDoc.getMap("options");
+    const oldEnvironment = (legacy.get("environment") ?? saved.environment) as
+      Schema<"EnvironmentSelectionPatch"> | undefined;
+    if (oldEnvironment && typeof oldEnvironment === "object") {
+      for (const key of [
+        "local_roots",
+        "environment_bindings",
+        "environment_profile_id",
+        "default_environment",
+      ] as const) {
+        if (!(key in defaults) && key in oldEnvironment)
+          Object.assign(defaults, { [key]: oldEnvironment[key] });
+      }
+    }
+    const rawModel = saved.legacyModel ?? legacy.get("model");
+    const oldModel: LegacyModel =
+      rawModel && typeof rawModel === "object" && !Array.isArray(rawModel)
+        ? rawModel
+        : {};
+    const modelId = oldModel.model_id ?? saved.modelId;
+    const choice = {
+      ...oldModel,
+      model_id: typeof modelId === "string" ? modelId : undefined,
+    };
+    if (choice.agent || choice.effective_model) {
+      // A scoped v1 option is only meaningful once the current defaults resolve.
+      legacyModel = choice;
+      if (
+        defaults.agent_id &&
+        choice.agent &&
+        defaults.agent_id !== choice.agent
+      )
+        legacyModel = undefined;
+    } else {
+      Object.assign(defaults, migrateLegacyModel(choice, defaults));
+    }
+    legacy.delete("environment");
+    legacy.delete("model");
+  }
   if (typeof saved.draftId === "string") composer.draftId = saved.draftId;
   // A reload is not an acknowledgement. Never turn an interrupted Send into
   // an idle composer that can silently replay the same input.
@@ -104,6 +204,7 @@ function restore(): Omit<NewDraft, "save"> | undefined {
   return {
     threadId: saved.threadId,
     defaults,
+    legacyModel,
     coordinatorThreadId: saved.coordinatorThreadId || undefined,
     retainedCoordinatorDefault: saved.coordinatorByDefault === true,
     acp:
@@ -191,7 +292,9 @@ export class NewDraftStore {
   discardDeleted(threadId: string) {
     if (
       this.current?.coordinatorThreadId === threadId &&
-      !this.current.created
+      !this.current.created &&
+      !this.current.attempted &&
+      !this.current.pending
     ) {
       this.current.coordinatorThreadId = undefined;
       this.current.save();
@@ -272,6 +375,7 @@ export class NewDraftStore {
             version: 1,
             threadId: draft.threadId,
             defaults: draft.defaults,
+            legacyModel: draft.legacyModel,
             coordinatorThreadId: draft.coordinatorThreadId,
             acp: draft.acp,
             created: draft.created,

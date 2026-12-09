@@ -1,5 +1,4 @@
 import { browserSubmissionHeaders } from "../shell/notification-browser";
-import { modelControlRequest } from "./model-control-request";
 import { AppContextPendingError } from "../mcp-apps/app-session";
 import {
   attachmentSelections,
@@ -90,9 +89,7 @@ export async function submitDraft(
   prepare?: () => Promise<void>,
   captureAppContext?: () => Schema<"AppContextReference">[],
   retryParts?: OrderedInputPart[],
-  externalAgent = false,
   acpCommands?: readonly Schema<"AcpCommand">[],
-  routeForModel?: (id?: string | null) => string | undefined,
   projectId?: () => string | null | undefined,
 ) {
   if (
@@ -206,14 +203,7 @@ export async function submitDraft(
   try {
     let acceptedReceipt: string;
     if (action === "send") {
-      const { environment, mode } = captured.options;
-      const model = externalAgent ? undefined : captured.options.model;
-      const { thinking, fast, reasoning_mode } = model ?? {};
-      const selectedModel = model?.model_id;
-      const controls = modelControlRequest(
-        { thinking, fast, reasoning_mode },
-        routeForModel?.(selectedModel),
-      );
+      const { mode } = captured.options;
       const headers = await browserSubmissionHeaders();
       signal?.throwIfAborted();
       transport.connectivity?.assertCanSubmit();
@@ -234,9 +224,6 @@ export async function submitDraft(
             source_id: input.id,
             ...(references.length ? { skill_references: references } : {}),
             ...(appContext.length ? { app_context: appContext } : {}),
-            ...(selectedModel ? { model_id: selectedModel } : {}),
-            ...(environment ? { environment } : {}),
-            ...controls,
           },
         }),
       );

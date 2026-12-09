@@ -6,16 +6,21 @@ import pytest
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.configuration import ResourceMutationRequest
 from a13n_harness_ui.errors import StoreConflictError, ThreadError
+from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.storage import ThreadConfigurationMutation, ThreadConfigurationPatch
 from a13n_harness_ui.storage.repositories import ChildCompletionGuard
-from a13n_harness_ui.surfaces import NewThreadDefaults, ThreadMetadataMutation, ThreadMetadataPatch
+from a13n_harness_ui.surfaces import NewThreadDefaults, RootOperationStatus, ThreadMetadataMutation, ThreadMetadataPatch
+from anyio import Event, fail_after
+from pydantic_ai.models.function import FunctionModel
 from sqlalchemy import create_engine, text
 
 from .test_acp_execution import _resource
 from .test_app import _settings, _write_configuration
 from .test_device_configuration import binding, device
+from .test_host_git import commit, git, repository
 from .test_project_defaults import _project
 from .test_sharing_webui import create_link, shared_server
+from .test_thread_collaboration import controller
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
@@ -83,6 +88,94 @@ async def test_worker_follows_owner_through_project_custom_and_archive(tmp_path)
         assert detached.configuration.local_roots == (str(custom),)
         viewed = (await app.get_thread(worker.thread_id)).thread.configuration
         assert viewed.working_directory_mode == "custom"
+
+
+async def test_coordinator_directory_expansion_flows_to_manual_and_automatic_runs_and_worker(tmp_path, monkeypatch):
+    root = _write_configuration(tmp_path)
+    agent = tmp_path / "agents/assistant.yaml"
+    agent.write_text(agent.read_text() + "capabilities:\n  - capability: skills\n")
+    roots = [tmp_path / f"root-{number}" for number in range(1, 7)]
+    for directory in roots[:5]:
+        directory.mkdir()
+    primary = repository(roots[0] / "repo")
+    (primary / "readme").write_text("Worktree fixture")
+    commit(primary)
+    git(primary, "worktree", "add", "-b", "secondary", str(roots[5]))
+    skill = roots[5] / ".agents/skills/new-root/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: new-root\ndescription: Skill in the added default root.\n---\n")
+    before = tuple(map(str, roots[:3]))
+    after = tuple(map(str, roots))
+    followup_started, finish_followup = Event(), Event()
+
+    async def stream(messages, info):
+        if "ended a root operation" in str(messages[-1]):
+            followup_started.set()
+            await finish_followup.wait()
+        yield "Completed"
+
+    async def resolve(self, context, model_id):
+        return FunctionModel(stream_function=stream)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+    async with shared_server(tmp_path, configuration=root, skip_auth=True, share_computer=True) as (_, app, client):
+        lead = await app.create_thread(
+            coordinator=True,
+            defaults=NewThreadDefaults(local_roots=before, environment_profile_id="environment-native"),
+        )
+        worker = await app.create_thread(
+            coordinator_thread_id=lead.thread_id,
+            defaults=NewThreadDefaults(environment_profile_id="environment-native"),
+        )
+        assert worker.configuration.local_roots == before
+
+        async def capture(receipt_id):
+            operation = await app.wait_root_operation(receipt_id)
+            assert operation.status is RootOperationStatus.completed, operation.failure
+            return await app.inspect_operation_configuration(receipt_id)
+
+        previous = await app.submit_thread(thread_id=lead.thread_id, prompt="Before the directory change")
+        old_capture = await capture(previous.receipt_id)
+        assert old_capture.project_roots == before
+        changed = await client.patch(
+            f"/api/threads/{lead.thread_id}/configuration",
+            json={
+                "expected_version": 1,
+                "patch": {"local_roots": list(after), "environment_bindings": [], "default_environment": "workspace-6"},
+            },
+        )
+        assert changed.status_code == 200, changed.text
+        assert changed.json()["configuration"]["version"] == 2
+        for thread, mode in ((lead, "custom"), (worker, "coordinator")):
+            detail = await client.get(f"/api/threads/{thread.thread_id}/configuration")
+            assert detail.status_code == 200, detail.text
+            configuration = detail.json()["next_run"]["configuration"]
+            assert configuration["working_directory_mode"] == mode
+            assert configuration["local_roots"] == list(after)
+            assert configuration["default_environment"] == "workspace-6"
+            skills = await app.skill_catalog(thread_id=thread.thread_id)
+            assert "new-root" in {item.name for item in skills.items}
+            links = await app.thread_links(thread.thread_id)
+            assert links.worktree_mode_available
+            assert [(link.path, link.implicit) for link in links.worktrees] == [(str(roots[5]), True)]
+
+        manual = await app.submit_thread(thread_id=lead.thread_id, prompt="Manual send after directory change")
+        assignment = await controller(app).send_thread_message(
+            source_thread_id=lead.thread_id, thread_id=worker.thread_id, message="Check the expanded workspace"
+        )
+        assert assignment["mode"] == "run", assignment
+        with fail_after(12):
+            manual_capture = await capture(manual.receipt_id)
+            worker_capture = await capture(assignment["receipt"]["receipt_id"])
+            await followup_started.wait()
+            followup = await app.active_root_operation(lead.thread_id)
+            assert followup is not None and followup.receipt != manual
+            finish_followup.set()
+            followup_capture = await capture(followup.receipt.receipt_id)
+        for current in (manual_capture, worker_capture, followup_capture):
+            assert current.project_roots == after
+            assert current.default_environment == "workspace-6"
+        assert await app.inspect_operation_configuration(previous.receipt_id) == old_capture
 
 
 async def test_http_project_move_resets_directories_and_rejects_incompatible_acp(tmp_path):

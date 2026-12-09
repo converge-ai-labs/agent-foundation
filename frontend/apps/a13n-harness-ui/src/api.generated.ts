@@ -5737,6 +5737,12 @@ export interface components {
              */
             default_model_id?: "explicit" | "project" | "coordinator" | "agent" | "global" | "builtin" | "thread";
             /**
+             * Model Controls
+             * @default agent
+             * @enum {string}
+             */
+            model_controls?: "explicit" | "project" | "coordinator" | "agent" | "global" | "builtin" | "thread";
+            /**
              * Local Roots
              * @default builtin
              * @enum {string}
@@ -6836,6 +6842,7 @@ export interface components {
             /** Ultrafast Reason */
             ultrafast_reason?: string | null;
         };
+        FastSelection: boolean | "ultrafast";
         /** @enum {string} */
         FastState: "on" | "off" | "ultrafast" | "default";
         /** FileCapture */
@@ -8048,6 +8055,12 @@ export interface components {
             /** Default Model */
             default_model: string;
         };
+        /** ModelControlSelection */
+        ModelControlSelection: {
+            thinking?: components["schemas"]["ThinkingSelection"] | null;
+            fast?: components["schemas"]["FastSelection"] | null;
+            reasoning_mode?: components["schemas"]["ReasoningMode"] | null;
+        };
         /** ModelOptions */
         ModelOptions: {
             /** Base Model */
@@ -8737,6 +8750,7 @@ export interface components {
             working_directory_mode?: ("custom" | "project" | "coordinator") | null;
             /** Default Model Id */
             default_model_id?: string | null;
+            model_controls?: components["schemas"]["ModelControlSelection"] | null;
             local_roots?: components["schemas"]["LocalRoots"] | null;
             /** Environment Profile Id */
             environment_profile_id?: string | null;
@@ -8844,6 +8858,8 @@ export interface components {
                 [key: string]: components["schemas"]["Gauge"];
             };
         };
+        /** @enum {string} */
+        ReasoningMode: "standard" | "pro";
         /** ReasoningModeControl */
         ReasoningModeControl: {
             /** Supported */
@@ -8926,6 +8942,7 @@ export interface components {
             agent_source: components["schemas"]["AgentSource"];
             /** Default Model Id */
             default_model_id?: string | null;
+            model_controls?: components["schemas"]["ModelControlSelection"];
             /** Environment Profile Id */
             environment_profile_id: string;
             /**
@@ -10213,6 +10230,8 @@ export interface components {
             next_generation_digest: string | null;
             /** Next Model Id */
             next_model_id: string | null;
+            /** Next Model Controls Error */
+            next_model_controls_error?: string | null;
             /** Next Capability Ids */
             next_capability_ids: string[];
             next_tool_search: components["schemas"]["AgentToolSearchView"] | null;
@@ -10249,6 +10268,7 @@ export interface components {
              * @default null
              */
             default_model_id?: string | null;
+            model_controls?: components["schemas"]["ModelControlSelection"];
             /**
              * Working Directory Mode
              * @default custom
@@ -10479,6 +10499,11 @@ export interface components {
             thinking_summary?: string | null;
             /** @default default */
             fast?: components["schemas"]["FastState"];
+            /**
+             * External
+             * @default false
+             */
+            external?: boolean;
         };
         /** ThreadPage */
         ThreadPage: {
@@ -13000,10 +13025,34 @@ export interface components {
                 [key: string]: string | boolean;
             };
         };
+        /** NewThreadDefaults */
+        NewThreadDefaults: {
+            /** Project Id */
+            project_id?: string | null;
+            /** Agent Id */
+            agent_id?: string | null;
+            /** Default Model Id */
+            default_model_id?: string | null;
+            model_controls?: components["schemas"]["ModelControlSelection"];
+            local_roots?: components["schemas"]["LocalRoots"] | null;
+            /** Environment Profile Id */
+            environment_profile_id?: string | null;
+            /** Environment Bindings */
+            environment_bindings?: components["schemas"]["EnvironmentBindingSelection"][] | null;
+            /** Default Environment */
+            default_environment?: string | null;
+            /** Harness Plugin Ids */
+            harness_plugin_ids?: string[] | null;
+            /** Environment Run Extension Ids */
+            environment_run_extension_ids?: string[] | null;
+            /** Mcp Server Ids */
+            mcp_server_ids?: string[] | null;
+        };
         /** AcpOptionPreviewChange */
         AcpOptionPreviewChange: {
-            selection: components["schemas"]["AcpOptionSelection"];
+            selection?: components["schemas"]["AcpOptionSelection"] | null;
             change?: components["schemas"]["AcpOptionChange"] | null;
+            defaults?: components["schemas"]["NewThreadDefaults"] | null;
         };
         /** AcpAuthRequest */
         AcpAuthRequest: {
@@ -13030,28 +13079,6 @@ export interface components {
             /** Expected Source Digest */
             expected_source_digest?: string | null;
         };
-        /** NewThreadDefaults */
-        NewThreadDefaults: {
-            /** Project Id */
-            project_id?: string | null;
-            /** Agent Id */
-            agent_id?: string | null;
-            /** Default Model Id */
-            default_model_id?: string | null;
-            local_roots?: components["schemas"]["LocalRoots"] | null;
-            /** Environment Profile Id */
-            environment_profile_id?: string | null;
-            /** Environment Bindings */
-            environment_bindings?: components["schemas"]["EnvironmentBindingSelection"][] | null;
-            /** Default Environment */
-            default_environment?: string | null;
-            /** Harness Plugin Ids */
-            harness_plugin_ids?: string[] | null;
-            /** Environment Run Extension Ids */
-            environment_run_extension_ids?: string[] | null;
-            /** Mcp Server Ids */
-            mcp_server_ids?: string[] | null;
-        };
         /**
          * EnvironmentSelectionPatch
          * @description Run-only choices; omitted fields retain the Thread selection.
@@ -13073,6 +13100,7 @@ export interface components {
             agent_id?: string | null;
             /** Default Model Id */
             default_model_id?: string | null;
+            model_controls?: components["schemas"]["ModelControlSelection"] | null;
             /** Working Directory Mode */
             working_directory_mode?: ("custom" | "project" | "coordinator") | null;
             local_roots?: components["schemas"]["LocalRoots"] | null;
@@ -13313,9 +13341,6 @@ export interface components {
             expected_version: number;
             patch: components["schemas"]["ThreadMetadataPatch"];
         };
-        FastSelection: boolean | "ultrafast";
-        /** @enum {string} */
-        ReasoningMode: "standard" | "pro";
         /** SubmitRequest */
         SubmitRequest: {
             thinking?: components["schemas"]["ThinkingSelection"] | null;

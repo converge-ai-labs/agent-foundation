@@ -193,7 +193,18 @@ class RunCompositionService:
         ingress: AppIngress | None = None,
         deferred_capture: ResolvedRunComposition | None = None,
     ) -> PublishedRunComposition:
-        value = await self.resolve(source, selection, model_overrides=model_overrides)
+        retained_model = None
+        if (
+            deferred_capture is not None
+            and model_overrides is None
+            and selection.agent_source_kind == "agent"
+            and deferred_capture.root.source_kind == "agent"
+            and deferred_capture.root.source_id == selection.agent_source_id
+        ):
+            retained_model = deferred_capture.root.model
+        value = await self.resolve(source, selection, model_overrides=model_overrides, retained_model=retained_model)
+        if retained_model is not None and deferred_capture is not None:
+            value = value.model_copy(update={"model_overrides": deferred_capture.model_overrides})
         if deferred_capture is not None:
             value = retain_deferred_app_attachments(self.app_plugins, value, deferred_capture)
         else:
@@ -206,12 +217,15 @@ class RunCompositionService:
         selection: ThreadCompositionSelection,
         *,
         model_overrides: RunModelOverrides | None = None,
+        retained_model: ResolvedModelRecipe | None = None,
     ) -> ResolvedRunComposition:
         app_root = None
         if selection.agent_source_kind == "app":
             selection, app_root = self._resolve_app(source, selection)
             model_overrides = None
-        value = self._resolver.resolve_run(source, selection, model_overrides=model_overrides, app_root=app_root)
+        value = self._resolver.resolve_run(
+            source, selection, model_overrides=model_overrides, app_root=app_root, retained_model=retained_model
+        )
         if (
             self.connector_capture is not None
             and value.root.source_kind not in {"live", "memory"}

@@ -456,9 +456,10 @@ async def test_session_overrides_capture_native_context_and_resume(
             displayed = "\n".join(block.source for block in shell.renderer.transcript.blocks.values())
             assert "First" in displayed and "temporary screen content" not in displayed
             shell.renderer.transcript.close()
-        assert resumed.overrides.thinking == "medium"
+        assert resumed.overrides.thinking is None
+        assert resumed.status.thinking == "Medium"
         assert "First" in await _retained_history(resumed)
-        assert (await app.get_thread(thread_id)).thread.configuration.version == 1
+        assert (await app.get_thread(thread_id)).thread.configuration.version == 2
         from a13n_harness_ui.cli_runtime import _run_one_shot
 
         saved_configuration = (await app.get_thread(thread_id)).thread.configuration
@@ -1172,7 +1173,7 @@ async def test_resumed_notes_list_the_key_and_keep_the_complete_value_on_demand(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("tier_key", ["service_tier", "openai_service_tier"])
-async def test_fast_override_reaches_model_without_mutating_config_or_reasoning(
+async def test_fast_override_reaches_model_without_mutating_model_yaml_or_reasoning(
     tmp_path: Path, monkeypatch, tier_key: str
 ) -> None:
     import a13n_harness_ui.model_accounts.codex_transport as runtime
@@ -1209,27 +1210,27 @@ async def test_fast_override_reaches_model_without_mutating_config_or_reasoning(
             version = (await app.get_thread(thread_id)).thread.configuration.version
             assert "Fast · On" in await backend.fast(None)
             await backend.thinking("medium")
-            assert backend.overrides.thinking == "medium"
-            assert backend.overrides.fast is True
+            assert (await app.get_thread(thread_id)).thread.configuration.model_controls.thinking == "medium"
+            assert (await app.get_thread(thread_id)).thread.configuration.model_controls.fast is True
             await backend.execute(renderer, prompt="Priority please")
             await backend.fast("reset")
-            assert backend.overrides.fast is None
+            assert (await app.get_thread(thread_id)).thread.configuration.model_controls.fast is None
             assert backend.status.service_tier == "priority"  # Reset is not an off switch.
             await backend.fast("off")
             await backend.resume(thread_id)
-            assert backend.overrides.fast is False
+            assert (await app.get_thread(thread_id)).thread.configuration.model_controls.fast is False
             assert backend.status.service_tier == "default"
-            assert (await app.get_thread(thread_id)).thread.configuration.version == version
+            assert (await app.get_thread(thread_id)).thread.configuration.version == version + 4
             restarted = SessionBackend(app, CliRequest(thread_id=thread_id), tmp_path, Status())
             await restarted.initialize()
             assert restarted.overrides.service_tier is None
-            assert restarted.status.service_tier == "priority"
+            assert restarted.status.service_tier == "default"
             before = backend.overrides
             with pytest.raises(ValueError, match="Usage"):
                 await backend.fast("invalid")
             assert backend.overrides == before
             await backend.new()
-            assert backend.overrides.fast is False
+            assert backend.overrides.fast is None
             await backend.models("default")
             assert backend.overrides.fast is None
             assert backend.status.service_tier == "priority"
@@ -1284,7 +1285,7 @@ async def test_pro_uses_model_default_and_preserves_independent_controls(tmp_pat
         assert backend.status.reasoning_mode_description == "Pro (Model default)"
         await backend.thinking("low")
         await backend.fast("off")
-        assert "Standard (session override; Model default: Pro)" in await backend.pro(None)
+        assert "Standard (selected; Model default: Pro)" in await backend.pro(None)
         assert backend.overrides.reasoning_mode == "standard"
         assert backend.overrides.fast is False
         assert backend.overrides.thinking == "low"
@@ -1293,18 +1294,19 @@ async def test_pro_uses_model_default_and_preserves_independent_controls(tmp_pat
             await backend.execute(renderer, prompt="Standard mode")
             thread_id = backend.thread_id
             await backend.pro("reset")
-            assert backend.overrides.reasoning_mode is None
+            assert (await app.get_thread(thread_id)).thread.configuration.model_controls.reasoning_mode is None
             assert backend.status.reasoning_mode == "pro"  # Reset is not Standard.
             await backend.execute(renderer, prompt="Model default mode")
             await backend.pro("off")
             await backend.resume(thread_id)
-            assert backend.overrides.reasoning_mode == "standard"
+            assert backend.overrides.reasoning_mode is None
+            assert backend.status.reasoning_mode == "standard"
             restarted = SessionBackend(app, CliRequest(thread_id=thread_id), tmp_path, Status())
             await restarted.initialize()
             assert restarted.overrides.reasoning_mode is None
-            assert restarted.status.reasoning_mode == "pro"
+            assert restarted.status.reasoning_mode == "standard"
             await backend.new()
-            assert backend.overrides.reasoning_mode == "standard"
+            assert backend.overrides.reasoning_mode is None
             await backend.models("default")
             assert backend.overrides.controls().model_dump(exclude_none=True) == {}
         finally:
@@ -1336,7 +1338,7 @@ async def test_codex_pro_command_rejects_explicit_mode_and_ignores_stale_overrid
 
 
 @pytest.mark.anyio
-async def test_ultrafast_session_switches_and_reset_reach_runtime_without_persisting(tmp_path, monkeypatch):
+async def test_ultrafast_thread_selection_and_reset_reach_runtime_without_mutating_model_yaml(tmp_path, monkeypatch):
     import a13n_harness_ui.model_accounts.codex_transport as runtime
     import yaml
 
@@ -1372,21 +1374,21 @@ async def test_ultrafast_session_switches_and_reset_reach_runtime_without_persis
                 ("reset", "ultrafast"),
             ):
                 await backend.fast(command)
-                assert backend.overrides.thinking == "low"
+                assert backend.status.thinking == "Low"
                 assert backend.status.service_tier == tier
                 await backend.execute(renderer, prompt=f"Use {command}")
-            assert backend.overrides.fast is None
+            assert (await app.get_thread(backend.thread_id)).thread.configuration.model_controls.fast is None
             await backend.fast("ultrafast")
-            assert backend.overrides.fast == "ultrafast"
+            assert (await app.get_thread(backend.thread_id)).thread.configuration.model_controls.fast == "ultrafast"
             # A different model invalidates only the requested Ultrafast capability.
             document["route"] = "openai-codex:gpt-6-sol"
             document["settings"]["openai_service_tier"] = "priority"
             model_path.write_text(yaml.safe_dump(document))
             await app.reload_configuration()
-            before = backend.overrides
+            before = (await app.get_thread(backend.thread_id)).thread.configuration
             with pytest.raises(ValueError, match="Ultrafast requires"):
                 await backend.fast("ultrafast")
-            assert backend.overrides == before
+            assert (await app.get_thread(backend.thread_id)).thread.configuration == before
             assert backend.status.fast == "unavailable"
             assert backend.status.fast_description == "Unavailable selection — /fast reset"
             await backend.fast("reset")
@@ -1420,7 +1422,7 @@ async def test_model_control_status_distinguishes_inheritance_overrides_and_prov
         backend.overrides = backend.overrides.model_copy(update={"service_tier": "default"})
         await backend.refresh()
         assert backend.status.fast == "off"
-        assert backend.status.fast_description == "Off (session override)"
+        assert backend.status.fast_description == "Off (selected)"
         await backend.fast("reset")
         await backend.thinking("low")
         assert next(choice for choice in backend.thinking_choices() if choice.value == "low").description.startswith(
@@ -1431,7 +1433,7 @@ async def test_model_control_status_distinguishes_inheritance_overrides_and_prov
         ).description.startswith("Current")
         await backend.fast("off")
         await backend.pro("off")
-        assert backend.status.fast_description == "Off (session override)"
+        assert backend.status.fast_description == "Off (selected)"
         assert "Fast" not in backend.status.line()
         assert "Mode Standard" in backend.status.line()
         await backend.thinking("default")

@@ -34,10 +34,31 @@ import { modelControlMessage } from "./model-control-messages";
 import { SpeedIndicator } from "./speed-indicator";
 import { selectedSpeedState, speedLabel } from "./speed-label";
 import { useTaskOptionsDialog } from "./task-options";
+import {
+  rebaseDirectoryEdits,
+  useDirectoryModeLabels,
+  useEnvironmentFields,
+} from "./environment-fields";
+import { configurationErrorKind } from "./configuration-conflict";
+import { ErrorNotice } from "../shell/ui";
+import { SettingsChoice } from "../shell/settings";
+import { EnvironmentsSummary } from "../configuration/environments";
+
+export type CreationEnvironment = Pick<
+  Schema<"NewThreadDefaults">,
+  | "local_roots"
+  | "environment_bindings"
+  | "default_environment"
+  | "environment_profile_id"
+>;
+
+type DirectorySource = "project" | "coordinator";
 
 export function RunEnvironments({
   catalog,
   configuration,
+  inherited,
+  follow,
   value,
   onChange,
   disabled,
@@ -45,130 +66,78 @@ export function RunEnvironments({
   catalog?: Schema<"ThreadSelectorCatalog">;
   configuration?:
     Schema<"ThreadConfigurationView"> | Schema<"ResolvedThreadConfiguration">;
-  value?: Schema<"EnvironmentSelectionPatch">;
-  onChange: (value: Schema<"EnvironmentSelectionPatch"> | undefined) => void;
+  inherited?: EnvironmentSelection;
+  follow?: DirectorySource;
+  value?: CreationEnvironment;
+  onChange: (value: CreationEnvironment) => void;
   disabled: boolean;
 }) {
   const { t } = useTranslation();
+  const labels = useDirectoryModeLabels();
+  const source =
+    follow ??
+    (configuration?.working_directory_mode === "project" ||
+    configuration?.working_directory_mode === "coordinator"
+      ? configuration.working_directory_mode
+      : undefined);
+  const effective = configuration ?? inherited;
+  const followed = inherited ?? configuration;
   const [editing, setEditing] = useState<{
-    initial: EnvironmentSelection;
-    selection: EnvironmentSelection;
+    custom: EnvironmentSelection | undefined;
+    saveCustom: boolean;
+    profile: string | undefined;
   }>();
   useTaskOptionsDialog(editing !== undefined);
-  const roots = value?.local_roots ?? configuration?.local_roots ?? [];
-  const bindings =
-    value?.environment_bindings ?? configuration?.environment_bindings ?? [];
-  const workingDefault =
-    value?.default_environment === undefined
-      ? configuration?.default_environment
-      : value.default_environment;
-  const summary = environmentSummary({
-    local_roots: roots,
-    environment_bindings: bindings,
-  });
-  const invalid = editing ? invalidEnvironments(editing.selection) : false;
-  const beginEditing = () => {
-    const initial = {
-      ...value,
-      local_roots: roots,
-      environment_bindings: bindings,
-      default_environment: workingDefault ?? null,
-    };
-    setEditing({ initial, selection: initial });
+  const hasCustomDirectories =
+    value?.local_roots != null ||
+    value?.environment_bindings != null ||
+    value?.default_environment !== undefined;
+  const directories = {
+    local_roots: value?.local_roots ?? effective?.local_roots ?? [],
+    environment_bindings:
+      value?.environment_bindings ?? effective?.environment_bindings ?? [],
+    default_environment:
+      value?.default_environment === undefined
+        ? (effective?.default_environment ?? null)
+        : value.default_environment,
   };
-  const closeEditor = () => {
-    setEditing(undefined);
+  const selected = {
+    ...(editing?.custom ?? followed),
+    environment_profile_id: editing?.profile,
   };
-  const footer = (
-    <>
-      <Button
-        type="button"
-        variant="ghost"
-        aria-label={t("Use chat defaults")}
-        className={panelStyles.resetAction}
-        disabled={disabled}
-        onClick={() => {
-          onChange(undefined);
-          closeEditor();
-        }}
-      >
-        {t("Reset to defaults")}
-      </Button>
-      <div className={panelStyles.confirmActions}>
-        <Button type="button" variant="outline" onClick={closeEditor}>
-          {t("Cancel")}
-        </Button>
-        <Button
-          type="button"
-          aria-label={t("Use for next run")}
-          disabled={disabled || invalid || !editing}
-          onClick={() => {
-            if (!editing || disabled) return;
-            const { initial, selection } = editing;
-            const next = { ...value };
-            if (
-              initial.environment_profile_id !==
-              selection.environment_profile_id
-            )
-              next.environment_profile_id = selection.environment_profile_id;
-            if (initial.default_environment !== selection.default_environment)
-              next.default_environment = selection.default_environment;
-            if (
-              JSON.stringify(initial.local_roots) !==
-              JSON.stringify(selection.local_roots)
-            )
-              next.local_roots = selection.local_roots;
-            if (
-              JSON.stringify(initial.environment_bindings) !==
-              JSON.stringify(selection.environment_bindings)
-            )
-              next.environment_bindings = selection.environment_bindings;
-            if (next.environment_profile_id === undefined)
-              delete next.environment_profile_id;
-            onChange(Object.keys(next).length ? next : undefined);
-            closeEditor();
-          }}
-        >
-          {t("Apply")}
-        </Button>
-      </div>
-    </>
-  );
-  const content = editing && (
-    <EnvironmentsEditor
-      value={editing.selection}
-      profiles={catalog?.environments}
-      inheritedProfile={configuration?.environment_profile_id}
-      inheritLabel={t("Use chat default")}
-      onChange={(patch) =>
-        setEditing(
-          (current) =>
-            current && {
-              ...current,
-              selection: { ...current.selection, ...patch },
-            },
-        )
-      }
-    />
-  );
+  const inheritedProfile =
+    inherited?.environment_profile_id ??
+    (value?.environment_profile_id == null
+      ? configuration?.environment_profile_id
+      : undefined);
+  const invalid = editing ? invalidEnvironments(selected) : false;
+  const closeEditor = () => setEditing(undefined);
   return (
     <>
       <Button
         type="button"
         variant="ghost"
         size="sm"
-        disabled={disabled || !configuration}
+        disabled={disabled}
         aria-label={t("Environments")}
-        title={summary}
+        title={environmentSummary(directories)}
         className={panelStyles.optionAction}
-        onClick={beginEditing}
+        onClick={() =>
+          setEditing({
+            custom: !source || hasCustomDirectories ? directories : undefined,
+            saveCustom: hasCustomDirectories,
+            profile: value?.environment_profile_id ?? undefined,
+          })
+        }
       >
         <Desktop aria-hidden />
         <span className={panelStyles.optionCopy}>
           <span>{t("Environment")}</span>
           <small className={panelStyles.environmentLabel}>
-            {bindings.length
-              ? t("{{count}} remote", { count: bindings.length })
+            {directories.environment_bindings.length
+              ? t("{{count}} remote", {
+                  count: directories.environment_bindings.length,
+                })
               : t("Local")}
           </small>
         </span>
@@ -177,19 +146,293 @@ export function RunEnvironments({
       <ModalFrame
         open={editing !== undefined}
         onOpenChange={(open) => {
-          if (!open) setEditing(undefined);
+          if (!open) closeEditor();
         }}
         title={t("Environments")}
         closeLabel={t("Close")}
-        description={t("Applies to upcoming runs in this tab.")}
-        footer={footer}
+        description={t("Applies when this chat is created.")}
+        footer={
+          <div className={panelStyles.confirmActions}>
+            <Button type="button" variant="outline" onClick={closeEditor}>
+              {t("Cancel")}
+            </Button>
+            <Button
+              type="button"
+              aria-label={t("Apply")}
+              disabled={disabled || invalid || !editing}
+              onClick={() => {
+                if (!editing || disabled || invalid) return;
+                onChange({
+                  ...(editing.custom && editing.saveCustom
+                    ? {
+                        local_roots: editing.custom.local_roots ?? [],
+                        environment_bindings:
+                          editing.custom.environment_bindings ?? [],
+                        default_environment:
+                          editing.custom.default_environment ?? null,
+                      }
+                    : {}),
+                  ...(editing.profile
+                    ? { environment_profile_id: editing.profile }
+                    : {}),
+                });
+                closeEditor();
+              }}
+            >
+              {t("Apply")}
+            </Button>
+          </div>
+        }
       >
         <fieldset className="min-w-0" disabled={disabled}>
-          {content}
+          {editing && (
+            <>
+              <SettingsChoice
+                label={t("Working directory source")}
+                value={editing.custom ? "custom" : (source ?? "custom")}
+                options={[
+                  ...(source ? [{ value: source, label: labels[source] }] : []),
+                  { value: "custom", label: labels.custom },
+                ]}
+                onValueChange={(mode) => {
+                  if ((mode === "custom") === !!editing.custom) return;
+                  setEditing({
+                    ...editing,
+                    custom: mode === "custom" ? { ...followed } : undefined,
+                    saveCustom: mode === "custom",
+                  });
+                }}
+              />
+              <EnvironmentsEditor
+                value={selected}
+                profiles={catalog?.environments}
+                inheritedProfile={inheritedProfile}
+                readOnlyDirectories={!editing.custom}
+                onChange={(patch) => {
+                  const { environment_profile_id, ...directories } = patch;
+                  setEditing({
+                    custom: editing.custom && {
+                      ...editing.custom,
+                      ...directories,
+                    },
+                    saveCustom:
+                      editing.saveCustom || Object.keys(directories).length > 0,
+                    profile:
+                      "environment_profile_id" in patch
+                        ? (environment_profile_id ?? undefined)
+                        : editing.profile,
+                  });
+                }}
+              />
+            </>
+          )}
         </fieldset>
       </ModalFrame>
     </>
   );
+}
+
+type Configuration = Schema<"ThreadConfigurationView">;
+type Patch = Schema<"ThreadConfigurationPatch">;
+
+export function SavedEnvironments({
+  configuration,
+  coordinatorThreadId,
+  disabled,
+  active,
+  save,
+  refresh,
+}: {
+  configuration: Configuration;
+  coordinatorThreadId?: string | null;
+  disabled: boolean;
+  active: boolean;
+  save: (version: number, patch: Patch) => Promise<unknown>;
+  refresh: () => Promise<Configuration | undefined>;
+}) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  useTaskOptionsDialog(open);
+  return (
+    <>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        disabled={disabled}
+        aria-label={t("Environments")}
+        title={environmentSummary(configuration)}
+        className={panelStyles.optionAction}
+        onClick={() => setOpen(true)}
+      >
+        <Desktop aria-hidden />
+        <span className={panelStyles.optionCopy}>
+          <span>{t("Environment")}</span>
+          <small className={panelStyles.environmentLabel}>
+            {configuration.environment_bindings?.length
+              ? t("{{count}} remote", {
+                  count: configuration.environment_bindings.length,
+                })
+              : t("Local")}
+          </small>
+        </span>
+      </Button>
+      {open && (
+        <SavedEnvironmentEditor
+          latest={configuration}
+          coordinatorThreadId={coordinatorThreadId}
+          active={active}
+          save={save}
+          refresh={refresh}
+          close={() => setOpen(false)}
+        />
+      )}
+    </>
+  );
+}
+
+function SavedEnvironmentEditor({
+  latest: observed,
+  coordinatorThreadId,
+  active,
+  save,
+  refresh,
+  close,
+}: {
+  latest: Configuration;
+  coordinatorThreadId?: string | null;
+  active: boolean;
+  save: (version: number, patch: Patch) => Promise<unknown>;
+  refresh: () => Promise<Configuration | undefined>;
+  close: () => void;
+}) {
+  const { t } = useTranslation();
+  const [base, setBase] = useState(observed);
+  const [read, setRead] = useState<Configuration>();
+  const latest = read && read.version > observed.version ? read : observed;
+  const [patch, setPatch] = useState<Patch>({});
+  const [error, setError] = useState<unknown>();
+  const [saving, setSaving] = useState(false);
+  const [reading, setReading] = useState(false);
+  const kind = configurationErrorKind(error);
+  const stale = base.version !== latest.version;
+  const environment = useEnvironmentFields({
+    configuration: base,
+    latest,
+    patch,
+    coordinatorThreadId,
+    directoriesAvailable: latest.working_directories_available !== false,
+    acp: base.agent_source.kind === "acp_agent",
+    onChange: (next) => {
+      setPatch(next);
+      if (kind === "validation") setError(undefined);
+    },
+  });
+  const reread = async () => {
+    setReading(true);
+    try {
+      const current = await refresh();
+      if (current) {
+        setRead(current);
+        setError(undefined);
+      }
+    } finally {
+      setReading(false);
+    }
+  };
+  const submit = async () => {
+    setSaving(true);
+    setError(undefined);
+    try {
+      await save(base.version, patch);
+      close();
+    } catch (failure) {
+      setError(failure);
+      if (configurationErrorKind(failure) === "conflict") await reread();
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <ModalFrame
+      open
+      onOpenChange={(open) => {
+        if (!open && !saving) close();
+      }}
+      title={t("Environments")}
+      closeLabel={t("Close")}
+      footer={
+        <div className={panelStyles.confirmActions}>
+          <Button variant="outline" disabled={saving} onClick={close}>
+            {t("Cancel")}
+          </Button>
+          <Button
+            loading={saving}
+            disabled={
+              reading ||
+              stale ||
+              environment.invalid ||
+              !Object.keys(patch).length ||
+              kind === "conflict" ||
+              kind === "uncertain"
+            }
+            onClick={() => void submit()}
+          >
+            {t("Save")}
+          </Button>
+        </div>
+      }
+    >
+      {active && <p role="status">{t("Applies to next run")}</p>}
+      <fieldset disabled={saving}>{environment.fields}</fieldset>
+      {error != null && <ErrorNotice error={error} />}
+      {(kind === "uncertain" || kind === "conflict") && !stale && (
+        <Button
+          variant="outline"
+          loading={reading}
+          onClick={() => void reread()}
+        >
+          {t("Refresh settings")}
+        </Button>
+      )}
+      {stale && (
+        <div role="status">
+          <p>
+            {t("Latest selections - version {{version}}", {
+              version: latest.version,
+            })}
+          </p>
+          <p>
+            {t("Working directory source")}:{" "}
+            {directoryModeLabel(latest.working_directory_mode, t)}
+          </p>
+          <EnvironmentsSummary value={latest} />
+          <Button
+            variant="outline"
+            disabled={saving}
+            onClick={() => {
+              setPatch(rebaseDirectoryEdits(base, latest, patch));
+              setBase(latest);
+              setError(undefined);
+            }}
+          >
+            {t("Keep my edits")}
+          </Button>
+        </div>
+      )}
+    </ModalFrame>
+  );
+}
+
+function directoryModeLabel(
+  mode: Configuration["working_directory_mode"],
+  t: ReturnType<typeof useTranslation>["t"],
+) {
+  return mode === "project"
+    ? t("Follow Project")
+    : mode === "coordinator"
+      ? t("Follow Coordinator")
+      : t("Custom");
 }
 
 type RunChoiceProps = ModelControlProps & {
@@ -207,17 +450,21 @@ type RunChoiceProps = ModelControlProps & {
   externalThinking?: string;
   externalLoading?: boolean;
   onExternalOptionsOpen?: () => void;
+  active?: boolean;
+  settingsError?: unknown;
+  modelControlsError?: string | null;
+  onClearControls?: () => void;
+  onRefreshSettings?: () => void;
 };
 
 export function GuestModelBadge({
   model,
-  external = false,
 }: {
   model?: Schema<"ThreadModelDisplay"> | null;
-  external?: boolean;
 }) {
   const { t } = useTranslation();
   if (!model) return null;
+  const external = model.external;
   const agentName = model.agent_name || t("Default agent");
   const modelName =
     model.model_name ?? (external ? t("External ACP agent") : undefined);
@@ -358,6 +605,11 @@ function AgentModelChoices({
   onAgentChange,
   onModelChange,
   externalOptions,
+  active,
+  settingsError,
+  modelControlsError,
+  onClearControls,
+  onRefreshSettings,
 }: RunChoiceProps) {
   const { t } = useTranslation();
   const settings = useComposerSettings()!;
@@ -454,6 +706,22 @@ function AgentModelChoices({
     );
   return (
     <>
+      {active && <p role="status">{t("Applies to next run")}</p>}
+      {settingsError != null && (
+        <ErrorNotice error={settingsError} retry={onRefreshSettings} />
+      )}
+      {modelControlsError && (
+        <div role="alert">
+          <p>{modelControlsError}</p>
+          <Button
+            variant="outline"
+            disabled={disabled}
+            onClick={onClearControls}
+          >
+            {t("Clear saved model controls")}
+          </Button>
+        </div>
+      )}
       {settings.page === "root" && (
         <SettingsRow
           label={t("Agent")}

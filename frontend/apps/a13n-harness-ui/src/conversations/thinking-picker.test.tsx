@@ -5,10 +5,6 @@ import userEvent from "@testing-library/user-event";
 import type { Schema } from "../transport/client";
 import { i18n } from "../i18n";
 import { ThinkingPicker } from "./thinking-picker";
-import { useComposerRunChoices } from "./composer-run-choices";
-import { ThreadDraft } from "./draft";
-import * as Y from "yjs";
-import { renderHook } from "@testing-library/react";
 
 beforeEach(() =>
   vi.stubGlobal("matchMedia", () => ({
@@ -67,46 +63,6 @@ it("renders backend labels and preserves false separately from default", async (
   expect(onChange).toHaveBeenLastCalledWith(null);
 });
 
-it("retains shared choices only for the matching Agent and effective Model", () => {
-  localStorage.clear();
-  const draft = new ThreadDraft();
-  const props = { id: "first", draft, model: "original", agent: "writer" };
-  const { result, rerender } = renderHook(
-    (p) => useComposerRunChoices(p.draft, p.agent, p.model),
-    { initialProps: props },
-  );
-  act(() =>
-    result.current.onControlsChange({
-      thinking: false,
-      fast: false,
-      reasoning_mode: "pro",
-    }),
-  );
-  const restored = new ThreadDraft();
-  Y.applyUpdate(restored.optionsDoc, Y.encodeStateAsUpdate(draft.optionsDoc));
-  rerender({ ...props, draft: restored });
-  expect(restored.controls).toMatchObject({
-    thinking: false,
-    fast: false,
-    reasoning_mode: "pro",
-  });
-  act(() => result.current.onModelChange("original"));
-  expect(restored.controls.thinking).toBe(false);
-  rerender({ ...props, draft: restored, agent: "reviewer" });
-  expect(restored.modelOptions).toBeUndefined();
-  act(() => result.current.onModelChange(undefined));
-  act(() => result.current.onControlsChange({ thinking: "low" }));
-  rerender({
-    ...props,
-    draft: restored,
-    agent: "reviewer",
-    model: "new-default",
-  });
-  expect(restored.modelOptions).toBeUndefined();
-  const other = new ThreadDraft();
-  rerender({ ...props, draft: other, id: "second" });
-  expect(other.modelOptions).toBeUndefined();
-});
 it("renders boolean controls without inventing effort levels", async () => {
   const user = userEvent.setup();
   const onChange = vi.fn();

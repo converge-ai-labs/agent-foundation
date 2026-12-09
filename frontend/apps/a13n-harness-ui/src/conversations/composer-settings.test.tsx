@@ -17,6 +17,11 @@ let mobile = false;
 const mediaListeners = new Set<() => void>();
 let query: QueryClient;
 let draft: ThreadDraft;
+let choices: {
+  modelId?: string;
+  controls: Schema<"ModelControlSelection">;
+  environment?: Schema<"EnvironmentSelectionPatch">;
+};
 const catalog: Schema<"ThreadSelectorCatalog"> = {
   agents: [
     {
@@ -98,6 +103,7 @@ beforeEach(async () => {
   mobile = false;
   mediaListeners.clear();
   draft = new ThreadDraft();
+  choices = { controls: {} };
   query = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   vi.stubGlobal("matchMedia", (query: string) => ({
     get matches() {
@@ -160,10 +166,6 @@ function Input({
     <Composer
       local
       threadId="thread-responsive"
-      routeForModel={(id) =>
-        selectors.models?.find((model) => model.model_id === (id ?? "one"))
-          ?.route
-      }
       activity={{ state: "inactive" }}
       coordinator={{ active: false, available: true }}
       profile={{ display_name: "Tester", color: "#000000" }}
@@ -173,10 +175,10 @@ function Input({
         <RunEnvironments
           catalog={selectors}
           configuration={configuration}
-          value={state.environment}
+          value={choices.environment}
           disabled={disabled}
           onChange={(next) => {
-            state.environment = next;
+            choices.environment = next;
             state.notify();
           }}
         />
@@ -185,17 +187,17 @@ function Input({
         <ThreadRunChoices
           catalog={selectors}
           agentId="writer"
-          modelId={state.modelId}
-          controls={state.controls}
+          modelId={choices.modelId}
+          controls={choices.controls}
           disabled={disabled}
           onAgentChange={() => {}}
           onModelChange={(next) => {
-            state.modelId = next;
-            state.controls = {};
+            choices.modelId = next;
+            choices.controls = {};
             state.notify();
           }}
           onControlsChange={(next) => {
-            state.controls = next;
+            choices.controls = next;
             state.notify();
           }}
         />
@@ -226,9 +228,9 @@ it.each([false])(
     mobile = onMobile;
     const user = userEvent.setup();
     draft.doc.getText("text").insert(0, "Keep 用户输入 and source_id");
-    draft.modelId = "one";
-    draft.controls = { thinking: "low", fast: false, reasoning_mode: "pro" };
-    const originalControls = draft.controls;
+    choices.modelId = "one";
+    choices.controls = { thinking: "low", fast: false, reasoning_mode: "pro" };
+    const originalControls = choices.controls;
     const selectors = {
       ...catalog,
       agents: [
@@ -271,8 +273,8 @@ it.each([false])(
     expect([search.selectionStart, search.selectionEnd]).toEqual([1, 2]);
     expect(window.document.activeElement).toBe(search);
     expect(screen.getByRole("button", { name: "Model Two" })).toBeTruthy();
-    expect(draft.controls).toEqual(originalControls);
-    expect(draft.modelId).toBe("one");
+    expect(choices.controls).toEqual(originalControls);
+    expect(choices.modelId).toBe("one");
     expect(get).toHaveBeenCalledTimes(reads);
     expect(post).not.toHaveBeenCalled();
 
@@ -292,14 +294,14 @@ it.each([false])(
         .getByRole("button", { name: /Writer\s*writer/ })
         .getAttribute("aria-pressed"),
     ).toBe("true");
-    expect(draft.controls).toEqual(originalControls);
+    expect(choices.controls).toEqual(originalControls);
 
     await user.click(
       screen.getByRole("button", { name: "返回智能体与模型设置" }),
     );
     await user.click(screen.getByRole("button", { name: "思考" }));
     await user.click(screen.getByRole("button", { name: "高" }));
-    expect(draft.controls).toEqual({
+    expect(choices.controls).toEqual({
       thinking: "high",
       fast: false,
       reasoning_mode: "pro",
@@ -309,7 +311,7 @@ it.each([false])(
     );
     await user.click(screen.getByRole("button", { name: "推理模式" }));
     await user.click(screen.getByRole("button", { name: "默认" }));
-    expect(draft.controls).toEqual({
+    expect(choices.controls).toEqual({
       thinking: "high",
       fast: false,
       reasoning_mode: null,
@@ -319,7 +321,7 @@ it.each([false])(
     ).toContain("Pro - 模型默认");
     await user.click(screen.getByRole("button", { name: "速度" }));
     await user.click(screen.getByRole("button", { name: "使用模型速度设置" }));
-    expect(draft.controls).toEqual({
+    expect(choices.controls).toEqual({
       thinking: "high",
       fast: null,
       reasoning_mode: null,
@@ -341,7 +343,7 @@ it.each(["pro"] as const)(
   "hides stale Codex %s and keeps the other model controls",
   async (mode) => {
     const user = userEvent.setup();
-    draft.controls = { reasoning_mode: mode, thinking: "low", fast: false };
+    choices.controls = { reasoning_mode: mode, thinking: "low", fast: false };
     mount({
       ...catalog,
       models: catalog.models?.map((model) =>
@@ -362,8 +364,8 @@ it.each(["pro"] as const)(
 
 it("preserves an unknown submission and locked choices when the language changes", async () => {
   const user = userEvent.setup();
-  draft.modelId = "one";
-  draft.controls = { fast: false, thinking: "low" };
+  choices.modelId = "one";
+  choices.controls = { fast: false, thinking: "low" };
   mount();
   await user.click(
     screen.getByRole("button", { name: "Agent & Model settings" }),
@@ -379,7 +381,7 @@ it("preserves an unknown submission and locked choices when the language changes
     draft.notify();
   });
   const submission = draft.submission;
-  const controls = draft.controls;
+  const controls = choices.controls;
   const reads = get.mock.calls.length;
   await act(() => i18n.changeLanguage("zh-CN"));
   const standard = screen.getByRole("button", { name: "标准模式" });
@@ -388,8 +390,8 @@ it("preserves an unknown submission and locked choices when the language changes
   await user.click(standard);
   await act(() => i18n.changeLanguage("en"));
   expect(draft.submission).toBe(submission);
-  expect(draft.controls).toEqual(controls);
-  expect(draft.modelId).toBe("one");
+  expect(choices.controls).toEqual(controls);
+  expect(choices.modelId).toBe("one");
   expect(get).toHaveBeenCalledTimes(reads);
   expect(post).not.toHaveBeenCalled();
 });
@@ -408,7 +410,7 @@ it("keeps model overrides while navigating compact option pages on mobile", asyn
   );
   await user.click(screen.getByRole("button", { name: "Thinking" }));
   expect(screen.getByText("High (default)")).toBeTruthy();
-  expect(draft.controls.thinking).toBeUndefined();
+  expect(choices.controls.thinking).toBeUndefined();
   await user.click(screen.getByRole("button", { name: "High" }));
   expect(screen.queryByText("High (default)")).toBeNull();
   await user.click(
@@ -416,7 +418,7 @@ it("keeps model overrides while navigating compact option pages on mobile", asyn
   );
   expect(screen.getByText("High (default)")).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Low" }));
-  expect(draft.controls).toEqual({ thinking: "low" });
+  expect(choices.controls).toEqual({ thinking: "low" });
   await user.click(
     screen.getByRole("button", { name: "Back to Agent & Model settings" }),
   );
@@ -425,19 +427,19 @@ it("keeps model overrides while navigating compact option pages on mobile", asyn
   ).toContain("Low");
   await user.click(screen.getByRole("button", { name: "Speed" }));
   await user.click(screen.getByRole("button", { name: "Fast mode" }));
-  expect(draft.controls).toEqual({ thinking: "low", fast: true });
+  expect(choices.controls).toEqual({ thinking: "low", fast: true });
   expect(trigger.getAttribute("aria-description")).toBe("Fast");
   await user.click(screen.getByRole("button", { name: "Speed" }));
   await user.click(screen.getByRole("button", { name: "Ultrafast mode" }));
-  expect(draft.controls.fast).toBe("ultrafast");
+  expect(choices.controls.fast).toBe("ultrafast");
   expect(trigger.getAttribute("aria-description")).toBe("Ultrafast");
   await user.click(screen.getByRole("button", { name: "Speed" }));
   await user.click(screen.getByRole("button", { name: "Standard mode" }));
-  expect(draft.controls.fast).toBe(false);
+  expect(choices.controls.fast).toBe(false);
   expect(trigger.getAttribute("aria-description")).toBeNull();
   await user.click(screen.getByRole("button", { name: "Speed" }));
   await user.click(screen.getByRole("button", { name: "Use model speed" }));
-  expect(draft.controls).toEqual({ thinking: "low", fast: null });
+  expect(choices.controls).toEqual({ thinking: "low", fast: null });
   await user.keyboard("[Escape]");
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "Thinking" })).toBeNull(),
@@ -548,7 +550,7 @@ it("edits working folders in-place, cancels without applying, and locks pending 
   ).toBeNull();
   expect(screen.getByTitle("/workspace")).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Cancel" }));
-  expect(draft.environment).toBeUndefined();
+  expect(choices.environment).toBeUndefined();
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "Environments" })).toBeNull(),
   );
@@ -563,8 +565,8 @@ it("edits working folders in-place, cancels without applying, and locks pending 
   });
   await user.clear(restoredFolder);
   await user.type(restoredFolder, "/accepted{Enter}");
-  await user.click(screen.getByRole("button", { name: "Use for next run" }));
-  expect(draft.environment?.local_roots).toEqual(["/accepted"]);
+  await user.click(screen.getByRole("button", { name: "Apply" }));
+  expect(choices.environment?.local_roots).toEqual(["/accepted"]);
   await user.click(
     screen.getByRole("button", { name: "Agent & Model settings" }),
   );
@@ -597,7 +599,7 @@ it.each([true])(
   "preserves staged environments across the viewport breakpoint (mobile: %s)",
   async (onMobile) => {
     mobile = onMobile;
-    draft.environment = { environment_profile_id: "sandbox" };
+    choices.environment = { environment_profile_id: "sandbox" };
     const user = userEvent.setup();
     mount();
     const editor = screen.getByRole("textbox", { name: "Message" });
@@ -616,10 +618,10 @@ it.each([true])(
     });
     expect(await screen.findByDisplayValue("/staged")).toBeTruthy();
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
-    expect(draft.environment).toEqual({ environment_profile_id: "sandbox" });
-    await user.click(screen.getByRole("button", { name: "Use for next run" }));
-    expect(draft.environment?.local_roots).toEqual(["/staged"]);
-    expect(draft.environment?.environment_profile_id).toBe("sandbox");
+    expect(choices.environment).toEqual({ environment_profile_id: "sandbox" });
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    expect(choices.environment?.local_roots).toEqual(["/staged"]);
+    expect(choices.environment?.environment_profile_id).toBe("sandbox");
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "Environments" })).toBeNull(),
     );

@@ -730,3 +730,52 @@ it("refreshes detail and opens the selected turn on the current checkpoint after
     GET.mock.calls.filter(([path]) => path.endsWith("/transcript")),
   ).toHaveLength(2);
 });
+
+it("refreshes an idle guest badge through only the current shared Thread detail", async () => {
+  let badge = "Original Model";
+  const GET = vi.fn(async () => ({
+    data: {
+      thread: {
+        thread_id: "shared-one",
+        configuration: {},
+        root_activity: { state: "inactive" },
+      },
+      model_display: {
+        model_name: badge,
+        thinking_summary: badge === "Original Model" ? "Low" : "High",
+      },
+    },
+  }));
+  const { wrapper, queryClient } = turnHistoryHarness(GET);
+  vi.useFakeTimers();
+  const hook = renderHook(() => useThread("shared-one", undefined, true), {
+    wrapper,
+  });
+  try {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(hook.result.current.data?.model_display?.model_name).toBe(
+      "Original Model",
+    );
+    badge = "Updated Model";
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5100);
+    });
+    expect(hook.result.current.data?.model_display).toMatchObject({
+      model_name: "Updated Model",
+      thinking_summary: "High",
+    });
+    expect(GET).toHaveBeenCalledTimes(2);
+    expect(GET).toHaveBeenLastCalledWith(
+      "/api/threads/{thread_id}",
+      expect.objectContaining({
+        params: { path: { thread_id: "shared-one" } },
+      }),
+    );
+  } finally {
+    hook.unmount();
+    queryClient.clear();
+    vi.useRealTimers();
+  }
+});

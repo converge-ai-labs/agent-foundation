@@ -583,6 +583,7 @@ class ThreadConfigurationRecord(Base):
     agent_source_kind: Mapped[str] = mapped_column(String(16), nullable=False)
     agent_source_id: Mapped[str] = mapped_column(String(_ID), nullable=False)
     default_model_id: Mapped[str | None] = mapped_column(String(_ID), nullable=True)
+    model_controls_json: Mapped[str] = mapped_column(Text, nullable=False, server_default="{}")
     environment_profile_id: Mapped[str] = mapped_column(String(_ID), nullable=False)
     working_directory_mode: Mapped[str] = mapped_column(String(16), nullable=False, server_default="custom")
     local_roots_json: Mapped[str] = mapped_column(Text, nullable=False, server_default="[]")

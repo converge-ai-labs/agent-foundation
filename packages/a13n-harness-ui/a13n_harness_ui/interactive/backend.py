@@ -31,7 +31,7 @@ from a13n_harness_ui.goal import GoalMode
 from a13n_harness_ui.live import LiveEvent, RootStreamReplay, model_usage, root_context_samples
 from a13n_harness_ui.media_understanding import environment_media_kinds
 from a13n_harness_ui.model_adapters import service_tier_setting
-from a13n_harness_ui.model_controls import describe_model_controls
+from a13n_harness_ui.model_controls import ModelControlSelection, describe_model_controls
 from a13n_harness_ui.model_fast import FastControl, apply_fast, fast_state
 from a13n_harness_ui.model_reasoning_mode import ReasoningModeControl, apply_reasoning_mode, reasoning_mode_state
 from a13n_harness_ui.model_thinking import ThinkingControl, apply_thinking, summarize_thinking
@@ -87,7 +87,7 @@ class SessionBackend:
         self.fast_control: FastControl | None = None
         self.reasoning_mode_control: ReasoningModeControl | None = None
         self._model_preference_project_id: str | None = None
-        self._model_from_preference = False
+        self._display_overrides = RunModelOverrides()
         self.environment = request.environment_profile_id or (
             environment_profile_id_for_mode(request.environment_mode) if request.environment_mode else None
         )
@@ -134,7 +134,6 @@ class SessionBackend:
             model_id = None
         self.overrides = RunModelOverrides(model_id=model_id)
         self._model_preference_project_id = scope
-        self._model_from_preference = True
 
     async def refresh(self, *, thread: ThreadSummary | None = None) -> bool:
         configuration = await self.app.current_configuration()
@@ -233,6 +232,17 @@ class SessionBackend:
             or (None if agent is None else agent.model)
         )
         model = configuration.models.get(model_id or "")
+        settings = selected.model_controls.model_dump(exclude_none=True) if selected is not None else {}
+        default_model_id = (selected.default_model_id if selected is not None else None) or (
+            agent.model if agent else None
+        )
+        if model_id != default_model_id:
+            settings.clear()
+        if self.overrides.service_tier is not None:
+            settings.pop("fast", None)
+        overrides = self._display_overrides = RunModelOverrides.model_validate(
+            settings | self.overrides.model_dump(exclude_none=True)
+        )
         self.status.environment = (
             draft.environment_profile_id
             if draft is not None
@@ -260,12 +270,12 @@ class SessionBackend:
         default_mode = controls.reasoning_mode.state
         default_label = "Provider default" if default_mode == "default" else default_mode.capitalize()
         try:
-            mode_settings = apply_reasoning_mode(model.route, model.settings, self.overrides.reasoning_mode)
+            mode_settings = apply_reasoning_mode(model.route, model.settings, overrides.reasoning_mode)
             self.status.reasoning_mode = reasoning_mode_state(model.route, mode_settings)
             self.status.reasoning_mode_description = (
                 (default_label if default_mode == "default" else f"{default_label} (Model default)")
-                if self.overrides.reasoning_mode is None or self.status.reasoning_mode == "default"
-                else f"{self.status.reasoning_mode.capitalize()} (session override; Model default: {default_label})"
+                if overrides.reasoning_mode is None or self.status.reasoning_mode == "default"
+                else f"{self.status.reasoning_mode.capitalize()} (selected; Model default: {default_label})"
             )
         except HarnessUiError:
             self.status.reasoning_mode = "unavailable"
@@ -273,31 +283,31 @@ class SessionBackend:
                 f"Unavailable selection — /pro reset (Model default: {default_label})"
             )
         try:
-            fast_settings = apply_fast(model.route, model.settings, self.overrides.fast)
-            if self.overrides.service_tier is not None:
+            fast_settings = apply_fast(model.route, model.settings, overrides.fast)
+            if overrides.service_tier is not None:
                 fast_settings.pop(service_tier_setting(model.route), None)
-                fast_settings["service_tier"] = self.overrides.service_tier
+                fast_settings["service_tier"] = overrides.service_tier
             self.status.fast = fast_state(model.route, fast_settings)
             self.status.fast_description = self.status.fast_label + (
                 ("" if self.status.fast == "default" else " (Model default)")
-                if self.overrides.fast is None and self.overrides.service_tier is None
-                else " (session override)"
+                if overrides.fast is None and overrides.service_tier is None
+                else " (selected)"
             )
         except HarnessUiError:
             fast_settings = dict(model.settings)
             self.status.fast = "unavailable"
             self.status.fast_description = "Unavailable selection — /fast reset"
         tier = (
-            self.overrides.service_tier
+            overrides.service_tier
             or fast_settings.get(service_tier_setting(model.route))
             or fast_settings.get("service_tier")
         )
         self.status.service_tier = tier if isinstance(tier, str) else None
         self.thinking_control = controls.thinking
         try:
-            effective = apply_thinking(model.route, model.settings, self.overrides.thinking)
+            effective = apply_thinking(model.route, model.settings, overrides.thinking)
             self.status.thinking = summarize_thinking(model.route, effective)
-            if self.overrides.thinking is None and self.status.thinking != "Provider default":
+            if overrides.thinking is None and self.status.thinking != "Provider default":
                 self.status.thinking += " (default)"
         except HarnessUiError:
             # A configuration publication can invalidate a draft choice. Keep
@@ -366,27 +376,50 @@ class SessionBackend:
         model_id = None if selected == "default" else selected
         if model_id is not None and model_id not in configuration.models:
             raise ValueError("Unknown model. Use /model to see available choices.")
-        if self.request.command is None:
-            project_id = None
-            if self.thread_id is not None:
-                project_id = (await self.app.get_thread(self.thread_id)).thread.configuration.project_id
-            preference = await self.app.cwd_model_preference(self.directory, project_id=project_id)
-            if preference is None:
-                raise ValueError("Multiple Projects match this directory. Resume a session before choosing a model.")
-            await self.app.remember_project_model(project_id=preference[0], model_id=model_id)
-            self._model_preference_project_id = preference[0]
-        # Publish memory before changing the local selection; failed writes retain it.
-        # Switching models drops model-specific reasoning, not the selected Agent.
-        self.overrides = RunModelOverrides(model_id=model_id)
-        self._model_from_preference = False
+        if self.thread_id is not None:
+            await self._patch_model_selection(ThreadConfigurationPatch(default_model_id=model_id))
+            scope = "saved for next turn"
+        else:
+            if self.request.command is None:
+                preference = await self.app.cwd_model_preference(self.directory)
+                if preference is None:
+                    raise ValueError(
+                        "Multiple Projects match this directory. Resume a session before choosing a model."
+                    )
+                await self.app.remember_project_model(project_id=preference[0], model_id=model_id)
+                self._model_preference_project_id = preference[0]
+            self.overrides = RunModelOverrides(model_id=model_id)
+            scope = "new chat default"
         self.status.context_tokens = None
         await self.refresh()
-        scope = (
-            "session only"
-            if self.request.command is not None
-            else ("project preference cleared" if model_id is None else "remembered for this project")
-        )
         return f"Model · {self.status.model} · {scope}"
+
+    async def _patch_model_selection(self, patch: ThreadConfigurationPatch) -> None:
+        assert self.thread_id is not None
+        thread = (await self.app.get_thread(self.thread_id)).thread
+        await self.app.update_thread_configuration(
+            thread_id=self.thread_id,
+            mutation=ThreadConfigurationMutation(expected_version=thread.configuration.version, patch=patch),
+        )
+
+    async def _set_model_control(self, name: str, value: object) -> None:
+        if self.thread_id is None:
+            choices = self.overrides.model_dump() | {name: value}
+            if name == "fast":
+                choices["service_tier"] = None
+            self.overrides = RunModelOverrides.model_validate(choices)
+            return
+        thread = (await self.app.get_thread(self.thread_id)).thread
+        controls = ModelControlSelection.model_validate(
+            thread.configuration.model_controls.model_dump() | {name: value}
+        )
+        await self.app.update_thread_configuration(
+            thread_id=self.thread_id,
+            mutation=ThreadConfigurationMutation(
+                expected_version=thread.configuration.version,
+                patch=ThreadConfigurationPatch(model_controls=controls),
+            ),
+        )
 
     async def media_default_choices(self, kind: str | None = None) -> tuple[Choice, ...]:
         configuration = await self.app.current_configuration()
@@ -445,7 +478,7 @@ class SessionBackend:
                 raise ValueError(control.reason or "Unsupported thinking option. Use /thinking for available choices.")
             if option.disabled_reason:
                 raise ValueError(option.disabled_reason)
-            self.overrides = self.overrides.model_copy(update={"thinking": option.value})
+            await self._set_model_control("thinking", option.value)
             await self.refresh()
         return f"Thinking · {self.status.thinking}"
 
@@ -460,12 +493,10 @@ class SessionBackend:
             raise ValueError(self.fast_control.reason if self.fast_control else "Fast is unavailable.")
         if action == "ultrafast" and self.fast_control is not None and not self.fast_control.ultrafast_supported:
             raise ValueError(self.fast_control.ultrafast_reason or "Ultrafast is unavailable.")
-        self.overrides = RunModelOverrides.model_validate(
-            {**self.overrides.model_dump(), "service_tier": None, "fast": choices[action]}
-        )
+        await self._set_model_control("fast", choices[action])
         await self.refresh()
         message = f"Fast · {self.status.fast_description} · " + (
-            "Model configuration restored." if action == "reset" else "session only; configuration unchanged."
+            "Model default restored." if action == "reset" else "applies on the next turn."
         )
         if self.status.fast in {"on", "ultrafast"}:
             message += (
@@ -484,11 +515,9 @@ class SessionBackend:
         control = self.reasoning_mode_control
         if action != "reset" and (control is None or not control.supported):
             raise ValueError(control.reason if control else "Reasoning mode is unavailable.")
-        self.overrides = RunModelOverrides.model_validate(
-            {**self.overrides.model_dump(), "reasoning_mode": {"on": "pro", "off": "standard", "reset": None}[action]}
-        )
+        await self._set_model_control("reasoning_mode", {"on": "pro", "off": "standard", "reset": None}[action])
         await self.refresh()
-        message = f"Reasoning mode · {self.status.reasoning_mode_description} · configuration unchanged."
+        message = f"Reasoning mode · {self.status.reasoning_mode_description} · next turn."
         if self.status.reasoning_mode == "pro":
             message += " Pro requested; access, usage and latency depend on the provider."
         return message
@@ -531,10 +560,16 @@ class SessionBackend:
                     project_id=project_id,
                     agent_id=self.agent_id,
                     environment_profile_id=self.environment,
+                    default_model_id=self.overrides.model_id if self.request.command is None else None,
+                    model_controls=self.overrides.controls()
+                    if self.request.command is None
+                    else ModelControlSelection(),
                 ),
                 title=self.request.title,
             )
             self.thread_id = thread.thread_id
+            if self.request.command is None:
+                self.overrides = RunModelOverrides()
             self.status.session_id = thread.thread_id
             await self.refresh(thread=thread)
         return self.thread_id
@@ -545,6 +580,9 @@ class SessionBackend:
         self.status.context_tokens = None
         self.status.peer_cost = self.status.peer_tier = None
         self.status.reset_usage()
+        self.overrides = RunModelOverrides()
+        self._model_preference_project_id = None
+        await self._restore_project_model()
         await self.refresh()
         return "New session."
 
@@ -598,44 +636,33 @@ class SessionBackend:
             )
             if defaults.mcp_server_ids != thread.configuration.mcp_server_ids:
                 patch = patch.model_copy(update={"mcp_server_ids": defaults.mcp_server_ids})
+        notice = ""
         if patch.model_fields_set:
-            thread = await self.app.update_thread_configuration(
-                thread_id=selected,
-                mutation=ThreadConfigurationMutation(
-                    expected_version=thread.configuration.version,
-                    patch=patch,
-                ),
-            )
-        if thread.configuration.default_model_id is None:
-            await self._restore_project_model(thread.configuration.project_id)
-        elif self._model_from_preference:
-            # Drop restored model memory, not this terminal's explicit controls.
-            self.overrides = self.overrides.model_copy(update={"model_id": None})
-            self._model_from_preference = False
-            self._model_preference_project_id = None
-        # A saved default outranks restored Project memory, not an explicit local choice.
-        # All fallible I/O precedes the local selection change.
+            try:
+                thread = await self.app.update_thread_configuration(
+                    thread_id=selected,
+                    mutation=ThreadConfigurationMutation(
+                        expected_version=thread.configuration.version,
+                        patch=patch,
+                    ),
+                )
+            except ThreadError as exc:
+                if exc.code != "thread_model_controls_invalid":
+                    raise
+                notice = f"\nProject and MCP defaults were not applied. {exc} Reset the saved controls before running."
+        if self.request.command is None:
+            self.overrides = RunModelOverrides()
         self.thread_id = selected
         self.status.restore_usage(totals.combined)
         self.status.context_tokens = usage.latest_request_tokens
         self.status.peer_cost = usage.peer_reported_session_cost
         self.status.peer_tier = usage.peer_tier
-        agent = configuration.agents.get(thread.configuration.agent_source.id)
         self.agent_id = thread.configuration.agent_source.id
-        if self.overrides.model_id is None:
-            default_model_id = thread.configuration.default_model_id or (None if agent is None else agent.model)
-            # Historical usage never restores a temporary model selection.
-            self.overrides = RunModelOverrides.model_validate(
-                {
-                    **self.overrides.model_dump(),
-                    "thinking": usage.thinking if usage.model_id == default_model_id else None,
-                }
-            )
         self._refresh_status(configuration, thread)
         if usage.context_window is not None:
             self.status.context_window = usage.context_window
         self.resumed_transcript = page
-        return f"Resumed {selected}."
+        return f"Resumed {selected}.{notice}"
 
     async def interaction(self) -> DecisionInteraction | None:
         if self.thread_id is None:
@@ -880,7 +907,7 @@ class SessionBackend:
         control = self.thinking_control
         if control is None:
             return ()
-        selected = self.overrides.thinking
+        selected = self._display_overrides.thinking
         effective = control.default_value if selected is None else selected
         return tuple(
             Choice(
@@ -1122,6 +1149,7 @@ class SessionBackend:
             try:
                 if self.cancel_requested and attached is None:
                     return "Cancelled before admission. No operation was submitted."
+                overrides = self.overrides if self.overrides.model_dump(exclude_none=True) else None
                 receipt = (
                     attached.receipt
                     if attached is not None
@@ -1129,14 +1157,14 @@ class SessionBackend:
                         await self.app.submit_thread(
                             thread_id=thread_id,
                             prompt=prompt or "",
-                            model_overrides=self.overrides,
+                            model_overrides=overrides,
                             skill_references=skill_references,
                             input_surface="tui",
                             mode=mode,
                         )
                         if response is None
                         else await self.app.respond_thread(
-                            thread_id=thread_id, response=response, model_overrides=self.overrides
+                            thread_id=thread_id, response=response, model_overrides=overrides
                         )
                     )
                 )

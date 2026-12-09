@@ -538,7 +538,7 @@ it("unmounting a timed form never sends a response and a restored untimed batch 
   }
 });
 
-it("edits Run-only roots without freezing the remote selections and default", async () => {
+it("writes the full reviewed directory bundle when editing New Chat roots", async () => {
   const { RunEnvironments } = await import("./thread-run-choices");
   const onChange = vi.fn();
   const wrapper = harness({ GET: vi.fn(async () => ({ data: [] })) });
@@ -573,14 +573,189 @@ it("edits Run-only roots without freezing the remote selections and default", as
   await user.clear(path);
   await user.type(path, "/selected{Enter}");
   expect(onChange).not.toHaveBeenCalled();
-  await user.click(screen.getByRole("button", { name: "Use for next run" }));
-  expect(onChange).toHaveBeenCalledWith({ local_roots: ["/selected"] });
-  await user.click(screen.getByRole("button", { name: "Environments" }));
-  await user.click(screen.getByRole("button", { name: "Use chat defaults" }));
-  expect(onChange).toHaveBeenLastCalledWith(undefined);
+  await user.click(screen.getByRole("button", { name: "Apply" }));
+  expect(onChange).toHaveBeenCalledWith({
+    local_roots: ["/selected"],
+    environment_bindings: [
+      {
+        device_id: "device-build",
+        alias: "build",
+        working_directory: "/remote",
+      },
+    ],
+    default_environment: "build",
+  });
 });
 
-it("saves a Run-only local mode without snapshotting followed directories", async () => {
+it("keeps the reviewed directory bundle after a Composer configuration conflict", async () => {
+  const { SavedEnvironments } = await import("./thread-run-choices");
+  const initial = {
+    ...configuration,
+    agent_source: { kind: "agent", id: "agent-one" },
+    project_id: "project-one",
+    working_directory_mode: "coordinator",
+    local_roots: ["/original", "/default"],
+    environment_bindings: [],
+    default_environment: "workspace-2",
+  } satisfies Schema<"ThreadConfigurationView">;
+  const save = vi
+    .fn()
+    .mockRejectedValueOnce(
+      new ApiError(
+        "Configuration changed",
+        409,
+        "thread_configuration_conflict",
+      ),
+    )
+    .mockResolvedValueOnce(undefined);
+  const refresh = vi.fn().mockResolvedValue({
+    ...initial,
+    version: 2,
+    local_roots: ["/updated"],
+    default_environment: "workspace",
+  });
+  const user = userEvent.setup();
+  render(
+    <SavedEnvironments
+      configuration={initial}
+      coordinatorThreadId="coordinator-one"
+      active
+      disabled={false}
+      save={save}
+      refresh={refresh}
+    />,
+    { wrapper: harness({ GET: vi.fn(async () => ({ data: [] })) }) },
+  );
+  await user.click(screen.getByRole("button", { name: "Environments" }));
+  expect(screen.getByText("Applies to next run")).toBeTruthy();
+  await user.click(
+    screen.getByRole("combobox", { name: "Working directory source" }),
+  );
+  await user.click(screen.getByRole("option", { name: "Custom" }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  const patch = {
+    working_directory_mode: "custom",
+    local_roots: ["/original", "/default"],
+    environment_bindings: [],
+    default_environment: "workspace-2",
+  };
+  expect(save).toHaveBeenCalledWith(1, patch);
+  await screen.findByText("Latest selections - version 2");
+  expect(screen.getByRole("button", { name: "Save" })).toHaveProperty(
+    "disabled",
+    true,
+  );
+  expect(save).toHaveBeenCalledOnce();
+  await user.click(screen.getByRole("button", { name: "Keep my edits" }));
+  expect(save).toHaveBeenCalledOnce();
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(save).toHaveBeenCalledWith(2, patch);
+});
+
+it.each(["composer", "details"])(
+  "keeps an edited custom bundle when the latest %s settings follow Project",
+  async (surface) => {
+    const initial = {
+      ...configuration,
+      agent_source: { kind: "agent", id: "agent-one" },
+      project_id: "project-one",
+      working_directory_mode: "custom",
+      environment_bindings: [],
+      local_roots: ["/original", "/second"],
+      default_environment: "workspace-2",
+    } satisfies Schema<"ThreadConfigurationView">;
+    const latest = {
+      ...initial,
+      version: 2,
+      working_directory_mode: "project",
+      local_roots: ["/concurrent"],
+      default_environment: "workspace",
+    } satisfies Schema<"ResolvedThreadConfiguration">;
+    const conflict = new ApiError(
+      "Changed concurrently",
+      409,
+      "thread_configuration_conflict",
+    );
+    const save = vi
+      .fn()
+      .mockRejectedValueOnce(conflict)
+      .mockResolvedValueOnce(undefined);
+    const PATCH = vi.fn(async (_, { body }) => {
+      await save(body.expected_version, body.patch);
+      return {
+        data: {
+          thread_id: "one",
+          configuration: { ...latest, ...body.patch, version: 3 },
+        },
+      };
+    });
+    const GET = vi.fn(async (path) => ({
+      data: path.endsWith("/configuration")
+        ? { next_run: { configuration: latest } }
+        : path === "/api/selectors"
+          ? {
+              agents: [],
+              environments: [],
+              mcp_servers: [],
+              harness_plugins: [],
+              environment_run_extensions: [],
+            }
+          : [],
+    }));
+    const wrapper = harness({ GET, PATCH });
+    const user = userEvent.setup();
+    const { SavedEnvironments } = await import("./thread-run-choices");
+    if (surface === "composer") {
+      render(
+        <SavedEnvironments
+          configuration={initial}
+          active
+          disabled={false}
+          save={save}
+          refresh={async () => latest}
+        />,
+        { wrapper },
+      );
+      await user.click(screen.getByRole("button", { name: "Environments" }));
+    } else {
+      render(<ThreadSelections threadId="one" configuration={initial} />, {
+        wrapper,
+      });
+      await user.click(screen.getByText("Change settings for the next run"));
+    }
+    const saveName = surface === "composer" ? "Save" : "Save for next run";
+    await user.click(screen.getByRole("button", { name: "Edit directory 1" }));
+    const path = screen.getByRole("textbox", { name: "Server directory" });
+    await user.clear(path);
+    await user.type(path, "/edited{Enter}");
+    await user.click(screen.getByRole("button", { name: saveName }));
+    if (surface === "details")
+      await user.click(
+        await screen.findByRole("button", { name: "Refresh settings" }),
+      );
+    await user.click(
+      await screen.findByRole("button", { name: "Keep my edits" }),
+    );
+    expect(
+      screen.getByRole("combobox", { name: "Working directory source" })
+        .textContent,
+    ).toContain("Custom");
+    expect(screen.getByTitle("/edited")).toBeTruthy();
+    expect(screen.getByTitle("/second")).toBeTruthy();
+    expect(save).toHaveBeenCalledOnce();
+    await user.click(screen.getByRole("button", { name: saveName }));
+    await waitFor(() =>
+      expect(save).toHaveBeenLastCalledWith(2, {
+        working_directory_mode: "custom",
+        local_roots: ["/edited", "/second"],
+        environment_bindings: [],
+        default_environment: "workspace-2",
+      }),
+    );
+  },
+);
+
+it("saves a creation local mode without snapshotting followed directories", async () => {
   const { RunEnvironments } = await import("./thread-run-choices");
   const onChange = vi.fn();
   const user = userEvent.setup();
@@ -615,15 +790,9 @@ it("saves a Run-only local mode without snapshotting followed directories", asyn
     { wrapper: harness({ GET: vi.fn(async () => ({ data: [] })) }) },
   );
   await user.click(screen.getByRole("button", { name: "Environments" }));
-  for (const path of ["/other", "/shared"]) {
-    await user.click(screen.getByRole("button", { name: "Edit directory 1" }));
-    const directory = screen.getByRole("textbox", { name: "Server directory" });
-    await user.clear(directory);
-    await user.type(directory, `${path}{Enter}`);
-  }
   await user.click(screen.getByRole("combobox", { name: "Local mode" }));
   await user.click(screen.getByRole("option", { name: "Sandbox" }));
-  await user.click(screen.getByRole("button", { name: "Use for next run" }));
+  await user.click(screen.getByRole("button", { name: "Apply" }));
   expect(onChange).toHaveBeenCalledExactlyOnceWith({
     environment_profile_id: "environment-sandbox",
   });

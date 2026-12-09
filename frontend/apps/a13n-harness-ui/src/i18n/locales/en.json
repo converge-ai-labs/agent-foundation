@@ -1,4 +1,8 @@
 {
+  "Applies to next run": "Applies to next run",
+  "Clear saved model controls": "Clear saved model controls",
+  "Refresh settings": "Refresh settings",
+  "Refresh settings before trying again.": "Refresh settings before trying again.",
   "Installed": "Installed",
   "Can run with npx": "Can run with npx",
   "Install required": "Install required",
@@ -2416,7 +2420,7 @@
   "Reset to defaults": "Reset to defaults",
   "Apply": "Apply",
   "Use chat default": "Use chat default",
-  "Applies to upcoming runs in this tab.": "Applies to upcoming runs in this tab.",
+  "Applies when this chat is created.": "Applies when this chat is created.",
   "About local environments": "About local environments",
   "The computer running Harness.": "The computer running Harness.",
   "Local mode": "Local mode",

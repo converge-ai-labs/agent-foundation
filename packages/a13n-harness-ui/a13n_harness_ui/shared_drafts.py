@@ -73,17 +73,19 @@ class DraftFrame(SurfaceModel):
     closed: bool = False
 
 
-class ComposerModelOptions(RunModelOverrides):
-    # Bind retained model controls to the Agent and effective Model they describe.
+class ComposerOptions(SurfaceModel):
+    mode: Literal["normal", "goal", "worktree"] = "normal"
+    prediction: CachedInputPrediction | None = None
+
+
+class _LegacyModelOptions(RunModelOverrides):
     agent: str | None = Field(default=None, min_length=1, max_length=128)
     effective_model: str | None = Field(default=None, min_length=1, max_length=128)
 
 
-class ComposerOptions(SurfaceModel):
-    model: ComposerModelOptions | None = None
+class _StoredComposerOptions(ComposerOptions):
+    model: _LegacyModelOptions | None = None
     environment: EnvironmentSelectionPatch | None = None
-    mode: Literal["normal", "goal", "worktree"] = "normal"
-    prediction: CachedInputPrediction | None = None
 
 
 def composer_document() -> Doc:
@@ -101,8 +103,9 @@ def options_document(*, prediction: bool = False) -> Doc:
 def composer_options(document: Doc) -> ComposerOptions:
     if set(document.keys()) != {"options"}:
         raise ValueError("Composer options have only an options root.")
-    # JSON decoding preserves strict wire validation and tuple-valued environment axes.
-    return ComposerOptions.model_validate_json(json.dumps(document.get("options", type=Map).to_py()))
+    # Validate legacy fields for mixed-version tabs without making them effective.
+    stored = _StoredComposerOptions.model_validate_json(json.dumps(document.get("options", type=Map).to_py()))
+    return ComposerOptions(mode=stored.mode, prediction=stored.prediction)
 
 
 def composer_values(document: Doc) -> tuple[str, tuple[str, ...]]:

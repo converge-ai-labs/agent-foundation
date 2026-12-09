@@ -10,7 +10,6 @@ import {
   acpOptionLabel,
   acpRunBlock,
 } from "./acp-options";
-import { useComposerRunChoices } from "./composer-run-choices";
 import {
   createContext,
   useContext,
@@ -53,13 +52,17 @@ import {
   useDraft,
   type ComposerBlock,
 } from "./composer";
-import { NewDraftStore, type NewDraft } from "./new-draft";
+import { migrateLegacyModel, NewDraftStore, type NewDraft } from "./new-draft";
 import {
   coordinatorAvailability,
   previewReadiness,
 } from "./new-conversation-preview";
 import { attachmentSelections, isReadyAttachment } from "./inline-attachments";
-import { RunEnvironments, ThreadRunChoices } from "./thread-run-choices";
+import {
+  RunEnvironments,
+  ThreadRunChoices,
+  type CreationEnvironment,
+} from "./thread-run-choices";
 import { refreshThreadLists } from "./queries";
 import { conversationTitle } from "./local-input";
 import { ConversationTranscript } from "./transcript";
@@ -151,7 +154,8 @@ export async function ensureConversation(
         error instanceof ApiError &&
         error.status >= 400 &&
         error.status < 500 &&
-        error.status !== 409
+        error.status !== 409 &&
+        error.status !== 408
       )
         draft.attempted = false;
       throw error;
@@ -383,7 +387,13 @@ function NewConversation({
   ]);
   const change = (patch: Schema<"NewThreadDefaults">) => {
     if (choicesDisabled) return;
-    draft.defaults = { ...defaults, ...patch };
+    if (
+      "agent_id" in patch ||
+      "default_model_id" in patch ||
+      "model_controls" in patch
+    )
+      draft.legacyModel = undefined;
+    draft.defaults = { ...draft.defaults, ...patch };
     setDefaults(draft.defaults);
     draft.save();
     if ("project_id" in patch)
@@ -399,16 +409,49 @@ function NewConversation({
   const project = projects.data?.find(
     (item) => item.project_id === defaults.project_id,
   );
+  const replaceEnvironment = (environment: CreationEnvironment) => {
+    if (choicesDisabled) return;
+    const next = { ...draft.defaults };
+    delete next.local_roots;
+    delete next.environment_bindings;
+    delete next.default_environment;
+    delete next.environment_profile_id;
+    draft.defaults = { ...next, ...environment };
+    setDefaults(draft.defaults);
+    draft.save();
+  };
   const effective = preview.data?.configuration;
-  const effectiveRoots =
-    composerDraft.environment?.local_roots ?? effective?.local_roots ?? [];
-  const effectiveDefault = selectedWorkingDirectory({
-    local_roots: effectiveRoots,
-    default_environment:
-      composerDraft.environment?.default_environment !== undefined
-        ? composerDraft.environment.default_environment
-        : effective?.default_environment,
-  });
+  const ownerConfiguration = owner.data?.thread.configuration;
+  const creationProject = projects.data?.find(
+    (item) =>
+      item.project_id ===
+      (effective?.project_id ??
+        ownerConfiguration?.project_id ??
+        defaults.project_id),
+  );
+  const inheritedEnvironment = ownerId
+    ? ownerConfiguration
+    : {
+        local_roots: creationProject?.roots,
+        environment_bindings:
+          creationProject?.defaults?.environment_bindings ?? undefined,
+        default_environment: creationProject?.defaults?.default_environment,
+      };
+  const creationEnvironment = {
+    ...inheritedEnvironment,
+    environment_profile_id:
+      creationProject?.defaults?.environment_profile ??
+      (defaults.environment_profile_id == null
+        ? effective?.environment_profile_id
+        : undefined),
+  };
+  const followDirectories = ownerId
+    ? "coordinator"
+    : creationProject || defaults.project_id || effective?.project_id
+      ? "project"
+      : undefined;
+  const effectiveRoots = effective?.local_roots ?? [];
+  const effectiveDefault = selectedWorkingDirectory(effective ?? {});
   const dictationProject = projects.data?.find(
     (item) => item.project_id === effective?.project_id,
   );
@@ -422,16 +465,13 @@ function NewConversation({
       selectedWorkingDirectory({
         local_roots: dictationProject.roots,
         default_environment: dictationProject.defaults?.default_environment,
-      }) &&
-    (composerDraft.environment?.environment_profile_id ??
-      effective?.environment_profile_id) === effective?.environment_profile_id;
+      });
   const effectiveRoot = effectiveRoots.find(
     (_, index) => localAlias(index) === effectiveDefault,
   );
   const worktreeAvailable = useWorktreeMode(
     effective?.project_id &&
-      (composerDraft.environment?.environment_profile_id ??
-        effective.environment_profile_id) === "environment-native"
+      effective.environment_profile_id === "environment-native"
       ? effectiveRoot
       : undefined,
   );
@@ -439,24 +479,62 @@ function NewConversation({
   const effectiveAgent = selectors.data?.agents.find(
     (item) => item.agent_id === effective?.agent_source.id,
   );
+  useEffect(() => {
+    if (
+      !draft.legacyModel ||
+      choicesDisabled ||
+      !selectors.isSuccess ||
+      !effective
+    )
+      return;
+    const choice = draft.legacyModel;
+    draft.legacyModel = undefined;
+    draft.defaults = {
+      ...draft.defaults,
+      ...migrateLegacyModel(
+        choice,
+        draft.defaults,
+        effectiveAgent,
+        selectors.data.models ?? [],
+      ),
+    };
+    setDefaults(draft.defaults);
+    draft.save();
+  }, [
+    choicesDisabled,
+    draft,
+    effective,
+    effectiveAgent,
+    selectors.data,
+    selectors.isSuccess,
+  ]);
   const acpAgent =
     effective?.agent_source.kind === "acp_agent"
       ? effective.agent_source.id
       : undefined;
   const acpEnabled = !!acpAgent && !draft.created;
   const acpProject = effective?.project_id ?? undefined;
-  const acpKey = JSON.stringify(
-    ownerId
-      ? [acpAgent, acpProject, ownerId, effective?.local_roots?.[0]]
-      : [acpAgent, acpProject],
-  );
+  const acpKey = JSON.stringify([
+    acpAgent,
+    acpProject,
+    ownerId,
+    effective?.local_roots?.[0],
+  ]);
   const activeAcpKey = useRef(acpKey);
   activeAcpKey.current = acpKey;
   const acpParams = {
     path: { agent_id: acpAgent ?? "" },
     query: { project_id: acpProject, coordinator_thread_id: ownerId },
   };
-  const savedAcp = draft.acp?.key === acpKey ? draft.acp.selection : undefined;
+  // Legacy unowned drafts keyed options by Agent and Project. The peer
+  // selection still carries the cwd-bound server scope and is revalidated.
+  const legacyAcpKey = !ownerId
+    ? JSON.stringify([acpAgent, acpProject])
+    : undefined;
+  const savedAcp =
+    draft.acp && (draft.acp.key === acpKey || draft.acp.key === legacyAcpKey)
+      ? draft.acp.selection
+      : undefined;
   const override = Object.keys(savedAcp?.values ?? {}).length
     ? savedAcp
     : undefined;
@@ -470,9 +548,10 @@ function NewConversation({
       acpModelOption(state.data?.options) ? Infinity : 0,
     queryFn: ({ signal }) =>
       result(
-        transport.client.GET("/api/acp-agents/{agent_id}/options", {
+        transport.client.POST("/api/acp-agents/{agent_id}/options", {
           params: acpParams,
           signal,
+          body: { defaults },
         }),
       ),
   });
@@ -490,7 +569,7 @@ function NewConversation({
             transport.client.POST("/api/acp-agents/{agent_id}/options", {
               params: acpParams,
               signal,
-              body: { selection: override },
+              body: { selection: override, defaults },
             }),
           )
       : skipToken,
@@ -501,7 +580,11 @@ function NewConversation({
     overrideError instanceof ApiError &&
     overrideError.code === "acp_option_invalid";
   useEffect(() => {
-    if (resettingOverride && draft.acp?.selection === override) {
+    if (
+      resettingOverride &&
+      !draft.attempted &&
+      draft.acp?.selection === override
+    ) {
       draft.acp = undefined;
       draft.save();
       composerDraft.notify();
@@ -533,6 +616,7 @@ function NewConversation({
           body: {
             selection: { scope: data.scope, values: data.selections },
             change,
+            defaults,
           },
         }),
       ),
@@ -586,15 +670,6 @@ function NewConversation({
   const acpAuthPath = acpSource
     ? `/settings/source?${new URLSearchParams({ path: acpSource.relative_path })}`
     : undefined;
-  const runChoices = useComposerRunChoices(
-    composerDraft,
-    defaults.agent_id ?? effective?.agent_source.id,
-    effective?.default_model_id ??
-      (selectors.data ? (effectiveAgent?.model_id ?? null) : undefined),
-    undefined,
-    undefined,
-    selectors.data?.models,
-  );
   const effectiveEnvironment = selectors.data?.environments.find(
     (item) => item.profile_id === effective?.environment_profile_id,
   );
@@ -695,27 +770,29 @@ function NewConversation({
                   message: t("Review chat settings before sending."),
                   showWhenEmpty: false,
                 }
-            : acpBlock
-              ? acpBlock
-              : runChoices.pending
-                ? selectors.isError
-                  ? owns(selectors.error)
-                    ? waitingForConnection
+            : draft.legacyModel && selectors.isSuccess && !choicesDisabled
+              ? { kind: "loading", message: t("Loading model settings…") }
+              : acpBlock
+                ? acpBlock
+                : !selectors.isSuccess
+                  ? selectors.isError
+                    ? owns(selectors.error)
+                      ? waitingForConnection
+                      : {
+                          kind: "error",
+                          message: t("Could not load model settings."),
+                          detail: errorMessage(selectors.error, t),
+                          showWhenEmpty: true,
+                          action: {
+                            label: t("Retry"),
+                            onClick: () => void selectors.refetch(),
+                          },
+                        }
                     : {
-                        kind: "error",
-                        message: t("Could not load model settings."),
-                        detail: errorMessage(selectors.error, t),
-                        showWhenEmpty: true,
-                        action: {
-                          label: t("Retry"),
-                          onClick: () => void selectors.refetch(),
-                        },
+                        kind: "loading",
+                        message: t("Loading model settings…"),
                       }
-                  : {
-                      kind: "loading",
-                      message: t("Loading model settings…"),
-                    }
-                : null;
+                  : null;
   const [showAvailable, setShowAvailable] = useState(false);
   const projectAligned =
     requestedProject === null ||
@@ -844,7 +921,6 @@ function NewConversation({
             </p>
           )}
           <Composer
-            routeForModel={runChoices.routeForModel}
             dictation={
               selectors.data?.dictation
                 ? {
@@ -907,9 +983,8 @@ function NewConversation({
             prepareThread={(coordinator) => {
               if (
                 !draft.created &&
-                (!acpAgent ||
-                  draft.acp?.key !== acpKey ||
-                  draft.acp.selection.scope !== acp.data?.scope)
+                !draft.attempted &&
+                (!acpAgent || savedAcp?.scope !== acp.data?.scope)
               ) {
                 draft.acp = undefined;
               }
@@ -921,13 +996,12 @@ function NewConversation({
             leadingControls={
               <RunEnvironments
                 catalog={selectors.data}
-                configuration={preview.data?.configuration}
-                value={composerDraft.environment}
+                configuration={effective}
+                value={defaults}
+                inherited={creationEnvironment}
+                follow={followDirectories}
                 disabled={choicesDisabled}
-                onChange={(value) => {
-                  composerDraft.environment = value;
-                  composerDraft.notify();
-                }}
+                onChange={replaceEnvironment}
               />
             }
             controls={() => {
@@ -937,13 +1011,18 @@ function NewConversation({
                   catalog={selectors.data}
                   agentId={defaults.agent_id ?? ""}
                   defaultAgentId={effectiveAgent?.agent_id}
-                  defaultModelId={effective?.default_model_id}
-                  modelId={composerDraft.modelId}
-                  controls={runChoices.effectiveControls}
-                  onControlsChange={runChoices.onControlsChange}
+                  modelId={defaults.default_model_id ?? undefined}
+                  controls={defaults.model_controls ?? {}}
+                  onControlsChange={(controls) =>
+                    change({ model_controls: controls })
+                  }
                   disabled={choicesDisabled}
                   onAgentChange={(value) => {
-                    change({ agent_id: value || null });
+                    change({
+                      agent_id: value || null,
+                      default_model_id: null,
+                      model_controls: {},
+                    });
                   }}
                   onExternalOptionsOpen={() => {
                     if (!draft.created && !acpUpdating && !hasAcpModel)
@@ -990,7 +1069,12 @@ function NewConversation({
                       />
                     )
                   }
-                  onModelChange={runChoices.onModelChange}
+                  onModelChange={(value) =>
+                    change({
+                      default_model_id: value ?? null,
+                      model_controls: {},
+                    })
+                  }
                 />
               );
             }}

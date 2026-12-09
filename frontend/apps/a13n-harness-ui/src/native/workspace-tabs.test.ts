@@ -4,6 +4,7 @@ import {
   readAppTab,
   emptyTabs,
   reanchorWorkspaceTabs,
+  terminalDirectory,
   workspaceTabs,
   type WorkspaceTab,
 } from "./workspace-tabs";
@@ -229,4 +230,11 @@ it("reanchors removed secondary roots without resetting valid tabs or linked wor
   expect(result.items[0]).toEqual({ ...current, root: "/code" });
   expect(result.items[1]).toBe(primary);
   expect(result.items[2]).toBe(worktree);
+});
+
+it("opens a new terminal in the browsed local root, falling back to the local default", () => {
+  const roots = ["/first", "/default", "/browsing"];
+  expect(terminalDirectory(roots, "/browsing", "/default")).toBe("/browsing");
+  expect(terminalDirectory(roots, "/removed", "/default")).toBe("/default");
+  expect(terminalDirectory([], "/removed", "")).toBe("");
 });

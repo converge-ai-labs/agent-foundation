@@ -2,10 +2,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useState, useSyncExternalStore } from "react";
+import { useState } from "react";
 import type { Schema } from "../transport/client";
-import { ThreadDraft } from "./draft";
-import { useComposerRunChoices } from "./composer-run-choices";
 import { ThreadRunChoices } from "./thread-run-choices";
 import { ComposerSettings } from "./composer-settings";
 import { ModelOptions } from "./model-picker";
@@ -79,22 +77,21 @@ const catalog: Schema<"ThreadSelectorCatalog"> = {
 };
 
 function Choices({ defaultModelId }: { defaultModelId?: string } = {}) {
-  const [draft] = useState(() => new ThreadDraft());
-  useSyncExternalStore(draft.subscribe, draft.getSnapshot);
-  const choices = useComposerRunChoices(
-    draft,
-    "agent",
-    defaultModelId ?? model.model_id,
-  );
+  const [modelId, setModelId] = useState<string>();
+  const [controls, setControls] = useState<Schema<"ModelControlSelection">>({});
   return (
     <ThreadRunChoices
       catalog={catalog}
       agentId=""
       defaultAgentId="agent"
       defaultModelId={defaultModelId}
-      modelId={draft.modelId}
-      controls={draft.controls}
-      {...choices}
+      modelId={modelId}
+      controls={controls}
+      onModelChange={(id) => {
+        setModelId(id);
+        setControls({});
+      }}
+      onControlsChange={setControls}
       disabled={false}
       onAgentChange={vi.fn()}
     />
@@ -311,12 +308,8 @@ it("changes Agent inside settings and clears model controls for the new inherite
   const user = userEvent.setup();
   function Agents() {
     const [agentId, setAgentId] = useState("agent");
-    const [draft] = useState(() => new ThreadDraft());
-    useSyncExternalStore(draft.subscribe, draft.getSnapshot);
-    const choices = useComposerRunChoices(
-      draft,
-      agentId,
-      agentId === "agent" ? model.model_id : other.model_id,
+    const [controls, setControls] = useState<Schema<"ModelControlSelection">>(
+      {},
     );
     return (
       <ThreadRunChoices
@@ -333,10 +326,14 @@ it("changes Agent inside settings and clears model controls for the new inherite
           ],
         }}
         agentId={agentId}
-        controls={draft.controls}
-        {...choices}
+        controls={controls}
+        onModelChange={() => {}}
+        onControlsChange={setControls}
         disabled={false}
-        onAgentChange={setAgentId}
+        onAgentChange={(id) => {
+          setAgentId(id);
+          setControls({});
+        }}
       />
     );
   }

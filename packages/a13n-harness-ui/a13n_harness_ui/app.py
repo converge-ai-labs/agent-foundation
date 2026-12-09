@@ -6,7 +6,7 @@ import hashlib
 import json
 import os
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping
-from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
+from contextlib import AsyncExitStack, asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -70,7 +70,6 @@ from a13n_harness_ui.acp_sessions import (
     AcpOptionSelection,
     AcpOptionsPreview,
     AcpSessions,
-    AcpSessionState,
 )
 from a13n_harness_ui.app_cards import AppCard
 from a13n_harness_ui.app_plugin_types import AppHost, AppIngress, AppPluginConfiguration, AppPluginDiagnostic
@@ -465,6 +464,7 @@ from a13n_harness_ui.thread_service import (
     MessageRewind,
     RootThreadDefaults,
     ThreadService,
+    check_thread_model_controls,
     configured_agent_source,
     resolve_thread_configuration,
 )
@@ -1896,7 +1896,7 @@ class HarnessUiApp:
     ) -> ThreadSummary:
         async with self._operation():
             selected = (
-                RootThreadDefaults(**defaults.model_dump(exclude_unset=True))
+                RootThreadDefaults(**{name: getattr(defaults, name) for name in defaults.model_fields_set})
                 if isinstance(defaults, NewThreadDefaults)
                 else defaults
             )
@@ -2027,7 +2027,7 @@ class HarnessUiApp:
         """Resolve creation without allocating a Thread or publishing its initial state."""
         async with self._operation():
             selected = (
-                RootThreadDefaults(**defaults.model_dump(exclude_unset=True))
+                RootThreadDefaults(**{name: getattr(defaults, name) for name in defaults.model_fields_set})
                 if isinstance(defaults, NewThreadDefaults)
                 else defaults
             )
@@ -2041,7 +2041,7 @@ class HarnessUiApp:
     ) -> ThreadConfigurationResolution:
         async with self._operation():
             selected = (
-                RootThreadDefaults(**defaults.model_dump(exclude_unset=True))
+                RootThreadDefaults(**{name: getattr(defaults, name) for name in defaults.model_fields_set})
                 if isinstance(defaults, NewThreadDefaults)
                 else defaults
             )
@@ -2112,6 +2112,12 @@ class HarnessUiApp:
                         "Captured configuration belongs to another Thread.", code="thread_continuation_incompatible"
                     )
                 captured = captured_configuration(saved.run_composition.logical_digest, value)
+            controls_error = None
+            if source is not None:
+                try:
+                    check_thread_model_controls(source, selected)
+                except ThreadError as error:
+                    controls_error = str(error)
             return ThreadConfigurationInspection(
                 thread_id=thread_id,
                 coordinator_thread_id=(await self._store.threads.worker_owners((thread_id,))).get(thread_id),
@@ -2122,6 +2128,7 @@ class HarnessUiApp:
                         project_id="thread",
                         agent_source="thread",
                         default_model_id="thread" if selected.default_model_id is not None else "agent",
+                        model_controls="agent" if selected.model_controls.is_empty() else "thread",
                         local_roots=directory_origin,
                         environment_profile_id="thread",
                         environment_bindings=directory_origin,
@@ -2141,6 +2148,7 @@ class HarnessUiApp:
                     if selected.agent_source.kind == "bot" and source is not None
                     else selected.default_model_id or (None if agent is None else agent.model)
                 ),
+                next_model_controls_error=controls_error,
                 next_capability_ids=(
                     ("working_state", "runtime_context", "user_interaction", "dynamic_environment")
                     if selected.agent_source.kind == "live"
@@ -2180,23 +2188,17 @@ class HarnessUiApp:
     ) -> ThreadSummary:
         # Serialize with this App's generation acceptance, not with Agent execution.
         async with self._operation(), self._configuration_lock:
-            preview = await self._threads.preview_project_defaults(thread_id, environments_only=environments_only)
-            acp = (
-                preview.current.agent_source.kind in {"acp_agent", "bot"}
-                or preview.replacement.agent_source.kind == "acp_agent"
-            )
-            async with self._root_runs.require_inactive(thread_id, clear_interaction=False) if acp else nullcontext():
-                await self._threads.apply_project_defaults(
-                    thread_id=thread_id,
-                    expected_version=request.expected_version,
-                    defaults_digest=request.defaults_digest,
-                    environments_only=environments_only,
-                )
-                if acp:
-                    await self._acp_sessions.retire(thread_id)
-            await self._retire_mcp_owners()
-            await self._summary_hub.publish(kind="thread", thread_id=thread_id)
-            return await self._projections.get_thread(thread_id)
+            async with self._root_runs.configuration_fence(thread_id):
+                with CancelScope(shield=True):
+                    thread = await self._threads.require_interactive(thread_id)
+                    updated = await self._threads.apply_project_defaults(
+                        thread_id=thread_id,
+                        expected_version=request.expected_version,
+                        defaults_digest=request.defaults_digest,
+                        environments_only=environments_only,
+                    )
+                    acp = await self._configuration_committed(thread, updated)
+            return await self._publish_configuration_change(thread, updated, acp=acp)
 
     async def mcp_status(self, thread_id: str) -> tuple[McpIntegrationView, ...]:
         async with self._operation():
@@ -2230,12 +2232,7 @@ class HarnessUiApp:
 
     async def acp_commands(self, thread_id: str) -> tuple[AcpCommand, ...]:
         async with self._operation():
-            await self._threads.require_interactive(thread_id)
-            commands = self._acp_sessions.commands(thread_id)
-            if commands is not None:
-                return commands
-            saved = await self._store.threads.acp_state(thread_id)
-            return AcpSessionState.model_validate_json(saved).commands if saved is not None else ()
+            return await self._root_runs.acp_commands(thread_id)
 
     async def acp_agent_options(
         self,
@@ -2254,6 +2251,11 @@ class HarnessUiApp:
                 if coordinator_thread_id is not None and project_id is None
                 else RootThreadDefaults(agent_id=agent_id, project_id=project_id)
             )
+            if request is not None and request.defaults is not None:
+                values = {
+                    name: getattr(request.defaults, name) for name in request.defaults.model_fields_set - {"agent_id"}
+                }
+                defaults = RootThreadDefaults(agent_id=agent_id, **values)
             configuration = (
                 await self._threads.resolve_creation(source, defaults, coordinator_thread_id)
             ).configuration
@@ -2631,22 +2633,33 @@ class HarnessUiApp:
         mutation: ThreadConfigurationMutation,
     ) -> ThreadSummary:
         async with self._operation():
-            thread = await self._threads.require_interactive(thread_id)
-            if thread.parent_thread_id is not None:
-                raise AppStateError(
-                    "Child Threads are managed through their parent execution.", code="child_thread_scoped"
-                )
-            patch = mutation.patch
-            acp = thread.configuration.agent_source.kind in {"acp_agent", "bot"} or (
-                patch.agent_source is not None and patch.agent_source.kind == "acp_agent"
-            )
-            async with self._root_runs.require_inactive(thread_id, clear_interaction=False) if acp else nullcontext():
-                await self._threads.update_configuration(thread_id=thread_id, mutation=mutation)
-                if acp:
-                    await self._acp_sessions.retire(thread_id)
-            await self._retire_mcp_owners()
-            await self._summary_hub.publish(kind="thread", thread_id=thread_id)
-            return await self._projections.get_thread(thread_id)
+            async with self._root_runs.configuration_fence(thread_id):
+                with CancelScope(shield=True):
+                    thread = await self._threads.require_interactive(thread_id)
+                    if thread.parent_thread_id is not None:
+                        raise AppStateError(
+                            "Child Threads are managed through their parent execution.", code="child_thread_scoped"
+                        )
+                    updated = await self._threads.update_configuration(
+                        thread_id=thread_id, mutation=mutation, notify=False
+                    )
+                    acp = await self._configuration_committed(thread, updated)
+            return await self._publish_configuration_change(thread, updated, acp=acp)
+
+    async def _configuration_committed(self, before: Thread, after: Thread) -> bool:
+        acp = any(item.configuration.agent_source.kind == "acp_agent" for item in (before, after))
+        await self._root_runs.configuration_committed(after.thread_id, uses_acp=acp)
+        return acp
+
+    async def _publish_configuration_change(self, before: Thread, after: Thread, *, acp: bool) -> ThreadSummary:
+        thread_id = after.thread_id
+        await self._threads.notify_configuration_changed(before, after)
+        await self._retire_mcp_owners()
+        await self._summary_hub.publish(kind="thread", thread_id=thread_id)
+        if acp:
+            await self._summary_hub.publish(kind="acp_options", thread_id=thread_id)
+            await self._summary_hub.publish(kind="acp_commands", thread_id=thread_id)
+        return await self._projections.get_thread(thread_id)
 
     async def patch_thread_configuration(
         self,
@@ -5544,10 +5557,13 @@ async def open_harness_ui_app(
                 cleanup_timeout_seconds=cleanup_timeout,
             )
 
-            async def thread_directories_changed(thread_id: str, roots_changed: bool) -> None:
+            async def thread_directories_changed(
+                thread_id: str, roots_changed: bool, directories_changed: bool
+            ) -> None:
                 if roots_changed:
                     await mcp_connections.notify_thread_roots_changed(thread_id)
-                for worker_id in await store.threads.directory_followers(thread_id):
+                followers = await store.threads.directory_followers(thread_id) if directories_changed else ()
+                for worker_id in followers:
                     if roots_changed:
                         await mcp_connections.notify_thread_roots_changed(worker_id)
                     await summary_hub.publish(kind="thread", thread_id=worker_id)
