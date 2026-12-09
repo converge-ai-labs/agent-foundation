@@ -100,11 +100,11 @@ async def test_acp_shutdown_reopens_session_without_repeating_user_input(tmp_pat
     settings, config, journal = configure(tmp_path, monkeypatch, transport)
     prompt = AcpSessionRuntime.prompt
 
-    async def require_release(self, content, *, binding, context=()):
+    async def require_release(self, content, *, binding, context=(), epilogue=()):
         if any("The host application restarted" in part for part in context):
             batch = await saved_batch(settings)
             assert batch is not None and batch.state == "consumed" and batch.results[0].state == "restored"
-        return await prompt(self, content, binding=binding, context=context)
+        return await prompt(self, content, binding=binding, context=context, epilogue=epilogue)
 
     monkeypatch.setattr(AcpSessionRuntime, "prompt", require_release)
     async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:

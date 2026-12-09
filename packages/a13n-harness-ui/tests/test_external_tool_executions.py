@@ -325,7 +325,7 @@ async def test_acp_external_answer_delivery(tmp_path, monkeypatch):
         await original_steer(self, content)
         raise ValueError("Transport returned a malformed steering acknowledgement")
 
-    async def prompt(self, content, *, binding, context=()):
+    async def prompt(self, content, *, binding, context=(), epilogue=()):
         nonlocal reject_once
         if "<external_tool_completion>" in str(content):
             # A crash from this boundary onward must not make this offer replayable.
@@ -338,7 +338,7 @@ async def test_acp_external_answer_delivery(tmp_path, monkeypatch):
 
                 with monkeypatch.context() as patch:
                     patch.setattr(self, "_idle_session", closed_session)
-                    return await original_prompt(self, content, binding=binding, context=context)
+                    return await original_prompt(self, content, binding=binding, context=context, epilogue=epilogue)
             # The test peer echoes the last block unless it is a fixture command.
             instruction = {
                 "idle_failed": "fail-after-progress",
@@ -348,7 +348,7 @@ async def test_acp_external_answer_delivery(tmp_path, monkeypatch):
                 reject_once = False
                 instruction = "fail-steering-prompt"
             content = [*content, schema.TextContentBlock(text=instruction)]
-        return await original_prompt(self, content, binding=binding, context=context)
+        return await original_prompt(self, content, binding=binding, context=context, epilogue=epilogue)
 
     monkeypatch.setattr(AcpSessionRuntime, "prompt", prompt)
     async with open_harness_ui_app(settings(tmp_path), configuration_path=config, host_mode="webui") as app:
@@ -966,7 +966,7 @@ async def test_acp_non_progress_update_before_reject_emits_no_ghost_receipt(tmp_
     reject_once = True
     usage_injected = False
 
-    async def prompt(self, content, *, binding, context=()):
+    async def prompt(self, content, *, binding, context=(), epilogue=()):
         nonlocal reject_once, usage_injected
         if "<external_tool_completion>" in str(content) and reject_once:
             reject_once = False
@@ -994,10 +994,11 @@ async def test_acp_non_progress_update_before_reject_emits_no_ghost_receipt(tmp_
                     [*content, schema.TextContentBlock(text="fail-steering-prompt")],
                     binding=binding,
                     context=context,
+                    epilogue=epilogue,
                 )
         if "<external_tool_completion>" in str(content):
             content = [*content, schema.TextContentBlock(text="Received completion")]
-        return await original_prompt(self, content, binding=binding, context=context)
+        return await original_prompt(self, content, binding=binding, context=context, epilogue=epilogue)
 
     monkeypatch.setattr(AcpSessionRuntime, "prompt", prompt)
     async with open_harness_ui_app(settings(tmp_path), configuration_path=config, host_mode="webui") as app:
@@ -1071,7 +1072,7 @@ async def test_acp_queued_mixed_completion_and_human_steer_preserves_order(tmp_p
     original_prompt = AcpSessionRuntime.prompt
     reject_once = reject
 
-    async def prompt(self, content, *, binding, context=()):
+    async def prompt(self, content, *, binding, context=(), epilogue=()):
         nonlocal reject_once
         if "<external_tool_completion>" in str(content):
             if reject_once:
@@ -1079,7 +1080,7 @@ async def test_acp_queued_mixed_completion_and_human_steer_preserves_order(tmp_p
                 content = [*content, schema.TextContentBlock(text="fail-steering-prompt")]
             else:
                 content = [*content, schema.TextContentBlock(text="Received mixed")]
-        return await original_prompt(self, content, binding=binding, context=context)
+        return await original_prompt(self, content, binding=binding, context=context, epilogue=epilogue)
 
     monkeypatch.setattr(AcpSessionRuntime, "prompt", prompt)
     async with open_harness_ui_app(settings(tmp_path), configuration_path=config, host_mode="webui") as app:

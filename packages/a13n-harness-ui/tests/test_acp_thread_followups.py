@@ -269,7 +269,8 @@ async def test_nonsteering_coordinator_collects_messages_and_worker_lifecycle_in
             prompts = [frame for frame in frames if frame["kind"] == "session/prompt"]
             assert len(prompts) == 2
             assert prompts[0]["sessionId"] == prompts[1]["sessionId"]
-            blocks = [block["text"].strip() for block in prompts[-1]["prompt"]]
+            *blocks, reminder = [block["text"].strip() for block in prompts[-1]["prompt"]]
+            assert reminder.startswith("<inbox-reminder>")
             expected = [
                 f"Message from Thread {first.thread_id}:",
                 "Report one",
@@ -350,7 +351,9 @@ async def test_cross_thread_native_acp_steering_distinguishes_wire_outcomes(
             prompts = [frame for frame in frames if frame["kind"] == "session/prompt"]
             assert len(prompts) == (2 if expected_mode == "queued" else 1)
             if expected_mode == "queued":
-                assert prompts[-1]["prompt"][-1]["text"].strip() == "Cross-Thread input"
+                content, reminder = prompts[-1]["prompt"][-2:]
+                assert content["text"].strip() == "Cross-Thread input"
+                assert reminder["text"].startswith("<inbox-reminder>")
 
 
 @pytest.mark.parametrize("successor_settles_first", [False, True])
@@ -428,10 +431,9 @@ async def test_flush_preserves_fifo_and_cap_when_admission_races_a_successor(
             frames = _wire_frames(journal)
             prompts = [frame for frame in frames if frame["kind"] == "session/prompt"]
             assert len(prompts) == 3
-            assert [block["text"].strip() for block in prompts[-1]["prompt"]][-2:] == [
-                "First message",
-                "Second message",
-            ]
+            *messages, reminder = [block["text"].strip() for block in prompts[-1]["prompt"]]
+            assert messages[-2:] == ["First message", "Second message"]
+            assert reminder.startswith("<inbox-reminder>")
 
 
 @pytest.mark.parametrize("stop", [False, True])

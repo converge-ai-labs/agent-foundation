@@ -223,6 +223,8 @@ def _host_framing(available_tools: frozenset[str]) -> str:
         hints.append(
             "Use harness-host ask_user_question for structured choices or confirmations within the active prompt."
         )
+    if "post_to_inbox" in available_tools:
+        hints.append("Use harness-host post_to_inbox for cross-chat alerts about results, milestones, or decisions.")
     if "finish_silently" in available_tools:
         hints.append("Use harness-host finish_silently to end a prompt that needs no final reply.")
     return "## Harness UI Host\n\n" + " ".join(hints)
@@ -1396,6 +1398,7 @@ class AcpTurn(AbstractHarnessPlugin):
                         *,
                         prompt: Sequence[PromptBlock],
                         hidden: tuple[str, ...],
+                        epilogue: tuple[str, ...],
                         continuing: bool,
                     ) -> schema.PromptResponse:
                         nonlocal dispatched, input_display, prompt_may_have_run
@@ -1453,7 +1456,7 @@ class AcpTurn(AbstractHarnessPlugin):
                                 if self.on_ready is not None:
                                     group.start_soon(self.on_ready)
                             dispatched = True
-                            return await runtime.prompt(blocks, binding=binding, context=hidden)
+                            return await runtime.prompt(blocks, binding=binding, context=hidden, epilogue=epilogue)
                         finally:
                             offered = (
                                 dispatched and runtime.prompt_offered and not runtime.prompt_rejected_before_progress
@@ -1494,9 +1497,11 @@ class AcpTurn(AbstractHarnessPlugin):
                             exclude_sources=_EXCLUDED_ACP_CONTEXT_SOURCES,
                         )
                         context_blocks = tuple(
-                            block
-                            for block in raw_blocks
-                            if not (block.source_id == _INBOX_REMINDER_SOURCE and history.contains(block))
+                            block for block in raw_blocks if block.source_id != _INBOX_REMINDER_SOURCE
+                        )
+                        # Inbox reminders belong to each input, outside the tracked preamble.
+                        epilogue = tuple(
+                            block.content for block in raw_blocks if block.source_id == _INBOX_REMINDER_SOURCE
                         )
                         goal_guidance = self.goal.get_instructions() if self.goal is not None else None
                         if goal_guidance is not None or history.has_identity(_GOAL_GUIDANCE_SOURCE, None):
@@ -1507,16 +1512,7 @@ class AcpTurn(AbstractHarnessPlugin):
                             )
                             if not history.matches_latest(goal_block):
                                 context_blocks = (*context_blocks, goal_block)
-                        # Session setup already gave this rule to the peer. Track its
-                        # equivalent reminder as delivered until compaction loses it.
-                        hidden = (
-                            *(
-                                block.content
-                                for block in context_blocks
-                                if not (first_prompt_pending and block.source_id == _INBOX_REMINDER_SOURCE)
-                            ),
-                            *prior_conversation,
-                        )
+                        hidden = (*(block.content for block in context_blocks), *prior_conversation)
                         if resuming and (not prompted_this_turn or first_prompt_pending):
                             hidden = (*resume_instructions, *hidden, _RESTART_PROMPT)
                         if self._stop_requested or pause_before_prompt(recovery_prompt):
@@ -1538,7 +1534,13 @@ class AcpTurn(AbstractHarnessPlugin):
                         try:
                             response, interrupted_for_restart = await self._run_prompt(
                                 runtime,
-                                partial(dispatch, prompt=prompt, hidden=hidden, continuing=prompted_this_turn),
+                                partial(
+                                    dispatch,
+                                    prompt=prompt,
+                                    hidden=hidden,
+                                    epilogue=epilogue,
+                                    continuing=prompted_this_turn,
+                                ),
                                 restart=restart,
                                 thread_id=context.thread_id,
                             )

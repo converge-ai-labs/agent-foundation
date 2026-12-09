@@ -667,8 +667,14 @@ class AcpSessionRuntime:
         self._wire.pending_context_reset = False
 
     async def prompt(
-        self, content: Sequence[PromptBlock], *, binding: AcpRunBinding, context: Sequence[str] = ()
+        self,
+        content: Sequence[PromptBlock],
+        *,
+        binding: AcpRunBinding,
+        context: Sequence[str] = (),
+        epilogue: Sequence[str] = (),
     ) -> schema.PromptResponse:
+        """Send one prompt with optional Host text before and after its content blocks."""
         self._wire.prompt_offered = False
         self._wire._prompt_progress = self._wire.prompt_context_observed = False
         self.prompt_rejected_before_progress = self._wire.prompt_rejected_before_progress = False
@@ -680,9 +686,11 @@ class AcpSessionRuntime:
         self._stopping = False
         initial_instructions = self._initial_instructions
         preamble = "\n\n".join(text for text in (*initial_instructions, *context) if text)
-        blocks: list[PromptBlock] = [schema.TextContentBlock(text=preamble)] if preamble else []
+        trailing = "\n\n".join(text for text in epilogue if text)
+        preamble_blocks = [schema.TextContentBlock(text=preamble)] if preamble else []
+        epilogue_blocks = [schema.TextContentBlock(text=trailing)] if trailing else []
         self._initial_instructions = ()
-        prompt_blocks = _separate_text_blocks([*blocks, *content])
+        prompt_blocks = _separate_text_blocks([*preamble_blocks, *content, *epilogue_blocks])
         if self._a13n_steering:
             metadata: dict[str, Any] = {PROFILE: {"version": PROFILE_VERSION, "turnId": self._turn}}
         else:
