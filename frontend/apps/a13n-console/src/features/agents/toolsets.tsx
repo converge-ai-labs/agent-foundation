@@ -34,7 +34,6 @@ import type { ReviewTarget } from "./reviewer";
 import type { AgentConfig } from "./configuration";
 import {
   defaultWebBackend,
-  restrictedDomains,
   selectedPermission,
   toolEnabled,
   webBackends,
@@ -159,19 +158,6 @@ export function AgentToolsets({
       : undefined;
   const providerError = webProviders.error ?? webProviderTypes.error;
   const providersPending = webProviders.isPending || webProviderTypes.isPending;
-  const backendName = (id: string) =>
-    id === "native"
-      ? t("Native")
-      : (providers.find((item) => item.id === id)?.name ?? id);
-  function primaryBackend(tool: Definition["tools"][number]) {
-    const selection = value.web?.tools?.[tool.key];
-    const backends = webBackends(selection?.config);
-    return backends[0] === "native" &&
-      (restrictedDomains(selection?.config) ||
-        selectedPermission(tool, selection) !== "allow")
-      ? backends[1]
-      : backends[0];
-  }
   function updateGroup(group: Definition, enabled: boolean) {
     onChange((previous) => ({
       ...previous,
@@ -236,18 +222,6 @@ export function AgentToolsets({
       toolEnabled(enabled, tool, value[group.key]?.tools?.[tool.key]),
     ).length;
     const isWeb = group.key === "web";
-    const groupSummary =
-      isWeb && !expanded
-        ? group.tools
-            .flatMap((tool) => {
-              const primary = tool.resource_selector && primaryBackend(tool);
-              return primary &&
-                toolEnabled(enabled, tool, value.web?.tools?.[tool.key])
-                ? [`${t(tool.display_name)}: ${backendName(primary)}`]
-                : [];
-            })
-            .join(" · ")
-        : "";
     return (
       <section className={styles.toolsetGroup} key={group.key}>
         <Collapsible
@@ -276,13 +250,10 @@ export function AgentToolsets({
             >
               <span className={styles.toolsetGroupName}>{groupLabel}</span>
               <span
-                className={`${styles.toolsetGroupDescription} ${groupSummary ? styles.webGroupSummary : ""}`}
-                title={
-                  groupSummary ||
-                  (group.description ? t(group.description) : undefined)
-                }
+                className={styles.toolsetGroupDescription}
+                title={group.description ? t(group.description) : undefined}
               >
-                {groupSummary || (group.description && t(group.description))}
+                {group.description && t(group.description)}
               </span>
               <span className={styles.toolsetGroupCount}>
                 {enabled
@@ -333,16 +304,6 @@ export function AgentToolsets({
                     )
                   : undefined;
                 const open = openWebTools[tool.key] ?? false;
-                const primary = tool.resource_selector && primaryBackend(tool);
-                const description = tool.resource_selector
-                  ? open
-                    ? undefined
-                    : primary
-                      ? backendName(primary)
-                      : active
-                        ? t("No backend configured")
-                        : t("Off")
-                  : t(tool.description || tool.display_name);
                 const operationError =
                   webTarget?.tool === tool.key ? webError : undefined;
                 const backendIndex = webTarget?.backend;
@@ -386,16 +347,14 @@ export function AgentToolsets({
                             onCheckedChange={(checked) =>
                               updateTool(group.key, tool.key, {
                                 enabled: checked === true,
-                                ...(tool.resource_selector &&
-                                  (checked !== true ||
-                                    (!backends.length && backend)) && {
-                                    config: withWebBackends(
-                                      selection?.config,
-                                      checked === true && backend
-                                        ? [backend]
-                                        : [],
-                                    ),
-                                  }),
+                                ...(tool.resource_selector && {
+                                  config: withWebBackends(
+                                    selection?.config,
+                                    checked === true && backend
+                                      ? [backend]
+                                      : [],
+                                  ),
+                                }),
                               })
                             }
                           />
@@ -432,11 +391,19 @@ export function AgentToolsets({
                             <span>{tool.model_name}</span>
                           </span>
                         </Label>
+                        {providerHint && (
+                          <span
+                            id={`web-provider-${tool.key}-hint`}
+                            className="sr-only"
+                          >
+                            {providerHint}
+                          </span>
+                        )}
                         <span
                           className={styles.toolsetToolDescription}
-                          title={description}
+                          title={t(tool.description || tool.display_name)}
                         >
-                          {description}
+                          {t(tool.description || tool.display_name)}
                         </span>
                         <div className={styles.toolsetToolActions}>
                           {group.key === "web" && (
@@ -468,14 +435,6 @@ export function AgentToolsets({
                           />
                         </div>
                       </div>
-                      {providerHint && (
-                        <p
-                          id={`web-provider-${tool.key}-hint`}
-                          className={styles.toolsetToolHint}
-                        >
-                          {providerHint}
-                        </p>
-                      )}
                       {operationError && (!backendError || !open) && (
                         <p role="alert" className={styles.toolsetToolError}>
                           {operationError}
@@ -519,6 +478,7 @@ export function AgentToolsets({
                                 }}
                                 config={selection?.config ?? {}}
                                 nativeAllowed={permission === "allow"}
+                                enabled={active}
                                 validation={backendError}
                                 readOnly={readOnly}
                                 onChange={(config) =>

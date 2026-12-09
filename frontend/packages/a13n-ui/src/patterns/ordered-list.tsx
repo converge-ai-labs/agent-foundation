@@ -13,7 +13,6 @@ export function OrderedList({
     id: string;
     label: string;
     identity?: ReactNode;
-    action?: ReactNode;
     detail?: ReactNode;
     removeDisabled?: boolean;
   }[];
@@ -36,71 +35,58 @@ export function OrderedList({
   };
   return (
     <ol className="m-0 list-none p-0">
-      {items.map(
-        ({ id, label, identity, action, detail, removeDisabled }, index) => (
-          <li
-            key={id}
-            className={
-              action || detail
-                ? "flex min-h-8 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 py-1"
-                : "flex min-h-8 min-w-0 items-center gap-1"
-            }
+      {items.map(({ id, label, identity, detail, removeDisabled }, index) => (
+        <li
+          key={id}
+          className={
+            detail
+              ? "flex min-h-8 min-w-0 flex-wrap items-center gap-1"
+              : "flex min-h-8 min-w-0 items-center gap-1"
+          }
+        >
+          <span
+            className={identity ? "min-w-0 flex-1" : "min-w-0 flex-1 truncate"}
+            title={label}
           >
-            <span
-              className={
-                action
-                  ? "min-w-[min(8rem,100%)] flex-1 truncate"
-                  : "min-w-0 flex-1 truncate"
-              }
-              title={label}
-            >
-              {identity ?? label}
-            </span>
-            {!readOnly && (
-              <div
-                className={
-                  action
-                    ? "flex min-w-0 max-w-full flex-wrap items-center"
-                    : "flex shrink-0 items-center"
-                }
+            {identity ?? label}
+          </span>
+          {!readOnly && (
+            <div className="flex shrink-0 items-center">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={labels.up(label)}
+                disabled={index === 0}
+                onClick={() => move(index, -1)}
               >
-                {action}
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  aria-label={labels.up(label)}
-                  disabled={index === 0}
-                  onClick={() => move(index, -1)}
-                >
-                  <ArrowUp />
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  aria-label={labels.down(label)}
-                  disabled={index === items.length - 1}
-                  onClick={() => move(index, 1)}
-                >
-                  <ArrowDown />
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  aria-label={labels.remove(label)}
-                  disabled={removeDisabled}
-                  onClick={() => onChange(ids.filter((value) => value !== id))}
-                >
-                  <X />
-                </Button>
-              </div>
-            )}
-            {detail && <div className="w-full min-w-0 pb-1">{detail}</div>}
-          </li>
-        ),
-      )}
+                <ArrowUp />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={labels.down(label)}
+                disabled={index === items.length - 1}
+                onClick={() => move(index, 1)}
+              >
+                <ArrowDown />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={labels.remove(label)}
+                disabled={removeDisabled}
+                onClick={() => onChange(ids.filter((value) => value !== id))}
+              >
+                <X />
+              </Button>
+            </div>
+          )}
+          {detail && <div className="w-full min-w-0 pb-1">{detail}</div>}
+        </li>
+      ))}
     </ol>
   );
 }

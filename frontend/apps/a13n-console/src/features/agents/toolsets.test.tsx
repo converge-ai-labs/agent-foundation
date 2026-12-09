@@ -185,7 +185,6 @@ it("keeps disabled child settings, edits permissions, and validates the candidat
       .getByRole("combobox", { name: "Add backend" })
       .hasAttribute("data-disabled"),
   ).toBe(true);
-  await user.click(screen.getByText("Advanced"));
   await user.hover(
     screen.getByRole("button", { name: "Include domains help" }),
   );
@@ -339,7 +338,7 @@ it("defaults to the first compatible Web Provider and shows its logo in the sele
   await user.click(screen.getByRole("checkbox", { name: "Enable Web tools" }));
   expect(draft().web.tools.search.config.backends).toEqual(["wprov_brave"]);
   expect(draft().web.tools.scrape.config.backends).toEqual(["wprov_exa"]);
-  const selector = screen.getByRole("combobox", { name: "Add fallback" });
+  const selector = screen.getByRole("combobox", { name: "Add backend" });
   await user.click(selector);
   const exa = await screen.findByRole("option", { name: /Exa account/ });
   expect(exa.querySelector("img")?.getAttribute("src")).toContain(
@@ -693,7 +692,7 @@ it("leaves Web activation to the operation checkbox and clears the last native o
   });
   await user.click((await screen.findByText("Web")).closest("button")!);
   await user.click(screen.getByRole("button", { name: "Configure search" }));
-  await user.click(screen.getByText("Advanced"));
+  await user.click(screen.getByText("Native options"));
   await user.click(screen.getByRole("checkbox", { name: "Live web access" }));
   expect(draft().web.tools.search).toMatchObject({
     enabled: false,
@@ -737,6 +736,7 @@ const webAccounts = [
   provider("missing", "No key account", "exa", {
     credential_configured: false,
   }),
+  provider("unknown", "Unknown provider", "unknown"),
 ];
 const webTypes = [
   { type: "brave", operations: ["search"] },
@@ -798,7 +798,7 @@ function switchDraft(target: "search" | "scrape") {
 }
 
 it.each(["search", "scrape"] as const)(
-  "replaces a disabled %s backend in its exact slot before revalidating",
+  "places a disabled %s backend refusal on its row and validates the repaired route",
   async (target) => {
     switchCatalog();
     const field = `toolsets.web.tools.${target}.config.backends.1`;
@@ -823,23 +823,23 @@ it.each(["search", "scrape"] as const)(
     await user.click(
       screen.getByRole("button", { name: `Configure ${target}` }),
     );
-    const replace = await screen.findByRole("combobox", {
-      name: `Replace ${legacy}`,
+    const remove = await screen.findByRole("button", {
+      name: `Remove ${legacy}`,
     });
-    const row = replace.closest("li")!;
+    const row = remove.closest("li")!;
     expect(within(row).getByText(legacy)).toBeTruthy();
-    expect((await within(row).findByRole("alert")).textContent).toBe(
-      "Disabled",
-    );
-    await waitFor(() =>
-      expect(replace.hasAttribute("data-disabled")).toBe(false),
-    );
-    await user.click(replace);
+    const status = await within(row).findByRole("alert");
+    expect(status.textContent).toBe("Disabled");
+    expect(status.getAttribute("data-slot")).toBe("badge");
+    await user.click(remove);
+    const add = screen.getByRole("combobox", { name: "Add backend" });
+    await user.click(add);
     await user.click(
-      await screen.findByRole("option", { name: "DeepSeek Web" }),
+      await screen.findByRole("option", { name: "DeepSeek Web · Workspace" }),
     );
     const expected = structuredClone(start);
-    expected.web.tools[target].config.backends[1] = "deepseek";
+    expected.web.tools[target].config.backends.splice(1, 1);
+    expected.web.tools[target].config.backends.push("deepseek");
     expect(draft()).toEqual(expected);
     await waitFor(() =>
       expect(http.POST).toHaveBeenLastCalledWith(
@@ -867,23 +867,21 @@ it("explains why selected and candidate backends cannot serve restricted Scrape"
   const { user } = renderDraft(start);
   await user.click((await screen.findByText("Web")).closest("button")!);
   await user.click(screen.getByRole("button", { name: "Configure scrape" }));
-  const replace = await screen.findByRole("combobox", {
-    name: "Replace DeepSeek Web",
-  });
-  expect(
-    within(replace.closest("li")!).getByText("Restricted scrape not supported"),
-  ).toBeTruthy();
+  const row = (
+    await screen.findByRole("button", { name: "Remove DeepSeek Web" })
+  ).closest("li")!;
+  expect(within(row).getByText("DeepSeek Web")).toBeTruthy();
+  expect(within(row).getByText("Restricted scrape not supported")).toBeTruthy();
   expect(
     screen.getByText("Domain restrictions require a Host backend."),
   ).toBeTruthy();
-  await waitFor(() =>
-    expect(replace.hasAttribute("data-disabled")).toBe(false),
-  );
-  await user.click(replace);
+  const add = screen.getByRole("combobox", { name: "Add backend" });
+  await user.click(add);
   for (const name of [
-    "Search only Scrape not supported",
-    "No key account Missing credentials",
-    `${legacy} Disabled`,
+    "Search only · Workspace Scrape not supported",
+    "No key account · Workspace Missing credentials",
+    `${legacy} · Workspace Disabled`,
+    "Unknown provider · Workspace Provider type is not in the catalog.",
   ]) {
     expect(
       (await screen.findByRole("option", { name })).getAttribute(
@@ -891,7 +889,9 @@ it("explains why selected and candidate backends cannot serve restricted Scrape"
       ),
     ).toBe("true");
   }
-  const exa = await screen.findByRole("option", { name: "Exa fallback" });
+  const exa = await screen.findByRole("option", {
+    name: "Exa fallback · Workspace",
+  });
   expect(exa.getAttribute("aria-disabled")).not.toBe("true");
 });
 
@@ -909,7 +909,7 @@ it("keeps saved choices on catalog failure and offers a catalog retry", async ()
   expect(await screen.findByText("Could not load Web Providers.")).toBeTruthy();
   expect(
     screen
-      .getByRole("combobox", { name: `Replace ${legacy}` })
+      .getByRole("combobox", { name: "Add backend" })
       .hasAttribute("data-disabled"),
   ).toBe(true);
   expect(
@@ -925,7 +925,7 @@ it("keeps saved choices on catalog failure and offers a catalog retry", async ()
   await waitFor(() =>
     expect(
       screen
-        .getByRole("combobox", { name: `Replace ${legacy}` })
+        .getByRole("combobox", { name: "Add backend" })
         .hasAttribute("data-disabled"),
     ).toBe(false),
   );
@@ -947,13 +947,9 @@ it.each(["request", "field"])(
     await user.click(screen.getByRole("button", { name: "Configure scrape" }));
     await waitFor(() => expect(http.POST).toHaveBeenCalledOnce());
     const oldSignal = http.POST.mock.calls[0]![1].signal;
-    await user.click(
-      screen.getByRole("combobox", { name: `Replace ${legacy}` }),
-    );
-    await user.click(
-      await screen.findByRole("option", { name: "DeepSeek Web" }),
-    );
+    await user.click(screen.getByRole("button", { name: `Remove ${legacy}` }));
     expect(oldSignal.aborted).toBe(true);
+    expect(http.POST).toHaveBeenCalledOnce();
     const field = "toolsets.web.tools.scrape.config.backends.1";
     await act(async () =>
       rejectOld(

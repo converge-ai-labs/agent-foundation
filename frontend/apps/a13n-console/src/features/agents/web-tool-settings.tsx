@@ -1,5 +1,6 @@
 import { SparkleIcon } from "@phosphor-icons/react";
 import {
+  Badge,
   Checkbox,
   ChoiceField,
   FormField,
@@ -7,7 +8,7 @@ import {
   Label,
   OrderedList,
 } from "a13n-ui";
-import { useId, useState } from "react";
+import { useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useWorkspace } from "../../layout/workspace";
@@ -41,6 +42,7 @@ export function WebToolSettings({
   onChange,
   readOnly,
   nativeAllowed,
+  enabled,
   validation,
 }: {
   operation: WebOperation;
@@ -53,11 +55,11 @@ export function WebToolSettings({
   onChange: (config: Config) => void;
   readOnly: boolean;
   nativeAllowed: boolean;
+  enabled: boolean;
   validation?: { backend: number; message: string };
 }) {
   const { t } = useTranslation();
   const { workspace, can } = useWorkspace();
-  const replaceId = useId();
   const backends = webBackends(config);
   const useNative = backends[0] === "native";
   const hostBackends = useNative ? backends.slice(1) : backends;
@@ -73,18 +75,22 @@ export function WebToolSettings({
           const issue = issueOf(provider);
           return {
             value: provider.id,
-            label: provider.name,
-            group: t(provider.workspace_id ? "Workspace" : "Organization"),
+            label: `${provider.name} · ${t(provider.workspace_id ? "Workspace" : "Organization")}`,
             icon: <ProviderIcon type={provider.type} />,
             disabled: !!issue,
             hint: issue && providerIssueLabel(t, issue, operation),
           };
         })
     : [];
+  const nameOf = (id: string) =>
+    id === "native"
+      ? t("Native")
+      : (providers.find((provider) => provider.id === id)?.name ?? id);
   const setBackends = (next: string[]) =>
     onChange(withWebBackends(config, next));
   const setHosts = (next: string[]) =>
     setBackends(useNative ? ["native", ...next] : next);
+  const route = hostRequired ? hostBackends : backends;
   const nativeOptions = objectOptions(config.native);
   const changeOption = (key: string, value?: Schema["JsonValue"]) => {
     const next = { ...nativeOptions };
@@ -95,237 +101,71 @@ export function WebToolSettings({
     else delete updated.native;
     onChange(updated);
   };
-  const addLabel =
-    hostBackends.length || useNative ? t("Add fallback") : t("Add backend");
   return (
     <>
       <div className={styles.webBackendEditor}>
-        <h4 className="m-0 text-sm font-medium">{t("Backends")}</h4>
-        <div>
-          <Label className="flex items-center gap-2">
-            <Checkbox
-              checked={useNative}
-              disabled={readOnly || (!useNative && hostRequired)}
-              onCheckedChange={(checked) =>
-                setBackends(
-                  checked === true ? ["native", ...hostBackends] : hostBackends,
-                )
-              }
-            />
-            <SparkleIcon
-              size={14}
-              className="shrink-0 text-muted-foreground"
-              aria-hidden="true"
-            />
-            <span>{t("Native")}</span>
-          </Label>
-          {hostRequired ? (
+        <div className={styles.webBackendHeader}>
+          <h4 className="m-0 text-sm font-medium">{t("Backends")}</h4>
+          {enabled && route.length > 0 && (
             <p className={styles.webBackendHint}>
-              {t(
-                restricted
-                  ? "Domain restrictions require a Host backend."
-                  : "This tool permission requires a Host backend.",
-              )}
-            </p>
-          ) : (
-            useNative && (
-              <p className={styles.webBackendHint}>
-                {t("Used first when supported by the model.")}
-              </p>
-            )
-          )}
-          {validation?.backend === 0 && useNative && (
-            <p role="alert" className={styles.webBackendError}>
-              {validation.message}
+              {route.map(nameOf).join(" → ")}
             </p>
           )}
         </div>
-        <div>
-          {hostBackends.length > 0 && (
-            <>
-              <h5 className={styles.webSubLabel}>
-                {(useNative && !hostRequired) || hostBackends.length > 1
-                  ? t("Fallback order")
-                  : t("Host backend")}
-              </h5>
-              <OrderedList
-                items={hostBackends.map((id, index) => {
-                  const provider = providers.find((item) => item.id === id);
-                  const name = provider?.name ?? id;
-                  const issue =
-                    provider &&
-                    (catalogReady
-                      ? issueOf(provider)
-                      : !provider.enabled
-                        ? "disabled"
-                        : undefined);
-                  const hint = issue
-                    ? providerIssueLabel(t, issue, operation)
-                    : !provider && catalogReady
-                      ? t("Provider is not in the workspace catalog.")
-                      : undefined;
-                  const rowError =
-                    validation?.backend === index + Number(useNative)
-                      ? validation
-                      : undefined;
-                  const reportedReason = rowError?.message;
-                  const catalogReason =
-                    provider &&
-                    (issue === "disabled"
-                      ? `web_provider ${id} is disabled`
-                      : issue === "unsupported-operation"
-                        ? `${provider.type} does not support ${operation}`
-                        : issue === "unsupported-restricted-scrape"
-                          ? `${provider.type} cannot restrict scrape domains`
-                          : undefined);
-                  const message = [
-                    hint,
-                    reportedReason === catalogReason
-                      ? undefined
-                      : reportedReason,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ");
-                  const controlId = `${replaceId}-${index}`;
-                  return {
-                    id,
-                    label: name,
-                    identity: provider ? (
-                      <span className="flex min-w-0 items-center gap-2">
-                        <ProviderIcon type={provider.type} />
-                        <span className="truncate">{name}</span>
-                      </span>
-                    ) : undefined,
-                    action: !readOnly && (
-                      <ChoiceField
-                        id={controlId}
-                        hideLabel
-                        label={t("Replace {{name}}", { name })}
-                        placeholder={t("Replace")}
-                        className={styles.webPicker}
-                        data-field-layout="stacked"
-                        popupClassName={styles.webProviderChoices}
-                        disabled={!options.length}
-                        options={options}
-                        aria-describedby={
-                          rowError || hint ? `${controlId}-status` : undefined
-                        }
-                        onValueChange={(replacement) => {
-                          setBackends(
-                            backends.map((backend, i) =>
-                              i === index + Number(useNative)
-                                ? replacement
-                                : backend,
-                            ),
-                          );
-                          // The old row unmounts when its provider changes.
-                          requestAnimationFrame(() =>
-                            document.getElementById(controlId)?.focus(),
-                          );
-                        }}
-                      />
-                    ),
-                    detail: (rowError || hint) && (
-                      <p
-                        id={`${controlId}-status`}
-                        role={rowError ? "alert" : undefined}
-                        className={styles.webBackendError}
-                      >
-                        {message}
-                      </p>
-                    ),
-                    removeDisabled:
-                      useNative &&
-                      hostRequired &&
-                      hostBackends.length === 1 &&
-                      !!provider &&
-                      catalogReady &&
-                      !issue,
-                  };
-                })}
-                onChange={setHosts}
-                readOnly={readOnly}
-                labels={{
-                  up: (name) => t("Move {{name}} up", { name }),
-                  down: (name) => t("Move {{name}} down", { name }),
-                  remove: (name) => t("Remove {{name}}", { name }),
-                }}
-              />
-            </>
-          )}
-          {(!readOnly || can("write")) && (
-            <div className={styles.webProviderActions}>
-              {!readOnly &&
-                (providersPending ? (
-                  <InlineLoading width="9rem" />
-                ) : (
-                  <ChoiceField
-                    hideLabel
-                    label={addLabel}
-                    placeholder={addLabel}
-                    className={styles.webPicker}
-                    data-field-layout="stacked"
-                    popupClassName={styles.webProviderChoices}
-                    disabled={!options.length}
-                    options={options}
-                    onValueChange={(id) => setHosts([...hostBackends, id])}
-                  />
-                ))}
-              {can("write") && (
-                <a
-                  href={providersPath("web", workspace)}
-                  className={styles.webProviderLink}
-                >
-                  {t("Manage Web Providers")}
-                </a>
-              )}
-            </div>
-          )}
-          {providerError && (
-            <ErrorNotice
-              description={t("Could not load Web Providers.")}
-              error={providerError}
-              retry={retryProviders}
-            />
-          )}
-        </div>
-      </div>
-      <details className={styles.webAdvanced}>
-        <summary>{t("Advanced")}</summary>
-        <div className={styles.webAdvancedFields}>
-          {operation === "search" ? (
-            <FormField readOnly={readOnly} label={t("Maximum results")}>
-              <Input
-                type="number"
-                min={1}
-                max={10}
-                value={Number(config.max_results ?? 5)}
-                onChange={(event) =>
-                  onChange({
-                    ...config,
-                    max_results: Number(event.target.value),
-                  })
+        <div className={styles.webRouteBranch}>
+          <div>
+            <Label className="flex items-center gap-2">
+              <Checkbox
+                checked={useNative}
+                disabled={readOnly || (!useNative && hostRequired)}
+                onCheckedChange={(checked) =>
+                  setBackends(
+                    checked === true
+                      ? ["native", ...hostBackends]
+                      : hostBackends,
+                  )
                 }
               />
-            </FormField>
-          ) : (
-            <WebContentSize
-              config={config}
-              onChange={onChange}
-              readOnly={readOnly}
-              defaultValue={524288}
-              max={4194304}
-            />
-          )}
-
-          <DomainSettings
-            config={config}
-            onChange={onChange}
-            readOnly={readOnly}
-          />
+              <SparkleIcon
+                size={14}
+                className="shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <span>{t("Native")}</span>
+              <span className={styles.webPriorityBadge} aria-hidden="true">
+                {t("Priority 1")}
+              </span>
+            </Label>
+            <p className={styles.webBackendHint}>
+              {t(
+                "Model provider built-in. Used first when supported and unrestricted; otherwise falls back to Host backends below.",
+              )}
+            </p>
+            {hostRequired && (
+              <p
+                className={styles.webBackendHint}
+                role={
+                  useNative && !hostBackends.length && !validation
+                    ? "alert"
+                    : undefined
+                }
+              >
+                {t(
+                  restricted
+                    ? "Domain restrictions require a Host backend."
+                    : "This tool permission requires a Host backend.",
+                )}
+              </p>
+            )}
+            {useNative && validation?.backend === 0 && (
+              <p role="alert" className={styles.webBackendError}>
+                {validation.message}
+              </p>
+            )}
+          </div>
           {useNative && (
-            <>
-              <h5 className={styles.webSubLabel}>{t("Native options")}</h5>
+            <details className={styles.webNativeOptions}>
+              <summary>{t("Native options")}</summary>
               {operation === "search" ? (
                 <div className={styles.webNativeFields}>
                   <ChoiceField
@@ -386,10 +226,164 @@ export function WebToolSettings({
                   </FormField>
                 </div>
               )}
-            </>
+            </details>
           )}
+          <div>
+            <h5 className={styles.webSubLabel}>
+              {useNative ? t("Fallback order") : t("Host backends")}
+            </h5>
+            {hostBackends.length > 0 ? (
+              <OrderedList
+                items={hostBackends.map((id, index) => {
+                  const provider = providers.find((item) => item.id === id);
+                  const issue =
+                    provider &&
+                    (catalogReady
+                      ? issueOf(provider)
+                      : !provider.enabled
+                        ? "disabled"
+                        : undefined);
+                  const hint = issue
+                    ? providerIssueLabel(t, issue, operation)
+                    : !provider && catalogReady
+                      ? t("Provider is not in the workspace catalog.")
+                      : undefined;
+                  const rowError =
+                    validation?.backend === index + Number(useNative)
+                      ? validation
+                      : undefined;
+                  const reportedReason = rowError?.message;
+                  const catalogReason =
+                    provider &&
+                    (issue === "disabled"
+                      ? `web_provider ${id} is disabled`
+                      : issue === "unsupported-operation"
+                        ? `${provider.type} does not support ${operation}`
+                        : issue === "unsupported-restricted-scrape"
+                          ? `${provider.type} cannot restrict scrape domains`
+                          : undefined);
+                  const badge =
+                    issue && issue !== "unknown-type" ? hint : undefined;
+                  const matchesCatalog =
+                    !!reportedReason && reportedReason === catalogReason;
+                  const message = [
+                    badge ? undefined : hint,
+                    matchesCatalog ? undefined : reportedReason,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                  return {
+                    id,
+                    label: nameOf(id),
+                    identity: provider ? (
+                      <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 max-[420px]:gap-x-0.5">
+                        <span className="inline-flex min-w-0 items-center gap-2 max-[420px]:gap-0.5 max-[420px]:text-sm">
+                          <ProviderIcon type={provider.type} />
+                          <span className="truncate">{provider.name}</span>
+                        </span>
+                        {badge && (
+                          <Badge
+                            variant="error"
+                            size="sm"
+                            className="h-auto min-h-5 max-w-full whitespace-normal wrap-anywhere sm:h-auto sm:min-h-4 max-[420px]:px-0.5 max-[420px]:text-[11px]"
+                            role={matchesCatalog ? "alert" : undefined}
+                          >
+                            {badge}
+                          </Badge>
+                        )}
+                      </span>
+                    ) : undefined,
+                    detail: message && (
+                      <p
+                        role={rowError ? "alert" : undefined}
+                        className={styles.webBackendError}
+                      >
+                        {message}
+                      </p>
+                    ),
+                    removeDisabled:
+                      useNative &&
+                      hostRequired &&
+                      hostBackends.length === 1 &&
+                      !!provider &&
+                      catalogReady &&
+                      !issue,
+                  };
+                })}
+                onChange={setHosts}
+                readOnly={readOnly}
+                labels={{
+                  up: (name) => t("Move {{name}} up", { name }),
+                  down: (name) => t("Move {{name}} down", { name }),
+                  remove: (name) => t("Remove {{name}}", { name }),
+                }}
+              />
+            ) : (
+              useNative && (
+                <p className={styles.webBackendHint}>
+                  {t("No Host fallback configured.")}
+                </p>
+              )
+            )}
+            {(!readOnly || can("write")) && (
+              <div className="mt-1.5 flex items-center gap-3">
+                {!readOnly &&
+                  (providersPending ? (
+                    <InlineLoading width="9rem" />
+                  ) : (
+                    <ChoiceField
+                      hideLabel
+                      label={t("Add backend")}
+                      placeholder={t("Add backend")}
+                      disabled={!options.length}
+                      popupClassName={styles.webProviderChoices}
+                      options={options}
+                      onValueChange={(id) => setHosts([...hostBackends, id])}
+                    />
+                  ))}
+                {can("write") && (
+                  <a
+                    href={providersPath("web", workspace)}
+                    className={styles.webProviderLink}
+                  >
+                    {t("Manage")}
+                  </a>
+                )}
+              </div>
+            )}
+            {providerError && (
+              <ErrorNotice
+                error={providerError}
+                description={t("Could not load Web Providers.")}
+                retry={retryProviders}
+              />
+            )}
+          </div>
         </div>
-      </details>
+      </div>
+      {operation === "search" ? (
+        <FormField readOnly={readOnly} label={t("Maximum results")}>
+          <Input
+            type="number"
+            min={1}
+            max={10}
+            value={Number(config.max_results ?? 5)}
+            onChange={(event) =>
+              onChange({ ...config, max_results: Number(event.target.value) })
+            }
+          />
+        </FormField>
+      ) : (
+        <WebContentSize
+          config={config}
+          onChange={onChange}
+          readOnly={readOnly}
+          defaultValue={524288}
+          max={4194304}
+        />
+      )}
+
+      <DomainSettings config={config} onChange={onChange} readOnly={readOnly} />
     </>
   );
 }

@@ -510,17 +510,31 @@
   gap: 8px;
   min-width: 0;
 }
-.webPicker {
-  width: max-content;
-  min-width: 0;
-  max-width: 100%;
-}
-.webProviderActions {
+.webBackendHeader {
   display: flex;
   flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+.webRouteBranch {
+  display: grid;
+  gap: 10px;
+  padding: 2px 0 2px 14px;
+  border-inline-start: 2px solid var(--a13n-border-soft);
+}
+.webPriorityBadge {
+  display: inline-flex;
   align-items: center;
-  gap: 6px 12px;
-  margin: 6px 0;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--a13n-selected);
+  color: var(--a13n-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
 }
 .webProviderChoices :global([data-slot="choice-option-label"]) {
   white-space: normal;
@@ -530,6 +544,7 @@
   max-width: 50%;
   flex-shrink: 1;
   white-space: normal;
+  overflow-wrap: anywhere;
 }
 .webBackendError,
 .toolsetGroupError,
@@ -545,19 +560,6 @@
 .toolsetToolError {
   margin: 0 0 10px 28px;
 }
-.webAdvanced {
-  grid-column: 1 / -1;
-}
-.webAdvancedFields {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr));
-  gap: 14px 18px;
-  padding-top: 8px;
-}
-.webAdvancedFields > h5,
-.webNativeFields {
-  grid-column: 1 / -1;
-}
 .webSubLabel {
   margin: 0 0 4px;
   color: var(--a13n-secondary);
@@ -569,7 +571,7 @@
   color: var(--a13n-secondary);
   font-size: var(--a13n-text-2xs);
 }
-.webAdvanced > summary {
+.webNativeOptions > summary {
   width: fit-content;
   color: var(--a13n-secondary);
   font-size: var(--a13n-text-xs);
@@ -633,17 +635,6 @@
   }
   .toolsetGroupDescription {
     display: none;
-  }
-  .toolsetGroupTrigger:has(.webGroupSummary) {
-    padding-block: 6px;
-    row-gap: 2px;
-  }
-  .toolsetGroupTrigger .webGroupSummary {
-    display: block;
-    grid-column: 1 / -1;
-    grid-row: 2;
-    white-space: normal;
-    overflow-wrap: anywhere;
   }
   .toolsetToolMain {
     grid-template-columns: minmax(0, 1fr);
