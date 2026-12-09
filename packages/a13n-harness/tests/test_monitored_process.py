@@ -230,6 +230,68 @@ async def test_shell_wait_repeats_output_for_repeated_explicit_offsets(tmp_path:
         await toolset.close()
 
 
+@pytest.mark.parametrize("shape", ["shrinking", "expanding"])
+async def test_running_shell_exec_preserves_the_redacted_page_across_wait_and_backfill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    # Synthetic output exercises both indivisible fields and redaction that increases the rendered size.
+    raw = (
+        b"plain " * 1000 + b"Bearer " + b"x" * 18000 + b"\n" + b"tail\n" * 1800
+        if shape == "shrinking"
+        else b"Bearer x\n" * 1000
+    )
+    (tmp_path / "output.txt").write_bytes(raw)
+    async with _bound_process_environment(tmp_path) as environment:
+        toolset = ShellToolset(environment)
+        ctx = _ctx()
+        ctx.tool_call_id = "call_start"
+        controller = toolset._process_controller
+        observe = controller._observe
+
+        async def observe_after_output(entry, **kwargs):
+            # Poll the real producer without a timing assumption about when the subprocess writes.
+            async with asyncio.timeout(5):
+                while True:
+                    result = await observe(entry, **kwargs)
+                    if result[1].stdout.capture.available_end == len(raw):
+                        return result
+                    await asyncio.sleep(0.01)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(controller, "_observe", observe_after_output)
+            first = await toolset.shell_exec(ctx, "cat output.txt; read release")
+        assert first["ok"] is True
+        process_id = first["process_id"]
+        stdout = first["stdout"]
+        offset = stdout["next_offset"]
+        assert 0 < offset < len(raw)
+        assert "disclosure" not in first
+        assert tool_output_size(cast(Any, first)) <= 12_000
+        assert stdout["text"] == redact_bearer(raw[:offset].decode())
+        messages = [
+            ModelResponse(parts=[ToolCallPart("shell_exec", {"command": "cat output.txt; read release"}, "call_start")])
+        ]
+        settled = ctx.deps._tool_executions.settle(messages)
+        inserted = settled[-1].parts[0]
+        assert isinstance(inserted, ToolReturnPart) and inserted.content == first
+
+        ctx.tool_call_id = None
+        assert (await toolset.shell_input(ctx, process_id, "go\n", close_stdin=True))["ok"]
+        rendered = [stdout["text"]]
+        for _ in range(8):
+            continued = await toolset.shell_wait(ctx, process_id, stdout_offset=offset, timeout_seconds=2)
+            assert continued["ok"] is True
+            page = continued["stdout"]
+            assert page["start_offset"] == offset < page["next_offset"]
+            rendered.append(page["text"])
+            offset = page["next_offset"]
+            if page["content_complete"]:
+                break
+        assert offset == len(raw)
+        assert "".join(rendered) == redact_bearer(raw.decode())
+        await toolset.close()
+
+
 @pytest.mark.parametrize("interrupted", [False, True])
 async def test_shell_wait_returns_and_backfills_the_same_redacted_byte_page(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interrupted: bool
@@ -872,12 +934,10 @@ async def test_quick_large_output_is_recoverable_through_disclosure(tmp_path: Pa
                 return f"/workspace/.a13n/tool-results/quick{suffix}"
 
         toolset = ShellToolset(environment)
-        ctx = SimpleNamespace(deps=SpillDeps(), tool_call_id=None)
+        ctx = SimpleNamespace(deps=SpillDeps(), tool_call_id="call_quick")
         ctx.deps._tool_executions.config = ToolExecutionConfig(mode="auto", foreground_wait_seconds=2)
-        result = await toolset.shell_exec(
-            ctx,
-            "head -c 30000 /dev/zero | tr '\\0' x",
-        )
+        command = "head -c 30000 /dev/zero | tr '\\0' x"
+        result = await toolset.shell_exec(ctx, command)
 
         assert result["ok"] is True
         assert "process_id" not in result
@@ -886,6 +946,41 @@ async def test_quick_large_output_is_recoverable_through_disclosure(tmp_path: Pa
         assert len(spilled) == 2
         assert spilled[0].count(b"x") >= 30_000
         assert spilled[1] == b"x" * 30_000
+        settled = ctx.deps._tool_executions.settle(
+            [ModelResponse(parts=[ToolCallPart("shell_exec", {"command": command}, "call_quick")])]
+        )
+        inserted = settled[-1].parts[0]
+        assert isinstance(inserted, ToolReturnPart) and inserted.content == result
+        await toolset.close()
+
+
+async def test_finished_shell_exec_does_not_stage_a_return_until_disclosure_finishes(tmp_path: Path) -> None:
+    raw = b"Bearer fixture-value\n" + b"plain output\n" * 2000
+    (tmp_path / "output.txt").write_bytes(raw)
+    async with _bound_process_environment(tmp_path) as environment:
+        spill_started = asyncio.Event()
+
+        class BlockingSpillDeps(_ToolDeps):
+            async def _spill_tool_result(self, data: bytes, *, suffix: str) -> None:
+                assert b"fixture-value" not in data
+                spill_started.set()
+                await asyncio.Future()
+
+        toolset = ShellToolset(environment)
+        ctx = SimpleNamespace(deps=BlockingSpillDeps(), tool_call_id="call_spill")
+        ctx.deps._tool_executions.config = ToolExecutionConfig(mode="auto", foreground_wait_seconds=2)
+        command = "cat output.txt"
+        messages = [ModelResponse(parts=[ToolCallPart("shell_exec", {"command": command}, "call_spill")])]
+        task = asyncio.create_task(toolset.shell_exec(ctx, command))
+        try:
+            async with asyncio.timeout(5):
+                await spill_started.wait()
+            assert ctx.deps._tool_executions.settle(messages) == tuple(messages)
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert ctx.deps._tool_executions.settle(messages) == tuple(messages)
         await toolset.close()
 
 

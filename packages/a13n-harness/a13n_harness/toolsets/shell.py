@@ -326,7 +326,8 @@ class ShellToolset:
                 )
             owned = _CURRENT_TOOL_EXECUTION.get()
             if owned is not None and owned.tool_call_id == ctx.tool_call_id and ctx.deps.tool_execution is not None:
-                result = await self._process_controller.run_owned(
+                # The runtime owns observation and already disclosed the final result before publication.
+                return await self._process_controller.run_owned(
                     request,
                     alias=alias,
                     expected_mount_id=mount_id,
@@ -334,19 +335,18 @@ class ShellToolset:
                     execution_id=owned.execution_id,
                     context=ctx.deps,
                 )
+            result = await self._process_controller.start(
+                request,
+                alias=alias,
+                yield_time_seconds=ctx.deps._tool_executions.config.foreground_wait_seconds,
+                context=ctx.deps,
+                expected_mount_id=mount_id,
+            )
+            if "process_id" in result:
+                # The controller already bounded and redacted this page with its raw byte offsets.
+                page = acknowledge_tool_output(cast(dict[str, JsonValue], result))
             else:
-                result = await self._process_controller.start(
-                    request,
-                    alias=alias,
-                    yield_time_seconds=ctx.deps._tool_executions.config.foreground_wait_seconds,
-                    context=ctx.deps,
-                    expected_mount_id=mount_id,
-                )
-                if ctx.tool_call_id is not None:
-                    ctx.deps._tool_executions.returns[ctx.tool_call_id] = result
-            return cast(
-                ShellExecToolResult,
-                await disclose_text_paths(
+                page = await disclose_text_paths(
                     ctx.deps,
                     cast(dict[str, JsonValue], result),
                     text_paths=(("stdout", "text"), ("stderr", "text")),
@@ -354,8 +354,11 @@ class ShellToolset:
                     noun="command result",
                     limit=DEFAULT_TOOL_OUTPUT_CHARS,
                     preserve_tail=True,
-                ),
-            )
+                )
+            # Interruption may backfill this return into history; never stage the raw capture.
+            if ctx.tool_call_id is not None:
+                ctx.deps._tool_executions.returns[ctx.tool_call_id] = page
+            return cast(ShellExecToolResult, page)
         except EnvironmentError as exc:
             return cast(ShellExecToolResult, _environment_error_result(exc, may_have_effects=True))
 

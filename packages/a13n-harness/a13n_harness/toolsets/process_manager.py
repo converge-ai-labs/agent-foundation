@@ -1114,7 +1114,8 @@ def _shell_exec_result(
         stdout_offset=0,
         stderr_offset=0,
         bound_output=bound_output,
-        redact_output=False,
+        # Resumable pages must fit the redacted text before committing their cursor.
+        redact_output=process_id is not None,
     )
     result: ShellExecSuccess = {
         "ok": True,
