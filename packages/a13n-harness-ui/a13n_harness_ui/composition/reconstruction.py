@@ -398,9 +398,7 @@ class AgentReconstructor:
 
                 acp_turn.shell_review = shell_review
             return ReconstructedAgent(
-                executable=HarnessBuilder(
-                    configured_plugins_enabled=False, instrumentation=self._instrumentation
-                ).build(
+                executable=HarnessBuilder(instrumentation=self._instrumentation).build(
                     AgentSpec(),
                     output_type=str | None,
                     plugins=(acp_turn,),
@@ -532,7 +530,6 @@ class AgentReconstructor:
                     ),
                 )
             executable = HarnessBuilder(
-                configured_plugins_enabled=False,
                 instrumentation=self._instrumentation,
             ).build(definition, pricing_catalog=pricing_catalog)
         except CompositionError:
@@ -617,7 +614,6 @@ class AgentReconstructor:
             ),
         )
         executable = HarnessBuilder(
-            configured_plugins_enabled=False,
             instrumentation=self._instrumentation,
         ).build(definition, pricing_catalog=pricing_catalog)
         return ReconstructedAgent(

@@ -45,8 +45,8 @@ def test_environment_extension_explicit_factory_needs_no_metadata_scan(
     from a13n_plugin_examples.environment_extension import WorkspaceMarkerExtensionFactory
 
     monkeypatch.setattr(
-        "a13n_harness.environment.extension_factories._entry_points",
-        lambda: (_ for _ in ()).throw(AssertionError("explicit mode must not scan metadata")),
+        "importlib.metadata.entry_points",
+        lambda *, group: (_ for _ in ()).throw(AssertionError("explicit mode must not scan metadata")),
     )
     catalog = build_environment_run_extension_factory_catalog(explicit_factories=(WorkspaceMarkerExtensionFactory(),))
 

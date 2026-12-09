@@ -9,7 +9,7 @@ This standalone project demonstrates the supported configuration and direct-code
 | Custom Capability         | Authorize an exact type with `CapabilityTypeCatalog`, then select its serialization name in `AgentSpec.capabilities`                               | Construct the Capability and place it in `AgentDefinition.capabilities`                                       |
 | Environment provider      | Explicitly enable one installed `ProviderManifest` from `a13n_harness.providers.plugins`, then validate configuration and construct fresh adapters | Select an `EnvironmentProviderDefinition` object directly, then use the same validation and construction path |
 | Environment run extension | Select an `EnvironmentRunExtensionFactory` from `a13n_harness.environment_run_extensions`, then call `create_extension()`                          | Supply an `EnvironmentRunExtensionFactory` object directly, then call the same `create_extension()` method    |
-| Harness middleware        | Let a `HarnessBuildContext` load preferred YAML or JSON, select enabled `HarnessPluginFactory` entries, and apply fresh instances during build     | Construct an `AbstractHarnessPlugin` directly and place it in `AgentDefinition.plugins`                       |
+| Harness middleware        | Select installed `HarnessPluginFactory` keys, validate configuration, and place their lazy sources in `AgentDefinition.plugins`                    | Construct an `AbstractHarnessPlugin` directly and place it in `AgentDefinition.plugins`                       |
 
 Entry-point metadata provides only a stable key and import target. Harness middleware configuration uses the Harness-owned versioned envelope; YAML is preferred for files, JSON is supported for files and inline environment values, and each plugin package owns only the typed `configuration` payload.
 
@@ -313,70 +313,42 @@ The distribution registers one package factory:
 
 [`records.py`](src/a13n_plugin_examples/records.py) holds neutral result types so metadata discovery and demo imports do not import the plugin target early.
 
-### Configured installed mode
+### Installed factory mode
 
-[`harness-plugins.yaml`](src/a13n_plugin_examples/harness-plugins.yaml) is the complete configuration-file example:
-
-```yaml
-schema_version: "1"
-plugins:
-  - plugin_id: recorder-entrypoint
-    plugin_key: example.run-recorder
-    enabled: true
-    configuration:
-      record_usage: true
-  - plugin_id: recorder-disabled
-    plugin_key: example.run-recorder
-    enabled: false
-    configuration:
-      record_usage: false
-```
-
-`plugin_id`, `plugin_key`, and `enabled` belong to the Harness envelope. `record_usage` is a real package-owned parameter validated by `RunRecorderConfiguration` and used directly by the plugin. Disabled entries are neither imported on their own nor created.
-
-A Host does not need a file. It can pass the same data schema directly:
+Select the installed key, validate the package-owned configuration, and give the Agent definition a lazy source:
 
 ```python
-context = HarnessBuildContext.from_configuration(
-    {
-        "schema_version": "1",
-        "plugins": [
-            {
-                "plugin_id": "recorder-entrypoint",
-                "plugin_key": "example.run-recorder",
-                "enabled": True,
-                "configuration": {"record_usage": True},
-            }
-        ],
-    }
+from a13n_harness import AgentDefinition, AgentSpec, HarnessBuilder
+from a13n_harness.plugin_factories import (
+    HarnessPluginFactoryContext,
+    build_harness_plugin_factory_catalog,
 )
-builder = HarnessBuilder(build_context=context)
+
+key = "example.run-recorder"
+catalog = build_harness_plugin_factory_catalog(plugin_keys=(key,))
+configuration = catalog.validate_configuration(key, {"record_usage": True})
+source = catalog.plugin_source(
+    HarnessPluginFactoryContext(
+        plugin_key=key,
+        plugin_id="recorder-entrypoint",
+        configuration=configuration,
+        extensions={},
+    )
+)
+executable = HarnessBuilder().build(AgentDefinition(agent=AgentSpec(model="test"), output_type=str, plugins=(source,)))
 ```
 
-[`run_harness_entrypoint_demo()`](src/a13n_plugin_examples/demo_harness.py) uses the optional file form and loads the YAML with `HarnessBuildContext.from_file()`. `HarnessBuilder` selects the installed `example.run-recorder` entry point and builds the concrete middleware without exposing the factory or plugin object in `AgentDefinition`:
+The caller owns configuration sources and selects which installed keys to load. `plugin_source()` takes the accepted configuration and constructs a fresh plugin whenever an enabled source is built. [`run_harness_entrypoint_demo()`](src/a13n_plugin_examples/demo_harness.py) runs that path against the offline model:
 
 ```bash
 uv run plugin-example-harness-entrypoint
 ```
 
-A hosted create-and-run or create-and-stream path can keep the deployment default disabled and opt one executable construction in without rewriting configuration:
-
-```bash
-export A13N_HARNESS_PLUGIN_CONFIG_ENABLED=false
-export A13N_HARNESS_PLUGIN_CONFIG_FILE=/etc/a13n/harness-plugins.yaml
-```
-
-```python
-builder = HarnessBuilder(configured_plugins_enabled=True)
-```
-
-`True` overrides only the enable switch; source precedence, validation, selected-key import, and failure behavior remain identical. The choice is fixed when the Agent is built because plugins may contribute Capabilities, tools, settings, instructions, and hooks. `run()` and `stream()` therefore do not expose an unsafe partial late toggle.
-
 ### Long-lived Host plugin directory
 
-A Host may install a complete plugin distribution into a fresh directory that is not yet searchable, publish that directory on Python's package search path while the Host remains alive, invalidate Python's import caches, and construct a new builder. The new builder sees the current entry-point metadata. Existing builders retain their selected factories and create fresh plugin instances from them on later builds; existing executables retain their already constructed plugin graphs. This supports adding plugins without rebuilding the Host image or restarting its Python process, but it does not define in-place reload or replacement of an already imported module.
+A Host may install a complete plugin distribution into a fresh directory that is not yet searchable, publish that directory on Python's package search path while the Host remains alive, invalidate Python's import caches, and construct a new catalog. The new catalog sees the current entry-point metadata. Existing catalogs retain their selected factories; builds using sources from one of those catalogs create fresh instances. Existing executables retain their already constructed plugin graphs. This supports adding plugins without rebuilding the Host image or restarting its Python process, but it does not define in-place reload or replacement of an already imported module.
 
-Use `PYTHONPATH` or `sys.path` for Python packages; the shell executable `PATH` is unrelated. Never install incrementally into a directory already exposed to the running process. The completed distribution must include `.dist-info` entry-point metadata rather than only the import module. See the [Harness plugin guide](../../docs/a13n-harness/plugins.md#runtime-plugin-directories) for the complete Host sequence and rollout boundaries.
+Use `PYTHONPATH` or `sys.path` for Python packages; the shell executable `PATH` is unrelated. Never install incrementally into a directory already exposed to the running process. The completed distribution must include `.dist-info` entry-point metadata rather than only the import module. See the [Harness plugin guide](../../docs/a13n-harness/plugins.md#publish-a-plugin-factory) for Host integration.
 
 ### Explicit code mode
 

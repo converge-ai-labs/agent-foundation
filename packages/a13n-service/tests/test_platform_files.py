@@ -104,7 +104,7 @@ async def test_builtin_skill_without_user_environment_emits_standard_events():
             yield "done"
 
     async with startup() as mounts:
-        executable = HarnessBuilder(configured_plugins_enabled=False).build(
+        executable = HarnessBuilder().build(
             AgentSpec(),
             output_type=str,
             model=FunctionModel(stream_function=model),
@@ -191,7 +191,7 @@ async def test_composer_does_not_offer_mutations_with_writable_user_environment(
         _mount(tmp_path, "/user"), permission_ceiling=EnvironmentPermissionSet(operations=frozenset(EnvironmentAction))
     )
     async with startup() as mounts:
-        executable = HarnessBuilder(configured_plugins_enabled=False).build(
+        executable = HarnessBuilder().build(
             AgentSpec(),
             output_type=str,
             model=FunctionModel(stream_function=model),

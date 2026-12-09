@@ -4,7 +4,7 @@
 
 `a13n-harness` is distributed as `a13n-harness`. Its public API is async for execution and run-scoped cleanup, while Agent and Model construction is synchronous and code-first. It exposes native Pydantic AI types where upstream already owns the semantics and adds only the process-local definition, context, plugin, state, model-integration, recovery, event, and result boundaries shared by embedded and hosted callers.
 
-The package does not expose a serialized Agent-definition language, compiler, or universal extension framework. Hosted systems reconstruct trusted direct Python inputs through their own adapters and call the same public builder as embedded applications. The Harness plugin boundary additionally owns one narrow versioned preferred YAML or supported JSON document and Build Context that can select factory classes during explicitly enabled builder construction. Harness owns [Environment execution definitions, connections, operations, and state codecs](08a-environment-execution.md), while [Service owns management](../a13n-service/06a-environment-management.md); Run execution accepts Host-owned Environment sources, opens executions on first use, and adds mount policy, routing, tools, and context. Public `EnvironmentMount.mount_path` optionally assigns a Host-selected aggregate/model-facing root while keeping `working_directory` and every Provider call in the provider-local namespace; the complete compatibility and routing contract belongs to [Environment Integration](08-environment-integration.md#run-inputs).
+The package does not expose a serialized Agent-definition language, compiler, or universal extension framework. Hosted systems reconstruct trusted direct Python inputs through their own adapters and call the same public builder as embedded applications. Hosts select installed plugin factories through the explicit catalog and supply concrete plugins or lazy sources to the builder. Harness owns [Environment execution definitions, connections, operations, and state codecs](08a-environment-execution.md), while [Service owns management](../a13n-service/06a-environment-management.md); Run execution accepts Host-owned Environment sources, opens executions on first use, and adds mount policy, routing, tools, and context. Public `EnvironmentMount.mount_path` optionally assigns a Host-selected aggregate/model-facing root while keeping `working_directory` and every Provider call in the provider-local namespace; the complete compatibility and routing contract belongs to [Environment Integration](08-environment-integration.md#run-inputs).
 
 Public `EnvironmentState`, `EnvironmentConnector`, `EnvironmentExecution`, and single-target operation types belong to `a13n_harness.environment`, alongside source/mount integration. Harness Provider definitions construct execution connectors only. Service management types and factories are not Harness exports. There is no independent Environment distribution; package and import compatibility are defined by [Environment Execution](08a-environment-execution.md#compatibility).
 
@@ -57,7 +57,6 @@ The package root is a closed primary code-first facade. It exports only the valu
 | `a13n_harness.model_context`         | Model-context middleware and projection contracts                                                                                                                                                    |
 | `a13n_harness.models`                | Provider inference, request headers, transport, settings, and self-healing                                                                                                                           |
 | `a13n_harness.observation`           | Observation configuration constants and advanced instrumentation values                                                                                                                              |
-| `a13n_harness.plugin_configuration`  | Ambient YAML, JSON, and environment configuration plus Build Context                                                                                                                                 |
 | `a13n_harness.plugin_factories`      | Plugin factory discovery and catalogs                                                                                                                                                                |
 | `a13n_harness.plugins`               | Complete plugin middleware protocol                                                                                                                                                                  |
 | `a13n_harness.pricing`               | Bundled/current pricing catalogs and model-cost Capability family                                                                                                                                    |
@@ -96,7 +95,7 @@ class AgentDefinition[OutputT]:
     definition_id: str = <UUID>
     model: Model | None = None
     capabilities: tuple[AbstractCapability[AgentContext], ...] = ()
-    plugins: tuple[AbstractHarnessPlugin, ...] = ()
+    plugins: tuple[AbstractHarnessPlugin | PluginSource, ...] = ()
     tool_search: ToolSearchPlan | None = None
     subagents: tuple[SubagentDefinition, ...] = ()
     model_recovery: ModelRecoveryPolicy = ModelRecoveryPolicy()
@@ -114,8 +113,6 @@ class HarnessBuilder:
         self,
         *,
         capability_type_catalog: CapabilityTypeCatalog | None = None,
-        build_context: HarnessBuildContext | None = None,
-        configured_plugins_enabled: bool | None = None,
         instrumentation: HarnessInstrumentation | Literal["environment"] | None = "environment",
         gateway_provider_factory: GatewayModelProviderFactory | None = None,
         self_healing_enabled: bool = True,
@@ -140,7 +137,7 @@ class HarnessBuilder:
         definition_id: str | None = None,
         model: Model | None = None,
         capabilities: Sequence[AbstractCapability[AgentContext]] = (),
-        plugins: Sequence[AbstractHarnessPlugin] = (),
+        plugins: Sequence[AbstractHarnessPlugin | PluginSource] = (),
         tool_search: ToolSearchPlan | None = None,
         subagents: Sequence[SubagentDefinition] = (),
         model_recovery: ModelRecoveryPolicy | None = None,
@@ -157,7 +154,7 @@ class HarnessBuilder:
         definition_id: str | None = None,
         model: Model | None = None,
         capabilities: Sequence[AbstractCapability[AgentContext]] = (),
-        plugins: Sequence[AbstractHarnessPlugin] = (),
+        plugins: Sequence[AbstractHarnessPlugin | PluginSource] = (),
         tool_search: ToolSearchPlan | None = None,
         subagents: Sequence[SubagentDefinition] = (),
         model_recovery: ModelRecoveryPolicy | None = None,
@@ -165,7 +162,7 @@ class HarnessBuilder:
     ) -> ExecutableAgent[dict[str, JsonValue]]: ...
 ```
 
-`HarnessBuilder` accepts at most one exact immutable custom Capability type catalog constructed by trusted Host code; `None` selects the canonical empty catalog. It also accepts one optional immutable `HarnessBuildContext`, an optional `configured_plugins_enabled` call-site override, an Observation selection, and an optional `GatewayModelProviderFactory` used by its default string-model inference path. Instrumentation is fixed across the recursively built executable graph; the default `"environment"` selection resolves bounded Harness policy and Host-configured global providers, explicit `HarnessInstrumentation` supports trace-only, metrics-only, and combined profiles, and explicit `None` keeps Harness Observation inert regardless of environment. The complete level/content/metric contract belongs to [Harness Observation](19-observation-model.md#instrumentation-contract). An explicit context bypasses ambient source discovery; the override may enable or disable that context without changing its source, and enabling requires a contained configuration. Without a context, `None` follows the disabled-by-default environment switch, while `True` or `False` lets a trusted Host explicitly choose behavior for the executable it is creating. When enabled, the builder loads one bounded preferred YAML or supported JSON plugin document, imports only enabled factory keys into its own catalog, and creates fresh configured plugins for every recursively built definition. The decision is fixed before Agent construction; `run()` and `stream()` cannot partially toggle it. The detailed plugin contract belongs to [Harness Plugin System](05-plugin-system.md#builder-application).
+`HarnessBuilder` accepts at most one exact immutable custom Capability type catalog constructed by trusted Host code; `None` selects the canonical empty catalog. It also accepts an Observation selection and an optional `GatewayModelProviderFactory` used by its default string-model inference path. Instrumentation is fixed across the recursively built executable graph; the default `"environment"` selection resolves bounded Harness policy and Host-configured global providers, explicit `HarnessInstrumentation` supports trace-only, metrics-only, and combined profiles, and explicit `None` keeps Harness Observation inert regardless of environment. The complete level/content/metric contract belongs to [Harness Observation](19-observation-model.md#instrumentation-contract). The builder selects plugin sources from each definition. The detailed plugin contract belongs to [Harness Plugin System](05-plugin-system.md#builder-application).
 
 `build()` accepts either an already assembled `AgentDefinition` or an `AgentSpec` plus the same code-first construction inputs. The explicit-output overload returns `ExecutableAgent[OutputT]`; the `output_type=None` overload requires `AgentSpec.output_schema` and returns `ExecutableAgent[dict[str, JsonValue]]`. String model selection belongs to `AgentSpec.model`, while the optional `model=` argument accepts only a concrete Model and is mutually exclusive with that selection. `AgentSpec.with_updates()` is the public immutable preset-refinement operation: it deep-copies retained and replacement values, accepts field names and serialization aliases, performs exact top-level replacement, and validates the complete result before build. `AgentDefinition.with_updates()` applies the corresponding exact replacement to the complete process-local definition while preserving constructor-specific copy and native-object identity semantics. Every overload uses the one build-time construction contract in [Agent Definition and Build](03-agent-definition-and-build.md). Function tools and Toolsets enter only through native Capabilities. Apart from the typed gateway Provider seam, the builder accepts no arbitrary factory, import target, or Environment provider configuration.
 
@@ -510,12 +507,12 @@ Harness middleware packages may register factory classes under `a13n_harness.plu
 
 ## Boundaries
 
-| Concern                                               | Owner          |
-| ----------------------------------------------------- | -------------- |
-| Agent loop and native extension primitives            | Pydantic AI    |
-| Public facade, plugin document, and process-local run | Harness        |
-| Durable Agent definitions, artifact locks, execution  | Host           |
-| Provider and Environment implementation               | Owning package |
+| Concern                                              | Owner          |
+| ---------------------------------------------------- | -------------- |
+| Agent loop and native extension primitives           | Pydantic AI    |
+| Public facade, plugin catalog, and process-local run | Harness        |
+| Durable Agent definitions, artifact locks, execution | Host           |
+| Provider and Environment implementation              | Owning package |
 
 ## Trade-offs
 

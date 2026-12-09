@@ -179,7 +179,7 @@ async def test_an_opt_in_plugin_reads_the_accepted_snapshot():
         yield "done"
 
     configuration = RunConfiguration(allowed_hosts={"allowed.test"}, extensions={"example.reader": {"image": "keep"}})
-    agent = HarnessBuilder(configured_plugins_enabled=False).build(
+    agent = HarnessBuilder().build(
         AgentSpec(),
         output_type=str,
         model=FunctionModel(stream_function=answer),

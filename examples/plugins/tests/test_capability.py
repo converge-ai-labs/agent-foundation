@@ -26,7 +26,7 @@ def test_custom_capability_requires_host_catalog_authorization() -> None:
     )
 
     with pytest.raises(DefinitionError) as exc_info:
-        HarnessBuilder(configured_plugins_enabled=False).build(
+        HarnessBuilder().build(
             agent_spec,
             output_type=str,
         )

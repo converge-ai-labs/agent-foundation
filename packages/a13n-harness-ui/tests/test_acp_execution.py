@@ -982,7 +982,7 @@ async def test_acp_turn_runs_in_harness_and_reuses_session(tmp_path: Path) -> No
         )
 
     def executable(plugin: AcpTurn):
-        return HarnessBuilder(configured_plugins_enabled=False).build(AgentSpec(), output_type=str, plugins=(plugin,))
+        return HarnessBuilder().build(AgentSpec(), output_type=str, plugins=(plugin,))
 
     try:
         first = await executable(turn()).run("hello")
@@ -1073,9 +1073,7 @@ async def test_acp_goal_audit_and_first_turn_stop(tmp_path: Path, monkeypatch, c
         return AcpTurn(sessions, resource, "digest", setup, observe, **kwargs)
 
     def executable(plugin: AcpTurn):
-        return HarnessBuilder(configured_plugins_enabled=False).build(
-            AgentSpec(), output_type=str | None, plugins=(plugin,)
-        )
+        return HarnessBuilder().build(AgentSpec(), output_type=str | None, plugins=(plugin,))
 
     try:
         result = await executable(turn(goal=GoalCapability(GoalView(objective="Verify the work")))).run(
@@ -1715,7 +1713,7 @@ async def test_acp_receives_only_unsynced_visible_history(tmp_path: Path) -> Non
 
     def executable():
         turn = AcpTurn(sessions, resource, "digest", AcpSessionSetup(cwd=str(tmp_path)), lambda _: None)
-        return HarnessBuilder(configured_plugins_enabled=False).build(AgentSpec(), output_type=str, plugins=(turn,))
+        return HarnessBuilder().build(AgentSpec(), output_type=str, plugins=(turn,))
 
     original = HarnessState.new(
         message_history=(
@@ -2105,9 +2103,7 @@ async def test_acp_compaction_negotiation_projection_goal_semantics_and_context_
             lambda _: None,
             goal=GoalCapability(GoalView(objective="Verify the work")),
         )
-        executable = HarnessBuilder(configured_plugins_enabled=False).build(
-            AgentSpec(), output_type=str | None, plugins=(turn,)
-        )
+        executable = HarnessBuilder().build(AgentSpec(), output_type=str | None, plugins=(turn,))
         goal_result = await executable.run("goal-failed-compaction")
         assert goal_result.status == "completed"
         assert goal_result.output == "\n[GOAL_COMPLETE]"

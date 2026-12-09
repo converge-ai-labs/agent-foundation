@@ -6,7 +6,6 @@ from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from dataclasses import fields as dataclass_fields
-from functools import partial
 from typing import Any, Literal, Self, cast, overload
 from uuid import uuid4
 
@@ -63,7 +62,6 @@ from a13n_harness.errors import (
     DefinitionError,
     HarnessError,
     ModelResolutionError,
-    PluginError,
 )
 from a13n_harness.execution import ExecutableAgent
 from a13n_harness.filters.cold_start import ColdStartFilterCapability, ColdStartFilterConfiguration
@@ -92,16 +90,6 @@ from a13n_harness.observation import (
     _compile_observation,
 )
 from a13n_harness.output_schema import structured_output_type
-from a13n_harness.plugin_configuration import (
-    HarnessBuildContext,
-    HarnessPluginConfiguration,
-    HarnessPluginConfigurationEntry,
-)
-from a13n_harness.plugin_factories import (
-    HarnessPluginFactoryCatalog,
-    HarnessPluginFactoryContext,
-    build_harness_plugin_factory_catalog,
-)
 from a13n_harness.plugins import (
     AbstractHarnessPlugin,
     PluginSource,
@@ -427,8 +415,6 @@ class HarnessBuilder:
         self,
         *,
         capability_type_catalog: CapabilityTypeCatalog | None = None,
-        build_context: HarnessBuildContext | None = None,
-        configured_plugins_enabled: bool | None = None,
         gateway_provider_factory: GatewayModelProviderFactory | None = None,
         instrumentation: HarnessInstrumentation | Literal["environment"] | None = "environment",
         session_affinity_header: str | None = None,
@@ -439,16 +425,6 @@ class HarnessBuilder:
             raise DefinitionError(
                 "capability_type_catalog must be a CapabilityTypeCatalog or None.",
                 code="capability_type_catalog_invalid",
-            )
-        if build_context is not None and not isinstance(build_context, HarnessBuildContext):
-            raise PluginError(
-                "build_context must be a HarnessBuildContext or None.",
-                code="plugin_configuration_invalid",
-            )
-        if configured_plugins_enabled is not None and not isinstance(configured_plugins_enabled, bool):
-            raise PluginError(
-                "configured_plugins_enabled must be a boolean or None.",
-                code="plugin_configuration_enablement_invalid",
             )
         if gateway_provider_factory is not None and not callable(gateway_provider_factory):
             raise DefinitionError(
@@ -468,40 +444,6 @@ class HarnessBuilder:
             session_affinity_header=session_affinity_header,
             openai_prompt_cache_key_enabled=openai_prompt_cache_key_enabled,
         )
-        if build_context is None:
-            resolved_build_context = HarnessBuildContext.from_environment(enabled=configured_plugins_enabled)
-        else:
-            effective_application = (
-                build_context.configured_plugins_enabled
-                if configured_plugins_enabled is None
-                else configured_plugins_enabled
-            )
-            if effective_application and not isinstance(
-                build_context.plugin_configuration,
-                HarnessPluginConfiguration,
-            ):
-                raise PluginError(
-                    "Enabling configured plugins in an explicit build context requires a configuration document.",
-                    code="plugin_configuration_invalid",
-                )
-            resolved_build_context = HarnessBuildContext(
-                configured_plugins_enabled=effective_application,
-                plugin_configuration=build_context.plugin_configuration if effective_application else None,
-                extensions=build_context.extensions,
-            )
-        self._build_context = resolved_build_context
-        self._plugin_factory_catalog: HarnessPluginFactoryCatalog | None = None
-        if self._build_context.configured_plugins_enabled:
-            configuration = self._build_context.plugin_configuration
-            if not isinstance(configuration, HarnessPluginConfiguration):
-                raise PluginError(
-                    "Enabled configured plugins require a configuration document.",
-                    code="plugin_configuration_invalid",
-                )
-            selected_keys = tuple(dict.fromkeys(entry.plugin_key for entry in configuration.enabled_plugins))
-            self._plugin_factory_catalog = build_harness_plugin_factory_catalog(
-                plugin_keys=selected_keys,
-            )
 
     @overload
     def build[BuildOutputT](
@@ -639,8 +581,7 @@ class HarnessBuilder:
             for child in definition.subagents
         )
         subagents = SubagentCollection({child.declaration.name: child for child in built_children})
-        configured_plugins = self._create_configured_plugins()
-        plugins, contributions, activation = bind_agent_plugins((*definition.plugins, *configured_plugins))
+        plugins, contributions, activation = bind_agent_plugins(definition.plugins)
         plugin_capabilities = tuple(capability for sources in contributions.values() for capability in sources)
         _validate_capability_source(plugin_capabilities, source="plugin")
         _validate_capability_source(definition.capabilities, source="definition")
@@ -794,32 +735,6 @@ class HarnessBuilder:
             model_inference=resolve_model,
             observation=self._observation,
             model_cost=model_cost,
-        )
-
-    def _create_configured_plugins(self) -> tuple[PluginSource, ...]:
-        catalog = self._plugin_factory_catalog
-        if catalog is None:
-            return ()
-        configuration = self._build_context.plugin_configuration
-        if not isinstance(configuration, HarnessPluginConfiguration):
-            raise PluginError(
-                "Enabled configured plugins require a configuration document.",
-                code="plugin_configuration_invalid",
-            )
-
-        def create(entry: HarnessPluginConfigurationEntry) -> AbstractHarnessPlugin:
-            return catalog.create_plugin(
-                HarnessPluginFactoryContext(
-                    plugin_key=entry.plugin_key,
-                    plugin_id=entry.plugin_id,
-                    configuration=catalog.validate_configuration(entry.plugin_key, entry.configuration),
-                    extensions=self._build_context.extensions,
-                )
-            )
-
-        return tuple(
-            PluginSource(entry.plugin_id, partial(create, entry), enabled=entry.enabled)
-            for entry in configuration.plugins
         )
 
 

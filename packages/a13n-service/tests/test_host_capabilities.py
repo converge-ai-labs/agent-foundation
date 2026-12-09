@@ -135,7 +135,7 @@ async def run(
     **bindings: Any,
 ) -> HarnessRunResult[str]:
     """One Harness run of an agent built with the `definition` capabilities, as `runs/execute.py` starts it."""
-    executable = HarnessBuilder(configured_plugins_enabled=False).build(
+    executable = HarnessBuilder().build(
         AgentSpec(),
         output_type=str,
         model=FunctionModel(stream_function=script.stream),

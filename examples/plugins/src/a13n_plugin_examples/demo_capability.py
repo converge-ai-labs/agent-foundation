@@ -66,12 +66,11 @@ def _build_agent(
             capability_type_catalog=CapabilityTypeCatalog.from_types(
                 (ExampleInstructionsCapability,),
             ),
-            configured_plugins_enabled=False,
         )
         definition_capabilities = ()
     else:
         agent_spec = AgentSpec()
-        builder = HarnessBuilder(configured_plugins_enabled=False)
+        builder = HarnessBuilder()
         definition_capabilities = (ExampleInstructionsCapability(instructions=instructions),)
 
     return builder.build(

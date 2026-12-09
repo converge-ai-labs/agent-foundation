@@ -2049,7 +2049,7 @@ def test_plan_omits_known_disabled_plugins_but_rejects_unknown_in_each_definitio
 
     disabled = PluginSource("disabled", lambda: pytest.fail("must not construct"), enabled=False)
     plan = ToolSearchPlan(groups={"optional": ToolSearchSelection("Optional tools", plugins=("disabled",))})
-    builder = HarnessBuilder(configured_plugins_enabled=False)
+    builder = HarnessBuilder()
     root = AgentDefinition(agent=AgentSpec(model="test"), output_type=str, plugins=(disabled,), tool_search=plan)
     assert builder.build(root)._plugins == ()
     # A parent's known ID is not part of its child's source scope.

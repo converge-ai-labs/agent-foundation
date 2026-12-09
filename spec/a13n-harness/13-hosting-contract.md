@@ -2,7 +2,7 @@
 
 ## Design Position
 
-Embedded applications and hosted execution workers use the same code-first Harness API. The Harness does not expose a separate hosted Agent format. A hosted service owns durable Agent definition schemas, Presets, immutable revisions, dependency locks, and reconstruction adapters; the worker reconstructs one process-local `AgentDefinition` and calls `HarnessBuilder`. Plugin middleware may instead use the narrow Harness-owned configuration document and Build Context, so the Host need not expose or implement plugin factory concepts.
+Embedded applications and hosted execution workers use the same code-first Harness API. The Harness does not expose a separate hosted Agent format. A hosted service owns durable Agent definition schemas, Presets, immutable revisions, dependency locks, and reconstruction adapters; the worker reconstructs one process-local `AgentDefinition` and calls `HarnessBuilder`. The worker supplies trusted concrete plugins or lazy plugin sources for each definition.
 
 The Host also owns durable acceptance, durable execution attempts, leases, checkpoint selection, deferred delivery, recovery, and terminal commit. The Harness returns only process-local observations and state candidates. a13n Service's concrete use of these generic surfaces is owned by [Runs](../a13n-service/05-runs.md). In Service, durable work is a run and one replaceable worker lease of it is an attempt; these are Host resources, not Harness types.
 
@@ -12,7 +12,7 @@ The Host also owns durable acceptance, durable execution attempts, leases, check
 | ---------------------------------------------------------- | -------------------------------------------------- | ----------------------------------------------------------------- |
 | Authoring schema, Presets, revision, locks                 | Owns                                               | No durable schema                                                 |
 | Trusted direct Python object reconstruction                | Owns                                               | Validates process-local composition                               |
-| Optional plugin configuration/loading                      | Persists or supplies deployment input              | Owns document, loading, and application                           |
+| Plugin configuration sources and selection                 | Accepts configuration and supplies sources         | Validates factory data and applies enabled sources during build   |
 | Agent Identity and provider policy                         | Issues/evaluates                                   | Carries through fresh bindings                                    |
 | Environment Providers, configuration, and current state    | Selects and owns durable lifecycle behavior        | Never discovers or persists them                                  |
 | Environment and model resolution                           | Supplies Environment sources, resolver, and policy | Opens, routes, snapshots, and closes Environment execution scopes |
@@ -36,7 +36,6 @@ flowchart LR
     Revision --> Verify[Verify Host dependency locks]
     Verify --> Adapters[Trusted direct-input reconstruction adapters]
     Adapters --> Definition[Process-local AgentDefinition]
-    PluginConfig[Optional Harness plugin document or environment] --> Builder[HarnessBuilder]
     Definition --> Builder
     Builder --> Executable[ExecutableAgent]
 ```
@@ -54,11 +53,11 @@ At execution time trusted installed adapters create:
 
 An async subagent operator is a trusted process-local interface object, not persisted Agent content or a Toolset contribution. The Capability fixes the model-visible subagent mode and Toolset when the definition is reconstructed. The operator receives explicit current-run correlation on each call and owns canonical child work without storing mutable current-run authority in the reusable Capability. Shell processes need no Host operator and remain inside the exact entered Run Environment.
 
-Configured plugin instances are created by `HarnessBuilder` from an explicit `HarnessBuildContext` or the ambient source. The deployment switch remains false by default, while a trusted create-and-run or create-and-stream Host path can pass `configured_plugins_enabled=True` when constructing that operation's executable. They need not be reconstructed by a Host adapter, and the choice cannot change after Agent construction.
+For each definition, Hosts pass concrete plugins or create lazy sources with a [selected factory catalog](05-plugin-system.md#package-factory-catalog). Loading and configuration acceptance remain Host decisions; the executable retains its built plugin graph.
 
 A declarative object JSON Schema remains in native `AgentSpec.output_schema` and is the build-time output source when no process-local `OutputSpec` is supplied. The worker never changes output type per run.
 
-The resulting value is an ordinary `AgentDefinition`. An operator may pass an explicit Harness Build Context from the Harness plugin document or opt deployment environment loading in. The builder imports only enabled `a13n_harness.plugins` keys, creates fresh instances for each root and nested definition, and merges them after direct plugins. Entry-point availability never grants trust, and configuration identifies a key rather than an import target. The Harness does not verify Host artifact digests or inspect Preset provenance.
+The resulting value is an ordinary `AgentDefinition`. Entry-point availability never grants trust, and factory selection identifies a key rather than an import target. The Harness does not verify Host artifact digests or inspect Preset provenance.
 
 ## Run Mapping
 
@@ -166,12 +165,12 @@ Compatibility is evaluated separately for:
 - Harness and Capability state codecs;
 - provider-specific launch/continuation data.
 
-A Host rejects an incompatible revision or adapter before building process-local direct objects. The Harness rejects an incompatible plugin document before importing selected targets and does not turn an unknown Host schema into a generic Python import or fallback configuration.
+A Host rejects an incompatible revision or adapter before building process-local direct objects. The Host checks plugin selections against its trust and compatibility policy before loading factories or composing an executable.
 
 ## Invariants
 
 01. Hosted and embedded callers use the same `AgentDefinition`, builder, bindings, stream, result, and state contracts.
-02. Durable Agent schemas and dependency locks belong to the Host; the optional plugin document schema belongs to the Harness even when the Host persists it.
+02. Durable Agent schemas, plugin configuration sources, and dependency locks belong to the Host.
 03. Python objects are reconstructed in-process and never stored in Host records.
 04. Fresh authority enters every logical run through typed bindings and narrowly owned run Capabilities; Environment authority never enters through `DynamicEnvironmentCapability`.
 05. Internal `ModelAttempt` values do not create additional durable Host attempt generations.
@@ -186,4 +185,4 @@ A Host rejects an incompatible revision or adapter before building process-local
 
 ### Host-owned Agent Reconstruction vs. Narrow Plugin Configuration
 
-Host-owned Agent schemas keep broad durable compatibility where it belongs and allow native Python composition in the worker. The Harness-owned plugin envelope removes repetitive middleware loading adapters without becoming an Agent compiler, Environment lifecycle format, or universal configuration language.
+Host-owned Agent schemas keep broad durable compatibility where it belongs and allow native Python composition in the worker. The factory catalog supplies an explicit boundary for selecting installed code and validating its configuration.
