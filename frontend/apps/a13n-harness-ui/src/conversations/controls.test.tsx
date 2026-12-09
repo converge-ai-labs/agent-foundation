@@ -8,6 +8,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -546,6 +547,7 @@ it("writes the full reviewed directory bundle when editing New Chat roots", asyn
     <RunEnvironments
       configuration={{
         ...configuration,
+        working_directory_mode: "project",
         local_roots: ["/old"],
         environment_bindings: [
           {
@@ -568,10 +570,16 @@ it("writes the full reviewed directory bundle when editing New Chat roots", asyn
       description: "2 environments - 2 directories",
     }),
   );
+  expect(
+    screen.getByRole("button", { name: "Follow Project", pressed: true }),
+  ).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Edit directory 1" }));
   const path = screen.getByRole("textbox", { name: "Server directory" });
   await user.clear(path);
   await user.type(path, "/selected{Enter}");
+  expect(
+    screen.getByRole("button", { name: "Custom", pressed: true }),
+  ).toBeTruthy();
   expect(onChange).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "Apply" }));
   expect(onChange).toHaveBeenCalledWith({
@@ -584,6 +592,49 @@ it("writes the full reviewed directory bundle when editing New Chat roots", asyn
       },
     ],
     default_environment: "build",
+  });
+});
+
+it("recovers a missing inherited source directly from the saved Composer", async () => {
+  const { SavedEnvironments } = await import("./thread-run-choices");
+  const initial = {
+    ...configuration,
+    agent_source: { kind: "agent", id: "agent-one" },
+    project_id: "missing-project",
+    working_directory_mode: "project",
+    working_directories_available: false,
+    local_roots: ["/stale"],
+  } satisfies Schema<"ThreadConfigurationView">;
+  const save = vi.fn().mockResolvedValue(undefined);
+  render(
+    <SavedEnvironments
+      configuration={initial}
+      active={false}
+      disabled={false}
+      save={save}
+      refresh={async () => initial}
+    />,
+    { wrapper: harness({ GET: vi.fn(async () => ({ data: [] })) }) },
+  );
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Environments" }));
+  expect(screen.getByText("Working directories unavailable")).toBeTruthy();
+  expect(screen.queryByTitle("/stale")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Add folder" }));
+  await user.type(
+    screen.getByRole("textbox", { name: "Server directory" }),
+    "/recovered{Enter}",
+  );
+  expect(
+    screen.getByRole("button", { name: "Custom", pressed: true }),
+  ).toBeTruthy();
+  expect(screen.queryByText("Working directories unavailable")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(save).toHaveBeenCalledExactlyOnceWith(1, {
+    working_directory_mode: "custom",
+    local_roots: ["/recovered"],
+    environment_bindings: [],
+    default_environment: null,
   });
 });
 
@@ -628,14 +679,36 @@ it("keeps the reviewed directory bundle after a Composer configuration conflict"
   );
   await user.click(screen.getByRole("button", { name: "Environments" }));
   expect(screen.getByText("Applies to next run")).toBeTruthy();
-  await user.click(
-    screen.getByRole("combobox", { name: "Working directory source" }),
-  );
-  await user.click(screen.getByRole("option", { name: "Custom" }));
+  const source = screen.getByRole("group", {
+    name: "Working directory source",
+  });
+  expect(
+    within(source)
+      .getAllByRole("button")
+      .map((button) => button.textContent),
+  ).toEqual(["Follow Coordinator", "Follow Project", "Custom"]);
+  expect(
+    within(source).getByRole("button", {
+      name: "Follow Coordinator",
+      pressed: true,
+    }),
+  ).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Add folder" })).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "Add remote environment" }),
+  ).toBeTruthy();
+  expect(screen.getByRole("combobox", { name: "Default folder" })).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Edit directory 1" }));
+  const path = screen.getByRole("textbox", { name: "Server directory" });
+  await user.clear(path);
+  await user.type(path, "/edited{Enter}");
+  expect(
+    within(source).getByRole("button", { name: "Custom", pressed: true }),
+  ).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Save" }));
   const patch = {
     working_directory_mode: "custom",
-    local_roots: ["/original", "/default"],
+    local_roots: ["/edited", "/default"],
     environment_bindings: [],
     default_environment: "workspace-2",
   };
@@ -737,9 +810,8 @@ it.each(["composer", "details"])(
       await screen.findByRole("button", { name: "Keep my edits" }),
     );
     expect(
-      screen.getByRole("combobox", { name: "Working directory source" })
-        .textContent,
-    ).toContain("Custom");
+      screen.getByRole("button", { name: "Custom", pressed: true }),
+    ).toBeTruthy();
     expect(screen.getByTitle("/edited")).toBeTruthy();
     expect(screen.getByTitle("/second")).toBeTruthy();
     expect(save).toHaveBeenCalledOnce();

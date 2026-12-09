@@ -2511,10 +2511,7 @@ it.each([false, true])(
     await user.click(screen.getByRole("button", { name: "Environments" }));
     await screen.findByText("Applies when this chat is created.");
     await user.click(
-      screen.getByRole("combobox", { name: "Working directory source" }),
-    );
-    await user.click(
-      screen.getByRole("option", {
+      screen.getByRole("button", {
         name: worker ? "Follow Coordinator" : "Follow Project",
       }),
     );
@@ -2587,6 +2584,9 @@ it.each([false, true])(
       await user.click(screen.getByRole("button", { name: "Environments" }));
     };
     await openEnvironments();
+    expect(
+      screen.queryByRole("group", { name: "Working directory source" }),
+    ).toBeNull();
     expect(screen.getByRole("button", { name: "Add folder" })).toBeTruthy();
     if (changeProfile) {
       await user.click(screen.getByRole("combobox", { name: "Local mode" }));
@@ -2601,9 +2601,8 @@ it.each([false, true])(
     await waitFor(() => expect(send.disabled).toBe(false));
     await openEnvironments();
     expect(
-      screen.getByRole("combobox", { name: "Working directory source" })
-        .textContent,
-    ).toBe("Follow Project");
+      screen.getByRole("button", { name: "Follow Project", pressed: true }),
+    ).toBeTruthy();
     expect(screen.getByText("/project-root")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     await user.click(send);

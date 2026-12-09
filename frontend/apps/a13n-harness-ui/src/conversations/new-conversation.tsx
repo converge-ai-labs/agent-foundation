@@ -1000,6 +1000,15 @@ function NewConversation({
                 value={defaults}
                 inherited={creationEnvironment}
                 follow={followDirectories}
+                directoriesAvailable={
+                  ownerId
+                    ? !!ownerConfiguration &&
+                      ownerConfiguration.working_directories_available !== false
+                    : !followDirectories ||
+                      !!creationProject ||
+                      !projects.isSuccess
+                }
+                localAcp={!!acpAgent}
                 disabled={choicesDisabled}
                 onChange={replaceEnvironment}
               />

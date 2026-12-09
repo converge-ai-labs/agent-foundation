@@ -1,8 +1,7 @@
+import { SegmentedControl } from "a13n-ui";
 import { useTranslation } from "../i18n";
 import { useProjects, useSelectors } from "../transport/context";
 import type { Schema } from "../transport/client";
-import { SettingsChoice } from "../shell/settings";
-import layout from "../shell/workbench.module.css";
 import {
   EnvironmentsEditor,
   invalidEnvironments,
@@ -23,6 +22,51 @@ export function useDirectoryModeLabels() {
   };
 }
 
+export type FollowDirectorySource = "project" | "coordinator";
+type DirectorySource = FollowDirectorySource | "custom";
+
+export function DirectorySourceControl({
+  value,
+  sources,
+  onChange,
+}: {
+  value: DirectorySource;
+  sources: readonly FollowDirectorySource[];
+  onChange: (source: DirectorySource) => void;
+}) {
+  const { t } = useTranslation();
+  const labels = useDirectoryModeLabels();
+  if (!sources.length) return null;
+  const label = t("Working directory source");
+  return (
+    <div className="grid min-w-0 justify-items-start gap-1.5 pb-3">
+      <span aria-hidden="true" className="text-sm font-medium">
+        {label}
+      </span>
+      <SegmentedControl
+        label={label}
+        value={value}
+        onValueChange={(next) => {
+          if (next === "custom" || next === "project" || next === "coordinator")
+            onChange(next);
+        }}
+        options={[...sources, "custom" as const].map((source) => ({
+          value: source,
+          label: labels[source],
+        }))}
+        className="max-w-full flex-wrap max-sm:[&>[data-slot=toggle]]:px-1.5"
+      />
+      {value === "custom" && (
+        <p className="text-xs text-muted-foreground">
+          {t(
+            "Custom directories stay fixed. Choose Follow to inherit updates.",
+          )}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function withoutDirectories(patch: Patch) {
   const next = { ...patch };
   delete next.local_roots;
@@ -31,20 +75,23 @@ export function withoutDirectories(patch: Patch) {
   return next;
 }
 
-export function customDirectories(
-  value:
-    | Pick<
-        Patch,
-        "local_roots" | "environment_bindings" | "default_environment"
-      >
-    | undefined,
-): Patch {
+export function directoryBundle(
+  value?: Pick<
+    Patch,
+    "local_roots" | "environment_bindings" | "default_environment"
+  >,
+) {
   return {
-    working_directory_mode: "custom",
     local_roots: value?.local_roots ?? [],
     environment_bindings: value?.environment_bindings ?? [],
     default_environment: value?.default_environment ?? null,
   };
+}
+
+function customDirectories(
+  value?: Parameters<typeof directoryBundle>[0],
+): Patch {
+  return { working_directory_mode: "custom", ...directoryBundle(value) };
 }
 
 export function rebaseDirectoryEdits(
@@ -82,7 +129,6 @@ export function useEnvironmentFields({
   onChange: (patch: Patch) => void;
 }) {
   const { t } = useTranslation();
-  const modes = useDirectoryModeLabels();
   const { data: selectors } = useSelectors();
   const { data: projects } = useProjects();
   const projectId =
@@ -131,12 +177,12 @@ export function useEnvironmentFields({
           ownerConfiguration.working_directories_available === false);
   const environments = {
     ...configuration,
-    ...directories,
+    ...directoryBundle(unavailable ? undefined : directories),
     ...patch,
     environment_profile_id:
       patch.environment_profile_id ?? configuration.environment_profile_id,
   };
-  const chooseMode = (nextMode: string) => {
+  const chooseMode = (nextMode: DirectorySource) => {
     const next = withoutDirectories(patch);
     if (nextMode === "custom") {
       if (mode === "custom") return;
@@ -146,12 +192,10 @@ export function useEnvironmentFields({
       });
       return;
     }
-    if (nextMode === "project" || nextMode === "coordinator") {
-      if (nextMode === currentMode && projectId === latest.project_id)
-        delete next.working_directory_mode;
-      else next.working_directory_mode = nextMode;
-      onChange(next);
-    }
+    if (nextMode === currentMode && projectId === latest.project_id)
+      delete next.working_directory_mode;
+    else next.working_directory_mode = nextMode;
+    onChange(next);
   };
   return {
     projectId,
@@ -161,47 +205,42 @@ export function useEnvironmentFields({
       (acp && incompatibleAcpEnvironment(environments)),
     fields: (
       <>
-        <SettingsChoice
-          label={t("Working directory source")}
+        <DirectorySourceControl
           value={mode}
-          onValueChange={chooseMode}
-          options={[
-            ...(projectId ? [{ value: "project", label: modes.project }] : []),
-            ...(coordinatorThreadId
-              ? [{ value: "coordinator", label: modes.coordinator }]
-              : []),
-            { value: "custom", label: modes.custom },
+          onChange={chooseMode}
+          sources={[
+            ...(coordinatorThreadId ? ["coordinator" as const] : []),
+            ...(projectId ? ["project" as const] : []),
           ]}
         />
-        <div className={layout.fieldGroup}>
-          <EnvironmentsEditor
-            value={environments}
-            localAcp={acp}
-            readOnlyDirectories={mode !== "custom"}
-            directoriesUnavailable={unavailable}
-            profiles={selectors?.environments}
-            inheritedProfile={configuration.environment_profile_id}
-            inheritLabel={t("Keep chat local mode")}
-            onChange={(value) => {
-              const next = { ...patch, ...value };
-              if (
-                next.environment_profile_id ===
+        <EnvironmentsEditor
+          value={environments}
+          localAcp={acp}
+          directoriesUnavailable={unavailable}
+          profiles={selectors?.environments}
+          inheritedProfile={configuration.environment_profile_id}
+          inheritLabel={t("Keep chat local mode")}
+          onChange={(value) => {
+            const editsDirectories =
+              "local_roots" in value ||
+              "environment_bindings" in value ||
+              "default_environment" in value;
+            const next = {
+              ...patch,
+              ...(mode !== "custom" && editsDirectories
+                ? customDirectories(unavailable ? undefined : environments)
+                : {}),
+              ...value,
+            };
+            if (
+              next.environment_profile_id === undefined ||
+              next.environment_profile_id ===
                 configuration.environment_profile_id
-              )
-                delete next.environment_profile_id;
-              onChange(next);
-            }}
-          />
-          {acp &&
-            mode !== "custom" &&
-            !!environments.environment_bindings?.length && (
-              <p className={layout.hint}>
-                {t(
-                  "ACP agents cannot use remote working directories. Choose Custom to edit them.",
-                )}
-              </p>
-            )}
-        </div>
+            )
+              delete next.environment_profile_id;
+            onChange(next);
+          }}
+        />
       </>
     ),
   };

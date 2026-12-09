@@ -2733,7 +2733,7 @@
   "Follow Coordinator": "Follow Coordinator",
   "Working directory source": "Working directory source",
   "Working directories unavailable": "Working directories unavailable",
-  "ACP agents cannot use remote working directories. Choose Custom to edit them.": "ACP agents cannot use remote working directories. Choose Custom to edit them.",
+  "Custom directories stay fixed. Choose Follow to inherit updates.": "Custom directories stay fixed. Choose Follow to inherit updates.",
   "Manage connections": "Manage connections",
   "Keep my edits": "Keep my edits",
   "Change settings for the next run": "Change settings for the next run",

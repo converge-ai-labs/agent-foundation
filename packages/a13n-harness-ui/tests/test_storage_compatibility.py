@@ -58,6 +58,9 @@ def older_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path
         with engine.begin() as connection:
             connection.execute(text("ALTER TABLE thread_configuration ADD COLUMN default_model_id VARCHAR(128)"))
             connection.execute(
+                text("ALTER TABLE thread_configuration ADD COLUMN model_controls_json TEXT NOT NULL DEFAULT '{}'")
+            )
+            connection.execute(
                 text("ALTER TABLE thread_configuration ADD COLUMN local_roots_json JSON NOT NULL DEFAULT '[]'")
             )
             connection.execute(
@@ -333,6 +336,7 @@ async def test_memory_migration_preserves_existing_threads_and_enforces_scope_id
             }
             assert dict(connection.execute(text("SELECT * FROM thread_configuration")).mappings().one()) == {
                 **before_config,
+                "model_controls_json": "{}",
                 "working_directory_mode": "legacy",
             }
         async with open_harness_ui_app(settings, configuration_path=configuration) as app:

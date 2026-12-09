@@ -2747,7 +2747,7 @@
   "Follow Coordinator": "कोऑर्डिनेटर के अनुसार",
   "Working directory source": "कार्यशील डायरेक्टरी का स्रोत",
   "Working directories unavailable": "कार्यशील डायरेक्टरियाँ उपलब्ध नहीं हैं",
-  "ACP agents cannot use remote working directories. Choose Custom to edit them.": "ACP Agent दूरस्थ कार्यशील डायरेक्टरियों का उपयोग नहीं कर सकते। उन्हें बदलने के लिए कस्टम चुनें।",
+  "Custom directories stay fixed. Choose Follow to inherit updates.": "कस्टम डायरेक्टरियाँ नहीं बदलतीं। स्रोत के बदलाव अपनाने के लिए फ़ॉलो चुनें।",
   "Manage connections": "कनेक्शन प्रबंधित करें",
   "Keep my edits": "मेरे बदलाव रखें",
   "Change settings for the next run": "अगले Run के लिए सेटिंग्स बदलें",

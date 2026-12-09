@@ -19,6 +19,7 @@ import {
 } from "../configuration/environments";
 import {
   environmentSummary,
+  incompatibleAcpEnvironment,
   type EnvironmentSelection,
 } from "../configuration/environment-selection";
 import styles from "./new-conversation.module.css";
@@ -35,13 +36,14 @@ import { SpeedIndicator } from "./speed-indicator";
 import { selectedSpeedState, speedLabel } from "./speed-label";
 import { useTaskOptionsDialog } from "./task-options";
 import {
+  directoryBundle,
+  DirectorySourceControl,
+  type FollowDirectorySource,
   rebaseDirectoryEdits,
-  useDirectoryModeLabels,
   useEnvironmentFields,
 } from "./environment-fields";
 import { configurationErrorKind } from "./configuration-conflict";
 import { ErrorNotice } from "../shell/ui";
-import { SettingsChoice } from "../shell/settings";
 import { EnvironmentsSummary } from "../configuration/environments";
 
 export type CreationEnvironment = Pick<
@@ -52,13 +54,13 @@ export type CreationEnvironment = Pick<
   | "environment_profile_id"
 >;
 
-type DirectorySource = "project" | "coordinator";
-
 export function RunEnvironments({
   catalog,
   configuration,
   inherited,
   follow,
+  directoriesAvailable = true,
+  localAcp = false,
   value,
   onChange,
   disabled,
@@ -67,13 +69,14 @@ export function RunEnvironments({
   configuration?:
     Schema<"ThreadConfigurationView"> | Schema<"ResolvedThreadConfiguration">;
   inherited?: EnvironmentSelection;
-  follow?: DirectorySource;
+  follow?: FollowDirectorySource;
+  directoriesAvailable?: boolean;
+  localAcp?: boolean;
   value?: CreationEnvironment;
   onChange: (value: CreationEnvironment) => void;
   disabled: boolean;
 }) {
   const { t } = useTranslation();
-  const labels = useDirectoryModeLabels();
   const source =
     follow ??
     (configuration?.working_directory_mode === "project" ||
@@ -84,7 +87,6 @@ export function RunEnvironments({
   const followed = inherited ?? configuration;
   const [editing, setEditing] = useState<{
     custom: EnvironmentSelection | undefined;
-    saveCustom: boolean;
     profile: string | undefined;
   }>();
   useTaskOptionsDialog(editing !== undefined);
@@ -101,8 +103,9 @@ export function RunEnvironments({
         ? (effective?.default_environment ?? null)
         : value.default_environment,
   };
+  const unavailable = !!source && !directoriesAvailable && !editing?.custom;
   const selected = {
-    ...(editing?.custom ?? followed),
+    ...(editing?.custom ?? directoryBundle(unavailable ? undefined : followed)),
     environment_profile_id: editing?.profile,
   };
   const inheritedProfile =
@@ -110,7 +113,14 @@ export function RunEnvironments({
     (value?.environment_profile_id == null
       ? configuration?.environment_profile_id
       : undefined);
-  const invalid = editing ? invalidEnvironments(selected) : false;
+  const invalid =
+    unavailable ||
+    invalidEnvironments(selected) ||
+    (localAcp &&
+      incompatibleAcpEnvironment({
+        ...selected,
+        environment_profile_id: editing?.profile ?? inheritedProfile,
+      }));
   const closeEditor = () => setEditing(undefined);
   return (
     <>
@@ -124,8 +134,7 @@ export function RunEnvironments({
         className={panelStyles.optionAction}
         onClick={() =>
           setEditing({
-            custom: !source || hasCustomDirectories ? directories : undefined,
-            saveCustom: hasCustomDirectories,
+            custom: hasCustomDirectories ? directories : undefined,
             profile: value?.environment_profile_id ?? undefined,
           })
         }
@@ -163,15 +172,7 @@ export function RunEnvironments({
               onClick={() => {
                 if (!editing || disabled || invalid) return;
                 onChange({
-                  ...(editing.custom && editing.saveCustom
-                    ? {
-                        local_roots: editing.custom.local_roots ?? [],
-                        environment_bindings:
-                          editing.custom.environment_bindings ?? [],
-                        default_environment:
-                          editing.custom.default_environment ?? null,
-                      }
-                    : {}),
+                  ...(editing.custom ? directoryBundle(editing.custom) : {}),
                   ...(editing.profile
                     ? { environment_profile_id: editing.profile }
                     : {}),
@@ -187,36 +188,29 @@ export function RunEnvironments({
         <fieldset className="min-w-0" disabled={disabled}>
           {editing && (
             <>
-              <SettingsChoice
-                label={t("Working directory source")}
+              <DirectorySourceControl
                 value={editing.custom ? "custom" : (source ?? "custom")}
-                options={[
-                  ...(source ? [{ value: source, label: labels[source] }] : []),
-                  { value: "custom", label: labels.custom },
-                ]}
-                onValueChange={(mode) => {
-                  if ((mode === "custom") === !!editing.custom) return;
+                sources={source ? [source] : []}
+                onChange={(mode) =>
                   setEditing({
                     ...editing,
-                    custom: mode === "custom" ? { ...followed } : undefined,
-                    saveCustom: mode === "custom",
-                  });
-                }}
+                    custom:
+                      mode === "custom" ? directoryBundle(selected) : undefined,
+                  })
+                }
               />
               <EnvironmentsEditor
                 value={selected}
                 profiles={catalog?.environments}
                 inheritedProfile={inheritedProfile}
-                readOnlyDirectories={!editing.custom}
+                localAcp={localAcp}
+                directoriesUnavailable={unavailable}
                 onChange={(patch) => {
                   const { environment_profile_id, ...directories } = patch;
                   setEditing({
-                    custom: editing.custom && {
-                      ...editing.custom,
-                      ...directories,
-                    },
-                    saveCustom:
-                      editing.saveCustom || Object.keys(directories).length > 0,
+                    custom: Object.keys(directories).length
+                      ? { ...directoryBundle(selected), ...directories }
+                      : editing.custom,
                     profile:
                       "environment_profile_id" in patch
                         ? (environment_profile_id ?? undefined)
@@ -384,7 +378,9 @@ function SavedEnvironmentEditor({
       }
     >
       {active && <p role="status">{t("Applies to next run")}</p>}
-      <fieldset disabled={saving}>{environment.fields}</fieldset>
+      <fieldset className="min-w-0" disabled={saving}>
+        {environment.fields}
+      </fieldset>
       {error != null && <ErrorNotice error={error} />}
       {(kind === "uncertain" || kind === "conflict") && !stale && (
         <Button

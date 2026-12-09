@@ -226,7 +226,9 @@ Structured resource editors share the same draft between **Settings** and **YAML
 
 ### Chat working directories
 
-Composer Environments and Chat Details → Configuration show the working directory source: **Follow Project**, **Follow Coordinator** for owned workers, or **Custom**. Following shows the effective directory bundle read-only; **Custom** starts from the displayed bundle and saves all three directory axes together. **Local mode** remains independent. The new-worker composer and ACP preview use the Coordinator's effective directories.
+Composer Environments, Chat Details → Configuration, and New Chat show the effective working directories in an editable form. A segmented control offers **Follow Project**, **Follow Coordinator** for owned workers, and **Custom**, limited to the sources available in the current flow. New workers start with the Coordinator's effective directories. The selector is omitted for projectless, unowned chats.
+
+Editing a followed directory stages **Custom** with the full displayed bundle: local roots, remote Environment bindings, and the default directory. A missing source shows an unavailable notice and starts the custom bundle empty. Selecting a Follow option drops the draft directory overrides and previews the inherited directories again. **Local mode** is independent; applying a New Chat environment draft without directory edits preserves inheritance unless the user explicitly selects **Custom**.
 
 Choosing a different Project in Chat Details stages Follow Project and previews its directory bundle before Save. The user can select Custom before saving. A cross-Project sidebar drop applies the destination Project and Follow Project in one versioned mutation, preserving the other chat selections. This affects the next Run for both Native and ACP chats. An incompatible destination shows the backend error and leaves the chat in place.
 

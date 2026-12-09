@@ -2710,7 +2710,7 @@
   "Follow Coordinator": "跟随协调者",
   "Working directory source": "工作目录来源",
   "Working directories unavailable": "工作目录不可用",
-  "ACP agents cannot use remote working directories. Choose Custom to edit them.": "ACP 智能体无法使用远程工作目录。选择「自定义」后可编辑。",
+  "Custom directories stay fixed. Choose Follow to inherit updates.": "自定义目录不会随来源更新。选择「跟随」可恢复继承。",
   "Manage connections": "管理连接",
   "Keep my edits": "保留我的修改",
   "Change settings for the next run": "更改下次运行的设置",
