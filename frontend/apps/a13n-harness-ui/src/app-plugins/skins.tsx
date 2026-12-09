@@ -20,10 +20,105 @@ export type AvailableAppSkin = {
   appName: string;
   version: string;
   theme: Schema<"AppThemeInventoryEntry">;
-  stylesheetUrl: string;
+  stylesheetUrl?: string;
   logoUrl?: string;
   faviconUrl?: string;
 };
+
+export const BUILTIN_SKINS: readonly AvailableAppSkin[] = [
+  {
+    ref: "core:dracula",
+    appId: "core",
+    appName: "Built-in",
+    version: "1",
+    theme: {
+      id: "dracula",
+      label: {
+        en: "Dracula",
+        "zh-CN": "德古拉 (Dracula)",
+        hi: "ड्रेकुला (Dracula)",
+      },
+      description: {
+        en: "Classic VS Code Dracula dark palette with purple and pink accents",
+        "zh-CN": "经典 VS Code 德古拉深色主题，搭配紫粉高亮与完整终端色板",
+        hi: "बैंगनी और गुलाबी एक्सेंट के साथ क्लासिक VS Code Dracula डार्क थीम",
+      },
+      appearance: "dark",
+      stylesheet_url: "",
+      preview: ["#282a36", "#21222c", "#bd93f9", "#ff79c6"],
+      title: null,
+      logo_url: null,
+      favicon_url: null,
+    },
+  },
+  {
+    ref: "core:tokyo-night",
+    appId: "core",
+    appName: "Built-in",
+    version: "1",
+    theme: {
+      id: "tokyo-night",
+      label: "Tokyo Night",
+      description: {
+        en: "Crisp midnight indigo palette with luminous blue syntax",
+        "zh-CN": "清透午夜靛蓝深色主题",
+        hi: "चमकदार नीले एक्सेंट के साथ मिडनाइट इंडिगो डार्क थीम",
+      },
+      appearance: "dark",
+      stylesheet_url: "",
+      preview: ["#1a1b26", "#16161e", "#7aa2f7", "#bb9af7"],
+      title: null,
+      logo_url: null,
+      favicon_url: null,
+    },
+  },
+  {
+    ref: "core:catppuccin-mocha",
+    appId: "core",
+    appName: "Built-in",
+    version: "1",
+    theme: {
+      id: "catppuccin-mocha",
+      label: "Catppuccin Mocha",
+      description: {
+        en: "Soothing warm pastel dark palette",
+        "zh-CN": "柔和低对比暖调粉彩深色主题",
+        hi: "सौम्य वार्म पेस्टल डार्क थीम",
+      },
+      appearance: "dark",
+      stylesheet_url: "",
+      preview: ["#1e1e2e", "#181825", "#cba6f7", "#a6e3a1"],
+      title: null,
+      logo_url: null,
+      favicon_url: null,
+    },
+  },
+  {
+    ref: "core:paper",
+    appId: "core",
+    appName: "Built-in",
+    version: "1",
+    theme: {
+      id: "paper",
+      label: {
+        en: "Warm Paper",
+        "zh-CN": "暖纸 (Warm Paper)",
+        hi: "वार्म पेपर (Warm Paper)",
+      },
+      description: {
+        en: "Archival warm light palette for daylight reading",
+        "zh-CN": "柔和暖纸浅色主题，适合日间长时阅读",
+        hi: "दिन की रोशनी में पढ़ने के लिए वार्म लाइट थीम",
+      },
+      appearance: "light",
+      stylesheet_url: "",
+      preview: ["#f7f4ec", "#efeae0", "#9a4c2a", "#3d6b4e"],
+      title: null,
+      logo_url: null,
+      favicon_url: null,
+    },
+  },
+];
 
 export type ActiveSkin = {
   ref: `${string}:${string}`;
@@ -57,7 +152,7 @@ export const useAppSkin = () => useContext(SkinContext);
 export function availableSkins(
   inventory?: Schema<"AppInventory">,
 ): AvailableAppSkin[] {
-  const list: AvailableAppSkin[] = [];
+  const list: AvailableAppSkin[] = [...BUILTIN_SKINS];
   for (const app of inventory?.apps ?? []) {
     if (!app.enabled || !app.themes?.length) continue;
     for (const theme of app.themes) {
@@ -200,7 +295,15 @@ export function AppSkinProvider({ children }: { children: ReactNode }) {
       );
     };
 
-    if (loadedHref.current === desired.stylesheetUrl) {
+    const stylesheetUrl = desired.stylesheetUrl;
+    if (!stylesheetUrl) {
+      clearSkinLinks();
+      loadedHref.current = null;
+      applySkin();
+      return;
+    }
+
+    if (loadedHref.current === stylesheetUrl) {
       applySkin();
       return;
     }
@@ -209,7 +312,7 @@ export function AppSkinProvider({ children }: { children: ReactNode }) {
     const link = document.createElement("link");
     link.rel = "stylesheet";
     link.dataset.a13nSkin = desired.ref;
-    link.href = desired.stylesheetUrl;
+    link.href = stylesheetUrl;
 
     const cleanup = () => {
       link.onload = null;
@@ -222,7 +325,7 @@ export function AppSkinProvider({ children }: { children: ReactNode }) {
         return;
       }
       clearSkinLinks(link);
-      loadedHref.current = desired.stylesheetUrl;
+      loadedHref.current = stylesheetUrl;
       applySkin();
     };
     link.onerror = () => {
@@ -237,7 +340,7 @@ export function AppSkinProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
       cleanup();
-      if (loadedHref.current !== desired.stylesheetUrl) link.remove();
+      if (loadedHref.current !== stylesheetUrl) link.remove();
     };
   }, [desired, report, store]);
 

@@ -14,6 +14,7 @@ import type { Schema, Transport } from "../transport/client";
 import { AppPluginsProvider, useAppRegistry } from "./registry";
 import {
   AppSkinProvider,
+  BUILTIN_SKINS,
   availableSkins,
   resolveSelectedSkin,
   useAppSkin,
@@ -120,7 +121,11 @@ afterEach(() => {
 
 it("resolves skin precedence across URL bypass, local choice, and server default", () => {
   const skins = availableSkins(makeInventory());
-  expect(skins).toHaveLength(2);
+  expect(skins).toHaveLength(BUILTIN_SKINS.length + 2);
+  expect(skins.some((skin) => skin.ref === "core:dracula")).toBe(true);
+  expect(
+    resolveSelectedSkin("default", "core:dracula", skins, "").skin?.ref,
+  ).toBe("core:dracula");
   expect(
     resolveSelectedSkin("default", "skins:mocha", skins, "").skin?.ref,
   ).toBe("skins:mocha");
@@ -235,6 +240,17 @@ it("loads pure-skin plugins without JS modules, swaps stylesheets atomically, an
   ).toBeNull();
   expect(document.documentElement.classList.contains("dark")).toBe(false);
   expect(favicon.getAttribute("href")).toBe(a13nLogoUrl);
+
+  // Switching to built-in Dracula activates synchronously without injecting a plugin <link>.
+  act(() => {
+    appearanceStore().setSkin("core:dracula");
+  });
+  await waitFor(() => {
+    expect(screen.getByTestId("active-skin").textContent).toBe("core:dracula");
+  });
+  expect(document.head.querySelector("link[data-a13n-skin]")).toBeNull();
+  expect(document.documentElement.dataset.skin).toBe("core:dracula");
+  expect(document.documentElement.classList.contains("dark")).toBe(true);
 
   unmount();
   expect(document.head.querySelector("link[data-a13n-skin]")).toBeNull();

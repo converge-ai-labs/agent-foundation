@@ -31,6 +31,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from a13n_harness_ui.app_cards import AppCard, AppCardAnchor
 from a13n_harness_ui.app_plugin_types import (
+    BUILTIN_THEME_REFS,
     AppModelProfile,
     AppPluginDiagnostic,
     AppSurface,
@@ -675,7 +676,7 @@ class AppWebRuntime:
             "theme": "core",
         }
         extra_diagnostics: list[AppPluginDiagnostic] = []
-        available_themes = {
+        available_themes = BUILTIN_THEME_REFS | {
             f"{app_id}:{theme.id}"
             for app_id, app in self.apps.items()
             if app.installation.options.enabled

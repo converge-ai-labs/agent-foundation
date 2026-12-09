@@ -1494,9 +1494,19 @@ def test_theme_only_plugin_inventory_assets_and_live_default_surface(tmp_path: P
         live_reset = client.put(
             "/api/configuration/sources/" + config.name,
             headers=_OWNER,
-            json={"content": base_config + "\napp_plugins:\n  surfaces:\n    theme: core\n"},
+            json={"content": base_config + "\napp_plugins:\n  surfaces:\n    theme: core:dracula\n"},
         )
         assert live_reset.status_code == 200, live_reset.text
+        after_dracula = client.get("/api/app-plugins/", headers=_OWNER).json()
+        assert after_dracula["surfaces"]["theme"] == "core:dracula"
+        assert not any(d["code"] == "theme_unavailable" for d in after_dracula["diagnostics"])
+
+        live_core = client.put(
+            "/api/configuration/sources/" + config.name,
+            headers=_OWNER,
+            json={"content": base_config + "\napp_plugins:\n  surfaces:\n    theme: core\n"},
+        )
+        assert live_core.status_code == 200, live_core.text
         after_reset = client.get("/api/app-plugins/", headers=_OWNER).json()
         assert after_reset["surfaces"]["theme"] == "core"
         assert not any(d["code"] == "theme_unavailable" for d in after_reset["diagnostics"])

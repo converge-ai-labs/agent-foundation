@@ -98,11 +98,16 @@ export function AppearanceSettings() {
     useAppearance();
   const { activeSkin, skins, defaultRef, bypassActive, clearBypass } =
     useAppSkin();
-  const multiApp = new Set(skins.map((skin) => skin.appId)).size > 1;
+  const pluginApps = new Set(
+    skins.filter((skin) => skin.appId !== "core").map((skin) => skin.appId),
+  );
+  const multiApp = pluginApps.size > 1;
   const defaultSkin = skins.find((skin) => skin.ref === defaultRef);
   const skinLabel = (skin: (typeof skins)[number]) => {
     const base = appText(skin.theme.label, language);
-    return multiApp ? `${base} (${skin.appName})` : base;
+    return skin.appId !== "core" && multiApp
+      ? `${base} (${skin.appName})`
+      : base;
   };
   const showSkinRow =
     skins.length > 0 || appearance.skin !== "default" || bypassActive;

@@ -11,6 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints,
 AppId = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*$", max_length=64)]
 AppSurface = Literal["home", "notification_presenter"]
 AppThemeAppearance = Literal["light", "dark", "both"]
+BUILTIN_THEME_IDS: tuple[str, ...] = ("dracula", "tokyo-night", "catppuccin-mocha", "paper")
+BUILTIN_THEME_REFS: frozenset[str] = frozenset(f"core:{theme_id}" for theme_id in BUILTIN_THEME_IDS)
 AppThemeRef = Annotated[
     str,
     StringConstraints(
