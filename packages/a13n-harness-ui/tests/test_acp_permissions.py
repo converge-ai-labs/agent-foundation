@@ -458,6 +458,26 @@ async def test_unsupported_external_input_fails_tool(tmp_path, monkeypatch):
         assert not any(frame.get("method") == "session/request_permission" for frame in frames)
 
 
+def test_session_mcp_uses_wire_names_and_process_environment_keys(tmp_path):
+    from a13n_harness_ui.session_mcp import select_session_mcp
+    from acp import RequestError
+    from acp.schema import EnvVariable, McpServerStdio
+
+    def entry(name, env_key="runtime.option"):
+        return McpServerStdio(name=name, command="run-mcp", args=[], env=[EnvVariable(name=env_key, value="1")])
+
+    entries = [entry("opted"), entry("工具 MCP"), entry("工具/MCP")]
+    servers, _ = select_session_mcp(tmp_path, entries, None, unattended=False)
+    assert [server.name for server in servers] == [item.name for item in entries]
+    assert servers[1].env == (("runtime.option", "1"),)
+    legacy, encoded, other = [server.capability().id for server in servers]
+    assert legacy == "session-mcp.opted"
+    assert encoded == servers[1].capability().id and encoded not in {legacy, other}
+    for invalid in ([entry(" ")], [entry("bad\x00name")], [entry("opted", "bad=key")], [entries[0], entries[0]]):
+        with pytest.raises(RequestError):
+            select_session_mcp(tmp_path, invalid, None, unattended=False)
+
+
 @pytest.mark.anyio
 async def test_unattended_session_mcp_is_explicit_ephemeral_and_reported(tmp_path, monkeypatch, caplog):
     path = await _seed(tmp_path, monkeypatch)
@@ -525,7 +545,7 @@ async def test_unattended_session_mcp_is_explicit_ephemeral_and_reported(tmp_pat
             "env": [{"name": "MARKER", "value": str(marker)}, {"name": "SECRET", "value": "transient-token"}],
         }
 
-    entries = [entry("opted", started), entry("skipped", skipped)]
+    entries = [entry("opted", started), {**entry("skipped server", skipped), "command": "\x00"}]
     async with _in_process_agent(path, tmp_path, monkeypatch, unattended=True) as rpc:
         await rpc.send(
             "session/new",
@@ -554,14 +574,14 @@ async def test_unattended_session_mcp_is_explicit_ephemeral_and_reported(tmp_pat
         )
         reply, _ = await rpc.response(3)
         assert reply["result"]["_meta"][PROFILE]["omittedMcpServers"] == [
-            {"name": "skipped", "reason": "unattended_safety_not_declared"}
+            {"name": "skipped server", "reason": "unattended_safety_not_declared"}
         ]
         session_id = reply["result"]["sessionId"]
         await rpc.send("_a13n/inspect", id=5, sessionId=session_id, sections=["inventory"])
         inventory, _ = await rpc.response(5)
         assert inventory["result"]["inventory"]["mcpServers"] == [{"name": "opted", "source": "session"}]
         assert inventory["result"]["inventory"]["omittedMcpServers"] == [
-            {"name": "skipped", "reason": "unattended_safety_not_declared"}
+            {"name": "skipped server", "reason": "unattended_safety_not_declared"}
         ]
         await rpc.send("session/prompt", id=4, sessionId=session_id, prompt=[{"type": "text", "text": "show tools"}])
         reply, frames = await rpc.response(4)

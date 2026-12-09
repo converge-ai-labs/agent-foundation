@@ -120,8 +120,9 @@ async def test_windows_stdio_pipe_transport(output):
                 peer_writer.write(frame)
                 assert await reader.readline() == frame
                 writer.write(frame)
+                writer.write(frame)
                 await writer.drain()
-                assert peer_reader.read(len(frame)) == frame
+                assert peer_reader.read(2 * len(frame)) == frame * 2
 
                 if output == "closed":
                     peer_reader.close()

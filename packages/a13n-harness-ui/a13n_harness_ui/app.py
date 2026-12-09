@@ -384,7 +384,7 @@ from a13n_harness_ui.storage import (
 from a13n_harness_ui.storage import (
     ThreadConfigurationPatch as StoredThreadConfigurationPatch,
 )
-from a13n_harness_ui.storage.contracts import AcpAgentSource, ResolvedThreadConfiguration, ThreadExecution
+from a13n_harness_ui.storage.contracts import ResolvedThreadConfiguration, ThreadExecution
 from a13n_harness_ui.storage.shares import ShareRepository
 from a13n_harness_ui.storage.usage import ThreadUsageView
 from a13n_harness_ui.storage.usage_analytics import UsageAnalyticsView, UsageQuery
@@ -1581,14 +1581,14 @@ class HarnessUiApp:
             return False
         project_id = _cwd_project_id(source, str(directory))
         try:
-            selection = resolve_thread_configuration(source, RootThreadDefaults(project_id=project_id))
+            selection = resolve_thread_configuration(
+                source, RootThreadDefaults(project_id=project_id, native_agent_only=True)
+            )
         except ThreadError as exc:
             if exc.code != "thread_agent_missing":
                 raise
             return False
-        agent = selection.agent_source
-        # An outbound ACP Agent supplies its own model. Native Agents may be saved without one.
-        return isinstance(agent, AcpAgentSource) or source.agents[agent.id].model is not None
+        return source.agents[selection.agent_source.id].model is not None
 
     async def ensure_cwd_project(self, directory: Path) -> str:
         """Select or create an ordinary Project without retargeting saved Threads.

@@ -10,7 +10,7 @@ from datetime import datetime
 from importlib.metadata import version
 from math import isfinite
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 from uuid import uuid4
 
 from a13n_harness.context import AgentContext
@@ -33,6 +33,8 @@ from acp.schema import (
     Cost,
     Implementation,
     InitializeResponse,
+    ListSessionsResponse,
+    LoadSessionResponse,
     NewSessionResponse,
     PermissionOption,
     PlanEntry,
@@ -42,7 +44,9 @@ from acp.schema import (
     SessionCapabilities,
     SessionConfigOptionSelect,
     SessionConfigSelectOption,
+    SessionInfo,
     SessionInfoUpdate,
+    SessionListCapabilities,
     SessionResumeCapabilities,
     SessionUpdateCompactionUpdate,
     SessionUpdateSubagentUpdate,
@@ -54,7 +58,9 @@ from acp.schema import (
     TerminalAuthMethod,
     TextContentBlock,
     ToolCallProgress,
+    ToolCallStart,
     UsageUpdate,
+    UserMessageChunk,
 )
 from pydantic import ValidationError
 from pydantic_ai import DeferredToolRequests, DeferredToolResults, RunContext, ToolFailed
@@ -80,12 +86,15 @@ from a13n_harness_ui.root_inputs import StrictRootInputs
 from a13n_harness_ui.session_mcp import PROFILE, PROFILE_VERSION, SessionMcpServer, select_session_mcp
 from a13n_harness_ui.surfaces import (
     ContextUsageView,
-    NewThreadDefaults,
+    RootActivityState,
     RootOperationStatus,
     RootOperationView,
     RootRunReceipt,
     RunModelOverrides,
+    ThreadSummary,
+    TranscriptEntry,
 )
+from a13n_harness_ui.thread_service import RootThreadDefaults
 
 
 def _profile(kwargs: dict[str, Any]) -> dict[str, Any] | None:
@@ -149,7 +158,7 @@ class _Turn:
     cancel_requested: bool = False
     stopping: asyncio.Task[None] | None = None
     notifications: asyncio.Queue[_TurnNotice] = field(default_factory=asyncio.Queue)
-    plan: dict[str, PlanEntry] = field(default_factory=dict)
+    child_plans: dict[str, dict[str, PlanEntry]] = field(default_factory=dict)
     usage: AcpTurnUsage = field(default_factory=AcpTurnUsage)
     reported_usage: tuple[int, int, str | None] | None = None
     peer_context: ContextUsageView | None = None
@@ -171,6 +180,8 @@ class _Turn:
                 answer.set_result(ToolDenied())
 
 
+_MISSING_THREAD_CODES = {"thread_missing", "thread_not_found"}
+
 _FEATURES = (
     "inspect",
     "events",
@@ -183,17 +194,18 @@ _FEATURES = (
 )
 
 
-def _client_supports_terminal_auth(capabilities: ClientCapabilities | dict[str, Any] | None) -> bool:
-    if isinstance(capabilities, ClientCapabilities):
-        return (capabilities.auth is not None and capabilities.auth.terminal is True) or (
-            (capabilities.field_meta or {}).get("terminal-auth") is True
-        )
-    if isinstance(capabilities, dict):
-        auth, meta = capabilities.get("auth"), capabilities.get("_meta")
-        return (isinstance(auth, dict) and auth.get("terminal") is True) or (
-            isinstance(meta, dict) and meta.get("terminal-auth") is True
-        )
-    return False
+def _session_root(thread: ThreadSummary) -> Path | None:
+    if (
+        thread.role == "ordinary"
+        and thread.coordinator_thread_id is None
+        and thread.parent_thread_id is None
+        and not thread.archived
+        and thread.memory_scope is None
+        and thread.configuration.agent_source.kind == "agent"
+        and (roots := thread.configuration.local_roots)
+    ):
+        return Path(roots[0]).resolve()
+    return None
 
 
 class AcpAgent:
@@ -213,6 +225,7 @@ class AcpAgent:
         self.resuming: set[str] = set()
         self.sessions: dict[str, tuple[SessionMcpServer, ...]] = {}
         self.turns: dict[str, _Turn] = {}
+        self.session_plans: dict[str, dict[str, PlanEntry]] = {}
         self.model_overrides: dict[str, RunModelOverrides] = {}
         self.omitted_servers: dict[str, list[dict[str, Any]]] = {}
         self.tool_exclusions: dict[str, dict[str, str]] = {}
@@ -256,7 +269,8 @@ class AcpAgent:
         self.profile_events = profile.get("events") is True
         self.profile_breakdown = profile.get("contextBreakdown") is True
         self.slash_commands = profile.get("slashCommands", not self.unattended) is True
-        self.terminal_auth_advertised = not self.unattended and _client_supports_terminal_auth(capabilities)
+        auth = capabilities.auth
+        self.terminal_auth_advertised = not self.unattended and auth is not None and auth.terminal is True
         return InitializeResponse(
             auth_methods=[
                 TerminalAuthMethod(
@@ -271,7 +285,10 @@ class AcpAgent:
             protocol_version=1,
             agent_info=Implementation(name="a13n-harness-ui", title="Harness UI", version=version("a13n-harness-ui")),
             agent_capabilities=AgentCapabilities(
-                session_capabilities=SessionCapabilities(resume=SessionResumeCapabilities())
+                load_session=True,
+                session_capabilities=SessionCapabilities(
+                    resume=SessionResumeCapabilities(), list=SessionListCapabilities()
+                ),
             ),
         )
 
@@ -282,7 +299,7 @@ class AcpAgent:
     def _require_session(self, session_id: str) -> None:
         self._require_initialized()
         if session_id not in self.sessions:
-            raise RequestError.invalid_params({"message": "Start or resume this session on the connection first."})
+            raise RequestError.resource_not_found(session_id)
 
     async def new_session(
         self, cwd: str, mcp_servers: Sequence[object] | None = None, **kwargs: Any
@@ -296,7 +313,9 @@ class AcpAgent:
                 if not await self.app.cwd_session_model_configured(directory):
                     raise RequestError.auth_required({"message": "Run a13n-harness-ui acp --setup to connect a model."})
             project_id = await self.app.ensure_cwd_project(directory)
-            thread = await self.app.create_thread(defaults=NewThreadDefaults(project_id=project_id))
+            thread = await self.app.create_thread(
+                defaults=RootThreadDefaults(project_id=project_id, native_agent_only=True)
+            )
         except HarnessUiError as exc:
             raise _app_error(exc) from exc
         options = await self._options(thread.thread_id)
@@ -312,38 +331,51 @@ class AcpAgent:
     async def resume_session(
         self, session_id: str, cwd: str, mcp_servers: Sequence[object] | None = None, **kwargs: Any
     ) -> ResumeSessionResponse:
+        options, meta = await self._admit_existing_session(session_id, cwd, mcp_servers, kwargs)
+        return ResumeSessionResponse(field_meta=meta, config_options=[*options])
+
+    async def load_session(
+        self, session_id: str, cwd: str, mcp_servers: Sequence[object] | None = None, **kwargs: Any
+    ) -> LoadSessionResponse:
+        options, meta = await self._admit_existing_session(session_id, cwd, mcp_servers, kwargs, replay=True)
+        return LoadSessionResponse(field_meta=meta, config_options=[*options])
+
+    async def _admit_existing_session(
+        self,
+        session_id: str,
+        cwd: str,
+        mcp_servers: Sequence[object] | None,
+        metadata: dict[str, Any],
+        *,
+        replay: bool = False,
+    ) -> tuple[list[SessionConfigOptionSelect], dict[str, Any] | None]:
         self._require_initialized()
         directory = _cwd(cwd)
-        servers, meta = select_session_mcp(directory, mcp_servers, _profile(kwargs), unattended=self.unattended)
+        servers, meta = select_session_mcp(directory, mcp_servers, _profile(metadata), unattended=self.unattended)
         if session_id in self.turns or session_id in self.resuming:
-            raise RequestError.invalid_request({"message": "The session already has an open turn or resume request."})
+            raise RequestError.invalid_request({"message": "The session already has an open turn or reopen request."})
         self.resuming.add(session_id)
         try:
             detail = await self.app.get_thread(session_id)
             thread = detail.thread
-            if (
-                thread.role != "ordinary"
-                or thread.coordinator_thread_id is not None
-                or thread.parent_thread_id is not None
-                or thread.archived
-                or thread.memory_scope is not None
-                or thread.configuration.agent_source.kind != "agent"
-            ):
-                raise RequestError.invalid_params({"message": "Only active ordinary root Threads can be resumed."})
+            root = _session_root(thread)
+            if root is None:
+                raise RequestError.invalid_params(
+                    {"message": "Only unarchived ordinary native-Agent root Threads with a local root can be reopened."}
+                )
             if await self.app.active_root_operation(session_id) is not None:
                 raise RequestError.invalid_request({"message": "The Thread already has an active run."})
-            roots = thread.configuration.local_roots
-            if not roots or Path(roots[0]).resolve() != directory:
-                raise RequestError.invalid_params(
-                    {"message": "Use the first selected local root as cwd when resuming."}
-                )
+            if root != directory:
+                raise RequestError.invalid_params({"message": "Use the first selected local root as cwd."})
             if detail.deferred_requests:
                 raise RequestError.invalid_request(
-                    {"message": "Resolve the Thread's pending decisions before resuming."}
+                    {"message": "Resolve the Thread's pending decisions before reopening the session."}
                 )
             override = self.model_overrides.pop(session_id, None)
             try:
                 options = await self._options(session_id)
+                if replay:
+                    await self._replay_history(session_id, detail.continuation_id)
             except BaseException:
                 if override is not None:
                     self.model_overrides[session_id] = override
@@ -356,11 +388,99 @@ class AcpAgent:
             )
             self.omitted_servers[session_id] = meta[PROFILE]["omittedMcpServers"] if meta else []
             self.tool_exclusions.pop(session_id, None)
-            return ResumeSessionResponse(field_meta=meta, config_options=[*options])
+            return options, meta
         except HarnessUiError as exc:
+            if exc.code in _MISSING_THREAD_CODES:
+                raise RequestError.resource_not_found(session_id) from exc
             raise _app_error(exc) from exc
         finally:
             self.resuming.remove(session_id)
+
+    async def _replay_history(self, session_id: str, continuation_id: str | None) -> None:
+        # The App pages backward from the newest entries. Send only the primary entries in forward order.
+        pages: list[tuple[TranscriptEntry, ...]] = []
+        cursor = None
+        while True:
+            page = await self.app.get_thread_transcript(
+                thread_id=session_id, expected_continuation_id=continuation_id, cursor=cursor, limit=100
+            )
+            pages.append(page.entries)
+            cursor = page.next_cursor
+            if cursor is None:
+                break
+        calls: set[str] = set()
+        for entries in reversed(pages):
+            for entry in entries:
+                for part in entry.parts:
+                    if not part.metadata.display:
+                        continue
+                    update: UserMessageChunk | AgentMessageChunk | ToolCallStart | ToolCallProgress
+                    if part.text and part.kind in {"user", "assistant"}:
+                        chunk = UserMessageChunk if part.kind == "user" else AgentMessageChunk
+                        update = chunk(
+                            content=TextContentBlock(type="text", text=part.text), message_id=part.display_id
+                        )
+                    elif part.kind == "tool_call" and part.tool_call_id and part.tool_name:
+                        calls.add(part.tool_call_id)
+                        update = ToolCallStart(
+                            tool_call_id=part.tool_call_id, title=part.tool_name, name=part.tool_name
+                        )
+                    elif (
+                        part.tool_call_id
+                        and part.tool_call_id in calls
+                        and (part.kind == "retry" or (part.kind == "tool_result" and part.outcome is not None))
+                    ):
+                        update = ToolCallProgress(
+                            tool_call_id=part.tool_call_id,
+                            status="completed" if part.outcome == "success" else "failed",
+                        )
+                    else:
+                        continue
+                    await self.client.session_update(session_id, update)
+
+    async def list_sessions(
+        self, cwd: str | None = None, cursor: str | None = None, **kwargs: Any
+    ) -> ListSessionsResponse:
+        self._require_initialized()
+        directory = _cwd(cwd) if cwd is not None else None
+
+        def eligible_root(thread: ThreadSummary) -> Path | None:
+            if thread.root_activity.state == RootActivityState.inactive:
+                root = _session_root(thread)
+                if directory is None or root == directory:
+                    return root
+            return None
+
+        sessions: list[SessionInfo] = []
+        try:
+            while True:
+                page = await self.app.list_threads(independent_only=True, cursor=cursor)
+                for candidate in page.threads:
+                    if eligible_root(candidate) is None:
+                        continue
+                    try:
+                        detail = await self.app.get_thread(candidate.thread_id)
+                    except HarnessUiError as exc:
+                        if exc.code in _MISSING_THREAD_CODES:
+                            continue
+                        raise
+                    thread = detail.thread
+                    root = eligible_root(thread)
+                    if root is None or not root.is_dir() or detail.deferred_requests:
+                        continue
+                    sessions.append(
+                        SessionInfo(
+                            session_id=thread.thread_id,
+                            cwd=str(root),
+                            title=thread.title,
+                            updated_at=thread.updated_at.isoformat(),
+                        )
+                    )
+                cursor = page.next_cursor
+                if sessions or cursor is None:
+                    return ListSessionsResponse(sessions=sessions, next_cursor=cursor)
+        except HarnessUiError as exc:
+            raise _app_error(exc) from exc
 
     async def prompt(self, session_id: str, prompt: Sequence[object], **kwargs: Any) -> PromptResponse:
         self._require_session(session_id)
@@ -391,6 +511,13 @@ class AcpAgent:
         try:
             async with self.app.watch_thread(root_thread_id=session_id) as watch:
                 check_admission()
+                tasks = (await self.app.thread_work(thread_id=session_id, include=("tasks",))).tasks.page
+                plan = self.session_plans.get(session_id, {}).copy() if tasks is not None and tasks.omitted else {}
+                if tasks is not None:
+                    plan.update(
+                        (task.task_id, _plan_entry(task.task_id, task.subject, task.status)) for task in tasks.tasks
+                    )
+                self.session_plans[session_id] = plan
                 self.tool_exclusions.pop(session_id, None)
                 capabilities: tuple[AbstractCapability[AgentContext], ...] = (
                     _TurnCapability(
@@ -1309,10 +1436,13 @@ class AcpAgent:
             return
         if native.get("type") == "task_changed" and name == "a13n.harness.state":
             task = TaskChangedPayload.model_validate(native).task
-            turn.plan[task.id] = PlanEntry(
-                content=task.subject, priority="medium", status=task.status, field_meta={PROFILE: {"taskId": task.id}}
+            plan = (
+                self.session_plans.setdefault(session_id, {})
+                if session_id in self.sessions
+                else turn.child_plans.setdefault(session_id, {})
             )
-            await self.client.session_update(session_id, AgentPlanUpdate(entries=list(turn.plan.values())))
+            plan[task.id] = _plan_entry(task.id, task.subject, task.status)
+            await self.client.session_update(session_id, AgentPlanUpdate(entries=list(plan.values())))
         elif native.get("type") == "usage_report" and name == "a13n.harness.usage":
             if session_id in self.sessions:
                 await self._usage_report(session_id, turn, UsageReportPayload.model_validate(native))
@@ -1359,7 +1489,8 @@ class AcpAgent:
         usage: dict[str, Any] | None,
         report_view: dict[str, Any] | None,
     ) -> None:
-        amount = usage["combined"]["modelCostUsd"] if usage is not None else None
+        combined = usage["combined"] if usage is not None else None
+        amount = combined["modelCostUsd"] if combined is not None and not combined["costPartial"] else None
         meta = {"context": context_data(context, breakdown=self.profile_breakdown)}
         if usage is not None:
             meta["usage"] = usage
@@ -1456,6 +1587,10 @@ def _call_args(call: ToolCallPart) -> Any:
     with suppress(ValueError, TypeError, AssertionError):
         return call.args_as_dict()
     return call.args
+
+
+def _plan_entry(task_id: str, subject: str, status: Literal["pending", "in_progress", "completed"]) -> PlanEntry:
+    return PlanEntry(content=subject, priority="medium", status=status, field_meta={PROFILE: {"taskId": task_id}})
 
 
 def _cwd(value: str) -> Path:

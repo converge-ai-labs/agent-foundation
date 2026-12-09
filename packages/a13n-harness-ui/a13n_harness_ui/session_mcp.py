@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +32,12 @@ class SessionMcpServer:
     env: tuple[tuple[str, str], ...] = field(repr=False)
 
     def capability(self) -> MCPServer:
-        capability_id = f"session-mcp.{self.name}"
+        # A separate namespace prevents an encoded name from aliasing a legacy permission ID.
+        capability_id = (
+            f"session-mcp.{self.name}"
+            if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", self.name)
+            else f"session-mcp-encoded.{sha256(self.name.encode('utf-8', errors='surrogatepass')).hexdigest()}"
+        )
 
         async def prepare(ctx: RunContext[AgentContext]) -> ToolsetFactory:
             async def start() -> MCPToolset[AgentContext]:
@@ -83,19 +89,19 @@ def select_session_mcp(
         if not isinstance(entry, McpServerStdio):
             raise RequestError.invalid_params({"message": "Only stdio MCP servers are supported."})
         name = entry.name
-        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", name) or name in names:
-            raise RequestError.invalid_params({"message": "MCP server names must be unique identifiers."})
+        if not name.strip() or "\x00" in name or name in names:
+            raise RequestError.invalid_params({"message": "Use unique, nonblank MCP server names without NULs."})
         names.add(name)
+        if unattended and name not in opted:
+            omitted.append({"name": name, "reason": "unattended_safety_not_declared"})
+            continue
         if not entry.command.strip() or "\x00" in entry.command or any("\x00" in arg for arg in entry.args):
             raise RequestError.invalid_params({"message": "Use a nonblank MCP command and valid arguments."})
         env = tuple((pair.name, pair.value) for pair in entry.env)
         if len({key for key, _ in env}) != len(env) or any(
-            not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) or "\x00" in value for key, value in env
+            not key or "=" in key or "\x00" in key or "\x00" in value for key, value in env
         ):
             raise RequestError.invalid_params({"message": "Use unique, valid MCP environment entries."})
-        if unattended and name not in opted:
-            omitted.append({"name": name, "reason": "unattended_safety_not_declared"})
-            continue
         servers.append(SessionMcpServer(name, entry.command, tuple(entry.args), directory, env))
     if set(opted) - names:
         raise RequestError.invalid_params({"message": "Every opted-in MCP name must appear in this request."})
