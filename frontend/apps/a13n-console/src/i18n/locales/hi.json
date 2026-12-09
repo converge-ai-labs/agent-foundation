@@ -2596,7 +2596,6 @@
   "MCP discovery check": "MCP खोज जाँच",
   "Provider account check": "प्रदाता खाता जाँच",
   "Debug session": "डीबग Session",
-  "Manage Web Providers": "वेब प्रदाता प्रबंधित करें",
   "deleted": "मिटाया गया",
   "deleting": "मिटाया जा रहा है",
   "Unsupported Agent file version. Expected schema_version: 1.": "यह Agent फ़ाइल वर्शन समर्थित नहीं है। schema_version: 1 होना चाहिए।",

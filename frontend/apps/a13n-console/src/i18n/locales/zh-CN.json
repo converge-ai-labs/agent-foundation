@@ -2851,7 +2851,6 @@
   "MCP discovery check": "MCP 工具发现检查",
   "Provider account check": "供应商账号检查",
   "Debug session": "调试会话",
-  "Manage Web Providers": "管理网页供应商",
   "deleted": "已删除",
   "deleting": "删除中",
   "Unsupported Agent file version. Expected schema_version: 1.": "不支持此 Agent 文件版本，需要 schema_version: 1。",

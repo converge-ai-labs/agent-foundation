@@ -119,6 +119,7 @@ export function AgentToolsets({
       : undefined;
   const [candidateText, setCandidateText] = useState<string>();
   useEffect(() => {
+    setCandidateText(undefined);
     if (!configText) return;
     const timer = window.setTimeout(() => setCandidateText(configText), 350);
     return () => window.clearTimeout(timer);
@@ -128,6 +129,8 @@ export function AgentToolsets({
   const validation = useQuery({
     queryKey: ["agent-config-validation", workspace.id, agentId, currentText],
     enabled: currentText !== undefined,
+    staleTime: 0,
+    gcTime: 0,
     retry: false,
     queryFn: async ({ signal }) => {
       await client.workspace(workspace.id).POST("/api/v1/agents/validate", {
@@ -140,7 +143,10 @@ export function AgentToolsets({
       return null;
     },
   });
-  const validationError = currentText ? validation.error : null;
+  const validationError =
+    currentText !== undefined && !validation.isFetching
+      ? validation.error
+      : null;
   // A refusal names the field it concerns; any other failure is a request error.
   const refusal =
     validationError instanceof ApiError &&
@@ -305,7 +311,7 @@ export function AgentToolsets({
                   : undefined;
                 const open = openWebTools[tool.key] ?? false;
                 const operationError =
-                  webTarget?.tool === tool.key ? webError : undefined;
+                  isWeb && webTarget?.tool === tool.key ? webError : undefined;
                 const backendIndex = webTarget?.backend;
                 const backendError =
                   operationError &&
@@ -480,6 +486,9 @@ export function AgentToolsets({
                                 nativeAllowed={permission === "allow"}
                                 enabled={active}
                                 validation={backendError}
+                                hasOperationError={
+                                  !!operationError && !backendError
+                                }
                                 readOnly={readOnly}
                                 onChange={(config) =>
                                   updateTool(group.key, tool.key, {
@@ -535,7 +544,12 @@ export function AgentToolsets({
         </DisclosureSection>
       )}
       <ErrorNotice error={catalog.error} />
-      {validationError && !refusal && <ErrorNotice error={validationError} />}
+      {validationError && !refusal && (
+        <ErrorNotice
+          error={validationError}
+          retry={() => void validation.refetch()}
+        />
+      )}
       {refusal && !webError && (
         <p role="alert" className="text-sm text-destructive">
           {refusal.message}

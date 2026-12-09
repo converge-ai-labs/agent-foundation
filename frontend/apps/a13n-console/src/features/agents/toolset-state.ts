@@ -34,6 +34,28 @@ export function webProviderIssue(
   return undefined;
 }
 
+/** Match exact Service refusals to the catalog explanation shown in the editor. */
+export function webCatalogReason(
+  id: string,
+  provider: Pick<WebProvider, "type"> | undefined,
+  issue: ReturnType<typeof webProviderIssue>,
+  operation: WebOperation,
+): string | undefined {
+  if (!provider) return `web_provider ${id} not found`;
+  switch (issue) {
+    case "disabled":
+      return `web_provider ${id} is disabled`;
+    case "unsupported-operation":
+      return `${provider.type} does not support ${operation}`;
+    case "unsupported-restricted-scrape":
+      return `${provider.type} cannot restrict scrape domains`;
+    case "unknown-type":
+      return `Provider type web:${provider.type} is not available`;
+    default:
+      return undefined;
+  }
+}
+
 export function webValidationTarget(field: string) {
   const match =
     /^toolsets\.web\.tools\.(search|scrape|fetch|download)(?=\.|$)/.exec(field);

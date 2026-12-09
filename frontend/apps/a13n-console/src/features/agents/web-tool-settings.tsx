@@ -19,6 +19,7 @@ import { ProviderIcon } from "../../shared/identity";
 import { providersPath } from "../providers/navigation";
 import {
   webProviderIssue,
+  webCatalogReason,
   restrictedDomains,
   webBackends,
   withWebBackends,
@@ -44,6 +45,7 @@ export function WebToolSettings({
   nativeAllowed,
   enabled,
   validation,
+  hasOperationError,
 }: {
   operation: WebOperation;
   providers: WebProvider[];
@@ -57,6 +59,7 @@ export function WebToolSettings({
   nativeAllowed: boolean;
   enabled: boolean;
   validation?: { backend: number; message: string };
+  hasOperationError?: boolean;
 }) {
   const { t } = useTranslation();
   const { workspace, can } = useWorkspace();
@@ -145,7 +148,7 @@ export function WebToolSettings({
               <p
                 className={styles.webBackendHint}
                 role={
-                  useNative && !hostBackends.length && !validation
+                  useNative && !hostBackends.length && !hasOperationError
                     ? "alert"
                     : undefined
                 }
@@ -155,11 +158,6 @@ export function WebToolSettings({
                     ? "Domain restrictions require a Host backend."
                     : "This tool permission requires a Host backend.",
                 )}
-              </p>
-            )}
-            {useNative && validation?.backend === 0 && (
-              <p role="alert" className={styles.webBackendError}>
-                {validation.message}
               </p>
             )}
           </div>
@@ -253,19 +251,13 @@ export function WebToolSettings({
                       ? validation
                       : undefined;
                   const reportedReason = rowError?.message;
-                  const catalogReason =
-                    provider &&
-                    (issue === "disabled"
-                      ? `web_provider ${id} is disabled`
-                      : issue === "unsupported-operation"
-                        ? `${provider.type} does not support ${operation}`
-                        : issue === "unsupported-restricted-scrape"
-                          ? `${provider.type} cannot restrict scrape domains`
-                          : undefined);
                   const badge =
                     issue && issue !== "unknown-type" ? hint : undefined;
                   const matchesCatalog =
-                    !!reportedReason && reportedReason === catalogReason;
+                    !!hint &&
+                    !!reportedReason &&
+                    reportedReason ===
+                      webCatalogReason(id, provider, issue, operation);
                   const message = [
                     badge ? undefined : hint,
                     matchesCatalog ? undefined : reportedReason,
@@ -276,23 +268,24 @@ export function WebToolSettings({
                     id,
                     label: nameOf(id),
                     identity: provider ? (
-                      <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 max-[420px]:gap-x-0.5">
-                        <span className="inline-flex min-w-0 items-center gap-2 max-[420px]:gap-0.5 max-[420px]:text-sm">
-                          <ProviderIcon type={provider.type} />
-                          <span className="truncate">{provider.name}</span>
-                        </span>
-                        {badge && (
-                          <Badge
-                            variant="error"
-                            size="sm"
-                            className="h-auto min-h-5 max-w-full whitespace-normal wrap-anywhere sm:h-auto sm:min-h-4 max-[420px]:px-0.5 max-[420px]:text-[11px]"
-                            role={matchesCatalog ? "alert" : undefined}
-                          >
-                            {badge}
-                          </Badge>
-                        )}
+                      <span
+                        className={`inline-flex min-w-0 max-w-full items-center gap-2 ${styles.webProviderIdentity}`}
+                      >
+                        <ProviderIcon type={provider.type} />
+                        <span className="truncate">{provider.name}</span>
                       </span>
                     ) : undefined,
+                    status: badge && (
+                      <Badge
+                        key={matchesCatalog ? "refusal" : "catalog"}
+                        variant="error"
+                        size="sm"
+                        className={`h-auto min-h-5 max-w-full whitespace-normal wrap-anywhere sm:h-auto sm:min-h-4 ${styles.webProviderStatus}`}
+                        role={matchesCatalog ? "alert" : undefined}
+                      >
+                        {badge}
+                      </Badge>
+                    ),
                     detail: message && (
                       <p
                         role={rowError ? "alert" : undefined}

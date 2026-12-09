@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -69,6 +70,7 @@ function renderDraft(
   starting: NonNullable<AgentConfig["toolsets"]>,
   onRequireReviewer = vi.fn(),
   onReview = vi.fn(),
+  readOnly = false,
 ) {
   function Draft() {
     const [value, setValue] = useState(starting);
@@ -82,6 +84,7 @@ function renderDraft(
             toolsets: value,
           }}
           agentId="ap_test"
+          readOnly={readOnly}
           onRequireReviewer={onRequireReviewer}
           onReview={onReview}
         />
@@ -109,6 +112,7 @@ function renderDraft(
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.resetAllMocks();
 });
 
@@ -969,3 +973,146 @@ it.each(["request", "field"])(
     expect(screen.queryByRole("alert")).toBeNull();
   },
 );
+
+function webRefusal(field: string, reason: string) {
+  return new ApiError(
+    400,
+    "invalid_argument",
+    `${field}: ${reason}`,
+    { field, reason },
+    null,
+  );
+}
+
+it("shows an unavailable saved provider without editing controls or validation in read-only mode", async () => {
+  switchCatalog();
+  const { user } = renderDraft(
+    switchDraft("search"),
+    undefined,
+    undefined,
+    true,
+  );
+  await user.click((await screen.findByText("Web")).closest("button")!);
+  await user.click(screen.getByRole("button", { name: "Configure search" }));
+  const row = (await screen.findByText("Disabled", { exact: true })).closest(
+    "li",
+  )!;
+  expect(within(row).getByText(legacy)).toBeTruthy();
+  expect(within(row).queryByRole("button")).toBeNull();
+  expect(screen.queryByRole("combobox", { name: "Add backend" })).toBeNull();
+  expect(http.POST).not.toHaveBeenCalled();
+});
+
+it.each([
+  [
+    "absent",
+    "web_provider absent not found",
+    "Provider is not in the workspace catalog.",
+  ],
+  [
+    "unknown",
+    "Provider type web:unknown is not available",
+    "Provider type is not in the catalog.",
+  ],
+])(
+  "announces the catalog explanation only once for an unavailable %s row",
+  async (id, reason, description) => {
+    switchCatalog();
+    http.POST.mockRejectedValue(
+      webRefusal("toolsets.web.tools.search.config.backends.0", reason),
+    );
+    const start = switchDraft("search");
+    start.web.tools.search.config.backends = [id];
+    const { user } = renderDraft(start);
+    await user.click((await screen.findByText("Web")).closest("button")!);
+    await user.click(screen.getByRole("button", { name: "Configure search" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.closest("li")).toBeTruthy();
+    expect(alert.textContent).toBe(description);
+    expect(screen.queryByText(reason)).toBeNull();
+  },
+);
+
+it("does not announce a second error for a native-only route that requires a Host backend", async () => {
+  switchCatalog();
+  const start = switchDraft("search");
+  Object.assign(start.web.tools.search.config, {
+    backends: ["native"],
+    allow_domains: ["example.com"],
+  });
+  const reason = "search needs a Host backend";
+  http.POST.mockRejectedValue(
+    webRefusal("toolsets.web.tools.search.config.backends", reason),
+  );
+  const { user } = renderDraft(start);
+  await user.click((await screen.findByText("Web")).closest("button")!);
+  await user.click(screen.getByRole("button", { name: "Configure search" }));
+  expect(
+    screen.getByText("Domain restrictions require a Host backend."),
+  ).toBeTruthy();
+  await screen.findByText(reason);
+  expect(screen.getAllByRole("alert").map((node) => node.textContent)).toEqual([
+    reason,
+  ]);
+});
+
+it("keeps a search refusal out of an extension toolset with the same tool key", async () => {
+  switchCatalog();
+  const get = http.GET.getMockImplementation()!;
+  const extension = {
+    ...web,
+    key: "extension",
+    display_name: "Extension",
+    tools: [{ ...web.tools[0], resource_selector: null }],
+  };
+  http.GET.mockImplementation((path, options) =>
+    path.endsWith("/toolsets")
+      ? Promise.resolve({ data: { items: [web, extension] } })
+      : get(path, options),
+  );
+  const reason = "Search needs a backend";
+  http.POST.mockRejectedValue(
+    webRefusal("toolsets.web.tools.search.config.backends", reason),
+  );
+  const { user } = renderDraft(switchDraft("search"));
+  const group = (await screen.findByText("Extension")).closest("button")!;
+  await user.click(group);
+  await screen.findByRole("alert");
+  expect(within(group.closest("section")!).queryByRole("alert")).toBeNull();
+});
+
+it("debounces A → B → A from scratch and reloads a transient validation failure", async () => {
+  switchCatalog();
+  const reason = "check this route";
+  http.POST.mockRejectedValueOnce(
+    webRefusal("toolsets.web.tools.search.config.backends", reason),
+  )
+    .mockRejectedValueOnce(
+      new ApiError(503, "unavailable", "Temporarily unavailable", {}, null),
+    )
+    .mockResolvedValue({ response: { status: 204 } });
+  const start = switchDraft("search");
+  const { user } = renderDraft(start);
+  await user.click((await screen.findByText("Web")).closest("button")!);
+  await user.click(screen.getByRole("button", { name: "Configure search" }));
+  await screen.findByText(reason);
+  const max = screen.getByRole("spinbutton", { name: "Maximum results" });
+  const advance = (ms: number) =>
+    act(async () => vi.advanceTimersByTimeAsync(ms));
+  vi.useFakeTimers();
+  fireEvent.change(max, { target: { value: "8" } });
+  await advance(100);
+  fireEvent.change(max, { target: { value: "7" } });
+  expect(screen.queryByRole("alert")).toBeNull();
+  await advance(349);
+  expect(http.POST).toHaveBeenCalledOnce();
+  await advance(1);
+  expect(http.POST).toHaveBeenCalledTimes(2);
+  await advance(10);
+  const retry = screen.getByRole("button", { name: "Reload" });
+  fireEvent.click(retry);
+  await advance(10);
+  expect(http.POST).toHaveBeenCalledTimes(3);
+  expect(http.POST.mock.calls[2]![1].body.config.toolsets).toEqual(start);
+  expect(screen.queryByRole("alert")).toBeNull();
+});

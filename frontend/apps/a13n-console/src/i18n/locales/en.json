@@ -2596,7 +2596,6 @@
   "MCP discovery check": "MCP discovery check",
   "Provider account check": "Provider account check",
   "Debug session": "Debug session",
-  "Manage Web Providers": "Manage web providers",
   "deleted": "deleted",
   "deleting": "deleting",
   "Unsupported Agent file version. Expected schema_version: 1.": "Unsupported Agent file version. Expected schema_version: 1.",
