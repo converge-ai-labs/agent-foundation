@@ -84,6 +84,72 @@ async def test_sdk_session_setup_follows_new_and_resume_responses(tmp_path, monk
 
 
 @pytest.mark.anyio
+async def test_load_replays_visible_history_and_plan_keeps_saved_tasks(tmp_path, monkeypatch):
+    path = await _seed(tmp_path, monkeypatch)
+    calls = 0
+    task_id = None
+
+    async def stream(messages, info):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            create = {
+                index: DeltaToolCall(
+                    name="task_create",
+                    json_args=json.dumps({"subject": name, "description": "Track the task"}),
+                    tool_call_id="create-" + name,
+                )
+                for index, name in enumerate(("A", "B"))
+            }
+            create[2] = DeltaToolCall(name="task_create", json_args="{}", tool_call_id="invalid")
+            yield create
+        elif calls == 3:
+            yield {
+                0: DeltaToolCall(name="task_update", json_args=json.dumps({"task_id": task_id, "status": "completed"}))
+            }
+        else:
+            yield "done"
+
+    def model_factory(*args, **kwargs):
+        return FunctionModel(stream_function=stream)
+
+    cwd = str(tmp_path.resolve())
+    async with _in_process_agent(path, tmp_path, monkeypatch, model_factory=model_factory) as rpc:
+        await rpc.send("session/new", id=2, cwd=cwd, mcpServers=[])
+        session_id = (await rpc.response(2))[0]["result"]["sessionId"]
+        await rpc.send("session/prompt", id=3, sessionId=session_id, prompt=_text("create tasks"))
+        reply, frames = await rpc.response(3)
+        assert reply["result"]["stopReason"] == "end_turn"
+        first_plan = _updates(frames, "plan")[-1]["entries"]
+        task_id = next(item["_meta"][PROFILE]["taskId"] for item in first_plan if item["content"] == "A")
+
+    async with _in_process_agent(path, tmp_path, monkeypatch, model_factory=model_factory) as rpc:
+        await rpc.send("session/load", id=2, sessionId=session_id, cwd=cwd, mcpServers=[])
+        reply, frames = await rpc.response(2)
+        assert reply["result"]["configOptions"]
+        updates = [frame["params"]["update"] for frame in frames if frame["method"] == "session/update"]
+        assert all(frame["params"]["sessionId"] == session_id for frame in frames)
+        assert updates[0]["sessionUpdate"] == "user_message_chunk" and updates[0]["content"]["text"] == "create tasks"
+        assert updates[-1]["sessionUpdate"] == "agent_message_chunk" and updates[-1]["content"]["text"] == "done"
+        assert {u["toolCallId"] for u in updates if u["sessionUpdate"] == "tool_call"} == {
+            "create-A",
+            "create-B",
+            "invalid",
+        }
+        assert {u["toolCallId"]: u["status"] for u in updates if u["sessionUpdate"] == "tool_call_update"} == {
+            "create-A": "completed",
+            "create-B": "completed",
+            "invalid": "failed",
+        }
+        await _check_setup(rpc, session_id, commands=True)
+        await rpc.send("session/prompt", id=3, sessionId=session_id, prompt=_text("finish task A"))
+        reply, frames = await rpc.response(3)
+        assert reply["result"]["stopReason"] == "end_turn"
+        (plan,) = _updates(frames, "plan")
+        assert {item["content"]: item["status"] for item in plan["entries"]} == {"A": "completed", "B": "pending"}
+
+
+@pytest.mark.anyio
 async def test_all_slash_commands_are_ephemeral_and_inspection_can_read_during_model(tmp_path, monkeypatch):
     path = await _seed(tmp_path, monkeypatch)
     started, release = asyncio.Event(), asyncio.Event()
@@ -148,7 +214,7 @@ async def test_all_slash_commands_are_ephemeral_and_inspection_can_read_during_m
 
 
 @pytest.mark.anyio
-async def test_native_cost_is_known_partial_thread_subtotal_not_turn_cost(tmp_path, monkeypatch):
+async def test_partial_thread_cost_is_profile_only(tmp_path, monkeypatch):
     path = await _seed(tmp_path, monkeypatch)
     original = HarnessUiApp.thread_usage
 
@@ -167,7 +233,7 @@ async def test_native_cost_is_known_partial_thread_subtotal_not_turn_cost(tmp_pa
         result = reply["result"]
         usage = _updates(frames, "usage_update")[-1]
         assert usage["used"] > 0 and usage["size"] >= usage["used"]
-        assert usage["cost"] == {"amount": float("0.01234567890123456789"), "currency": "USD"}
+        assert "cost" not in usage
         detail = usage["_meta"][PROFILE]["usage"]["combined"]
         assert detail["modelCostUsd"] == "0.01234567890123456789" and detail["costPartial"] is True
         assert detail["unknownModelCosts"] == 1
@@ -223,7 +289,9 @@ async def test_compaction_completion_clears_context_measured_while_compacting():
         turn.run_id,
     )
     assert await agent._turn_context(session_id, turn) == context
-    await agent._publish_usage(session_id, turn, context, {"combined": {"modelCostUsd": None}}, None)
+    await agent._publish_usage(
+        session_id, turn, context, {"combined": {"modelCostUsd": None, "costPartial": False}}, None
+    )
     assert turn.reported_usage == (120, 1000, None)
 
     await compact("compaction_completed")
@@ -563,8 +631,7 @@ async def test_outbound_app_consumes_own_v2_usage_over_the_acp_loopback(tmp_path
         result = await host.wait_root_operation(receipt.receipt_id)
         assert result.status == "completed", result
         usage = await host.context_usage(thread.thread_id)
-        assert usage.peer_reported_session_cost is not None
-        assert usage.peer_reported_session_cost.model_dump() == {"amount": 0.125, "currency": "USD"}
+        assert usage.peer_reported_session_cost is None
         assert usage.peer_usage_coverage is not None
         assert usage.peer_usage_coverage.cost_partial is True
         assert usage.peer_usage_coverage.unknown_model_costs == 1

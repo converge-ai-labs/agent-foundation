@@ -88,6 +88,7 @@ class _WindowsStdout(asyncio.WriteTransport):
         self._loop = asyncio.get_running_loop()
         self._protocol = protocol
         self._closing = False
+        self._pending = 0
         self._writes: SimpleQueue[bytes | None] = SimpleQueue()
         # Inherited Windows stdio handles use blocking I/O. Own a separate
         # binary descriptor in the worker so shutdown never closes it from
@@ -107,14 +108,16 @@ class _WindowsStdout(asyncio.WriteTransport):
                 self._loop.call_soon_threadsafe(self._close, ConnectionResetError("ACP stdout write failed"))
 
     def _resume(self) -> None:
-        if not self._closing:
+        self._pending -= 1
+        if self._pending == 0 and not self._closing:
             self._protocol.resume_writing()
 
     def write(self, data: bytes | bytearray | memoryview) -> None:
         if self._closing:
             raise ConnectionResetError("ACP stdout is closed")
-        # The SDK writes one frame and drains before sending the next one.
-        self._protocol.pause_writing()
+        self._pending += 1
+        if self._pending == 1:
+            self._protocol.pause_writing()
         self._writes.put(bytes(data))
 
     def is_closing(self) -> bool:
@@ -219,7 +222,9 @@ class _SessionSetupObserver:
         if event.direction is StreamDirection.INCOMING:
             if frame.get("method") == "session/new":
                 self.pending[request_id] = None
-            elif frame.get("method") == "session/resume" and isinstance(params := frame.get("params"), dict):
+            elif frame.get("method") in {"session/resume", "session/load"} and isinstance(
+                params := frame.get("params"), dict
+            ):
                 if isinstance(session_id := params.get("sessionId"), str):
                     self.pending[request_id] = session_id
             return None

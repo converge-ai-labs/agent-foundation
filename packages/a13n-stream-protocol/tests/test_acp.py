@@ -210,6 +210,26 @@ def test_acp_compaction_aggregates_chunks_replaces_summary_bounds_size_and_upser
     assert any(item.content["value"] == {"omitted": True} for item in compact_items)
 
 
+def test_acp_compaction_patch_distinguishes_omission_from_null():
+    events = []
+    stream = AcpRunStream("thread-test", "run-test", events.append)
+    stream.update(
+        schema.SessionUpdateCompactionUpdate(
+            compaction_id="cmp-1",
+            status="failed",
+            summary=[schema.TextContentBlock(text="old summary")],
+            error="old error",
+        )
+    )
+    stream.update(schema.SessionUpdateCompactionUpdate(compaction_id="cmp-1", status="completed"))
+    stream.update(
+        schema.SessionUpdateCompactionUpdate(compaction_id="cmp-1", status="completed", summary=None, error=None)
+    )
+    _, preserved, cleared = [event["value"] for event in events if event.get("name") == "a13n.acp.compaction"]
+    assert preserved == {"compactionId": "cmp-1", "status": "completed", "summary": "old summary", "error": "old error"}
+    assert cleared == {"compactionId": "cmp-1", "status": "completed"}
+
+
 def test_acp_compaction_completed_clears_usage_slot_in_display_fold():
     events_cleared = []
     stream_cleared = AcpRunStream("thread-test", "run-cleared", events_cleared.append)

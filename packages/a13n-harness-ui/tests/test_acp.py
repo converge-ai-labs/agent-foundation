@@ -65,7 +65,7 @@ def test_acp_rejects_thread_selection(options, acp_options, monkeypatch) -> None
     ("capabilities", "unattended", "offered"),
     [
         ({"auth": {"terminal": True}}, False, True),
-        ({"_meta": {"terminal-auth": True}}, False, True),
+        ({"_meta": {"terminal-auth": True}}, False, False),
         ({"terminal": True}, False, False),
         ({"auth": {"terminal": False}, "_meta": {"terminal-auth": False}}, False, False),
         ({"auth": {"terminal": True}, "_meta": {"terminal-auth": True}}, True, False),
@@ -135,7 +135,7 @@ async def test_terminal_auth_reloads_setup_before_creating_a_thread(tmp_path, mo
         assert error.value.data["code"] == "agent_model_required"
 
         legacy = AcpAgent(app)
-        await legacy.initialize(1)
+        await legacy.initialize(1, {"_meta": {"terminal-auth": True}})
         reload.reset_mock()
         session = await legacy.new_session(str(tmp_path))
         reload.assert_not_awaited()
@@ -143,6 +143,33 @@ async def test_terminal_auth_reloads_setup_before_creating_a_thread(tmp_path, mo
             await legacy.prompt(session.session_id, prompt)
         assert error.value.code == -32600
         assert error.value.data["code"] == "agent_model_required"
+
+
+@pytest.mark.anyio
+async def test_inbound_acp_rejects_an_outbound_default_agent_before_creating_thread(tmp_path):
+    from a13n_harness_ui.acp_server import AcpAgent
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.settings_loader import load_harness_ui_settings
+    from acp import RequestError
+
+    path = tmp_path / "a13n-harness-ui.yaml"
+    path.write_text('schema_version: "1"\ndefaults:\n  agent: acp-test\n')
+    resources = tmp_path / "acp_agents"
+    resources.mkdir()
+    (resources / "test.yaml").write_text(
+        json.dumps(
+            {"schema_version": "1", "kind": "acp_agent", "id": "acp-test", "name": "Test", "command": sys.executable}
+        )
+    )
+    source = await load_harness_ui_settings(path, data_root=tmp_path / "data")
+    async with open_harness_ui_app(source.settings, configuration_path=source.path) as app:
+        for capabilities in ({}, {"auth": {"terminal": True}}):
+            agent = AcpAgent(app)
+            await agent.initialize(1, capabilities)
+            with pytest.raises(RequestError) as error:
+                await agent.new_session(str(tmp_path))
+            assert error.value.data["code"] == "acp_native_agent_required"
+            assert (await app.list_threads()).total == 0
 
 
 @pytest.mark.xdist_group("harness-ui-posix-zygote")
@@ -211,7 +238,7 @@ main()
         return reply
 
     try:
-        reply = await request("initialize", 1, protocolVersion=1, clientCapabilities={"_meta": {"terminal-auth": True}})
+        reply = await request("initialize", 1, protocolVersion=1, clientCapabilities={"auth": {"terminal": True}})
         (method,) = reply["result"]["authMethods"]
         assert (method["type"], method["id"], method["args"]) == ("terminal", "setup", ["--setup"])
         assert "terminal-auth" not in reply["result"]["_meta"]
@@ -384,6 +411,33 @@ async def test_new_prompt_acceptance_stream_and_resume(tmp_path, monkeypatch):
         assert reply["result"]["_meta"][PROFILE]["finalOutput"] == "gpt-5.6-sol high"
         assert reply["result"]["_meta"][PROFILE]["finalMessage"]["position"] > final["finalMessage"]["position"]
     assert model_source == model_path.read_text()
+
+
+@pytest.mark.anyio
+async def test_list_sessions_by_cwd_without_admitting_them(tmp_path, monkeypatch):
+    path = await _seed(tmp_path, monkeypatch)
+    cwd = str(tmp_path.resolve())
+    other = tmp_path / "other"
+    other.mkdir()
+    async with _in_process_agent(path, tmp_path, monkeypatch) as rpc:
+        await rpc.send("session/new", id=2, cwd=cwd, mcpServers=[])
+        session_id = (await rpc.response(2))[0]["result"]["sessionId"]
+
+    async with _in_process_agent(path, tmp_path, monkeypatch, initialize=False) as rpc:
+        await rpc.send("initialize", id=1, protocolVersion=1)
+        capabilities = (await rpc.response(1))[0]["result"]["agentCapabilities"]
+        assert capabilities["loadSession"] is True
+        assert {"list", "resume"} <= capabilities["sessionCapabilities"].keys()
+        await rpc.send("session/list", id=2, cwd=str(other))
+        assert (await rpc.response(2))[0]["result"]["sessions"] == []
+        await rpc.send("session/list", id=3, cwd=cwd)
+        (session,) = (await rpc.response(3))[0]["result"]["sessions"]
+        assert (session["sessionId"], session["cwd"]) == (session_id, cwd)
+        await rpc.send("session/prompt", id=4, sessionId=session_id, prompt=[{"type": "text", "text": "hello"}])
+        assert (await rpc.response(4))[0]["error"]["code"] == -32002
+        for id, method in [(5, "session/resume"), (6, "session/load")]:
+            await rpc.send(method, id=id, sessionId="thread-missing", cwd=cwd, mcpServers=[])
+            assert (await rpc.response(id))[0]["error"]["code"] == -32002
 
 
 @pytest.mark.anyio

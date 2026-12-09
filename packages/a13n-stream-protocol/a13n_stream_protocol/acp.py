@@ -305,13 +305,11 @@ class AcpRunStream:
         self._close_message()
         state = self._compactions.setdefault(update.compaction_id, _Compaction())
         state.status = update.status
-        if update.summary is not None:
-            parts = [text for block in update.summary if (text := _content_block_text(block))]
+        if "summary" in update.model_fields_set:
+            parts = [text for block in update.summary or () if (text := _content_block_text(block))]
             state.summary = _bound_utf8("\n".join(parts))
-        if update.error is not None:
+        if "error" in update.model_fields_set:
             state.error = update.error
-        elif update.status == "completed":
-            state.error = None
         self._emit_compaction(update.compaction_id, state)
         if update.status == "completed":
             self._event("CUSTOM", name="a13n.acp.usage", value={"cleared": True})
