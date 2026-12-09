@@ -81,10 +81,10 @@ from a13n_harness.context import (
     RunBindings,
     _CapabilityProvenance,
 )
+from a13n_harness.environment._session_notifications import envd_session_notifications
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.mounts import EnvironmentChange
 from a13n_harness.environment.providers import BoundEnvironment
-from a13n_harness.environment.session_recovery import envd_session_notifications
 from a13n_harness.environment.sources import EnvironmentEntry, normalize_environment_inputs
 from a13n_harness.errors import (
     HarnessError,

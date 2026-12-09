@@ -676,7 +676,16 @@ class MCPServer(NativeMCP[AgentContext]):
         else:
             startup = asyncio.create_task(self._start(ctx, self.id))
             ctx.deps._mcp_startups[self.id] = (self, startup)
-        return await startup
+        try:
+            return await asyncio.shield(startup)
+        except asyncio.CancelledError:
+            # Both Skills and tools can receive Run cancellation. Cancel the
+            # shared task once so the second waiter cannot interrupt its cleanup.
+            if not startup.done() and not startup.cancelling():
+                startup.cancel()
+            with CancelScope(shield=True):
+                await asyncio.gather(startup, return_exceptions=True)
+            raise
 
     async def _start(self, ctx: RunContext[AgentContext], server_id: str) -> _StartedMCPServer:
         factory = await self._prepare(ctx)

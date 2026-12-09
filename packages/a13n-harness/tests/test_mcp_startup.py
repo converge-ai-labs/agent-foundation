@@ -3,9 +3,11 @@
 import asyncio
 
 import pytest
-from a13n_harness import AgentSpec, HarnessBuilder, RunBindings, mcp
+from a13n_harness import AgentSpec, DefinitionError, HarnessBuilder, RunBindings, mcp
+from a13n_harness._capability_contract import _validate_capability_source
 from a13n_harness.mcp import InitializationRetryClient, MCPServer
 from fastmcp import Client, FastMCP
+from pydantic_ai.capabilities import MCP as NativeMCP
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.models.function import FunctionModel
 
@@ -273,3 +275,26 @@ async def test_project_failure_propagates_and_cleans_up_entered_toolset():
     with pytest.raises(ValueError, match="Host projection failed"):
         await executable.run("go", bindings=RunBindings.embedded())
     assert not client.is_connected()
+
+
+def test_runtime_mcp_allowlist_accepts_exact_sdk_and_harness_types_only():
+    class DerivedNativeMCP(NativeMCP):
+        pass
+
+    class DerivedMCPServer(MCPServer):
+        pass
+
+    async def prepare(ctx):
+        pytest.fail("Validating the allowlist must not prepare a server")
+
+    native = NativeMCP(id="native", local=MCPToolset(Client(FastMCP("fixture")), id="native"))
+    server = MCPServer(id="harness", prepare=prepare)
+    assert _validate_capability_source((native, server), source="run") == frozenset()
+
+    for derived in (
+        DerivedNativeMCP(id="derived-native", local=native.local),
+        DerivedMCPServer(id="derived-harness", prepare=prepare),
+    ):
+        with pytest.raises(DefinitionError) as exc:
+            _validate_capability_source((derived,), source="run")
+        assert exc.value.code == "capability_scope_invalid"

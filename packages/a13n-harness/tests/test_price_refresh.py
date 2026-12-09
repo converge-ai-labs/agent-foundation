@@ -9,7 +9,7 @@ from decimal import Decimal
 
 import httpx2
 import pytest
-from a13n_harness import AgentSpec, HarnessBuilder, RunBindings, pricing
+from a13n_harness import AgentDefinition, AgentSpec, HarnessBuilder, RunBindings, SubagentDefinition, pricing
 from a13n_harness.pricing import CatalogModelCostCapability, ModelCostInput, NoModelCostCapability
 from a13n_harness.usage import ModelUsageRecord
 from anyio import fail_after, sleep, to_thread
@@ -270,3 +270,32 @@ def test_refresh_retains_packaged_tiers_but_explicit_replacement_can_remove_them
     explicit = CatalogModelCostCapability(catalog=current, pricing_updates={entry.key: standard_only})
     assert explicit.quote(flex) is None
     assert policy.quote(flex).cost_usd == Decimal("0.0025")
+
+
+@pytest.mark.parametrize("authored_cost", [False, True])
+def test_build_resolves_default_pricing_only_for_graphs_that_need_it(monkeypatch, authored_cost):
+    catalog = pricing.get_current_pricing_catalog()
+    lookups = 0
+
+    def get_catalog():
+        nonlocal lookups
+        lookups += 1
+        return catalog
+
+    monkeypatch.setattr("a13n_harness.builder.get_current_pricing_catalog", get_catalog)
+    capabilities = (NoModelCostCapability(),) if authored_cost else ()
+    spec = AgentSpec(model="test")
+    child = AgentDefinition(agent=spec, output_type=str, capabilities=capabilities)
+    executable = HarnessBuilder().build(
+        spec,
+        output_type=str,
+        capabilities=capabilities,
+        subagents=(SubagentDefinition(name="child", description="Child agent", agent=child),),
+    )
+    assert lookups == (0 if authored_cost else 1)
+    for member in (executable, executable.subagents["child"].executable):
+        if authored_cost:
+            assert isinstance(member._model_cost, NoModelCostCapability)
+        else:
+            assert _capability(member).catalog is catalog
+            assert _capability(member).revision == catalog.revision

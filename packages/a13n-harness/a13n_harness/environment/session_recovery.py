@@ -2,9 +2,8 @@
 
 import asyncio
 import hashlib
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, contextmanager
-from contextvars import ContextVar
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
@@ -14,23 +13,17 @@ from a13n_envd_client.errors import EIPMethodError
 from anyio import CancelScope
 from pydantic import BaseModel, ConfigDict, Field
 
+from a13n_harness.environment._session_notifications import (
+    _SESSION_REPLACEMENT_NOTIFIER as _SESSION_REPLACEMENT_NOTIFIER,
+)
+from a13n_harness.environment._session_notifications import (
+    SessionReplacementNotifier as SessionReplacementNotifier,
+)
+from a13n_harness.environment._session_notifications import (
+    envd_session_notifications as envd_session_notifications,
+)
 from a13n_harness.environment.envd_policy import EnvdBoundaryRequirement
 from a13n_harness.environment.models import EnvironmentError
-
-type SessionReplacementNotifier = Callable[[str], Awaitable[None]]
-_SESSION_REPLACEMENT_NOTIFIER: ContextVar[SessionReplacementNotifier | None] = ContextVar(
-    "envd_session_replacement_notifier", default=None
-)
-
-
-@contextmanager
-def envd_session_notifications(notify: SessionReplacementNotifier) -> Iterator[None]:
-    """Bind notices to the originating Run or invocation, including retained tasks."""
-    token = _SESSION_REPLACEMENT_NOTIFIER.set(notify)
-    try:
-        yield
-    finally:
-        _SESSION_REPLACEMENT_NOTIFIER.reset(token)
 
 
 class EnvdSessionState(BaseModel):

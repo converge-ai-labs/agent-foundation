@@ -32,7 +32,6 @@ from pydantic_ai.exceptions import (
     ToolFailed,
     ToolRetryError,
 )
-from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import DeferredToolResultsEvent, ToolCallPart, ToolReturnPart
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults, ToolDefinition, ToolDenied
@@ -42,12 +41,13 @@ from a13n_harness._json import (
     dump_json_bytes,
     project_json,
 )
+from a13n_harness._mcp_types import is_mcp_toolset
 from a13n_harness._retained_scope import RetainedScope
 from a13n_harness._review_context import ReviewEvidence, append_review_evidence, record_approval_denials
 from a13n_harness._tool_execution import tool_handoff_mode
 from a13n_harness.context import AgentContext
+from a13n_harness.environment._session_notifications import envd_session_notifications
 from a13n_harness.environment.models import EnvironmentError
-from a13n_harness.environment.session_recovery import envd_session_notifications
 from a13n_harness.errors import DefinitionError, EnvironmentActivationError
 from a13n_harness.events import HarnessExtensionEvent
 from a13n_harness.guidance import TOOL_GUIDANCE_KEY, hinted_retry_text
@@ -458,7 +458,7 @@ class ToolExecutionBoundaryToolset(WrapperToolset[AgentContext]):
             source = tool.toolset
             while isinstance(source, WrapperToolset):
                 source = source.wrapped
-            if isinstance(source, MCPToolset):
+            if is_mcp_toolset(source):
                 # Preserve server schemas without inferring provider strict-mode support.
                 tool = replace(tool, tool_def=replace(tool.tool_def, strict=False))
             tool_def = tool.tool_def

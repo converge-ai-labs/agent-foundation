@@ -12,6 +12,7 @@ from typing import Literal
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import MCP, AbstractCapability, Instrumentation, ResolveModelId
 
+from a13n_harness._mcp_types import is_exact_mcp_server
 from a13n_harness.capabilities.browser import BROWSER_USE_CAPABILITY_ID, BrowserUseCapability
 from a13n_harness.capabilities.codeact import CODEACT_CAPABILITY_ID, CodeActCapability
 from a13n_harness.capabilities.context import (
@@ -75,7 +76,6 @@ from a13n_harness.errors import DefinitionError
 from a13n_harness.filters.file_understanding import FILE_UNDERSTANDING_CAPABILITY_ID, FileUnderstandingCapability
 from a13n_harness.filters.integrity import MESSAGE_INTEGRITY_FILTER_CAPABILITY_ID, MessageIntegrityFilterCapability
 from a13n_harness.fork import _PREFIX_CAPTURE_ID, _PrefixCapture
-from a13n_harness.mcp import MCPServer
 from a13n_harness.model_context import MODEL_CONTEXT_COORDINATOR_CAPABILITY_ID, ModelContextCoordinatorCapability
 from a13n_harness.models.request_headers import MODEL_REQUEST_HEADERS_CAPABILITY_ID, ModelRequestHeadersCapability
 from a13n_harness.models.structured_output import (
@@ -136,7 +136,12 @@ _BUILT_OWNERS: dict[str, tuple[type[AbstractCapability[AgentContext]], str]] = {
 }
 _POLYMORPHIC_BUILT_TYPES = (ToolExecutionBoundaryCapability, ToolSurfaceCapability, AbstractModelCostCapability)
 _RESERVED_IDS = frozenset((*_BUILT_OWNERS, *_DEFINITION_OWNERS, INVOCATION_POLICY_CAPABILITY_ID, _PREFIX_CAPTURE_ID))
-_RUN_TYPES = (MCP, MCPServer, InvocationPolicyCapability)
+_RUN_TYPES = (MCP, InvocationPolicyCapability)
+
+
+def _is_run_type(capability: object) -> bool:
+    return type(capability) in _RUN_TYPES or is_exact_mcp_server(capability)
+
 
 # Source admission has a narrower type guard than built ownership. Lifecycle is
 # builder-owned and checked at build time; the other excluded types retain ID guards.
@@ -341,7 +346,7 @@ def _validate_capability_source(
                 code="instrumentation_owner_conflict",
                 details={"source": source},
             )
-        if source == "run" and type(capability) not in _RUN_TYPES:
+        if source == "run" and not _is_run_type(capability):
             raise DefinitionError(
                 "RunBindings.capabilities accepts only documented runtime policy and MCP types.",
                 code="capability_scope_invalid",
@@ -374,7 +379,7 @@ def _validate_capability_source(
                 and (isinstance(capability, AbstractModelCostCapability) or type(capability) in _DEFINITION_TYPES)
             )
             or (source == "plugin" and type(capability) is _ToolSearchSurfaceCapability)
-            or (source == "run" and type(capability) in _RUN_TYPES)
+            or (source == "run" and _is_run_type(capability))
         )
         reserved_type = isinstance(capability, _SOURCE_RESERVED_TYPES)
         if (
