@@ -32,7 +32,11 @@ const environment = (
   status,
   system_info: { os: "linux" },
 });
-function setup(dialog = false, history: Schema<"HistoryPoint">[] = []) {
+function setup(
+  dialog = false,
+  history: Schema<"HistoryPoint">[] = [],
+  initialTargetId?: string,
+) {
   const environments = [
     environment("Build", "disabled"),
     environment("Test", "offline"),
@@ -57,16 +61,25 @@ function setup(dialog = false, history: Schema<"HistoryPoint">[] = []) {
   const queries = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
-  render(
-    <QueryClientProvider client={queries}>
-      <TransportContext
-        value={{ client: { GET: get } } as unknown as Transport}
-      >
-        {dialog ? <EnvironmentMonitor /> : <MonitorContent />}
-      </TransportContext>
-    </QueryClientProvider>,
+  const { rerender } = render(
+    dialog ? (
+      <EnvironmentMonitor iconOnly initialTargetId={initialTargetId} />
+    ) : (
+      <MonitorContent initialTargetId={initialTargetId} />
+    ),
+    {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queries}>
+          <TransportContext
+            value={{ client: { GET: get } } as unknown as Transport}
+          >
+            {children}
+          </TransportContext>
+        </QueryClientProvider>
+      ),
+    },
   );
-  return { get, queries };
+  return { get, queries, rerender };
 }
 it("selects Device identity without reusing another Device's sample", async () => {
   const { get } = setup();
@@ -84,6 +97,47 @@ it("selects Device identity without reusing another Device's sample", async () =
   ).toBe(true);
   expect(screen.getAllByText("—").length).toBeGreaterThan(0);
 });
+it("starts with the first device when the requested target is missing", async () => {
+  setup(false, [], "Removed");
+  const device = await screen.findByRole<HTMLSelectElement>("combobox", {
+    name: "Device",
+  });
+  expect(device.value).toBe("Build");
+  await screen.findByText("Monitoring disabled");
+});
+
+it("pre-selects the requested target on each open and allows switching devices", async () => {
+  const { get, rerender } = setup(true, [], "Test");
+  const open = () =>
+    fireEvent.click(
+      screen.getByRole("button", { name: "Environment monitor" }),
+    );
+  open();
+  await screen.findByText("Offline");
+  const device = screen.getByRole<HTMLSelectElement>("combobox", {
+    name: "Device",
+  });
+  expect(device.value).toBe("Test");
+  expect(
+    get.mock.calls.flatMap(
+      ([, options]) => options?.params?.path?.target_id ?? [],
+    ),
+  ).toEqual(["Test"]);
+  fireEvent.change(device, { target: { value: "Build" } });
+  await screen.findByText("Monitoring disabled");
+  fireEvent.change(device, { target: { value: "Test" } });
+  await screen.findByText("Offline");
+  fireEvent.click(
+    screen.getByRole("button", { name: "Close environment monitor" }),
+  );
+  rerender(<EnvironmentMonitor iconOnly initialTargetId="Build" />);
+  open();
+  expect(
+    (await screen.findByRole<HTMLSelectElement>("combobox", { name: "Device" }))
+      .value,
+  ).toBe("Build");
+});
+
 it("starts browser queries on open and removes their observers on close", async () => {
   const { get, queries } = setup(true);
   expect(get).not.toHaveBeenCalled();

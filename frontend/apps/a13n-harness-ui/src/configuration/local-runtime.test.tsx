@@ -1,14 +1,21 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import { TransportContext } from "../transport/context";
-import { createTransport } from "../transport/client";
+import { createTransport, type Schema } from "../transport/client";
 import { SourceDocument } from "./sources";
 import { DraftContext } from "./drafts";
-import { EnvdRuntime } from "./envd";
+import { EnvdRuntime, RuntimePage } from "./envd";
 import { i18n } from "../i18n";
 
 vi.mock("./editor", () => ({ SourceEditor: () => null }));
@@ -17,6 +24,14 @@ let requests: string[];
 let ready: boolean;
 let sandboxReady: boolean;
 let running: number;
+let runtimeInstances: Schema<"EnvdStatus">["instances"];
+const localObservations = ["local-sandbox", "local-full"].map((id) => ({
+  id,
+  name: "Local envd",
+  status: "waiting",
+  transport: "stdio",
+  roots: [],
+}));
 let installed: boolean;
 let cachedVersions: string[];
 let content: string;
@@ -33,6 +48,7 @@ beforeEach(() => {
   ready = true;
   sandboxReady = true;
   running = 0;
+  runtimeInstances = undefined;
   installed = false;
   cachedVersions = [];
   preflight = undefined;
@@ -67,20 +83,31 @@ beforeEach(() => {
           cached_versions: cachedVersions,
           phase: "idle",
           downloaded_bytes: 0,
-          instances: running
-            ? [
-                {
-                  device_id: "device-test",
-                  sandbox: false,
-                  computer_use: false,
-                  running: true,
-                  roots: [],
-                },
-              ]
-            : [],
+          instances:
+            runtimeInstances ??
+            (running
+              ? [
+                  {
+                    device_id: "device-test",
+                    sandbox: false,
+                    computer_use: false,
+                    running: true,
+                    roots: [],
+                  },
+                ]
+              : []),
           readiness: [],
           computer_use: false,
           running_devices: running,
+        });
+      if (path === "/api/environment-monitoring")
+        return json({ environments: localObservations, omitted: 0 });
+      if (path.startsWith("/api/environment-monitoring/"))
+        return json({
+          environment: localObservations.find(({ id }) =>
+            path.endsWith(`/${id}`),
+          ),
+          history: [],
         });
       if (path === "/api/configuration/sources/config.yaml") {
         if (request.method === "PUT") content = (await request.json()).content;
@@ -135,7 +162,7 @@ afterEach(() => {
   queries.clear();
   vi.unstubAllGlobals();
 });
-function mount(section: "execution" | "envd" | "runtime") {
+function mount(section: "execution" | "envd" | "runtime" | "runtime-page") {
   render(
     <MemoryRouter>
       <QueryClientProvider client={queries}>
@@ -145,6 +172,8 @@ function mount(section: "execution" | "envd" | "runtime") {
           <DraftContext.Provider value={new Map()}>
             {section === "runtime" ? (
               <EnvdRuntime />
+            ) : section === "runtime-page" ? (
+              <RuntimePage embedded />
             ) : (
               <SourceDocument path="config.yaml" embedded section={section} />
             )}
@@ -154,6 +183,83 @@ function mount(section: "execution" | "envd" | "runtime") {
     </MemoryRouter>,
   );
 }
+it("omits the Monitor controls when no local runtime is running", async () => {
+  installed = true;
+  runtimeInstances = [
+    {
+      device_id: "stopped",
+      sandbox: false,
+      computer_use: false,
+      running: false,
+      roots: [],
+    },
+  ];
+  mount("runtime-page");
+  await screen.findByText("Installed - stopped");
+  await userEvent.click(screen.getByText("Installation details"));
+  expect(await screen.findByText("Not running")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Monitor" })).toBeNull();
+});
+
+it("monitors the first running local runtime or a specific running instance", async () => {
+  installed = true;
+  running = 2;
+  runtimeInstances = [
+    {
+      device_id: "stopped",
+      sandbox: false,
+      computer_use: false,
+      running: false,
+      roots: [],
+    },
+    {
+      device_id: "full",
+      sandbox: false,
+      computer_use: false,
+      running: true,
+      roots: [],
+    },
+    {
+      device_id: "sandbox",
+      sandbox: true,
+      computer_use: false,
+      running: true,
+      roots: [],
+    },
+  ];
+  mount("runtime-page");
+  const user = userEvent.setup();
+  async function openMonitor(button: HTMLElement, expectedTarget: string) {
+    await user.click(button);
+    const dialog = await screen.findByRole("dialog", {
+      name: "Environment monitor",
+    });
+    const device = await within(dialog).findByRole<HTMLSelectElement>(
+      "combobox",
+      { name: "Device" },
+    );
+    expect(device.value).toBe(expectedTarget);
+    await within(dialog).findByText("Waiting for a sample");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Close environment monitor" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  }
+  const runtime = screen.getByRole("region", { name: "Local runtime" });
+  await openMonitor(
+    await within(runtime).findByRole("button", { name: "Monitor" }),
+    "local-full",
+  );
+  await user.click(screen.getByText("Installation details"));
+  const details = screen.getByText("Installation details").closest("details")!;
+  const instanceMonitors = within(details).getAllByRole("button", {
+    name: "Monitor",
+  });
+  expect(instanceMonitors).toHaveLength(2);
+  await openMonitor(instanceMonitors[1], "local-sandbox");
+  expect(requests.some((item) => item.startsWith("POST"))).toBe(false);
+});
+
 it("saves execution defaults through the source owner without preparing envd", async () => {
   mount("execution");
   const runtime = await screen.findByRole("combobox", { name: "Runtime" });

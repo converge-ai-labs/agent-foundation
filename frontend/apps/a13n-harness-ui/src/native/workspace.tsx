@@ -124,7 +124,7 @@ import { ComposerDrafts } from "../conversations/composer";
 import { conversationTitle } from "../conversations/local-input";
 import { nativeLink, pageLink } from "../shell/page-links";
 import { OpenHostFile } from "../conversations/tool-call";
-import { DebugOnly, useDebug } from "../shell/debug";
+import { useDebug } from "../shell/debug";
 import { CoordinatorMark } from "../conversations/coordinator-icon";
 import { readPreference, writePreference } from "../shell/preferences";
 import {
@@ -1057,6 +1057,21 @@ export function NativeWorkspace({
       ? appText(appView.label, i18n.resolvedLanguage ?? "en")
       : t("App view unavailable"));
   const unavailableThread = isUnavailableChat(thread.error);
+  const configuration = thread.data?.thread.configuration;
+  const remoteBindings =
+    threadId &&
+    !memoryMode &&
+    !unavailableThread &&
+    configuration &&
+    configuration.working_directories_available !== false &&
+    configuration.agent_source?.kind !== "acp_agent"
+      ? configuration.environment_bindings
+      : undefined;
+  const monitorTargetId = (
+    remoteBindings?.find(
+      ({ alias }) => alias === configuration?.default_environment,
+    ) ?? remoteBindings?.[0]
+  )?.device_id;
   const title =
     appTitle ||
     (botMode
@@ -1685,6 +1700,13 @@ export function NativeWorkspace({
                 <>
                   <ShareButton />
                   <BackgroundToggle />
+                  {monitorTargetId && (
+                    <EnvironmentMonitor
+                      key={threadId}
+                      iconOnly
+                      initialTargetId={monitorTargetId}
+                    />
+                  )}
                 </>
               )}
               {profile}
@@ -1876,12 +1898,9 @@ export function NativeWorkspace({
                 >
                   <Plus />
                 </Button>
-                <div className={styles.workspaceTools}>
-                  <DebugOnly>
-                    <EnvironmentMonitor />
-                  </DebugOnly>
-                  {splitLayout && panelToggle}
-                </div>
+                {splitLayout && (
+                  <div className={styles.workspaceTools}>{panelToggle}</div>
+                )}
               </nav>
             )}
             <div

@@ -32,9 +32,16 @@ const states: Record<Schema<"EnvironmentObservation">["status"], string> = {
   revoked: "Revoked",
 };
 
-export function EnvironmentMonitor() {
+export function EnvironmentMonitor({
+  initialTargetId,
+  iconOnly = false,
+}: {
+  initialTargetId?: string;
+  iconOnly?: boolean;
+}) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const title = t("Environment monitor");
   return (
     <ModalFrame
       open={open}
@@ -43,26 +50,30 @@ export function EnvironmentMonitor() {
       trigger={
         <Button
           variant="ghost"
-          size="icon"
-          title={t("Environment monitor")}
-          aria-label={t("Environment monitor")}
+          size={iconOnly ? "icon" : "sm"}
+          title={title}
+          aria-label={iconOnly ? title : undefined}
         >
-          <ActivityIcon />
+          {iconOnly ? <ActivityIcon /> : t("Monitor")}
         </Button>
       }
-      title={t("Environment monitor")}
+      title={title}
       closeLabel={t("Close environment monitor")}
       description={t("Device resources - one hour of temporary history")}
     >
-      {open && <MonitorContent />}
+      {open && <MonitorContent initialTargetId={initialTargetId} />}
     </ModalFrame>
   );
 }
 
-export function MonitorContent() {
+export function MonitorContent({
+  initialTargetId,
+}: {
+  initialTargetId?: string;
+}) {
   const { t } = useTranslation();
   const { client } = useTransport();
-  const [selected, select] = useState("");
+  const [selected, select] = useState(initialTargetId);
   const [refreshInterval, setRefreshInterval] = useState(60000);
   const catalog = useQuery({
     queryKey: ["environment-monitoring"],

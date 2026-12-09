@@ -57,6 +57,16 @@
 }
 
 @media (max-width: 600px) {
+  .runtimeRow[data-slot="settings-row"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .runtimeRow[data-slot="settings-row"] > :last-child {
+    grid-column: 1;
+    grid-row: 3;
+    justify-content: flex-start;
+  }
+
   .controls {
     justify-content: flex-start;
   }
