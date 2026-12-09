@@ -620,7 +620,7 @@ export function ResourceFields({
                         "Preselect Coordinate agents for new project chats. You can turn it off before sending the first message.",
                       )}{" "}
                       <Link
-                        className="underline underline-offset-2"
+                        className="text-foreground underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                         to={agentPoliciesPath}
                       >
                         {t("Choose worker agents")}

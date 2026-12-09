@@ -55,9 +55,11 @@ export function AppPluginsSettings() {
             records.get(app.app_id)?.state ??
             (appDiagnostics.some(({ layer }) => layer === "frontend")
               ? "failed"
-              : app.enabled
-                ? "absent"
-                : "disabled");
+              : !app.enabled
+                ? "disabled"
+                : (app.themes?.length ?? 0) > 0
+                  ? "ready"
+                  : "absent");
           const runtime =
             !app.enabled || !app.harness_plugin
               ? "disabled"

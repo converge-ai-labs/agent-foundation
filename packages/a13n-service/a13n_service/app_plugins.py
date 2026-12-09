@@ -7,6 +7,7 @@ Tenant work enters through host-owned dispatch; process resources live on the ho
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Literal
@@ -17,21 +18,106 @@ from pydantic import BaseModel, ConfigDict
 from a13n_service.app_provenance import APP_ID_MAX_LENGTH, APP_ID_PATTERN
 from a13n_service.infra.errors import ServiceError, not_found
 
+ThemeAppearance = Literal["light", "dark", "both"]
+ThemeText = str | dict[str, str]
+THEME_ID_PATTERN = r"^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*$"
+BUILTIN_THEME_IDS: tuple[str, ...] = (
+    "light",
+    "dark",
+    "dracula",
+    "tokyo-night",
+    "catppuccin-mocha",
+    "nord",
+    "gruvbox-dark",
+    "paper",
+    "catppuccin-latte",
+    "github-light",
+    "solarized-light",
+)
+BUILTIN_THEME_REFS: frozenset[str] = frozenset(f"core:{theme_id}" for theme_id in BUILTIN_THEME_IDS)
+ORG_THEME_SETTING_KEY = "app_plugin_theme"
+
+
+def _validate_relative_path(path: str) -> None:
+    if not path or PurePosixPath(path).is_absolute() or ".." in PurePosixPath(path).parts:
+        raise ValueError(f"App asset paths must be package-relative: {path}")
+
+
+def _validate_theme_text(value: str | Mapping[str, str]) -> str | dict[str, str]:
+    if isinstance(value, str):
+        if not value.strip():
+            raise ValueError("Theme text must be non-empty")
+        return value
+    if not value or any(
+        not isinstance(k, str) or not isinstance(v, str) or not k.strip() or not v.strip() for k, v in value.items()
+    ):
+        raise ValueError("Theme localized text entries must be non-empty")
+    return dict(value)
+
+
+@dataclass(frozen=True)
+class ThemeAsset:
+    """A selectable Console theme/skin shipped inside an App plugin's frontend asset tree."""
+
+    id: str
+    label: str | Mapping[str, str]
+    stylesheet: str
+    appearance: ThemeAppearance = "both"
+    description: str | Mapping[str, str] | None = None
+    preview: tuple[str, ...] = ()
+    title: str | None = None
+    logo: str | None = None
+    favicon: str | None = None
+
+    def __post_init__(self) -> None:
+        if len(self.id) > 64 or not re.fullmatch(THEME_ID_PATTERN, self.id):
+            raise ValueError(f"Invalid theme ID: {self.id}")
+        object.__setattr__(self, "label", _validate_theme_text(self.label))
+        if self.description is not None:
+            object.__setattr__(self, "description", _validate_theme_text(self.description))
+        if self.appearance not in ("light", "dark", "both"):
+            raise ValueError(f"Unsupported theme appearance: {self.appearance}")
+        _validate_relative_path(self.stylesheet)
+        if not self.stylesheet.lower().endswith(".css"):
+            raise ValueError(f"Theme stylesheet must be a .css file: {self.stylesheet}")
+        if self.logo is not None:
+            _validate_relative_path(self.logo)
+        if self.favicon is not None:
+            _validate_relative_path(self.favicon)
+        if self.title is not None and (not self.title.strip() or len(self.title) > 128):
+            raise ValueError("Theme title must be non-empty and up to 128 characters")
+        preview = tuple(self.preview)
+        if len(preview) > 6 or any(not isinstance(item, str) or not item.strip() or len(item) > 64 for item in preview):
+            raise ValueError("Theme preview swatches must contain up to 6 non-empty strings")
+        object.__setattr__(self, "preview", preview)
+
 
 @dataclass(frozen=True)
 class Frontend:
-    """A complete prebuilt ESM asset tree inside an importable Python package."""
+    """A complete prebuilt asset tree inside an importable Python package."""
 
     package: str
     directory: str
-    entry: str = "index.js"
+    entry: str | None = None
     styles: tuple[str, ...] = ()
+    themes: tuple[ThemeAsset, ...] = ()
     bridge: int = 1
 
     def __post_init__(self) -> None:
-        for path in (self.directory, self.entry, *self.styles):
-            if not path or PurePosixPath(path).is_absolute() or ".." in PurePosixPath(path).parts:
-                raise ValueError(f"App asset paths must be package-relative: {path}")
+        themes = tuple(self.themes)
+        object.__setattr__(self, "themes", themes)
+        theme_ids = [theme.id for theme in themes]
+        if len(set(theme_ids)) != len(theme_ids):
+            raise ValueError("Duplicate theme ID in App frontend")
+        if self.entry is None and not themes:
+            object.__setattr__(self, "entry", "index.js")
+        if self.entry is None and self.styles:
+            raise ValueError("Theme-only App frontends cannot declare generic styles")
+        _validate_relative_path(self.directory)
+        if self.entry is not None:
+            _validate_relative_path(self.entry)
+        for path in self.styles:
+            _validate_relative_path(path)
         if self.bridge != 1:
             raise ValueError(f"Unsupported Console App bridge: {self.bridge}")
 

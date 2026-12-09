@@ -81,7 +81,7 @@
   background: var(--a13n-tertiary);
 }
 .status span[data-active="true"] {
-  background: #059669;
+  background: var(--a13n-success);
 }
 .hint {
   font-size: var(--a13n-text-body);
@@ -166,7 +166,7 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #059669;
+  background: var(--a13n-success);
 }
 @media (max-width: 600px) {
   .controlLabel {

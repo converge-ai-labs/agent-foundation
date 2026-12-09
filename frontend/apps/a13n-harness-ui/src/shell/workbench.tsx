@@ -9,6 +9,7 @@ import {
 import { AppPluginsSettings } from "../app-plugins/settings-page";
 import { WorkbenchAppScope } from "../app-plugins/host-scope";
 import { useAppRegistry } from "../app-plugins/registry";
+import { useAppSkin } from "../app-plugins/skins";
 import { BotComposerProvider, BotNavigation, BotPage, useBot } from "../bot";
 import { BOT_THREAD_ID } from "../bot-identity";
 import { useTranslation } from "../i18n";
@@ -350,6 +351,13 @@ function WorkbenchContent({
     </>
   );
   const appPresentation = useNotifications()?.presentation;
+  const { activeSkin } = useAppSkin();
+  const [failedLogoUrl, setFailedLogoUrl] = useState<string | null>(null);
+  const customLogo =
+    activeSkin?.logoUrl && activeSkin.logoUrl !== failedLogoUrl
+      ? activeSkin.logoUrl
+      : undefined;
+  const brandName = activeSkin?.title ?? "Harness";
   const content = (
     <WorkbenchAppScope
       activeThread={selectedThread.data?.thread}
@@ -361,7 +369,7 @@ function WorkbenchContent({
       {location.pathname === "/live" ? (
         <VoicePage />
       ) : (
-        <div className={styles.shell}>
+        <div className={styles.shell} data-harness-region="shell">
           <SharedPointers
             socket={live.socket}
             presence={live.presence}
@@ -377,8 +385,18 @@ function WorkbenchContent({
                 className={styles.brand}
                 aria-label={t("Harness UI home")}
               >
-                <Logo alt="" width={20} height={20} />
-                <span>Harness</span>
+                {customLogo ? (
+                  <img
+                    src={customLogo}
+                    alt=""
+                    width={20}
+                    height={20}
+                    onError={() => setFailedLogoUrl(customLogo)}
+                  />
+                ) : (
+                  <Logo alt="" width={20} height={20} />
+                )}
+                <span>{brandName}</span>
               </Link>
               <div className={styles.headerActions}>
                 <Button
@@ -423,7 +441,7 @@ function WorkbenchContent({
               }}
             >
               <header className={styles.mobileNavigationHeader}>
-                <SheetTitle>Harness UI</SheetTitle>
+                <SheetTitle>{activeSkin?.title ?? "Harness UI"}</SheetTitle>
               </header>
               {navigation(mobileNavigation && menu)}
             </SheetPopup>

@@ -273,7 +273,11 @@ export function ReadOnlyComposer({
       <ComposerIdentity owner={owner} coordinatorActive={coordinatorActive} />
     ) : null;
   return (
-    <section className={styles.composer} aria-label={t("Message composer")}>
+    <section
+      className={styles.composer}
+      data-harness-region="composer"
+      aria-label={t("Message composer")}
+    >
       <div className={styles.composerFeedback}>{feedback}</div>
       <div className={styles.composerBody}>
         {renderHeader
@@ -1500,6 +1504,7 @@ export function Composer({
   return (
     <section
       className={styles.composer}
+      data-harness-region="composer"
       data-main-composer=""
       aria-label={busy ? t("Next message") : t("Message composer")}
     >

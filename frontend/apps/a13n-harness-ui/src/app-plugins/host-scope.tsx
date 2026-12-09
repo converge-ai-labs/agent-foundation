@@ -24,6 +24,7 @@ import type {
   HostEvent,
 } from "./contract";
 import { useAppRegistry } from "./registry";
+import { useAppSkin } from "./skins";
 
 export type NativeAppActions = Pick<
   HostActions,
@@ -46,6 +47,7 @@ export function WorkbenchAppScope({
   children: ReactNode;
 }) {
   const { apps } = useAppRegistry();
+  const { activeSkin } = useAppSkin();
   const projects = useProjects().data ?? [];
   const transport = useTransport();
   const { i18n } = useTranslation();
@@ -93,6 +95,9 @@ export function WorkbenchAppScope({
               activeWorkbenchTab,
               projects,
               theme: dark ? "dark" : "light",
+              skin: activeSkin
+                ? { appId: activeSkin.appId, themeId: activeSkin.themeId }
+                : null,
               language: i18n.resolvedLanguage ?? "en",
               isMobile,
               profile,

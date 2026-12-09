@@ -1,9 +1,6 @@
 .icon {
-  color: #4b6f9a;
+  color: var(--harness-coordinator-accent);
   flex-shrink: 0;
-}
-:global(.dark) .icon {
-  color: #92b5e2;
 }
 .intro {
   display: grid;

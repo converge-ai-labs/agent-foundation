@@ -1,6 +1,7 @@
 import { CodeIcon } from "@phosphor-icons/react";
 import { Button } from "a13n-ui";
 import { renderDiagram } from "a13n-ui/mermaid-render";
+import { readSkinDiagramTheme } from "a13n-ui/themes";
 import {
   useEffect,
   useState,
@@ -15,11 +16,12 @@ function subscribeTheme(onChange: () => void) {
   const observer = new MutationObserver(onChange);
   observer.observe(document.documentElement, {
     attributes: true,
-    attributeFilter: ["class"],
+    attributeFilter: ["class", "data-skin"],
   });
   return () => observer.disconnect();
 }
-const isDark = () => document.documentElement.classList.contains("dark");
+const themeSnapshot = () =>
+  `${document.documentElement.classList.contains("dark") ? "1" : "0"}:${document.documentElement.dataset.skin ?? ""}`;
 
 export function MarkdownDiagram({
   source,
@@ -29,7 +31,13 @@ export function MarkdownDiagram({
   children: ReactNode;
 }) {
   const { t } = useTranslation();
-  const dark = useSyncExternalStore(subscribeTheme, isDark, () => false);
+  const snapshot = useSyncExternalStore(
+    subscribeTheme,
+    themeSnapshot,
+    () => "0:",
+  );
+  const dark = snapshot.startsWith("1:");
+  const skin = snapshot.slice(2);
   const [showSource, setShowSource] = useState(false);
   const [result, setResult] = useState<{
     source: string;
@@ -37,13 +45,17 @@ export function MarkdownDiagram({
   }>();
   useEffect(() => {
     let live = true;
-    void renderDiagram(source, dark).then((preview) => {
+    const variables = skin ? readSkinDiagramTheme() : undefined;
+    const request = variables
+      ? renderDiagram(source, dark, variables)
+      : renderDiagram(source, dark);
+    void request.then((preview) => {
       if (live) setResult({ source, preview });
     });
     return () => {
       live = false;
     };
-  }, [source, dark]);
+  }, [source, dark, skin]);
 
   // Preserve the old theme's image while recoloring, never an earlier source.
   const current = result?.source === source ? result.preview : undefined;

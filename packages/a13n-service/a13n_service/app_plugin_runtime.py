@@ -83,7 +83,17 @@ def open_assets(
             else stack.enter_context(as_file(files(frontend.package).joinpath(frontend.directory)))
         )
         root = directory.resolve()
-        for path in (frontend.entry, *frontend.styles):
+        declared_assets = [
+            *([] if frontend.entry is None else [frontend.entry]),
+            *frontend.styles,
+            *(
+                asset
+                for theme in frontend.themes
+                for asset in (theme.stylesheet, theme.logo, theme.favicon)
+                if asset is not None
+            ),
+        ]
+        for path in declared_assets:
             asset = (root / path).resolve()
             if not asset.is_relative_to(root) or not asset.is_file():
                 raise ValueError(f"App {app.app_id} asset is missing: {path}")

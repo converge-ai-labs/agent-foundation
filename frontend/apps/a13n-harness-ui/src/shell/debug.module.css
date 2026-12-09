@@ -66,13 +66,10 @@
 .badge {
   padding: 1px 8px;
   border-radius: 999px;
-  background: color-mix(in srgb, #d97706 16%, transparent);
-  color: #92400e;
+  background: color-mix(in srgb, var(--a13n-warning) 16%, transparent);
+  color: var(--warning-foreground);
   font-size: var(--a13n-text-body);
   font-weight: 500;
-}
-:global(.dark) .badge {
-  color: #fbbf24;
 }
 .copy {
   position: absolute;

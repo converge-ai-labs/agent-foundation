@@ -7175,6 +7175,24 @@
       ],
       "workspace_scoped": false
     },
+    "update_app_plugin_defaults": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "organizations",
+        "{organization_id}",
+        "app_plugins"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/organizations/{organization_id}/app-plugins",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
     "update_browser_provider": {
       "idempotency_key": false,
       "if_match": "required",

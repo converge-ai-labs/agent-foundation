@@ -46,6 +46,32 @@ const darkColors = [
   "#b1d56f",
   "#f6a56f",
 ];
+
+function readChartColors(dark: boolean): string[] {
+  const fallback = dark ? darkColors : lightColors;
+  const root = document.documentElement;
+  if (!root.dataset.skin) return fallback;
+  const computed = getComputedStyle(root);
+  const tokens = [
+    "--chart-1",
+    "--chart-2",
+    "--chart-3",
+    "--chart-4",
+    "--chart-5",
+  ];
+  const resolved = tokens
+    .map((name) => computed.getPropertyValue(name).trim())
+    .filter(Boolean);
+  if (!resolved.length) return fallback;
+  return [...resolved, ...fallback.slice(resolved.length)];
+}
+
+function areaFill(color: string): string | undefined {
+  if (/^#[0-9a-f]{6}$/i.test(color)) return `${color}12`;
+  const rgb = color.match(/^rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)$/i);
+  if (rgb) return `rgba(${rgb[1]}, ${rgb[2]}, ${rgb[3]}, 0.07)`;
+  return undefined;
+}
 export function MetricsChart({
   series,
   panel,
@@ -84,21 +110,25 @@ export function MetricsChart({
   const [overflow, setOverflow] = useState(0);
   const [hidden, setHidden] = useState<Set<string>>(() => new Set());
   const [search, setSearch] = useState("");
-  const [dark, setDark] = useState(() =>
-    document.documentElement.classList.contains("dark"),
-  );
-  const colors = dark ? darkColors : lightColors;
+  const [themeState, setThemeState] = useState(() => ({
+    dark: document.documentElement.classList.contains("dark"),
+    skin: document.documentElement.dataset.skin ?? "",
+  }));
+  const colors = readChartColors(themeState.dark);
   const matches = (item: ChartSeries) =>
     `${name(item)} ${item.detail ?? ""}`
       .toLowerCase()
       .includes(search.trim().toLowerCase());
   useEffect(() => {
-    const observer = new MutationObserver(() =>
-      setDark(document.documentElement.classList.contains("dark")),
-    );
+    const sync = () =>
+      setThemeState({
+        dark: document.documentElement.classList.contains("dark"),
+        skin: document.documentElement.dataset.skin ?? "",
+      });
+    const observer = new MutationObserver(sync);
     observer.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["class"],
+      attributeFilter: ["class", "data-skin"],
     });
     return () => observer.disconnect();
   }, []);
@@ -183,7 +213,7 @@ export function MetricsChart({
             width: 2,
             fill:
               series.length === 1
-                ? `${colors[index % colors.length]}12`
+                ? areaFill(colors[index % colors.length]!)
                 : undefined,
             spanGaps: false,
             points: {
@@ -263,7 +293,15 @@ export function MetricsChart({
     };
     // Topology owns construction; data and range have their own update below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [topology, panel.visualization, panel.unit, syncKey, dark, language]);
+  }, [
+    topology,
+    panel.visualization,
+    panel.unit,
+    syncKey,
+    themeState.dark,
+    themeState.skin,
+    language,
+  ]);
   useEffect(() => {
     const chart = plot.current;
     if (!chart) return;
@@ -305,7 +343,8 @@ export function MetricsChart({
     panel.visualization,
     panel.unit,
     syncKey,
-    dark,
+    themeState.dark,
+    themeState.skin,
     language,
   ]);
   useEffect(() => {
@@ -322,7 +361,8 @@ export function MetricsChart({
     panel.visualization,
     panel.unit,
     syncKey,
-    dark,
+    themeState.dark,
+    themeState.skin,
     language,
   ]);
   // Two legend rows stay visible; the rest is counted until the reader expands it.

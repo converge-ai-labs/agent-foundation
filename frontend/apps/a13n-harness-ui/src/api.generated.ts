@@ -4376,6 +4376,11 @@ export interface components {
              */
             styles?: string[];
             /**
+             * Themes
+             * @default []
+             */
+            themes?: components["schemas"]["AppThemeInventoryEntry"][];
+            /**
              * Bridge
              * @default 1
              * @constant
@@ -4614,6 +4619,38 @@ export interface components {
              * @default true
              */
             inbox_auto_mark_read?: boolean;
+        };
+        /** AppThemeInventoryEntry */
+        AppThemeInventoryEntry: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string | {
+                [key: string]: string;
+            };
+            /** Description */
+            description?: string | {
+                [key: string]: string;
+            } | null;
+            /**
+             * Appearance
+             * @default both
+             * @enum {string}
+             */
+            appearance?: "light" | "dark" | "both";
+            /** Stylesheet Url */
+            stylesheet_url: string;
+            /**
+             * Preview
+             * @default []
+             */
+            preview?: string[];
+            /** Title */
+            title?: string | null;
+            /** Logo Url */
+            logo_url?: string | null;
+            /** Favicon Url */
+            favicon_url?: string | null;
         };
         /** AppView */
         AppView: {

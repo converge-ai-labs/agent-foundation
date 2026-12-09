@@ -191,7 +191,7 @@ function scopedUrl(base: string, path: string): string {
 function assetRoot(app: InventoryEntry): string {
   return `/api/app-plugins/${encodeURIComponent(app.app_id)}/assets/${encodeURIComponent(app.version)}/`;
 }
-function checkedAsset(app: InventoryEntry, path: string): string {
+export function checkedAsset(app: InventoryEntry, path: string): string {
   const root = assetRoot(app);
   if (!path.startsWith(root)) throw new Error("Invalid App asset URL.");
   return scopedUrl(root, path.slice(root.length));

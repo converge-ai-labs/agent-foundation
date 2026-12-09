@@ -20,6 +20,7 @@ import {
   clearAppSession,
   inventoryKey,
 } from "./app-plugins/registry";
+import { AppSkinProvider } from "./app-plugins/skins";
 import { GuestApp } from "./guest-app";
 import { DebugProvider } from "./shell/debug";
 import { getConfirmCloseInAppWindow } from "./shell/exit-confirmation";
@@ -313,15 +314,17 @@ function OwnerApp() {
                           enabled={!loggingOut}
                           allowInventory={allowAppInventory}
                         >
-                          <NotificationsProvider>
-                            <VoiceProvider>
-                              <Workbench
-                                status={status}
-                                forget={forget}
-                                unauthorized={unauthorized}
-                              />
-                            </VoiceProvider>
-                          </NotificationsProvider>
+                          <AppSkinProvider>
+                            <NotificationsProvider>
+                              <VoiceProvider>
+                                <Workbench
+                                  status={status}
+                                  forget={forget}
+                                  unauthorized={unauthorized}
+                                />
+                              </VoiceProvider>
+                            </NotificationsProvider>
+                          </AppSkinProvider>
                         </AppPluginsProvider>
                       </BrowserRouter>
                     ) : access === "checking" &&

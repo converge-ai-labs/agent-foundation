@@ -62,6 +62,7 @@ export function WorkbenchSidebar({
   return (
     <aside
       id="workbench-sidebar"
+      data-harness-region="sidebar"
       className={styles.sidebar}
       hidden={collapsed}
       style={{ width }}

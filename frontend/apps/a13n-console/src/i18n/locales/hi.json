@@ -5131,5 +5131,20 @@
   "Copy to Custom": "कस्टम दर के रूप में कॉपी करें",
   "Enter at least one custom rate.": "कम से कम एक कस्टम दर डालें।",
   "No catalog rate": "कैटलॉग दर नहीं",
-  "Pricing off": "मूल्य निर्धारण बंद"
+  "Pricing off": "मूल्य निर्धारण बंद",
+  "Theme": "थीम",
+  "Light theme": "लाइट थीम",
+  "Dark theme": "डार्क थीम",
+  "Used when your system is in light mode.": "जब आपका सिस्टम लाइट मोड में हो तब उपयोग की जाती है।",
+  "Used when your system is in dark mode.": "जब आपका सिस्टम डार्क मोड में हो तब उपयोग की जाती है।",
+  "Organization default": "संगठन डिफ़ॉल्ट",
+  "Organization default ({{name}})": "संगठन डिफ़ॉल्ट ({{name}})",
+  "Custom theme is bypassed via URL (?theme=core).": "कस्टम थीम URL (?theme=core) द्वारा बायपास की गई है।",
+  "More themes": "और थीम",
+  "Theme: {{name}}": "थीम: {{name}}",
+  "Console appearance": "कंसोल दिखावट",
+  "Default theme": "डिफ़ॉल्ट थीम",
+  "Default Console theme for members of this organization who have not chosen a personal theme.": "इस संगठन के उन सदस्यों के लिए डिफ़ॉल्ट कंसोल थीम जिन्होंने व्यक्तिगत थीम नहीं चुनी है।",
+  "User preference (Follow system)": "उपयोगकर्ता प्राथमिकता (सिस्टम के अनुसार)",
+  "{{app}} (unavailable)": "{{app}} (अनुपलब्ध)"
 }

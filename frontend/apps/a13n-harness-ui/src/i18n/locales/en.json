@@ -4314,7 +4314,7 @@
   "Exclusive surfaces": "Exclusive surfaces",
   "Frontend": "Frontend",
   "Home": "Home",
-  "Home and presenter changes apply after restarting WebUI. Urgent alert routing updates while WebUI is running.": "Home and presenter changes apply after restarting WebUI. Urgent alert routing updates while WebUI is running.",
+  "Home and presenter changes apply after restarting WebUI. Urgent alert routing and default theme update while WebUI is running.": "Home and presenter changes apply after restarting WebUI. Urgent alert routing and default theme update while WebUI is running.",
   "Installed Apps": "Installed Apps",
   "Loading": "Loading",
   "Loading Apps…": "Loading Apps…",
@@ -4420,5 +4420,14 @@
   "Other YAML changes": "Other YAML changes",
   "Server origins": "Server origins",
   "Process settings": "Process settings",
-  "Formatting": "Formatting"
+  "Formatting": "Formatting",
+  "Default theme": "Default theme",
+  "Follow system": "Follow system",
+  "Light theme": "Light theme",
+  "Dark theme": "Dark theme",
+  "Used when your system is in light mode.": "Used when your system is in light mode.",
+  "Used when your system is in dark mode.": "Used when your system is in dark mode.",
+  "Server default": "Server default",
+  "Server default ({{name}})": "Server default ({{name}})",
+  "Custom theme is bypassed via URL (?theme=core).": "Custom theme is bypassed via URL (?theme=core)."
 }

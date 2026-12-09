@@ -105,7 +105,7 @@ export function SettingsLayout() {
   );
   return (
     <SettingsSaveDockContext value={slots}>
-      <div className={styles.settingsLayout}>
+      <div className={styles.settingsLayout} data-harness-region="settings">
         <div
           ref={content}
           className={`${styles.settingsContent} a13n-scrollbar`}

@@ -258,10 +258,10 @@
   padding: 12px;
 }
 .add {
-  background: color-mix(in srgb, #22c55e 12%, transparent);
+  background: color-mix(in srgb, var(--a13n-success) 12%, transparent);
 }
 .remove {
-  background: color-mix(in srgb, #ef4444 12%, transparent);
+  background: color-mix(in srgb, var(--destructive) 12%, transparent);
 }
 .hunk {
   color: var(--muted-foreground);
@@ -271,13 +271,10 @@
   color: var(--muted-foreground);
 }
 .addCount {
-  color: #15803d;
+  color: var(--harness-diff-add-fg);
 }
 .removeCount {
-  color: var(--destructive);
-}
-:global(.dark) .addCount {
-  color: #4ade80;
+  color: var(--harness-diff-del-fg);
 }
 .format {
   display: flex;

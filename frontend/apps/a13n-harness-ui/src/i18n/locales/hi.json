@@ -4314,7 +4314,7 @@
   "Exclusive surfaces": "विशिष्ट इंटरफ़ेस",
   "Frontend": "फ़्रंटएंड",
   "Home": "होम",
-  "Home and presenter changes apply after restarting WebUI. Urgent alert routing updates while WebUI is running.": "होम और प्रस्तुतकर्ता के बदलाव WebUI को फिर से शुरू करने पर लागू होते हैं। ज़रूरी सूचनाओं का तरीका चलते WebUI में ही बदल जाता है।",
+  "Home and presenter changes apply after restarting WebUI. Urgent alert routing and default theme update while WebUI is running.": "होम और प्रेज़ेंटर बदलाव WebUI को पुनः प्रारंभ करने के बाद लागू होते हैं। अत्यावश्यक अलर्ट रूटिंग और डिफ़ॉल्ट थीम WebUI चलते समय ही अपडेट हो जाते हैं।",
   "Installed Apps": "इंस्टॉल किए गए Apps",
   "Loading": "लोड हो रहा है",
   "Loading Apps…": "Apps लोड हो रहे हैं…",
@@ -4420,5 +4420,14 @@
   "Other YAML changes": "अन्य YAML परिवर्तन",
   "Server origins": "सर्वर ऑरिजिन",
   "Process settings": "प्रोसेस सेटिंग्स",
-  "Formatting": "फ़ॉर्मेटिंग"
+  "Formatting": "फ़ॉर्मेटिंग",
+  "Default theme": "डिफ़ॉल्ट थीम",
+  "Follow system": "सिस्टम के अनुसार",
+  "Light theme": "लाइट थीम",
+  "Dark theme": "डार्क थीम",
+  "Used when your system is in light mode.": "जब आपका सिस्टम लाइट मोड में हो तब उपयोग की जाती है।",
+  "Used when your system is in dark mode.": "जब आपका सिस्टम डार्क मोड में हो तब उपयोग की जाती है।",
+  "Server default": "सर्वर डिफ़ॉल्ट",
+  "Server default ({{name}})": "सर्वर डिफ़ॉल्ट ({{name}})",
+  "Custom theme is bypassed via URL (?theme=core).": "कस्टम थीम URL (?theme=core) द्वारा बायपास की गई है।"
 }

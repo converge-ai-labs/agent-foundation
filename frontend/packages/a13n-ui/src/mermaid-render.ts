@@ -3,7 +3,10 @@ import {
   maxTextSize,
   type FrameReply,
   type FrameRequest,
+  type MermaidThemeVariables,
 } from "./mermaid-protocol";
+
+export type { MermaidThemeVariables };
 
 const failureMessages = {
   "too-long": "Diagram source exceeds 50,000 characters.",
@@ -59,10 +62,13 @@ function renderInFrame(
   id: number,
   source: string,
   dark: boolean,
+  themeVariables?: MermaidThemeVariables,
 ): Promise<DiagramResult> {
   const start = !iframe;
   const frame = iframe ?? document.createElement("iframe");
-  const request: FrameRequest = { kind: "render-mermaid", id, source, dark };
+  const request: FrameRequest = themeVariables
+    ? { kind: "render-mermaid", id, source, dark, themeVariables }
+    : { kind: "render-mermaid", id, source, dark };
   return new Promise((resolve) => {
     let ready = !start;
     let deadline = performance.now() + timeoutMs;
@@ -126,6 +132,7 @@ function renderInFrame(
 export function renderDiagram(
   source: string,
   dark: boolean,
+  themeVariables?: MermaidThemeVariables,
 ): Promise<DiagramResult> {
   if (source.length > maxTextSize)
     return Promise.resolve({ reason: failureMessages["too-long"] });
@@ -138,7 +145,7 @@ export function renderDiagram(
   const result = queue.then(() =>
     id <= unavailableThrough
       ? { reason: failureMessages.unavailable }
-      : renderInFrame(id, source, dark),
+      : renderInFrame(id, source, dark, themeVariables),
   );
   queue = result.catch(() => {});
   return result.catch(() => ({ reason: failureMessages.unavailable }));

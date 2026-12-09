@@ -37,6 +37,7 @@ export type HostContext = {
   activeThread?: components["schemas"]["ThreadSummary"];
   projects: readonly HostProject[];
   theme: "light" | "dark";
+  skin: Readonly<{ appId: string; themeId: string }> | null;
   language: string;
   isMobile: boolean;
   profile: Readonly<{ display_name: string; color: string }>;

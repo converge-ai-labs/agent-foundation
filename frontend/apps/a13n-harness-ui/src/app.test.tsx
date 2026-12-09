@@ -1730,9 +1730,11 @@ it("works without browser storage", async () => {
       await screen.findByRole("menuitem", { name: "Settings" }),
     );
     await userEvent.click(
-      await screen.findByRole("combobox", { name: "Color theme" }),
+      await screen.findByRole("combobox", { name: "Theme" }),
     );
-    await userEvent.click(await screen.findByRole("option", { name: "Dark" }));
+    await userEvent.click(
+      await screen.findByRole("option", { name: "Default Dark" }),
+    );
     expect(document.documentElement.classList.contains("dark")).toBe(true);
   } finally {
     get.mockRestore();
