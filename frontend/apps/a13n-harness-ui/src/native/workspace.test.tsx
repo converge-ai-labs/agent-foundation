@@ -30,6 +30,7 @@ import {
   type NativeAppActions,
 } from "../app-plugins/host-scope";
 import { NativeWorkspace } from "./workspace";
+import { DebugProvider } from "../shell/debug";
 import { FileBuffers, joinPath } from "./buffer";
 import {
   WorkbenchShortcutsContext,
@@ -241,7 +242,11 @@ vi.mock("./terminal", () => ({
     );
   },
 }));
+let chatConfiguration: Partial<Schema<"ThreadConfigurationView">>;
+let botHasThread: boolean;
 beforeEach(() => {
+  chatConfiguration = {};
+  botHasThread = false;
   Object.defineProperty(Element.prototype, "getAnimations", {
     configurable: true,
     value: () => [],
@@ -255,8 +260,21 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   localStorage.clear();
+  delete document.documentElement.dataset.debug;
   live.display.browserActivityRunId = undefined;
 });
+const remoteBindings: Schema<"EnvironmentBindingSelection">[] = [
+  { alias: "build", device_id: "device-build", working_directory: "/build" },
+  { alias: "test", device_id: "device-test", working_directory: "/test" },
+];
+const remoteObservations = remoteBindings.map(({ device_id, alias }) => ({
+  id: device_id,
+  name: alias,
+  transport: "http",
+  status: "waiting",
+  roots: [],
+}));
+
 function setup(
   initial: string,
   sharing = true,
@@ -292,7 +310,10 @@ function setup(
     async (
       url: string,
       options?: {
-        params?: { path?: { thread_id?: string }; query?: { path?: string } };
+        params?: {
+          path?: { thread_id?: string; target_id?: string };
+          query?: { path?: string };
+        };
       },
     ) =>
       url.endsWith("/work")
@@ -331,6 +352,9 @@ function setup(
                               {
                                 project_id: "project-one",
                                 name: "Current project",
+                                defaults: {
+                                  environment_bindings: remoteBindings,
+                                },
                                 roots: initial.startsWith("/threads/")
                                   ? ["/changed-project-root"]
                                   : currentRoots,
@@ -344,6 +368,9 @@ function setup(
                           : url === "/api/bot"
                             ? {
                                 available: true,
+                                thread: botHasThread
+                                  ? { thread_id: "thread_bot" }
+                                  : undefined,
                                 state: { activated: false, paused: false },
                                 messages: [],
                                 inputs: [],
@@ -360,7 +387,7 @@ function setup(
                                     configuration: {
                                       agent_source: {
                                         kind: "agent",
-                                        agent_id: "agent-main",
+                                        id: "agent-main",
                                       },
                                       local_roots:
                                         options?.params?.path?.thread_id ===
@@ -376,6 +403,7 @@ function setup(
                                         "other"
                                           ? otherProject
                                           : currentProject,
+                                      ...chatConfiguration,
                                     },
                                   },
                                 }
@@ -396,10 +424,21 @@ function setup(
   const transport = {
     client: {
       POST: post,
-      GET: (url: string, options?: Parameters<typeof get>[1]) =>
-        url === "/api/threads/{thread_id}/links"
-          ? Promise.resolve({ data: links })
-          : get(url, options),
+      GET: async (url: string, options?: Parameters<typeof get>[1]) => {
+        if (url === "/api/threads/{thread_id}/links") return { data: links };
+        if (url === "/api/environment-monitoring")
+          return { data: { environments: remoteObservations, omitted: 0 } };
+        if (url === "/api/environment-monitoring/{target_id}")
+          return {
+            data: {
+              environment: remoteObservations.find(
+                ({ id }) => id === options?.params?.path?.target_id,
+              ),
+              history: [],
+            },
+          };
+        return get(url, options);
+      },
       DELETE: removeLink,
     },
   } as unknown as Transport;
@@ -472,7 +511,9 @@ function setup(
             <WorkbenchShortcutsContext value={shortcuts}>
               <RegisterNativeAppActions value={registerNativeActions}>
                 <ReportNativeAppTab value={activeTab}>
-                  <Page />
+                  <DebugProvider>
+                    <Page />
+                  </DebugProvider>
                 </ReportNativeAppTab>
               </RegisterNativeAppActions>
             </WorkbenchShortcutsContext>
@@ -483,6 +524,88 @@ function setup(
   );
   return { focus, get, post, queries, removeLink, nativeActions, activeTab };
 }
+
+it.each([
+  ["test", "test"],
+  ["workspace", "build"],
+])(
+  "shows a Monitor in the chat header with default alias %s and selects %s",
+  async (defaultEnvironment, deviceName) => {
+    chatConfiguration = {
+      environment_bindings: remoteBindings,
+      default_environment: defaultEnvironment,
+    };
+    const { get } = setup("/threads/current");
+    const heading = await screen.findByRole("heading", {
+      name: "Current chat",
+    });
+    const monitor = within(heading.closest("header")!).getByRole("button", {
+      name: "Environment monitor",
+    });
+    expect(document.documentElement.hasAttribute("data-debug")).toBe(false);
+    expect(
+      screen.getAllByRole("button", { name: "Environment monitor" }),
+    ).toEqual([monitor]);
+    fireEvent.click(monitor);
+    const dialog = await screen.findByRole("dialog", {
+      name: "Environment monitor",
+    });
+    const device = await within(dialog).findByRole("combobox", {
+      name: "Device",
+    });
+    expect(device.textContent).toContain(deviceName);
+    await within(dialog).findByText("Waiting for a sample");
+    expect(
+      get.mock.calls.some(
+        ([path]) => path === "/api/threads/{thread_id}/configuration",
+      ),
+    ).toBe(false);
+  },
+);
+
+it("has no Monitor in a local-only chat or its supporting panel even in Debug mode", async () => {
+  localStorage.setItem("a13n-harness-ui.debug", "on");
+  setup("/threads/current");
+  await screen.findByRole("heading", { name: "Current chat" });
+  await screen.findByRole("navigation", { name: "Workbench views" });
+  expect(document.documentElement.hasAttribute("data-debug")).toBe(true);
+  expect(
+    screen.queryByRole("button", { name: "Environment monitor" }),
+  ).toBeNull();
+});
+
+it("ignores remote binding metadata for a local ACP chat", async () => {
+  chatConfiguration = {
+    agent_source: { kind: "acp_agent", id: "agent-acp" },
+    environment_bindings: remoteBindings,
+  };
+  setup("/threads/current");
+  await screen.findByRole("heading", { name: "Current chat" });
+  expect(
+    screen.queryByRole("button", { name: "Environment monitor" }),
+  ).toBeNull();
+});
+
+it("does not monitor Project defaults before a chat exists", async () => {
+  setup("/new?project=project-one");
+  await screen.findByText("Current project");
+  expect(
+    screen.queryByRole("button", { name: "Environment monitor" }),
+  ).toBeNull();
+});
+
+it("does not offer a Monitor for Bot's local workspace when other Projects have remote bindings", async () => {
+  botHasThread = true;
+  const { queries } = setup("/bot");
+  await waitFor(() =>
+    expect(
+      queries.getQueryData(["thread", "thread_bot", "detail"]),
+    ).toBeDefined(),
+  );
+  expect(
+    screen.queryByRole("button", { name: "Environment monitor" }),
+  ).toBeNull();
+});
 
 it("opens a native tab on demand outside workspace routes", async () => {
   const { nativeActions } = setup("/inbox");

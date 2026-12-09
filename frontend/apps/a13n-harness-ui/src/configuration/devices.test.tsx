@@ -30,6 +30,7 @@ const device = {
   name: "My workstation",
   transport: "websocket",
 };
+const observedDevice = { ...device, status: "offline", roots: [] };
 function json(value: unknown) {
   return new Response(JSON.stringify(value), {
     headers: { "Content-Type": "application/json" },
@@ -88,6 +89,16 @@ beforeEach(() => {
       }
       if (path === "/api/devices")
         return json(registration ? [{ ...device, registration }] : []);
+      if (path === "/api/environment-monitoring")
+        return json({
+          environments: [
+            { ...observedDevice, id: "device-other" },
+            observedDevice,
+          ],
+          omitted: 0,
+        });
+      if (path === "/api/environment-monitoring/device-one")
+        return json({ environment: observedDevice, history: [] });
       if (path === "/api/devices/device-one/revoke") {
         registration = "revoked";
         return json({ ...device, registration });
@@ -146,6 +157,29 @@ it("approves the matching Device and independently revokes its online registrati
   ).not.toBeNull();
   expect(requests).toContain("POST /api/devices/device-one/revoke");
   expect(screen.queryByRole("button", { name: "Check connection" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Monitor" })).toBeNull();
+});
+
+it("opens the row's Monitor without checking the connection", async () => {
+  pending = false;
+  registration = "paired";
+  const user = userEvent.setup();
+  mount();
+  const check = await screen.findByRole("button", { name: "Check connection" });
+  const monitor = screen.getByRole("button", { name: "Monitor" });
+  expect(check.nextElementSibling).toBe(monitor);
+  expect(requests).not.toContain("GET /api/environment-monitoring");
+  await user.click(monitor);
+  const dialog = await screen.findByRole("dialog", {
+    name: "Environment monitor",
+  });
+  const selection = await within(dialog).findByRole("combobox", {
+    name: "Device",
+  });
+  expect(selection.textContent).toContain(device.name);
+  await within(dialog).findByText("Offline");
+  expect(requests).toContain("GET /api/environment-monitoring/device-one");
+  expect(requests).not.toContain("GET /api/devices/device-one");
 });
 
 it("rejects an unrecognized request without adding a Device", async () => {

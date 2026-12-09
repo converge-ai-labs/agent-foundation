@@ -6,6 +6,7 @@ import { Button, ModalFrame, Skeleton, StatusPill } from "a13n-ui";
 import { useSources, useTransport } from "../transport/context";
 import { result } from "../transport/client";
 import { ErrorNotice, PageHeader } from "../shell/ui";
+import { EnvironmentMonitor } from "../native/environment-monitor";
 import { SourceDocument } from "./sources";
 import { useEnvdStatus } from "./envd-fields";
 import { envdDownloadLabel } from "./envd-download";
@@ -67,6 +68,7 @@ export function EnvdRuntime() {
   const queries = useQueryClient();
   const runtime = useEnvdStatus();
   const state = runtime.data;
+  const firstRunning = state?.instances?.find((instance) => instance.running);
   const updateAvailable =
     state?.source === "managed" &&
     !!state.required_version &&
@@ -167,6 +169,7 @@ export function EnvdRuntime() {
           description={state?.host ?? t("Loading host…")}
         >
           <SettingsRow
+            className={layout.runtimeRow}
             label="envd"
             description={
               state?.source === "custom"
@@ -207,6 +210,13 @@ export function EnvdRuntime() {
                         ? t("Update & start")
                         : t("Install & start")}
               </Button>
+              {!!state?.running_devices && (
+                <EnvironmentMonitor
+                  initialTargetId={
+                    firstRunning ? `local-${firstRunning.device_id}` : undefined
+                  }
+                />
+              )}
               {!!state?.instances?.length && (
                 <>
                   <Button
@@ -470,9 +480,16 @@ function RuntimeDetails() {
               </small>
             ))}
           </div>
-          <StatusPill variant={instance.running ? "success" : "neutral"}>
-            {instance.running ? t("Running") : t("Not running")}
-          </StatusPill>
+          <div className={layout.controls}>
+            <StatusPill variant={instance.running ? "success" : "neutral"}>
+              {instance.running ? t("Running") : t("Not running")}
+            </StatusPill>
+            {instance.running && (
+              <EnvironmentMonitor
+                initialTargetId={`local-${instance.device_id}`}
+              />
+            )}
+          </div>
         </div>
       ))}
     </details>

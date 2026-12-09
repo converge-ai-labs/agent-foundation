@@ -231,6 +231,8 @@ Choosing a different Project in Chat Details stages Follow Project and previews 
 
 Project and configuration changes refresh open chat detail and configuration. A Coordinator directory change refreshes its following workers. Files and Changes reconcile against the full effective local root list: an invalid directory or Changes selection re-anchors to a remaining root, and tabs still rooted in an available directory retain their state.
 
+For chats with remote Device bindings, the ordinary chat header offers the [Environment monitor](../04a-devices-and-environment-bindings.md#human-facing-resource-monitoring) shortcut. Settings → Environments also opens the same dialog for remote Devices and running local runtimes.
+
 ### External ACP chat settings
 
 Chat configuration follows the selected agent, including an unsaved selection. For a local ACP agent, the Harness default model and plugins are unavailable. The composer’s **Agent & Model** selects ACP models and options. Switching a chat to ACP clears its Harness model override and keeps its saved plugin selection for native agents. Local folders, MCP servers, and environment run extensions remain editable.

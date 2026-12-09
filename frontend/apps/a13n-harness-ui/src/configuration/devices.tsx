@@ -7,6 +7,7 @@ import { useSources, useTransport } from "../transport/context";
 import { result, type Schema } from "../transport/client";
 import { ErrorNotice } from "../shell/ui";
 import { DebugId } from "../shell/debug";
+import { EnvironmentMonitor } from "../native/environment-monitor";
 import { DraftLinks } from "./sources";
 import { useDeviceInfo } from "./device-directory";
 import { ConnectDevice, PendingDevice } from "./connect-device";
@@ -195,6 +196,7 @@ function DeviceStatus({ deviceId }: { deviceId: string }) {
       >
         {t("Check connection")}
       </Button>
+      <EnvironmentMonitor initialTargetId={deviceId} />
       <ErrorNotice error={info.error} />
     </div>
   );
