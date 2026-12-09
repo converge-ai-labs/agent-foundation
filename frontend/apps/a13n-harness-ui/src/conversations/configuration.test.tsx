@@ -18,13 +18,23 @@ import { ConversationConfiguration, ThreadSelections } from "./configuration";
 
 vi.mock("../configuration/project-folders", () => ({
   ProjectFolders: ({
+    roots,
     onChange,
   }: {
+    roots: { path: string }[];
     onChange: (roots: { path: string }[]) => void;
   }) => (
-    <button type="button" onClick={() => onChange([{ path: "/updated" }])}>
-      Edit local folders
-    </button>
+    <>
+      {roots.map(({ path }) => (
+        <p key={path}>{path}</p>
+      ))}
+      <button
+        type="button"
+        onClick={() => onChange([{ path: "/updated" }, ...roots.slice(1)])}
+      >
+        Edit local folders
+      </button>
+    </>
   ),
 }));
 vi.mock("../configuration/environment-bindings", () => ({
@@ -202,10 +212,12 @@ it("repairs incompatible environments and drops the model override on a native-t
   );
 });
 
-it("removes only remote selections when an ACP chat already uses Full Control", async () => {
+it("detaches a followed ACP chat by removing inherited remote selections", async () => {
   const configuration = {
     ...nativeConfiguration,
     agent_source: { kind: "acp_agent", id: "acp-one" },
+    project_id: "project-a",
+    working_directory_mode: "project",
     default_model_id: null,
     environment_profile_id: "environment-native",
   } satisfies Schema<"ResolvedThreadConfiguration">;
@@ -233,10 +245,16 @@ it("removes only remote selections when an ACP chat already uses Full Control", 
     { GET: get, PATCH: patch },
   );
   const user = userEvent.setup();
+  expect(
+    screen.getByRole("button", { name: "Follow Project", pressed: true }),
+  ).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Use Full Control/ })).toBeNull();
   await user.click(
     screen.getByRole("button", { name: "Remove remote selections" }),
   );
+  expect(
+    screen.getByRole("button", { name: "Custom", pressed: true }),
+  ).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Save for next run" }));
   await waitFor(() =>
     expect(patch).toHaveBeenCalledWith(
@@ -244,7 +262,12 @@ it("removes only remote selections when an ACP chat already uses Full Control", 
       expect.objectContaining({
         body: {
           expected_version: 3,
-          patch: { environment_bindings: [], default_environment: null },
+          patch: {
+            working_directory_mode: "custom",
+            local_roots: ["/workspace"],
+            environment_bindings: [],
+            default_environment: null,
+          },
         },
       }),
     ),
@@ -496,7 +519,7 @@ it("keeps previews mode-specific and requires a refreshed review after a conflic
   );
 });
 
-it("previews destination directories and lets a user detach into Custom before saving", async () => {
+it("previews destination directories and detaches only when a directory is edited", async () => {
   const move = vi.fn(async () => ({
     data: {
       thread_id: "thread-one",
@@ -538,8 +561,8 @@ it("previews destination directories and lets a user detach into Custom before s
   const user = userEvent.setup();
   expect(screen.getByText("/workspace")).toBeTruthy();
   expect(
-    screen.queryByRole("button", { name: "Edit local folders" }),
-  ).toBeNull();
+    screen.getByRole("button", { name: "Edit local folders" }),
+  ).toBeTruthy();
   await user.click(screen.getByRole("combobox", { name: "Project" }));
   await user.click(
     await screen.findByRole("option", { name: "Target Project" }),
@@ -547,13 +570,19 @@ it("previews destination directories and lets a user detach into Custom before s
   expect(screen.getByText("/target")).toBeTruthy();
   expect(screen.getByText("/other")).toBeTruthy();
   expect(screen.queryByText("/workspace")).toBeNull();
-  await user.click(
-    screen.getByRole("combobox", { name: "Working directory source" }),
-  );
-  await user.click(screen.getByRole("option", { name: "Custom" }));
+  const follow = screen.getByRole("button", {
+    name: "Follow Project",
+    pressed: true,
+  });
+  await user.click(screen.getByRole("button", { name: "Edit local folders" }));
   expect(
-    screen.getByRole("button", { name: "Edit local folders" }),
+    screen.getByRole("button", { name: "Custom", pressed: true }),
   ).toBeTruthy();
+  expect(screen.getByText("/updated")).toBeTruthy();
+  await user.click(follow);
+  expect(screen.getByText("/target")).toBeTruthy();
+  expect(screen.queryByText("/updated")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Edit local folders" }));
   await user.click(screen.getByRole("button", { name: "Save for next run" }));
   await waitFor(() =>
     expect(move).toHaveBeenCalledWith(
@@ -564,7 +593,7 @@ it("previews destination directories and lets a user detach into Custom before s
           patch: {
             project_id: "project-b",
             working_directory_mode: "custom",
-            local_roots: ["/target", "/other"],
+            local_roots: ["/updated", "/other"],
             environment_bindings: [],
             default_environment: null,
           },
@@ -609,12 +638,14 @@ it("keeps following the Coordinator when only the local mode changes", async () 
     },
   );
   const user = userEvent.setup();
-  expect(screen.getByText("Follow Coordinator")).toBeTruthy();
   expect(
-    screen.queryByRole("button", { name: "Edit local folders" }),
-  ).toBeNull();
+    screen.getByRole("button", { name: "Edit local folders" }),
+  ).toBeTruthy();
   await user.click(screen.getByRole("combobox", { name: "Local mode" }));
   await user.click(await screen.findByRole("option", { name: "Full Control" }));
+  expect(
+    screen.getByRole("button", { name: "Follow Coordinator", pressed: true }),
+  ).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Save for next run" }));
   await waitFor(() =>
     expect(save).toHaveBeenCalledWith(

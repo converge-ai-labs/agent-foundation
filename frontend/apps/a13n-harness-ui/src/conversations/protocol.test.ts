@@ -396,7 +396,7 @@ it("multiplexes real summary and focus replay with independent reset and authent
   }
 });
 
-it("shares saved composer choices across devices without changing Thread defaults", async () => {
+it("round-trips legacy choices across devices without using them for a Run", async () => {
   const created = await result(
     transport.client.POST("/api/threads", {
       body: { title: "Shared choices" },
@@ -419,12 +419,12 @@ it("shares saved composer choices across devices without changing Thread default
       originalPromise,
       until(() => a.synchronized && b.synchronized),
     ]);
-    a.modelOptions = {
+    a.optionsDoc.getMap("options").set("model", {
       model_id: "model-alternate",
       thinking: "high",
       fast: false,
-    };
-    a.environment = { local_roots: [] };
+    });
+    a.optionsDoc.getMap("options").set("environment", { local_roots: [] });
     a.mode = "goal";
     a.doc.getText("text").insert(0, "Saved across devices");
     await until(
@@ -432,10 +432,11 @@ it("shares saved composer choices across devices without changing Thread default
         a.synchronized &&
         b.synchronized &&
         b.mode === "goal" &&
-        b.modelId === "model-alternate",
+        b.optionsDoc.getMap("options").has("model"),
     );
-    expect(b.controls).toEqual({ thinking: "high", fast: false });
-    expect(b.environment).toEqual({ local_roots: [] });
+    expect(b.optionsDoc.getMap("options").get("environment")).toEqual({
+      local_roots: [],
+    });
     const draftId = a.draftId;
     first.close();
     second.close();
@@ -443,17 +444,21 @@ it("shares saved composer choices across devices without changing Thread default
     reopened = c.connect(transport, thread, () => {});
     await until(() => c.synchronized);
     expect(c.draftId).toBe(draftId);
-    expect(c.modelId).toBe("model-alternate");
+    expect(c.optionsDoc.getMap("options").get("model")).toMatchObject({
+      model_id: "model-alternate",
+      fast: false,
+    });
     expect(c.mode).toBe("goal");
     expect(values(c.doc).prompt).toBe("Saved across devices");
-    // Submit the captured choices as Run-only overrides, using ordinary mode
-    // here so this scripted fixture completes without a Goal loop.
+    // Use ordinary mode so this scripted fixture completes without a Goal loop.
     c.mode = "normal";
     await until(() => c.synchronized);
     await submitDraft(c, transport, thread, "send");
     expect(c.submission.kind).toBe("accepted");
-    expect(c.modelId).toBe("model-alternate");
-    expect(c.controls.thinking).toBe("high");
+    expect(c.optionsDoc.getMap("options").get("model")).toMatchObject({
+      model_id: "model-alternate",
+      fast: false,
+    });
     await until(() => c.synchronized && values(c.doc).prompt === "");
     const [detail, inspection] = await Promise.all([
       result(
@@ -468,8 +473,8 @@ it("shares saved composer choices across devices without changing Thread default
       ),
     ]);
     expect(detail.thread.configuration).toEqual(original.thread.configuration);
-    expect(inspection.captured?.agent.model_id).toBe("model-alternate");
-    expect(inspection.captured?.agent.thinking_summary).toBe("High");
+    expect(inspection.captured?.agent.model_id).toBe(inspection.next_model_id);
+    expect(inspection.captured?.agent.model_id).not.toBe("model-alternate");
   } finally {
     first.close();
     second.close();

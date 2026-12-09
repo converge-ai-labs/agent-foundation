@@ -109,6 +109,8 @@ import { workspaceDocumentTitle } from "./workspace-title";
 import { useAppSkin } from "../app-plugins/skins";
 import {
   emptyTabs,
+  defaultLocalWorkspace,
+  terminalDirectory,
   reanchorWorkspaceTabs,
   workspaceTabs,
   appTabSearch,
@@ -245,7 +247,16 @@ export function NativeWorkspace({
   const localRoots = hasWorkspaceContext
     ? selectedRoots
     : retainedRoots.current;
-  const projectRoot = localRoots[0] ?? "";
+  const selectedDefault = threadId
+    ? thread.data?.thread.configuration.default_environment
+    : resolvedProject?.defaults?.default_environment;
+  const preferredRoot = defaultLocalWorkspace(localRoots, selectedDefault);
+  const retainedDefaultRoot = useRef(preferredRoot);
+  if (hasWorkspaceContext && !projectLoading)
+    retainedDefaultRoot.current = preferredRoot;
+  const projectRoot = hasWorkspaceContext
+    ? preferredRoot
+    : retainedDefaultRoot.current;
   const [backgroundAvailable, setBackgroundAvailable] = useState(false);
   const hasSupportingViews =
     appTabs.length > 0 ||
@@ -567,7 +578,12 @@ export function NativeWorkspace({
       if (JSON.stringify(previous) === rootsKey) return;
       appliedRoots.current = localRoots;
       if (botMode) return;
-      const reconciled = reanchorWorkspaceTabs(tabs, previous, localRoots);
+      const reconciled = reanchorWorkspaceTabs(
+        tabs,
+        previous,
+        localRoots,
+        projectRoot,
+      );
       if (previous.includes(root) && !localRoots.includes(root)) {
         setRoot(projectRoot);
         setDirectory(projectRoot);
@@ -607,7 +623,12 @@ export function NativeWorkspace({
     const restored = saved
       ? sameRoots || botMode
         ? saved.tabs
-        : reanchorWorkspaceTabs(saved.tabs, saved.roots, localRoots)
+        : reanchorWorkspaceTabs(
+            saved.tabs,
+            saved.roots,
+            localRoots,
+            projectRoot,
+          )
       : emptyTabs(nextTabId());
     dispatchTabs({ type: "restore", state: restored });
     applyTab(restored.items.find((tab) => tab.id === restored.active)!);
@@ -1029,7 +1050,7 @@ export function NativeWorkspace({
       return;
     const action = terminalShortcut(event);
     if (action !== "toggle" && action !== "create") return;
-    const cwd = localRoots.includes(root) ? root : projectRoot;
+    const cwd = terminalDirectory(localRoots, root, projectRoot);
     if (action === "create" && (!projectId || !cwd)) return;
     event.preventDefault();
     event.stopPropagation();
@@ -1133,13 +1154,13 @@ export function NativeWorkspace({
       next === "files"
         ? {
             kind: "files",
-            directory: directory || projectRoot,
-            root: root || projectRoot,
+            directory: projectRoot,
+            root: projectRoot,
           }
         : next === "changes"
           ? {
               kind: "changes",
-              root: root || projectRoot,
+              root: projectRoot,
               selection: null,
               choices: [],
             }
@@ -2541,7 +2562,7 @@ export function NativeWorkspace({
                 )}
                 <TerminalPanel
                   visible={terminalVisible}
-                  directory={localRoots.includes(root) ? root : projectRoot}
+                  directory={terminalDirectory(localRoots, root, projectRoot)}
                   projectId={project?.project_id ?? ""}
                   projectName={project?.name}
                   request={terminalRequest}

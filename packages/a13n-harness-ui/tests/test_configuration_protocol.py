@@ -96,6 +96,7 @@ async def test_captured_configuration_never_uses_current_source_or_previous_run(
             "local_roots": "project",
             "agent_source": "global",
             "default_model_id": "agent",
+            "model_controls": "agent",
             "environment_profile_id": "builtin",
             "environment_bindings": "builtin",
             "default_environment": "builtin",
@@ -109,6 +110,7 @@ async def test_captured_configuration_never_uses_current_source_or_previous_run(
         before = (await api.get(prefix + "/configuration")).json()
         assert before["captured"] is None and before["capture_source"] == "none"
         assert before["next_run"]["provenance"]["default_model_id"] == "agent"
+        assert before["next_run"]["provenance"]["model_controls"] == "agent"
         assert set(before["next_run"]["provenance"].values()) == {"thread", "agent", "project"}
         for field in ("local_roots", "environment_bindings", "default_environment"):
             assert before["next_run"]["provenance"][field] == "project"

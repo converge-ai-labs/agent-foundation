@@ -32,6 +32,7 @@ from a13n_harness_ui.conversation import ConversationExcerpt
 from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection
 from a13n_harness_ui.errors import StoreConflictError, StoreIntegrityError
 from a13n_harness_ui.external_context import ExternalContext
+from a13n_harness_ui.model_controls import ModelControlSelection
 from a13n_harness_ui.thread_link_models import ThreadLink, ThreadLinkKind, UrlLink, WorktreeLink
 
 from .compaction import CompactionSettlement, settle_compaction
@@ -2309,6 +2310,7 @@ def _configuration_record(thread_id: str, value: ThreadConfiguration) -> ThreadC
         agent_source_kind=value.agent_source.kind,
         agent_source_id=value.agent_source.id,
         default_model_id=value.default_model_id,
+        model_controls_json=value.model_controls.model_dump_json(exclude_none=True),
         working_directory_mode=value.working_directory_mode,
         local_roots_json=_json_list(value.local_roots),
         environment_profile_id=value.environment_profile_id,
@@ -2326,6 +2328,7 @@ def _assign_configuration(record: ThreadConfigurationRecord, value: ThreadConfig
     record.agent_source_kind = value.agent_source.kind
     record.agent_source_id = value.agent_source.id
     record.default_model_id = value.default_model_id
+    record.model_controls_json = value.model_controls.model_dump_json(exclude_none=True)
     record.working_directory_mode = value.working_directory_mode
     record.local_roots_json = _json_list(value.local_roots)
     record.environment_profile_id = value.environment_profile_id
@@ -2373,6 +2376,7 @@ def _configuration_value(record: ThreadConfigurationRecord) -> ThreadConfigurati
         ),
         local_roots=_parse_list(record.local_roots_json),
         default_model_id=record.default_model_id,
+        model_controls=ModelControlSelection.model_validate_json(record.model_controls_json),
         environment_profile_id=record.environment_profile_id,
         environment_bindings=tuple(
             EnvironmentBindingSelection.model_validate(item) for item in json.loads(record.environment_bindings_json)

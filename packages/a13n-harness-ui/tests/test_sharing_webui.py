@@ -698,6 +698,7 @@ async def test_guest_can_read_model_display_and_usage_only_within_scope(tmp_path
             "model_identity": "openai:gpt-5.4",
             "thinking_summary": "High",
             "fast": "on",
+            "external": False,
         }
 
         for thread_id in (lead.thread_id, worker.thread_id):

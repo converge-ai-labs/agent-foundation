@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from types import FunctionType, MethodType
 from typing import Literal
 
@@ -61,7 +61,7 @@ from a13n_harness_ui.extensions import HarnessUiExtensionCatalog
 from a13n_harness_ui.guardian_credits import supports_guardian_credits
 from a13n_harness_ui.memory import ORGANIZATION_PROMPT
 from a13n_harness_ui.model_adapters import PydanticAiModelAdapter, service_tier_setting
-from a13n_harness_ui.model_controls import apply_model_controls
+from a13n_harness_ui.model_controls import ModelControlSelection, apply_model_controls, validate_model_controls
 from a13n_harness_ui.model_prompt_cache import apply_prompt_cache_defaults
 from a13n_harness_ui.model_reasoning_mode import apply_reasoning_mode
 from a13n_harness_ui.prompts import BOT_INSTRUCTIONS, DEFAULT_SYSTEM_PROMPT
@@ -118,6 +118,7 @@ class ThreadCompositionSelection:
     mcp_server_ids: tuple[str, ...]
     local_roots: tuple[str, ...] = ()
     default_model_id: str | None = None
+    model_controls: ModelControlSelection = field(default_factory=ModelControlSelection)
     environment_bindings: tuple[EnvironmentBindingSelection, ...] = ()
     default_environment: str | None = None
     role: Literal["ordinary", "coordinator", "worker"] = "ordinary"
@@ -149,6 +150,7 @@ class ThreadCompositionSelection:
             agent_source_kind=source.kind,
             agent_source_id=source.id,
             default_model_id=configuration.default_model_id,
+            model_controls=configuration.model_controls,
             environment_profile_id=configuration.environment_profile_id,
             environment_bindings=configuration.environment_bindings,
             default_environment=configuration.default_environment,
@@ -298,6 +300,7 @@ class AgentCompositionResolver:
         parent_node: ResolvedAgentNode | None = None,
         dynamic_node: ResolvedAgentNode | None = None,
         model_overrides: RunModelOverrides | None = None,
+        retained_model: ResolvedModelRecipe | None = None,
     ) -> ResolvedAgentNode:
         """Resolve current Agent policy without publishing a Run or preparing an Environment."""
 
@@ -330,23 +333,44 @@ class AgentCompositionResolver:
         self._validate_selection(source, selection)
         if selection.agent_source_kind == "bot":
             return self._bot_node(source, model_overrides=model_overrides)
-        if selection.default_model_id is not None and (model_overrides is None or model_overrides.model_id is None):
-            model_overrides = (model_overrides or RunModelOverrides()).model_copy(
-                update={"model_id": selection.default_model_id}
-            )
         plugin_catalog = self.catalog.plugin_catalog(tuple(item.plugin_key for item in source.harness_plugins.values()))
         budget = [_MAX_RESOLVED_NODES]
         if selection.agent_source_kind == "agent":
+            agent = source.agents[selection.agent_source_id]
+            default_model_id = selection.default_model_id or agent.model
+            overrides = model_overrides or RunModelOverrides()
+            model_id = overrides.model_id or default_model_id
+            controls: dict[str, object] = {}
+            if retained_model is None and model_id == default_model_id and not selection.model_controls.is_empty():
+                model = source.models.get(model_id) if model_id is not None else None
+                if model is None:
+                    raise CompositionError(
+                        "Saved model controls require an available Native Model.", code="thread_model_controls_invalid"
+                    )
+                try:
+                    validate_model_controls(model.route, model.settings, selection.model_controls)
+                except CompositionError as error:
+                    raise CompositionError(
+                        f"Saved controls are incompatible with Model {model.name}: {error}",
+                        code="thread_model_controls_invalid",
+                    ) from error
+                controls = selection.model_controls.model_dump(exclude_none=True)
+                if overrides.service_tier is not None:
+                    controls.pop("fast", None)
+            effective = RunModelOverrides.model_validate(
+                controls | overrides.model_dump(exclude_none=True) | {"model_id": model_id}
+            )
             root = self._agent_node(
                 source,
-                source.agents[selection.agent_source_id],
+                agent,
                 plugin_catalog=plugin_catalog,
                 root_plugins=selection.harness_plugin_ids,
                 root_mcp=selection.mcp_server_ids,
                 budget=budget,
                 depth=1,
                 included_subagents=source.document.subagents.include if parent_node is None else (),
-                model_overrides=model_overrides,
+                model_overrides=effective,
+                retained_model=retained_model,
             )
         else:
             if parent_node is None:
@@ -376,6 +400,7 @@ class AgentCompositionResolver:
         model_overrides: RunModelOverrides | None = None,
         run_configuration: RunConfiguration | None = None,
         app_root: ResolvedAgentNode | None = None,
+        retained_model: ResolvedModelRecipe | None = None,
     ) -> ResolvedRunComposition:
         """Resolve one exact Thread head against one accepted source generation."""
         creation = source.document.agent_creation
@@ -460,7 +485,12 @@ class AgentCompositionResolver:
             )
         else:
             root = self.resolve_agent(
-                source, selection, parent_node=parent_node, dynamic_node=dynamic_node, model_overrides=model_overrides
+                source,
+                selection,
+                parent_node=parent_node,
+                dynamic_node=dynamic_node,
+                model_overrides=model_overrides,
+                retained_model=retained_model,
             )
         model_overrides = normalize_codex_model_overrides(root.model, model_overrides)
         environment = self.environment_profile(source, selection.environment_profile_id)
@@ -516,7 +546,7 @@ class AgentCompositionResolver:
             subagents=SubagentsConfiguration() if bare_app else source.document.subagents,
             role=selection.role,
             coordinator_thread_id=selection.coordinator_thread_id,
-            model_overrides=model_overrides if model_overrides is not None and model_overrides.carry_forward else None,
+            model_overrides=model_overrides,
             project_roots=selection.local_roots,
             media_understanding={
                 kind: self.model_recipe(source.models[model_id], source)
@@ -652,31 +682,35 @@ class AgentCompositionResolver:
         depth: int,
         included_subagents: tuple[str, ...] = (),
         model_overrides: RunModelOverrides | None = None,
+        retained_model: ResolvedModelRecipe | None = None,
     ) -> ResolvedAgentNode:
         _consume_budget(budget, depth)
         plugin_ids = source.selected_plugins(agent) if root_plugins is None else root_plugins
         mcp_ids = source.selected_mcp_servers(agent) if root_mcp is None else root_mcp
         plugins = self._plugins(source, plugin_ids, plugin_catalog)
         mcp = self._mcp_recipes(source, mcp_ids)
-        selected_model = model_overrides.model_id if model_overrides and model_overrides.model_id else agent.model
-        if selected_model is None:
-            raise CompositionError(
-                "This Agent has no model yet. Open Setup to connect a model and select a configured Agent before sending.",
-                code="agent_model_required",
-            )
-        if selected_model not in source.models:
-            raise CompositionError("The selected model is unavailable.", code="model_missing")
-        resource = source.models[selected_model]
-        if model_overrides is not None:
-            effective = apply_model_controls(resource.route, resource.settings, model_overrides)
-            if model_overrides.service_tier is not None:
-                # Preserve the existing raw tier override; it is exclusive with Fast.
-                effective.pop(service_tier_setting(resource.route), None)
-                effective["service_tier"] = model_overrides.service_tier
-            resource = resource.model_copy(update={"settings": effective})
-        model = self.model_recipe(resource, source)
-        if model_overrides is not None and model_overrides.thinking is not None:
-            model = model.model_copy(update={"thinking_override": model_overrides.thinking})
+        if retained_model is not None:
+            model = retained_model
+        else:
+            selected_model = model_overrides.model_id if model_overrides and model_overrides.model_id else agent.model
+            if selected_model is None:
+                raise CompositionError(
+                    "This Agent has no model yet. Open Setup to connect a model and select a configured Agent before sending.",
+                    code="agent_model_required",
+                )
+            if selected_model not in source.models:
+                raise CompositionError("The selected model is unavailable.", code="model_missing")
+            resource = source.models[selected_model]
+            if model_overrides is not None:
+                effective = apply_model_controls(resource.route, resource.settings, model_overrides)
+                if model_overrides.service_tier is not None:
+                    # Preserve the existing raw tier override; it is exclusive with Fast.
+                    effective.pop(service_tier_setting(resource.route), None)
+                    effective["service_tier"] = model_overrides.service_tier
+                resource = resource.model_copy(update={"settings": effective})
+            model = self.model_recipe(resource, source)
+            if model_overrides is not None and model_overrides.thinking is not None:
+                model = model.model_copy(update={"thinking_override": model_overrides.thinking})
         capabilities = self._capability_recipes(source, agent, active_model=model)
         children: list[ResolvedSubagent] = []
         provisional = ResolvedAgentNode(

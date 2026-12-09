@@ -124,14 +124,14 @@ COMMANDS = (
     ),
     Command(
         "model",
-        "Override the Model until you quit and remember it for the Project; default clears the override and the "
-        "remembered choice; defaults configures global media understanding with Save/Cancel.",
+        "Select the chat's Model; default follows its Agent. Before first Send, remember the Project's Model. "
+        "Use defaults for global media understanding.",
         "[model-id|default|defaults]",
         maximum=1,
     ),
     Command(
         "fast",
-        "Select Fast or Ultrafast until you quit, without saving configuration.",
+        "Select Fast or Ultrafast for subsequent turns.",
         "[on|off|ultrafast|reset]",
         maximum=1,
         choices=("on", "off", "ultrafast", "reset"),

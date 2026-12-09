@@ -492,7 +492,7 @@ it("marks server synchronization diagnostics as raw even when they match local c
   connection.close();
 });
 
-it("acknowledges content and choices together and captures immutable Run choices", () => {
+it("acknowledges content and options together but captures only transient choices", () => {
   const draft = new ThreadDraft();
   const server = new ThreadDraft();
   const acknowledge = () =>
@@ -502,12 +502,14 @@ it("acknowledges content and choices together and captures immutable Run choices
     });
   acknowledge();
   draft.doc.getText("text").insert(0, "Review this");
-  draft.modelOptions = {
+  draft.optionsDoc.getMap("options").set("model", {
     model_id: "model-other",
     thinking: "high",
     fast: false,
-  };
-  draft.environment = { local_roots: ["/work"] };
+  });
+  draft.optionsDoc
+    .getMap("options")
+    .set("environment", { local_roots: ["/work"] });
   draft.mode = "goal";
   Y.applyUpdate(server.doc, Y.encodeStateAsUpdate(draft.doc));
   acknowledge();
@@ -517,20 +519,18 @@ it("acknowledges content and choices together and captures immutable Run choices
   acknowledge();
   const captured = draft.capture();
   expect(captured.options).toEqual({
-    model: { model_id: "model-other", thinking: "high", fast: false },
-    environment: { local_roots: ["/work"] },
     mode: "goal",
   });
   expect(captured.snapshot.options_update_base64).toBeDefined();
-  draft.controls = { thinking: "low" };
+  draft.optionsDoc.getMap("options").set("model", { thinking: "low" });
   draft.mode = "goal"; // A new assignment must survive consuming the old Goal.
   draft.doc.getText("text").insert(0, "NEXT");
   draft.clear(captured, true);
   expect(draft.mode).toBe("goal");
-  expect(draft.controls.thinking).toBe("low");
-  expect(draft.modelId).toBe("model-other");
+  expect(draft.optionsDoc.getMap("options").get("model")).toEqual({
+    thinking: "low",
+  });
   expect(values(draft.doc).prompt).toBe("NEXT");
-  expect(captured.options.model?.thinking).toBe("high");
   expect(captured.options.mode).toBe("goal");
   captured.doc.destroy();
   captured.optionsDoc.destroy();
@@ -545,7 +545,7 @@ it("does not publish owner options on a guest connection", () => {
   const socket = latest();
   socket.open();
   socket.message({ kind: "draft", ...frame(replica()) });
-  draft.controls = { thinking: "high" };
+  draft.mode = "goal";
   draft.doc.getText("text").insert(0, "Guest input");
   const commands = socket.sent;
   expect(commands.some((value) => value.kind === "sync")).toBe(true);

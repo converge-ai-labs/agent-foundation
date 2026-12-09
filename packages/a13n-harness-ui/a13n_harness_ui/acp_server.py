@@ -499,7 +499,7 @@ class AcpAgent:
             raise RequestError.invalid_request({"message": "The session already has an open turn or resume request."})
         turn = self.turns[session_id] = _Turn(turn_id)
         servers = self.sessions[session_id]
-        override = self.model_overrides.get(session_id) or RunModelOverrides(carry_forward=False)
+        override = self.model_overrides.get(session_id) or RunModelOverrides()
 
         def check_admission() -> None:
             if turn.cancel_requested or self.disconnected:
@@ -910,9 +910,9 @@ class AcpAgent:
             raise RequestError.invalid_request({"message": "Set configuration between turns and outside resume."})
         if config_id not in options or value not in {item.value for item in options[config_id].options}:
             raise RequestError.invalid_params({"message": "Unsupported configuration option or value."})
-        override = self.model_overrides.get(session_id) or RunModelOverrides(carry_forward=False)
+        override = self.model_overrides.get(session_id) or RunModelOverrides()
         if config_id == "model":
-            override = RunModelOverrides(model_id=None if value == "default" else value, carry_forward=False)
+            override = RunModelOverrides(model_id=None if value == "default" else value)
         elif config_id == "thought_level":
             thinking = {"default": None, "on": True, "off": False}.get(value, cast(ThinkingSelection, value))
             override = override.model_copy(update={"thinking": thinking})

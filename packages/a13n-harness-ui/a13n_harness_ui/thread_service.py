@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Iterable
 from contextlib import AsyncExitStack
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
@@ -30,7 +30,8 @@ from a13n_harness_ui.display_history import (
 from a13n_harness_ui.display_projection import display_turns
 from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection, validate_environment_selection
 from a13n_harness_ui.environment_profiles import FULL_CONTROL_PROFILE_ID, built_in_environment_profile
-from a13n_harness_ui.errors import StoreConflictError, ThreadError
+from a13n_harness_ui.errors import CompositionError, StoreConflictError, ThreadError
+from a13n_harness_ui.model_controls import ModelControlSelection, validate_model_controls
 from a13n_harness_ui.storage import (
     AgentResourceSource,
     Continuation,
@@ -135,6 +136,7 @@ class RootThreadDefaults:
     project_id: str | _CreationDefault | None = _CreationDefault.global_default
     agent_id: str | None = None
     default_model_id: str | None = None
+    model_controls: ModelControlSelection = field(default_factory=ModelControlSelection)
     local_roots: tuple[str, ...] | None = None
     environment_profile_id: str | None = None
     environment_bindings: tuple[EnvironmentBindingSelection, ...] | None = None
@@ -162,7 +164,7 @@ class ThreadService:
         store: LocalStore,
         configurations: CompositionAcceptanceService,
         configuration_root: Path | None = None,
-        directories_changed: Callable[[str, bool], Awaitable[None]] | None = None,
+        directories_changed: Callable[[str, bool, bool], Awaitable[None]] | None = None,
     ) -> None:
         self._store = store
         self._configurations = configurations
@@ -915,6 +917,7 @@ class ThreadService:
         return await self.update_configuration(
             thread_id=thread_id,
             mutation=ThreadConfigurationMutation(expected_version=expected_version, patch=preview.patch),
+            notify=False,
         )
 
     async def get(self, thread_id: str) -> Thread:
@@ -1090,6 +1093,7 @@ class ThreadService:
         *,
         thread_id: str,
         mutation: ThreadConfigurationMutation,
+        notify: bool = True,
     ) -> Thread:
         thread = await self.get(thread_id)
         source = await self._required_configuration()
@@ -1101,15 +1105,25 @@ class ThreadService:
             expected_version=mutation.expected_version,
             replacement=replacement,
         )
-        if self._directories_changed is not None:
-            try:
-                before = resolve_working_directories(thread.configuration, source, owner=owner_configuration)
-            except ThreadError:
-                before = None
-            after = resolve_working_directories(updated.configuration, source, owner=owner_configuration)
-            if before is None or before.directory_values() != after.directory_values():
-                await self._directories_changed(thread_id, before is None or before.local_roots != after.local_roots)
+        if notify:
+            await self.notify_configuration_changed(thread, updated)
         return updated
+
+    async def notify_configuration_changed(self, previous: Thread, updated: Thread) -> None:
+        if self._directories_changed is None:
+            return
+        source = await self._required_configuration()
+        try:
+            before = await self.effective_configuration(previous, generation=source)
+        except ThreadError:
+            before = None
+        after = await self.effective_configuration(updated, generation=source)
+        changed = before is None or before.directory_values() != after.directory_values()
+        profile_changed = before is not None and before.environment_profile_id != after.environment_profile_id
+        if changed or profile_changed:
+            await self._directories_changed(
+                updated.thread_id, before is None or before.local_roots != after.local_roots, changed
+            )
 
     async def _required_configuration(self) -> LoadedHarnessUiConfiguration:
         source = await self._configurations.current()
@@ -1145,6 +1159,10 @@ def apply_configuration_mutation(
     current = thread.configuration
     patch = mutation.patch
     replacement = patch.apply(current)
+    if "model_controls" not in patch.model_fields_set and (
+        current.agent_source != replacement.agent_source or current.default_model_id != replacement.default_model_id
+    ):
+        replacement = replacement.model_copy(update={"model_controls": ModelControlSelection()})
     if owner is not None and replacement.project_id != owner.project_id:
         raise StoreConflictError(
             "A Coordinator worker cannot move to another Project.", code="coordinator_worker_project_locked"
@@ -1304,6 +1322,7 @@ def resolve_thread_configuration_details(
         project_id=project_id,
         agent_source=agent_source,
         default_model_id=requested.default_model_id,
+        model_controls=requested.model_controls,
         environment_profile_id=environment,
         environment_bindings=bindings or (),
         default_environment=default_environment,
@@ -1318,6 +1337,7 @@ def resolve_thread_configuration_details(
             project_id="global" if isinstance(requested.project_id, _CreationDefault) else "explicit",
             agent_source=agent_origin,
             default_model_id="explicit" if requested.default_model_id is not None else "agent",
+            model_controls="explicit" if not requested.model_controls.is_empty() else "agent",
             local_roots=roots_origin,
             environment_profile_id=environment_origin,
             environment_bindings=bindings_origin,
@@ -1334,6 +1354,24 @@ def _first_selection[T](*candidates: tuple[T | None, ConfigurationOrigin]) -> tu
         if value is not None:
             return value, origin
     return None, candidates[-1][1]
+
+
+def check_thread_model_controls(source: LoadedHarnessUiConfiguration, value: ResolvedThreadConfiguration) -> None:
+    if value.model_controls.is_empty():
+        return
+    agent = source.agents.get(value.agent_source.id) if value.agent_source.kind == "agent" else None
+    model_id = value.default_model_id or (agent.model if agent is not None else None)
+    model = source.models.get(model_id) if model_id is not None else None
+    if model is None:
+        raise ThreadError(
+            "Saved model controls require an available Native Model.", code="thread_model_controls_invalid"
+        )
+    try:
+        validate_model_controls(model.route, model.settings, value.model_controls)
+    except CompositionError as error:
+        raise ThreadError(
+            f"Saved controls are incompatible with Model {model.name}: {error}", code="thread_model_controls_invalid"
+        ) from error
 
 
 def _validate_configuration(
@@ -1371,6 +1409,7 @@ def _validate_configuration(
             agent_exists = value.agent_source.id in source.subagents
     if not agent_exists:
         raise ThreadError("The selected Agent source is unavailable.", code="thread_agent_missing")
+    check_thread_model_controls(source, value)
     if (
         built_in_environment_profile(value.environment_profile_id) is None
         and value.environment_profile_id not in source.environment_profiles

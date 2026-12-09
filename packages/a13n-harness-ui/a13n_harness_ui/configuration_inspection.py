@@ -126,6 +126,7 @@ class ThreadConfigurationInspection(SurfaceModel):
     next_run: ThreadConfigurationResolution
     next_generation_digest: str | None
     next_model_id: str | None
+    next_model_controls_error: str | None = None
     next_capability_ids: tuple[str, ...]
     next_tool_search: AgentToolSearchView | None
     captured: CapturedConfiguration | None

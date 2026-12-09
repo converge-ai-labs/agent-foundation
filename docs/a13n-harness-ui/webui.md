@@ -84,11 +84,9 @@ Messages and Markdown previews render LaTeX math (`$inline$` and `$$display$$`).
 
 ## Agent and Model settings
 
-Click the current Model in the composer footer to change the **Agent**, **Model**, **Thinking** level, or **Fast** mode for upcoming turns. Open **Chat options** for **Goal**, **Coordinate agents**, **Environment**, and **Clear context** (starts a fresh model context while keeping chat history and files).
+Click the current Model in the composer footer to choose the **Agent**, **Model**, and supported controls such as **Thinking** and **Fast**. The choices save to this chat and apply to its next Run. Choose **Agent default** to follow the Agent’s Model, or **Default** on a control to inherit the Model setting. Changing Agent or Model resets the saved controls.
 
-- **Thread default vs. composer override:** Set a conversation's saved **Default model** in conversation settings; selecting a different Model in the composer overrides it for that chat until cleared.
-- **Thinking & Fast mode:** Choose **Default** to inherit Model settings, or pick a supported effort level / speed tier (`Fast`, `Ultrafast`). Changing the Agent or Model clears temporary overrides.
-- **Environments:** Open **Environments** in the composer to switch between **Sandbox**, **Full Control**, or a configured profile/Device for subsequent runs.
+Open **Chat options → Environments** to choose the local execution mode and working directories. **Follow Project** tracks the Project’s directories; owned workers can choose **Follow Coordinator**. Choose **Custom** to edit a copy for this chat, then select **Save**. **Chat Details → Configuration** shows the same settings. You can make these changes while a Run is active; the active Run keeps its original settings. ACP peer options such as its Model remain editable when the chat is idle.
 
 ## Tool executions and immediate steering
 

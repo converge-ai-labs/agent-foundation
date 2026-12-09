@@ -165,6 +165,7 @@ class ThreadConfiguration(BaseModel):
     project_id: ProjectId | None
     agent_source: AgentSource
     default_model_id: ModelId | None
+    model_controls: ModelControlSelection
     working_directory_mode: Literal["custom", "project", "coordinator"]
     local_roots: tuple[str, ...]
     environment_profile_id: EnvironmentProfileId
@@ -175,7 +176,11 @@ class ThreadConfiguration(BaseModel):
     mcp_server_ids: tuple[McpServerId, ...]
 ```
 
-The stored resource selections are exact. The local profile is sticky and independent of the directory source. [TUI resume](07-interactive-cli.md#project-selection-and-resume) refreshes MCP IDs through an expected-version configuration mutation; this is an explicit surface policy rather than live inheritance in the stored value. `default_model_id` is an optional Model resource ID: null follows the selected Agent's current Model, while a non-null ID persists independently of Agent edits. Effective root Model precedence is explicit per-Run override, then Thread default, then Agent Model. An override containing only thinking, fast, or service-tier settings retains that precedence. An admission without a selection, such as automatic delivery, a Thread message, a timeout, or a decision without one, reuses the selection captured by the previous Run, including an empty one; the first Run has none. Surfaces where a person submits always send their selection, so their choice carries into automatic Runs until the next submission. The [inbound MCP initial Model override](05-runtime-subagents-and-surfaces.md#inbound-management-mcp) applies to the first Run without supplying a selection for later admissions. Missing selected Models fail admission without silently falling back. Explicit Run overrides never change the stored default or historical captures. A configuration patch can set the default, explicitly clear it with null, or omit it to retain the current value. A null `project_id` means no Project, not an unresolved reference or a request to inherit a global default. A configuration patch can explicitly clear the Project with null; omission retains the current selection.
+The stored resource selections are exact. The local profile is sticky and independent of the directory source. [TUI resume](07-interactive-cli.md#project-selection-and-resume) refreshes MCP IDs through an expected-version mutation. A null `default_model_id` follows the selected Agent's current Model; a non-null ID persists independently of edits to that Agent's Model reference.
+
+`model_controls` stores supported Native `thinking`, `fast`, and `reasoning_mode` choices. An omitted or null choice inherits the effective Model setting; `false` is an explicit choice. A missing Model or incompatible saved controls are reported in configuration inspection and fail admission. Controls that follow an Agent can become incompatible after a YAML reload; the owner can replace or clear them without changing the Agent.
+
+Each fresh Run, including automatic delivery and worker wakeups, resolves explicit per-Run overrides over Thread selections over Agent and Model defaults. A control-only override applies to the effective Model, and an explicit different Model excludes the Thread's controls. An explicit raw service tier displaces saved Fast; the request cannot provide both Fast and service tier. Prior Run selections remain part of their capture. Deferred continuation and restart retain their captured choices according to the continuation and recovery rules.
 
 The internal `LiveAgentSource` is created only for the persistent projectless [Live executor](10-live-mode.md#configuration-and-executor). It cannot be selected by ordinary Thread creation or mutation. Its workspace and restricted composition are App-owned.
 
@@ -199,13 +204,14 @@ An owned worker defaults to Coordinator follow. Other new Project-bound root Thr
 
 ## Configuration Patch and Run Admission
 
-Ordinary and child Threads can change configuration before or after any Run. The internal [Live Thread](10-live-mode.md#configuration-and-executor) instead follows root Live settings and rejects ordinary configuration or Run-only Model/Environment overrides:
+Ordinary and child Threads can change configuration before, during, or after a Run. The internal [Live Thread](10-live-mode.md#configuration-and-executor) instead follows root Live settings and rejects ordinary configuration or Run-only Model/Environment overrides:
 
 ```python
 class ThreadConfigurationPatch(BaseModel):
     project_id: ProjectId | None | Unset
     agent_source: AgentSource | Unset
     default_model_id: ModelId | None | Unset
+    model_controls: ModelControlSelection | Unset
     working_directory_mode: Literal["custom", "project", "coordinator"] | Unset
     local_roots: tuple[str, ...] | Unset
     environment_profile_id: EnvironmentProfileId | Unset
@@ -216,7 +222,7 @@ class ThreadConfigurationPatch(BaseModel):
     mcp_server_ids: tuple[McpServerId, ...] | Unset
 ```
 
-Omitted fields retain the current Thread value. An empty collection disables all resources on that axis. A non-empty collection is the exact ordered enabled set. There are no retained disabled association rows.
+Omitted fields retain the current Thread value. `model_controls` replaces the whole selection (`{}` clears it). A changed Agent or `default_model_id` clears the dependent controls unless the same patch supplies a replacement. An empty collection disables all resources on that axis. A non-empty collection is the exact ordered enabled set. There are no retained disabled association rows.
 
 A configuration mutation command contains an exact expected version:
 
@@ -239,7 +245,7 @@ Every non-empty patch, including one admitted with Run input, requires `expected
 
 A follow-mode patch rejects accompanying directory fields and clears the stored bundle. Selecting Custom or supplying a directory field detaches the bundle, seeding omitted fields from the current effective configuration. Clearing the Project of a Project follower without an explicit directory selection leaves an empty Custom bundle. A Project change without a mode change retains the source (Custom retains its bundle). Local ACP configuration changes and Run admission require Full Control without remote bindings. A Project or Coordinator edit can make a follower incompatible; the follower reports the conflict when inspecting or admitting it.
 
-The accepted patch applies to this Run and subsequent Runs. A separate update during an active Run is allowed but affects only the next admission. Steering never changes captured configuration.
+The accepted patch applies to this Run and subsequent Runs. A separate update during an active Run is allowed but affects only the next admission. Steering never changes captured configuration. Active ACP session retirement follows the [ACP session contract](14-agent-client-protocol.md).
 
 Root prompt admission also accepts an optional Run-only `environment` patch with local roots, local profile, remote bindings, and default environment. Omitted axes retain the Thread selection; empty lists clear that selection; explicit null clears only the default environment. The resolver validates the resulting combination and captures it before runtime entry without changing the Thread head or its version. Unknown profiles and failed preparation never fall back to another mode. Environment state continues to use the captured profile's existing binding key. Paths reference the same files across mode changes.
 
