@@ -23,6 +23,7 @@ import management from "./management.module.css";
 import layout from "./settings.module.css";
 import { AddModelButton } from "./models";
 import { AgentPolicyFields } from "./agent-policy-fields";
+import { agentPoliciesPath } from "./settings-tabs";
 import { acpProfileSummary } from "./acp-profile-summary";
 import { ResourceDescriptionField } from "./resource-description";
 import {
@@ -613,9 +614,19 @@ export function ResourceFields({
                   label={t("Coordinate agents by default")}
                   controlId="coordinator-by-default"
                   stackOnNarrow={false}
-                  description={t(
-                    "Preselect Coordinate agents for new project chats. You can turn it off before sending the first message.",
-                  )}
+                  description={
+                    <>
+                      {t(
+                        "Preselect Coordinate agents for new project chats. You can turn it off before sending the first message.",
+                      )}{" "}
+                      <Link
+                        className="underline underline-offset-2"
+                        to={agentPoliciesPath}
+                      >
+                        {t("Choose worker agents")}
+                      </Link>
+                    </>
+                  }
                 >
                   <Switch
                     id="coordinator-by-default"

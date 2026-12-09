@@ -109,6 +109,7 @@ Child identity is a small generated SVG glyph: a candy-colored rounded polygon w
 
 ## Settings, Dialogs and Popovers
 
+- Sidebar tabs keep the shared navigation row geometry and align their labels with the parent text beside a quiet section line on the parent icon axis. An expanded parent keeps its active icon and medium-weight label; the selected fill marks the current tab.
 - Settings groups use 16px horizontal insets. Headings sit 8px above their content. Desktop rows have 8px vertical insets and a 48px minimum; controls center against the complete label/description block. Nested disclosures reuse the group's surface and inset.
 - Form dialogs use the geometry above. Text entry uses available width; short selectors may sit beside labels. Wider complex editors and readers need actual content to justify the width. Advanced sections and folder browsers scroll within a bounded body; actions stay reachable and own the footer inset once.
 - Narrow forms stack where needed, fit the visible viewport and accommodate the software keyboard. Long values stay inspectable.

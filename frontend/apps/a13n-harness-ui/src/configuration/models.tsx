@@ -32,6 +32,8 @@ import { DotsThree, Plus, Copy } from "@phosphor-icons/react";
 import management from "./management.module.css";
 import layout from "./settings.module.css";
 import styles from "../shell/workbench.module.css";
+import { SettingsTabBar, useSettingsTab } from "./settings-tab-bar";
+import { settingsTabSections } from "./settings-tabs";
 
 class ModelLocalError extends Error {}
 
@@ -39,18 +41,17 @@ export function ModelsPage() {
   const location = useLocation();
   const [params] = useSearchParams();
   const rawTab = params.get("tab");
+  const accounts = settingsTabSections.accounts;
   if (
     location.hash === "#accounts" ||
-    rawTab === "accounts" ||
-    rawTab === "groups" ||
-    rawTab === "keys"
+    accounts.tabs.some((tab) => tab.key === rawTab)
   ) {
-    return <Navigate to={`/settings/accounts${location.search}`} replace />;
+    return <Navigate to={`${accounts.path}${location.search}`} replace />;
   }
-  return <ModelsPageContent rawTab={rawTab} />;
+  return <ModelsPageContent />;
 }
 
-function ModelsPageContent({ rawTab }: { rawTab: string | null }) {
+function ModelsPageContent() {
   const { t } = useTranslation();
   const selectors = useSelectors();
   const sources = useSources();
@@ -59,7 +60,7 @@ function ModelsPageContent({ rawTab }: { rawTab: string | null }) {
   const navigate = useNavigate();
   const [search, setSearch] = useState("");
   const queries = useQueryClient();
-  const selectedTab = rawTab === "defaults" ? "defaults" : "models";
+  const selectedTab = useSettingsTab(settingsTabSections.models);
   const root = sources.data?.sources.find(
     (source) => source.resource_kind === "root",
   );
@@ -112,27 +113,10 @@ function ModelsPageContent({ rawTab }: { rawTab: string | null }) {
           ) : undefined
         }
       />
-      <nav
-        className={`${layout.tabs} a13n-scrollbar`}
-        aria-label={t("Model sections")}
-      >
-        {[
-          ["models", t("Models")],
-          ["defaults", t("Caching & media")],
-        ].map(([value, label]) => (
-          <Link
-            key={value}
-            to={
-              value === "models"
-                ? "/settings/models"
-                : `/settings/models?tab=${value}`
-            }
-            aria-current={selectedTab === value ? "page" : undefined}
-          >
-            {label}
-          </Link>
-        ))}
-      </nav>
+      <SettingsTabBar
+        section={settingsTabSections.models}
+        activeTab={selectedTab}
+      />
       <ErrorNotice
         error={error}
         message={

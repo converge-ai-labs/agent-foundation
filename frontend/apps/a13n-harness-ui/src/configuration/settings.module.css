@@ -11,6 +11,25 @@
 .navGroup:first-child > p {
   margin-top: 4px;
 }
+.activeSection {
+  composes: row from "../shell/navigation-row.module.css";
+  color: var(--a13n-text);
+  font-weight: 500;
+}
+.navTabs {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  /* Border at the parent icon center, with labels at the parent text start. */
+  margin-inline-start: 16px;
+  padding: 0;
+  padding-inline-start: 7px;
+  border-inline-start: 1px solid var(--a13n-border-soft);
+  list-style: none;
+}
+.navTabs > li {
+  min-width: 0;
+}
 .formWidth {
   width: 100%;
 }
