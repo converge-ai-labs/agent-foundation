@@ -10,7 +10,7 @@ import shell from "../shell/workbench.module.css";
 import { appText, type AppCard } from "./contract";
 import { AppSlot, useAppRegistry } from "./registry";
 import { useAppearance } from "../appearance/react";
-import { AsterCompanion } from "../shell/companion";
+import { DefaultCompanion } from "../shell/companion";
 import { AppSlotIcon } from "./slot-icon";
 import styles from "./slots.module.css";
 
@@ -157,10 +157,10 @@ export function AppHeaderActions() {
 }
 export function AppOverlays({
   children,
-  asterAnchor,
+  companionAnchor,
 }: {
   children?: ReactNode;
-  asterAnchor?: (element: HTMLElement | null) => void;
+  companionAnchor?: (element: HTMLElement | null) => void;
 }) {
   const { apps, issues } = useAppRegistry();
   const { appearance } = useAppearance();
@@ -188,12 +188,12 @@ export function AppOverlays({
         </AppSlot>
       )),
   );
-  const aster = asterAnchor && appearance.companion === "aster";
-  if (!children && !overlays.length && !aster) return null;
+  const showDefault = companionAnchor && appearance.companion === "default";
+  if (!children && !overlays.length && !showDefault) return null;
   return createPortal(
     <div className={styles.overlays}>
       {overlays}
-      {aster && <AsterCompanion anchor={asterAnchor} />}
+      {showDefault && <DefaultCompanion anchor={companionAnchor} />}
       {children}
     </div>,
     document.body,

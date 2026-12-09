@@ -6,7 +6,7 @@ import { AppearanceProvider } from "../appearance/react";
 import { AppearanceStore } from "../appearance/store";
 import { HostViewContext, HostActionsContext } from "../app-plugins/context";
 import type { HostContext, HostActions } from "../app-plugins/contract";
-import { AsterCompanion } from "./companion";
+import { DefaultCompanion } from "./companion";
 
 const activity = vi.hoisted(() => vi.fn());
 vi.mock("../app-plugins/host-activity", () => ({ useHostActivity: activity }));
@@ -39,7 +39,7 @@ function fixture() {
   const store = new AppearanceStore(window),
     anchor = vi.fn(),
     navigateToThread = vi.fn<HostActions["navigateToThread"]>();
-  store.setCompanion("aster");
+  store.setCompanion("default");
   function tree(mobile = false, activeThreadId?: string) {
     return (
       <AppearanceProvider store={store}>
@@ -58,7 +58,7 @@ function fixture() {
               toast: vi.fn(),
             }}
           >
-            <AsterCompanion anchor={anchor} />
+            <DefaultCompanion anchor={anchor} />
           </HostActionsContext>
         </HostViewContext>
       </AppearanceProvider>
@@ -90,7 +90,7 @@ function pointer(el: HTMLElement, type: string, x: number, y: number) {
 
 it("captures drags past a threshold, cancels without saving, and clamps the released position on resize", () => {
   const { store } = fixture();
-  const pet = screen.getByRole("button", { name: /Aster/ });
+  const pet = screen.getByRole("button", { name: /Desktop pet/ });
   pet.setPointerCapture = vi.fn();
   pet.releasePointerCapture = vi.fn();
   vi.spyOn(pet, "getBoundingClientRect").mockReturnValue(
@@ -117,8 +117,12 @@ it("captures drags past a threshold, cancels without saving, and clamps the rele
   vi.stubGlobal("innerWidth", 810);
   vi.stubGlobal("innerHeight", 580);
   fireEvent(window, new Event("resize"));
-  expect(pet.parentElement!.style.getPropertyValue("--aster-x")).toBe("742px");
-  expect(pet.parentElement!.style.getPropertyValue("--aster-y")).toBe("512px");
+  expect(pet.parentElement!.style.getPropertyValue("--companion-x")).toBe(
+    "742px",
+  );
+  expect(pet.parentElement!.style.getPropertyValue("--companion-y")).toBe(
+    "512px",
+  );
   expect(store.getSnapshot().appearance.companionPosition).toEqual({
     x: 900,
     y: 650,
@@ -131,7 +135,7 @@ it("captures drags past a threshold, cancels without saving, and clamps the rele
 it("opens an unambiguous waiting chat by keyboard and keeps other waits explicit", async () => {
   const { update, navigateToThread, anchor } = fixture();
   const user = userEvent.setup();
-  const pet = screen.getByRole("button", { name: /Aster/ });
+  const pet = screen.getByRole("button", { name: /Desktop pet/ });
   pet.focus();
   await user.keyboard("{Enter}");
   await user.click(screen.getByRole("button", { name: "Open waiting chat" }));
@@ -163,7 +167,7 @@ it("opens an unambiguous waiting chat by keyboard and keeps other waits explicit
     screen.getByRole("button", { name: "Keep current notifications" }),
   ).toBeTruthy();
   update(true);
-  expect(screen.queryByRole("button", { name: /Aster/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Desktop pet/ })).toBeNull();
   expect(anchor.mock.lastCall?.[0]).toBeNull();
   activity.mockClear();
   update(true);

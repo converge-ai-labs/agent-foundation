@@ -812,13 +812,13 @@ it("consumes the fragment before all network requests and retains only an accept
 });
 
 it("starts login quietly and reports a rejected key only after an attempt", async () => {
-  appearanceStore().setCompanion("aster");
+  appearanceStore().setCompanion("default");
   const fetcher = vi.fn((_request: Request) => Promise.resolve(json({}, 401)));
   vi.stubGlobal("fetch", fetcher);
   render(<BrowserApp />);
   const input = await screen.findByLabelText("Instance API key");
   expect(document.activeElement).toBe(input);
-  expect(screen.queryByRole("button", { name: /Aster/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Desktop pet/ })).toBeNull();
   expect(
     fetcher.mock.calls.some(
       ([r]) => new URL(r.url).pathname === "/api/host-activity",

@@ -15,12 +15,12 @@ export const sizeRules = {
 } as const;
 export type SizeRegion = keyof typeof sizeRules;
 export type Theme = "light" | "dark" | "system";
-export type CompanionSelection = "current" | "aster" | `${string}:${string}`;
+export type CompanionSelection = "current" | "default" | `${string}:${string}`;
 export type CompanionPosition = { x: number; y: number };
 export function isCompanionSelection(
   value: unknown,
 ): value is CompanionSelection {
-  if (value === "current" || value === "aster") return true;
+  if (value === "current" || value === "default") return true;
   if (typeof value !== "string") return false;
   const ids = value.split(":");
   return (

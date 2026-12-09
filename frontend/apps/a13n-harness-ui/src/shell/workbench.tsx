@@ -366,7 +366,9 @@ function WorkbenchContent({
       isMobile={mobileNavigation}
     >
       <AppOverlays
-        asterAnchor={inventory ? notifications?.setAsterAnchor : undefined}
+        companionAnchor={
+          inventory ? notifications?.setCompanionAnchor : undefined
+        }
       >
         {notifications?.presentation}
       </AppOverlays>

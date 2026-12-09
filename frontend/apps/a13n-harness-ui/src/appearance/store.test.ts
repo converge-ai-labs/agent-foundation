@@ -170,10 +170,10 @@ it("paints built-in Dracula synchronously and updates meta[theme-color]", () => 
 
 it("persists companion choice and position and resets both", () => {
   const store = new AppearanceStore(window);
-  store.setCompanion("aster");
+  store.setCompanion("default");
   store.setCompanionPosition({ x: 124, y: 62 });
   expect(new AppearanceStore(window).getSnapshot().appearance).toMatchObject({
-    companion: "aster",
+    companion: "default",
     companionPosition: { x: 124, y: 62 },
   });
   store.reset();

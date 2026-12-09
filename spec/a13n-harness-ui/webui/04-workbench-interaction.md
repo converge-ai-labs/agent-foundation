@@ -140,9 +140,9 @@ Live and saved root transcripts hide native `finish_silently` and ACP `harness-h
 
 ### Desktop Companion
 
-In **Settings → Preferences → Notifications**, **Foreground presentation** selects **Current presentation** (`current`, default), **Aster (desktop pet)** (`aster`), or a managed [App overlay](../15-app-plugins.md#desktop-companions). Current presentation preserves the existing presenter and unmarked overlays. The browser-local appearance record retains the selection and Aster's released position across reloads and tabs; **Reset appearance** restores both defaults.
+In **Settings → Preferences → Notifications**, **Foreground presentation** selects **Current presentation** (`current`, default), **Default (desktop pet)** (`default`), or a managed [App overlay](../15-app-plugins.md#desktop-companions). Current presentation preserves the existing presenter and unmarked overlays. The browser-local appearance record retains the selection and the pet's released position across reloads and tabs; **Reset appearance** restores both defaults.
 
-Aster appears in the desktop owner workbench. Dragging moves it within the viewport; cancelling preserves its previous position. Hover or focus reads its activity. Click, keyboard activation, or the context menu opens actions to reset its position, return to current notifications, or open a waiting chat. A single waiting root or the currently viewed waiting root is an unambiguous target; with multiple other waiting roots, Aster shows their count. Loading, stale, and unavailable activity disable this navigation. Narrow layouts keep ordinary notification delivery and leave App overlays unchanged.
+The built-in pet appears in the desktop owner workbench. Dragging moves it within the viewport; cancelling preserves its previous position. Hover or focus reads its activity. Click, keyboard activation, or the context menu opens actions to reset its position, return to current notifications, or open a waiting chat. A single waiting root or the currently viewed waiting root is an unambiguous target; with multiple other waiting roots, the pet shows their count. Loading, stale, and unavailable activity disable this navigation. Narrow layouts keep ordinary notification delivery and leave App overlays unchanged.
 
 ## First-Use Wizard
 

@@ -714,7 +714,7 @@ it.each([
   });
   function Receive() {
     const ready = useAppRegistry().apps.length > 0;
-    const { present, presentation, setAsterAnchor } = useAppNotifications();
+    const { present, presentation, setCompanionAnchor } = useAppNotifications();
     useHostNotifications(listener);
     useHostNotifications(another);
     const [shown, setShown] = useState(true);
@@ -743,7 +743,7 @@ it.each([
           Publish
         </button>
         <button onClick={() => setShown(false)}>Hide App surface</button>
-        <div ref={setAsterAnchor} />
+        <div ref={setCompanionAnchor} />
         {shown && presentation}
       </>
     );
@@ -766,7 +766,9 @@ it.each([
   });
   expect(listener.mock.calls[0]?.[0].notice).not.toHaveProperty("open");
   if (mode === "expiry") {
-    await screen.findByRole("button", { name: "From App" });
+    const control = await screen.findByRole("button", { name: "From App" });
+    fireEvent.mouseEnter(control);
+    act(() => control.focus());
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "From App" })).toBeNull(),
     );
@@ -1113,7 +1115,7 @@ it("keeps legacy overlays mounted while switching exclusive managed companions",
     ["fixture:one", "Companion one"],
     ["fixture:two", "Companion two"],
     ["missing:two", null],
-    ["aster", null],
+    ["default", null],
   ] as const) {
     act(() => store.setCompanion(value));
     expect(screen.getByText("Legacy overlay")).toBe(old);
@@ -1125,8 +1127,8 @@ it("keeps legacy overlays mounted while switching exclusive managed companions",
   store.reset();
 });
 
-it.each(["switch", "hide", "open", "dismiss"] as const)(
-  "leases a single notice to Aster: %s",
+it.each(["switch", "hide", "open", "dismiss", "resume"] as const)(
+  "leases a single notice to the desktop pet: %s",
   async (mode) => {
     const { wrap } = harness({ presenter: "core", modules: { fixture: {} } });
     const fallback =
@@ -1134,7 +1136,8 @@ it.each(["switch", "hide", "open", "dismiss"] as const)(
     const open = vi.fn();
     const observed = vi.fn();
     function Receive() {
-      const { present, presentation, setAsterAnchor } = useAppNotifications();
+      const { present, presentation, setCompanionAnchor } =
+        useAppNotifications();
       const ready = !!useAppRegistry().inventory;
       const [shown, setShown] = useState(true);
       useHostNotifications(observed);
@@ -1164,8 +1167,8 @@ it.each(["switch", "hide", "open", "dismiss"] as const)(
           >
             Send burst
           </button>
-          <button onClick={() => setShown(false)}>Remove Aster</button>
-          {shown && <div ref={setAsterAnchor} />} {presentation}
+          <button onClick={() => setShown(false)}>Remove desktop pet</button>
+          {shown && <div ref={setCompanionAnchor} />} {presentation}
         </>
       );
     }
@@ -1174,49 +1177,79 @@ it.each(["switch", "hide", "open", "dismiss"] as const)(
       name: "Send burst",
     }) as HTMLButtonElement;
     await waitFor(() => expect(publish.disabled).toBe(false));
-    fireEvent.click(publish);
-    const bubble = await screen.findByRole("region", {
-      name: "Aster notification",
-    });
-    expect(bubble.textContent).toContain("first");
-    expect(fallback.mock.calls.map((call) => call[1].id)).toEqual([
-      "urgent",
-      "second",
-    ]);
-    if (mode === "open" || mode === "dismiss") {
-      fireEvent.click(
-        screen.getByRole("button", {
-          name: mode === "open" ? "Open" : "Dismiss",
-        }),
-      );
-    } else {
-      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
-      if (mode === "switch")
-        fireEvent.click(screen.getByRole("button", { name: "Remove Aster" }));
-      else {
-        vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
-        fireEvent(document, new Event("visibilitychange"));
-      }
-      await waitFor(() => expect(fallback).toHaveBeenCalledTimes(3));
-      const [remaining, notice] = fallback.mock.calls[2]!;
-      expect(remaining).toBeGreaterThan(0);
-      expect(remaining).toBeLessThan(8000);
-      act(() => {
-        notice.open();
-        notice.dismiss();
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(publish);
+      const region = () =>
+        screen.queryByRole("region", { name: "Desktop pet notification" });
+      const bubble = screen.getByRole("region", {
+        name: "Desktop pet notification",
       });
+      expect(bubble.textContent).toContain("first");
+      expect(fallback.mock.calls.map((call) => call[1].id)).toEqual([
+        "urgent",
+        "second",
+      ]);
+      const openAction = screen.getByRole("button", { name: "Open" });
+      const dismiss = screen.getByRole("button", { name: "Dismiss" });
+      const advance = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+      advance(2000);
+      if (mode === "open" || mode === "resume") fireEvent.mouseEnter(bubble);
+      if (mode === "switch" || mode === "resume") act(() => openAction.focus());
+      if (mode === "resume") {
+        // Moving focus inside and leaving hover still leaves a keyboard user reading.
+        act(() => dismiss.focus());
+        fireEvent.mouseLeave(bubble);
+        advance(10000);
+        expect(region()).toBe(bubble);
+        act(() => dismiss.blur());
+        advance(5999);
+        expect(region()).toBe(bubble);
+        advance(1);
+      } else if (mode === "open" || mode === "dismiss") {
+        if (mode === "open") advance(10000);
+        expect(region()).toBe(bubble);
+        fireEvent.click(mode === "open" ? openAction : dismiss);
+      } else {
+        if (mode === "switch") {
+          advance(10000);
+          expect(region()).toBe(bubble);
+          fireEvent.click(
+            screen.getByRole("button", { name: "Remove desktop pet" }),
+          );
+        } else {
+          vi.spyOn(document, "visibilityState", "get").mockReturnValue(
+            "hidden",
+          );
+          fireEvent(document, new Event("visibilitychange"));
+        }
+        expect(fallback).toHaveBeenCalledTimes(3);
+        const [remaining, notice] = fallback.mock.calls[2]!;
+        expect(remaining).toBe(6000);
+        act(() => {
+          notice.open();
+          notice.dismiss();
+        });
+      }
+    } finally {
+      vi.useRealTimers();
     }
     expect(
-      screen.queryByRole("region", { name: "Aster notification" }),
+      screen.queryByRole("region", { name: "Desktop pet notification" }),
     ).toBeNull();
-    expect(open).toHaveBeenCalledTimes(mode === "dismiss" ? 0 : 1);
+    expect(open).toHaveBeenCalledTimes(
+      mode === "dismiss" || mode === "resume" ? 0 : 1,
+    );
     expect(
       observed.mock.calls.map(([event]) => [event.type, event.notice.id]),
     ).toEqual([
       ["arrived", "urgent"],
       ["arrived", "first"],
       ["arrived", "second"],
-      [mode === "dismiss" ? "dismissed" : "opened", "first"],
+      [
+        mode === "dismiss" || mode === "resume" ? "dismissed" : "opened",
+        "first",
+      ],
     ]);
   },
 );

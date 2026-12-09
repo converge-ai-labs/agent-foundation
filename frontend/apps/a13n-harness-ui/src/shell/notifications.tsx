@@ -132,7 +132,7 @@ type Notifications = {
   test: () => void;
   receive: (event: SummaryEvent) => void;
   presentation?: ReactNode;
-  setAsterAnchor(node: HTMLElement | null): void;
+  setCompanionAnchor(node: HTMLElement | null): void;
 };
 const NotificationsContext = createContext<Notifications | null>(null);
 export const useNotifications = () => useContext(NotificationsContext);
@@ -151,7 +151,7 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
 function NotificationState({ children }: { children: ReactNode }) {
   const { t, i18n } = useTranslation();
   const language = i18n.resolvedLanguage;
-  const { present, presentation, setAsterAnchor } = useAppNotifications();
+  const { present, presentation, setCompanionAnchor } = useAppNotifications();
   const [audience, updateAudience] = useState(notificationAudience);
   const [scope, updateScope] = useState(notificationScope);
   const frame = useRef<HTMLDivElement>(null);
@@ -571,7 +571,7 @@ function NotificationState({ children }: { children: ReactNode }) {
     test,
     receive,
     presentation,
-    setAsterAnchor,
+    setCompanionAnchor,
   };
   return (
     <NotificationsContext value={value}>
@@ -675,7 +675,7 @@ function ForegroundPresentation() {
   const { apps, issues } = useAppRegistry();
   const options = [
     { value: "current", label: t("Current presentation") },
-    { value: "aster", label: t("Aster (desktop pet)") },
+    { value: "default", label: t("Default (desktop pet)") },
   ];
   for (const { entry, contribution } of apps) {
     const companions =

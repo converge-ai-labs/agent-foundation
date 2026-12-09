@@ -102,10 +102,10 @@ it("keeps valid companion selections independently of the installed Apps and pos
     `app:${"a".repeat(65)}`,
   ])
     expect(parse(invalid).companion).toBe("current");
-  for (const valid of ["current", "aster", "missing-app:pet_1"])
+  for (const valid of ["current", "default", "missing-app:pet_1"])
     expect(parse(valid, { x: 26, y: 95 })).toMatchObject({
       companion: valid,
       companionPosition: { x: 26, y: 95 },
     });
-  expect(parse("aster", { x: "9", y: 0 }).companionPosition).toBeNull();
+  expect(parse("default", { x: "9", y: 0 }).companionPosition).toBeNull();
 });

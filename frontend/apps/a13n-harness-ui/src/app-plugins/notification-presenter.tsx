@@ -15,10 +15,40 @@ type Incoming = Omit<
   timeout: number;
   open(): void;
 };
-type Presentation = ({ app: LoadedApp } | { anchor: HTMLElement }) & {
+type Presentation = (
+  { app: LoadedApp } | { anchor: HTMLElement; setPaused(paused: boolean): void }
+) & {
   notice: AppNotification;
   complete(outcome: "fallback" | "dismiss" | "open"): void;
 };
+
+// The built-in bubble owns a pausable lifetime. App presenters keep their absolute deadline.
+function bubbleClock(expiresAt: number, expire: () => void) {
+  let deadline = expiresAt;
+  let pausedMs: number | null = null;
+  const remaining = () => pausedMs ?? Math.max(0, deadline - Date.now());
+  const arm = () =>
+    Number.isFinite(deadline) ? setTimeout(expire, remaining()) : undefined;
+  let timer = arm();
+  return {
+    setPaused(paused: boolean) {
+      if (paused === (pausedMs !== null)) return;
+      if (paused) {
+        pausedMs = remaining();
+        clearTimeout(timer);
+        if (pausedMs === 0) expire();
+      } else {
+        deadline = Date.now() + remaining();
+        pausedMs = null;
+        timer = arm();
+      }
+    },
+    finish() {
+      clearTimeout(timer);
+      return remaining();
+    },
+  };
+}
 
 export function useAppNotifications() {
   const registry = useAppRegistry();
@@ -29,7 +59,7 @@ export function useAppNotifications() {
   const anchor = useRef<HTMLElement | null>(null);
   // Reserve synchronously: multiple notices may arrive in one React batch.
   const bubble = useRef<Presentation | null>(null);
-  const setAsterAnchor = useCallback((node: HTMLElement | null) => {
+  const setCompanionAnchor = useCallback((node: HTMLElement | null) => {
     if (node !== anchor.current) bubble.current?.complete("fallback");
     anchor.current = node;
   }, []);
@@ -66,10 +96,11 @@ export function useAppNotifications() {
           });
         if (outcome === "open") input.open();
       };
+      let clock: ReturnType<typeof bubbleClock> | undefined;
       const presenterAction: Presentation["complete"] = (outcome) => {
         if (owner !== "presenter") return;
         if (bubble.current?.notice === notice) bubble.current = null;
-        const remaining = expiresAt - Date.now();
+        const remaining = clock?.finish() ?? expiresAt - Date.now();
         if (outcome === "fallback" && remaining > 0) {
           owner = "core";
           setNotices((previous) =>
@@ -102,8 +133,12 @@ export function useAppNotifications() {
         pageVisible() &&
         !bubble.current
       ) {
+        clock = bubbleClock(expiresAt, notice.dismiss);
         const item = {
           anchor: anchor.current,
+          setPaused(paused: boolean) {
+            if (owner === "presenter") clock?.setPaused(paused);
+          },
           notice,
           complete: presenterAction,
         };
@@ -147,7 +182,7 @@ export function useAppNotifications() {
   }, [fallback]);
   return {
     present,
-    setAsterAnchor,
+    setCompanionAnchor,
     presentation: notices.length ? (
       <div className={styles.presenter} aria-live="polite">
         {notices.map((item) => (
@@ -172,12 +207,13 @@ function PresentedNotice({ item }: { item: Presentation }) {
       if (state.phase !== "visible") fallback();
     });
     if (document.visibilityState === "hidden") fallback();
-    const timer = Number.isFinite(notice.expiresAt)
-      ? setTimeout(
-          () => complete("dismiss"),
-          Math.max(0, notice.expiresAt - Date.now()),
-        )
-      : undefined;
+    const timer =
+      "app" in item && Number.isFinite(notice.expiresAt)
+        ? setTimeout(
+            () => complete("dismiss"),
+            Math.max(0, notice.expiresAt - Date.now()),
+          )
+        : undefined;
     return () => {
       stop();
       clearTimeout(timer);
@@ -185,9 +221,12 @@ function PresentedNotice({ item }: { item: Presentation }) {
         if (lease.current === current) fallback();
       });
     };
-  }, [complete, frame, notice.expiresAt]);
+  }, [complete, frame, item, notice.expiresAt]);
   if ("anchor" in item)
-    return createPortal(<CompanionBubble notice={notice} />, item.anchor);
+    return createPortal(
+      <CompanionBubble notice={notice} onPauseChange={item.setPaused} />,
+      item.anchor,
+    );
   const { app } = item;
   const Presenter = app.contribution.notificationPresenter!.component;
   return (

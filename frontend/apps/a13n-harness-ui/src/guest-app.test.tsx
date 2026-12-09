@@ -229,7 +229,7 @@ afterEach(() => {
 });
 
 it("opens a thread guest directly without owner queries or a draft socket", async () => {
-  appearanceStore().setCompanion("aster");
+  appearanceStore().setCompanion("default");
   render(<BrowserApp />);
   await screen.findByRole("region", { name: "Message composer" });
   const leave = new Event("beforeunload", { cancelable: true });
@@ -261,7 +261,7 @@ it("opens a thread guest directly without owner queries or a draft socket", asyn
   expect(sessionStorage.getItem("a13n-harness-ui.share.share-one")).toBe(
     "guest-only",
   );
-  expect(screen.queryByRole("button", { name: /Aster/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Desktop pet/ })).toBeNull();
   act(() => appearanceStore().reset());
   expect(paths.every((path) => path.startsWith("/api/shared/share-one/"))).toBe(
     true,
