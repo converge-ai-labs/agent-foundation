@@ -1,3 +1,4 @@
+import { ArrowCounterClockwise } from "@phosphor-icons/react";
 import { useAppNotifications } from "../app-plugins/notification-presenter";
 import { canConnect, isStandalone, pageLifecycle } from "../page-lifecycle";
 import { useTranslation } from "../i18n";
@@ -669,7 +670,7 @@ function PermissionToast({ onDismiss }: { onDismiss: () => void }) {
 function ForegroundPresentation() {
   const { t, i18n } = useTranslation();
   const {
-    appearance: { companion },
+    appearance: { companion, companionPosition },
     store,
   } = useAppearance();
   const { apps, issues } = useAppRegistry();
@@ -704,14 +705,35 @@ function ForegroundPresentation() {
       label: t("{{ref}} (unavailable)", { ref: companion }),
     });
   return (
-    <SettingsChoice
+    <SettingsRow
+      controlId="foreground-presentation"
       label={t("Foreground presentation")}
-      value={companion}
-      options={options}
-      onValueChange={(value) => {
-        if (isCompanionSelection(value)) store.setCompanion(value);
-      }}
-    />
+    >
+      <div className={styles.presentationControl}>
+        <SettingsChoice
+          id="foreground-presentation"
+          hideLabel
+          label={t("Foreground presentation")}
+          value={companion}
+          options={options}
+          onValueChange={(value) => {
+            if (isCompanionSelection(value)) store.setCompanion(value);
+          }}
+        />
+        {companion === "default" && (
+          <Button
+            variant="ghost"
+            size="icon"
+            tooltip
+            aria-label={t("Reset desktop pet position")}
+            disabled={companionPosition === null}
+            onClick={() => store.setCompanionPosition(null)}
+          >
+            <ArrowCounterClockwise size={16} />
+          </Button>
+        )}
+      </div>
+    </SettingsRow>
   );
 }
 

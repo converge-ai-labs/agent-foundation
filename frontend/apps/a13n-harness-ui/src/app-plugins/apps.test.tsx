@@ -1295,15 +1295,32 @@ it("selects localized companion overlays in Notifications and keeps a missing pr
   });
   expect(picker.textContent).toContain("gone:pet (unavailable)");
   expect(screen.queryByText("Mounted pet")).toBeNull();
+  const reset = () =>
+    screen.queryByRole("button", {
+      name: "Reset desktop pet position",
+    }) as HTMLButtonElement | null;
+  expect(reset()).toBeNull();
   const user = userEvent.setup();
+  await user.click(picker);
+  await user.click(
+    screen.getByRole("option", { name: "Default (desktop pet)" }),
+  );
+  expect(reset()?.disabled).toBe(true);
+  act(() => store.setCompanionPosition({ x: 45, y: 75 }));
+  expect(reset()?.disabled).toBe(false);
+  await user.click(reset()!);
+  expect(store.getSnapshot().appearance.companionPosition).toBeNull();
+  expect(reset()?.disabled).toBe(true);
   await user.click(picker);
   await user.click(await screen.findByRole("option", { name: "Mitten" }));
   expect(await screen.findByText("Mounted pet")).toBeTruthy();
   expect(store.getSnapshot().appearance.companion).toBe("fixture:cat");
+  expect(reset()).toBeNull();
   await user.click(picker);
   await user.click(
     screen.getByRole("option", { name: "Current presentation" }),
   );
   expect(screen.queryByText("Mounted pet")).toBeNull();
   expect(store.getSnapshot().appearance.companion).toBe("current");
+  expect(reset()).toBeNull();
 });

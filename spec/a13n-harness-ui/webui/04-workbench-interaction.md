@@ -142,7 +142,9 @@ Live and saved root transcripts hide native `finish_silently` and ACP `harness-h
 
 In **Settings → Preferences → Notifications**, **Foreground presentation** selects **Current presentation** (`current`, default), **Default (desktop pet)** (`default`), or a managed [App overlay](../15-app-plugins.md#desktop-companions). Current presentation preserves the existing presenter and unmarked overlays. The browser-local appearance record retains the selection and the pet's released position across reloads and tabs; **Reset appearance** restores both defaults.
 
-The built-in pet appears in the desktop owner workbench. Dragging moves it within the viewport; cancelling preserves its previous position. Hover or focus reads its activity. Click, keyboard activation, or the context menu opens actions to reset its position, return to current notifications, or open a waiting chat. A single waiting root or the currently viewed waiting root is an unambiguous target; with multiple other waiting roots, the pet shows their count. Loading, stale, and unavailable activity disable this navigation. Narrow layouts keep ordinary notification delivery and leave App overlays unchanged.
+The built-in pet appears in the desktop owner workbench. Dragging moves it within the viewport; cancelling preserves its previous position. A reset control beside **Foreground presentation** returns the selected built-in pet to its default position. It is disabled when the pet is already there. Narrow layouts keep ordinary notification delivery and leave App overlays unchanged.
+
+Clicking the pet opens the single waiting chat if it is not already visible. Otherwise the pet reacts briefly and shows its status; hover or focus also reveals the status. Loading, stale, or unavailable activity never triggers a jump. Enter and Space take the same direct jump when available, otherwise they open the menu. Right-click, Shift+F10, or the Context Menu key always opens the menu. It offers the waiting chat when unambiguous, Inbox when multiple chats are waiting or Inbox is unread, Notification settings, and **Keep current notifications**.
 
 ## First-Use Wizard
 

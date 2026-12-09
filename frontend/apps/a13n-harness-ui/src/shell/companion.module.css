@@ -1,14 +1,17 @@
+.pet,
+.menuStatus {
+  --bot-brand: light-dark(#4f46e5, #6366f1);
+  --bot-waiting: light-dark(#f59e0b, #fbbf24);
+}
 .pet {
   --bot-shell: light-dark(#fff, #2b2c33);
   --bot-shell-edge: light-dark(#dcdce2, #434552);
   --bot-shell-shade: light-dark(#eeeef2, #212228);
   --bot-visor: light-dark(#181a24, #111218);
   --bot-visor-rim: light-dark(#2a2d3d, #353746);
-  --bot-brand: light-dark(#4f46e5, #6366f1);
   --bot-brand-deep: light-dark(#3730a3, #4338ca);
   --bot-eye: #eef2ff;
   --bot-eye-working: light-dark(#818cf8, #a5b4fc);
-  --bot-waiting: light-dark(#f59e0b, #fbbf24);
   --bot-muted: light-dark(#6b7280, #71717a);
   --bot-ground: light-dark(rgb(24 26 36 / 14%), rgb(0 0 0 / 45%));
   --spark-color: var(--bot-brand);
@@ -63,7 +66,15 @@
   transform-box: fill-box;
   transform-origin: center;
 }
+@keyframes hop {
+  50% {
+    transform: translateY(-3px) rotate(-4deg);
+  }
+}
 @media (prefers-reduced-motion: no-preference) {
+  .pet[data-reacting] .mark {
+    animation: hop 420ms ease-in-out;
+  }
   .pet[data-phase="idle"] .chassis {
     animation: breathe 4s ease-in-out infinite alternate;
   }
@@ -133,7 +144,8 @@
 }
 .pet:not([data-dragging]):not(:has(.bubble))
   .trigger:is(:hover, :focus-visible)
-  ~ .hint {
+  ~ .hint,
+.pet:not([data-dragging]):not(:has(.bubble)) .hint[data-clicked] {
   display: block;
 }
 .anchor:empty {
@@ -167,9 +179,7 @@
 .copy strong {
   font-weight: 500;
 }
-.copy p,
-.menu p,
-.menu small {
+.copy p {
   color: var(--a13n-secondary);
 }
 .copy p {
@@ -180,23 +190,31 @@
   gap: 4px;
   margin-top: 8px;
 }
-.menu {
-  min-width: 196px;
-}
-.menu p {
+.menuStatus {
+  display: grid;
+  grid-template-columns: 16px auto;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--harness-menu-row, 32px);
+  padding: 4px 8px;
   font-size: var(--a13n-text-sm);
-  margin: 4px 0 8px;
+  color: var(--a13n-secondary);
 }
-.menu button {
-  display: flex;
-  justify-content: flex-start;
-  padding-inline: 8px;
-  margin-inline: -8px;
-  width: calc(100% + 16px);
+.menuStatus::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  justify-self: center;
+  background: currentColor;
 }
-.menu small {
-  display: flex;
-  justify-content: flex-start;
-  width: 100%;
-  margin-bottom: 4px;
+.menuStatus[data-phase="busy"]::before {
+  background: var(--bot-brand);
+}
+.menuStatus[data-phase="waiting"]::before {
+  background: var(--bot-waiting);
+}
+.menuStatus small {
+  display: block;
+  font-size: var(--a13n-text-xs);
 }

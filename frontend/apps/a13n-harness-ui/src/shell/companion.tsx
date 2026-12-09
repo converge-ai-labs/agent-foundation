@@ -1,17 +1,19 @@
 import {
   useEffect,
+  useId,
   useRef,
   useState,
   type CSSProperties,
   type PointerEvent,
 } from "react";
+import { Button, Menu, MenuPopup, MenuItem, MenuSeparator } from "a13n-ui";
 import {
-  Button,
-  Popover,
-  PopoverPopup,
-  PopoverTitle,
-  PopoverTrigger,
-} from "a13n-ui";
+  BellSimple,
+  ChatCircle,
+  SlidersHorizontal,
+  Tray,
+} from "@phosphor-icons/react";
+import { useNavigate } from "react-router";
 import { markGeometry } from "a13n-ui/brand/mark";
 import {
   useHostActivity,
@@ -258,7 +260,21 @@ function DesktopPet({ anchor }: AnchorProps) {
   const activity = useHostActivity();
   const { activeThreadId } = useHostContext();
   const { navigateToThread } = useHostActions();
-  const [open, setOpen] = useState(false);
+  const navigate = useNavigate();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menuId = useId();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [feedback, setFeedback] = useState<"reacting" | "hint" | null>(null);
+  const feedbackTimers = useRef<number[]>([]);
+  useEffect(() => () => feedbackTimers.current.forEach(clearTimeout), []);
+  function reactToClick() {
+    feedbackTimers.current.forEach(clearTimeout);
+    setFeedback("reacting");
+    feedbackTimers.current = [
+      window.setTimeout(() => setFeedback("hint"), 420),
+      window.setTimeout(() => setFeedback(null), 2200),
+    ];
+  }
   const [bounds, setBounds] = useState(viewport);
   const [preview, setPreview] = useState<CompanionPosition | null>(null);
   const drag = useRef<{
@@ -276,6 +292,7 @@ function DesktopPet({ anchor }: AnchorProps) {
   const pos = within(preview ?? appearance.companionPosition, bounds);
   const phase = activity.freshness === "fresh" ? activity.state : undefined;
   const waiting = phase ? (activity.waiting_threads ?? []) : [];
+  const unread = activity.unreadInboxCount ?? 0;
   const target =
     activeThreadId && waiting.includes(activeThreadId)
       ? activeThreadId
@@ -312,6 +329,7 @@ function DesktopPet({ anchor }: AnchorProps) {
       data-left={isLeft || undefined}
       data-top={isTop || undefined}
       data-dragging={!!preview || undefined}
+      data-reacting={feedback === "reacting" || undefined}
       style={
         {
           "--companion-x": `${pos.x}px`,
@@ -320,114 +338,133 @@ function DesktopPet({ anchor }: AnchorProps) {
         } as CSSProperties
       }
     >
-      <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger
-          className={styles.trigger}
-          aria-label={t("Desktop pet · {{status}}", { status: detail })}
-          onContextMenu={(e) => {
+      <button
+        ref={trigger}
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        aria-controls={menuOpen ? menuId : undefined}
+        aria-keyshortcuts="Shift+F10 ContextMenu"
+        className={styles.trigger}
+        aria-label={t("Desktop pet · {{status}}", { status: detail })}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setMenuOpen(true);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
             e.preventDefault();
-            setOpen(true);
-          }}
-          onPointerDown={(e) => {
-            if (!e.isPrimary || e.button !== 0) return;
-            suppressClick.current = false;
-            const rect = e.currentTarget.getBoundingClientRect();
-            drag.current = {
-              id: e.pointerId,
-              start: { x: e.clientX, y: e.clientY },
-              origin: { x: rect.left, y: rect.top },
-              moved: false,
-            };
-            e.currentTarget.setPointerCapture(e.pointerId);
-          }}
-          onPointerMove={(e) => {
-            const next = move(e);
-            if (next) {
-              setOpen(false);
-              setPreview(next);
-            }
-          }}
-          onPointerUp={(e) => {
-            if (drag.current?.id !== e.pointerId) return;
-            const final = move(e);
-            suppressClick.current = !!final;
-            if (final) store.setCompanionPosition(final);
+            setMenuOpen(true);
+          }
+        }}
+        onPointerDown={(e) => {
+          if (!e.isPrimary || e.button !== 0) return;
+          suppressClick.current = false;
+          const rect = e.currentTarget.getBoundingClientRect();
+          drag.current = {
+            id: e.pointerId,
+            start: { x: e.clientX, y: e.clientY },
+            origin: { x: rect.left, y: rect.top },
+            moved: false,
+          };
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }}
+        onPointerMove={(e) => {
+          const next = move(e);
+          if (next) {
+            setMenuOpen(false);
+            setPreview(next);
+          }
+        }}
+        onPointerUp={(e) => {
+          if (drag.current?.id !== e.pointerId) return;
+          const final = move(e);
+          suppressClick.current = !!final;
+          if (final) store.setCompanionPosition(final);
+          drag.current = null;
+          setPreview(null);
+          if (e.currentTarget.hasPointerCapture?.(e.pointerId) ?? true)
+            e.currentTarget.releasePointerCapture(e.pointerId);
+        }}
+        onLostPointerCapture={(e) => {
+          if (drag.current?.id === e.pointerId) {
             drag.current = null;
             setPreview(null);
-            if (e.currentTarget.hasPointerCapture?.(e.pointerId) ?? true)
-              e.currentTarget.releasePointerCapture(e.pointerId);
-          }}
-          onLostPointerCapture={(e) => {
-            if (drag.current?.id === e.pointerId) {
-              drag.current = null;
-              setPreview(null);
-            }
-          }}
-          onPointerCancel={(e) => {
-            if (drag.current?.id === e.pointerId) {
-              drag.current = null;
-              setPreview(null);
-            }
-          }}
-          onClickCapture={(e) => {
-            if (suppressClick.current && e.detail !== 0) {
-              e.preventDefault();
-              e.stopPropagation();
-            }
-            suppressClick.current = false;
-          }}
-        >
-          <DeskBot phase={phase} waiting={waiting.length > 0} />
-        </PopoverTrigger>
-        <PopoverPopup
+          }
+        }}
+        onPointerCancel={(e) => {
+          if (drag.current?.id === e.pointerId) {
+            drag.current = null;
+            setPreview(null);
+          }
+        }}
+        onClick={(e) => {
+          const blocked = suppressClick.current && e.detail !== 0;
+          suppressClick.current = false;
+          if (blocked) return;
+          if (target && target !== activeThreadId) navigateToThread(target);
+          else if (e.detail === 0) setMenuOpen(true);
+          else reactToClick();
+        }}
+      >
+        <DeskBot phase={phase} waiting={waiting.length > 0} />
+      </button>
+      <Menu open={menuOpen} onOpenChange={setMenuOpen}>
+        <MenuPopup
+          id={menuId}
+          aria-label={t("Desktop pet")}
+          anchor={trigger}
+          finalFocus={trigger}
           side={isTop ? "bottom" : "top"}
           align={isLeft ? "start" : "end"}
-          className={styles.menu}
         >
-          <PopoverTitle>{t("Desktop pet")}</PopoverTitle>
-          <p>{detail}</p>
-          {target ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                setOpen(false);
-                navigateToThread(target);
-              }}
-            >
+          <div className={styles.menuStatus} data-phase={phase}>
+            <span>
+              {detail}
+              {waiting.length > 1 && (
+                <small>
+                  {t("Waiting chats: {{count}}", { count: waiting.length })}
+                </small>
+              )}
+            </span>
+          </div>
+          <MenuSeparator />
+          {target && (
+            <MenuItem onClick={() => navigateToThread(target)}>
+              <ChatCircle aria-hidden="true" size={16} />
               {t("Open waiting chat")}
-            </Button>
-          ) : (
-            waiting.length > 1 && (
-              <small>
-                {t("Waiting chats: {{count}}", { count: waiting.length })}
-              </small>
-            )
+            </MenuItem>
           )}
-          <Button
-            size="sm"
-            variant="ghost"
+          {(waiting.length > 1 || unread > 0) && (
+            <MenuItem onClick={() => void navigate("/inbox")}>
+              <Tray aria-hidden="true" size={16} />
+              {unread > 0
+                ? t("Open Inbox ({{count}})", { count: unread })
+                : t("Open Inbox")}
+            </MenuItem>
+          )}
+          <MenuItem onClick={() => void navigate("/settings/notifications")}>
+            <SlidersHorizontal aria-hidden="true" size={16} />
+            {t("Notification settings")}
+          </MenuItem>
+          <MenuSeparator />
+          <MenuItem
             onClick={() => {
-              store.setCompanionPosition(null);
-              setOpen(false);
-            }}
-          >
-            {t("Reset position")}
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => {
-              setOpen(false);
+              setMenuOpen(false);
               store.setCompanion("current");
             }}
           >
+            <BellSimple aria-hidden="true" size={16} />
             {t("Keep current notifications")}
-          </Button>
-        </PopoverPopup>
-      </Popover>
-      {!open && (
-        <span className={styles.hint} aria-hidden="true">
+          </MenuItem>
+        </MenuPopup>
+      </Menu>
+      {!menuOpen && (
+        <span
+          className={styles.hint}
+          data-clicked={!!feedback || undefined}
+          aria-hidden="true"
+        >
           {detail}
         </span>
       )}

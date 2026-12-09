@@ -51,7 +51,7 @@ Reserve space for appearing actions and carets. Hover, loading and expansion nev
 
 ### Desktop Companion
 
-The optional desktop companion rests in the bottom-right safe corner beneath sheets and dialogs. Its rounded neutral chassis and dark visor echo the workbench chrome. An a13n indigo antenna spark and a subtle sweep of the eyes indicate work. Amber eyes and a badge signal a waiting chat; if another chat is working, only the badge turns amber. Reduced motion and unavailable activity use a still pose. A notice bubble faces into the viewport and offers Open and Dismiss without moving the pet or taking focus.
+The optional desktop companion rests in the bottom-right safe corner beneath sheets and dialogs. Its rounded neutral chassis and dark visor echo the workbench chrome. An a13n indigo antenna spark and a subtle sweep of the eyes indicate work. Amber eyes and a badge signal a waiting chat; if another chat is working, only the badge turns amber. Unavailable activity uses resting eyes. A click without a destination gives a small hop and a short status hint; reduced motion keeps the hint without animation. The native context menu starts with a compact status dot and label, followed by icon-aligned actions. Position reset sits beside the companion selector in Notifications. A notice bubble faces into the viewport and offers Open and Dismiss without moving the pet or taking focus.
 
 ## Navigation
 

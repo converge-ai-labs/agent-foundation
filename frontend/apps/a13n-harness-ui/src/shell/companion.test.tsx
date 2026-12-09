@@ -1,5 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import { MemoryRouter, useLocation } from "react-router";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AppearanceProvider } from "../appearance/react";
@@ -35,6 +42,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
+function Path() {
+  return <output>{useLocation().pathname}</output>;
+}
 function fixture() {
   const store = new AppearanceStore(window),
     anchor = vi.fn(),
@@ -42,26 +52,29 @@ function fixture() {
   store.setCompanion("default");
   function tree(mobile = false, activeThreadId?: string) {
     return (
-      <AppearanceProvider store={store}>
-        <HostViewContext
-          value={{ isMobile: mobile, activeThreadId } as HostContext}
-        >
-          <HostActionsContext
-            value={{
-              navigateToThread,
-              navigateToProject: vi.fn(),
-              navigateToAppPage: vi.fn(),
-              openWorkbenchTab: vi.fn(),
-              openHostFile: vi.fn(),
-              openNewThread: vi.fn(),
-              openNativeTab: vi.fn(),
-              toast: vi.fn(),
-            }}
+      <MemoryRouter>
+        <Path />
+        <AppearanceProvider store={store}>
+          <HostViewContext
+            value={{ isMobile: mobile, activeThreadId } as HostContext}
           >
-            <DefaultCompanion anchor={anchor} />
-          </HostActionsContext>
-        </HostViewContext>
-      </AppearanceProvider>
+            <HostActionsContext
+              value={{
+                navigateToThread,
+                navigateToProject: vi.fn(),
+                navigateToAppPage: vi.fn(),
+                openWorkbenchTab: vi.fn(),
+                openHostFile: vi.fn(),
+                openNewThread: vi.fn(),
+                openNativeTab: vi.fn(),
+                toast: vi.fn(),
+              }}
+            >
+              <DefaultCompanion anchor={anchor} />
+            </HostActionsContext>
+          </HostViewContext>
+        </AppearanceProvider>
+      </MemoryRouter>
     );
   }
   const view = render(tree());
@@ -89,7 +102,7 @@ function pointer(el: HTMLElement, type: string, x: number, y: number) {
 }
 
 it("captures drags past a threshold, cancels without saving, and clamps the released position on resize", () => {
-  const { store } = fixture();
+  const { store, navigateToThread } = fixture();
   const pet = screen.getByRole("button", { name: /Desktop pet/ });
   pet.setPointerCapture = vi.fn();
   pet.releasePointerCapture = vi.fn();
@@ -113,7 +126,8 @@ it("captures drags past a threshold, cancels without saving, and clamps the rele
     y: 650,
   });
   fireEvent.click(pet, { detail: 1 });
-  expect(screen.queryByText("Reset position")).toBeNull();
+  expect(navigateToThread).not.toHaveBeenCalled();
+  expect(screen.queryByRole("menu")).toBeNull();
   vi.stubGlobal("innerWidth", 810);
   vi.stubGlobal("innerHeight", 580);
   fireEvent(window, new Event("resize"));
@@ -127,45 +141,95 @@ it("captures drags past a threshold, cancels without saving, and clamps the rele
     x: 900,
     y: 650,
   });
-  fireEvent.contextMenu(pet);
-  fireEvent.click(screen.getByRole("button", { name: "Reset position" }));
-  expect(store.getSnapshot().appearance.companionPosition).toBeNull();
 });
 
-it("opens an unambiguous waiting chat by keyboard and keeps other waits explicit", async () => {
-  const { update, navigateToThread, anchor } = fixture();
-  const user = userEvent.setup();
+it("jumps directly on pointer or keyboard activation only when the destination differs", async () => {
+  const { navigateToThread, update } = fixture();
   const pet = screen.getByRole("button", { name: /Desktop pet/ });
+  const user = userEvent.setup();
+  fireEvent.click(pet, { detail: 1 });
+  expect(navigateToThread).toHaveBeenCalledExactlyOnceWith("only");
   pet.focus();
   await user.keyboard("{Enter}");
-  await user.click(screen.getByRole("button", { name: "Open waiting chat" }));
+  expect(navigateToThread).toHaveBeenCalledTimes(2);
+  for (const [phase, waiting, current] of [
+    ["idle", [], undefined],
+    ["busy", [], undefined],
+    ["waiting", ["only"], "only"],
+    ["waiting", ["a", "b"], undefined],
+  ] as const) {
+    activity.mockReturnValue({
+      ...snapshot,
+      state: phase,
+      waiting_threads: waiting,
+    });
+    update(false, current);
+    fireEvent.click(pet, { detail: 1 });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(pet.parentElement!.hasAttribute("data-reacting")).toBe(true);
+  }
+  expect(navigateToThread).toHaveBeenCalledTimes(2);
+});
+
+it("clears the click reaction before the longer status hint", () => {
+  activity.mockReturnValue({ ...snapshot, state: "idle", waiting_threads: [] });
+  fixture();
+  const pet = screen.getByRole("button", { name: /Desktop pet/ });
+  vi.useFakeTimers();
+  try {
+    fireEvent.click(pet, { detail: 1 });
+    act(() => vi.advanceTimersByTime(420));
+    expect(pet.parentElement!.hasAttribute("data-reacting")).toBe(false);
+    expect(pet.parentElement!.querySelector("[data-clicked]")).not.toBeNull();
+    act(() => vi.advanceTimersByTime(1780));
+    expect(pet.parentElement!.querySelector("[data-clicked]")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("opens native context actions even when the primary action would jump", async () => {
+  const { navigateToThread, update, store, anchor } = fixture();
+  const user = userEvent.setup();
+  const pet = screen.getByRole("button", { name: /Desktop pet/ });
+  fireEvent.contextMenu(pet);
+  expect(screen.getByRole("menu", { name: "Desktop pet" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Open waiting chat" }));
   expect(navigateToThread).toHaveBeenCalledExactlyOnceWith("only");
   activity.mockReturnValue({
     ...snapshot,
     state: "busy",
-    waiting_count: 2,
     waiting_threads: ["a", "b"],
+    unreadInboxCount: 4,
   });
   update();
-  fireEvent.contextMenu(pet);
-  expect(screen.getByText("Waiting chats: 2")).toBeTruthy();
+  pet.focus();
+  await user.keyboard("{Shift>}{F10}{/Shift}");
   expect(
-    screen.queryByRole("button", { name: "Open waiting chat" }),
+    screen.queryByRole("menuitem", { name: "Open waiting chat" }),
   ).toBeNull();
-  update(false, "b");
-  fireEvent.click(screen.getByRole("button", { name: "Open waiting chat" }));
-  expect(navigateToThread).toHaveBeenLastCalledWith("b");
+  expect(screen.getByText("Waiting chats: 2")).toBeTruthy();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Open Inbox (4)" }));
+  expect(screen.getByText("/inbox")).toBeTruthy();
   activity.mockReturnValue({ ...snapshot, freshness: "stale" });
   update();
   expect(pet.getAttribute("aria-label")).toContain("Activity unavailable");
   pet.focus();
   await user.keyboard(" ");
   expect(
-    screen.queryByRole("button", { name: "Open waiting chat" }),
+    screen.queryByRole("menuitem", { name: "Open waiting chat" }),
   ).toBeNull();
-  expect(
-    screen.getByRole("button", { name: "Keep current notifications" }),
-  ).toBeTruthy();
+  fireEvent.click(
+    screen.getByRole("menuitem", { name: "Notification settings" }),
+  );
+  expect(screen.getByText("/settings/notifications")).toBeTruthy();
+  activity.mockReturnValue(snapshot);
+  update();
+  fireEvent.keyDown(pet, { key: "ContextMenu" });
+  fireEvent.click(
+    screen.getByRole("menuitem", { name: "Keep current notifications" }),
+  );
+  expect(store.getSnapshot().appearance.companion).toBe("current");
   update(true);
   expect(screen.queryByRole("button", { name: /Desktop pet/ })).toBeNull();
   expect(anchor.mock.lastCall?.[0]).toBeNull();
