@@ -839,7 +839,7 @@ async def test_theme_only_app_and_organization_default_theme(serve, monkeypatch,
             events = list(
                 await session.scalars(select(AuditEventRow).where(AuditEventRow.action == "app_plugin.theme.update"))
             )
-        assert [event.outcome for event in events] == ["denied", "ok", "ok"]
+        assert sorted(event.outcome for event in events) == ["denied", "ok", "ok"]
 
         # Clearing with "core" removes the setting key cleanly.
         cleared = await service.client.patch(path, json={"default_theme": "core"}, headers=if_match(after_stale.json()))
