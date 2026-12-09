@@ -1,10 +1,18 @@
 import { useId } from "react";
 import { Button, UnitInput } from "a13n-ui";
 import {
+  BUILTIN_THEMES,
+  themeText,
+  type ThemeEntry,
+  type ThemeRef,
+  type ThemeSelection,
+} from "a13n-ui/themes";
+import {
   ArrowCounterClockwise,
   ChatCircle,
   FolderSimple,
 } from "@phosphor-icons/react";
+import { useAppSkin } from "../app-plugins/skins";
 import { useAppearance } from "../appearance/react";
 import {
   regions,
@@ -39,6 +47,7 @@ const descriptions: Record<SizeRegion, string> = {
   code: "Code blocks, source editors, diffs and logs",
   terminal: "Terminal text and grid",
 };
+
 function SizeControl({ region }: { region: SizeRegion }) {
   const { t } = useTranslation();
   const { appearance, store } = useAppearance();
@@ -88,22 +97,157 @@ function SizeControl({ region }: { region: SizeRegion }) {
     </SettingsRow>
   );
 }
+
 export function AppearanceSettings() {
-  const { t } = useTranslation();
-  const { appearance, terminalDark, store, saveFailed } = useAppearance();
+  const { t, i18n } = useTranslation();
+  const language = i18n.resolvedLanguage ?? "en";
+  const { appearance, resolved, terminalDark, store, saveFailed } =
+    useAppearance();
+  const { skins, defaultRef, bypassActive, clearBypass } = useAppSkin();
+  const allThemes: readonly ThemeEntry[] =
+    skins.length > 0 ? skins : BUILTIN_THEMES;
+  const pluginApps = new Set(
+    allThemes.filter((item) => item.appId !== "core").map((item) => item.appId),
+  );
+  const multiApp = pluginApps.size > 1;
+  const formatLabel = (entry: ThemeEntry) => {
+    const base = themeText(entry.label, language);
+    return entry.appId !== "core" && multiApp
+      ? `${base} (${entry.appName})`
+      : base;
+  };
+
+  const hasServerDefault = defaultRef !== "core";
+  const defaultEntry = allThemes.find((item) => item.ref === defaultRef);
+  const serverDefaultName =
+    defaultRef === "system"
+      ? t("Follow system")
+      : defaultEntry
+        ? formatLabel(defaultEntry)
+        : undefined;
+
+  const themeOptions = [
+    ...(hasServerDefault
+      ? [
+          {
+            value: "default",
+            label: serverDefaultName
+              ? t("Server default ({{name}})", { name: serverDefaultName })
+              : t("Server default"),
+          },
+        ]
+      : []),
+    { value: "system", label: t("Follow system") },
+    ...allThemes.map((entry) => ({
+      value: entry.ref,
+      label: formatLabel(entry),
+    })),
+  ];
+
+  const selectedThemeValue =
+    appearance.theme === "default" && !hasServerDefault
+      ? "core:light"
+      : appearance.theme;
+  if (!themeOptions.some((option) => option.value === selectedThemeValue)) {
+    themeOptions.push({
+      value: selectedThemeValue,
+      label: t("{{app}} (unavailable)", { app: selectedThemeValue }),
+    });
+  }
+
+  const lightPairOptions = allThemes
+    .filter(
+      (entry) => entry.appearance === "light" || entry.appearance === "both",
+    )
+    .map((entry) => ({ value: entry.ref, label: formatLabel(entry) }));
+  if (
+    !lightPairOptions.some(
+      (option) => option.value === appearance.systemLightTheme,
+    )
+  ) {
+    lightPairOptions.push({
+      value: appearance.systemLightTheme,
+      label: t("{{app}} (unavailable)", { app: appearance.systemLightTheme }),
+    });
+  }
+
+  const darkPairOptions = allThemes
+    .filter(
+      (entry) => entry.appearance === "dark" || entry.appearance === "both",
+    )
+    .map((entry) => ({ value: entry.ref, label: formatLabel(entry) }));
+  if (
+    !darkPairOptions.some(
+      (option) => option.value === appearance.systemDarkTheme,
+    )
+  ) {
+    darkPairOptions.push({
+      value: appearance.systemDarkTheme,
+      label: t("{{app}} (unavailable)", { app: appearance.systemDarkTheme }),
+    });
+  }
+
+  const activeEntry = resolved.entry;
+  const themeDescription = bypassActive
+    ? t("Custom theme is bypassed via URL (?theme=core).")
+    : activeEntry.description
+      ? themeText(activeEntry.description, language)
+      : undefined;
+
   return (
     <div className={styles.page}>
       <SettingsSection title={t("Theme")}>
         <SettingsChoice
-          label={t("Color theme")}
-          value={appearance.theme}
-          onValueChange={(value) => store.setTheme(value as Theme)}
-          options={[
-            { value: "light", label: t("Light") },
-            { value: "dark", label: t("Dark") },
-            { value: "system", label: t("System") },
-          ]}
+          label={t("Theme")}
+          description={
+            activeEntry.preview.length ? (
+              <span className={styles.skinMeta}>
+                {themeDescription && <span>{themeDescription}</span>}
+                <span className={styles.swatches} aria-hidden="true">
+                  {activeEntry.preview.map((color, index) => (
+                    <span
+                      key={`${color}-${index}`}
+                      className={styles.swatch}
+                      style={{ backgroundColor: color }}
+                    />
+                  ))}
+                </span>
+              </span>
+            ) : (
+              themeDescription
+            )
+          }
+          value={selectedThemeValue}
+          onValueChange={(value) => {
+            clearBypass();
+            store.setTheme(value as ThemeSelection);
+          }}
+          options={themeOptions}
         />
+        {resolved.followingSystem && !bypassActive && (
+          <>
+            <SettingsChoice
+              label={t("Light theme")}
+              description={t("Used when your system is in light mode.")}
+              value={appearance.systemLightTheme}
+              onValueChange={(value) => {
+                clearBypass();
+                store.setSystemLightTheme(value as ThemeRef);
+              }}
+              options={lightPairOptions}
+            />
+            <SettingsChoice
+              label={t("Dark theme")}
+              description={t("Used when your system is in dark mode.")}
+              value={appearance.systemDarkTheme}
+              onValueChange={(value) => {
+                clearBypass();
+                store.setSystemDarkTheme(value as ThemeRef);
+              }}
+              options={darkPairOptions}
+            />
+          </>
+        )}
         <SettingsChoice
           label={t("Terminal theme")}
           value={appearance.terminalTheme}
@@ -172,7 +316,13 @@ export function AppearanceSettings() {
         </div>
       </section>
       <div>
-        <Button variant="outline" onClick={store.reset}>
+        <Button
+          variant="outline"
+          onClick={() => {
+            clearBypass();
+            store.reset();
+          }}
+        >
           {t("Reset appearance")}
         </Button>
       </div>

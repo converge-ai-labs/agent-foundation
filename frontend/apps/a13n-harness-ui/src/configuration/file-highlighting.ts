@@ -11,15 +11,16 @@ import { fileLanguage } from "./file-language";
 import { highlightService } from "./highlight-service";
 
 const painted = StateEffect.define<DecorationSet>();
-const syntaxTheme = EditorView.baseTheme({
-  "&": codeTokenVariables,
-  ...Object.fromEntries(
+const syntaxTheme = EditorView.baseTheme(
+  Object.fromEntries(
     codeTokenRoles.map((role) => [
       `.syntax-${role}`,
-      { color: `var(--syntax-${role})` },
+      {
+        color: `var(--syntax-${role}, ${codeTokenVariables[`--syntax-${role}`]})`,
+      },
     ]),
   ),
-});
+);
 
 // CodeMirror owns file editing and selection. The shared worker only paints text.
 export function fileHighlighting(path: string) {

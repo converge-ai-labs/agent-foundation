@@ -12,6 +12,8 @@
     "./code-theme": "./src/code-theme.ts",
     "./styles.css": "./src/styles/index.css",
     "./theme.css": "./src/styles/theme.css",
+    "./skins.css": "./src/styles/skins.css",
+    "./themes": "./src/themes.ts",
     "./tokens.css": "./src/styles/tokens.css",
     "./fonts.css": "./src/styles/fonts.css",
     "./brand/brands": "./src/brand/brands.ts",

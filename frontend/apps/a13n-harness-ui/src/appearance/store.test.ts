@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { AppearanceStore, APPEARANCE_KEY, LEGACY_THEME_KEY } from "./store";
 import { defaultAppearance } from "./model";
+
 let stop: (() => void) | undefined;
 afterEach(() => {
   stop?.();
@@ -10,7 +11,9 @@ afterEach(() => {
   vi.restoreAllMocks();
   document.documentElement.removeAttribute("style");
   document.documentElement.classList.remove("dark");
+  delete document.documentElement.dataset.skin;
 });
+
 it("migrates the legacy theme once and resets only appearance", () => {
   const themeColor = document.createElement("meta");
   themeColor.name = "theme-color";
@@ -21,11 +24,12 @@ it("migrates the legacy theme once and resets only appearance", () => {
   const store = new AppearanceStore(window);
   stop = store.start();
   expect(document.documentElement.classList.contains("dark")).toBe(true);
+  expect(document.documentElement.dataset.skin).toBeUndefined();
   expect(themeColor.content).toBe("#1c1c1c");
   expect(localStorage.getItem(LEGACY_THEME_KEY)).toBeNull();
   expect(JSON.parse(localStorage.getItem(APPEARANCE_KEY)!)).toMatchObject({
     version: 1,
-    theme: "dark",
+    theme: "core:dark",
   });
   store.setSize("code", 18);
   expect(store.getSnapshot().appearance.sizes.composer).toBe(16);
@@ -40,6 +44,7 @@ it("migrates the legacy theme once and resets only appearance", () => {
   );
   expect(localStorage.getItem("a13n-harness-ui.language")).toBe("zh-CN");
 });
+
 it("does not overwrite unknown versions or resurrect a legacy theme", () => {
   const raw = '{"version":2,"theme":"dark"}';
   localStorage.setItem(APPEARANCE_KEY, raw);
@@ -49,6 +54,7 @@ it("does not overwrite unknown versions or resurrect a legacy theme", () => {
   expect(store.getSnapshot().appearance).toEqual(defaultAppearance());
   expect(localStorage.getItem(APPEARANCE_KEY)).toBe(raw);
 });
+
 it("keeps memory changes and legacy data after failed writes, then recovers", () => {
   localStorage.setItem(LEGACY_THEME_KEY, "dark");
   const write = vi
@@ -61,7 +67,7 @@ it("keeps memory changes and legacy data after failed writes, then recovers", ()
   store.setSize("conversation", 20);
   expect(store.getSnapshot()).toMatchObject({
     saveFailed: true,
-    appearance: { theme: "dark", sizes: { conversation: 20 } },
+    appearance: { theme: "core:dark", sizes: { conversation: 20 } },
   });
   expect(
     document.documentElement.style.getPropertyValue("--harness-prose-size"),
@@ -72,6 +78,7 @@ it("keeps memory changes and legacy data after failed writes, then recovers", ()
   expect(store.getSnapshot().saveFailed).toBe(false);
   expect(localStorage.getItem(LEGACY_THEME_KEY)).toBeNull();
 });
+
 it("works when reading storage is unavailable", () => {
   vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
     throw new Error("denied");
@@ -79,13 +86,14 @@ it("works when reading storage is unavailable", () => {
   const store = new AppearanceStore(window);
   expect(store.getSnapshot().appearance).toEqual(defaultAppearance());
 });
+
 it("applies remote snapshots and deletion without write-back", () => {
   const store = new AppearanceStore(window);
   stop = store.start();
   const write = vi.spyOn(Storage.prototype, "setItem");
   const remote = {
     ...defaultAppearance(),
-    theme: "dark",
+    theme: "core:dark" as const,
     sizes: { ...defaultAppearance().sizes, terminal: 20 },
   };
   window.dispatchEvent(
@@ -102,7 +110,8 @@ it("applies remote snapshots and deletion without write-back", () => {
   expect(store.getSnapshot().appearance).toEqual(defaultAppearance());
   expect(write).not.toHaveBeenCalled();
 });
-it("listens to system theme only while selected and cleans up", () => {
+
+it("listens to system theme only while selected and pairs custom light/dark themes", () => {
   let dark = true;
   const callbacks = new Set<() => void>();
   vi.stubGlobal("matchMedia", () => ({
@@ -114,16 +123,45 @@ it("listens to system theme only while selected and cleans up", () => {
   stop = store.start();
   expect(callbacks.size).toBe(0);
   store.setTheme("system");
+  store.setSystemLightTheme("core:paper");
+  store.setSystemDarkTheme("core:dracula");
   expect(callbacks.size).toBe(1);
   expect(store.getSnapshot().dark).toBe(true);
+  expect(document.documentElement.dataset.skin).toBe("core:dracula");
   dark = false;
   callbacks.forEach((fn) => fn());
   expect(store.getSnapshot().dark).toBe(false);
-  store.setTheme("dark");
+  expect(document.documentElement.dataset.skin).toBe("core:paper");
+  store.setTheme("core:dark");
   expect(callbacks.size).toBe(0);
   expect(store.getSnapshot().dark).toBe(true);
+  expect(document.documentElement.dataset.skin).toBeUndefined();
   store.setTheme("system");
   stop();
   expect(callbacks.size).toBe(0);
   vi.unstubAllGlobals();
+});
+
+it("paints built-in Dracula synchronously and updates meta[theme-color]", () => {
+  const themeColor = document.createElement("meta");
+  themeColor.name = "theme-color";
+  themeColor.content = "#fbfbfd";
+  document.head.append(themeColor);
+  const store = new AppearanceStore(window);
+  stop = store.start();
+  store.setTheme("core:dracula");
+  expect(store.getSnapshot()).toMatchObject({
+    dark: true,
+    terminalDark: true,
+    appearance: { theme: "core:dracula" },
+  });
+  expect(document.documentElement.classList.contains("dark")).toBe(true);
+  expect(document.documentElement.dataset.skin).toBe("core:dracula");
+  document.documentElement.style.setProperty(
+    "--harness-theme-color",
+    "#21222c",
+  );
+  store.syncThemeColor();
+  expect(themeColor.content).toBe("#21222c");
+  themeColor.remove();
 });

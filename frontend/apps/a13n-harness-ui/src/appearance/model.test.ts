@@ -5,6 +5,7 @@ import {
   regions,
   sizeRules,
 } from "./model";
+
 it("defaults all six regions independently and validates each field", () => {
   const defaults = defaultAppearance();
   expect(defaults.sizes).toEqual({
@@ -53,7 +54,35 @@ it("defaults all six regions independently and validates each field", () => {
       '{"version":1,"theme":"unknown","sizes":{"code":18,"composer":9}}',
     ),
   ).toEqual({ ...defaults, sizes: { ...defaults.sizes, code: 18 } });
+
+  // Legacy light/dark/skin migration.
   expect(
     parseAppearance('{"version":1,"theme":"light","terminalTheme":"dark"}'),
-  ).toEqual({ ...defaults, theme: "light", terminalTheme: "dark" });
+  ).toEqual({ ...defaults, theme: "default", terminalTheme: "dark" });
+  expect(
+    parseAppearance('{"version":1,"theme":"dark","terminalTheme":"system"}'),
+  ).toEqual({ ...defaults, theme: "core:dark", terminalTheme: "system" });
+  expect(parseAppearance('{"version":1,"skin":"skins:mocha"}')).toEqual({
+    ...defaults,
+    theme: "skins:mocha",
+  });
+  expect(
+    parseAppearance('{"version":1,"theme":"light","skin":"core"}'),
+  ).toEqual({
+    ...defaults,
+    theme: "core:light",
+  });
+  expect(
+    parseAppearance(
+      '{"version":1,"theme":"system","systemLightTheme":"core:paper","systemDarkTheme":"core:dracula"}',
+    ),
+  ).toEqual({
+    ...defaults,
+    theme: "system",
+    systemLightTheme: "core:paper",
+    systemDarkTheme: "core:dracula",
+  });
+  expect(parseAppearance('{"version":1,"skin":"invalid skin"}')).toEqual(
+    defaults,
+  );
 });

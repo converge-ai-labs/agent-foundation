@@ -13,7 +13,7 @@ import {
 import { createPortal } from "react-dom";
 import { ArrowDown, ArrowUp, X } from "@phosphor-icons/react";
 import { Button, Input } from "a13n-ui";
-import { codeTokenRoles, codeTokenVariables } from "a13n-ui/code-theme";
+import { codeTokenRoles } from "a13n-ui/code-theme";
 import { useTranslation } from "../i18n";
 import { isFindShortcut } from "../platform/find-shortcut";
 import type { Schema } from "../transport/client";
@@ -765,7 +765,6 @@ function PatchDocument({
       aria-label={t("Git patch with old and new file line numbers")}
       style={
         {
-          ...codeTokenVariables,
           "--patch-row-height": `${lineHeight}px`,
         } as CSSProperties
       }

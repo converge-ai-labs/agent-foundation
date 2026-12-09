@@ -1599,7 +1599,7 @@ function ConversationContent({
               }
             }}
           >
-            <div className={styles.transcript}>
+            <div className={styles.transcript} data-harness-region="transcript">
               {fetchingEarlier && (
                 <small role="status">
                   {t("Loading earlier messages\u2026")}

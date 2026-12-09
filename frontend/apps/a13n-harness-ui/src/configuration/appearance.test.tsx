@@ -56,8 +56,10 @@ it("edits independent sizes, resets them, and reports persistence failure", asyn
   vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
     throw new Error("quota");
   });
-  await userEvent.click(screen.getByRole("combobox", { name: "Color theme" }));
-  await userEvent.click(await screen.findByRole("option", { name: "Dark" }));
+  await userEvent.click(screen.getByRole("combobox", { name: "Theme" }));
+  await userEvent.click(
+    await screen.findByRole("option", { name: "Default Dark" }),
+  );
   expect(document.documentElement.classList.contains("dark")).toBe(true);
   expect(screen.getByRole("status").textContent).toContain("this page only");
   await userEvent.click(

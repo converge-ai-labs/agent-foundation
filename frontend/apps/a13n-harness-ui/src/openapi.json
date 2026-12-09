@@ -13095,6 +13095,14 @@
             "title": "Styles",
             "default": []
           },
+          "themes": {
+            "items": {
+              "$ref": "#/components/schemas/AppThemeInventoryEntry"
+            },
+            "type": "array",
+            "title": "Themes",
+            "default": []
+          },
           "bridge": {
             "type": "integer",
             "const": 1,
@@ -13735,6 +13743,107 @@
         ],
         "title": "AppStatus",
         "description": "Detached application health and accepted-source projection."
+      },
+      "AppThemeInventoryEntry": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              }
+            ],
+            "title": "Label"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "appearance": {
+            "type": "string",
+            "enum": [
+              "light",
+              "dark",
+              "both"
+            ],
+            "title": "Appearance",
+            "default": "both"
+          },
+          "stylesheet_url": {
+            "type": "string",
+            "title": "Stylesheet Url"
+          },
+          "preview": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Preview",
+            "default": []
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "logo_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Logo Url"
+          },
+          "favicon_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Favicon Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "stylesheet_url"
+        ],
+        "title": "AppThemeInventoryEntry"
       },
       "AppView": {
         "properties": {

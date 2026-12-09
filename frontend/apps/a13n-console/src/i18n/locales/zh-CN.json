@@ -5131,5 +5131,20 @@
   "Copy to Custom": "复制为自定义费率",
   "Enter at least one custom rate.": "请至少输入一项自定义费率。",
   "No catalog rate": "无目录费率",
-  "Pricing off": "定价已关闭"
+  "Pricing off": "定价已关闭",
+  "Theme": "主题",
+  "Light theme": "浅色主题",
+  "Dark theme": "深色主题",
+  "Used when your system is in light mode.": "系统处于浅色模式时使用的主题。",
+  "Used when your system is in dark mode.": "系统处于深色模式时使用的主题。",
+  "Organization default": "组织默认",
+  "Organization default ({{name}})": "组织默认（{{name}}）",
+  "Custom theme is bypassed via URL (?theme=core).": "已通过 URL 参数（?theme=core）临时跳过自定义主题。",
+  "More themes": "更多主题",
+  "Theme: {{name}}": "主题：{{name}}",
+  "Console appearance": "控制台外观",
+  "Default theme": "默认主题",
+  "Default Console theme for members of this organization who have not chosen a personal theme.": "为尚未选择个人主题的组织成员提供默认控制台主题。",
+  "User preference (Follow system)": "遵循用户偏好（跟随系统）",
+  "{{app}} (unavailable)": "{{app}}（不可用）"
 }

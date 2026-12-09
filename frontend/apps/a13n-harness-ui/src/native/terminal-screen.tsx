@@ -9,7 +9,7 @@ import type { Schema } from "../transport/client";
 import { terminalFileLinks } from "./terminal-links";
 import { Input } from "a13n-ui";
 import { ReturnToChat } from "./capture";
-import { Terminal } from "@xterm/xterm";
+import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import {
   MagnifyingGlass,
@@ -37,16 +37,14 @@ import "@xterm/xterm/css/xterm.css";
 import styles from "./terminal.module.css";
 import { copyText, readText, openExternal } from "../platform";
 
-const searchOptions = {
-  decorations: {
-    matchOverviewRuler: "#a16207",
-    activeMatchColorOverviewRuler: "#2563eb",
-    matchBackground: "#854d0e",
-    activeMatchBackground: "#1d4ed8",
-  },
+const defaultSearchDecorations = {
+  matchOverviewRuler: "#a16207",
+  activeMatchColorOverviewRuler: "#2563eb",
+  matchBackground: "#854d0e",
+  activeMatchBackground: "#1d4ed8",
 };
 
-const darkTerminalTheme = {
+const darkTerminalTheme: ITheme = {
   background: "#141416",
   foreground: "#e4e4e7",
   cursor: "#e4e4e7",
@@ -54,13 +52,107 @@ const darkTerminalTheme = {
   selectionBackground: "#3f3f4680",
 };
 
-const lightTerminalTheme = {
+const lightTerminalTheme: ITheme = {
   background: "#fefefe",
   foreground: "#27272a",
   cursor: "#27272a",
   cursorAccent: "#fefefe",
   selectionBackground: "#a1a1aa60",
 };
+
+const ansiThemeKeys = [
+  "black",
+  "red",
+  "green",
+  "yellow",
+  "blue",
+  "magenta",
+  "cyan",
+  "white",
+  "brightBlack",
+  "brightRed",
+  "brightGreen",
+  "brightYellow",
+  "brightBlue",
+  "brightMagenta",
+  "brightCyan",
+  "brightWhite",
+] as const;
+
+function cssToken(
+  styles: CSSStyleDeclaration,
+  ...names: string[]
+): string | undefined {
+  for (const name of names) {
+    const value = styles.getPropertyValue(name).trim();
+    if (value) return value;
+  }
+  return undefined;
+}
+
+function resolveTerminalTheme(dark: boolean): ITheme {
+  const base = dark ? darkTerminalTheme : lightTerminalTheme;
+  const computed = getComputedStyle(document.documentElement);
+  const mode = dark ? "dark" : "light";
+  const background =
+    cssToken(
+      computed,
+      "--harness-terminal-bg",
+      `--harness-terminal-${mode}-bg`,
+    ) ?? base.background;
+  const foreground =
+    cssToken(
+      computed,
+      "--harness-terminal-fg",
+      `--harness-terminal-${mode}-fg`,
+    ) ?? base.foreground;
+  const cursor =
+    cssToken(
+      computed,
+      "--harness-terminal-cursor",
+      `--harness-terminal-${mode}-cursor`,
+    ) ?? base.cursor;
+  const cursorAccent =
+    cssToken(computed, "--harness-terminal-cursor-accent") ?? background;
+  const selectionBackground =
+    cssToken(
+      computed,
+      "--harness-terminal-selection",
+      `--harness-terminal-${mode}-selection`,
+    ) ?? base.selectionBackground;
+  const theme: ITheme = {
+    background,
+    foreground,
+    cursor,
+    cursorAccent,
+    selectionBackground,
+  };
+  ansiThemeKeys.forEach((key, index) => {
+    const color = cssToken(computed, `--harness-terminal-ansi-${index}`);
+    if (color) theme[key] = color;
+  });
+  return theme;
+}
+
+function resolveSearchOptions() {
+  const computed = getComputedStyle(document.documentElement);
+  return {
+    decorations: {
+      matchOverviewRuler:
+        cssToken(computed, "--harness-terminal-match-ruler") ??
+        defaultSearchDecorations.matchOverviewRuler,
+      activeMatchColorOverviewRuler:
+        cssToken(computed, "--harness-terminal-match-active-ruler") ??
+        defaultSearchDecorations.activeMatchColorOverviewRuler,
+      matchBackground:
+        cssToken(computed, "--harness-terminal-match") ??
+        defaultSearchDecorations.matchBackground,
+      activeMatchBackground:
+        cssToken(computed, "--harness-terminal-match-active") ??
+        defaultSearchDecorations.activeMatchBackground,
+    },
+  };
+}
 
 export default function TerminalScreen({
   id,
@@ -123,7 +215,9 @@ export default function TerminalScreen({
       allowProposedApi: true,
       cursorBlink: true,
       fontSize: fontSize.current,
-      fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+      fontFamily:
+        cssToken(getComputedStyle(document.documentElement), "--a13n-mono") ??
+        "ui-monospace, SFMono-Regular, Menlo, monospace",
       scrollback: 2000,
       disableStdin: true,
     });
@@ -173,9 +267,7 @@ export default function TerminalScreen({
     );
 
     terminal.current = term;
-    term.options.theme = isTerminalDark.current
-      ? darkTerminalTheme
-      : lightTerminalTheme;
+    term.options.theme = resolveTerminalTheme(isTerminalDark.current);
     let animation = 0;
     const resize = () => {
       cancelAnimationFrame(animation);
@@ -279,10 +371,27 @@ export default function TerminalScreen({
     };
   }, [id, transport, unauthorized]);
   useEffect(() => {
-    if (terminal.current)
-      terminal.current.options.theme = terminalDark
-        ? darkTerminalTheme
-        : lightTerminalTheme;
+    const syncTheme = () => {
+      if (!terminal.current) return;
+      terminal.current.options.theme = resolveTerminalTheme(
+        isTerminalDark.current,
+      );
+      const mono = cssToken(
+        getComputedStyle(document.documentElement),
+        "--a13n-mono",
+      );
+      if (mono && terminal.current.options.fontFamily !== mono) {
+        terminal.current.options.fontFamily = mono;
+        scheduleResize.current?.();
+      }
+    };
+    syncTheme();
+    const observer = new MutationObserver(syncTheme);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class", "data-skin"],
+    });
+    return () => observer.disconnect();
   }, [terminalDark]);
   useEffect(() => {
     if (terminal.current)
@@ -365,7 +474,7 @@ export default function TerminalScreen({
     }
     search.current?.findNext(query, {
       incremental: true,
-      ...searchOptions,
+      ...resolveSearchOptions(),
     });
   }, [finding, query]);
   const addSelection = () => {
@@ -615,8 +724,8 @@ export default function TerminalScreen({
               if (event.key === "Enter") {
                 event.preventDefault();
                 event.shiftKey
-                  ? search.current?.findPrevious(query, searchOptions)
-                  : search.current?.findNext(query, searchOptions);
+                  ? search.current?.findPrevious(query, resolveSearchOptions())
+                  : search.current?.findNext(query, resolveSearchOptions());
               }
             }}
           >
@@ -637,7 +746,9 @@ export default function TerminalScreen({
               label={t("Previous match")}
               shortcut="Shift+Enter"
               disabled={!query}
-              onClick={() => search.current?.findPrevious(query, searchOptions)}
+              onClick={() =>
+                search.current?.findPrevious(query, resolveSearchOptions())
+              }
             >
               <ArrowUp />
             </TerminalAction>
@@ -645,7 +756,9 @@ export default function TerminalScreen({
               label={t("Next match")}
               shortcut="Enter"
               disabled={!query}
-              onClick={() => search.current?.findNext(query, searchOptions)}
+              onClick={() =>
+                search.current?.findNext(query, resolveSearchOptions())
+              }
             >
               <ArrowDown />
             </TerminalAction>

@@ -12,9 +12,12 @@ import { markdownCodeText } from "a13n-ui/markdown-extensions";
 import { ArrowsOut, Copy, Code } from "@phosphor-icons/react";
 import { ImagePreview } from "../shell/image-preview";
 import { renderDiagram } from "a13n-ui/mermaid-render";
+import { readSkinDiagramTheme } from "a13n-ui/themes";
 import { SyntaxCode } from "./syntax-code";
 import styles from "./markdown.module.css";
 import { copyText } from "../platform";
+
+export { readSkinDiagramTheme };
 
 function Diagram({
   source,
@@ -26,9 +29,10 @@ function Diagram({
   children: ReactNode;
 }) {
   const { t } = useTranslation();
-  const [dark, setDark] = useState(() =>
-    document.documentElement.classList.contains("dark"),
-  );
+  const [themeState, setThemeState] = useState(() => ({
+    dark: document.documentElement.classList.contains("dark"),
+    skin: document.documentElement.dataset.skin ?? "",
+  }));
   const [result, setResult] = useState<{
     source: string;
     preview: Awaited<ReturnType<typeof renderDiagram>>;
@@ -36,24 +40,31 @@ function Diagram({
   const [original, setOriginal] = useState(false);
   const [expanded, setExpanded] = useState(false);
   useEffect(() => {
-    const observer = new MutationObserver(() =>
-      setDark(document.documentElement.classList.contains("dark")),
-    );
+    const sync = () =>
+      setThemeState({
+        dark: document.documentElement.classList.contains("dark"),
+        skin: document.documentElement.dataset.skin ?? "",
+      });
+    const observer = new MutationObserver(sync);
     observer.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["class"],
+      attributeFilter: ["class", "data-skin"],
     });
     return () => observer.disconnect();
   }, []);
   useEffect(() => {
     let active = true;
-    void renderDiagram(source, dark).then((preview) => {
+    const variables = themeState.skin ? readSkinDiagramTheme() : undefined;
+    const promise = variables
+      ? renderDiagram(source, themeState.dark, variables)
+      : renderDiagram(source, themeState.dark);
+    void promise.then((preview) => {
       if (active) setResult({ source, preview });
     });
     return () => {
       active = false;
     };
-  }, [source, dark]);
+  }, [source, themeState.dark, themeState.skin]);
   // Retain the previous theme's image during recoloring, but never a different diagram.
   const current = result?.source === source ? result.preview : undefined;
   return (

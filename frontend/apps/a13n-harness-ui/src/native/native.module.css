@@ -1272,17 +1272,17 @@
   border: 0;
 }
 .addedCount {
-  color: light-dark(#217346, #8ed6a1);
+  color: var(--harness-diff-add-fg);
 }
 .deletedCount {
-  color: light-dark(#b04444, #f1a3a3);
+  color: var(--harness-diff-del-fg);
 }
 .patchEditor {
-  --diff-added: light-dark(#ebf5ec, #1d3429);
-  --diff-deleted: light-dark(#fbedee, #392628);
-  --diff-added-word: light-dark(#cce8d1, #294c39);
-  --diff-deleted-word: light-dark(#f2ced1, #533336);
-  --diff-hunk: light-dark(#edf2f8, #253040);
+  --diff-added: var(--harness-diff-add-bg);
+  --diff-deleted: var(--harness-diff-del-bg);
+  --diff-added-word: var(--harness-diff-add-word);
+  --diff-deleted-word: var(--harness-diff-del-word);
+  --diff-hunk: var(--harness-diff-hunk);
   --diff-empty: color-mix(in srgb, var(--a13n-secondary) 8%, transparent);
   min-width: 0;
   background: var(--a13n-surface);
@@ -1347,8 +1347,8 @@
   background: var(--row-fill);
   white-space: pre;
 }
-.diffRow[data-kind="addition"],
-.diffRow[data-kind="deletion"] {
+:global(:root:not([data-skin])) .diffRow[data-kind="addition"],
+:global(:root:not([data-skin])) .diffRow[data-kind="deletion"] {
   --syntax-text: light-dark(#1f2328, #e6e8ee);
   --syntax-comment: light-dark(#485267, #b9bfd5);
   --syntax-punctuation: light-dark(#4f5565, #c2c7d2);

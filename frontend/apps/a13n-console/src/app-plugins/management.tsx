@@ -1,4 +1,11 @@
-import { Button, SettingsRow, SettingsSection, Switch } from "a13n-ui";
+import {
+  Button,
+  ChoiceField,
+  SettingsRow,
+  SettingsSection,
+  Switch,
+} from "a13n-ui";
+import { BUILTIN_THEMES, themeText } from "a13n-ui/themes";
 import { PuzzlePieceIcon } from "@phosphor-icons/react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
@@ -11,7 +18,8 @@ import { ErrorNotice, ErrorPage, Loading } from "../shared/feedback";
 import { catalogKey, useAppCatalog, useAppPlugins } from "./registry";
 
 export function AppManagement() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const language = i18n.resolvedLanguage ?? "en";
   const { organization, organizationCan } = useAccess();
   const client = useClient();
   const cache = useQueryClient();
@@ -49,6 +57,30 @@ export function AppManagement() {
       cache.setQueryData(queryKey, inventory);
     },
   });
+  const updateDefaultTheme = useMutation({
+    mutationFn: ({
+      defaultTheme,
+      etag,
+    }: {
+      defaultTheme: string | null;
+      etag: string;
+    }) =>
+      client.http
+        .PATCH("/api/v1/organizations/{organization_id}/app-plugins", {
+          params: {
+            path: { organization_id: organization.id },
+            header: { "If-Match": etag },
+          },
+          body: { default_theme: defaultTheme },
+        })
+        .then(data),
+    onSuccess: async (inventory) => {
+      const queryKey = catalogKey(inventory.id);
+      await cache.cancelQueries({ queryKey, exact: true });
+      cache.setQueryData(queryKey, inventory);
+    },
+  });
+
   if (catalog.isPending) return <Loading />;
   if (catalog.error && !catalog.data)
     return (
@@ -61,89 +93,147 @@ export function AppManagement() {
         }
       />
     );
-  if (!catalog.data?.items.length)
-    return (
-      <Empty
-        icon={<PuzzlePieceIcon />}
-        title={t("No apps installed")}
-        description={t(
-          "Install an App package and restart Service to make it available here.",
-        )}
-      />
-    );
+
+  const inventory = catalog.data!;
+  const busy = update.isPending || updateDefaultTheme.isPending;
+  const mutationError = update.error ?? updateDefaultTheme.error;
+  const themeOptions = [
+    { value: "core", label: t("User preference (Follow system)") },
+    { value: "system", label: t("Follow system") },
+    ...BUILTIN_THEMES.map((entry) => ({
+      value: entry.ref,
+      label: themeText(entry.label, language),
+    })),
+    ...inventory.items.flatMap((app) =>
+      app.enabled && app.frontend?.themes?.length
+        ? app.frontend.themes.map((theme) => ({
+            value: `${app.app_id}:${theme.id}`,
+            label: `${themeText(theme.label, language)} (${app.name})`,
+          }))
+        : [],
+    ),
+  ];
+  const currentDefaultTheme = inventory.default_theme ?? "core";
+  if (!themeOptions.some((option) => option.value === currentDefaultTheme)) {
+    themeOptions.push({
+      value: currentDefaultTheme,
+      label: t("{{app}} (unavailable)", { app: currentDefaultTheme }),
+    });
+  }
+
   return (
     <div className="space-y-6">
-      <p className="text-muted-foreground">
-        {t(
-          "Enable apps for everyone in this organization. New Runs use the updated selection; active Runs keep theirs.",
-        )}
-      </p>
+      <SettingsSection variant="outlined" title={t("Console appearance")}>
+        <SettingsRow
+          label={t("Default theme")}
+          description={t(
+            "Default Console theme for members of this organization who have not chosen a personal theme.",
+          )}
+        >
+          <ChoiceField
+            className="w-auto min-w-0"
+            label={t("Default theme")}
+            hideLabel
+            disabled={!organizationCan("admin") || busy || !!mutationError}
+            value={currentDefaultTheme}
+            onValueChange={(value) =>
+              updateDefaultTheme.mutate({
+                defaultTheme: value === "core" ? null : value,
+                etag: rowTag(inventory),
+              })
+            }
+            options={themeOptions}
+          />
+        </SettingsRow>
+      </SettingsSection>
       <ErrorNotice
-        error={catalog.error ?? update.error}
+        error={catalog.error ?? mutationError}
         description={t(
           catalog.error
             ? "Installed apps could not be reloaded. The last confirmed state is shown."
             : "The App change could not be confirmed. Reload installed apps before changing an App again.",
         )}
       />
-      <Button
-        ref={reloadButton}
-        variant="outline"
-        loading={catalog.isFetching}
-        disabled={catalog.isFetching || update.isPending}
-        onClick={async () => {
-          restoreReloadFocus.current =
-            document.activeElement === reloadButton.current;
-          const fresh = await catalog.refetch();
-          if (fresh.isSuccess) update.reset();
-        }}
-      >
-        {t("Reload installed apps")}
-      </Button>
-      <SettingsSection variant="outlined">
-        {catalog.data.items.map((app) => (
-          <SettingsRow
-            stackOnNarrow={false}
-            key={app.app_id}
-            controlId={`app-plugin-${app.app_id}`}
-            label={app.name}
-            description={
-              <span>
-                {app.distribution} · {app.version}
-                <br />
-                <span className="select-text">{app.app_id}</span>
-                {apps.find((loaded) => loaded.app.app_id === app.app_id)
-                  ?.error && (
-                  <span className="block text-destructive">
-                    {t(
-                      "Frontend unavailable. Check the installed package and reload Console.",
+      {(inventory.items.length > 0 || !!mutationError || !!catalog.error) && (
+        <Button
+          ref={reloadButton}
+          variant="outline"
+          loading={catalog.isFetching}
+          disabled={catalog.isFetching || busy}
+          onClick={async () => {
+            restoreReloadFocus.current =
+              document.activeElement === reloadButton.current;
+            const fresh = await catalog.refetch();
+            if (fresh.isSuccess) {
+              update.reset();
+              updateDefaultTheme.reset();
+            }
+          }}
+        >
+          {t("Reload installed apps")}
+        </Button>
+      )}
+      {!inventory.items.length ? (
+        <Empty
+          icon={<PuzzlePieceIcon />}
+          title={t("No apps installed")}
+          description={t(
+            "Install an App package and restart Service to make it available here.",
+          )}
+        />
+      ) : (
+        <>
+          <p className="text-muted-foreground">
+            {t(
+              "Enable apps for everyone in this organization. New Runs use the updated selection; active Runs keep theirs.",
+            )}
+          </p>
+          <SettingsSection variant="outlined">
+            {inventory.items.map((app) => (
+              <SettingsRow
+                stackOnNarrow={false}
+                key={app.app_id}
+                controlId={`app-plugin-${app.app_id}`}
+                label={app.name}
+                description={
+                  <span>
+                    {app.distribution} · {app.version}
+                    <br />
+                    <span className="select-text">{app.app_id}</span>
+                    {apps.find((loaded) => loaded.app.app_id === app.app_id)
+                      ?.error && (
+                      <span className="block text-destructive">
+                        {t(
+                          "Frontend unavailable. Check the installed package and reload Console.",
+                        )}
+                      </span>
                     )}
                   </span>
-                )}
-              </span>
-            }
-          >
-            <Switch
-              id={`app-plugin-${app.app_id}`}
-              aria-describedby={`app-plugin-${app.app_id}-description`}
-              aria-busy={
-                update.isPending && update.variables?.appId === app.app_id
-              }
-              checked={app.enabled}
-              disabled={
-                !organizationCan("admin") || update.isPending || !!update.error
-              }
-              onCheckedChange={(enabled) =>
-                update.mutate({
-                  appId: app.app_id,
-                  enabled,
-                  etag: rowTag(catalog.data!),
-                })
-              }
-            />
-          </SettingsRow>
-        ))}
-      </SettingsSection>
+                }
+              >
+                <Switch
+                  id={`app-plugin-${app.app_id}`}
+                  aria-describedby={`app-plugin-${app.app_id}-description`}
+                  aria-busy={
+                    update.isPending && update.variables?.appId === app.app_id
+                  }
+                  checked={app.enabled}
+                  disabled={
+                    !organizationCan("admin") || busy || !!mutationError
+                  }
+                  onCheckedChange={(enabled) =>
+                    update.mutate({
+                      appId: app.app_id,
+                      enabled,
+                      etag: rowTag(inventory),
+                    })
+                  }
+                />
+              </SettingsRow>
+            ))}
+          </SettingsSection>
+        </>
+      )}
     </div>
   );
 }
