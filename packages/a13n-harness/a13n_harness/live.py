@@ -6,8 +6,9 @@ import asyncio
 import json
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
 
 import anyio
@@ -22,6 +23,7 @@ from pydantic_ai.messages import (
     EnqueuedMessagesEvent,
     FunctionToolResultEvent,
     ModelResponse,
+    ModelResponseState,
     PartDeltaEvent,
     PartEndEvent,
     PartStartEvent,
@@ -44,7 +46,7 @@ from pydantic_ai.realtime import (
     RealtimeSessionInput,
 )
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults, ToolDefinition, ToolDenied
-from pydantic_ai.usage import RunUsage, UsageLimits
+from pydantic_ai.usage import RequestUsage, RunUsage, UsageLimits
 
 from a13n_harness._run_stream import HarnessRunStream
 from a13n_harness._usage_pricing import _cost_source, price_response
@@ -86,6 +88,19 @@ class LiveWebRTC:
     offer: str
     deliver_answer: Callable[[str], Awaitable[None]]
     record_call: Callable[[str | None], Awaitable[None]] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _ResponseUsageKey:
+    usage: RequestUsage
+    timestamp: datetime
+    provider_response_id: str | None
+    model_name: str | None
+    provider_name: str | None
+    provider_url: str | None
+    state: ModelResponseState
+    service_tier: object
+    traffic_type: object
 
 
 def _semantic_event(event: Any) -> Any | None:
@@ -388,6 +403,7 @@ class HarnessLiveStream(HarnessRunStream[None]):
         self._bridge: _LiveCapability | None = None
         self._session_ready = asyncio.Event()
         self._response_records: dict[int, ModelUsageRecord] = {}
+        self._response_usage_keys: dict[int, _ResponseUsageKey] = {}
         self._usage_refusal: UsageLimitExceeded | None = None
         if self._bindings.model_call_check is not None:
             raise RunError(
@@ -527,15 +543,32 @@ class HarnessLiveStream(HarnessRunStream[None]):
             self._latest_messages = tuple(self._session.all_messages())
 
     def _capture_usage(self, *, check_limits: bool = True) -> None:
-        """Reconcile finalized response snapshots; native usage is already accumulated."""
+        """Reconcile new or revised response usage; native usage is already accumulated."""
         if self._session is None:
             return
         ledger = self.context.usage_attribution
         assert ledger.cost_capability is not None
         responses = (message for message in self._session.new_messages() if isinstance(message, ModelResponse))
         for index, response in enumerate(responses):
+            details = response.provider_details or {}
+            key = _ResponseUsageKey(
+                usage=response.usage,
+                timestamp=response.timestamp,
+                provider_response_id=response.provider_response_id,
+                model_name=response.model_name,
+                provider_name=response.provider_name,
+                provider_url=response.provider_url,
+                state=response.state,
+                service_tier=details.get("service_tier"),
+                traffic_type=details.get("traffic_type") if response.provider_name == "google-vertex" else None,
+            )
+            if key == self._response_usage_keys.get(index):
+                continue
             previous = self._response_records.get(index)
-            value = deepcopy(response)
+            # Pricing replaces usage.cost and gives the quote a detached usage.
+            # Neither operation needs a copy of the response parts.
+            value = copy(response)
+            value.usage = copy(response.usage)
             pricing = price_response(
                 value,
                 capability=ledger.cost_capability,
@@ -568,11 +601,11 @@ class HarnessLiveStream(HarnessRunStream[None]):
                 pricing_status=pricing.status,
                 cost_source=_cost_source(value, pricing) if value.usage.cost is not None else "unknown",
             )
-            if record == previous:
-                continue
-            # Checkpoint capture may defer raising, but cannot consume a refusal.
-            self._usage_refusal = ledger.finish(call_id, record) or self._usage_refusal
-            self._response_records[index] = record
+            if record != previous:
+                # Checkpoint capture may defer raising, but cannot consume a refusal.
+                self._usage_refusal = ledger.finish(call_id, record) or self._usage_refusal
+                self._response_records[index] = record
+            self._response_usage_keys[index] = deepcopy(key)
         if check_limits and self._usage_refusal is not None:
             raise self._usage_refusal
 

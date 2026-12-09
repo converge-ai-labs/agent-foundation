@@ -32,6 +32,7 @@ from a13n_harness.context import AgentContext
 from a13n_harness.errors import EnvironmentActivationError
 from a13n_harness.guidance import TOOL_GUIDANCE_KEY, _reference_root, _source_chain, _tool_names
 from a13n_harness.tools._deferred_dispatch import FORWARDED_TOOL_KEY, ToolCallForwarder, forward_tool_call
+from a13n_harness.tools.metadata import _cached_method_function_schema
 from a13n_harness.tools.tool_search import (
     PROXY_CONTROL_KEY,
     PROXY_GROUPS_KEY,
@@ -200,6 +201,7 @@ class ToolSearchSurfaceToolset(WrapperToolset[AgentContext]):
         search = Tool(
             self._search,
             name=self.config.search_name,
+            function_schema=_cached_method_function_schema(self._search, {"name": self.config.search_name}),
             description=(
                 "Discover tools without executing them. Any keyword can match names, descriptions, groups, or input parameters; use short keywords, "
                 f"or an exact tool name. Omit group to search all groups; use {self.config.list_name} to browse. "
@@ -212,6 +214,7 @@ class ToolSearchSurfaceToolset(WrapperToolset[AgentContext]):
         describe = Tool(
             self._describe,
             name=self.config.describe_name,
+            function_schema=_cached_method_function_schema(self._describe, {"name": self.config.describe_name}),
             description=(
                 "Get one tool's complete current argument schema and instructions without executing it. "
                 "Supply its exact group and local tool name; prior discovery is not required. "
@@ -222,6 +225,7 @@ class ToolSearchSurfaceToolset(WrapperToolset[AgentContext]):
         call = Tool(
             self._call,
             name=self.config.call_name,
+            function_schema=_cached_method_function_schema(self._call, {"name": self.config.call_name}),
             description=(
                 f"Execute one tool discovered with {self.config.search_name}. Copy its exact group and tool name, "
                 "and supply an arguments object matching its schema. Already-known current schemas can be reused. "
@@ -237,6 +241,7 @@ class ToolSearchSurfaceToolset(WrapperToolset[AgentContext]):
         listing = Tool(
             self._list,
             name=self.config.list_name,
+            function_schema=_cached_method_function_schema(self._list, {"name": self.config.list_name}),
             description=(
                 "List all available Tool Search tools, optionally within a group, without keyword filtering. "
                 "Follow next_offset until null to retrieve the complete current directory. "
@@ -247,6 +252,7 @@ class ToolSearchSurfaceToolset(WrapperToolset[AgentContext]):
         groups = Tool(
             self._groups,
             name=self.config.groups_name,
+            function_schema=_cached_method_function_schema(self._groups, {"name": self.config.groups_name}),
             description=(
                 "List available Tool Search groups, their purposes and tool counts. "
                 f"Follow next_offset until null; use {self.config.list_name} to browse their tools."

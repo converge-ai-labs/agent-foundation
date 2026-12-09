@@ -24,6 +24,7 @@ from a13n_harness import (
     SemanticRunInput,
     StateError,
 )
+from a13n_harness._run_stream import HarnessRunStream
 from a13n_harness.environment import EnvironmentError, EnvironmentMount
 from a13n_harness.environment.advanced import (
     BoundEnvironment,
@@ -296,12 +297,64 @@ class ReplaceResultPlugin(AbstractHarnessPlugin):
         return result.replace(output=f"{result.output}|inner")
 
 
-async def test_outer_failure_retains_the_valid_replacement_from_the_inner_plugin_boundary() -> None:
+@pytest.mark.parametrize("replace_inner", [False, True])
+async def test_plugins_reuse_the_accepted_result_across_passthrough_boundaries(
+    monkeypatch: pytest.MonkeyPatch, replace_inner: bool
+) -> None:
+    passed_through: list[HarnessRunResult[Any]] = []
+    validated_candidates: list[HarnessRunResult[Any]] = []
+    copied_candidates: list[HarnessRunResult[Any]] = []
+    validate = HarnessRunStream._validate_result_candidate
+    copy = HarnessRunResult.replace
+
+    def record_validation(self, candidate):
+        validated_candidates.append(candidate)
+        return validate(self, candidate)
+
+    def record_copy(self, **changes):
+        copied_candidates.append(self)
+        return copy(self, **changes)
+
+    monkeypatch.setattr(HarnessRunStream, "_validate_result_candidate", record_validation)
+    monkeypatch.setattr(HarnessRunResult, "replace", record_copy)
+
+    class PassthroughPlugin(AbstractHarnessPlugin):
+        def __init__(self, plugin_id: str) -> None:
+            self._plugin_id = plugin_id
+
+        @property
+        def plugin_id(self) -> str:
+            return self._plugin_id
+
+        async def wrap_run(self, exchange: PluginRunExchange, call_next: PluginRunNext[Any]) -> HarnessRunResult[Any]:
+            result = await call_next(exchange)
+            result.usage.details["plugin_local"] = 123
+            passed_through.append(result)
+            return result
+
+    wrappers = (PassthroughPlugin("outer"), PassthroughPlugin("inner"))
+    plugins = (*wrappers, ReplaceResultPlugin()) if replace_inner else wrappers
+    executable = HarnessBuilder().build(AgentSpec(), output_type=str, model=_model([]), plugins=plugins)
+    result = await executable.run("hello")
+
+    assert len(passed_through) == 2 and passed_through[0] is passed_through[1]
+    assert "plugin_local" not in result.usage.details
+    assert result.output == ("output|inner" if replace_inner else "output")
+    # Native acceptance and terminal attribution each validate/copy independently.
+    # The explicit replacement adds one copy to create it and one to validate it.
+    assert len(validated_candidates) == (3 if replace_inner else 2)
+    assert len(copied_candidates) == (6 if replace_inner else 4)
+
+
+@pytest.mark.parametrize("outer", [InvalidOutputPlugin(), RaiseAfterResultPlugin()])
+async def test_outer_failure_retains_the_valid_replacement_from_the_inner_plugin_boundary(
+    outer: AbstractHarnessPlugin,
+) -> None:
     executable = HarnessBuilder().build(
         AgentSpec(),
         output_type=str,
         model=_model([]),
-        plugins=(RaiseAfterResultPlugin(), ReplaceResultPlugin()),
+        plugins=(outer, ReplaceResultPlugin()),
     )
 
     with pytest.raises(RunCleanupError) as exc_info:

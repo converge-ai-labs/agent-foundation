@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
+from weakref import WeakKeyDictionary
 
 import pytest
 from a13n_harness import AbstractHarnessPlugin, AgentContext, AgentSpec, HarnessBuilder, RunBindings
@@ -17,8 +18,9 @@ from a13n_harness.capabilities import (
     ToolSearchPlan,
     ToolSearchSelection,
 )
+from a13n_harness.tools import metadata as tool_metadata
 from a13n_harness.toolsets import CodeActPolicyToolset, CodeActToolPolicy
-from pydantic_ai import RunContext, Tool, ToolDefinition, ToolReturn
+from pydantic_ai import RunContext, Tool, ToolDefinition, ToolReturn, _function_schema
 from pydantic_ai.capabilities import AbstractCapability, Capability, ToolSearch
 from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
@@ -177,6 +179,57 @@ async def test_groups_support_same_local_name_and_configurable_control_names() -
     assert returns[0].content["next_offset"] == 1
     assert returns[1].content["tools"][0]["group"] == "docs"
     assert returns[2].content == "docs"
+
+
+async def test_proxy_reuses_control_schema_templates_with_fresh_turn_and_run_definitions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built: list[str] = []
+    function_schema = _function_schema.function_schema
+    control_methods = {"_search", "_describe", "_call", "_list", "_groups"}
+
+    def count_build(function, *args, **kwargs):
+        if function.__name__ in control_methods:
+            built.append(function.__name__)
+        return function_schema(function, *args, **kwargs)
+
+    monkeypatch.setattr(tool_metadata, "_METHOD_FUNCTION_SCHEMAS", WeakKeyDictionary())
+    monkeypatch.setattr(_function_schema, "function_schema", count_build)
+
+    def lookup_customer() -> str:
+        return "customer"
+
+    def lookup_document() -> str:
+        return "document"
+
+    async def check_surface(group: str, max_results: int, expected: list[str]) -> None:
+        def inspect(_step: int, info: AgentInfo) -> None:
+            controls = {tool.name: tool for tool in info.function_tools}
+            search = controls["discover_tools"]
+            limit = search.parameters_json_schema["properties"]["limit"]["anyOf"][0]
+            assert limit["maximum"] == max_results
+            describe = controls["describe_tool"]
+            tool_arg = describe.parameters_json_schema["properties"]["tool"]
+            assert tool_arg["type"] == "string"
+            tool_arg["type"] = "modified schema"
+            assert describe.metadata is not None and "test_marker" not in describe.metadata
+            describe.metadata["test_marker"] = True
+
+        group_tools = _group(
+            lookup_customer, lookup_document, group=group, config=ProxyToolSearchConfig(max_results=max_results)
+        )
+        result, returns = await _run(
+            (group_tools,),
+            [("discover_tools", {"query": "lookup"}), ("list_tool_groups", {})],
+            inspect=inspect,
+        )
+        assert result.output_or_raise() == "done"
+        assert [entry["tool"] for entry in returns[0].content["tools"]] == expected
+        assert [entry["group"] for entry in returns[1].content["groups"]] == [group]
+
+    await check_surface("crm", 1, ["lookup_customer"])
+    await check_surface("docs", 2, ["lookup_customer", "lookup_document"])
+    assert sorted(built) == sorted(control_methods)
 
 
 @pytest.mark.parametrize("use_plan", [False, True])

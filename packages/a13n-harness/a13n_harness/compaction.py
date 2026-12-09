@@ -398,7 +398,12 @@ def _prepare_compaction(
         return list(messages), None
     else:
         disposition = "applied"
-        replacement = apply_compaction(result, thread_id=thread_id, messages=messages, next_request=next_request)
+        replacement = _build_validated_compaction(
+            result,
+            messages=messages,
+            tail=_detached_compaction_tail(basis, messages),
+            next_request=next_request,
+        )
     return replacement, _CompactionState(
         operation_id=basis.operation_id,
         basis_digest=basis.digest,
@@ -411,6 +416,10 @@ def compaction_tail(basis: CompactionBasis, messages: Sequence[ModelMessage]) ->
     """Validate the fixed prefix and return every native message after its cutoff."""
     if not _prefix_matches(basis, messages):
         raise DefinitionError("Compaction prefix changed since submission.", code="compaction_prefix_mismatch")
+    return _detached_compaction_tail(basis, messages)
+
+
+def _detached_compaction_tail(basis: CompactionBasis, messages: Sequence[ModelMessage]) -> list[ModelMessage]:
     return list(decode_messages(encode_messages(messages[basis.prefix_length :])))
 
 
@@ -432,11 +441,28 @@ def apply_compaction(
     tail = compaction_tail(basis, messages)
     if _requires_exact_history(list(messages[: basis.prefix_length])) or _requires_exact_history(list(messages)):
         raise DefinitionError("Compaction requires a complete tool boundary.", code="compaction_boundary_pending")
+    return _build_validated_compaction(
+        result,
+        messages=messages,
+        tail=tail,
+        retained_discovery=retained_discovery,
+        next_request=next_request,
+    )
+
+
+def _build_validated_compaction(
+    result: CompactionResult,
+    *,
+    messages: Sequence[ModelMessage],
+    tail: list[ModelMessage],
+    retained_discovery: list[ModelMessage] | None = None,
+    next_request: ModelRequest | None = None,
+) -> list[ModelMessage]:
     return [
         *_build_compacted_history(
             [*messages, *([next_request] if next_request is not None else [])],
             result.summary,
-            retained_requests=basis.replay_requests,
+            retained_requests=result.basis.replay_requests,
             retained_discovery=deepcopy(retained_discovery),
         ),
         *tail,

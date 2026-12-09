@@ -89,7 +89,10 @@ class _MessageSnapshot:
 
 
 class HarnessRunResult[OutputT]:
-    """One immutable terminal candidate or successfully delivered outcome."""
+    """One immutable terminal candidate or successfully delivered outcome.
+
+    Public views are detached. Use ``replace()`` to submit a new candidate.
+    """
 
     __slots__ = (
         "_deferred",

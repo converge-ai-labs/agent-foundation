@@ -6,7 +6,7 @@ from copy import deepcopy
 from io import BytesIO
 
 import pytest
-from a13n_harness import AgentSpec, HarnessBuilder, HarnessModelCharacteristics, HarnessState
+from a13n_harness import AgentSpec, HarnessBuilder, HarnessModelCharacteristics, HarnessState, compaction
 from a13n_harness.capabilities import CompactionCapability, CompactionPolicy
 from a13n_harness.capabilities.context import _COMPACTION_PROMPT
 from a13n_harness.compaction import (
@@ -201,6 +201,37 @@ async def test_input_roundtrip_detaches_native_values_and_result_preserves_delta
     assert _user_values(merged).count("later steering") == 1
     assert input.basis.replay_requests[0].parts[0].content in _user_values(merged)
     assert encode_messages(latest) == before
+
+
+def test_prepare_compaction_validates_prefix_and_boundaries_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    input = _input()
+    basis = input.basis
+    result = CompactionResult.from_summary(basis, "summary")
+    tail = ModelRequest(parts=[UserPromptPart("later steering")])
+    messages = [*input.request_messages[:-1], tail]
+    digest_lengths: list[int] = []
+    boundary_lengths: list[int] = []
+    digest = compaction._prefix_digest
+    requires_exact_history = compaction._requires_exact_history
+
+    def count_digest(prefix):
+        digest_lengths.append(len(prefix))
+        return digest(prefix)
+
+    def count_boundary(history):
+        boundary_lengths.append(len(history))
+        return requires_exact_history(history)
+
+    monkeypatch.setattr(compaction, "_prefix_digest", count_digest)
+    monkeypatch.setattr(compaction, "_requires_exact_history", count_boundary)
+    replacement, marker = _prepare_compaction(result, thread_id=basis.thread_id, messages=messages, previous=None)
+
+    assert marker is not None and marker.disposition == "applied" and marker.restoration_pending
+    assert digest_lengths == [basis.prefix_length]
+    assert boundary_lengths == [len(messages), basis.prefix_length]
+    assert replacement[-1] == tail and replacement[-1] is not tail
+    tail.parts = []
+    assert _user_values(replacement).count("later steering") == 1
 
 
 async def test_application_rejects_incompatible_result_without_mutation():
