@@ -526,11 +526,11 @@ function setup(
 }
 
 it.each([
-  ["test", "device-test"],
-  ["workspace", "device-build"],
+  ["test", "test"],
+  ["workspace", "build"],
 ])(
   "shows a Monitor in the chat header with default alias %s and selects %s",
-  async (defaultEnvironment, deviceId) => {
+  async (defaultEnvironment, deviceName) => {
     chatConfiguration = {
       environment_bindings: remoteBindings,
       default_environment: defaultEnvironment,
@@ -550,11 +550,10 @@ it.each([
     const dialog = await screen.findByRole("dialog", {
       name: "Environment monitor",
     });
-    const device = await within(dialog).findByRole<HTMLSelectElement>(
-      "combobox",
-      { name: "Device" },
-    );
-    expect(device.value).toBe(deviceId);
+    const device = await within(dialog).findByRole("combobox", {
+      name: "Device",
+    });
+    expect(device.textContent).toContain(deviceName);
     await within(dialog).findByText("Waiting for a sample");
     expect(
       get.mock.calls.some(

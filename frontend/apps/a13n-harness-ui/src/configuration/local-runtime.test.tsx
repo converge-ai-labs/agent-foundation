@@ -234,12 +234,15 @@ it("monitors the first running local runtime or a specific running instance", as
     const dialog = await screen.findByRole("dialog", {
       name: "Environment monitor",
     });
-    const device = await within(dialog).findByRole<HTMLSelectElement>(
-      "combobox",
-      { name: "Device" },
-    );
-    expect(device.value).toBe(expectedTarget);
+    const device = await within(dialog).findByRole("combobox", {
+      name: "Device",
+    });
+    expect(device.textContent).toContain("Local envd");
+    expect(device.textContent).toContain(expectedTarget.slice(-6));
     await within(dialog).findByText("Waiting for a sample");
+    expect(requests).toContain(
+      `GET /api/environment-monitoring/${expectedTarget}`,
+    );
     await user.click(
       within(dialog).getByRole("button", { name: "Close environment monitor" }),
     );

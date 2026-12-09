@@ -9,11 +9,13 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { i18n } from "../i18n";
 import { TransportContext } from "../transport/context";
 import type { Transport, Schema } from "../transport/client";
 import { EnvironmentMonitor, MonitorContent } from "./environment-monitor";
+import { niceCeiling } from "./environment-trend";
 
 afterEach(() => {
   cleanup();
@@ -21,6 +23,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
+
 const environment = (
   id: string,
   status: Schema<"EnvironmentObservation">["status"],
@@ -32,6 +35,7 @@ const environment = (
   status,
   system_info: { os: "linux" },
 });
+
 function setup(
   dialog = false,
   history: Schema<"HistoryPoint">[] = [],
@@ -81,13 +85,35 @@ function setup(
   );
   return { get, queries, rerender };
 }
+
+async function chooseOption(
+  comboboxName: string,
+  optionLabel: RegExp | string,
+  user = userEvent.setup(),
+) {
+  await user.click(screen.getByRole("combobox", { name: comboboxName }));
+  await user.click(await screen.findByRole("option", { name: optionLabel }));
+}
+
+it("computes clean Y-axis ceilings and omits fake byte ticks when empty", async () => {
+  expect(niceCeiling(0, "bytes")).toBe(1024);
+  expect(niceCeiling(6 * 1024 ** 3, "bytes")).toBe(8 * 1024 ** 3);
+  expect(niceCeiling(14, "count")).toBe(20);
+  expect(niceCeiling(42, "percent")).toBe(100);
+  setup();
+  await screen.findByText("Monitoring disabled");
+  expect(screen.queryByText("1.1 B")).toBeNull();
+  expect(screen.queryByText("0.55 B")).toBeNull();
+  expect(
+    screen.getAllByText("No observations in this range").length,
+  ).toBeGreaterThan(0);
+});
+
 it("selects Device identity without reusing another Device's sample", async () => {
   const { get } = setup();
   await screen.findByText("Monitoring disabled");
-  expect(screen.getByText("linux")).toBeTruthy();
-  fireEvent.change(screen.getByRole("combobox", { name: "Device" }), {
-    target: { value: "Test" },
-  });
+  expect(screen.getByText(/linux/)).toBeTruthy();
+  await chooseOption("Device", /Test/);
   await screen.findByText("Offline");
   expect(screen.queryByText("Monitoring disabled")).toBeNull();
   expect(
@@ -97,12 +123,13 @@ it("selects Device identity without reusing another Device's sample", async () =
   ).toBe(true);
   expect(screen.getAllByText("—").length).toBeGreaterThan(0);
 });
+
 it("starts with the first device when the requested target is missing", async () => {
   setup(false, [], "Removed");
-  const device = await screen.findByRole<HTMLSelectElement>("combobox", {
+  const device = await screen.findByRole("combobox", {
     name: "Device",
   });
-  expect(device.value).toBe("Build");
+  expect(device.textContent).toContain("Build");
   await screen.findByText("Monitoring disabled");
 });
 
@@ -114,18 +141,16 @@ it("pre-selects the requested target on each open and allows switching devices",
     );
   open();
   await screen.findByText("Offline");
-  const device = screen.getByRole<HTMLSelectElement>("combobox", {
-    name: "Device",
-  });
-  expect(device.value).toBe("Test");
+  const device = screen.getByRole("combobox", { name: "Device" });
+  expect(device.textContent).toContain("Test");
   expect(
     get.mock.calls.flatMap(
       ([, options]) => options?.params?.path?.target_id ?? [],
     ),
   ).toEqual(["Test"]);
-  fireEvent.change(device, { target: { value: "Build" } });
+  await chooseOption("Device", /Build/);
   await screen.findByText("Monitoring disabled");
-  fireEvent.change(device, { target: { value: "Test" } });
+  await chooseOption("Device", /Test/);
   await screen.findByText("Offline");
   fireEvent.click(
     screen.getByRole("button", { name: "Close environment monitor" }),
@@ -133,9 +158,8 @@ it("pre-selects the requested target on each open and allows switching devices",
   rerender(<EnvironmentMonitor iconOnly initialTargetId="Build" />);
   open();
   expect(
-    (await screen.findByRole<HTMLSelectElement>("combobox", { name: "Device" }))
-      .value,
-  ).toBe("Build");
+    (await screen.findByRole("combobox", { name: "Device" })).textContent,
+  ).toContain("Build");
 });
 
 it("starts browser queries on open and removes their observers on close", async () => {
@@ -169,13 +193,17 @@ it("refreshes automatically, pauses browser polling and allows manual refresh", 
       ([path]) => path === "/api/environment-monitoring/{target_id}",
     ),
   ).toBe(true);
-  fireEvent.change(screen.getByRole("combobox", { name: "Auto-refresh" }), {
-    target: { value: "0" },
-  });
+  fireEvent.click(screen.getByRole("combobox", { name: "Auto-refresh" }));
+  await act(() => vi.advanceTimersByTimeAsync(50));
+  const offOption = screen.getByRole("option", { name: "Off" });
+  fireEvent.pointerDown(offOption);
+  fireEvent.mouseUp(offOption);
+  fireEvent.click(offOption);
+  await act(() => vi.advanceTimersByTimeAsync(50));
+  expect(screen.getByText("Refresh paused")).toBeTruthy();
   get.mockClear();
   await act(() => vi.advanceTimersByTimeAsync(60000));
   expect(get).not.toHaveBeenCalled();
-  expect(screen.getByText("Refresh paused")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Refresh observations" }));
   await act(() => vi.advanceTimersByTimeAsync(100));
   expect(get).toHaveBeenCalledTimes(2);
@@ -208,19 +236,21 @@ it("shares zoom and cursor across charts, pins history through refresh and retur
   fireEvent.pointerDown(cpu, { clientX: 250, button: 0 });
   fireEvent.pointerMove(cpu, { clientX: 650 });
   fireEvent.pointerUp(cpu, { clientX: 650 });
+  const rangeGroup = screen.getByRole("group", { name: "Time range" });
   expect(
-    screen.getByRole<HTMLSelectElement>("combobox", { name: "Time range" })
-      .value,
-  ).toBe("custom");
+    within(rangeGroup)
+      .getByRole("button", { name: "15m" })
+      .getAttribute("aria-pressed"),
+  ).toBe("false");
   expect(screen.getByText("Historical range")).toBeTruthy();
   const cpuSection = screen.getByRole("region", { name: "System CPU history" });
   const memorySection = screen.getByRole("region", {
     name: "System memory used history",
   });
   const axes = () =>
-    [cpu, memory].map(
-      (chart) =>
-        chart.parentElement!.querySelector("div:last-child")!.textContent,
+    [cpuSection, memorySection].map(
+      (section) =>
+        section.querySelector('[data-slot="time-axis"]')!.textContent,
     );
   expect(axes()[0]).toBe(axes()[1]);
   const pinned = axes();
@@ -233,23 +263,26 @@ it("shares zoom and cursor across charts, pins history through refresh and retur
   expect(within(memorySection).getByText("12 KiB")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Back to live" }));
   expect(
-    screen.getByRole<HTMLSelectElement>("combobox", { name: "Time range" })
-      .value,
-  ).toBe("15");
+    within(rangeGroup)
+      .getByRole("button", { name: "15m" })
+      .getAttribute("aria-pressed"),
+  ).toBe("true");
   expect(screen.getByText("Live - auto-refreshing")).toBeTruthy();
-  fireEvent.change(screen.getByRole("combobox", { name: "Time range" }), {
-    target: { value: "60" },
-  });
+  fireEvent.click(within(rangeGroup).getByRole("button", { name: "1h" }));
+  expect(
+    within(rangeGroup)
+      .getByRole("button", { name: "1h" })
+      .getAttribute("aria-pressed"),
+  ).toBe("true");
   fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
   expect(screen.getByText("Historical range")).toBeTruthy();
-  fireEvent.change(screen.getByRole("combobox", { name: "Device" }), {
-    target: { value: "Test" },
-  });
+  await chooseOption("Device", /Test/);
   await screen.findByText("Offline");
   expect(
-    screen.getByRole<HTMLSelectElement>("combobox", { name: "Time range" })
-      .value,
-  ).toBe("15");
+    within(screen.getByRole("group", { name: "Time range" }))
+      .getByRole("button", { name: "15m" })
+      .getAttribute("aria-pressed"),
+  ).toBe("true");
   vi.unstubAllGlobals();
 });
 
@@ -323,10 +356,7 @@ it("switches resource views and keeps rates per source with unavailable daemon t
   await screen.findByText("Sampling");
   fireEvent.click(screen.getByRole("button", { name: "Network" }));
   expect(screen.getByText("512 B/s")).toBeTruthy();
-  fireEvent.change(
-    screen.getByRole("combobox", { name: "History interface" }),
-    { target: { value: "eth1" } },
-  );
+  await chooseOption("Interface", "eth1");
   expect(screen.getByText("2 KiB/s")).toBeTruthy();
   expect(screen.queryByText("512 B/s")).toBeNull();
   expect(screen.getByText(/2 sources exceed the history limit/)).toBeTruthy();
@@ -342,7 +372,7 @@ it("switches resource views and keeps rates per source with unavailable daemon t
   ).toBe("1024");
   expect(screen.getByText(/16-volume limit/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Envd" }));
-  expect(screen.queryByRole("combobox", { name: "Time range" })).toBeNull();
+  expect(screen.queryByRole("group", { name: "Time range" })).toBeNull();
   expect(
     screen.getByText("Command groups").nextElementSibling?.textContent,
   ).toBe("—");
@@ -352,25 +382,24 @@ it("switches resource views and keeps rates per source with unavailable daemon t
 });
 
 it("preserves the selected device and refresh setting through language changes", async () => {
+  const user = userEvent.setup();
   await i18n.changeLanguage("en");
   const { get } = setup();
   await screen.findByText("Monitoring disabled");
-  fireEvent.change(screen.getByRole("combobox", { name: "Device" }), {
-    target: { value: "Test" },
-  });
+  await user.click(screen.getByRole("combobox", { name: "Device" }));
+  await user.click(await screen.findByRole("option", { name: /Test/ }));
   await screen.findByText("Offline");
-  fireEvent.change(screen.getByRole("combobox", { name: "Auto-refresh" }), {
-    target: { value: "0" },
-  });
+  await user.click(screen.getByRole("combobox", { name: "Auto-refresh" }));
+  await user.click(await screen.findByRole("option", { name: "Off" }));
   const requests = get.mock.calls.length;
   await act(() => i18n.changeLanguage("zh-CN"));
   expect(screen.getByText("离线")).toBeTruthy();
+  expect(screen.getByRole("combobox", { name: "设备" }).textContent).toContain(
+    "Test",
+  );
   expect(
-    screen.getByRole<HTMLSelectElement>("combobox", { name: "设备" }).value,
-  ).toBe("Test");
-  expect(
-    screen.getByRole<HTMLSelectElement>("combobox", { name: "自动刷新" }).value,
-  ).toBe("0");
+    screen.getByRole("combobox", { name: "自动刷新" }).textContent,
+  ).toContain("关闭");
   expect(get).toHaveBeenCalledTimes(requests);
   await act(() => i18n.changeLanguage("en"));
 });

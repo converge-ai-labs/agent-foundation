@@ -7,7 +7,15 @@ import {
   MagnifyingGlassPlusIcon,
   MagnifyingGlassMinusIcon,
 } from "@phosphor-icons/react";
-import { Button, ModalFrame, SegmentedControl } from "a13n-ui";
+import {
+  Button,
+  ChoiceField,
+  DisclosureSection,
+  ModalFrame,
+  Skeleton,
+  StatusPill,
+  type StatusPillVariant,
+} from "a13n-ui";
 import { result, type Schema } from "../transport/client";
 import { useTransport } from "../transport/context";
 import { ErrorNotice } from "../shell/ui";
@@ -18,6 +26,7 @@ import {
   percent,
   timeLabel,
   zoomRange,
+  type ScaleKind,
   type TimeRange,
 } from "./environment-trend";
 import styles from "./environment-monitor.module.css";
@@ -30,6 +39,19 @@ const states: Record<Schema<"EnvironmentObservation">["status"], string> = {
   stale: "Stale sample",
   offline: "Offline",
   revoked: "Revoked",
+};
+
+const statusVariants: Record<
+  Schema<"EnvironmentObservation">["status"],
+  StatusPillVariant
+> = {
+  ready: "success",
+  waiting: "neutral",
+  not_started: "neutral",
+  disabled: "neutral",
+  stale: "warning",
+  offline: "neutral",
+  revoked: "danger",
 };
 
 export function EnvironmentMonitor({
@@ -49,6 +71,7 @@ export function EnvironmentMonitor({
       size="xl"
       trigger={
         <Button
+          type="button"
           variant="ghost"
           size={iconOnly ? "icon" : "sm"}
           title={title}
@@ -102,58 +125,104 @@ export function MonitorContent({
     retry: false,
   });
   const observation = detail.data?.environment;
+  const duplicateNames = new Set(
+    environments
+      .map((item) => item.name)
+      .filter((name, index, list) => list.indexOf(name) !== index),
+  );
+  const deviceOptions = environments.map((item) => ({
+    value: item.id,
+    label: item.name,
+    hint: duplicateNames.has(item.name)
+      ? `${item.transport} · ${item.id.slice(-6)}`
+      : item.transport,
+  }));
+  const fetching = catalog.isFetching || detail.isFetching;
+
   return (
     <div className={styles.monitor}>
       <ErrorNotice error={catalog.error ?? detail.error} />
-      {catalog.isPending && <p role="status">{t("Loading environments…")}</p>}
+      {catalog.isPending && (
+        <div
+          className={styles.loadingState}
+          role="status"
+          aria-label={t("Loading environments…")}
+        >
+          <div className={styles.loadingBar}>
+            <Skeleton className="h-8 w-56 rounded-lg" />
+            <Skeleton className="h-8 w-36 rounded-lg" />
+          </div>
+          <div className={styles.gauges}>
+            <Skeleton className="h-24 rounded-xl" />
+            <Skeleton className="h-24 rounded-xl" />
+          </div>
+          <div className={styles.chartGrid}>
+            <Skeleton className="h-44 rounded-xl" />
+            <Skeleton className="h-44 rounded-xl" />
+          </div>
+        </div>
+      )}
       {catalog.data && (
         <>
-          <div className={styles.toolbar}>
-            <label>
-              {t("Device")}
-              <select
+          <div className={styles.controlBar}>
+            <div className={styles.deviceGroup}>
+              <ChoiceField
+                hideLabel
+                label={t("Device")}
+                placeholder={t("No monitored devices")}
                 value={id ?? ""}
-                onChange={(event) => select(event.target.value)}
+                onValueChange={(next) => select(next)}
                 disabled={!environments.length}
+                className={styles.deviceSelect}
+                options={deviceOptions}
+              />
+              {observation && (
+                <div className={styles.statusCluster}>
+                  <StatusPill variant={statusVariants[observation.status]}>
+                    {t(states[observation.status])}
+                  </StatusPill>
+                  {observation.age_ms != null && (
+                    <span className={styles.sampleAge}>
+                      {t("Sample age {{seconds}}s", {
+                        seconds: Math.floor(observation.age_ms / 1000),
+                      })}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+            <div className={styles.refreshGroup}>
+              <ChoiceField
+                variant="filter"
+                label={t("Auto-refresh")}
+                value={String(refreshInterval)}
+                onValueChange={(next) => setRefreshInterval(Number(next))}
+                className={styles.refreshSelect}
+                options={[
+                  { value: "60000", label: t("Every 1m") },
+                  { value: "0", label: t("Off") },
+                ]}
+              />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={t("Refresh observations")}
+                title={t("Refresh observations")}
+                disabled={fetching}
+                onClick={() => {
+                  void catalog.refetch();
+                  if (id) void detail.refetch();
+                }}
               >
-                {!environments.length && (
-                  <option value="">{t("No monitored devices")}</option>
-                )}
-                {environments.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name} - {item.transport} - {item.id.slice(-8)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className={styles.refreshControl}>
-              {t("Auto-refresh")}
-              <select
-                value={refreshInterval}
-                onChange={(event) =>
-                  setRefreshInterval(Number(event.target.value))
-                }
-              >
-                <option value={60000}>{t("Every 1m")}</option>
-                <option value={0}>{t("Off")}</option>
-              </select>
-            </label>
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label={t("Refresh observations")}
-              title={t("Refresh observations")}
-              disabled={catalog.isFetching || detail.isFetching}
-              onClick={() => {
-                void catalog.refetch();
-                if (id) void detail.refetch();
-              }}
-            >
-              <ArrowClockwiseIcon />
-            </Button>
+                <ArrowClockwiseIcon
+                  className={fetching ? styles.spinning : undefined}
+                />
+              </Button>
+            </div>
           </div>
           {catalog.data.omitted > 0 && (
-            <p role="status">
+            <p role="status" className={styles.statusBanner}>
               {t(
                 "{{omitted}} Devices exceed the {{capacity}}-Device monitoring limit.",
                 {
@@ -163,17 +232,33 @@ export function MonitorContent({
               )}
             </p>
           )}
-          {!environments.some((item) => item.transport === "stdio") && (
-            <p className={styles.note}>
-              {t(
-                "Metrics are available for running envd runtimes. Opening this page won't start a runtime.",
-              )}
-            </p>
+          {!environments.length && (
+            <div className={styles.emptyCard}>
+              <p>{t("No monitored devices")}</p>
+              <p className={styles.note}>
+                {t(
+                  "Metrics are available for running envd runtimes. Opening this page won't start a runtime.",
+                )}
+              </p>
+            </div>
           )}
         </>
       )}
       {id && detail.isPending && (
-        <p role="status">{t("Loading observations…")}</p>
+        <div
+          className={styles.loadingState}
+          role="status"
+          aria-label={t("Loading observations…")}
+        >
+          <div className={styles.gauges}>
+            <Skeleton className="h-24 rounded-xl" />
+            <Skeleton className="h-24 rounded-xl" />
+          </div>
+          <div className={styles.chartGrid}>
+            <Skeleton className="h-44 rounded-xl" />
+            <Skeleton className="h-44 rounded-xl" />
+          </div>
+        </div>
       )}
       {observation && detail.data && (
         <Observation
@@ -186,11 +271,27 @@ export function MonitorContent({
           refreshing={refreshInterval > 0}
         />
       )}
-      <p className={styles.note}>
-        {t(
-          "Last hour - History clears on restart. Gaps mean missing samples; — means unavailable.",
-        )}
-      </p>
+    </div>
+  );
+}
+
+function ratioTone(percentage: number | null): "normal" | "warning" | "danger" {
+  if (percentage == null) return "normal";
+  if (percentage >= 95) return "danger";
+  if (percentage >= 80) return "warning";
+  return "normal";
+}
+
+function MeterBar({ percentage }: { percentage: number | null }) {
+  const clamped =
+    percentage == null ? 0 : Math.max(0, Math.min(100, percentage));
+  return (
+    <div className={styles.meterTrack} aria-hidden="true">
+      <div
+        className={styles.meterFill}
+        data-tone={ratioTone(percentage)}
+        style={{ width: `${clamped}%` }}
+      />
     </div>
   );
 }
@@ -241,131 +342,163 @@ function Observation({
     system?.memory_total_bytes != null && system.memory_available_bytes != null
       ? system.memory_total_bytes - system.memory_available_bytes
       : null;
+  const memoryPercent =
+    memory != null &&
+    system?.memory_total_bytes != null &&
+    system.memory_total_bytes > 0
+      ? (memory / system.memory_total_bytes) * 100
+      : null;
+  const cpuPercent = system?.cpu_busy_percent ?? null;
+  const cgroupCurrent = sample?.cgroup_v2?.memory_current_bytes ?? null;
+  const cgroupLimit =
+    sample?.cgroup_v2?.memory_max?.kind === "limited"
+      ? sample.cgroup_v2.memory_max.bytes
+      : null;
+  const cgroupPercent =
+    cgroupCurrent != null && cgroupLimit != null && cgroupLimit > 0
+      ? (cgroupCurrent / cgroupLimit) * 100
+      : null;
+  const hostSummary = [
+    info?.os,
+    info?.architecture,
+    env.transport,
+    env.sample_interval_ms != null
+      ? `${env.sample_interval_ms / 1000}s`
+      : undefined,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const views = [
+    { value: "overview", label: t("Overview") },
+    { value: "network", label: t("Network") },
+    { value: "storage", label: t("Storage") },
+    { value: "daemon", label: t("Envd") },
+  ] as const;
+
   return (
     <>
-      <div className={styles.identity}>
-        <details className={styles.deviceInfo}>
-          <summary>{t("Device")}</summary>
-          <p>
-            {env.name} - {env.transport} - {env.id}
-          </p>
-          {info && (
-            <p>
-              {[
-                info.os,
-                info.os_version,
-                info.architecture,
-                info.cpu_model,
-                info.kernel_version,
-              ]
-                .filter(Boolean)
-                .join(" - ")}
-            </p>
-          )}
-          <p>
-            {t(
-              "System and cgroup metrics cover the whole device, not a single run.",
-            )}
-          </p>
-          <p>
-            {t(
-              "App collection: every {{collection}}s - native sampling: {{sampling}}",
-              {
-                collection: env.collection_interval_seconds ?? 60,
-                sampling:
-                  env.sample_interval_ms == null
-                    ? t("unavailable")
-                    : t("every {{seconds}}s", {
-                        seconds: env.sample_interval_ms / 1000,
-                      }),
-              },
-            )}
-          </p>
-          {roots.length > 0 && (
-            <ul>
-              {roots.map((root) => (
-                <li key={root}>{root}</li>
-              ))}
-            </ul>
-          )}
-        </details>
-        <div className={styles.freshness}>
-          <strong>{t(states[env.status])}</strong>
-          <span>
-            {env.age_ms == null
-              ? t("No sample received")
-              : t("Sample age {{seconds}}s", {
-                  seconds: Math.floor(env.age_ms / 1000),
-                })}
-          </span>
-        </div>
-      </div>
       <div className={styles.gauges}>
-        <div>
-          <span>{t("System CPU")}</span>
-          <strong>{percent(system?.cpu_busy_percent)}</strong>
-          <small>
-            {t("{{count}} logical CPUs", {
-              count: system?.logical_cpu_count ?? "—",
-            })}
-          </small>
+        <div className={styles.kpiCard}>
+          <div className={styles.kpiTop}>
+            <span className={styles.kpiLabel}>{t("System CPU")}</span>
+            <strong className={styles.kpiValue}>{percent(cpuPercent)}</strong>
+          </div>
+          <MeterBar percentage={cpuPercent} />
+          <div className={styles.kpiFoot}>
+            <span>
+              {t("{{count}} logical CPUs", {
+                count: system?.logical_cpu_count ?? "—",
+              })}
+            </span>
+          </div>
         </div>
-        <div>
-          <span>{t("System memory used")}</span>
-          <strong>{bytes(memory)}</strong>
-          <small>
-            {t("of {{total}}", { total: bytes(system?.memory_total_bytes) })}
-          </small>
+        <div className={styles.kpiCard}>
+          <div className={styles.kpiTop}>
+            <span className={styles.kpiLabel}>{t("System memory used")}</span>
+            <strong className={styles.kpiValue}>{bytes(memory)}</strong>
+          </div>
+          <MeterBar percentage={memoryPercent} />
+          <div className={styles.kpiFoot}>
+            <span>
+              {t("of {{total}}", { total: bytes(system?.memory_total_bytes) })}
+            </span>
+            {memoryPercent != null && (
+              <span className={styles.kpiPercent}>
+                {percent(memoryPercent)}
+              </span>
+            )}
+          </div>
         </div>
         {sample?.cgroup_v2 && (
-          <div>
-            <span>{t("Cgroup memory")}</span>
-            <strong>{bytes(sample?.cgroup_v2?.memory_current_bytes)}</strong>
-            <small>
-              {sample?.cgroup_v2?.memory_max?.kind === "unlimited"
-                ? t("Unlimited")
-                : sample?.cgroup_v2?.memory_max?.kind === "limited"
-                  ? t("Limit {{limit}}", {
-                      limit: bytes(sample.cgroup_v2.memory_max.bytes),
-                    })
-                  : t("Limit unavailable")}
-            </small>
+          <div className={styles.kpiCard}>
+            <div className={styles.kpiTop}>
+              <span className={styles.kpiLabel}>{t("Cgroup memory")}</span>
+              <strong className={styles.kpiValue}>
+                {bytes(cgroupCurrent)}
+              </strong>
+            </div>
+            <MeterBar percentage={cgroupPercent} />
+            <div className={styles.kpiFoot}>
+              <span>
+                {sample.cgroup_v2.memory_max?.kind === "unlimited"
+                  ? t("Unlimited")
+                  : cgroupLimit != null
+                    ? t("Limit {{limit}}", { limit: bytes(cgroupLimit) })
+                    : t("Limit unavailable")}
+              </span>
+              {cgroupPercent != null && (
+                <span className={styles.kpiPercent}>
+                  {percent(cgroupPercent)}
+                </span>
+              )}
+            </div>
           </div>
         )}
       </div>
-      <SegmentedControl
-        label={t("Resource view")}
-        value={view}
-        onValueChange={setView}
-        className={styles.views}
-        options={[
-          { value: "overview", label: t("Overview") },
-          { value: "network", label: t("Network") },
-          { value: "storage", label: t("Storage") },
-          { value: "daemon", label: t("Envd") },
-        ]}
-      />
-      {view !== "daemon" && (
-        <>
-          <div className={styles.chartToolbar}>
-            <div className={styles.rangeControls}>
-              <select
-                aria-label={t("Time range")}
-                value={fixedRange ? "custom" : duration}
-                onChange={(event) => {
-                  setDuration(Number(event.target.value));
-                  selectRange(null);
-                }}
-              >
-                {fixedRange && (
-                  <option value="custom">{t("Custom range")}</option>
-                )}
-                <option value={15}>{t("Last 15 minutes")}</option>
-                <option value={60}>{t("Last 1 hour")}</option>
-              </select>
+
+      <div className={styles.navBar}>
+        <div
+          role="group"
+          aria-label={t("Resource view")}
+          className={styles.viewTabs}
+        >
+          {views.map((item) => (
+            <button
+              key={item.value}
+              type="button"
+              className={styles.viewTab}
+              aria-pressed={view === item.value}
+              onClick={() => setView(item.value)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+        {view !== "daemon" && (
+          <div className={styles.timeControls}>
+            <div
+              role="group"
+              aria-label={t("Time range")}
+              className={styles.rangePills}
+            >
+              {(
+                [
+                  [15, "15m", "Last 15 minutes"],
+                  [60, "1h", "Last 1 hour"],
+                ] as const
+              ).map(([minutes, shortLabel, fullLabel]) => (
+                <button
+                  key={minutes}
+                  type="button"
+                  className={styles.rangePill}
+                  aria-pressed={!fixedRange && duration === minutes}
+                  title={t(fullLabel)}
+                  onClick={() => {
+                    setDuration(minutes);
+                    selectRange(null);
+                  }}
+                >
+                  {t(shortLabel)}
+                </button>
+              ))}
+            </div>
+            {fixedRange && (
               <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className={styles.liveReset}
+                onClick={() => selectRange(null)}
+              >
+                {t("Back to live")}
+              </Button>
+            )}
+            <div className={styles.zoomButtons}>
+              <Button
+                type="button"
                 variant="ghost"
-                size="icon"
+                size="icon-sm"
                 aria-label={t("Zoom in")}
                 title={t("Zoom in")}
                 disabled={range.end - range.start <= 2}
@@ -374,8 +507,9 @@ function Observation({
                 <MagnifyingGlassPlusIcon />
               </Button>
               <Button
+                type="button"
                 variant="ghost"
-                size="icon"
+                size="icon-sm"
                 aria-label={t("Zoom out")}
                 title={t("Zoom out")}
                 disabled={range.end - range.start >= 60}
@@ -383,40 +517,42 @@ function Observation({
               >
                 <MagnifyingGlassMinusIcon />
               </Button>
-              {fixedRange && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => selectRange(null)}
-                >
-                  {t("Back to live")}
-                </Button>
-              )}
             </div>
-            <span className={styles.liveState}>
-              {fixedRange
-                ? t("Historical range")
-                : refreshing
-                  ? t("Live - auto-refreshing")
-                  : t("Refresh paused")}
-            </span>
           </div>
-          <div className={styles.chartHint}>
-            <span>
-              {timeLabel(range.start)} – {timeLabel(range.end)} -{" "}
-              {Intl.DateTimeFormat().resolvedOptions().timeZone}
-            </span>
-            <span>{t("Drag to zoom - observed minute averages / peaks")}</span>
-          </div>
-        </>
+        )}
+      </div>
+
+      {view !== "daemon" && (
+        <div className={styles.chartMeta}>
+          <span className={styles.windowStamp}>
+            {timeLabel(range.start)} – {timeLabel(range.end)} ·{" "}
+            {Intl.DateTimeFormat().resolvedOptions().timeZone}
+          </span>
+          <span className={styles.liveIndicator}>
+            <span
+              aria-hidden="true"
+              className={styles.liveDot}
+              data-state={
+                fixedRange ? "historical" : refreshing ? "live" : "paused"
+              }
+            />
+            {fixedRange
+              ? t("Historical range")
+              : refreshing
+                ? t("Live - auto-refreshing")
+                : t("Refresh paused")}
+          </span>
+        </div>
       )}
+
       {view === "overview" && (
-        <>
+        <div className={styles.sectionStack}>
           <div className={styles.chartGrid}>
             <Trend
               {...chartProps}
               title={t("System CPU")}
               metric="cpu_busy_percent"
+              scale="percent"
               history={history}
               format={percent}
             />
@@ -424,17 +560,22 @@ function Observation({
               {...chartProps}
               title={t("System memory used")}
               metric="memory_used_bytes"
+              scale="bytes"
               history={history}
               format={bytes}
             />
             {history.some((point) => point.cgroup_memory_bytes != null) && (
-              <Trend
-                {...chartProps}
-                title={t("Cgroup memory")}
-                metric="cgroup_memory_bytes"
-                history={history}
-                format={bytes}
-              />
+              <div className={styles.fullSpan}>
+                <Trend
+                  {...chartProps}
+                  wide
+                  title={t("Cgroup memory")}
+                  metric="cgroup_memory_bytes"
+                  scale="bytes"
+                  history={history}
+                  format={bytes}
+                />
+              </div>
             )}
           </div>
           <MetricList
@@ -461,18 +602,18 @@ function Observation({
               [t("Cgroup tasks"), count(sample?.cgroup_v2?.pids_current)],
             ].filter(([, value]) => value !== "—")}
           />
-        </>
+        </div>
       )}
+
       {view === "network" && (
-        <>
+        <div className={styles.sectionStack}>
           <ResourceRates
             kind="network"
             resources={resources}
             chartProps={chartProps}
           />
-          <details>
-            <summary>{t("Connections and totals")}</summary>
-            <div className={styles.resourceSection}>
+          <DisclosureSection title={t("Connections and totals")}>
+            <div className={styles.sectionStack}>
               <MetricList
                 title={t("Sockets")}
                 values={[
@@ -488,72 +629,83 @@ function Observation({
               />
               <Trend
                 {...chartProps}
+                wide
                 title={t("TCP sockets")}
                 metric="tcp_connections"
+                scale="count"
                 history={history}
                 format={count}
               />
               <CounterTable sample={sample} kind="network" />
             </div>
-          </details>
-        </>
+          </DisclosureSection>
+        </div>
       )}
+
       {view === "storage" && (
-        <>
+        <div className={styles.sectionStack}>
           <ResourceRates
             kind="disk"
             resources={resources}
             chartProps={chartProps}
           />
-          <details>
-            <summary>{t("Disk totals")}</summary>
-            <CounterTable sample={sample} kind="disk" />
-          </details>
           {filesystems.length > 0 && (
-            <section>
-              <h3>{t("Filesystems")}</h3>
-              <p className={styles.note}>
-                {t(
-                  "Whole-filesystem capacity. Bind mounts and shared APFS space must not be summed.",
-                )}
-              </p>
+            <section className={styles.resourceSection}>
+              <div className={styles.sectionHeading}>
+                <h3>{t("Filesystems")}</h3>
+                <span className={styles.sectionNote}>
+                  {t(
+                    "Whole-filesystem capacity. Bind mounts and shared APFS space must not be summed.",
+                  )}
+                </span>
+              </div>
               {sample?.local_filesystems?.truncated && (
-                <p role="status">
+                <p role="status" className={styles.statusBanner}>
                   {t("Local filesystem discovery reached its 16-volume limit.")}
                 </p>
               )}
               <div className={styles.filesystems}>
-                {filesystems.map(([name, fs]) => (
-                  <div key={name}>
-                    <div className={styles.filesystemHeading}>
-                      <strong>{name}</strong>
-                      <span>
-                        {t("{{available}} available / {{total}}", {
-                          available: bytes(fs.metrics?.available_bytes),
-                          total: bytes(fs.metrics?.total_bytes),
-                        })}
-                      </span>
+                {filesystems.map(([name, fs]) => {
+                  const total = fs.metrics?.total_bytes ?? 0;
+                  const used = fs.metrics
+                    ? Math.max(0, total - fs.metrics.free_bytes)
+                    : 0;
+                  const ratio = total > 0 ? (used / total) * 100 : null;
+                  return (
+                    <div key={name} className={styles.filesystemCard}>
+                      <div className={styles.filesystemHeading}>
+                        <strong>{name}</strong>
+                        <span>
+                          {t("{{available}} available / {{total}}", {
+                            available: bytes(fs.metrics?.available_bytes),
+                            total: bytes(fs.metrics?.total_bytes),
+                          })}
+                        </span>
+                      </div>
+                      {fs.metrics && total > 0 && (
+                        <meter
+                          className={styles.filesystemMeter}
+                          data-tone={ratioTone(ratio)}
+                          aria-label={t("{{name}} used capacity", { name })}
+                          min={0}
+                          max={total}
+                          value={used}
+                        />
+                      )}
                     </div>
-                    {fs.metrics && fs.metrics.total_bytes > 0 && (
-                      <meter
-                        aria-label={t("{{name}} used capacity", { name })}
-                        min={0}
-                        max={fs.metrics.total_bytes}
-                        value={Math.max(
-                          0,
-                          fs.metrics.total_bytes - fs.metrics.free_bytes,
-                        )}
-                      />
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </section>
           )}
-        </>
+          <DisclosureSection title={t("Disk totals")}>
+            <CounterTable sample={sample} kind="disk" />
+          </DisclosureSection>
+        </div>
       )}
+
       {view === "daemon" && (
-        <>
+        <div className={styles.sectionStack}>
           <MetricList
             title={t("Runtime resources")}
             values={[
@@ -572,43 +724,111 @@ function Observation({
               "Running and detached sessions, command groups still running or cleaning up, active transfers, connections and saved output. Timed-out checks are shown as unavailable.",
             )}
           </p>
-        </>
+        </div>
       )}
+
       {omittedRateSources > 0 && (view === "network" || view === "storage") && (
-        <p role="status" className={styles.note}>
+        <p role="status" className={styles.statusBanner}>
           {t(
             "{{count}} sources exceed the history limit of 64 interfaces and 64 disks per Device.",
             { count: omittedRateSources },
           )}
         </p>
       )}
-      {sample && (
-        <DebugOnly>
-          <details>
-            <summary>{t("Latest check")}</summary>
-            <p className={styles.note}>
-              {t(
-                "Values use their original units and are shown separately for each device.",
-              )}
-            </p>
-            <pre>
-              {JSON.stringify(
-                {
-                  system: sample.system,
-                  cgroup_v2: sample.cgroup_v2,
-                  network: sample.network,
-                  disks: sample.disks,
-                  connections: sample.connections,
-                  daemon: sample.daemon,
-                  collection_duration_ms: sample.collection_duration_ms,
-                },
-                null,
-                2,
-              )}
-            </pre>
-          </details>
-        </DebugOnly>
-      )}
+
+      <div className={styles.disclosures}>
+        <DisclosureSection
+          title={t("Device details")}
+          summary={hostSummary || undefined}
+        >
+          <dl className={styles.detailGrid}>
+            <div>
+              <dt>{t("Device ID")}</dt>
+              <dd className={styles.mono}>{env.id}</dd>
+            </div>
+            <div>
+              <dt>{t("Transport")}</dt>
+              <dd>{env.transport}</dd>
+            </div>
+            {info && (
+              <div className={styles.detailWide}>
+                <dt>{t("System")}</dt>
+                <dd>
+                  {[
+                    info.os,
+                    info.os_version,
+                    info.architecture,
+                    info.cpu_model,
+                    info.kernel_version,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </dd>
+              </div>
+            )}
+            <div className={styles.detailWide}>
+              <dt>{t("Metrics collection")}</dt>
+              <dd>
+                {t(
+                  "App collection: every {{collection}}s - native sampling: {{sampling}}",
+                  {
+                    collection: env.collection_interval_seconds ?? 60,
+                    sampling:
+                      env.sample_interval_ms == null
+                        ? t("unavailable")
+                        : t("every {{seconds}}s", {
+                            seconds: env.sample_interval_ms / 1000,
+                          }),
+                  },
+                )}
+              </dd>
+            </div>
+            {roots.length > 0 && (
+              <div className={styles.detailWide}>
+                <dt>{t("Workspace roots")}</dt>
+                <dd>
+                  <ul className={styles.rootList}>
+                    {roots.map((root) => (
+                      <li key={root}>{root}</li>
+                    ))}
+                  </ul>
+                </dd>
+              </div>
+            )}
+          </dl>
+          <p className={styles.note}>
+            {t(
+              "System and cgroup metrics cover the whole device, not a single run.",
+            )}
+          </p>
+        </DisclosureSection>
+        {sample && (
+          <DebugOnly>
+            <DisclosureSection title={t("Latest check")}>
+              <p className={styles.note}>
+                {t(
+                  "Values use their original units and are shown separately for each device.",
+                )}
+              </p>
+              <pre className={styles.rawPayload}>
+                {JSON.stringify(
+                  {
+                    system: sample.system,
+                    cgroup_v2: sample.cgroup_v2,
+                    network: sample.network,
+                    disks: sample.disks,
+                    connections: sample.connections,
+                    daemon: sample.daemon,
+                    collection_duration_ms: sample.collection_duration_ms,
+                  },
+                  null,
+                  2,
+                )}
+              </pre>
+            </DisclosureSection>
+          </DebugOnly>
+        )}
+      </div>
     </>
   );
 }
@@ -627,7 +847,7 @@ function MetricList({ title, values }: { title: string; values: string[][] }) {
       <h3>{title}</h3>
       <dl className={styles.metricList}>
         {values.map(([label, value]) => (
-          <div key={label}>
+          <div key={label} className={styles.metricItem}>
             <dt>{label}</dt>
             <dd>{value}</dd>
           </div>
@@ -643,16 +863,19 @@ type ChartControls = Pick<
 >;
 const rateFields = {
   network: [
-    ["received_bytes_per_second", "Receive"],
-    ["transmitted_bytes_per_second", "Transmit"],
+    ["received_bytes_per_second", "Receive", "bytes"],
+    ["transmitted_bytes_per_second", "Transmit", "bytes"],
   ],
   disk: [
-    ["read_bytes_per_second", "Read throughput"],
-    ["written_bytes_per_second", "Write throughput"],
-    ["read_operations_per_second", "Read operations"],
-    ["write_operations_per_second", "Write operations"],
+    ["read_bytes_per_second", "Read throughput", "bytes"],
+    ["written_bytes_per_second", "Write throughput", "bytes"],
+    ["read_operations_per_second", "Read operations", "count"],
+    ["write_operations_per_second", "Write operations", "count"],
   ],
-} as const;
+} as const satisfies Record<
+  "network" | "disk",
+  readonly (readonly [string, string, ScaleKind])[]
+>;
 
 function ResourceRates({
   kind,
@@ -671,33 +894,34 @@ function ResourceRates({
   const fields = rateFields[kind];
   return (
     <section className={styles.resourceSection}>
-      <div className={styles.toolbar}>
-        <label>
-          {kind === "network" ? t("Interface") : t("Disk")}
-          <select
-            aria-label={
-              kind === "network" ? t("History interface") : t("History disk")
-            }
-            value={source?.name ?? ""}
-            onChange={(event) => select(event.target.value)}
-            disabled={!source}
-          >
-            {!source && <option value="">{t("No observations")}</option>}
-            {candidates.map((item) => (
-              <option key={item.name} value={item.name}>
-                {item.name}
-              </option>
-            ))}
-          </select>
-        </label>
+      <div className={styles.sourceHeader}>
+        <ChoiceField
+          variant="filter"
+          label={kind === "network" ? t("Interface") : t("Disk")}
+          placeholder={t("No observations")}
+          value={source?.name ?? ""}
+          onValueChange={(next) => select(next)}
+          disabled={!source}
+          className={styles.sourceSelect}
+          options={candidates.map((item) => ({
+            value: item.name,
+            label: item.name,
+          }))}
+        />
+        <span className={styles.sectionNote}>
+          {t(
+            "Rate between samples for the selected source. Other sources aren't added.",
+          )}
+        </span>
       </div>
       <div className={styles.chartGrid}>
-        {fields.map(([key, label]) => (
+        {fields.map(([key, label, scale]) => (
           <Trend
             key={key}
             {...chartProps}
             title={t(label)}
             metric="value"
+            scale={scale}
             history={(source?.history ?? []).map((point) => ({
               minute: point.minute,
               segment: point.segment,
@@ -706,16 +930,11 @@ function ResourceRates({
             format={(value) =>
               value == null
                 ? "—"
-                : `${key.includes("operations") ? count(value) : bytes(value)}/s`
+                : `${scale === "count" ? count(value) : bytes(value)}/s`
             }
           />
         ))}
       </div>
-      <p className={styles.note}>
-        {t(
-          "Rate between samples for the selected source. Other sources aren't added.",
-        )}
-      </p>
     </section>
   );
 }
@@ -751,10 +970,16 @@ function CounterTable({
     : sample?.disks?.truncated;
   return (
     <section className={styles.resourceSection}>
-      <h3>{network ? t("Interface counters") : t("Disk counters")}</h3>
-      <p className={styles.note}>{t("Running totals, not current rates.")}</p>
+      <div className={styles.sectionHeading}>
+        <h3>{network ? t("Interface counters") : t("Disk counters")}</h3>
+        <span className={styles.sectionNote}>
+          {t("Running totals, not current rates.")}
+        </span>
+      </div>
       {truncated && (
-        <p role="status">{t("Collection reached its 64-source limit.")}</p>
+        <p role="status" className={styles.statusBanner}>
+          {t("Collection reached its 64-source limit.")}
+        </p>
       )}
       {rows.length ? (
         <div className={styles.counterTable}>

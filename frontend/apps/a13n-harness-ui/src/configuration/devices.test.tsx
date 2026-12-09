@@ -173,11 +173,10 @@ it("opens the row's Monitor without checking the connection", async () => {
   const dialog = await screen.findByRole("dialog", {
     name: "Environment monitor",
   });
-  const selection = await within(dialog).findByRole<HTMLSelectElement>(
-    "combobox",
-    { name: "Device" },
-  );
-  expect(selection.value).toBe(device.id);
+  const selection = await within(dialog).findByRole("combobox", {
+    name: "Device",
+  });
+  expect(selection.textContent).toContain(device.name);
   await within(dialog).findByText("Offline");
   expect(requests).toContain("GET /api/environment-monitoring/device-one");
   expect(requests).not.toContain("GET /api/devices/device-one");
