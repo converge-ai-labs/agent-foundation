@@ -54,5 +54,7 @@ docker_host = "unix:///var/run/docker.sock"
 }
 ```
 
+外部 CDP 接入的是一个稳定的、正在运行的浏览器实例。端点地址和请求头属于凭据；请通过接入 API 提供完整的浏览器级 WebSocket 地址，包括路径和查询参数。可重复使用的地址并不证明原实例仍在运行。例如，[Cloudbrowser 连接文档](https://cloudbrowser.tv/docs/connections) 说明暂停和恢复后可使用同一个地址重连，但恢复后的浏览器可能暴露新的 CDP 目标 ID。如果外部所有者替换了实例，请注册新的 Browser 标识并显式重新绑定；不要通过匹配 URL 或标题恢复标签页选择。释放外部接入仅移除 Service 的访问权限，不会停止外部浏览器。
+
 - **生命周期（需携带浏览器 `If-Match`）：** `POST /api/v1/browsers/{id}/prepare`、`/stop`（暂停自托管实例并保留配置目录）与 `/release`（销毁托管浏览器或移除外部 CDP 注册）。空闲回收使用 `stop_after_seconds` / `delete_after_seconds`（自托管）或 `idle_seconds`（云端默认 `1800`）。
 - **API 人工接管流程：** `POST /api/v1/browsers/{id}/takeover` → `/viewer` → `/renew` → `/handback`（租约范围由 `service.toml` 中 `[control] browser_control_*` 控制）。
