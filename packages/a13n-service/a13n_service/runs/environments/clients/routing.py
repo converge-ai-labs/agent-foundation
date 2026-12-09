@@ -74,7 +74,24 @@ class LifecycleCaller(BaseModel):
         return None
 
 
-type ScopeCaller = Caller | LifecycleCaller
+class FileCaller(BaseModel):
+    """One authenticated mounted-file request, created by the Service control plane."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    kind: Literal["mounted_files"] = "mounted_files"
+    principal_id: str
+    workspace_id: str
+    thread_id: str
+    binding: str
+    directory: str
+    writable: bool
+
+    @property
+    def execution_id(self) -> None:
+        return None
+
+
+type ScopeCaller = Caller | LifecycleCaller | FileCaller
 
 
 class Request(BaseModel):
@@ -102,7 +119,7 @@ class Request(BaseModel):
         return self
 
     @property
-    def scope_owner(self) -> str | LifecycleCaller:
+    def scope_owner(self) -> str | LifecycleCaller | FileCaller:
         return self.caller.run_id if isinstance(self.caller, Caller) else self.caller
 
     @property

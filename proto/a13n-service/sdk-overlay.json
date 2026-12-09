@@ -40,6 +40,26 @@
       ],
       "workspace_scoped": false
     },
+    "access_mounted_files": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "threads",
+        "{thread_id}",
+        "environments",
+        "{mount_name}",
+        "files"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads/{thread_id}/environments/{mount_name}/files",
+      "retry": "none",
+      "sdk_method": "access",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
     "add_environment_mount": {
       "idempotency_key": false,
       "if_match": "required",

@@ -2353,3 +2353,124 @@ async def test_agent_connects_environment_between_tool_batches(service, daemons,
         assert (extra.workspace / "proof.txt").exists(), after
         assert (extra.workspace / "proof.txt").read_text() == "connected"
         assert not (initial.workspace / "proof.txt").exists()
+
+
+async def test_same_project_folder_on_two_mounted_devices(service, daemons, scripted_model, runs_kit):
+    devices = {}
+    mounts = []
+    for name in ("workspace", "second"):
+        daemon = await daemons.start(name)
+        folder = daemon.workspace / "demo"
+        folder.mkdir()
+        (folder / "index.html").write_text(name)
+        (folder / "outside").symlink_to(daemon.workspace.parent / "token")
+        registered = await register(service, daemon.endpoint)
+        assert registered.status_code == 201, registered.text
+        devices[name] = daemon
+        mounts.append(
+            {"name": name, "environment_id": registered.json()["id"], "working_directory": str(daemon.workspace)}
+        )
+    agent = await runs_kit.create_agent(service, scripted_model)
+    submitted = await runs_kit.start_thread(service, agent, "Review project files", environments=mounts)
+    base = f"{service.api}/threads/{submitted['thread']['id']}/environments"
+    for index, mount in enumerate(mounts):
+        name = mount["name"]
+        url = f"{base}/{name}/files"
+        loc = {"environment_id": mount["environment_id"], "path": "demo"}
+        page = await service.client.post(url, json={**loc, "action": "list"})
+        assert page.status_code == 200, page.text
+        assert page.json()["entries"] == [{"name": "index.html", "kind": "file"}]
+        loc.update(path="demo/index.html", binding=page.json()["binding"])
+        read = await service.client.post(url, json={**loc, "action": "read"})
+        assert read.status_code == 200, read.text
+        assert read.json()["content"] == name
+        located = await service.client.post(url, json={**loc, "action": "locate"})
+        assert located.json()["path"] == str(devices[name].workspace / "demo" / "index.html")
+        for invalid_path in ("../token", "demo/outside", "/etc/passwd"):
+            refused = await service.client.post(url, json={**loc, "path": invalid_path, "action": "read"})
+            assert refused.status_code in {400, 404}, refused.text
+        edit = {**loc, "action": "write", "revision": read.json()["revision"], "content": name + "-edited"}
+        assert (
+            await service.client.post(url, json={**edit, "environment_id": mounts[1 - index]["environment_id"]})
+        ).status_code == 404
+        write = await service.client.post(url, json=edit)
+        assert write.status_code == 200, write.text
+        assert (await service.client.post(url, json=edit)).status_code == 412
+        assert (devices[name].workspace / loc["path"]).read_text() == name + "-edited"
+        if index == 0:
+            assert (devices["second"].workspace / loc["path"]).read_text() == "second"
+
+
+async def test_project_files_on_reverse_connected_device(
+    service, tmp_path, scripted_model, runs_kit, monkeypatch, listen
+):
+    directory = (tmp_path / "project").resolve()
+    directory.mkdir()
+    (directory / "index.html").write_text("reverse")
+    registered = await service.client.post(
+        f"{service.api}/client-environments",
+        json={
+            "device_id": "project-device",
+            "name": "Project device",
+            "default_working_directory": str(directory),
+        },
+    )
+    assert registered.status_code == 201, registered.text
+    registration = registered.json()
+    identity = registration["client"]["environment"]["id"]
+    token_file = tmp_path / "token"
+    token_file.write_text(registration["token"])
+    token_file.chmod(0o600)
+    agent = await runs_kit.create_agent(service, scripted_model)
+    thread = await runs_kit.start_thread(
+        service, agent, "Review", environments=[{"name": "workspace", "environment_id": identity}]
+    )
+    url = f"{service.api}/threads/{thread['thread']['id']}/environments/workspace/files"
+    settings = service.runtime.settings
+    monkeypatch.setitem(
+        settings.__dict__,
+        "client_environments",
+        settings.client_environments.model_copy(update={"allow_loopback_ws": True}),
+    )
+    async with listen(service.app) as origin:
+        process = await asyncio.create_subprocess_exec(
+            BINARY,
+            env={
+                "PATH": os.environ["PATH"],
+                "A13N_ENVD_DEVICE_ID": "project-device",
+                "A13N_ENVD_RUNTIME_DIR": str(tmp_path / "runtime"),
+                "A13N_ENVD_TRANSPORT": "reverse_websocket",
+                "A13N_ENVD_REVERSE_WS_URL": origin.replace("http://", "ws://") + registration["connection_path"],
+                "A13N_ENVD_REVERSE_WS_CREDENTIAL_FILE": str(token_file),
+                "A13N_ENVD_CONFIG_JSON": json.dumps(
+                    {"default_working_directory": str(directory), "full_control": True}
+                ),
+            },
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            async with asyncio.timeout(10):
+                while await service.runtime.client_connections.presence(identity) is None:
+                    assert process.returncode is None
+                    await asyncio.sleep(0.02)
+            loc = {"environment_id": identity, "path": "index.html"}
+            read = await service.client.post(url, json={**loc, "action": "read"})
+            assert read.status_code == 200, read.text
+            assert read.json()["content"] == "reverse"
+            write = await service.client.post(
+                url,
+                json={
+                    **loc,
+                    "action": "write",
+                    "content": "changed",
+                    "revision": read.json()["revision"],
+                    "binding": read.json()["binding"],
+                },
+            )
+            assert write.status_code == 200, write.text
+            assert (directory / "index.html").read_text() == "changed"
+            assert not service.runtime.client_sessions.scopes
+        finally:
+            process.terminate()
+            await process.wait()

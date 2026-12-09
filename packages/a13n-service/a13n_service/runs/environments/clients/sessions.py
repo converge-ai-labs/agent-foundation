@@ -42,7 +42,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 
 from a13n_service.runs.environments.clients import authority, streaming
 from a13n_service.runs.environments.clients.connections import Connection, owner_key
-from a13n_service.runs.environments.clients.routing import LifecycleCaller, Request, ScopeCaller
+from a13n_service.runs.environments.clients.routing import FileCaller, LifecycleCaller, Request, ScopeCaller
 from a13n_service.runs.environments.clients.streams import StreamPair
 from a13n_service.runs.tool_executions.routing import Caller
 
@@ -80,6 +80,8 @@ class Open(BaseModel):
 def _caller_key(caller: ScopeCaller) -> tuple[str, str, str | None]:
     if isinstance(caller, LifecycleCaller):
         return caller.operation_id, "lifecycle", None
+    if isinstance(caller, FileCaller):
+        return caller.principal_id, caller.thread_id, None
     return caller.attempt_id, caller.worker_id, caller.execution_id
 
 
@@ -227,7 +229,7 @@ class Sessions:
                 working_directory=body.working_directory,
                 egress=EgressPolicy(destinations=AllowlistDestinations(mode="allowlist")) if controlled else None,
             )
-            if isinstance(request.caller, LifecycleCaller):
+            if isinstance(request.caller, (LifecycleCaller, FileCaller)):
                 # Open a dedicated Session; it must not restore a Thread binding or outlive this hook.
                 configuration = configuration.model_copy(
                     update={
@@ -237,6 +239,12 @@ class Sessions:
                         )
                     }
                 )
+                if isinstance(request.caller, FileCaller):
+                    from a13n_service.runs.environments.project_files import file_configuration
+
+                    configuration = file_configuration(
+                        configuration, body.working_directory, request.caller.writable, connection.device.descriptor
+                    )
                 session = await connection.device.open_session(
                     configuration=configuration,
                     required_methods=body.required_methods,

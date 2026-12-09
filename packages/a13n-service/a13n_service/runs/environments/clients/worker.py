@@ -38,6 +38,7 @@ from a13n_service.runs.environments.clients.observations import current as tool_
 from a13n_service.runs.environments.clients.routing import (
     RECOVERY_DISCOVERY,
     Failure,
+    FileCaller,
     LifecycleCaller,
     NativeFailure,
     Request,
@@ -78,7 +79,7 @@ class Target:
     def connector(
         self,
         runtime: Runtime,
-        lease: Lease | LifecycleCaller,
+        lease: Lease | LifecycleCaller | FileCaller,
         recovery: EnvdSessionBorrower | None,
         incarnation: Incarnation | None = None,
     ) -> EnvironmentConnector:
@@ -97,7 +98,7 @@ class Target:
 @dataclass(frozen=True, slots=True)
 class Calls:
     runtime: Runtime
-    lease: Lease | LifecycleCaller
+    lease: Lease | LifecycleCaller | FileCaller
     target: Target
     online: Presence
     scope_id: str
@@ -105,10 +106,9 @@ class Calls:
 
     async def call(self, method: str, params: Mapping[str, object]) -> dict[str, JsonValue]:
         execution = current_execution()
-        lifecycle = isinstance(self.lease, LifecycleCaller)
         caller = (
             self.lease
-            if isinstance(self.lease, LifecycleCaller)
+            if isinstance(self.lease, (FileCaller, LifecycleCaller))
             else Caller(
                 run_id=self.lease.run_id,
                 attempt_id=self.lease.attempt_id,
@@ -122,10 +122,10 @@ class Calls:
             mount_name=self.target.mount_name,
             epoch=self.online.epoch,
             scope_id=self.scope_id,
-            thread_id=self.lease.thread_id if isinstance(self.lease, Lease) else None,
+            thread_id=self.lease.thread_id if isinstance(self.lease, (FileCaller, Lease)) else None,
             caller=caller,
             method=method,
-            cleanup=not lifecycle
+            cleanup=isinstance(self.lease, Lease)
             and (
                 execution_cleanup_active()
                 or (self.target.recovery_execution_id is not None and method in RECOVERY_DISCOVERY)
@@ -192,8 +192,8 @@ class Calls:
                 return success.value
 
     async def prove(self, execution_id: str | None, *, cleanup: bool) -> None:
-        if isinstance(self.lease, LifecycleCaller):
-            # Control validates the operation claim for every routed dispatch.
+        if isinstance(self.lease, (FileCaller, LifecycleCaller)):
+            # Control validates dedicated lifecycle and file scopes on every dispatch.
             return
         if cleanup and execution_id is not None:
             async with transaction(self.runtime.storage) as session:
@@ -204,7 +204,7 @@ class Calls:
 
 class Client:
     def __init__(
-        self, runtime: Runtime, lease: Lease | LifecycleCaller, target: Target, incarnation: Incarnation
+        self, runtime: Runtime, lease: Lease | LifecycleCaller | FileCaller, target: Target, incarnation: Incarnation
     ) -> None:
         self.runtime, self.lease, self.target = runtime, lease, target
         self.incarnation = incarnation
@@ -221,7 +221,7 @@ class Client:
             },
         )
 
-    async def _close_lifecycle_scope(self, calls: Calls) -> None:
+    async def _close_scoped_session(self, calls: Calls) -> None:
         with anyio.move_on_after(2, shield=True), suppress(EnvironmentError, EIPMethodError):
             await calls.call("scope.close", {})
 
@@ -243,7 +243,7 @@ class Client:
             async with asyncio.timeout(timeout):
                 while True:
                     online = await self.runtime.client_connections.presence(self.target.environment_id)
-                    if online is not None or isinstance(self.lease, Lease):
+                    if online is not None or isinstance(self.lease, (FileCaller, Lease)):
                         break
                     await asyncio.sleep(0.1)
         except (RedisError, TimeoutError) as error:
@@ -270,9 +270,9 @@ class Client:
         async with self.runtime.client_routing.replies(self.target.environment_id):
             calls = Calls(self.runtime, self.lease, self.target, online, uuid4().hex, self.incarnation)
             async with AsyncExitStack() as cleanup:
-                if isinstance(self.lease, LifecycleCaller):
+                if isinstance(self.lease, (FileCaller, LifecycleCaller)):
                     # This also handles an open response lost before local binding completes.
-                    cleanup.push_async_callback(self._close_lifecycle_scope, calls)
+                    cleanup.push_async_callback(self._close_scoped_session, calls)
                 try:
                     result = Opened.model_validate(
                         await calls.call(
@@ -320,7 +320,7 @@ class Client:
                         result.descriptor, readiness_timeout=timeout, owner_current=owner_current
                     )
                     async with AsyncExitStack() as lifetime:
-                        if not isinstance(self.lease, LifecycleCaller):
+                        if not isinstance(self.lease, (FileCaller, LifecycleCaller)):
                             lifetime.push_async_callback(session.detach)
                         await lifetime.enter_async_context(session.use())
                         self.incarnation.epoch = online.epoch

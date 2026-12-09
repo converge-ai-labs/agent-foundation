@@ -4888,6 +4888,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/threads/{thread_id}/environments/{mount_name}/files": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Access Mounted Files */
+    post: operations["access_mounted_files"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/threads/{thread_id}/environments/{name}": {
     parameters: {
       query?: never;
@@ -7365,6 +7382,25 @@ export interface components {
        */
       read_only?: boolean;
     };
+    /** Browse */
+    Browse: {
+      /**
+       * Action
+       * @constant
+       */
+      action: "list";
+      /** Binding */
+      binding?: string | null;
+      /** Environment Id */
+      environment_id: string;
+      /**
+       * Offset
+       * @default 0
+       */
+      offset?: number;
+      /** Path */
+      path: string;
+    };
     /** Browser */
     Browser: {
       /** App Id */
@@ -9283,6 +9319,15 @@ export interface components {
        */
       status: "succeeded" | "failed" | "outcome_unknown";
     };
+    /** Directory */
+    Directory: {
+      /** Binding */
+      binding: string;
+      /** Entries */
+      entries: components["schemas"]["Entry"][];
+      /** Next Offset */
+      next_offset: number | null;
+    };
     /** DisabledSandbox */
     DisabledSandbox: {
       /**
@@ -9353,6 +9398,17 @@ export interface components {
       /** Width */
       width: number;
     };
+    /** Document */
+    Document: {
+      /** Binding */
+      binding: string;
+      /** Content */
+      content: string;
+      /** Path */
+      path: string;
+      /** Revision */
+      revision: string;
+    };
     /**
      * DynamicSubagents
      * @description Root-only task-specific delegation within the parent's capability boundary.
@@ -9415,6 +9471,16 @@ export interface components {
     EnteredCredential:
       | components["schemas"]["BearerCredential"]
       | components["schemas"]["HeadersCredential"];
+    /** Entry */
+    Entry: {
+      /**
+       * Kind
+       * @enum {string}
+       */
+      kind: "file" | "directory";
+      /** Name */
+      name: string;
+    };
     /** EntryPage */
     EntryPage: {
       /** Items */
@@ -10446,6 +10512,13 @@ export interface components {
       code: string;
       message: components["schemas"]["Preview"];
     };
+    /** FileLocation */
+    FileLocation: {
+      /** Binding */
+      binding: string;
+      /** Path */
+      path: string;
+    };
     /** FileMemoryGuidance */
     FileMemoryGuidance: {
       /**
@@ -11471,6 +11544,20 @@ export interface components {
        * @constant
        */
       source?: "temporary";
+    };
+    /** Locate */
+    Locate: {
+      /**
+       * Action
+       * @constant
+       */
+      action: "locate";
+      /** Binding */
+      binding?: string | null;
+      /** Environment Id */
+      environment_id: string;
+      /** Path */
+      path: string;
     };
     /** LoginInput */
     LoginInput: {
@@ -14209,6 +14296,26 @@ export interface components {
       start: number;
       /** Step */
       step: number;
+    };
+    /** Read */
+    Read: {
+      /**
+       * Action
+       * @constant
+       */
+      action: "read";
+      /** Binding */
+      binding?: string | null;
+      /**
+       * Encoding
+       * @default utf-8
+       * @enum {string}
+       */
+      encoding?: "utf-8" | "base64";
+      /** Environment Id */
+      environment_id: string;
+      /** Path */
+      path: string;
     };
     /** @enum {string} */
     ReadView: "detailed" | "compact";
@@ -17864,6 +17971,24 @@ export interface components {
     WorkspaceUpdate: {
       /** Name */
       name?: string | null;
+    };
+    /** Write */
+    Write: {
+      /**
+       * Action
+       * @constant
+       */
+      action: "write";
+      /** Binding */
+      binding: string;
+      /** Content */
+      content: string;
+      /** Environment Id */
+      environment_id: string;
+      /** Path */
+      path: string;
+      /** Revision */
+      revision: string;
     };
     /** Takeover */
     a13n_service__runs__browsers__schemas__Takeover: {
@@ -28784,6 +28909,45 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["MountView"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  access_mounted_files: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        thread_id: string;
+        mount_name: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json":
+          | components["schemas"]["Browse"]
+          | components["schemas"]["Locate"]
+          | components["schemas"]["Read"]
+          | components["schemas"]["Write"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json":
+            | components["schemas"]["Directory"]
+            | components["schemas"]["Document"]
+            | components["schemas"]["FileLocation"];
         };
       };
       400: components["responses"]["Error"];

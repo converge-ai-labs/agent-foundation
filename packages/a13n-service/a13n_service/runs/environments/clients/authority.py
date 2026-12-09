@@ -19,7 +19,7 @@ from a13n_service.resources.providers.service import resolved_provider
 from a13n_service.resources.providers.tables import EnvironmentProviderRow
 from a13n_service.runs.attempts import AuthorityRevoked, LeaseLost
 from a13n_service.runs.environments import connection, outbound
-from a13n_service.runs.environments.clients.routing import LifecycleCaller, Request
+from a13n_service.runs.environments.clients.routing import FileCaller, LifecycleCaller, Request
 from a13n_service.runs.environments.clients.service import Attachment
 from a13n_service.runs.environments.clients.tables import ClientSettingsRow
 from a13n_service.runs.environments.schemas import Handle
@@ -114,6 +114,12 @@ async def resolve_many(runtime: Runtime, checks: Sequence[Check]) -> list[Enviro
                         await require_active_workspace(session, workspace_id)
                         active_workspaces.add(workspace_id)
                     mount = EnvironmentMount(name="lifecycle", environment_id=environment.id)
+                    grant = None
+                elif isinstance(request.caller, FileCaller):
+                    from a13n_service.runs.environments.project_files import authorize_client
+
+                    mount = await authorize_client(session, runtime, environment, request, actions)
+                    workspace_id = request.caller.workspace_id
                     grant = None
                 elif request.retained_cleanup:
                     run, mount = retained_mount(snapshot, check)
