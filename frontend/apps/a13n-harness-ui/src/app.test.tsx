@@ -12,6 +12,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { parse } from "yaml";
 import { useContext, useEffect } from "react";
+import { appearanceStore } from "./appearance/store";
 import { BrowserApp } from "./app";
 import { useHostActions, useHostContext } from "./app-plugins/context";
 import { HostIcon, type AppIcon } from "./app-plugins/icons";
@@ -811,11 +812,19 @@ it("consumes the fragment before all network requests and retains only an accept
 });
 
 it("starts login quietly and reports a rejected key only after an attempt", async () => {
-  const fetcher = vi.fn(() => Promise.resolve(json({}, 401)));
+  appearanceStore().setCompanion("aster");
+  const fetcher = vi.fn((_request: Request) => Promise.resolve(json({}, 401)));
   vi.stubGlobal("fetch", fetcher);
   render(<BrowserApp />);
   const input = await screen.findByLabelText("Instance API key");
   expect(document.activeElement).toBe(input);
+  expect(screen.queryByRole("button", { name: /Aster/ })).toBeNull();
+  expect(
+    fetcher.mock.calls.some(
+      ([r]) => new URL(r.url).pathname === "/api/host-activity",
+    ),
+  ).toBe(false);
+  act(() => appearanceStore().reset());
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.getByRole("button", { name: "Log in" })).toHaveProperty(
     "disabled",

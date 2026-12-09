@@ -1,0 +1,184 @@
+.pet {
+  position: absolute;
+  width: var(--aster-size);
+  height: var(--aster-size);
+  left: clamp(
+    env(safe-area-inset-left),
+    var(--aster-x),
+    calc(100% - var(--aster-size) - env(safe-area-inset-right))
+  );
+  top: clamp(
+    env(safe-area-inset-top),
+    var(--aster-y),
+    calc(100% - var(--aster-size) - env(safe-area-inset-bottom))
+  );
+  color: var(--a13n-text);
+}
+.trigger {
+  display: block;
+  border-radius: 35%;
+  inline-size: 100%;
+  block-size: 100%;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+}
+.pet[data-dragging] .trigger {
+  cursor: grabbing;
+}
+.trigger:focus-visible {
+  outline: 2px solid var(--a13n-text);
+  outline-offset: 2px;
+}
+.mark {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.shadow {
+  fill: color-mix(
+    in srgb,
+    var(--a13n-identity-8),
+    var(--a13n-identity-ink) 52%
+  );
+}
+.body {
+  fill: var(--a13n-identity-8);
+}
+.face {
+  fill: color-mix(
+    in srgb,
+    var(--a13n-identity-8) 24%,
+    var(--a13n-identity-light)
+  );
+}
+.glint {
+  fill: var(--a13n-identity-light);
+}
+.eyes {
+  fill: var(--a13n-identity-ink);
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.badge {
+  fill: var(--a13n-identity-3);
+  stroke: var(--a13n-identity-ink);
+  stroke-width: 10px;
+}
+.mark {
+  color: var(--a13n-identity-ink);
+}
+.pet[data-phase="idle"] .eyes {
+  transform: scaleY(0.8);
+}
+.pet[data-phase="waiting"] .eyes {
+  transform: translateY(-18px);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .pet[data-phase="busy"] .eyes {
+    animation: looking 2.8s ease-in-out infinite alternate;
+  }
+}
+@keyframes looking {
+  0%,
+  25% {
+    transform: translateX(-18px);
+  }
+  75%,
+  100% {
+    transform: translateX(18px);
+  }
+}
+.hint,
+.anchor {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  right: 0;
+}
+.pet[data-left] :is(.hint, .anchor) {
+  right: auto;
+  left: 0;
+}
+.pet[data-top] :is(.hint, .anchor) {
+  bottom: auto;
+  top: calc(100% + 6px);
+}
+.hint {
+  display: none;
+  width: max-content;
+  padding: 4px 8px;
+  border-radius: 8px;
+  color: var(--a13n-surface);
+  background: var(--a13n-text);
+  font-size: var(--a13n-text-xs);
+}
+.pet:not([data-dragging]):not(:has(.bubble))
+  .trigger:is(:hover, :focus-visible)
+  ~ .hint {
+  display: block;
+}
+.anchor:empty {
+  display: none;
+}
+.bubble {
+  pointer-events: auto;
+  width: min(280px, 44vw);
+  max-height: calc(50dvh - 34px);
+  overflow: auto;
+  border-radius: 16px 16px 4px 16px;
+  padding: 12px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  border: 1px solid var(--a13n-border);
+  box-shadow: var(--shadow-overlay);
+}
+.pet[data-left] .bubble {
+  border-radius: 16px 16px 16px 4px;
+}
+.pet[data-top] .bubble {
+  border-radius: 16px 4px 16px 16px;
+}
+.pet[data-left][data-top] .bubble {
+  border-radius: 4px 16px 16px 16px;
+}
+.copy {
+  overflow-wrap: anywhere;
+  font-size: var(--a13n-text-sm);
+}
+.copy strong {
+  font-weight: 500;
+}
+.copy p,
+.menu p,
+.menu small {
+  color: var(--a13n-secondary);
+}
+.copy p {
+  margin: 4px 0 0;
+}
+.actions {
+  display: flex;
+  gap: 4px;
+  margin-top: 8px;
+}
+.menu {
+  min-width: 196px;
+}
+.menu p {
+  font-size: var(--a13n-text-sm);
+  margin: 4px 0 8px;
+}
+.menu button {
+  display: flex;
+  justify-content: flex-start;
+  padding-inline: 8px;
+  margin-inline: -8px;
+  width: calc(100% + 16px);
+}
+.menu small {
+  display: flex;
+  justify-content: flex-start;
+  width: 100%;
+  margin-bottom: 4px;
+}

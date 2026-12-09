@@ -4433,5 +4433,19 @@
   "Used when your system is in dark mode.": "जब आपका सिस्टम डार्क मोड में हो तब उपयोग की जाती है।",
   "Server default": "सर्वर डिफ़ॉल्ट",
   "Server default ({{name}})": "सर्वर डिफ़ॉल्ट ({{name}})",
-  "Custom theme is bypassed via URL (?theme=core).": "कस्टम थीम URL (?theme=core) द्वारा बायपास की गई है।"
+  "Custom theme is bypassed via URL (?theme=core).": "कस्टम थीम URL (?theme=core) द्वारा बायपास की गई है।",
+  "Activity unavailable": "गतिविधि उपलब्ध नहीं है",
+  "Waiting for input": "इनपुट की प्रतीक्षा है",
+  "Idle": "निष्क्रिय",
+  "Aster": "Aster",
+  "Aster · {{status}}": "Aster · {{status}}",
+  "Aster notification": "Aster की सूचना",
+  "Open waiting chat": "इनपुट की प्रतीक्षा कर रही चैट खोलें",
+  "Waiting chats: {{count}}": "प्रतीक्षारत चैट: {{count}}",
+  "Reset position": "स्थिति रीसेट करें",
+  "Keep current notifications": "मौजूदा सूचना शैली रखें",
+  "Current presentation": "मौजूदा सूचना शैली",
+  "Aster (desktop pet)": "Aster (डेस्कटॉप साथी)",
+  "Foreground presentation": "ऐप खुला होने पर सूचना शैली",
+  "{{ref}} (unavailable)": "{{ref}} (अनुपलब्ध)"
 }

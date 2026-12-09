@@ -164,7 +164,12 @@ export type AppContribution = {
   sidebarItems?: readonly SidebarItem[];
   pages?: readonly View[];
   workbenchTabs?: readonly AppWorkbenchTab[];
-  overlays?: readonly { id: string; component: ComponentType }[];
+  overlays?: readonly {
+    id: string;
+    component: ComponentType;
+    managedCompanion?: true;
+    label?: AppText;
+  }[];
   settings?: readonly View[];
   headerActions?: readonly {
     id: string;

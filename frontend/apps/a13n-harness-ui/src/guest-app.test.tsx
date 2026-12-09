@@ -11,6 +11,7 @@ import {
 } from "@testing-library/react";
 import { focusManager } from "@tanstack/react-query";
 import { EditorView } from "@codemirror/view";
+import { appearanceStore } from "./appearance/store";
 import { BrowserApp } from "./app";
 import { Realtime } from "./transport/realtime";
 
@@ -228,6 +229,7 @@ afterEach(() => {
 });
 
 it("opens a thread guest directly without owner queries or a draft socket", async () => {
+  appearanceStore().setCompanion("aster");
   render(<BrowserApp />);
   await screen.findByRole("region", { name: "Message composer" });
   const leave = new Event("beforeunload", { cancelable: true });
@@ -259,6 +261,8 @@ it("opens a thread guest directly without owner queries or a draft socket", asyn
   expect(sessionStorage.getItem("a13n-harness-ui.share.share-one")).toBe(
     "guest-only",
   );
+  expect(screen.queryByRole("button", { name: /Aster/ })).toBeNull();
+  act(() => appearanceStore().reset());
   expect(paths.every((path) => path.startsWith("/api/shared/share-one/"))).toBe(
     true,
   );

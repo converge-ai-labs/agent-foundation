@@ -28,6 +28,12 @@ import type {
   Json,
 } from "./contract";
 import { HostViewContext, useApp, useWorkbenchTab } from "./context";
+import {
+  NotificationSettings,
+  NotificationsProvider,
+} from "../shell/notifications";
+import { AppearanceProvider } from "../appearance/react";
+import { AppearanceStore } from "../appearance/store";
 import { useAppNotifications } from "./notification-presenter";
 import { useHostNotifications } from "./host-events";
 import { focusedPhase, useHostActivity } from "./host-activity";
@@ -84,12 +90,14 @@ function harness({
   modules,
   initial = "/",
   urgent = "core",
+  presenter = "fixture",
   styles,
 }: {
   entries?: InventoryEntry[];
   modules: Record<string, AppContribution | Promise<AppContribution>>;
   initial?: string;
   urgent?: string;
+  presenter?: string;
   styles?: (url: string, signal: AbortSignal) => Promise<void>;
 }) {
   const queries = new QueryClient({
@@ -100,7 +108,7 @@ function harness({
     apps: entries,
     surfaces: {
       home: "fixture",
-      notification_presenter: "fixture",
+      notification_presenter: presenter,
       notification_urgent: urgent,
     },
     diagnostics: [],
@@ -706,7 +714,7 @@ it.each([
   });
   function Receive() {
     const ready = useAppRegistry().apps.length > 0;
-    const { present, presentation } = useAppNotifications();
+    const { present, presentation, setAsterAnchor } = useAppNotifications();
     useHostNotifications(listener);
     useHostNotifications(another);
     const [shown, setShown] = useState(true);
@@ -735,6 +743,7 @@ it.each([
           Publish
         </button>
         <button onClick={() => setShown(false)}>Hide App surface</button>
+        <div ref={setAsterAnchor} />
         {shown && presentation}
       </>
     );
@@ -1067,4 +1076,201 @@ it("uses one selectors request for controlled Model and native Agent pickers", a
         new URL(input.url).pathname === "/api/selectors",
     ),
   ).toHaveLength(1);
+});
+
+it("keeps legacy overlays mounted while switching exclusive managed companions", async () => {
+  const { wrap } = harness({
+    modules: {
+      fixture: {
+        overlays: [
+          { id: "legacy", component: () => <span>Legacy overlay</span> },
+          {
+            id: "one",
+            component: () => <span>Companion one</span>,
+            managedCompanion: true,
+          },
+          {
+            id: "two",
+            component: () => <span>Companion two</span>,
+            managedCompanion: true,
+            label: { en: "Cat" },
+          },
+        ],
+      },
+    },
+  });
+  const store = new AppearanceStore(window);
+  render(
+    wrap(
+      <AppearanceProvider store={store}>
+        <AppOverlays />
+      </AppearanceProvider>,
+    ),
+  );
+  const old = await screen.findByText("Legacy overlay");
+  for (const [value, text] of [
+    ["current", null],
+    ["fixture:one", "Companion one"],
+    ["fixture:two", "Companion two"],
+    ["missing:two", null],
+    ["aster", null],
+  ] as const) {
+    act(() => store.setCompanion(value));
+    expect(screen.getByText("Legacy overlay")).toBe(old);
+    expect(
+      screen.queryAllByText(/^Companion /).map((node) => node.textContent),
+    ).toEqual(text ? [text] : []);
+    expect(store.getSnapshot().appearance.companion).toBe(value);
+  }
+  store.reset();
+});
+
+it.each(["switch", "hide", "open", "dismiss"] as const)(
+  "leases a single notice to Aster: %s",
+  async (mode) => {
+    const { wrap } = harness({ presenter: "core", modules: { fixture: {} } });
+    const fallback =
+      vi.fn<(remaining: number, notice: AppNotification) => void>();
+    const open = vi.fn();
+    const observed = vi.fn();
+    function Receive() {
+      const { present, presentation, setAsterAnchor } = useAppNotifications();
+      const ready = !!useAppRegistry().inventory;
+      const [shown, setShown] = useState(true);
+      useHostNotifications(observed);
+      function send(id: string, status = "result") {
+        present(
+          {
+            id,
+            kind: "inbox",
+            status,
+            title: id,
+            message: "Details",
+            timeout: 8000,
+            open,
+          },
+          fallback,
+        );
+      }
+      return (
+        <>
+          <button
+            disabled={!ready}
+            onClick={() => {
+              send("urgent", "needs_human");
+              send("first");
+              send("second");
+            }}
+          >
+            Send burst
+          </button>
+          <button onClick={() => setShown(false)}>Remove Aster</button>
+          {shown && <div ref={setAsterAnchor} />} {presentation}
+        </>
+      );
+    }
+    render(wrap(<Receive />));
+    const publish = screen.getByRole("button", {
+      name: "Send burst",
+    }) as HTMLButtonElement;
+    await waitFor(() => expect(publish.disabled).toBe(false));
+    fireEvent.click(publish);
+    const bubble = await screen.findByRole("region", {
+      name: "Aster notification",
+    });
+    expect(bubble.textContent).toContain("first");
+    expect(fallback.mock.calls.map((call) => call[1].id)).toEqual([
+      "urgent",
+      "second",
+    ]);
+    if (mode === "open" || mode === "dismiss") {
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: mode === "open" ? "Open" : "Dismiss",
+        }),
+      );
+    } else {
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
+      if (mode === "switch")
+        fireEvent.click(screen.getByRole("button", { name: "Remove Aster" }));
+      else {
+        vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+        fireEvent(document, new Event("visibilitychange"));
+      }
+      await waitFor(() => expect(fallback).toHaveBeenCalledTimes(3));
+      const [remaining, notice] = fallback.mock.calls[2]!;
+      expect(remaining).toBeGreaterThan(0);
+      expect(remaining).toBeLessThan(8000);
+      act(() => {
+        notice.open();
+        notice.dismiss();
+      });
+    }
+    expect(
+      screen.queryByRole("region", { name: "Aster notification" }),
+    ).toBeNull();
+    expect(open).toHaveBeenCalledTimes(mode === "dismiss" ? 0 : 1);
+    expect(
+      observed.mock.calls.map(([event]) => [event.type, event.notice.id]),
+    ).toEqual([
+      ["arrived", "urgent"],
+      ["arrived", "first"],
+      ["arrived", "second"],
+      [mode === "dismiss" ? "dismissed" : "opened", "first"],
+    ]);
+  },
+);
+
+it("selects localized companion overlays in Notifications and keeps a missing preference visible", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const store = new AppearanceStore(window);
+  store.setCompanion("gone:pet");
+  const { wrap } = harness({
+    initial: "/settings/notifications",
+    modules: {
+      fixture: {
+        overlays: [
+          {
+            id: "cat",
+            component: () => <span>Mounted pet</span>,
+            managedCompanion: true,
+            label: { en: "Mitten" },
+          },
+        ],
+      },
+    },
+  });
+  render(
+    wrap(
+      <AppearanceProvider store={store}>
+        <NotificationsProvider>
+          <NotificationSettings />
+          <AppOverlays />
+        </NotificationsProvider>
+      </AppearanceProvider>,
+    ),
+  );
+  const picker = screen.getByRole("combobox", {
+    name: "Foreground presentation",
+  });
+  expect(picker.textContent).toContain("gone:pet (unavailable)");
+  expect(screen.queryByText("Mounted pet")).toBeNull();
+  const user = userEvent.setup();
+  await user.click(picker);
+  await user.click(await screen.findByRole("option", { name: "Mitten" }));
+  expect(await screen.findByText("Mounted pet")).toBeTruthy();
+  expect(store.getSnapshot().appearance.companion).toBe("fixture:cat");
+  await user.click(picker);
+  await user.click(
+    screen.getByRole("option", { name: "Current presentation" }),
+  );
+  expect(screen.queryByText("Mounted pet")).toBeNull();
+  expect(store.getSnapshot().appearance.companion).toBe("current");
 });

@@ -15,7 +15,24 @@ export const sizeRules = {
 } as const;
 export type SizeRegion = keyof typeof sizeRules;
 export type Theme = "light" | "dark" | "system";
+export type CompanionSelection = "current" | "aster" | `${string}:${string}`;
+export type CompanionPosition = { x: number; y: number };
+export function isCompanionSelection(
+  value: unknown,
+): value is CompanionSelection {
+  if (value === "current" || value === "aster") return true;
+  if (typeof value !== "string") return false;
+  const ids = value.split(":");
+  return (
+    ids.length === 2 &&
+    ids.every(
+      (id) => id.length <= 64 && /^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*$/.test(id),
+    )
+  );
+}
 export type Appearance = {
+  companion: CompanionSelection;
+  companionPosition: CompanionPosition | null;
   version: 1;
   theme: ThemeSelection;
   systemLightTheme: ThemeRef;
@@ -28,6 +45,8 @@ export const regions = Object.keys(sizeRules) as SizeRegion[];
 export function defaultAppearance(): Appearance {
   return {
     version: 1,
+    companion: "current",
+    companionPosition: null,
     theme: "default",
     systemLightTheme: "core:light",
     systemDarkTheme: "core:dark",
@@ -70,6 +89,20 @@ export function parseAppearance(raw: string | null): Appearance {
     return result;
 
   const record = value as Record<string, unknown>;
+  if (isCompanionSelection(record.companion))
+    result.companion = record.companion;
+  const pos = record.companionPosition;
+  if (
+    pos &&
+    typeof pos === "object" &&
+    "x" in pos &&
+    "y" in pos &&
+    typeof pos.x === "number" &&
+    Number.isFinite(pos.x) &&
+    typeof pos.y === "number" &&
+    Number.isFinite(pos.y)
+  )
+    result.companionPosition = { x: pos.x, y: pos.y };
   const legacySkin = record.skin;
   if (isThemeRef(legacySkin)) {
     result.theme = legacySkin;

@@ -87,9 +87,17 @@ A sidebar item without an icon inherits its page’s icon. A Workbench tab uses 
 
 The Home contribution replaces `/` after the host confirms first-use setup is complete or dismissed. Supporting workbench links do not change the center pane. `/new`, scoped New Chat links, and explicit core navigation remain reachable. Missing, late, or failed Home presentation leaves core New Chat available and preserves its draft.
 
+### Desktop Companions
+
+An App can mark an existing overlay with `managedCompanion: true` and give it an optional localized `label` (`AppText`). The authenticated owner workbench mounts only the marked overlay selected by `<app_id>:<overlay_id>` in the browser's **Foreground presentation** preference. Unmarked overlays retain their additive placement in every presentation mode. An unavailable selection stays saved and mounts no replacement. The bridge remains version one.
+
+For example, `overlays: [{ id: "pet", managedCompanion: true, component: Pet }]` makes the existing `Pet` component selectable without a second mount or a manifest claim. An App presenter that needs its companion as an anchor declines notices while the companion is unmounted.
+
 ### Foreground Notifications
 
 The host filters and deduplicates eligible Inbox and Run notices, manages their actions and expiration, and retains notification preferences and Web Push. The chosen presenter receives an eligible foreground notice after those decisions. An accepting presenter may render inline, in `portalTarget`, or in its own portal. Declining, switching or unmounting the presenter, a presentation failure, or hiding the page returns an active notice to the built-in toast once. Fallback transfers dismissal, navigation, and the remaining display time to the built-in toast. Its timer pauses on hover and focus; the former presenter can no longer act on the notice. Fallback preserves deduplication.
+
+When core owns foreground presentation, a visible, selected Aster may present one non-urgent notice at a time. Further arrivals use the built-in toast while its bubble is occupied. Hiding or leaving Aster transfers its active notice to the toast with its remaining lifetime and the existing open and dismiss actions. An App presenter's decline or failure always transfers directly to the toast. Urgent routing remains independent of companion selection.
 
 `useHostNotifications(listener)` observes the foreground lifecycle regardless of presenter selection. Observers receive the notice metadata; the presenter and host own the open and dismiss actions. `AppNotification` carries optional `threadId`, `projectId`, `inboxItemId`, and the `urgent` flag. Each notice emits `arrived` once, followed by one `opened` or `dismissed`; switching to core preserves the same notice and emits no new arrival.
 

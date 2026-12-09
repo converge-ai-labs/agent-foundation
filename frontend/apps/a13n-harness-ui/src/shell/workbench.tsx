@@ -350,7 +350,7 @@ function WorkbenchContent({
       </div>
     </>
   );
-  const appPresentation = useNotifications()?.presentation;
+  const notifications = useNotifications();
   const { activeSkin } = useAppSkin();
   const [failedLogoUrl, setFailedLogoUrl] = useState<string | null>(null);
   const customLogo =
@@ -365,7 +365,11 @@ function WorkbenchContent({
       features={status.features ?? {}}
       isMobile={mobileNavigation}
     >
-      <AppOverlays>{appPresentation}</AppOverlays>
+      <AppOverlays
+        asterAnchor={inventory ? notifications?.setAsterAnchor : undefined}
+      >
+        {notifications?.presentation}
+      </AppOverlays>
       {location.pathname === "/live" ? (
         <VoicePage />
       ) : (

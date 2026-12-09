@@ -4433,5 +4433,19 @@
   "Used when your system is in dark mode.": "Used when your system is in dark mode.",
   "Server default": "Server default",
   "Server default ({{name}})": "Server default ({{name}})",
-  "Custom theme is bypassed via URL (?theme=core).": "Custom theme is bypassed via URL (?theme=core)."
+  "Custom theme is bypassed via URL (?theme=core).": "Custom theme is bypassed via URL (?theme=core).",
+  "Activity unavailable": "Activity unavailable",
+  "Waiting for input": "Waiting for input",
+  "Idle": "Idle",
+  "Aster": "Aster",
+  "Aster · {{status}}": "Aster · {{status}}",
+  "Aster notification": "Aster notification",
+  "Open waiting chat": "Open waiting chat",
+  "Waiting chats: {{count}}": "Waiting chats: {{count}}",
+  "Reset position": "Reset position",
+  "Keep current notifications": "Keep current notifications",
+  "Current presentation": "Current presentation",
+  "Aster (desktop pet)": "Aster (desktop pet)",
+  "Foreground presentation": "Foreground presentation",
+  "{{ref}} (unavailable)": "{{ref}} (unavailable)"
 }
