@@ -1,9 +1,9 @@
+import { BUILTIN_THEMES, themeText } from "a13n-ui/themes";
 import { useTranslation } from "../i18n";
 import { readDocument, updateDocument } from "../configuration/documents";
 import { SettingsChoice, SettingsSection } from "../shell/settings";
 import { appText } from "./contract";
 import { useAppRegistry } from "./registry";
-import { BUILTIN_SKINS } from "./skins";
 import styles from "./settings.module.css";
 
 export function AppSurfaceFields({
@@ -35,10 +35,11 @@ export function AppSurfaceFields({
         if (urgent)
           options.push({ value: "presenter", label: t("App presenter") });
         else if (isTheme) {
-          for (const builtin of BUILTIN_SKINS)
+          options.push({ value: "system", label: t("Follow system") });
+          for (const builtin of BUILTIN_THEMES)
             options.push({
               value: builtin.ref,
-              label: appText(builtin.theme.label, language),
+              label: themeText(builtin.label, language),
             });
           for (const app of inventory?.apps ?? [])
             if (app.enabled)

@@ -5131,5 +5131,20 @@
   "Copy to Custom": "Copy to Custom",
   "Enter at least one custom rate.": "Enter at least one custom rate.",
   "No catalog rate": "No catalog rate",
-  "Pricing off": "Pricing off"
+  "Pricing off": "Pricing off",
+  "Theme": "Theme",
+  "Light theme": "Light theme",
+  "Dark theme": "Dark theme",
+  "Used when your system is in light mode.": "Used when your system is in light mode.",
+  "Used when your system is in dark mode.": "Used when your system is in dark mode.",
+  "Organization default": "Organization default",
+  "Organization default ({{name}})": "Organization default ({{name}})",
+  "Custom theme is bypassed via URL (?theme=core).": "Custom theme is bypassed via URL (?theme=core).",
+  "More themes": "More themes",
+  "Theme: {{name}}": "Theme: {{name}}",
+  "Console appearance": "Console appearance",
+  "Default theme": "Default theme",
+  "Default Console theme for members of this organization who have not chosen a personal theme.": "Default Console theme for members of this organization who have not chosen a personal theme.",
+  "User preference (Follow system)": "User preference (Follow system)",
+  "{{app}} (unavailable)": "{{app}} (unavailable)"
 }

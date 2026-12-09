@@ -4382,10 +4382,12 @@
   "Process settings": "进程设置",
   "Formatting": "格式",
   "Default theme": "默认主题",
-  "Skin": "皮肤",
+  "Follow system": "跟随系统",
+  "Light theme": "浅色主题",
+  "Dark theme": "深色主题",
+  "Used when your system is in light mode.": "系统处于浅色模式时使用的主题。",
+  "Used when your system is in dark mode.": "系统处于深色模式时使用的主题。",
   "Server default": "服务端默认",
   "Server default ({{name}})": "服务端默认（{{name}}）",
-  "Custom skin is bypassed via URL (?skin=core).": "已通过 URL 参数（?skin=core）临时跳过自定义皮肤。",
-  "Locked to Dark by the active skin.": "当前皮肤已锁定为深色模式。",
-  "Locked to Light by the active skin.": "当前皮肤已锁定为浅色模式。"
+  "Custom theme is bypassed via URL (?theme=core).": "已通过 URL 参数（?theme=core）临时跳过自定义主题。"
 }

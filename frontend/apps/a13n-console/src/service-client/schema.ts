@@ -3519,7 +3519,11 @@ export interface paths {
     delete?: never;
     options?: never;
     head?: never;
-    patch?: never;
+    /**
+     * Update App Plugin Defaults
+     * @description Update organization-level App plugin preferences (default Console theme); outside MCP.
+     */
+    patch: operations["update_app_plugin_defaults"];
     trace?: never;
   };
   "/api/v1/organizations/{organization_id}/app-plugins/{app_id}": {
@@ -6833,6 +6837,8 @@ export interface components {
     AppIdFilter: string;
     /** AppPlugins */
     AppPlugins: {
+      /** Default Theme */
+      default_theme?: string | null;
       /** Id */
       id: string;
       /** Items */
@@ -6881,6 +6887,11 @@ export interface components {
     AppResourceRead: {
       /** Uri */
       uri: string;
+    };
+    /** AppThemeUpdate */
+    AppThemeUpdate: {
+      /** Default Theme */
+      default_theme?: string | null;
     };
     /** AppToolCall */
     AppToolCall: {
@@ -10801,9 +10812,11 @@ export interface components {
       /** Bridge */
       bridge: number;
       /** Entry */
-      entry: string;
+      entry?: string | null;
       /** Styles */
       styles: string[];
+      /** Themes */
+      themes?: components["schemas"]["ThemeView"][];
     };
     /** GeometryChange */
     GeometryChange: {
@@ -16721,6 +16734,40 @@ export interface components {
       total_chars: number;
       /** Version */
       version: string;
+    };
+    /** ThemeView */
+    ThemeView: {
+      /**
+       * Appearance
+       * @default both
+       * @enum {string}
+       */
+      appearance?: "light" | "dark" | "both";
+      /** Description */
+      description?:
+        | string
+        | {
+            [key: string]: string;
+          }
+        | null;
+      /** Favicon Url */
+      favicon_url?: string | null;
+      /** Id */
+      id: string;
+      /** Label */
+      label:
+        | string
+        | {
+            [key: string]: string;
+          };
+      /** Logo Url */
+      logo_url?: string | null;
+      /** Preview */
+      preview?: string[];
+      /** Stylesheet Url */
+      stylesheet_url: string;
+      /** Title */
+      title?: string | null;
     };
     /** ThreadDetail */
     ThreadDetail: {
@@ -25725,6 +25772,37 @@ export interface operations {
       cookie?: never;
     };
     requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AppPlugins"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  update_app_plugin_defaults: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The resource's ETag: `"{id}:{version}"` of its current view, `"{key}:{version}"` for a model */
+        "If-Match"?: string | null;
+      };
+      path: {
+        organization_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["AppThemeUpdate"];
+      };
+    };
     responses: {
       /** @description Successful Response */
       200: {

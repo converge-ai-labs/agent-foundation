@@ -12,13 +12,8 @@ import { readSkinDiagramTheme } from "../conversations/markdown-block";
 import { TransportContext } from "../transport/context";
 import type { Schema, Transport } from "../transport/client";
 import { AppPluginsProvider, useAppRegistry } from "./registry";
-import {
-  AppSkinProvider,
-  BUILTIN_SKINS,
-  availableSkins,
-  resolveSelectedSkin,
-  useAppSkin,
-} from "./skins";
+import { BUILTIN_THEMES, resolveTheme } from "a13n-ui/themes";
+import { AppSkinProvider, availableSkins, useAppSkin } from "./skins";
 import { AppSurfaceFields } from "./surface-fields";
 
 function makeInventory(
@@ -98,7 +93,12 @@ let favicon: HTMLLinkElement;
 beforeEach(() => {
   localStorage.clear();
   appearanceStore().reset();
-  appearanceStore().setDarkOverride(null);
+  appearanceStore().setLoadedStylesheet(null);
+  appearanceStore().setExternalContext({
+    themes: BUILTIN_THEMES,
+    defaultRef: null,
+    bypassActive: false,
+  });
   favicon = document.createElement("link");
   favicon.id = "a13n-favicon";
   favicon.rel = "icon";
@@ -113,31 +113,69 @@ afterEach(() => {
   }
   favicon.remove();
   delete document.documentElement.dataset.skin;
-  appearanceStore().setDarkOverride(null);
+  appearanceStore().setLoadedStylesheet(null);
+  appearanceStore().setExternalContext({
+    themes: BUILTIN_THEMES,
+    defaultRef: null,
+    bypassActive: false,
+  });
   appearanceStore().reset();
   localStorage.clear();
   vi.restoreAllMocks();
 });
 
-it("resolves skin precedence across URL bypass, local choice, and server default", () => {
+it("resolves theme precedence across URL bypass, local choice, system pairing, and server default", () => {
   const skins = availableSkins(makeInventory());
-  expect(skins).toHaveLength(BUILTIN_SKINS.length + 2);
+  expect(skins).toHaveLength(BUILTIN_THEMES.length + 2);
   expect(skins.some((skin) => skin.ref === "core:dracula")).toBe(true);
   expect(
-    resolveSelectedSkin("default", "core:dracula", skins, "").skin?.ref,
+    resolveTheme({
+      selection: "default",
+      defaultRef: "core:dracula",
+      systemPrefersDark: false,
+      themes: skins,
+    }).entry.ref,
   ).toBe("core:dracula");
   expect(
-    resolveSelectedSkin("default", "skins:mocha", skins, "").skin?.ref,
+    resolveTheme({
+      selection: "default",
+      defaultRef: "skins:mocha",
+      systemPrefersDark: false,
+      themes: skins,
+    }).entry.ref,
   ).toBe("skins:mocha");
-  expect(resolveSelectedSkin("core", "skins:mocha", skins, "").skin).toBeNull();
   expect(
-    resolveSelectedSkin("skins:latte", "skins:mocha", skins, "").skin?.ref,
+    resolveTheme({
+      selection: "core:light",
+      defaultRef: "skins:mocha",
+      systemPrefersDark: true,
+      themes: skins,
+    }),
+  ).toMatchObject({ dark: false, skinAttr: null });
+  expect(
+    resolveTheme({
+      selection: "skins:latte",
+      defaultRef: "skins:mocha",
+      systemPrefersDark: false,
+      themes: skins,
+    }).entry.ref,
   ).toBe("skins:latte");
   expect(
-    resolveSelectedSkin("skins:latte", "skins:mocha", skins, "?skin=core"),
-  ).toEqual({ skin: null, bypassActive: true });
+    resolveTheme({
+      selection: "skins:latte",
+      defaultRef: "skins:mocha",
+      systemPrefersDark: false,
+      themes: skins,
+      bypassActive: true,
+    }),
+  ).toMatchObject({ skinAttr: null, bypassActive: true });
   expect(
-    resolveSelectedSkin("skins:missing", "skins:mocha", skins, "").skin,
+    resolveTheme({
+      selection: "skins:missing",
+      defaultRef: "skins:mocha",
+      systemPrefersDark: false,
+      themes: skins,
+    }).skinAttr,
   ).toBeNull();
 });
 
@@ -210,11 +248,12 @@ it("loads pure-skin plugins without JS modules, swaps stylesheets atomically, an
   expect(favicon.getAttribute("href")).toBe(
     "/api/app-plugins/skins/assets/1.0.0/favicon.svg",
   );
-  expect(screen.getByText("Locked to Dark by the active skin.")).toBeTruthy();
+  // Single unified Theme picker (no separate Color theme lock message).
+  expect(screen.queryByText("Locked to Dark by the active skin.")).toBeNull();
 
   // Switching to latte keeps mocha mounted until latte finishes loading (atomic swap).
   act(() => {
-    appearanceStore().setSkin("skins:latte");
+    appearanceStore().setTheme("skins:latte");
   });
   await waitFor(() => {
     expect(
@@ -241,9 +280,18 @@ it("loads pure-skin plugins without JS modules, swaps stylesheets atomically, an
   expect(document.documentElement.classList.contains("dark")).toBe(false);
   expect(favicon.getAttribute("href")).toBe(a13nLogoUrl);
 
+  // Follow system reveals Light theme and Dark theme pairing selectors.
+  act(() => {
+    appearanceStore().setTheme("system");
+  });
+  expect(
+    await screen.findByRole("combobox", { name: "Light theme" }),
+  ).toBeTruthy();
+  expect(screen.getByRole("combobox", { name: "Dark theme" })).toBeTruthy();
+
   // Switching to built-in Dracula activates synchronously without injecting a plugin <link>.
   act(() => {
-    appearanceStore().setSkin("core:dracula");
+    appearanceStore().setTheme("core:dracula");
   });
   await waitFor(() => {
     expect(screen.getByTestId("active-skin").textContent).toBe("core:dracula");
@@ -252,6 +300,10 @@ it("loads pure-skin plugins without JS modules, swaps stylesheets atomically, an
   expect(document.documentElement.dataset.skin).toBe("core:dracula");
   expect(document.documentElement.classList.contains("dark")).toBe(true);
 
+  // Unmounting while a plugin theme is active clears plugin link and skin cleanly.
+  act(() => {
+    appearanceStore().setTheme("skins:latte");
+  });
   unmount();
   expect(document.head.querySelector("link[data-a13n-skin]")).toBeNull();
   expect(document.documentElement.dataset.skin).toBeUndefined();

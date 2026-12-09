@@ -4421,10 +4421,12 @@
   "Process settings": "प्रोसेस सेटिंग्स",
   "Formatting": "फ़ॉर्मेटिंग",
   "Default theme": "डिफ़ॉल्ट थीम",
-  "Skin": "स्किन",
+  "Follow system": "सिस्टम के अनुसार",
+  "Light theme": "लाइट थीम",
+  "Dark theme": "डार्क थीम",
+  "Used when your system is in light mode.": "जब आपका सिस्टम लाइट मोड में हो तब उपयोग की जाती है।",
+  "Used when your system is in dark mode.": "जब आपका सिस्टम डार्क मोड में हो तब उपयोग की जाती है।",
   "Server default": "सर्वर डिफ़ॉल्ट",
   "Server default ({{name}})": "सर्वर डिफ़ॉल्ट ({{name}})",
-  "Custom skin is bypassed via URL (?skin=core).": "कस्टम स्किन URL (?skin=core) द्वारा बायपास की गई है।",
-  "Locked to Dark by the active skin.": "सक्रिय स्किन द्वारा डार्क मोड पर लॉक किया गया है।",
-  "Locked to Light by the active skin.": "सक्रिय स्किन द्वारा लाइट मोड पर लॉक किया गया है।"
+  "Custom theme is bypassed via URL (?theme=core).": "कस्टम थीम URL (?theme=core) द्वारा बायपास की गई है।"
 }

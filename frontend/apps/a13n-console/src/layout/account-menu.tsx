@@ -13,10 +13,12 @@ import {
 } from "a13n-ui";
 import {
   CaretUpDownIcon,
+  PaletteIcon,
   SignOutIcon,
   GearSixIcon,
   TranslateIcon,
 } from "@phosphor-icons/react";
+import { themeText } from "a13n-ui/themes";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 import { useAuth } from "../auth/context";
@@ -35,11 +37,22 @@ export function AccountMenu({
   onNavigate: () => void;
   compact?: boolean;
 }) {
-  const { t } = useTranslation(),
+  const { t, i18n } = useTranslation(),
     auth = useAuth(),
     navigate = useNavigate();
   const { workspace } = useAccess();
-  const { theme, setTheme } = useAppearance();
+  const { theme, resolved, activeTheme, setTheme } = useAppearance();
+  const quickThemeValue =
+    theme === "system" || (theme === "default" && resolved.followingSystem)
+      ? "system"
+      : resolved.entry.ref === "core:light"
+        ? "light"
+        : resolved.entry.ref === "core:dark"
+          ? "dark"
+          : "";
+  const activeThemeLabel = activeTheme
+    ? themeText(activeTheme.label, i18n.resolvedLanguage ?? "en")
+    : undefined;
   const user = auth.data!.user.value;
   const email = displayEmail(user);
   const logout = useSignOut();
@@ -102,7 +115,7 @@ export function AccountMenu({
             <MenuRadioGroup
               aria-label={t("Color theme")}
               className={styles.themeOptions}
-              value={theme}
+              value={quickThemeValue}
               onValueChange={(value) => {
                 if (value === "light" || value === "dark" || value === "system")
                   setTheme(value);
@@ -123,6 +136,12 @@ export function AccountMenu({
                 </MenuPrimitive.RadioItem>
               ))}
             </MenuRadioGroup>
+            <MenuItem onClick={() => open("/settings/preferences")}>
+              <PaletteIcon aria-hidden="true" />
+              {activeThemeLabel
+                ? t("Theme: {{name}}", { name: activeThemeLabel })
+                : t("More themes")}
+            </MenuItem>
           </MenuGroup>
           <MenuSeparator />
           <MenuGroup>

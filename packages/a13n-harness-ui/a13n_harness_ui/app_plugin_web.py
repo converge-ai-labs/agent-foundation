@@ -676,12 +676,16 @@ class AppWebRuntime:
             "theme": "core",
         }
         extra_diagnostics: list[AppPluginDiagnostic] = []
-        available_themes = BUILTIN_THEME_REFS | {
-            f"{app_id}:{theme.id}"
-            for app_id, app in self.apps.items()
-            if app.installation.options.enabled
-            for theme in app.themes
-        }
+        available_themes = (
+            BUILTIN_THEME_REFS
+            | {"system"}
+            | {
+                f"{app_id}:{theme.id}"
+                for app_id, app in self.apps.items()
+                if app.installation.options.enabled
+                for theme in app.themes
+            }
+        )
         configured_theme = live_config.surfaces.theme
         if configured_theme in available_themes and configured_theme is not None:
             surfaces["theme"] = configured_theme

@@ -10,6 +10,7 @@ import {
 import { useAppPlugins } from "../app-plugins/registry";
 import { appText, settingsKey } from "../app-plugins/types";
 
+import { useOptionalAppearance } from "./appearance";
 import { pageName } from "./page-name";
 
 const PRODUCT = "a13n";
@@ -44,6 +45,8 @@ export function usePageTitle(workspaceName?: string) {
   const { pathname } = useLocation();
   const { t, i18n } = useTranslation();
   const { apps } = useAppPlugins();
+  const appearance = useOptionalAppearance();
+  const productTitle = appearance?.activeTheme?.title ?? PRODUCT;
   const appRoute = pathname.match(/\/apps\/([^/]+)\/([^/]+)/);
   const settingsSegment = pathname.split("/").at(-1);
   const appPage = appRoute
@@ -65,6 +68,6 @@ export function usePageTitle(workspaceName?: string) {
     const name = pageName(pathname);
     document.title =
       appTitle ??
-      (section ? t(section) : name ? t(name) : (workspaceName ?? PRODUCT));
-  }, [pathname, workspaceName, appTitle, t, language]);
+      (section ? t(section) : name ? t(name) : (workspaceName ?? productTitle));
+  }, [pathname, workspaceName, appTitle, productTitle, t, language]);
 }

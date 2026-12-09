@@ -179,7 +179,30 @@ export {
 export { ApiError, ProtocolError } from "../service-client";
 export { useAuth } from "../auth/context";
 export { useAccess, useWorkspace } from "../layout/workspace";
-export { useAppearance } from "../layout/appearance";
+import {
+  useAppearance as useConsoleAppearance,
+  type LegacyThemeMode,
+} from "../layout/appearance";
+
+/** Bridge v1 compatible appearance hook; omits host-internal plugin theme mutators. */
+export function useAppearance(): {
+  theme: LegacyThemeMode;
+  setTheme: (theme: LegacyThemeMode) => void;
+  dark: boolean;
+  activeThemeRef: string | null;
+} {
+  const appearance = useConsoleAppearance();
+  return {
+    theme: appearance.resolved.followingSystem
+      ? "system"
+      : appearance.dark
+        ? "dark"
+        : "light",
+    setTheme: (mode) => appearance.setTheme(mode),
+    dark: appearance.dark,
+    activeThemeRef: appearance.activeTheme?.ref ?? null,
+  };
+}
 export { useApp } from "./context";
 export type {
   AppContribution,

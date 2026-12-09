@@ -10,10 +10,13 @@ from a13n_service import app as assembly
 from a13n_service.app_definitions import AppDefinition, InstalledApp, OrganizationSweep
 from a13n_service.app_plugin_runtime import app_sweeps
 from a13n_service.app_plugins import (
+    BUILTIN_THEME_REFS,
+    ORG_THEME_SETTING_KEY,
     AppActivation,
     AppCatalog,
     AppPolicy,
     Frontend,
+    ThemeAsset,
 )
 from a13n_service.distribution import OSS, Distribution
 from a13n_service.infra.audit import AuditEventRow
@@ -673,3 +676,175 @@ def test_cli_discovers_once_before_app_settings_validation(tmp_path, monkeypatch
     result = CliRunner().invoke(cli.main, ["--config", str(config), "run", "--role", "control"])
     assert result.exit_code == 0, result.output
     assert discoveries == [True] and len(served) == 1
+
+
+def test_theme_asset_and_theme_only_frontend_validation():
+    theme = ThemeAsset(
+        id="mocha",
+        label={"en": "Mocha", "zh-CN": "摩卡"},
+        stylesheet="mocha.css",
+        appearance="dark",
+        preview=("#1e1e2e", "#cba6f7"),
+        title="Acme Console",
+        logo="logo.svg",
+        favicon="favicon.png",
+    )
+    theme_only = Frontend(package="acme_skin", directory="assets", themes=(theme,))
+    assert theme_only.entry is None
+    assert theme_only.themes == (theme,)
+
+    default_entry = Frontend(package="acme_app", directory="assets")
+    assert default_entry.entry == "index.js"
+
+    with pytest.raises(ValueError, match="generic styles"):
+        Frontend(package="acme_skin", directory="assets", styles=("extra.css",), themes=(theme,))
+    with pytest.raises(ValueError, match="Duplicate theme ID"):
+        Frontend(package="acme_skin", directory="assets", themes=(theme, theme))
+    with pytest.raises(ValueError, match=r"\.css"):
+        ThemeAsset(id="bad", label="Bad", stylesheet="theme.js")
+    with pytest.raises(ValueError, match="package-relative"):
+        ThemeAsset(id="escape", label="Escape", stylesheet="../outside.css")
+    with pytest.raises(ValueError, match="Invalid theme ID"):
+        ThemeAsset(id="Bad_ID", label="Bad", stylesheet="bad.css")
+    assert "core:dracula" in BUILTIN_THEME_REFS and "core:light" in BUILTIN_THEME_REFS
+    # AppPolicy stays strictly scoped so rolling-upgrade readers never fail on extra keys.
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        AppPolicy.model_validate({"enabled": [], "theme": "core:dracula"})
+
+
+async def test_theme_only_app_and_organization_default_theme(serve, monkeypatch, tmp_path):
+    skin_pkg = tmp_path / "skin_assets"
+    skin_pkg.mkdir()
+    (skin_pkg / "__init__.py").write_text("")
+    (skin_pkg / "themes").mkdir()
+    (skin_pkg / "themes" / "mocha.css").write_text(':root[data-skin="test.skin:mocha"] { --background: #1e1e2e; }\n')
+    (skin_pkg / "themes" / "logo.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>")
+    (skin_pkg / "themes" / "favicon.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    skin_app_id = "test.skin"
+    apps = (
+        InstalledApp(
+            AppDefinition(
+                app_id=skin_app_id,
+                name="Skin Pack",
+                frontend=Frontend(
+                    package="skin_assets",
+                    directory="themes",
+                    themes=(
+                        ThemeAsset(
+                            id="mocha",
+                            label={"en": "Mocha", "zh-CN": "摩卡"},
+                            description="Warm dark skin",
+                            stylesheet="mocha.css",
+                            appearance="dark",
+                            preview=("#1e1e2e", "#cba6f7"),
+                            title="Mocha Console",
+                            logo="logo.svg",
+                            favicon="favicon.png",
+                        ),
+                    ),
+                ),
+            ),
+            "test-skin",
+            "1.0",
+        ),
+    )
+
+    monkeypatch.setattr(assembly, "discover_apps", lambda: apps)
+
+    async with serve() as service:
+        path = f"{service.organization}/app-plugins"
+        initial = await service.client.get(path)
+        assert initial.status_code == 200, initial.text
+        assert initial.json()["default_theme"] is None
+        assert initial.json()["items"][0]["frontend"] is None
+
+        # Precondition required on PATCH; non-admin forbidden.
+        assert (await service.client.patch(path, json={"default_theme": "core:dracula"})).status_code == 428
+        async with AsyncExitStack() as stack:
+            viewer = await join(service, stack, "viewer@example.com", "viewer")
+            forbidden = await viewer.patch(
+                path, json={"default_theme": "core:dracula"}, headers=if_match(initial.json())
+            )
+            assert forbidden.status_code == 403
+
+        # Setting built-in Dracula works even while no App plugin is enabled.
+        dracula = await service.client.patch(
+            path, json={"default_theme": "core:dracula"}, headers=if_match(initial.json())
+        )
+        assert dracula.status_code == 200, dracula.text
+        assert dracula.json()["default_theme"] == "core:dracula"
+        assert dracula.json()["version"] == initial.json()["version"] + 1
+
+        # No-op PATCH leaves version and audit unchanged.
+        noop = await service.client.patch(
+            path, json={"default_theme": "core:dracula"}, headers=if_match(dracula.json())
+        )
+        assert noop.status_code == 200
+        assert noop.json()["version"] == dracula.json()["version"]
+
+        # Stale ETag rejected.
+        stale = await service.client.patch(path, json={"default_theme": "system"}, headers=if_match(initial.json()))
+        assert stale.status_code == 412
+
+        # Disabled plugin theme is rejected until the plugin is enabled.
+        disabled_ref = await service.client.patch(
+            path, json={"default_theme": f"{skin_app_id}:mocha"}, headers=if_match(dracula.json())
+        )
+        assert disabled_ref.status_code == 400
+
+        # Enable the pure-skin plugin: entry is None and themes + assets are exposed.
+        enabled = await service.client.put(
+            f"{path}/{skin_app_id}", json={"enabled": True}, headers=if_match(dracula.json())
+        )
+        assert enabled.status_code == 200, enabled.text
+        frontend = enabled.json()["items"][0]["frontend"]
+        assert frontend["entry"] is None
+        assert frontend["styles"] == []
+        assert len(frontend["themes"]) == 1
+        theme_view = frontend["themes"][0]
+        assert theme_view["id"] == "mocha"
+        assert theme_view["title"] == "Mocha Console"
+        assert (await service.client.get(theme_view["stylesheet_url"])).status_code == 200
+        assert (await service.client.get(theme_view["logo_url"])).status_code == 200
+        assert (await service.client.get(theme_view["favicon_url"])).status_code == 200
+
+        # Select the plugin theme as org default.
+        selected = await service.client.patch(
+            path, json={"default_theme": f"{skin_app_id}:mocha"}, headers=if_match(enabled.json())
+        )
+        assert selected.status_code == 200, selected.text
+        assert selected.json()["default_theme"] == f"{skin_app_id}:mocha"
+
+        # Disabling the plugin atomically clears the org default theme.
+        disabled = await service.client.put(
+            f"{path}/{skin_app_id}", json={"enabled": False}, headers=if_match(selected.json())
+        )
+        assert disabled.status_code == 200, disabled.text
+        assert disabled.json()["default_theme"] is None
+
+        # Stale stored ref (e.g. uninstalled plugin) resolves to None on GET without mutating DB.
+        async with transaction(service.runtime.storage) as session:
+            org = await session.get_one(OrganizationRow, service.tenant.organization_id)
+            org.settings = {**org.settings, ORG_THEME_SETTING_KEY: "removed.skin:ghost"}
+        after_stale = await service.client.get(path)
+        assert after_stale.status_code == 200
+        assert after_stale.json()["default_theme"] is None
+        async with short_session(service.runtime.storage) as session:
+            org = await session.get_one(OrganizationRow, service.tenant.organization_id)
+            assert org.settings[ORG_THEME_SETTING_KEY] == "removed.skin:ghost"
+            events = list(
+                await session.scalars(select(AuditEventRow).where(AuditEventRow.action == "app_plugin.theme.update"))
+            )
+        assert [event.outcome for event in events] == ["denied", "ok", "ok"]
+
+        # Clearing with "core" removes the setting key cleanly.
+        cleared = await service.client.patch(path, json={"default_theme": "core"}, headers=if_match(after_stale.json()))
+        assert cleared.status_code == 200
+        assert cleared.json()["default_theme"] is None
+        async with short_session(service.runtime.storage) as session:
+            org = await session.get_one(OrganizationRow, service.tenant.organization_id)
+            assert ORG_THEME_SETTING_KEY not in org.settings
