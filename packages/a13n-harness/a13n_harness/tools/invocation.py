@@ -42,7 +42,7 @@ from a13n_harness._json import (
 from a13n_harness._mcp_types import is_mcp_toolset
 from a13n_harness._retained_scope import RetainedScope
 from a13n_harness._review_context import ReviewEvidence, append_review_evidence, record_approval_denials
-from a13n_harness._tool_execution import ToolHandoffMode, declared_tool_handoff, resolve_tool_handoff
+from a13n_harness._tool_execution import declared_tool_handoff, resolve_tool_handoff
 from a13n_harness.context import AgentContext
 from a13n_harness.environment._session_notifications import envd_session_notifications
 from a13n_harness.errors import DefinitionError
@@ -558,7 +558,7 @@ class ToolExecutionBoundaryToolset(WrapperToolset[AgentContext]):
                     reject_non_json=False,
                 )
 
-            return await self._execute_owned(unmanaged, ctx, tool, resolve_tool_handoff(tool_def, tool_args))
+            return await self._execute_owned(unmanaged, ctx, tool, tool_args)
         managed = normalize_harness_tool_metadata(raw_metadata)
         try:
             typed_arguments = _validate_managed_arguments(tool_args)
@@ -571,7 +571,7 @@ class ToolExecutionBoundaryToolset(WrapperToolset[AgentContext]):
             lambda: self._call_managed(name, typed_arguments, ctx, tool, managed, invocation_id),
             ctx,
             tool,
-            resolve_tool_handoff(tool_def, typed_arguments),
+            typed_arguments,
         )
 
     async def _call_managed(
@@ -611,10 +611,11 @@ class ToolExecutionBoundaryToolset(WrapperToolset[AgentContext]):
         operation: Callable[[], Awaitable[Any]],
         ctx: RunContext[AgentContext],
         tool: ToolsetTool[AgentContext],
-        mode: ToolHandoffMode,
+        tool_args: dict[str, Any],
     ) -> Any:
         runtime = ctx.deps.tool_execution
         state = ctx.deps._tool_executions
+        mode = declared_tool_handoff(tool.tool_def)
         if mode in {"control", "process"}:
             state.unblock_handoff(ctx.tool_call_id or tool.tool_def.name)
         # A tool's native sequential declaration orders its model-response batch.
@@ -636,6 +637,7 @@ class ToolExecutionBoundaryToolset(WrapperToolset[AgentContext]):
                 return await state.wait_or_inspect(run_inline, mode)
             return await run_inline()
         assert ctx.tool_call_id is not None
+        mode = resolve_tool_handoff(tool.tool_def, tool_args)
         resources = AsyncExitStack()
         resources.push_async_callback(state.retain())
         try:
