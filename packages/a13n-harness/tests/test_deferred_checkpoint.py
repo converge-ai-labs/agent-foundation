@@ -234,6 +234,10 @@ async def test_recovery_omits_results_already_incorporated_in_history():
     )
     remaining = accepted.remaining(partial.message_history)
     assert remaining is not None and not remaining.results.calls
+    remaining.requests.approvals.clear()
+    remaining.results.approvals["call_change"] = True
+    assert len(accepted.requests.approvals) == 1
+    assert accepted.results.approvals == {"call_change": False}
     result = await executable(Capture(), []).run(previous_state=partial, deferred_resume=accepted)
     assert result.state is not None
     assert accepted.remaining(result.state.message_history) is None

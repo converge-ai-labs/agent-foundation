@@ -263,6 +263,74 @@ async def test_text_view_output_budget_continues_without_skipping_lines(
     assert len(pages) >= 2
 
 
+async def test_text_view_pages_after_redaction_expands_content_at_eof(tmp_path: Path, file_tools) -> None:
+    raw_line = "Bearer a " * 5 + "\n"
+    safe_line = "Bearer [REDACTED] " * 5 + "\n"
+    (tmp_path / "notes.txt").write_text(raw_line * 200 + "tail", encoding="utf-8", newline="\n")
+    toolset, ctx = file_tools
+
+    first = await toolset.view(ctx, "/notes.txt", line_limit=300)
+    assert isinstance(first, dict) and first["ok"] is True
+    assert 0 < first["lines_read"] < 200
+    assert first["content"] == safe_line * first["lines_read"]
+    assert first["truncated_lines"] == []
+    assert first["has_more"] is True
+    assert first["next_line_offset"] == first["lines_read"]
+    assert first["disclosure"]["content_complete"] is False
+
+    last = await toolset.view(ctx, "/notes.txt", line_offset=first["next_line_offset"], line_limit=300)
+    assert isinstance(last, dict) and last["ok"] is True
+    assert last["content"] == safe_line * (200 - first["lines_read"]) + "tail"
+    assert last["lines_read"] + first["lines_read"] == 201
+    assert last["has_more"] is False
+    assert "next_line_offset" not in last
+
+
+async def test_text_view_does_not_resume_inside_a_cross_line_redaction(tmp_path: Path, file_tools) -> None:
+    prefix = ("x" * 400 + "\n") * 27
+    suffix = " " + "y" * 1500 + "\ntail"
+    (tmp_path / "notes.txt").write_text(prefix + "Bearer\nexample" + suffix, encoding="utf-8", newline="\n")
+    toolset, ctx = file_tools
+
+    first = await toolset.view(ctx, "/notes.txt")
+    assert isinstance(first, dict) and first["ok"] is True
+    assert first["content"] == prefix
+    assert first["next_line_offset"] == 27
+    assert first["lines_read"] == 27
+
+    last = await toolset.view(ctx, "/notes.txt", line_offset=first["next_line_offset"])
+    assert isinstance(last, dict) and last["ok"] is True
+    assert last["content"] == "Bearer\n[REDACTED]" + suffix
+    assert last["lines_read"] == 3
+    assert last["has_more"] is False
+
+
+async def test_oversized_cross_line_redaction_spills_without_exposing_a_resume_gap(tmp_path: Path, file_tools) -> None:
+    (tmp_path / "notes.txt").write_text("x" * 12000 + " Bearer\nexample\ntail", encoding="utf-8", newline="\n")
+    toolset, ctx = file_tools
+    spilled = []
+
+    async def spill(data: bytes, *, suffix: str) -> str:
+        assert suffix == ".json"
+        spilled.append(json.loads(data))
+        return "/tmp/disclosed.json"
+
+    ctx.deps._spill_tool_result = spill
+    first = await toolset.view(ctx, "/notes.txt", max_line_length=13000)
+    assert isinstance(first, dict) and first["ok"] is True
+    assert first["disclosure"]["output_file_path"] == "/tmp/disclosed.json"
+    assert spilled[0]["content"] == "x" * 12000 + " Bearer\n[REDACTED]\ntail"
+    assert first["lines_read"] == first["next_line_offset"] == 2
+    assert len(first["content"].splitlines()) == 2
+    assert first["truncated_lines"] == [1, 2]
+    assert first["disclosure"]["truncated"] is True
+    assert "example" not in first["content"]
+
+    last = await toolset.view(ctx, "/notes.txt", line_offset=first["next_line_offset"])
+    assert isinstance(last, dict) and last["ok"] is True
+    assert last["content"] == "tail"
+
+
 async def test_large_environment_result_is_bounded_without_retry_shaped_failure(tmp_path: Path, file_tools) -> None:
     (tmp_path / "large.txt").write_text("\\" * (256 * 1024))
     toolset, ctx = file_tools

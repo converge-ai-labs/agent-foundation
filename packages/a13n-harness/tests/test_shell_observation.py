@@ -1,11 +1,18 @@
 """Portable output retains original byte offsets across encoding and bounded pages."""
 
 import pytest
+from a13n_harness._json import redact_bearer
 from a13n_harness.environment.commands import ProcessIdentity, ProcessStatus, ProcessStreamRead
+from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.retention import EnvironmentOutputCapture, EnvironmentOutputSegment
 from a13n_harness.toolsets.output import tool_output_size
 from a13n_harness.toolsets.shell_control import ShellControl, ShellTarget
-from a13n_harness.toolsets.shell_observation import ShellObservation, ShellStream
+from a13n_harness.toolsets.shell_observation import (
+    ShellObservation,
+    ShellStream,
+    _process_observation,
+    redact_wait_result,
+)
 
 
 def _stream(data, start=0, **evidence):
@@ -71,6 +78,74 @@ def test_observation_roundtrip_and_independent_nonconsuming_pages(data):
     assert "".join(pages["stdout"]) == data.decode("utf-8", errors="replace")
     assert "".join(pages["stderr"]) == "stderr" * 20000
     assert offsets == {"stdout": len(data), "stderr": 120000}
+
+
+def test_model_pages_keep_matched_credentials_whole_without_changing_raw_observations():
+    prefix = "中".encode() * 700 + b"\n"
+    credential = b"Bearer " + b"a" * 20000
+    stdout = prefix + credential + b"\n" + b"out\n" * 3000
+    stderr = b"err\n" * 3000
+    observed = _observation(_stream(stdout), stderr)
+    raw = _legacy_page(observed)
+    assert raw["stdout"]["text"] == stdout[: raw["stdout"]["next_offset"]].decode()
+    assert len(prefix) < raw["stdout"]["next_offset"] < len(prefix) + len(credential)
+    legacy_safe = redact_wait_result(raw)
+    assert legacy_safe["stdout"]["next_offset"] == len(prefix)
+    assert legacy_safe["stdout"]["text"] == prefix.decode()
+
+    offsets = {"stdout": 0, "stderr": 0}
+    rendered = {"stdout": [], "stderr": []}
+    for _ in range(20):
+        page = observed.read(
+            "exec-test",
+            ShellControl(operation="wait", stdout_offset=offsets["stdout"], stderr_offset=offsets["stderr"]),
+        )
+        assert tool_output_size(page) <= 12_000
+        for name, data in (("stdout", stdout), ("stderr", stderr)):
+            received = page[name]
+            start, end = received["start_offset"], received["next_offset"]
+            assert start == offsets[name]
+            assert end > start or end == len(data)
+            if name == "stdout":
+                assert not len(prefix) < end < len(prefix) + len(credential)
+            assert received["text"] == redact_bearer(data[start:end].decode())
+            rendered[name].append(received["text"])
+            offsets[name] = end
+        if offsets == {"stdout": len(stdout), "stderr": len(stderr)}:
+            break
+    assert "".join(rendered["stdout"]) == redact_bearer(stdout.decode())
+    assert "".join(rendered["stderr"]) == stderr.decode()
+    assert observed.stdout.data == stdout
+
+
+def _legacy_page(observed):
+    return _process_observation(
+        "exec-test",
+        observed.status,
+        observed.stdin_open,
+        observed.stdout.read(0),
+        observed.stderr.read(0),
+        stdout_offset=0,
+        stderr_offset=0,
+        redact_output=False,
+    )
+
+
+def test_legacy_wait_page_can_be_bounded_at_exact_source_byte_offsets():
+    raw = ("Bearer a\n" * 1000).encode()
+    old_page = _legacy_page(_observation(_stream(raw)))
+    safe = redact_wait_result(old_page)
+    offset = safe["stdout"]["next_offset"]
+    assert 0 < offset < len(raw)
+    assert safe["stdout"]["text"] == redact_bearer(raw[:offset].decode())
+    assert safe["stdout"]["content_complete"] is False
+    assert tool_output_size(safe) <= 12_000
+
+
+def test_legacy_wait_page_fails_closed_when_a_shorter_source_offset_cannot_be_proven():
+    old_page = _legacy_page(_observation(_stream(b"\xff" + b"Bearer a\n" * 1000)))
+    with pytest.raises(EnvironmentError, match="cannot be safely bounded"):
+        redact_wait_result(old_page)
 
 
 def test_observation_preserves_provider_gaps_and_unknown_counts():

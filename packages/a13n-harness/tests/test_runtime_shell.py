@@ -225,13 +225,14 @@ async def test_inline_foreground_only_target_does_not_handoff(tmp_path, selectio
 
 
 async def test_inline_quick_shell_returns_final_result(tmp_path):
+    (tmp_path / "output.txt").write_bytes(b"finished\nBearer fixture-value\n")
     runtime = ToolExecutionRuntime()
     results = []
     try:
         first = await executable(
-            [("shell_exec", {"command": "printf finished"})], results, mode="inline", wait_seconds=5
+            [("shell_exec", {"command": "cat output.txt"})], results, mode="inline", wait_seconds=5
         ).run("quick", environment=source(tmp_path), bindings=bindings(runtime))
-        assert results[0]["stdout"]["text"] == "finished", results
+        assert results[0]["stdout"]["text"] == "finished\nBearer [REDACTED]\n", results
         assert "process_id" not in results[0]
         records = await runtime.summarize(first.thread_id)
         assert len(records) == 1 and not records[0].foreground_released
