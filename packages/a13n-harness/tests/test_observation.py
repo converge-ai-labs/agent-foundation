@@ -5,6 +5,7 @@ from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from decimal import Decimal
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from a13n_harness import (
@@ -26,7 +27,7 @@ from a13n_harness import (
     SubagentDefinition,
 )
 from a13n_harness.capabilities import SubagentCapability
-from a13n_harness.observation import redact_json
+from a13n_harness.observation import _LogicalRunObservation, _ObservationRuntime, redact_json
 from a13n_harness.plugins import (
     PluginRunExchange,
     PluginRunNext,
@@ -44,7 +45,7 @@ from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor, SpanExporter, SpanExportResult
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from opentelemetry.trace import StatusCode
+from opentelemetry.trace import Span, StatusCode
 from pydantic_ai import RunContext
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.capabilities import AbstractCapability, Instrumentation
@@ -936,6 +937,26 @@ async def test_harness_owned_span_export_failure_does_not_replace_the_run_outcom
     assert result.output == "ok"
 
 
+def test_logical_run_finishes_span_when_setting_terminal_attributes_fails() -> None:
+    runtime = _ObservationRuntime(None)
+    runtime._run_duration = Mock()
+    runtime._run_model_attempts = Mock()
+    runtime._run_active = Mock()
+    span = Mock(spec=Span)
+    span.set_attribute.side_effect = RuntimeError("cannot set attribute")
+    operation = _LogicalRunObservation(runtime=runtime, span=span, span_context=None)
+    operation._active_recorded = True
+
+    operation.finish(outcome="completed")
+    operation.finish(outcome="completed")
+
+    span.set_attribute.assert_called_once_with("a13n.run.outcome", "completed")
+    span.end.assert_called_once_with()
+    runtime._run_duration.record.assert_called_once()
+    runtime._run_model_attempts.record.assert_called_once_with(0, {"a13n.run.outcome": "completed"})
+    runtime._run_active.add.assert_called_once_with(-1)
+
+
 async def test_external_task_cancellation_is_recorded_after_cleanup() -> None:
     started = asyncio.Event()
 
@@ -1079,6 +1100,39 @@ async def test_enrichment_is_task_local_and_child_metadata_wins_at_the_bound() -
         if span.name.startswith("child"):
             assert span.attributes["langfuse.observation.metadata.child"] == str(index)
             assert len([key for key in span.attributes if key.startswith("langfuse.observation.metadata.")]) == 16
+
+
+def test_trace_reuses_validated_parent_values_and_detaches_labels(monkeypatch: pytest.MonkeyPatch) -> None:
+    from a13n_harness import _trace
+
+    provider, exporter, _, _ = _providers()
+    tracer = HarnessInstrumentation(tracer_provider=provider).get_tracer("test-host")
+    validate = _trace.is_observation_scalar
+    validated = []
+
+    def record_validation(value: object, max_string_bytes: int) -> bool:
+        validated.append(value)
+        return validate(value, max_string_bytes)
+
+    monkeypatch.setattr(_trace, "is_observation_scalar", record_validation)
+    labels = ["original"]
+    with tracer.start_as_current_span(
+        "parent",
+        attributes={
+            "a13n.observation.labels": labels,
+            "a13n.observation.metadata.valid": "é" * 512,
+            "a13n.observation.metadata.rejected": "é" * 513,
+        },
+    ):
+        labels[0] = "mutated"
+        with tracer.start_as_current_span("child", attributes={"a13n.observation.metadata.local": True}):
+            pass
+
+    child, _ = exporter.get_finished_spans()
+    assert validated == ["é" * 512, "é" * 513, True]
+    assert child.attributes["langfuse.trace.tags"] == ("original",)
+    assert child.attributes["langfuse.observation.metadata.valid"] == "é" * 512
+    assert "langfuse.observation.metadata.rejected" not in child.attributes
 
 
 async def test_sampled_out_and_metrics_only_do_not_construct_run_enrichment(monkeypatch) -> None:

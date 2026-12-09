@@ -4,11 +4,10 @@ from __future__ import annotations
 
 from asyncio import CancelledError
 from collections.abc import Generator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from enum import StrEnum
-from math import isfinite
 from os import environ
 from re import fullmatch
 from time import monotonic
@@ -24,6 +23,7 @@ from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, Ins
 from pydantic_ai.models.instrumented import InstrumentationSettings
 
 from a13n_harness._json import redact_json
+from a13n_harness._observation_validation import is_observation_scalar, is_utf8_text
 from a13n_harness._tool_observation import (
     _current_tool,
     _ToolObservation,
@@ -163,22 +163,13 @@ class HarnessObservationContext:
                 and not key.startswith(("a13n.", "langfuse."))
                 and not any(ord(char) < 32 or ord(char) == 127 for char in key)
             )
-            try:
-                valid_key = valid_key and bool(key.encode("utf-8"))
-            except UnicodeEncodeError:
-                valid_key = False
-            if not valid_key:
+            if not valid_key or not is_utf8_text(key):
                 raise DefinitionError(
                     "Harness root attributes contain an invalid or reserved key.",
                     code="observation_context_invalid",
                     details={"field": "root_attributes"},
                 )
-            valid = isinstance(value, str) and "\x00" not in value
-            try:
-                valid = valid and len(value.encode("utf-8")) <= _MAX_ROOT_ATTRIBUTE_VALUE_BYTES
-            except UnicodeEncodeError:
-                valid = False
-            if not valid:
+            if not is_utf8_text(value, _MAX_ROOT_ATTRIBUTE_VALUE_BYTES):
                 raise DefinitionError(
                     "Harness root attributes require strings of at most 256 UTF-8 bytes.",
                     code="observation_context_invalid",
@@ -188,7 +179,7 @@ class HarnessObservationContext:
 
 
 def _validate_observation_text(field_name: str, value: str | None, max_bytes: int, *, required: bool = False) -> None:
-    if value is None and not required:
+    if (value is None and not required) or (isinstance(value, str) and value and is_utf8_text(value, max_bytes)):
         return
     if not isinstance(value, str) or not value or "\x00" in value:
         raise DefinitionError(
@@ -196,30 +187,15 @@ def _validate_observation_text(field_name: str, value: str | None, max_bytes: in
             code="observation_context_invalid",
             details={"field": field_name},
         )
-    try:
-        encoded = value.encode("utf-8")
-    except UnicodeEncodeError:
-        encoded = b""
-    if not encoded or len(encoded) > max_bytes:
-        raise DefinitionError(
-            f"Harness observation {field_name} exceeds its supported size.",
-            code="observation_context_invalid",
-            details={"field": field_name},
-        )
+    raise DefinitionError(
+        f"Harness observation {field_name} exceeds its supported size.",
+        code="observation_context_invalid",
+        details={"field": field_name},
+    )
 
 
 def _validate_observation_metadata_value(value: object) -> None:
-    valid = (
-        isinstance(value, bool)
-        or (isinstance(value, int) and -(2**63) <= value < 2**63)
-        or (isinstance(value, float) and isfinite(value))
-    )
-    if isinstance(value, str):
-        try:
-            valid = "\x00" not in value and len(value.encode("utf-8")) <= _MAX_OBSERVATION_METADATA_STRING_BYTES
-        except UnicodeEncodeError:
-            valid = False
-    if not valid:
+    if not is_observation_scalar(value, _MAX_OBSERVATION_METADATA_STRING_BYTES):
         raise DefinitionError(
             "Harness observation metadata contains an unsupported value.",
             code="observation_context_invalid",
@@ -294,32 +270,26 @@ class HarnessInstrumentation:
         """A best-effort span around an existing execution boundary; no new lifecycle."""
         span = INVALID_SPAN
         token = None
-        try:
+        with suppress(Exception):
             tracer = _EnrichedTracer((self.tracer_provider or NoOpTracerProvider()).get_tracer(scope))
             span, context = tracer.start_span_with_context(name, record_exception=False, set_status_on_exception=False)
             token = otel_context.attach(context)
-        except Exception:
-            pass
         try:
             yield span
         except BaseException as exc:
-            try:
+            with suppress(Exception):
                 if isinstance(exc, CancelledError):
                     record_span_metadata(span, {"phase.status": "cancelled"})
                 else:
                     record_span_metadata(span, {"phase.status": "failed"})
                     span.set_attribute("error.type", type(exc).__name__)
                     span.set_status(StatusCode.ERROR)
-            except Exception:
-                pass
             raise
         finally:
             if token is not None:
                 otel_context.detach(token)
-            try:
+            with suppress(Exception):
                 span.end()
-            except Exception:
-                pass
 
     @classmethod
     def from_environment(
@@ -465,11 +435,9 @@ class _ModelAttemptObservationCapability(AbstractCapability[Any]):
         correlation = _attempt_correlation.get()
         span = trace.get_current_span()
         if correlation is not None and span.is_recording():
-            try:
+            with suppress(Exception):
                 span.set_attribute("a13n.model_attempt.index", correlation.index)
                 span.set_attributes(_agent_instance_attributes(ctx.deps.instance))
-            except Exception:
-                pass
         return await handler()
 
 
@@ -478,13 +446,7 @@ def _agent_instance_attributes(instance: AgentInstanceContext) -> dict[str, str]
     attributes: dict[str, str] = {}
 
     def add(key: str, value: str | None) -> None:
-        if value is None or "\x00" in value:
-            return
-        try:
-            encoded = value.encode("utf-8")
-        except UnicodeEncodeError:
-            return
-        if len(encoded) <= _MAX_IDENTITY_ATTRIBUTE_BYTES:
+        if value is not None and is_utf8_text(value, _MAX_IDENTITY_ATTRIBUTE_BYTES):
             attributes[key] = value
 
     add("a13n.agent.identity.issuer", instance.identity.issuer)
@@ -511,7 +473,7 @@ def _set_current_model_span_attributes(attributes: Mapping[str, str | float]) ->
         or span_context.span_id != correlation.span_id
     ):
         return
-    try:
+    with suppress(Exception):
         span.set_attributes(attributes)
         span.set_attributes(
             {
@@ -520,8 +482,6 @@ def _set_current_model_span_attributes(attributes: Mapping[str, str | float]) ->
                 if key.startswith("a13n.usage.")
             }
         )
-    except Exception:
-        pass
 
 
 @dataclass(frozen=True, slots=True)
@@ -612,26 +572,22 @@ class _ObservationRuntime:
         span = None
         span_context = None
         if self._tracer is not None:
-            try:
+            with suppress(Exception):
                 # Preserve the existing neutral attributes as Host sampler inputs.
                 # Only the additional aliases/propagation wait for is_recording().
                 span, span_context = self._tracer.start_span_with_context(
                     "harness.run",
                     attributes=self._run_attributes(thread_id, run_id, instance, observation_context),
                 )
-            except Exception:
-                pass
         observation = _LogicalRunObservation(
             runtime=self,
             span=span,
             span_context=span_context,
         )
         if self._run_active is not None:
-            try:
+            with suppress(Exception):
                 self._run_active.add(1)
                 observation._active_recorded = True
-            except Exception:
-                pass
         return observation
 
     @staticmethod
@@ -734,31 +690,24 @@ class _LogicalRunObservation:
         duration = max(0.0, monotonic() - self._started_at)
         attributes = {"a13n.run.outcome": outcome}
         if self._span is not None:
-            try:
+            with suppress(Exception):
                 self._span.set_attribute("a13n.run.outcome", outcome)
                 self._span.set_attribute("langfuse.observation.metadata.run_outcome", outcome)
                 if failure_code is not None:
                     self._span.set_attribute("a13n.run.failure.code", failure_code)
                 if error:
                     self._span.set_status(Status(StatusCode.ERROR))
+            with suppress(Exception):
                 self._span.end()
-            except Exception:
-                pass
         if self._runtime._run_duration is not None:
-            try:
+            with suppress(Exception):
                 self._runtime._run_duration.record(duration, attributes)
-            except Exception:
-                pass
         if self._runtime._run_model_attempts is not None:
-            try:
+            with suppress(Exception):
                 self._runtime._run_model_attempts.record(self._model_attempts, attributes)
-            except Exception:
-                pass
         if self._runtime._run_active is not None and self._active_recorded:
-            try:
+            with suppress(Exception):
                 self._runtime._run_active.add(-1)
-            except Exception:
-                pass
 
     @contextmanager
     def operation(
@@ -778,12 +727,10 @@ class _LogicalRunObservation:
         configuration = self._runtime.configuration
         span_context = None
         if self._runtime._tracer is not None and configuration is not None:
-            try:
+            with suppress(Exception):
                 span, span_context = self._runtime._tracer.start_span_with_context(
                     "harness.operation", attributes=attributes
                 )
-            except Exception:
-                pass
         activation = None
         if span_context is not None:
             activation = otel_context.attach(span_context)
@@ -796,11 +743,9 @@ class _LogicalRunObservation:
                 observed_span, {"operation.status": "cancelled" if isinstance(exc, CancelledError) else "failed"}
             )
             if not isinstance(exc, CancelledError):
-                try:
+                with suppress(Exception):
                     observed_span.set_attribute("error.type", type(exc).__name__)
                     observed_span.set_status(StatusCode.ERROR)
-                except Exception:
-                    pass
             raise
         else:
             record_span_metadata(observed_span, {"operation.status": "completed"})
@@ -808,18 +753,14 @@ class _LogicalRunObservation:
             if activation is not None:
                 otel_context.detach(activation)
             if span is not None:
-                try:
+                with suppress(Exception):
                     span.end()
-                except Exception:
-                    pass
             if self._runtime._operation_duration is not None:
-                try:
+                with suppress(Exception):
                     self._runtime._operation_duration.record(
                         max(0.0, monotonic() - started_at),
                         {"a13n.operation.kind": kind},
                     )
-                except Exception:
-                    pass
 
 
 def _auxiliary_agent_capabilities() -> tuple[AbstractCapability[Any], ...]:
@@ -889,12 +830,10 @@ def observe_skill_access(name: str, *, source_id: str, tool_id: str) -> None:
     span = trace.get_current_span()
     if span.get_span_context().trace_id != observation._span.get_span_context().trace_id:
         return
-    try:
+    with suppress(Exception):
         span.set_attributes(
             {"a13n.skill.name": name[:256], "a13n.skill.source_id": source_id[:256], "a13n.skill.tool_id": tool_id}
         )
-    except Exception:
-        pass
 
 
 def _compile_observation(configuration: HarnessInstrumentation | None) -> _ObservationRuntime:
