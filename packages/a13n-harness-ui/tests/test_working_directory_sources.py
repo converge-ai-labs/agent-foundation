@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from a13n_harness_ui.app import open_harness_ui_app
@@ -157,7 +158,7 @@ async def test_coordinator_directory_expansion_flows_to_manual_and_automatic_run
             assert "new-root" in {item.name for item in skills.items}
             links = await app.thread_links(thread.thread_id)
             assert links.worktree_mode_available
-            assert [(link.path, link.implicit) for link in links.worktrees] == [(str(roots[5]), True)]
+            assert [(Path(link.path), link.implicit) for link in links.worktrees] == [(roots[5], True)]
 
         manual = await app.submit_thread(thread_id=lead.thread_id, prompt="Manual send after directory change")
         assignment = await controller(app).send_thread_message(

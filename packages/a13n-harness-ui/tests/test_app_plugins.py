@@ -1431,7 +1431,8 @@ def test_theme_only_plugin_inventory_assets_and_live_default_surface(tmp_path: P
         'id = "latte"\n'
         'label = "Latte"\n'
         'appearance = "light"\n'
-        'stylesheet = "latte.css"\n'
+        'stylesheet = "latte.css"\n',
+        encoding="utf-8",
     )
     static = tmp_path / "static"
     static.mkdir()
