@@ -4433,5 +4433,22 @@
   "Used when your system is in dark mode.": "Used when your system is in dark mode.",
   "Server default": "Server default",
   "Server default ({{name}})": "Server default ({{name}})",
-  "Custom theme is bypassed via URL (?theme=core).": "Custom theme is bypassed via URL (?theme=core)."
+  "Custom theme is bypassed via URL (?theme=core).": "Custom theme is bypassed via URL (?theme=core).",
+  "Activity unavailable": "Activity unavailable",
+  "Waiting for input": "Waiting for input",
+  "Idle": "Idle",
+  "Desktop pet": "Desktop pet",
+  "Desktop pet · {{status}}": "Desktop pet · {{status}}",
+  "Desktop pet notification": "Desktop pet notification",
+  "Open waiting chat": "Open waiting chat",
+  "Waiting chats: {{count}}": "Waiting chats: {{count}}",
+  "Reset desktop pet position": "Reset desktop pet position",
+  "Open Inbox": "Open Inbox",
+  "Open Inbox ({{count}})": "Open Inbox ({{count}})",
+  "Notification settings": "Notification settings",
+  "Keep current notifications": "Keep current notifications",
+  "Current presentation": "Current presentation",
+  "Default (desktop pet)": "Default (desktop pet)",
+  "Foreground presentation": "Foreground presentation",
+  "{{ref}} (unavailable)": "{{ref}} (unavailable)"
 }

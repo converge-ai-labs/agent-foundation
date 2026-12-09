@@ -94,6 +94,8 @@ it("applies remote snapshots and deletion without write-back", () => {
   const remote = {
     ...defaultAppearance(),
     theme: "core:dark" as const,
+    companion: "fixture:cat" as const,
+    companionPosition: { x: 40, y: 33 },
     sizes: { ...defaultAppearance().sizes, terminal: 20 },
   };
   window.dispatchEvent(
@@ -164,4 +166,29 @@ it("paints built-in Dracula synchronously and updates meta[theme-color]", () => 
   store.syncThemeColor();
   expect(themeColor.content).toBe("#21222c");
   themeColor.remove();
+});
+
+it("persists companion choice and position and resets both", () => {
+  const store = new AppearanceStore(window);
+  store.setCompanion("default");
+  store.setCompanionPosition({ x: 124, y: 62 });
+  expect(new AppearanceStore(window).getSnapshot().appearance).toMatchObject({
+    companion: "default",
+    companionPosition: { x: 124, y: 62 },
+  });
+  store.reset();
+  expect(new AppearanceStore(window).getSnapshot().appearance).toMatchObject({
+    companion: "current",
+    companionPosition: null,
+  });
+});
+
+it("handles a stubbed matchMedia returning undefined without throwing", () => {
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn(() => undefined),
+  );
+  const store = new AppearanceStore(window);
+  expect(store.getSnapshot().dark).toBe(false);
+  vi.unstubAllGlobals();
 });

@@ -28,6 +28,12 @@ import type {
   Json,
 } from "./contract";
 import { HostViewContext, useApp, useWorkbenchTab } from "./context";
+import {
+  NotificationSettings,
+  NotificationsProvider,
+} from "../shell/notifications";
+import { AppearanceProvider } from "../appearance/react";
+import { AppearanceStore } from "../appearance/store";
 import { useAppNotifications } from "./notification-presenter";
 import { useHostNotifications } from "./host-events";
 import { focusedPhase, useHostActivity } from "./host-activity";
@@ -84,12 +90,14 @@ function harness({
   modules,
   initial = "/",
   urgent = "core",
+  presenter = "fixture",
   styles,
 }: {
   entries?: InventoryEntry[];
   modules: Record<string, AppContribution | Promise<AppContribution>>;
   initial?: string;
   urgent?: string;
+  presenter?: string;
   styles?: (url: string, signal: AbortSignal) => Promise<void>;
 }) {
   const queries = new QueryClient({
@@ -100,7 +108,7 @@ function harness({
     apps: entries,
     surfaces: {
       home: "fixture",
-      notification_presenter: "fixture",
+      notification_presenter: presenter,
       notification_urgent: urgent,
     },
     diagnostics: [],
@@ -706,7 +714,7 @@ it.each([
   });
   function Receive() {
     const ready = useAppRegistry().apps.length > 0;
-    const { present, presentation } = useAppNotifications();
+    const { present, presentation, setCompanionAnchor } = useAppNotifications();
     useHostNotifications(listener);
     useHostNotifications(another);
     const [shown, setShown] = useState(true);
@@ -735,6 +743,7 @@ it.each([
           Publish
         </button>
         <button onClick={() => setShown(false)}>Hide App surface</button>
+        <div ref={setCompanionAnchor} />
         {shown && presentation}
       </>
     );
@@ -757,7 +766,9 @@ it.each([
   });
   expect(listener.mock.calls[0]?.[0].notice).not.toHaveProperty("open");
   if (mode === "expiry") {
-    await screen.findByRole("button", { name: "From App" });
+    const control = await screen.findByRole("button", { name: "From App" });
+    fireEvent.mouseEnter(control);
+    act(() => control.focus());
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "From App" })).toBeNull(),
     );
@@ -1067,4 +1078,249 @@ it("uses one selectors request for controlled Model and native Agent pickers", a
         new URL(input.url).pathname === "/api/selectors",
     ),
   ).toHaveLength(1);
+});
+
+it("keeps legacy overlays mounted while switching exclusive managed companions", async () => {
+  const { wrap } = harness({
+    modules: {
+      fixture: {
+        overlays: [
+          { id: "legacy", component: () => <span>Legacy overlay</span> },
+          {
+            id: "one",
+            component: () => <span>Companion one</span>,
+            managedCompanion: true,
+          },
+          {
+            id: "two",
+            component: () => <span>Companion two</span>,
+            managedCompanion: true,
+            label: { en: "Cat" },
+          },
+        ],
+      },
+    },
+  });
+  const store = new AppearanceStore(window);
+  render(
+    wrap(
+      <AppearanceProvider store={store}>
+        <AppOverlays />
+      </AppearanceProvider>,
+    ),
+  );
+  const old = await screen.findByText("Legacy overlay");
+  for (const [value, text] of [
+    ["current", null],
+    ["fixture:one", "Companion one"],
+    ["fixture:two", "Companion two"],
+    ["missing:two", null],
+    ["default", null],
+  ] as const) {
+    act(() => store.setCompanion(value));
+    expect(screen.getByText("Legacy overlay")).toBe(old);
+    expect(
+      screen.queryAllByText(/^Companion /).map((node) => node.textContent),
+    ).toEqual(text ? [text] : []);
+    expect(store.getSnapshot().appearance.companion).toBe(value);
+  }
+  store.reset();
+});
+
+it.each(["switch", "hide", "open", "dismiss", "resume"] as const)(
+  "leases a single notice to the desktop pet: %s",
+  async (mode) => {
+    const { wrap } = harness({ presenter: "core", modules: { fixture: {} } });
+    const fallback =
+      vi.fn<(remaining: number, notice: AppNotification) => void>();
+    const open = vi.fn();
+    const observed = vi.fn();
+    function Receive() {
+      const { present, presentation, setCompanionAnchor } =
+        useAppNotifications();
+      const ready = !!useAppRegistry().inventory;
+      const [shown, setShown] = useState(true);
+      useHostNotifications(observed);
+      function send(id: string, status = "result") {
+        present(
+          {
+            id,
+            kind: "inbox",
+            status,
+            title: id,
+            message: "Details",
+            timeout: 8000,
+            open,
+          },
+          fallback,
+        );
+      }
+      return (
+        <>
+          <button
+            disabled={!ready}
+            onClick={() => {
+              send("urgent", "needs_human");
+              send("first");
+              send("second");
+            }}
+          >
+            Send burst
+          </button>
+          <button onClick={() => setShown(false)}>Remove desktop pet</button>
+          {shown && <div ref={setCompanionAnchor} />} {presentation}
+        </>
+      );
+    }
+    render(wrap(<Receive />));
+    const publish = screen.getByRole("button", {
+      name: "Send burst",
+    }) as HTMLButtonElement;
+    await waitFor(() => expect(publish.disabled).toBe(false));
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(publish);
+      const region = () =>
+        screen.queryByRole("region", { name: "Desktop pet notification" });
+      const bubble = screen.getByRole("region", {
+        name: "Desktop pet notification",
+      });
+      expect(bubble.textContent).toContain("first");
+      expect(fallback.mock.calls.map((call) => call[1].id)).toEqual([
+        "urgent",
+        "second",
+      ]);
+      const openAction = screen.getByRole("button", { name: "Open" });
+      const dismiss = screen.getByRole("button", { name: "Dismiss" });
+      const advance = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+      advance(2000);
+      if (mode === "open" || mode === "resume") fireEvent.mouseEnter(bubble);
+      if (mode === "switch" || mode === "resume") act(() => openAction.focus());
+      if (mode === "resume") {
+        // Moving focus inside and leaving hover still leaves a keyboard user reading.
+        act(() => dismiss.focus());
+        fireEvent.mouseLeave(bubble);
+        advance(10000);
+        expect(region()).toBe(bubble);
+        act(() => dismiss.blur());
+        advance(5999);
+        expect(region()).toBe(bubble);
+        advance(1);
+      } else if (mode === "open" || mode === "dismiss") {
+        if (mode === "open") advance(10000);
+        expect(region()).toBe(bubble);
+        fireEvent.click(mode === "open" ? openAction : dismiss);
+      } else {
+        if (mode === "switch") {
+          advance(10000);
+          expect(region()).toBe(bubble);
+          fireEvent.click(
+            screen.getByRole("button", { name: "Remove desktop pet" }),
+          );
+        } else {
+          vi.spyOn(document, "visibilityState", "get").mockReturnValue(
+            "hidden",
+          );
+          fireEvent(document, new Event("visibilitychange"));
+        }
+        expect(fallback).toHaveBeenCalledTimes(3);
+        const [remaining, notice] = fallback.mock.calls[2]!;
+        expect(remaining).toBe(6000);
+        act(() => {
+          notice.open();
+          notice.dismiss();
+        });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(
+      screen.queryByRole("region", { name: "Desktop pet notification" }),
+    ).toBeNull();
+    expect(open).toHaveBeenCalledTimes(
+      mode === "dismiss" || mode === "resume" ? 0 : 1,
+    );
+    expect(
+      observed.mock.calls.map(([event]) => [event.type, event.notice.id]),
+    ).toEqual([
+      ["arrived", "urgent"],
+      ["arrived", "first"],
+      ["arrived", "second"],
+      [
+        mode === "dismiss" || mode === "resume" ? "dismissed" : "opened",
+        "first",
+      ],
+    ]);
+  },
+);
+
+it("selects localized companion overlays in Notifications and keeps a missing preference visible", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const store = new AppearanceStore(window);
+  store.setCompanion("gone:pet");
+  const { wrap } = harness({
+    initial: "/settings/notifications",
+    modules: {
+      fixture: {
+        overlays: [
+          {
+            id: "cat",
+            component: () => <span>Mounted pet</span>,
+            managedCompanion: true,
+            label: { en: "Mitten" },
+          },
+        ],
+      },
+    },
+  });
+  render(
+    wrap(
+      <AppearanceProvider store={store}>
+        <NotificationsProvider>
+          <NotificationSettings />
+          <AppOverlays />
+        </NotificationsProvider>
+      </AppearanceProvider>,
+    ),
+  );
+  const picker = screen.getByRole("combobox", {
+    name: "Foreground presentation",
+  });
+  expect(picker.textContent).toContain("gone:pet (unavailable)");
+  expect(screen.queryByText("Mounted pet")).toBeNull();
+  const reset = () =>
+    screen.queryByRole("button", {
+      name: "Reset desktop pet position",
+    }) as HTMLButtonElement | null;
+  expect(reset()).toBeNull();
+  const user = userEvent.setup();
+  await user.click(picker);
+  await user.click(
+    screen.getByRole("option", { name: "Default (desktop pet)" }),
+  );
+  expect(reset()?.disabled).toBe(true);
+  act(() => store.setCompanionPosition({ x: 45, y: 75 }));
+  expect(reset()?.disabled).toBe(false);
+  await user.click(reset()!);
+  expect(store.getSnapshot().appearance.companionPosition).toBeNull();
+  expect(reset()?.disabled).toBe(true);
+  await user.click(picker);
+  await user.click(await screen.findByRole("option", { name: "Mitten" }));
+  expect(await screen.findByText("Mounted pet")).toBeTruthy();
+  expect(store.getSnapshot().appearance.companion).toBe("fixture:cat");
+  expect(reset()).toBeNull();
+  await user.click(picker);
+  await user.click(
+    screen.getByRole("option", { name: "Current presentation" }),
+  );
+  expect(screen.queryByText("Mounted pet")).toBeNull();
+  expect(store.getSnapshot().appearance.companion).toBe("current");
+  expect(reset()).toBeNull();
 });

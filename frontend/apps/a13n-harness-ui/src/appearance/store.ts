@@ -13,6 +13,8 @@ import {
   parseAppearance,
   validSize,
   type Appearance,
+  type CompanionPosition,
+  type CompanionSelection,
   type SizeRegion,
   type Theme,
 } from "./model";
@@ -91,7 +93,7 @@ export class AppearanceStore {
   };
 
   private systemDark() {
-    return !!this.host.matchMedia?.("(prefers-color-scheme: dark)").matches;
+    return !!this.host.matchMedia?.("(prefers-color-scheme: dark)")?.matches;
   }
 
   private computeResolved(appearance: Appearance): ResolvedTheme {
@@ -277,6 +279,14 @@ export class AppearanceStore {
   setLoadedStylesheet = (href: string | null) => {
     this.loadedStylesheetHref = href;
     this.recompute();
+  };
+
+  setCompanion = (companion: CompanionSelection) => {
+    this.update({ ...this.snapshot.appearance, companion });
+  };
+
+  setCompanionPosition = (companionPosition: CompanionPosition | null) => {
+    this.update({ ...this.snapshot.appearance, companionPosition });
   };
 
   setTheme = (theme: ThemeSelection | Theme) => {

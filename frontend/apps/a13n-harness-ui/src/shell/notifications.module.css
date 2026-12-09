@@ -68,3 +68,13 @@
     height: var(--visible-height, 100dvh);
   }
 }
+
+.presentationControl {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 4px;
+}
+.presentationControl > button {
+  flex-shrink: 0;
+}

@@ -86,3 +86,26 @@ it("defaults all six regions independently and validates each field", () => {
     defaults,
   );
 });
+
+it("keeps valid companion selections independently of the installed Apps and position", () => {
+  const parse = (companion?: unknown, companionPosition?: unknown) =>
+    parseAppearance(
+      JSON.stringify({ version: 1, companion, companionPosition }),
+    );
+  for (const invalid of [
+    undefined,
+    "",
+    "unknown",
+    "pet:",
+    "app:a:b",
+    "A:pet",
+    `app:${"a".repeat(65)}`,
+  ])
+    expect(parse(invalid).companion).toBe("current");
+  for (const valid of ["current", "default", "missing-app:pet_1"])
+    expect(parse(valid, { x: 26, y: 95 })).toMatchObject({
+      companion: valid,
+      companionPosition: { x: 26, y: 95 },
+    });
+  expect(parse("default", { x: "9", y: 0 }).companionPosition).toBeNull();
+});
