@@ -1,5 +1,5 @@
 [a13n-harness]
-a13n-envd-client = ">=0.8.5,<0.9.0"
+a13n-envd-client = ">=0.9.0,<0.10.0"
 a13n-logging = ">=0.2.0,<0.3.0"
 
 [a13n-harness-ui]
