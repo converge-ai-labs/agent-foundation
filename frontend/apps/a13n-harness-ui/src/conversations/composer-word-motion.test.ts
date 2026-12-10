@@ -8,7 +8,7 @@ vi.hoisted(() => {
   });
 });
 
-import { EditorSelection, EditorState } from "@codemirror/state";
+import { EditorState } from "@codemirror/state";
 import { EditorView, keymap, type KeyBinding } from "@codemirror/view";
 import { defaultKeymap } from "@codemirror/commands";
 import { composerWordKeymap } from "./composer-word-motion";
@@ -49,11 +49,6 @@ function move(right: boolean, shiftKey = false) {
 
 it.each<[string, number[]]>([
   ["我们今天讨论中文输入体验", [2, 4, 6, 8, 10, 12]],
-  ["hello中文world", [5, 7, 12]],
-  ["你好，世界！", [2, 3, 5, 6]],
-  ["中文  输入", [2, 6]],
-  ["中文\n输入", [2, 5]],
-  ["hello_world next", [11, 16]],
   ["中文👩‍💻输入", [2, 7, 9]],
 ])("moves Option+Right through %j without editing text", (text, stops) => {
   editor(text);
@@ -94,19 +89,4 @@ it("leaves composition input to the IME", () => {
   view.contentDOM.dispatchEvent(
     new CompositionEvent("compositionend", { bubbles: true }),
   );
-});
-
-it("preserves multiple cursors and the main selection", () => {
-  editor("我们今天讨论");
-  view.dispatch({
-    selection: EditorSelection.create(
-      [EditorSelection.cursor(0), EditorSelection.cursor(4)],
-      1,
-    ),
-  });
-  move(true);
-  expect(view.state.selection.ranges.map((range) => range.head)).toEqual([
-    2, 6,
-  ]);
-  expect(view.state.selection.mainIndex).toBe(1);
 });

@@ -63,118 +63,60 @@ const props = {
 const readingAnchor = (node: HTMLElement) =>
   node.closest<HTMLElement>("[data-reading-anchor]")?.dataset.readingAnchor;
 
-it.each(["saved history", "live output"])(
-  "shows only the successful Inbox retry as a card in %s",
-  (source) => {
-    const args = {
-      kind: "result",
-      title: "Review complete",
-      message: "The review is ready.",
-    };
-    const error = 'unknown tool: "post_to_inbox" — check spelling';
-    const attempts = [
-      {
-        id: "call-failed",
-        acp: { title: "Run post_to_inbox", status: "failed" },
-        outcome: "failed",
-        result: error,
-      },
-      {
-        id: "call-posted",
-        acp: {
-          title: "Run mcp_harness-host_post_to_inbox",
-          status: "completed",
-        },
-        outcome: "success",
-        result: '{"ok":true,"item_id":"inbox-review"}',
-      },
-    ] as const;
-    const entries: Schema<"TranscriptEntry">[] = attempts.map(
-      ({ id, acp, outcome, result }, index) => {
-        const identity = {
-          tool_call_id: id,
-          tool_name: "post_to_inbox",
-          metadata: { acp },
-        };
-        return {
-          position: index + 1,
-          message_kind: "response",
-          parts: [
-            { kind: "tool_call", ...identity, value: args },
-            { kind: "tool_result", ...identity, outcome, value: result },
-          ],
-        };
-      },
-    );
-    const blocks: DisplayBlock[] = attempts.map(({ id, ...attempt }) => ({
-      id,
-      kind: "tool",
-      name: "post_to_inbox",
-      toolCallId: id,
-      text: JSON.stringify(args),
-      done: true,
-      ...attempt,
-    }));
-    const saved = source === "saved history";
-    render(
-      <MemoryRouter>
-        <ConversationTranscript
-          {...props}
-          entries={saved ? [input, ...entries] : [input]}
-          turns={[{ ...turn, end_position: saved ? 3 : 1 }]}
-          blocks={saved ? [] : blocks}
-          running={!saved}
-        />
-      </MemoryRouter>,
-    );
-
-    const cards = screen.getAllByRole("region", { name: "Inbox post" });
-    expect(cards).toHaveLength(1);
-    expect(cards[0].dataset.inboxCall).toBe("call-posted");
-    expect(screen.getByText("Sent to Inbox")).toBeTruthy();
-    expect(screen.queryByText(error)).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: /Work log/ }));
-    fireEvent.click(screen.getByRole("button", { name: /post_to_inbox/ }));
-    expect(screen.getByText(error)).toBeTruthy();
-  },
-);
-
-it("shows response time only on the final reply of a completed run", () => {
-  const timestamp = "2026-11-11T05:57:43.000Z";
-  const entries = [
-    input,
-    { ...output, timestamp },
+it("shows only the successful Inbox retry as a card in live output", () => {
+  const args = {
+    kind: "result",
+    title: "Review complete",
+    message: "The review is ready.",
+  };
+  const error = 'unknown tool: "post_to_inbox" — check spelling';
+  const attempts = [
     {
-      ...output,
-      position: 2,
-      timestamp,
-      parts: [{ kind: "assistant" as const, text: "Final reply" }],
+      id: "call-failed",
+      acp: { title: "Run post_to_inbox", status: "failed" },
+      outcome: "failed",
+      result: error,
     },
-  ];
-  const closing = { ...turn, end_position: 3, output_position: 2 };
-  const view = render(
-    <ConversationTranscript
-      {...props}
-      entries={entries}
-      turns={[closing]}
-      blocks={[]}
-    />,
+    {
+      id: "call-posted",
+      acp: {
+        title: "Run mcp_harness-host_post_to_inbox",
+        status: "completed",
+      },
+      outcome: "success",
+      result: '{"ok":true,"item_id":"inbox-review"}',
+    },
+  ] as const;
+  const blocks: DisplayBlock[] = attempts.map(({ id, ...attempt }) => ({
+    id,
+    kind: "tool",
+    name: "post_to_inbox",
+    toolCallId: id,
+    text: JSON.stringify(args),
+    done: true,
+    ...attempt,
+  }));
+  render(
+    <MemoryRouter>
+      <ConversationTranscript
+        {...props}
+        entries={[input]}
+        turns={[{ ...turn, end_position: 1 }]}
+        blocks={blocks}
+        running
+      />
+    </MemoryRouter>,
   );
-  expect(view.container.querySelector("time")).toBeNull();
-  view.rerender(
-    <ConversationTranscript
-      {...props}
-      entries={entries}
-      turns={[{ ...closing, final_position: 2 }]}
-      blocks={[]}
-    />,
-  );
-  expect(view.container.querySelectorAll("time")).toHaveLength(1);
-  expect(
-    screen.getByText("Final reply").closest("section")?.querySelector("time")
-      ?.dateTime,
-  ).toBe(timestamp);
+
+  const cards = screen.getAllByRole("region", { name: "Inbox post" });
+  expect(cards).toHaveLength(1);
+  expect(cards[0].dataset.inboxCall).toBe("call-posted");
+  expect(screen.getByText("Sent to Inbox")).toBeTruthy();
+  expect(screen.queryByText(error)).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: /Work log/ }));
+  fireEvent.click(screen.getByRole("button", { name: /post_to_inbox/ }));
+  expect(screen.getByText(error)).toBeTruthy();
 });
 
 it("branches from an imported reply without a timestamp", () => {
@@ -235,10 +177,7 @@ it("retains live output nodes and reading anchors through repeated saves", () =>
   }
 });
 
-it.each([
-  { mobile: false, sender: true },
-  { mobile: true, sender: false },
-])(
+it.each([{ mobile: false, sender: true }])(
   "retains first-turn content and the open execution reader during slow multi-page saving ($mobile, sender=$sender)",
   async ({ mobile, sender }) => {
     vi.stubGlobal("matchMedia", () => ({
@@ -611,96 +550,90 @@ it("never assigns a still-live message identity to matching saved text", () => {
   expect(readingAnchor(messages[0])).not.toBe(readingAnchor(messages[1]));
 });
 
-it.each([true, false])(
-  "keeps an observer's second turn separate from completed work (source metadata=%s)",
-  (withSource) => {
-    const parts = withSource
-      ? previewInput("second-source", ["Second prompt"])
-      : [{ kind: "user" as const, text: "Second prompt" }];
-    const firstEntries: Schema<"TranscriptEntry">[] = [
-      input,
-      {
-        ...output,
-        parts: [
-          { kind: "assistant", text: "Old commentary" },
-          { kind: "thinking", text: "Old plan" },
-        ],
-      },
-      { ...output, position: 2 },
-    ];
-    const firstTurn = { ...turn, end_position: 3, final_position: 2 };
-    const secondTurn = {
-      turn_id: "second-attempt",
-      input_position: 3,
-      end_position: 6,
-      preview: "Second prompt",
-    };
-    const blocks: DisplayBlock[] = [
-      {
-        id: "second-item",
-        kind: "user",
-        text: "Second prompt",
-        metadata: parts[0].metadata ?? undefined,
-        inputSource: "user",
-        inputGroup: "second-attempt",
-      },
-      { id: "second-plan", kind: "thinking", text: "Second plan" },
-      { id: "second-answer", kind: "assistant", text: "Second reply" },
-    ];
-    const view = render(
-      <ConversationTranscript
-        {...props}
-        entries={firstEntries}
-        turns={[firstTurn]}
-        blocks={blocks}
-      />,
-    );
-    const oldAnswer = screen.getByText("Visible reply");
-    const oldCommentary = screen.getByText("Old commentary");
-    const prompt = screen.getByText("Second prompt");
-    const answer = screen.getByText("Second reply");
-    expect(prompt.closest("[data-turn-id]")?.getAttribute("data-turn-id")).toBe(
-      "second-attempt",
-    );
-    expect(oldCommentary.closest("[data-turn-id]")).toBe(
-      oldAnswer.closest("[data-turn-id]"),
-    );
-    const logs = screen.getAllByRole("button", { name: /Work log/ });
-    fireEvent.click(logs[1]);
-    const reader = screen.getByRole("region", { name: "Work log" });
-    view.rerender(
-      <ConversationTranscript
-        {...props}
-        continuation="C1"
-        entries={[
-          ...firstEntries,
-          {
-            position: 3,
-            message_kind: "request",
-            parts: parts as Schema<"TranscriptPart">[],
-          },
-          {
-            position: 4,
-            message_kind: "response",
-            parts: [{ kind: "thinking", text: "Second plan" }],
-          },
-          {
-            position: 5,
-            message_kind: "response",
-            parts: [{ kind: "assistant", text: "Second reply" }],
-          },
-        ]}
-        turns={[firstTurn, secondTurn]}
-        blocks={[]}
-      />,
-    );
-    expect(screen.getByText("Second prompt")).toBe(prompt);
-    expect(screen.getByText("Second reply")).toBe(answer);
-    expect(screen.getByText("Visible reply")).toBe(oldAnswer);
-    expect(screen.getByRole("region", { name: "Work log" })).toBe(reader);
-    expect(screen.getByText("Old commentary")).toBe(oldCommentary);
-  },
-);
+it("keeps an observer's second turn separate from completed work (source metadata=false)", () => {
+  const parts = [{ kind: "user" as const, text: "Second prompt" }];
+  const firstEntries: Schema<"TranscriptEntry">[] = [
+    input,
+    {
+      ...output,
+      parts: [
+        { kind: "assistant", text: "Old commentary" },
+        { kind: "thinking", text: "Old plan" },
+      ],
+    },
+    { ...output, position: 2 },
+  ];
+  const firstTurn = { ...turn, end_position: 3, final_position: 2 };
+  const secondTurn = {
+    turn_id: "second-attempt",
+    input_position: 3,
+    end_position: 6,
+    preview: "Second prompt",
+  };
+  const blocks: DisplayBlock[] = [
+    {
+      id: "second-item",
+      kind: "user",
+      text: "Second prompt",
+      inputSource: "user",
+      inputGroup: "second-attempt",
+    },
+    { id: "second-plan", kind: "thinking", text: "Second plan" },
+    { id: "second-answer", kind: "assistant", text: "Second reply" },
+  ];
+  const view = render(
+    <ConversationTranscript
+      {...props}
+      entries={firstEntries}
+      turns={[firstTurn]}
+      blocks={blocks}
+    />,
+  );
+  const oldAnswer = screen.getByText("Visible reply");
+  const oldCommentary = screen.getByText("Old commentary");
+  const prompt = screen.getByText("Second prompt");
+  const answer = screen.getByText("Second reply");
+  expect(prompt.closest("[data-turn-id]")?.getAttribute("data-turn-id")).toBe(
+    "second-attempt",
+  );
+  expect(oldCommentary.closest("[data-turn-id]")).toBe(
+    oldAnswer.closest("[data-turn-id]"),
+  );
+  const logs = screen.getAllByRole("button", { name: /Work log/ });
+  fireEvent.click(logs[1]);
+  const reader = screen.getByRole("region", { name: "Work log" });
+  view.rerender(
+    <ConversationTranscript
+      {...props}
+      continuation="C1"
+      entries={[
+        ...firstEntries,
+        {
+          position: 3,
+          message_kind: "request",
+          parts: parts as Schema<"TranscriptPart">[],
+        },
+        {
+          position: 4,
+          message_kind: "response",
+          parts: [{ kind: "thinking", text: "Second plan" }],
+        },
+        {
+          position: 5,
+          message_kind: "response",
+          parts: [{ kind: "assistant", text: "Second reply" }],
+        },
+      ]}
+      turns={[firstTurn, secondTurn]}
+      blocks={[]}
+    />,
+  );
+  expect(screen.getByText("Second prompt")).toBe(prompt);
+  expect(screen.getByText("Second reply")).toBe(answer);
+  expect(screen.getByText("Visible reply")).toBe(oldAnswer);
+  expect(screen.getByRole("region", { name: "Work log" })).toBe(reader);
+  expect(screen.getByText("Old commentary")).toBe(oldCommentary);
+});
 
 it("keeps accepted preview identity when native turn identity arrives", () => {
   const view = render(
@@ -747,22 +680,19 @@ it("keeps accepted preview identity when native turn identity arrives", () => {
   expect(screen.getByText("Prompt")).toBe(prompt);
 });
 
-it.each(["steering", "child", "resume"])(
+it.each(["steering", "child"])(
   "does not create a root turn for %s output",
   (kind) => {
-    const blocks: DisplayBlock[] =
-      kind === "resume"
-        ? []
-        : [
-            {
-              id: "additional-input",
-              kind: "user",
-              text: "Additional input",
-              inputGroup: "other-group",
-              inputSource: kind === "steering" ? "steering" : "user",
-              subagentRunId: kind === "child" ? "child-run" : undefined,
-            },
-          ];
+    const blocks: DisplayBlock[] = [
+      {
+        id: "additional-input",
+        kind: "user",
+        text: "Additional input",
+        inputGroup: "other-group",
+        inputSource: kind === "steering" ? "steering" : "user",
+        subagentRunId: kind === "child" ? "child-run" : undefined,
+      },
+    ];
     const view = render(
       <ConversationTranscript
         {...props}

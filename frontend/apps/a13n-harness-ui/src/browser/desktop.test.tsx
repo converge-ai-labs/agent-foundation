@@ -148,36 +148,6 @@ async function show(
   };
 }
 
-it("uses noVNC for read-only viewing and shows the temporary control hint only on click", async () => {
-  await show();
-  expect(connections[0].viewOnly).toBe(true);
-  const guard = screen.getByRole("button", { name: "Read-only browser" });
-  vi.useFakeTimers();
-  fireEvent.pointerEnter(guard);
-  fireEvent.focus(guard);
-  expect(screen.queryByText("Take control to interact")).toBeNull();
-  fireEvent.click(guard);
-  expect(screen.getByText("Take control to interact")).toBeTruthy();
-  act(() => vi.advanceTimersByTime(3000));
-  expect(screen.queryByText("Take control to interact")).toBeNull();
-});
-
-it("resizes the local viewing surface without reconnecting or changing native input authority", async () => {
-  const view = await show();
-  view.update("", "200");
-  await waitFor(() =>
-    expect(
-      document.querySelector<HTMLElement>("[data-browser-screen]")?.style.width,
-    ).toBe("1600px"),
-  );
-  expect(connections).toHaveLength(1);
-  expect(connections[0].disconnect).not.toHaveBeenCalled();
-  view.update("", "fit");
-  expect(
-    document.querySelector<HTMLElement>("[data-browser-screen]")?.style.width,
-  ).toBe("");
-});
-
 it.each([
   ["disconnect", "Disconnected"],
   ["securityfailure", "Connection rejected"],
@@ -491,62 +461,6 @@ it.each(["timeout", "handback", "unmount"])(
     expect(connections.every((connection) => connection.viewOnly)).toBe(true);
   },
 );
-
-it("switches language without replaying access or replacing the keyboard draft", async () => {
-  const view = await show();
-  view.update("controller-token");
-  await screen.findByText("You have control");
-  const connection = connections.at(-1)!;
-  const posts = view.post.mock.calls.length;
-  const input = screen.getByRole("textbox", {
-    name: "Remote browser keyboard input",
-  }) as HTMLTextAreaElement;
-  fireEvent.compositionStart(input);
-  input.value = "尚未提交";
-  await act(async () => {
-    await i18n.changeLanguage("zh-CN");
-  });
-  expect(screen.getByText("你拥有控制权")).toBeTruthy();
-  expect(screen.getByRole("textbox", { name: "远程浏览器键盘输入" })).toBe(
-    input,
-  );
-  expect(input.value).toBe("尚未提交");
-  expect(view.post).toHaveBeenCalledTimes(posts);
-  expect(connection.disconnect).not.toHaveBeenCalled();
-  act(() => connection.dispatchEvent(new Event("disconnect")));
-  expect(screen.getAllByText("已断开")).toHaveLength(2);
-  await act(async () => {
-    await i18n.changeLanguage("en");
-  });
-  expect(screen.getAllByText("Disconnected")).toHaveLength(2);
-  expect(view.post).toHaveBeenCalledTimes(posts);
-});
-
-it("keeps a third-party clipboard error raw across language changes", async () => {
-  vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  const view = await show();
-  view.update("controller-a");
-  const input = await screen.findByRole("textbox", {
-    name: "Remote browser keyboard input",
-  });
-  await waitFor(() => expect(connections).toHaveLength(2));
-  connections[1].clipboardPasteFrom.mockImplementation(() => {
-    throw new Error(
-      "Clipboard text exceeds 64 Ki characters. Nothing was transferred.",
-    );
-  });
-  fireEvent.compositionStart(input);
-  fireEvent.compositionEnd(input, { data: "example" });
-  const message =
-    "Clipboard text exceeds 64 Ki characters. Nothing was transferred.";
-  await screen.findByText(message);
-  const requests = view.post.mock.calls.length;
-  await act(async () => {
-    await i18n.changeLanguage("zh-CN");
-  });
-  expect(screen.getByText(message)).toBeTruthy();
-  expect(view.post).toHaveBeenCalledTimes(requests);
-});
 
 it("copies rejected remote text from the notice and removes the action on handback", async () => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);

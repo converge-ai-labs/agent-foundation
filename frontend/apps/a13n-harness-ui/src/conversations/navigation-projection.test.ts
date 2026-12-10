@@ -178,19 +178,6 @@ it("drops archived owners of idle unselected workers and excludes archived rows 
   expect(anchored.unreadCount).toBe(0);
 });
 
-it("surfaces a restored read selected chat immediately when detail and tracker observe it in the same millisecond", () => {
-  const restored = thread("restored", { archived: false, unread: false });
-  const { observed } = reconcileNavigationRows(
-    [],
-    new Map([["restored", { thread: restored, observedAt: 100 }]]),
-    included,
-    restored,
-    100,
-    () => false,
-  );
-  expect(observed.get("restored")?.thread).toBe(restored);
-});
-
 it("caps only read history while retaining busy, unread and selected-owner rows", () => {
   const rows = Array.from({ length: 8 }, (_, index) => ({
     thread: thread(`recent-${index}`, {

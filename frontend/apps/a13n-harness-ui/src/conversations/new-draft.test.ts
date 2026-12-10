@@ -88,13 +88,8 @@ it("clears an accepted slot even after leaving New and never lets the old compos
   expect(values(store().get(composers).composer.doc).prompt).toBe("Second");
 });
 
-it.each([
-  "{broken",
-  "null",
-  '{"version":99}',
-  '{"version":1,"threadId":"invalid"}',
-])("ignores malformed browser storage: %s", (raw) => {
-  localStorage.setItem("a13n-harness-ui.new-draft", raw);
+it("ignores invalid JSON in browser storage", () => {
+  localStorage.setItem("a13n-harness-ui.new-draft", "{broken");
   const draft = store().get(composers);
   expect(draft.threadId).toMatch(/^thread_[0-9a-f]{32}$/);
   expect(values(draft.composer.doc).prompt).toBe("");

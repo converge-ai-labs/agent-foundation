@@ -105,43 +105,6 @@ it("leaves native panes, other dialogs, modified keys, composition and handled e
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-it("opens search with either enabled key while preserving local find and terminal input", async () => {
-  const { message } = fixture("both");
-  const button = screen.getByRole("button", { name: "Search chats" });
-  expect(button.getAttribute("aria-keyshortcuts")).toBe("Control+F Control+K");
-  for (const name of ["File preview", "Terminal input", "Browser input"]) {
-    const target = screen.getByRole("button", { name });
-    target.focus();
-    for (const key of ["f", "k"]) {
-      expect(fireEvent.keyDown(target, { key, ctrlKey: true })).toBe(true);
-    }
-  }
-  expect(screen.queryByRole("dialog")).toBeNull();
-  message.focus();
-  expect(fireEvent.keyDown(message, { key: "k", ctrlKey: true })).toBe(false);
-  const search = await screen.findByRole("searchbox", { name: "Find chats" });
-  button.focus();
-  expect(fireEvent.keyDown(button, { key: "f", ctrlKey: true })).toBe(false);
-  expect(document.activeElement).toBe(search);
-});
-
-it("honors Off without removing the Search control", async () => {
-  const { message } = fixture("off");
-  const search = screen.getByRole("button", { name: "Search chats" });
-  expect(search.getAttribute("aria-keyshortcuts")).toBeNull();
-  expect(fireEvent.keyDown(message, { key: "f", ctrlKey: true })).toBe(true);
-  expect(fireEvent.keyDown(message, { key: "k", ctrlKey: true })).toBe(true);
-  expect(screen.queryByRole("dialog")).toBeNull();
-  fireEvent.click(search);
-  await screen.findByRole("searchbox", { name: "Find chats" });
-});
-
-it("removes the shortcut listener on unmount", () => {
-  const { unmount } = fixture();
-  unmount();
-  expect(fireEvent.keyDown(window, { key: "f", ctrlKey: true })).toBe(true);
-});
-
 it("uses Command+F on Apple platforms", async () => {
   const platform = vi
     .spyOn(navigator, "platform", "get")

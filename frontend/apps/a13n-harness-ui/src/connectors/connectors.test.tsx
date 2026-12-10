@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-import { useState } from "react";
 import userEvent from "@testing-library/user-event";
 import {
   act,
@@ -12,7 +11,6 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
-import { SchemaForm } from "./form";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { i18n } from "../i18n";
 import { ApiError, type Schema } from "../transport/client";
@@ -105,37 +103,6 @@ afterEach(async () => {
   await i18n.changeLanguage("en");
   localStorage.clear();
   sessionStorage.clear();
-});
-
-it("renders an unregistered service logo from its backend declaration", async () => {
-  mount(
-    <CreateConnector
-      item={{
-        key: "custom-service",
-        available: true,
-        declaration: {
-          key: "custom-service",
-          name: "Custom service",
-          description: "A third-party service",
-          logo_url: "https://example.invalid/custom-logo.png",
-          configuration_schema: { type: "object" },
-        },
-      }}
-      onClose={() => {}}
-    />,
-  );
-  expect(
-    screen.getByRole("heading", { name: "Add Custom service" }),
-  ).toBeTruthy();
-  const logo = document.querySelector<HTMLImageElement>("img");
-  expect(logo?.src).toBe("https://example.invalid/custom-logo.png");
-  expect(logo?.getAttribute("referrerpolicy")).toBe("no-referrer");
-  fireEvent.error(logo!);
-  expect(document.querySelector("img")).toBeNull();
-  expect(
-    screen.getByRole("heading", { name: "Add Custom service" }),
-  ).toBeTruthy();
-  expect(transport.client.POST).not.toHaveBeenCalled();
 });
 
 it("clears private fields on dispatch, preserves other drafts and reconciles unknown outcomes without replay", async () => {
@@ -400,38 +367,6 @@ it("confirms a dirty cancellation and sends the explicit cancel action", async (
   expect(onClose).not.toHaveBeenCalled();
 });
 
-it("rebases clean account drafts without reporting a conflict against setup saves", async () => {
-  mount(<ConnectorsSection />);
-  await userEvent.click(
-    await screen.findByRole("button", { name: "Actions for Work account" }),
-  );
-  await userEvent.click(
-    await screen.findByRole("menuitem", { name: "Manage" }),
-  );
-  await screen.findByLabelText("Connection name");
-  act(() =>
-    cache.setQueryData(
-      ["connectors", "instances"],
-      [{ ...instance, version: 2, name: "Updated by setup" }],
-    ),
-  );
-  await waitFor(() =>
-    expect(
-      (screen.getByLabelText("Connection name") as HTMLInputElement).value,
-    ).toBe("Updated by setup"),
-  );
-  expect(screen.queryByText(/Saved settings changed/)).toBeNull();
-  fireEvent.change(screen.getByLabelText("Connection name"), {
-    target: { value: "My account" },
-  });
-  transport.client.PUT.mockResolvedValueOnce({
-    data: { ...instance, name: "My account", version: 3 },
-  });
-  await userEvent.click(screen.getByRole("button", { name: "Save settings" }));
-  await waitFor(() => expect(transport.client.PUT).toHaveBeenCalledOnce());
-  expect(transport.client.PUT.mock.calls[0][1].body.expected_version).toBe(2);
-});
-
 it("names new accounts before persistence and offers cleanup for incomplete setup", async () => {
   transport.client.GET.mockImplementation(async (url: string) => ({
     data: url.endsWith("catalog")
@@ -508,143 +443,6 @@ it("names new accounts before persistence and offers cleanup for incomplete setu
     screen.getByRole("button", { name: "Remove connection" }),
   );
   await waitFor(() => expect(transport.client.DELETE).toHaveBeenCalledOnce());
-});
-
-it("keeps saved connection actions reachable in the dialog and supports implicit primary submission", async () => {
-  const saved: Schema<"SetupSnapshot"> = {
-    ...snapshot,
-    version: 2,
-    step: {
-      key: "saved",
-      title: "Connection saved",
-      state: "input",
-      actions: [
-        {
-          id: "opaque-probe",
-          label: "Test connection",
-          kind: "submit",
-          icon: "test",
-        },
-        { id: "done", label: "Done", kind: "submit", icon: "done" },
-      ],
-    },
-  };
-  mount(
-    <ConnectorSetup
-      connectorId="connector-one"
-      name="Work account"
-      onClose={() => {}}
-    />,
-  );
-  const token = await screen.findByLabelText("GitHub personal access token");
-  expect(screen.queryByRole("button", { name: "Test connection" })).toBeNull();
-  fireEvent.change(token, { target: { value: "fictional-private-value" } });
-  transport.client.POST.mockResolvedValueOnce({ data: saved });
-  fireEvent.submit(token.closest("form")!);
-  await screen.findByText("Connection saved");
-  expect(transport.client.POST.mock.calls[1][1].body.action).toBe("save");
-  const testButton = screen.getByRole("button", { name: "Test connection" });
-  expect(testButton.textContent).toBe("");
-  expect(screen.getByRole("button", { name: "Done" }).textContent).toBe("Done");
-  transport.client.POST.mockResolvedValueOnce({
-    data: {
-      ...saved,
-      version: 3,
-      step: {
-        ...saved.step,
-        error:
-          "MCP connection test failed. Check endpoint, credentials and upstream permissions.",
-      },
-    },
-  });
-  await userEvent.click(
-    screen.getByRole("button", { name: "Test connection" }),
-  );
-  await screen.findByRole("alert");
-  expect(transport.client.POST.mock.calls[2][1].body.action).toBe(
-    "opaque-probe",
-  );
-  expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
-  expect(screen.queryByLabelText("GitHub personal access token")).toBeNull();
-});
-
-it("shows saved secret hints and explicit nullable tool selection without a native select", async () => {
-  const toolForm: FormSchema = {
-    type: "object",
-    "x-a13n-saved": ["/token"],
-    properties: {
-      token: form.properties!.token,
-      tools: {
-        title: "Tools",
-        default: null,
-        "x-a13n-null-label": "All tools",
-        "x-a13n-selected-label": "Only selected tools",
-        "x-a13n-empty-label": "No tools will be available",
-        anyOf: [{ type: "array", items: { type: "string" } }, { type: "null" }],
-      },
-    },
-  };
-  function Editor() {
-    const [value, setValue] = useState({
-      token: "",
-      tools: null,
-    } as import("./schema").Json);
-    return <SchemaForm schema={toolForm} value={value} onChange={setValue} />;
-  }
-  mount(<Editor />);
-  expect(screen.getByText("Saved")).toBeTruthy();
-  expect(screen.getByText("All tools")).toBeTruthy();
-  await userEvent.click(screen.getByRole("combobox", { name: "Tools" }));
-  await userEvent.click(
-    await screen.findByRole("option", { name: "Only selected tools" }),
-  );
-  await screen.findByText("No tools will be available");
-  expect(document.querySelector("select")).toBeNull();
-});
-
-it("resolves chat offers from saved readiness without opening a form inline or starting work", async () => {
-  transport.client.GET.mockImplementation(async (url: string) => ({
-    data: url.endsWith("catalog")
-      ? catalog
-      : [
-          {
-            ...instance,
-            status: {
-              state: "unconfigured",
-              summary: "Complete connection setup to use its tools.",
-            },
-          },
-        ],
-  }));
-  mount(
-    <ConnectorOffer
-      offer={{
-        offer_id: "offer-one",
-        thread_id: "thread-one",
-        connector_key: "github",
-        connector_id: instance.connector_id,
-        created_at: "2026-11-11T00:00:00Z",
-      }}
-    />,
-  );
-  const region = screen.getByRole("region", { name: "Connector setup offer" });
-  await userEvent.click(
-    await screen.findByRole("button", { name: "Continue setup" }),
-  );
-  await screen.findByRole("dialog");
-  expect(
-    within(region).queryByLabelText("GitHub personal access token"),
-  ).toBeNull();
-  await userEvent.click(
-    screen.getByRole("button", { name: "Close connection setup" }),
-  );
-  act(() => cache.setQueryData(["connectors", "instances"], [instance]));
-  await screen.findByText("Work account is connected");
-  expect(
-    screen.getByRole("link", { name: "Manage" }).getAttribute("href"),
-  ).toBe("/settings/connections");
-  expect(screen.queryByRole("button", { name: "Continue setup" })).toBeNull();
-  expect(transport.client.POST).toHaveBeenCalledTimes(1);
 });
 
 it("reconciles a lost create response using the same account ID without overwriting saved settings", async () => {

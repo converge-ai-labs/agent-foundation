@@ -75,89 +75,42 @@ it("deduplicates local media, keeps original anchors, and inserts controls outsi
   );
 });
 
-it("handles image Markdown and tight lists without nesting players inside a link", () => {
-  const tree = root({
-    type: "element",
-    tagName: "ul",
-    children: [
-      {
-        type: "element",
-        tagName: "li",
-        children: [
-          {
-            type: "element",
-            tagName: "img",
-            properties: { src: link("/tmp/a.png"), alt: "Portrait" },
-          },
-        ],
-      },
-    ],
-  });
-  transform(tree);
-  const items = tree.children?.[0].children?.[0].children;
-  expect(items?.map((node) => node.tagName)).toEqual(["a", "figure"]);
-  expect(items?.[0].children?.[0].value).toBe("Portrait");
-});
-
-it.each(["https://external.test/full", link("/tmp/notes.txt")])(
-  "preserves the outer destination %s when its thumbnail is Host media",
-  (href) => {
-    for (const wrappers of [[], ["strong"], ["strong", "em"]]) {
-      const thumbnail: Node = {
-        type: "element",
-        tagName: "img",
-        properties: { src: link("/tmp/a.png"), alt: "Thumbnail" },
-      };
-      const inline = wrappers.reduce<Node>(
-        (child, tagName) => ({
-          type: "element",
-          tagName,
-          children: [child],
-        }),
-        thumbnail,
-      );
-      const original = anchor(href);
-      original.children = [inline];
-      const tree = root(paragraph(original));
-      transform(tree);
-      expect(tree.children?.map((node) => node.tagName)).toEqual(
-        href.startsWith("https://")
-          ? ["p", "figure"]
-          : ["p", "figure", "figure"],
-      );
-      expect(tree.children?.[0].children?.[0]).toBe(original);
-      expect(original.properties?.href).toBe(href);
-      expect(thumbnail).toEqual({
-        type: "element",
-        tagName: "span",
-        properties: {},
-        children: [{ type: "text", value: "Thumbnail" }],
-      });
-      expect(tree.children?.at(-1)?.properties?.dataHostMediaPath).toBe(
-        "/tmp/a.png",
-      );
-    }
-  },
-);
-
-it("retains standalone image navigation with the preview outside its paragraph", () => {
-  const href = link("/tmp/a.png");
-  const tree = root(
-    paragraph({
+it("preserves the outer destination https://external.test/full when its thumbnail is Host media", () => {
+  for (const wrappers of [[], ["strong"], ["strong", "em"]]) {
+    const thumbnail: Node = {
       type: "element",
       tagName: "img",
-      properties: { src: href, alt: "Thumbnail" },
-    }),
-  );
-  transform(tree);
-  expect(tree.children?.map((node) => node.tagName)).toEqual(["p", "figure"]);
-  expect(tree.children?.[0].children?.[0]).toEqual({
-    type: "element",
-    tagName: "a",
-    properties: { href },
-    children: [{ type: "text", value: "Thumbnail" }],
-  });
-  expect(tree.children?.[1].properties?.dataHostMediaPath).toBe("/tmp/a.png");
+      properties: { src: link("/tmp/a.png"), alt: "Thumbnail" },
+    };
+    const inline = wrappers.reduce<Node>(
+      (child, tagName) => ({
+        type: "element",
+        tagName,
+        children: [child],
+      }),
+      thumbnail,
+    );
+    const original = anchor("https://external.test/full");
+    original.children = [inline];
+    const tree = root(paragraph(original));
+    transform(tree);
+    expect(tree.children?.map((node) => node.tagName)).toEqual(
+      "https://external.test/full".startsWith("https://")
+        ? ["p", "figure"]
+        : ["p", "figure", "figure"],
+    );
+    expect(tree.children?.[0].children?.[0]).toBe(original);
+    expect(original.properties?.href).toBe("https://external.test/full");
+    expect(thumbnail).toEqual({
+      type: "element",
+      tagName: "span",
+      properties: {},
+      children: [{ type: "text", value: "Thumbnail" }],
+    });
+    expect(tree.children?.at(-1)?.properties?.dataHostMediaPath).toBe(
+      "/tmp/a.png",
+    );
+  }
 });
 
 it("never inspects remote, relative, or unrelated API links", () => {

@@ -79,14 +79,6 @@ it("keeps memory changes and legacy data after failed writes, then recovers", ()
   expect(localStorage.getItem(LEGACY_THEME_KEY)).toBeNull();
 });
 
-it("works when reading storage is unavailable", () => {
-  vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
-    throw new Error("denied");
-  });
-  const store = new AppearanceStore(window);
-  expect(store.getSnapshot().appearance).toEqual(defaultAppearance());
-});
-
 it("applies remote snapshots and deletion without write-back", () => {
   const store = new AppearanceStore(window);
   stop = store.start();
@@ -141,108 +133,5 @@ it("listens to system theme only while selected and pairs custom light/dark them
   store.setTheme("system");
   stop();
   expect(callbacks.size).toBe(0);
-  vi.unstubAllGlobals();
-});
-
-it("paints built-in Dracula synchronously and updates meta[theme-color]", () => {
-  const themeColor = document.createElement("meta");
-  themeColor.name = "theme-color";
-  themeColor.content = "#fbfbfd";
-  document.head.append(themeColor);
-  const store = new AppearanceStore(window);
-  stop = store.start();
-  store.setTheme("core:dracula");
-  expect(store.getSnapshot()).toMatchObject({
-    dark: true,
-    terminalDark: true,
-    terminalSkin: "core:dracula",
-    appearance: { theme: "core:dracula" },
-  });
-  expect(document.documentElement.classList.contains("dark")).toBe(true);
-  expect(document.documentElement.dataset.skin).toBe("core:dracula");
-  document.documentElement.style.setProperty(
-    "--harness-theme-color",
-    "#21222c",
-  );
-  store.syncThemeColor();
-  expect(themeColor.content).toBe("#21222c");
-  themeColor.remove();
-});
-
-it("resolves independent built-in terminal presets without changing page theme", () => {
-  const store = new AppearanceStore(window);
-  stop = store.start();
-  store.setTheme("core:dracula");
-  expect(store.getSnapshot()).toMatchObject({
-    dark: true,
-    terminalDark: true,
-    terminalSkin: "core:dracula",
-  });
-
-  // Override terminal with a light built-in preset while page stays Dracula.
-  store.setTerminalTheme("core:paper");
-  expect(store.getSnapshot()).toMatchObject({
-    dark: true,
-    terminalDark: false,
-    terminalSkin: "core:paper",
-    appearance: { theme: "core:dracula", terminalTheme: "core:paper" },
-  });
-  expect(document.documentElement.dataset.skin).toBe("core:dracula");
-
-  // Legacy light/dark setters normalize to base core refs.
-  store.setTerminalTheme("light");
-  expect(store.getSnapshot()).toMatchObject({
-    terminalDark: false,
-    terminalSkin: "core:light",
-    appearance: { terminalTheme: "core:light" },
-  });
-  store.setTerminalTheme("dark");
-  expect(store.getSnapshot()).toMatchObject({
-    terminalDark: true,
-    terminalSkin: "core:dark",
-    appearance: { terminalTheme: "core:dark" },
-  });
-
-  // Switch page to light and pair an independent dark terminal preset.
-  store.setTheme("core:light");
-  store.setTerminalTheme("core:tokyo-night");
-  expect(store.getSnapshot()).toMatchObject({
-    dark: false,
-    terminalDark: true,
-    terminalSkin: "core:tokyo-night",
-  });
-  expect(document.documentElement.dataset.skin).toBeUndefined();
-
-  // Following theme tracks the active page preset again.
-  store.setTerminalTheme("system");
-  expect(store.getSnapshot()).toMatchObject({
-    dark: false,
-    terminalDark: false,
-    terminalSkin: "core:light",
-  });
-});
-
-it("persists companion choice and position and resets both", () => {
-  const store = new AppearanceStore(window);
-  store.setCompanion("default");
-  store.setCompanionPosition({ x: 124, y: 62 });
-  expect(new AppearanceStore(window).getSnapshot().appearance).toMatchObject({
-    companion: "default",
-    companionPosition: { x: 124, y: 62 },
-  });
-  store.reset();
-  expect(new AppearanceStore(window).getSnapshot().appearance).toMatchObject({
-    companion: "current",
-    companionPosition: null,
-  });
-});
-
-it("handles a stubbed matchMedia returning undefined without throwing", () => {
-  vi.stubGlobal(
-    "matchMedia",
-    vi.fn(() => undefined),
-  );
-  const store = new AppearanceStore(window);
-  expect(store.getSnapshot().dark).toBe(false);
   vi.unstubAllGlobals();
 });

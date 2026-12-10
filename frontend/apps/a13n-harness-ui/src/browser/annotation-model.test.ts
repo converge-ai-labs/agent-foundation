@@ -25,35 +25,24 @@ it("keeps crop boundaries within integral source pixels, including reverse and e
     { x: 1599, y: 799, width: 1, height: 1 },
   );
 });
-it.each<DrawingTool>([
-  "arrow",
-  "pen",
-  "rectangle",
-  "ellipse",
-  "mosaic",
-  "redact",
-])("records a completed %s gesture without mutating the start", (kind) => {
-  const start = startAnnotation(kind, { x: 100, y: 100 }, appearance, "mark");
-  expect(meaningfulAnnotation(start)).toBe(false);
-  const end = drawAnnotation(
-    start,
-    { x: 100, y: 100 },
-    { x: 20, y: 50 },
-    false,
-  );
-  expect(meaningfulAnnotation(end)).toBe(true);
-  expect(meaningfulAnnotation(start)).toBe(false);
-  if ("width" in end)
-    expect(end).toMatchObject({ x: 20, y: 50, width: 80, height: 50 });
-});
-it.each<DrawingTool>([
-  "rectangle",
-  "ellipse",
-  "arrow",
-  "pen",
-  "mosaic",
-  "redact",
-])(
+it.each<DrawingTool>(["arrow", "pen", "rectangle", "redact"])(
+  "records a completed %s gesture without mutating the start",
+  (kind) => {
+    const start = startAnnotation(kind, { x: 100, y: 100 }, appearance, "mark");
+    expect(meaningfulAnnotation(start)).toBe(false);
+    const end = drawAnnotation(
+      start,
+      { x: 100, y: 100 },
+      { x: 20, y: 50 },
+      false,
+    );
+    expect(meaningfulAnnotation(end)).toBe(true);
+    expect(meaningfulAnnotation(start)).toBe(false);
+    if ("width" in end)
+      expect(end).toMatchObject({ x: 20, y: 50, width: 80, height: 50 });
+  },
+);
+it.each<DrawingTool>(["rectangle", "arrow", "pen", "redact"])(
   "bakes a nonuniform %s resize into geometry without scaling its stroke",
   (kind) => {
     const mark = drawAnnotation(

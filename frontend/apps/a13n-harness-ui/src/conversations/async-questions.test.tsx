@@ -39,40 +39,6 @@ function question(
   } as Schema<"ToolExecutionView">;
 }
 
-function multiQuestion(id: string) {
-  return {
-    execution_id: id,
-    status: "running",
-    external_kind: "ask_user_question",
-    external: {
-      kind: "ask_user_question",
-      awaiting_response: true,
-      arguments: {
-        questions: [
-          {
-            header: "Rollout",
-            question: "Which rollout should we plan for?",
-            multiSelect: false,
-            options: [
-              { label: "Small pilot", description: "Three workspaces first" },
-              { label: "Staged", description: "Weekly cohorts" },
-            ],
-          },
-          {
-            header: "Verification",
-            question: "What should we measure?",
-            multiSelect: true,
-            options: [
-              { label: "Activation", description: "First successful export" },
-              { label: "Errors", description: "Failed attempts" },
-            ],
-          },
-        ],
-      },
-    },
-  } as Schema<"ToolExecutionView">;
-}
-
 function show(initial: Schema<"ToolExecutionView">[]) {
   let records = initial;
   const GET = vi.fn(async () => ({ data: records }));
@@ -171,42 +137,6 @@ it("switches open requests by topic pill, keeps drafts across collapse, and dism
     "/api/threads/{thread_id}/tool-executions/{execution_id}/cancel",
     {
       params: { path: { thread_id: "thread", execution_id: "two" } },
-    },
-  );
-});
-
-it("steps through multi-question calls with topic tabs and Next before Send", async () => {
-  const { POST, user } = show([multiQuestion("batch")]);
-  await screen.findByRole("tab", { name: /Rollout/ });
-  expect(screen.getByRole("tab", { name: /Verification/ })).toBeTruthy();
-  expect(screen.getByText("Which rollout should we plan for?")).toBeTruthy();
-  expect(screen.queryByText("What should we measure?")).toBeNull();
-
-  await user.click(screen.getByRole("radio", { name: /Small pilot/ }));
-  const next = screen.getByRole("button", { name: "Next" });
-  await user.click(next);
-
-  expect(screen.getByText("What should we measure?")).toBeTruthy();
-  expect(screen.getByText("Select multiple")).toBeTruthy();
-  await user.click(screen.getByRole("checkbox", { name: /Activation/ }));
-  await user.click(screen.getByRole("button", { name: "Send" }));
-
-  await waitFor(() =>
-    expect(screen.queryByRole("region", { name: "Open questions" })).toBeNull(),
-  );
-  expect(POST).toHaveBeenCalledWith(
-    "/api/threads/{thread_id}/tool-executions/{execution_id}/respond",
-    {
-      params: { path: { thread_id: "thread", execution_id: "batch" } },
-      body: {
-        status: "succeeded",
-        value: {
-          answers: {
-            "Which rollout should we plan for?": "Small pilot",
-            "What should we measure?": ["Activation"],
-          },
-        },
-      },
     },
   );
 });

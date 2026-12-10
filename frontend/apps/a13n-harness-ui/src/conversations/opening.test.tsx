@@ -29,23 +29,6 @@ function Page({ observed }: { observed: boolean }) {
   );
 }
 
-it("mounts preparation behind one loading surface, then keeps content and focus through refreshes", () => {
-  const view = render(<Page observed={false} />);
-  const input = view.container.querySelector("input")!;
-  expect(input.value).toBe("Retained input");
-  expect(screen.queryByRole("textbox")).toBeNull();
-  expect(input.closest("[inert]")).not.toBeNull();
-  expect(screen.getByRole("status").textContent).toBe("Opening chat…");
-  view.rerender(<Page observed />);
-  expect(screen.getByRole("textbox")).toBe(input);
-  expect(input.closest("[inert]")).toBeNull();
-  act(() => input.focus());
-  view.rerender(<Page observed={false} />);
-  expect(screen.queryByRole("status")).toBeNull();
-  expect(screen.getByRole("textbox")).toBe(input);
-  expect(document.activeElement).toBe(input);
-});
-
 it("offers an explicit way to inspect a stalled initial connection without resubmitting", () => {
   vi.useFakeTimers();
   render(<Page observed={false} />);

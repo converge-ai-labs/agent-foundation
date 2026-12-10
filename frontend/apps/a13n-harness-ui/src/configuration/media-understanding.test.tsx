@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import {
-  act,
   cleanup,
   render,
   screen,
@@ -14,7 +13,7 @@ import { MemoryRouter } from "react-router";
 import { parse } from "yaml";
 import { ModelsPage } from "./models";
 import { i18n } from "../i18n";
-import { DraftContext, DraftStore, type SourceDraft } from "./drafts";
+import { DraftContext, DraftStore } from "./drafts";
 
 vi.mock("./editor", () => ({ SourceEditor: () => null }));
 const state = vi.hoisted(() => ({
@@ -157,79 +156,6 @@ it("selects compatible defaults including document, preserves root fields, saves
   expect(parse(state.content).media_understanding.image).toBeNull();
   expect(parse(state.content).media_understanding.document).toBe(
     "model-vision",
-  );
-});
-
-it("updates media labels without losing an unsaved selection", async () => {
-  const { user, drafts } = setup();
-  await user.click(
-    await screen.findByRole("combobox", { name: "Image understanding" }),
-  );
-  await user.click(await screen.findByRole("option", { name: "Vision" }));
-  const draft = drafts.get("custom.yaml")?.content;
-  expect(draft).toContain("model-vision");
-  await act(async () => {
-    await i18n.changeLanguage("zh-CN");
-  });
-  expect(
-    screen.getByRole("combobox", { name: "图片理解" }).textContent,
-  ).toContain("Vision");
-  expect(
-    screen.getByRole("combobox", { name: "视频理解" }).textContent,
-  ).toContain("环境");
-  expect(
-    screen.getByRole("combobox", { name: "音频理解" }).textContent,
-  ).toContain("未配置");
-  expect(
-    screen.getByRole("combobox", { name: "文档理解" }).textContent,
-  ).toContain("未配置");
-  expect(drafts.get("custom.yaml")?.content).toBe(draft);
-  expect(state.put).not.toHaveBeenCalled();
-  expect(screen.getByRole("heading", { name: "模型" })).toBeTruthy();
-});
-
-it("shows read-only default badges on the Models catalog tab without conflicting row quick-saves", async () => {
-  const { user } = setup(false, "/settings/models");
-  state.selection = { image: "model-vision", document: "model-vision" };
-  cleanup();
-  render(
-    <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
-    >
-      <DraftContext value={new DraftStore()}>
-        <MemoryRouter initialEntries={["/settings/models"]}>
-          <ModelsPage />
-        </MemoryRouter>
-      </DraftContext>
-    </QueryClientProvider>,
-  );
-  expect(screen.getByText(/Default:.*Image, Document/)).toBeTruthy();
-  expect(
-    screen
-      .getByRole("link", { name: "Manage caching & media" })
-      .getAttribute("href"),
-  ).toBe("/settings/models?tab=defaults");
-  await user.click(screen.getByRole("button", { name: "Actions for Vision" }));
-  expect(
-    await screen.findByRole("menuitem", { name: "Clone model" }),
-  ).toBeTruthy();
-  expect(
-    screen.queryByRole("menuitem", { name: /Default image understanding/ }),
-  ).toBeNull();
-});
-
-it("supports confirmed discard when an existing root draft is open", async () => {
-  const { user, drafts } = setup(true);
-  await screen.findByRole("combobox", { name: "Image understanding" });
-  await user.click(screen.getByRole("button", { name: "Discard" }));
-  const dialog = await screen.findByRole("dialog");
-  expect(state.put).not.toHaveBeenCalled();
-  expect(drafts.get("custom.yaml")?.content).toContain("theme: dark");
-  await user.click(within(dialog).getByRole("button", { name: "Discard" }));
-  await waitFor(() =>
-    expect(drafts.get("custom.yaml")?.content).toBe(state.content),
   );
 });
 

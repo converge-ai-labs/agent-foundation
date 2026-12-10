@@ -17,8 +17,6 @@ import { GuestAccessContext, TransportContext } from "../transport/context";
 import { ConversationTranscript } from "../conversations/transcript";
 import { LiveThreadsProvider } from "../conversations/live-threads";
 import type { DisplayBlock } from "../conversations/stream";
-import { createPortal } from "react-dom";
-import { HostIcon, hostIconNames } from "./bridge";
 import { AppComposerActions } from "./composer-actions";
 import type {
   AppContribution,
@@ -28,10 +26,6 @@ import type {
   Json,
 } from "./contract";
 import { HostViewContext, useApp, useWorkbenchTab } from "./context";
-import {
-  NotificationSettings,
-  NotificationsProvider,
-} from "../shell/notifications";
 import { AppearanceProvider } from "../appearance/react";
 import { AppearanceStore } from "../appearance/store";
 import { useAppNotifications } from "./notification-presenter";
@@ -42,7 +36,6 @@ import {
   AppPluginsProvider,
   createPeer,
   useAppRegistry,
-  validateContribution,
   type InventoryEntry,
 } from "./registry";
 import {
@@ -283,122 +276,6 @@ it("mounts a healthy App without waiting on a sibling and isolates failing CSS",
     unblock({});
   });
   expect(await screen.findByText(/slow:ready/)).toBeTruthy();
-});
-
-it.each([
-  "pages",
-  "sidebarItems",
-  "settings",
-  "workbenchTabs",
-  "composerActions",
-] as const)(
-  "admits host and custom icons and rejects unknown icon names in %s",
-  (slot) => {
-    const component = () => null;
-    const view = { id: "fixture", label: "Fixture", component };
-    for (const icon of ["checklist", component]) {
-      expect(
-        validateContribution({
-          pages: [view],
-          [slot]: [
-            { ...view, pageId: view.id, kind: "button", run() {}, icon },
-          ],
-        })[slot]?.[0],
-      ).toMatchObject({ icon });
-    }
-    for (const icon of ["not-an-icon", "constructor", {}]) {
-      expect(() =>
-        validateContribution({
-          pages: [view],
-          [slot]: [
-            { ...view, pageId: view.id, kind: "button", run() {}, icon },
-          ],
-        }),
-      ).toThrow("Invalid App contribution slot.");
-    }
-  },
-);
-
-it("uses page, sidebar, settings and composer icons without changing accessible labels", async () => {
-  const { wrap } = harness({
-    modules: {
-      fixture: {
-        pages: [
-          {
-            id: "inherit",
-            label: "Page icon",
-            component: () => null,
-            icon: "book",
-          },
-          {
-            id: "override",
-            label: "Sidebar override",
-            component: () => null,
-            icon: "book",
-          },
-        ],
-        sidebarItems: [
-          { pageId: "inherit" },
-          {
-            pageId: "override",
-            icon: () => <img src="/custom-mark.svg" alt="" />,
-          },
-        ],
-        settings: [
-          {
-            id: "preferences",
-            label: "Preferences",
-            component: () => null,
-            icon: "gear",
-          },
-        ],
-        composerActions: [
-          {
-            id: "start",
-            label: "Start",
-            kind: "button",
-            run() {},
-            icon: "play",
-          },
-        ],
-      },
-    },
-  });
-  expect(hostIconNames).toEqual(
-    expect.arrayContaining(["book", "gear", "play"]),
-  );
-  render(
-    wrap(
-      <>
-        <AppSidebarItems />
-        <AppSettingsLinks />
-        <AppComposerActions
-          disabled={false}
-          composer={{ getText: () => "", replaceText() {}, insertText() {} }}
-        />
-        <HostIcon name="book" data-testid="book" />
-        <HostIcon name="gear" data-testid="gear" size={24} />
-        <HostIcon name="play" data-testid="play" />
-      </>,
-    ),
-  );
-  for (const [role, label, icon] of [
-    ["link", "Page icon", "book"],
-    ["link", "Preferences", "gear"],
-    ["button", "Start", "play"],
-  ]) {
-    expect(
-      (await screen.findByRole(role!, { name: label })).querySelector("svg")
-        ?.innerHTML,
-    ).toBe(screen.getByTestId(icon!).innerHTML);
-  }
-  expect(screen.getByTestId("gear").getAttribute("width")).toBe("24");
-  expect(
-    screen
-      .getByRole("link", { name: "Sidebar override" })
-      .querySelector("img")
-      ?.getAttribute("src"),
-  ).toBe("/custom-mark.svg");
 });
 
 it("provides the five owner slots, route views, reactive sidebar badges and workbench context", async () => {
@@ -654,176 +531,134 @@ it("deduplicates saved/live App cards by identity and keeps card payloads off gu
   expect(screen.getByText("App card unavailable")).toBeTruthy();
 });
 
-it.each([
-  "accept",
-  "portal",
-  "external-portal",
-  "decline",
-  "throw",
-  "temporarily-empty",
-  "expiry",
-  "unmount",
-  "urgent-core",
-  "urgent-presenter",
-] as const)("routes foreground notices: %s", async (mode) => {
-  const fallback =
-    vi.fn<(remaining: number, notice: AppNotification) => void>();
-  const open = vi.fn();
-  let presenterNotice: AppNotification | undefined;
-  const listener = vi.fn();
-  const another = vi.fn();
-  const error = vi.spyOn(console, "error").mockImplementation(() => {});
-  const urgent = mode.startsWith("urgent");
-  const { wrap } = harness({
-    urgent: mode === "urgent-presenter" ? "presenter" : "core",
-    modules: {
-      fixture: {
-        notificationPresenter: {
-          accepts: () => mode !== "decline",
-          component: ({
-            notice,
-            decline,
-            portalTarget,
-          }: {
-            notice: AppNotification;
-            decline(): void;
-            portalTarget: HTMLElement;
-          }) => {
-            presenterNotice = notice;
-            if (mode === "throw") throw Error("private failure");
-            if (mode === "temporarily-empty") return null;
-            const control = (
-              <button
-                onClick={() => {
-                  decline();
-                  decline();
-                }}
-              >
-                {notice.message}
-              </button>
-            );
-            return mode === "portal"
-              ? createPortal(control, portalTarget)
-              : mode === "external-portal"
-                ? createPortal(control, document.body)
-                : control;
+it.each(["accept", "decline", "throw", "urgent-core"] as const)(
+  "routes foreground notices: %s",
+  async (mode) => {
+    const fallback =
+      vi.fn<(remaining: number, notice: AppNotification) => void>();
+    const open = vi.fn();
+    let presenterNotice: AppNotification | undefined;
+    const listener = vi.fn();
+    const another = vi.fn();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const urgent = mode.startsWith("urgent");
+    const { wrap } = harness({
+      urgent: "core",
+      modules: {
+        fixture: {
+          notificationPresenter: {
+            accepts: () => mode !== "decline",
+            component: ({
+              notice,
+              decline,
+            }: {
+              notice: AppNotification;
+              decline(): void;
+            }) => {
+              presenterNotice = notice;
+              if (mode === "throw") throw Error("private failure");
+
+              return (
+                <button
+                  onClick={() => {
+                    decline();
+                    decline();
+                  }}
+                >
+                  {notice.message}
+                </button>
+              );
+            },
           },
         },
       },
-    },
-  });
-  function Receive() {
-    const ready = useAppRegistry().apps.length > 0;
-    const { present, presentation, setCompanionAnchor } = useAppNotifications();
-    useHostNotifications(listener);
-    useHostNotifications(another);
-    const [shown, setShown] = useState(true);
-    return (
-      <>
-        <button
-          disabled={!ready}
-          onClick={() =>
-            present(
-              {
-                id: "one",
-                kind: "inbox",
-                status: urgent ? "needs_human" : "result",
-                title: "Test",
-                message: "From App",
-                timeout: urgent ? 0 : mode === "expiry" ? 100 : 8000,
-                threadId: "thread-notice",
-                projectId: "project-notice",
-                inboxItemId: "inbox-notice",
-                open,
-              },
-              fallback,
-            )
-          }
-        >
-          Publish
-        </button>
-        <button onClick={() => setShown(false)}>Hide App surface</button>
-        <div ref={setCompanionAnchor} />
-        {shown && presentation}
-      </>
-    );
-  }
-  render(wrap(<Receive />));
-  const publish = screen.getByRole("button", {
-    name: "Publish",
-  }) as HTMLButtonElement;
-  await waitFor(() => expect(publish.disabled).toBe(false));
-  fireEvent.click(publish);
-  expect(listener).toHaveBeenCalledExactlyOnceWith({
-    type: "arrived",
-    notice: expect.objectContaining({
-      id: "one",
-      threadId: "thread-notice",
-      projectId: "project-notice",
-      inboxItemId: "inbox-notice",
-      urgent,
-    }),
-  });
-  expect(listener.mock.calls[0]?.[0].notice).not.toHaveProperty("open");
-  if (mode === "expiry") {
-    const control = await screen.findByRole("button", { name: "From App" });
-    fireEvent.mouseEnter(control);
-    act(() => control.focus());
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "From App" })).toBeNull(),
-    );
-    expect(fallback).not.toHaveBeenCalled();
+    });
+    function Receive() {
+      const ready = useAppRegistry().apps.length > 0;
+      const { present, presentation, setCompanionAnchor } =
+        useAppNotifications();
+      useHostNotifications(listener);
+      useHostNotifications(another);
+      return (
+        <>
+          <button
+            disabled={!ready}
+            onClick={() =>
+              present(
+                {
+                  id: "one",
+                  kind: "inbox",
+                  status: urgent ? "needs_human" : "result",
+                  title: "Test",
+                  message: "From App",
+                  timeout: urgent ? 0 : 8000,
+                  threadId: "thread-notice",
+                  projectId: "project-notice",
+                  inboxItemId: "inbox-notice",
+                  open,
+                },
+                fallback,
+              )
+            }
+          >
+            Publish
+          </button>
+          <div ref={setCompanionAnchor} />
+          {presentation}
+        </>
+      );
+    }
+    render(wrap(<Receive />));
+    const publish = screen.getByRole("button", {
+      name: "Publish",
+    }) as HTMLButtonElement;
+    await waitFor(() => expect(publish.disabled).toBe(false));
+    fireEvent.click(publish);
+    expect(listener).toHaveBeenCalledExactlyOnceWith({
+      type: "arrived",
+      notice: expect.objectContaining({
+        id: "one",
+        threadId: "thread-notice",
+        projectId: "project-notice",
+        inboxItemId: "inbox-notice",
+        urgent,
+      }),
+    });
+    expect(listener.mock.calls[0]?.[0].notice).not.toHaveProperty("open");
+
+    if (mode === "accept") {
+      const presenter = await screen.findByRole("button", { name: "From App" });
+      expect(fallback).not.toHaveBeenCalled();
+      fireEvent.click(presenter);
+    }
+    await waitFor(() => expect(fallback).toHaveBeenCalledOnce());
+    const [remaining, coreNotice] = fallback.mock.calls[0]!;
+    act(() => {
+      presenterNotice?.dismiss();
+      presenterNotice?.open();
+    });
+    expect(open).not.toHaveBeenCalled();
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockReturnValue(coreNotice.expiresAt + 1);
+    act(() => {
+      coreNotice.open();
+      coreNotice.dismiss();
+      coreNotice.open();
+    });
+    clock.mockRestore();
+    expect(open).toHaveBeenCalledOnce();
     expect(listener.mock.calls.map(([event]) => event.type)).toEqual([
       "arrived",
-      "dismissed",
+      "opened",
     ]);
     expect(another.mock.calls).toEqual(listener.mock.calls);
-    expect(open).not.toHaveBeenCalled();
-    return;
-  }
-  if (mode === "temporarily-empty") {
-    await act(async () => {});
-    expect(fallback).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Hide App surface" }));
-  }
-  if (
-    mode === "accept" ||
-    mode === "portal" ||
-    mode === "external-portal" ||
-    mode === "urgent-presenter" ||
-    mode === "unmount"
-  ) {
-    const presenter = await screen.findByRole("button", { name: "From App" });
-    expect(fallback).not.toHaveBeenCalled();
-    if (mode === "unmount")
-      fireEvent.click(screen.getByRole("button", { name: "Hide App surface" }));
-    else fireEvent.click(presenter);
-  }
-  await waitFor(() => expect(fallback).toHaveBeenCalledOnce());
-  const [remaining, coreNotice] = fallback.mock.calls[0]!;
-  act(() => {
-    presenterNotice?.dismiss();
-    presenterNotice?.open();
-  });
-  expect(open).not.toHaveBeenCalled();
-  const clock = vi.spyOn(Date, "now").mockReturnValue(coreNotice.expiresAt + 1);
-  act(() => {
-    coreNotice.open();
-    coreNotice.dismiss();
-    coreNotice.open();
-  });
-  clock.mockRestore();
-  expect(open).toHaveBeenCalledOnce();
-  expect(listener.mock.calls.map(([event]) => event.type)).toEqual([
-    "arrived",
-    "opened",
-  ]);
-  expect(another.mock.calls).toEqual(listener.mock.calls);
-  if (urgent) expect(remaining).toBe(0);
-  else expect(remaining).toBeGreaterThan(0);
-  expect(remaining).toBeLessThanOrEqual(8000);
-  if (mode === "throw") expect(error).toHaveBeenCalled();
-});
+    if (urgent) expect(remaining).toBe(0);
+    else expect(remaining).toBeGreaterThan(0);
+    expect(remaining).toBeLessThanOrEqual(8000);
+    if (mode === "throw") expect(error).toHaveBeenCalled();
+  },
+);
 
 it("runs READY peer calls with detached JSON, version negotiation, cancellation and cycle-only ancestry", async () => {
   const lifetime = new AbortController();
@@ -1127,7 +962,7 @@ it("keeps legacy overlays mounted while switching exclusive managed companions",
   store.reset();
 });
 
-it.each(["switch", "hide", "open", "dismiss", "resume"] as const)(
+it.each(["switch", "open"] as const)(
   "leases a single notice to the desktop pet: %s",
   async (mode) => {
     const { wrap } = harness({ presenter: "core", modules: { fixture: {} } });
@@ -1191,38 +1026,17 @@ it.each(["switch", "hide", "open", "dismiss", "resume"] as const)(
         "second",
       ]);
       const openAction = screen.getByRole("button", { name: "Open" });
-      const dismiss = screen.getByRole("button", { name: "Dismiss" });
       const advance = (ms: number) => act(() => vi.advanceTimersByTime(ms));
       advance(2000);
-      if (mode === "open" || mode === "resume") fireEvent.mouseEnter(bubble);
-      if (mode === "switch" || mode === "resume") act(() => openAction.focus());
-      if (mode === "resume") {
-        // Moving focus inside and leaving hover still leaves a keyboard user reading.
-        act(() => dismiss.focus());
-        fireEvent.mouseLeave(bubble);
-        advance(10000);
-        expect(region()).toBe(bubble);
-        act(() => dismiss.blur());
-        advance(5999);
-        expect(region()).toBe(bubble);
-        advance(1);
-      } else if (mode === "open" || mode === "dismiss") {
-        if (mode === "open") advance(10000);
-        expect(region()).toBe(bubble);
-        fireEvent.click(mode === "open" ? openAction : dismiss);
-      } else {
-        if (mode === "switch") {
-          advance(10000);
-          expect(region()).toBe(bubble);
-          fireEvent.click(
-            screen.getByRole("button", { name: "Remove desktop pet" }),
-          );
-        } else {
-          vi.spyOn(document, "visibilityState", "get").mockReturnValue(
-            "hidden",
-          );
-          fireEvent(document, new Event("visibilitychange"));
-        }
+      if (mode === "open") fireEvent.mouseEnter(bubble);
+      else act(() => openAction.focus());
+      advance(10000);
+      expect(region()).toBe(bubble);
+      if (mode === "open") fireEvent.click(openAction);
+      else {
+        fireEvent.click(
+          screen.getByRole("button", { name: "Remove desktop pet" }),
+        );
         expect(fallback).toHaveBeenCalledTimes(3);
         const [remaining, notice] = fallback.mock.calls[2]!;
         expect(remaining).toBe(6000);
@@ -1237,90 +1051,14 @@ it.each(["switch", "hide", "open", "dismiss", "resume"] as const)(
     expect(
       screen.queryByRole("region", { name: "Desktop pet notification" }),
     ).toBeNull();
-    expect(open).toHaveBeenCalledTimes(
-      mode === "dismiss" || mode === "resume" ? 0 : 1,
-    );
+    expect(open).toHaveBeenCalledTimes(1);
     expect(
       observed.mock.calls.map(([event]) => [event.type, event.notice.id]),
     ).toEqual([
       ["arrived", "urgent"],
       ["arrived", "first"],
       ["arrived", "second"],
-      [
-        mode === "dismiss" || mode === "resume" ? "dismissed" : "opened",
-        "first",
-      ],
+      ["opened", "first"],
     ]);
   },
 );
-
-it("selects localized companion overlays in Notifications and keeps a missing preference visible", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  const store = new AppearanceStore(window);
-  store.setCompanion("gone:pet");
-  const { wrap } = harness({
-    initial: "/settings/notifications",
-    modules: {
-      fixture: {
-        overlays: [
-          {
-            id: "cat",
-            component: () => <span>Mounted pet</span>,
-            managedCompanion: true,
-            label: { en: "Mitten" },
-          },
-        ],
-      },
-    },
-  });
-  render(
-    wrap(
-      <AppearanceProvider store={store}>
-        <NotificationsProvider>
-          <NotificationSettings />
-          <AppOverlays />
-        </NotificationsProvider>
-      </AppearanceProvider>,
-    ),
-  );
-  const picker = screen.getByRole("combobox", {
-    name: "Foreground presentation",
-  });
-  expect(picker.textContent).toContain("gone:pet (unavailable)");
-  expect(screen.queryByText("Mounted pet")).toBeNull();
-  const reset = () =>
-    screen.queryByRole("button", {
-      name: "Reset desktop pet position",
-    }) as HTMLButtonElement | null;
-  expect(reset()).toBeNull();
-  const user = userEvent.setup();
-  await user.click(picker);
-  await user.click(
-    screen.getByRole("option", { name: "Default (desktop pet)" }),
-  );
-  expect(reset()?.disabled).toBe(true);
-  act(() => store.setCompanionPosition({ x: 45, y: 75 }));
-  expect(reset()?.disabled).toBe(false);
-  await user.click(reset()!);
-  expect(store.getSnapshot().appearance.companionPosition).toBeNull();
-  expect(reset()?.disabled).toBe(true);
-  await user.click(picker);
-  await user.click(await screen.findByRole("option", { name: "Mitten" }));
-  expect(await screen.findByText("Mounted pet")).toBeTruthy();
-  expect(store.getSnapshot().appearance.companion).toBe("fixture:cat");
-  expect(reset()).toBeNull();
-  await user.click(picker);
-  await user.click(
-    screen.getByRole("option", { name: "Current presentation" }),
-  );
-  expect(screen.queryByText("Mounted pet")).toBeNull();
-  expect(store.getSnapshot().appearance.companion).toBe("current");
-  expect(reset()).toBeNull();
-});

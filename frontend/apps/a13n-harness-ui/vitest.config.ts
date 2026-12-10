@@ -83,7 +83,7 @@ export default defineConfig({
           maxWorkers: 1,
           // An unfiltered run needs separate scheduling groups for different worker counts.
           sequence: { groupOrder: 1 },
-          // Allow the 25s startup and bounded shutdown to finish before Vitest aborts a hook.
+          // Global setup owns the 45s Python readiness deadline; test hooks cover client setup and cleanup.
           hookTimeout: 45000,
           testTimeout: 20000,
         },

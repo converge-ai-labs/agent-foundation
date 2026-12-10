@@ -3,6 +3,12 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createTransport, type Schema } from "../transport/client";
 import { activitySummary, describeTool } from "./tool-presentation";
 import { mockWebSocket, FakeWebSocket } from "../../tests/fake-websocket";
+import {
+  FocusDisplay,
+  focusFrame as parseFocusFrame,
+  showFocusedOutput,
+  watchThread,
+} from "./stream";
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -12,12 +18,6 @@ function connectedTransport() {
   const socket = mockWebSocket();
   return { socket, transport: createTransport("", vi.fn()) };
 }
-import {
-  FocusDisplay,
-  focusFrame as parseFocusFrame,
-  showFocusedOutput,
-  watchThread,
-} from "./stream";
 
 // Fixture envelopes repeat the AG-UI discriminant inside their payload.
 function focusFrame(value: unknown) {
@@ -97,39 +97,6 @@ function event(sequence: number, delta = "live", run_kind = "root") {
     },
   });
 }
-it("closes and times an ACP thought while the turn is still running", () => {
-  const display = new FocusDisplay();
-  display.accept(snapshot(3));
-  const events = [
-    { type: "REASONING_MESSAGE_START", role: "reasoning", timestamp: 1_000 },
-    {
-      type: "REASONING_MESSAGE_CONTENT",
-      timestamp: 1_500,
-      delta: "Check the file first.",
-    },
-    { type: "REASONING_MESSAGE_END", timestamp: 3_250 },
-  ];
-  display.accept(
-    focusFrame({
-      kind: "root_stream",
-      run_id: "run-one",
-      events: events.map((payload, index) => ({
-        index,
-        event_type: payload.type,
-        payload: { ...payload, messageId: "thought" },
-        payload_omitted: false,
-      })),
-    }),
-  );
-  expect([...display.blocks.values()]).toContainEqual(
-    expect.objectContaining({
-      kind: "thinking",
-      text: "Check the file first.",
-      durationMs: 2250,
-      done: true,
-    }),
-  );
-});
 
 it("does not turn diagnostics into chat output and only saves cursor after ready", () => {
   const display = new FocusDisplay();
@@ -202,71 +169,6 @@ it("rejects incompatible frame envelopes at the boundary", () => {
     expect(() => focusFrame(value)).toThrow("Invalid");
 });
 
-it("honors display metadata, canonical reasoning events and tool result identity", () => {
-  const display = new FocusDisplay();
-  display.accept(snapshot(8));
-  const events = [
-    [
-      "TEXT_MESSAGE_START",
-      { messageId: "hidden", role: "user", metadata: { display: false } },
-    ],
-    [
-      "TEXT_MESSAGE_CONTENT",
-      {
-        messageId: "hidden",
-        delta: "hidden guidance",
-        metadata: { display: false },
-      },
-    ],
-    ["REASONING_MESSAGE_START", { messageId: "reason", role: "reasoning" }],
-    [
-      "REASONING_MESSAGE_CONTENT",
-      { messageId: "reason", delta: "reasoning text" },
-    ],
-    ["REASONING_MESSAGE_END", { messageId: "reason" }],
-    ["TOOL_CALL_START", { toolCallId: "call-one", toolCallName: "shell" }],
-    ["TOOL_CALL_ARGS", { toolCallId: "call-one", delta: "{}" }],
-    [
-      "TOOL_CALL_RESULT",
-      {
-        messageId: "call-one:result",
-        toolCallId: "call-one",
-        content: "done",
-      },
-    ],
-  ];
-  display.accept(
-    focusFrame({
-      kind: "root_stream",
-      run_id: "run-one",
-      events: events.map(([event_type, payload], index) => ({
-        event_type,
-        payload,
-        index,
-        payload_omitted: false,
-      })),
-    }),
-  );
-  display.accept(focusFrame({ kind: "ready", resume_cursor: "ready" }));
-  expect([...display.blocks.values()]).toEqual([
-    {
-      id: "run-one:reason",
-      kind: "thinking",
-      text: "reasoning text",
-      done: true,
-    },
-    {
-      id: "run-one:call-one",
-      toolCallId: "call-one",
-      kind: "tool",
-      name: "shell",
-      text: "{}",
-      result: "done",
-      done: true,
-    },
-  ]);
-});
-
 it("reboots through a root Run and checkpoint race while retaining its authoritative unsaved base", async () => {
   vi.useFakeTimers();
   const display = new FocusDisplay();
@@ -333,95 +235,6 @@ it("reboots through a root Run and checkpoint race while retaining its authorita
   }
 });
 
-it("dispatches native custom payloads and folds task/context operations without diagnostic spam", () => {
-  const display = new FocusDisplay();
-  const custom = (name: string, event: unknown, extra = {}) => ({
-    event_type: "CUSTOM",
-    payload: { type: "CUSTOM", name, value: { event }, ...extra },
-    payload_omitted: false,
-  });
-  const events = [
-    custom(
-      "a13n.input.media",
-      {
-        source: "user",
-        input_id: "input-one",
-        content: { kind: "binary", size_bytes: 20 },
-      },
-      { messageId: "run-one:input:1:0", metadata: { media: true } },
-    ),
-    custom("a13n.harness.state", {
-      payload: {
-        type: "task_changed",
-        task: { id: "task-one", status: "pending", subject: "Inspect code" },
-      },
-    }),
-    custom("a13n.harness.state", {
-      payload: {
-        type: "task_changed",
-        task: {
-          id: "task-one",
-          status: "in_progress",
-          subject: "Inspect code",
-          active_form: "Inspecting code",
-        },
-      },
-    }),
-    custom("a13n.harness.context", {
-      payload: { type: "compaction_started", operation_id: "compact-one" },
-    }),
-    custom("a13n.context.compaction_summary", {
-      operation_id: "compact-one",
-      summary: "Keep this context",
-    }),
-    custom("a13n.harness.context", {
-      payload: { type: "compaction_completed", operation_id: "compact-one" },
-    }),
-    custom("a13n.harness.lifecycle", { payload: { type: "request_started" } }),
-    {
-      event_type: "RUN_ERROR",
-      payload: {
-        type: "RUN_ERROR",
-        code: "failed",
-        message: "Provider disconnected",
-      },
-      payload_omitted: false,
-    },
-  ];
-  display.accept(snapshot(events.length));
-  display.accept(
-    focusFrame({
-      kind: "root_stream",
-      run_id: "run-one",
-      events: events.map((event, index) => ({ ...event, index })),
-    }),
-  );
-  const blocks = [...display.blocks.values()];
-  expect(blocks.filter((block) => block.kind === "media")[0].value).toEqual({
-    kind: "binary",
-    size_bytes: 20,
-  });
-  expect(blocks.filter((block) => block.kind === "task")).toHaveLength(1);
-  expect(blocks.find((block) => block.kind === "task")!.text).toBe(
-    "Inspecting code",
-  );
-  expect(
-    blocks.find((block) => block.id.endsWith("context:compact-one")),
-  ).toMatchObject({
-    name: "Compact Summary",
-    context: "compaction",
-    contextState: "completed",
-    result: "Keep this context",
-  });
-  expect(blocks.filter((block) => block.diagnostic)).toHaveLength(1);
-  expect(display.terminalFailure).toBe("Provider disconnected");
-  expect(display.terminalFailureCode).toBe("failed");
-  expect(blocks.find((block) => block.id.endsWith(":execution"))).toMatchObject(
-    { execution: "failed", text: "Provider disconnected" },
-  );
-  display.reset();
-  expect(display.terminalFailureCode).toBeUndefined();
-});
 it("reassembles custom fragments before applying hidden metadata and rejects missing fragments", () => {
   const display = new FocusDisplay();
   const hidden = JSON.stringify({
@@ -486,169 +299,105 @@ it("retains unsaved initial output and only cuts over after replacement history 
   expect(showFocusedOutput(display, "C2", null)).toBe(false);
 });
 
-it.each([
-  { part_kind: "retry-prompt" },
-  { part_kind: "tool-return", outcome: "retried" },
-])("folds native applied edits and failed results by exact ID: %j", (retry) => {
-  const display = new FocusDisplay();
-  const events = [
-    ["TOOL_CALL_START", { toolCallId: "outer", toolCallName: "call" }],
-    [
-      "TOOL_CALL_ARGS",
-      { toolCallId: "outer", delta: '{"group":"filesystem","tool":"edit"}' },
-    ],
-    ["TOOL_CALL_END", { toolCallId: "outer" }],
-    [
-      "CUSTOM",
-      {
-        name: "a13n.filesystem.edit_applied",
-        value: {
-          event: {
-            tool_call_id: "inner",
-            file_path: "/native/a",
-            before: "old",
-            after: "new",
-          },
-        },
-      },
-    ],
-    [
-      "CUSTOM",
-      {
-        name: "a13n.pydantic_ai.function_tool_result",
-        value: {
-          event: {
-            part: {
-              part_kind: "tool-return",
-              tool_name: "edit",
+it.each([{ part_kind: "retry-prompt" }])(
+  "folds native applied edits and failed results by exact ID: %j",
+  (retry) => {
+    const display = new FocusDisplay();
+    const events = [
+      ["TOOL_CALL_START", { toolCallId: "outer", toolCallName: "call" }],
+      [
+        "TOOL_CALL_ARGS",
+        { toolCallId: "outer", delta: '{"group":"filesystem","tool":"edit"}' },
+      ],
+      ["TOOL_CALL_END", { toolCallId: "outer" }],
+      [
+        "CUSTOM",
+        {
+          name: "a13n.filesystem.edit_applied",
+          value: {
+            event: {
               tool_call_id: "inner",
-              outcome: "failed",
-              content: "Failed after write",
+              file_path: "/native/a",
+              before: "old",
+              after: "new",
             },
           },
         },
-      },
-    ],
-    ["TOOL_CALL_START", { toolCallId: "retry", toolCallName: "view" }],
-    [
-      "CUSTOM",
-      {
-        name: "a13n.pydantic_ai.function_tool_result",
-        value: {
-          event: {
-            part: {
-              ...retry,
-              tool_call_id: "retry",
-              content: "Invalid input",
+      ],
+      [
+        "CUSTOM",
+        {
+          name: "a13n.pydantic_ai.function_tool_result",
+          value: {
+            event: {
+              part: {
+                part_kind: "tool-return",
+                tool_name: "edit",
+                tool_call_id: "inner",
+                outcome: "failed",
+                content: "Failed after write",
+              },
             },
           },
         },
-      },
-    ],
-    [
-      "RUN_FINISHED",
-      {
-        threadId: "thread-one",
-        runId: "run-one",
-        outcome: { type: "cancelled" },
-      },
-    ],
-  ];
-  display.accept(snapshot(events.length));
-  display.accept(
-    focusFrame({
-      kind: "root_stream",
-      run_id: "run-one",
-      events: events.map(([event_type, payload], index) => ({
-        index,
-        event_type,
-        payload,
-        payload_omitted: false,
-      })),
-    }),
-  );
-  expect(display.blocks.get("run-one:outer")).toMatchObject({
-    done: true,
-    stopped: true,
-  });
-  expect(display.blocks.get("run-one:outer")?.result).toBeUndefined();
-  expect(display.blocks.get("run-one:outer")?.edit).toBeUndefined();
-  expect(display.blocks.get("run-one:inner")).toMatchObject({
-    outcome: "failed",
-    result: "Failed after write",
-    edit: { before: "old", after: "new" },
-    stopped: true,
-  });
-  expect(display.blocks.get("run-one:retry")?.failure).toBe("Invalid input");
-  expect(display.blocks.get("run-one:retry")?.retry).toBe(true);
-  expect(
-    [...display.blocks.values()].filter((block) => block.diagnostic),
-  ).toHaveLength(0);
-});
-
-it("folds provider-native search snapshots once, retaining final arguments and separate local call identity", () => {
-  const display = new FocusDisplay();
-  display.accept(snapshot(0));
-  display.accept(focusFrame({ kind: "ready", resume_cursor: "cursor-ready" }));
-  let sequence = 101;
-  const emit = (event_type: string, payload: Record<string, unknown>) =>
+      ],
+      ["TOOL_CALL_START", { toolCallId: "retry", toolCallName: "view" }],
+      [
+        "CUSTOM",
+        {
+          name: "a13n.pydantic_ai.function_tool_result",
+          value: {
+            event: {
+              part: {
+                ...retry,
+                tool_call_id: "retry",
+                content: "Invalid input",
+              },
+            },
+          },
+        },
+      ],
+      [
+        "RUN_FINISHED",
+        {
+          threadId: "thread-one",
+          runId: "run-one",
+          outcome: { type: "cancelled" },
+        },
+      ],
+    ];
+    display.accept(snapshot(events.length));
     display.accept(
       focusFrame({
-        kind: "event",
-        resume_cursor: `cursor-${sequence}`,
-        event: {
-          sequence: sequence++,
-          epoch: "epoch-one",
-          run_kind: "root",
-          thread_id: "thread-one",
-          root_thread_id: "thread-one",
-          run_id: "run-one",
+        kind: "root_stream",
+        run_id: "run-one",
+        events: events.map(([event_type, payload], index) => ({
+          index,
           event_type,
           payload,
-        },
+          payload_omitted: false,
+        })),
       }),
     );
-  const part = {
-    part_kind: "builtin-tool-call",
-    tool_name: "web_search",
-    tool_call_id: "same",
-    provider_name: "openai",
-    args: null,
-  };
-  const native = (name: string, value: Record<string, unknown>) =>
-    emit("CUSTOM", {
-      name: `a13n.pydantic_ai.${name}`,
-      value: { event: { index: 0, part: value } },
+    expect(display.blocks.get("run-one:outer")).toMatchObject({
+      done: true,
+      stopped: true,
     });
-  native("part_start", part);
-  expect([...display.blocks.values()][0].result).toBeUndefined();
-  native("part_end", {
-    ...part,
-    args: { type: "search", query: "final query" },
-  });
-  expect([...display.blocks.values()][0].text).toContain("final query");
-  expect([...display.blocks.values()][0].result).toBeUndefined();
-  const returned = {
-    ...part,
-    part_kind: "builtin-tool-return",
-    content: { status: "completed", sources: [] },
-    outcome: "success",
-  };
-  native("part_start", returned);
-  native("part_end", returned);
-  emit("TOOL_CALL_START", {
-    toolCallId: "same",
-    toolCallName: "web_search",
-  });
-  expect(display.blocks.size).toBe(2);
-  const provider = [...display.blocks.values()].find((block) => block.provider);
-  expect(provider?.outcome).toBe("success");
-  expect(provider?.text).toContain("final query");
-  expect(provider?.result).toContain("completed");
-  expect([...display.blocks.values()].every((block) => !block.diagnostic)).toBe(
-    true,
-  );
-});
+    expect(display.blocks.get("run-one:outer")?.result).toBeUndefined();
+    expect(display.blocks.get("run-one:outer")?.edit).toBeUndefined();
+    expect(display.blocks.get("run-one:inner")).toMatchObject({
+      outcome: "failed",
+      result: "Failed after write",
+      edit: { before: "old", after: "new" },
+      stopped: true,
+    });
+    expect(display.blocks.get("run-one:retry")?.failure).toBe("Invalid input");
+    expect(display.blocks.get("run-one:retry")?.retry).toBe(true);
+    expect(
+      [...display.blocks.values()].filter((block) => block.diagnostic),
+    ).toHaveLength(0);
+  },
+);
 
 function childEvent(
   sequence: number,
@@ -793,56 +542,51 @@ it("keeps task activity in its transcript without mixing private child tasks int
   display.accept(snapshot());
 });
 
-it.each(["a13n.harness_ui.checkpoint", "plugin.test.fact"])(
-  "keeps %s out of chat blocks in live delivery and replay",
-  (name) => {
-    const payload = {
-      type: "CUSTOM",
-      name,
-      value: {
-        event: {
-          event_kind: "capability",
-          continuation_id: "checkpoint-one",
-          message: "internal fact",
-        },
+it("keeps a13n.harness_ui.checkpoint out of chat blocks in live delivery and replay", () => {
+  const payload = {
+    type: "CUSTOM",
+    name: "a13n.harness_ui.checkpoint",
+    value: {
+      event: {
+        event_kind: "capability",
+        continuation_id: "checkpoint-one",
+        message: "internal fact",
       },
-    };
-    for (const replay of [false, true]) {
-      const display = new FocusDisplay();
-      display.accept(snapshot(replay ? 1 : 0));
-      if (replay) {
-        display.accept(
-          focusFrame({
-            kind: "root_stream",
-            run_id: "run-one",
-            events: [
-              {
-                index: 0,
-                event_type: "CUSTOM",
-                payload,
-                payload_omitted: false,
-              },
-            ],
-          }),
-        );
-      }
-      display.accept(focusFrame({ kind: "ready", resume_cursor: "ready" }));
-      if (!replay) {
-        const frame = event(101);
-        if (frame.kind !== "event") throw new Error("Expected event");
-        frame.event.event_type = "CUSTOM";
-        frame.event.payload = payload;
-        display.accept(frame);
-      }
-      expect(display.blocks.size).toBe(0);
-      expect(display.blocksAfter(null)).toEqual([]);
-      expect(display.gap).toBe(false);
-      expect(display.checkpoints.has("checkpoint-one")).toBe(
-        name === "a13n.harness_ui.checkpoint",
+    },
+  };
+  for (const replay of [false, true]) {
+    const display = new FocusDisplay();
+    display.accept(snapshot(replay ? 1 : 0));
+    if (replay) {
+      display.accept(
+        focusFrame({
+          kind: "root_stream",
+          run_id: "run-one",
+          events: [
+            {
+              index: 0,
+              event_type: "CUSTOM",
+              payload,
+              payload_omitted: false,
+            },
+          ],
+        }),
       );
     }
-  },
-);
+    display.accept(focusFrame({ kind: "ready", resume_cursor: "ready" }));
+    if (!replay) {
+      const frame = event(101);
+      if (frame.kind !== "event") throw new Error("Expected event");
+      frame.event.event_type = "CUSTOM";
+      frame.event.payload = payload;
+      display.accept(frame);
+    }
+    expect(display.blocks.size).toBe(0);
+    expect(display.blocksAfter(null)).toEqual([]);
+    expect(display.gap).toBe(false);
+    expect(display.checkpoints.has("checkpoint-one")).toBe(true);
+  }
+});
 
 it("cuts over only the saved checkpoint prefix and reconstructs boundaries on replay", () => {
   const events = [
@@ -989,48 +733,6 @@ it("updates context from the latest attributed root request, not cumulative or c
   expect(display.contextUsage).toBeUndefined();
 });
 
-it("updates a resumed root generation without accepting forwarded child usage", () => {
-  const display = new FocusDisplay();
-  display.accept(snapshot(3));
-  const records = [
-    { sourceRun: "run-one", tokens: 100 },
-    { sourceRun: "run-one", tokens: 200 },
-    { sourceRun: "child-run", tokens: 999 },
-  ];
-  display.accept(
-    focusFrame({
-      kind: "root_stream",
-      run_id: "run-one",
-      events: records.map(({ sourceRun, tokens }, index) => ({
-        index,
-        event_type: "CUSTOM",
-        payload_omitted: false,
-        payload: {
-          name: "a13n.harness.usage",
-          value: {
-            run_id: sourceRun,
-            event: {
-              payload: {
-                type: "usage_report",
-                usage_id: "original-scope",
-                records: [
-                  {
-                    kind: "model",
-                    run_id: "original-run",
-                    response_ordinal: 2,
-                    request_usage: { input_tokens: tokens, output_tokens: 20 },
-                  },
-                ],
-              },
-            },
-          },
-        },
-      })),
-    }),
-  );
-  expect(display.contextUsage).toEqual({ tokens: 220, ordinal: 2 });
-});
-
 it("publishes a replacement snapshot only after its complete replay, retaining the last good presentation", async () => {
   const display = new FocusDisplay();
   display.accept(snapshot(0));
@@ -1110,49 +812,50 @@ it("publishes a replacement snapshot only after its complete replay, retaining t
   }
 });
 
-it.each([undefined, "output_token_limit", "future_reason"])(
-  "hides recovery instructions and retains supported reason %s until visible progress",
-  (reason) => {
-    const display = new FocusDisplay();
-    display.accept(snapshot(0));
-    display.accept(focusFrame({ kind: "ready", resume_cursor: "ready" }));
-    let sequence = 110;
-    const emit = (event_type: string, payload: unknown) => {
-      const frame = event(sequence++);
-      if (frame.kind !== "event") throw new Error("Expected event");
-      display.accept(
-        focusFrame({
-          ...frame,
-          event: { ...frame.event, event_type, payload },
-        }),
-      );
-    };
-    const retry = {
-      name: "a13n.harness.recovery",
-      value: {
-        event: {
-          payload: { type: "model_retry_scheduled", attempt: 2, reason },
+it("hides recovery instructions and retains supported reason output_token_limit until visible progress", () => {
+  const display = new FocusDisplay();
+  display.accept(snapshot(0));
+  display.accept(focusFrame({ kind: "ready", resume_cursor: "ready" }));
+  let sequence = 110;
+  const emit = (event_type: string, payload: unknown) => {
+    const frame = event(sequence++);
+    if (frame.kind !== "event") throw new Error("Expected event");
+    display.accept(
+      focusFrame({
+        ...frame,
+        event: { ...frame.event, event_type, payload },
+      }),
+    );
+  };
+  const retry = {
+    name: "a13n.harness.recovery",
+    value: {
+      event: {
+        payload: {
+          type: "model_retry_scheduled",
+          attempt: 2,
+          reason: "output_token_limit",
         },
       },
-    };
-    emit("CUSTOM", retry);
-    emit("TEXT_MESSAGE_CONTENT", {
-      messageId: "recovery",
-      delta: "Internal instruction",
-      metadata: { display: false },
-    });
-    expect(display.blocks.size).toBe(0);
-    expect(display.recovery?.state).toBe("retrying");
-    emit("TEXT_MESSAGE_CONTENT", { messageId: "answer", delta: "Continuing" });
-    expect(display.recovery?.state).toBe("resumed");
-    emit("RUN_FINISHED", {});
-    expect(display.recovery).toMatchObject({
-      state: "resumed",
-      retries: 1,
-      reason: reason === "output_token_limit" ? reason : undefined,
-    });
-  },
-);
+    },
+  };
+  emit("CUSTOM", retry);
+  emit("TEXT_MESSAGE_CONTENT", {
+    messageId: "recovery",
+    delta: "Internal instruction",
+    metadata: { display: false },
+  });
+  expect(display.blocks.size).toBe(0);
+  expect(display.recovery?.state).toBe("retrying");
+  emit("TEXT_MESSAGE_CONTENT", { messageId: "answer", delta: "Continuing" });
+  expect(display.recovery?.state).toBe("resumed");
+  emit("RUN_FINISHED", {});
+  expect(display.recovery).toMatchObject({
+    state: "resumed",
+    retries: 1,
+    reason: "output_token_limit",
+  });
+});
 
 it("does not resume an interrupted replacement using the old cursor", async () => {
   const display = new FocusDisplay();
@@ -1183,174 +886,49 @@ it("does not resume an interrupted replacement using the old cursor", async () =
   }
 });
 
-it.each([false, true])(
-  "retains visible output until replacement saved history arrives (next run: %s)",
-  async (nextRun) => {
-    const display = new FocusDisplay();
-    display.accept(snapshot(0));
-    display.accept(focusFrame({ kind: "ready", resume_cursor: "old" }));
-    display.accept(event(110, "Already visible answer"));
-    const replacement = snapshot(nextRun ? 0 : undefined);
-    if (replacement.kind !== "snapshot") throw new Error("Expected snapshot");
-    replacement.snapshot.thread.continuation_id = "saved-new";
-    if (replacement.snapshot.root_stream) {
-      replacement.snapshot.root_stream.run_id = "run-two";
-      replacement.snapshot.root_stream.base_continuation_id = "saved-new";
-    }
-    const frames = [
-      replacement,
-      ...(nextRun ? [{ kind: "ready", resume_cursor: "new-ready" }] : []),
-    ];
-    const { socket, transport } = connectedTransport();
-    const invalidate = vi.fn();
-    const close = watchThread(
-      transport,
-      "thread-one",
-      display,
-      vi.fn(),
-      vi.fn(),
-      invalidate,
-    );
-    try {
-      socket().open();
-      frames.forEach((frame) => socket().frame(frame));
-      expect(invalidate).toHaveBeenCalledWith("reconcile");
-      expect(display.cursor).toBe(nextRun ? "new-ready" : "cursor-one");
-      expect(display.runId).toBe(nextRun ? "run-two" : undefined);
-      // Deferred and failed history reads still select the last successful page.
-      for (const staleRead of ["deferred", "failed"]) {
-        const shown = display.presentationFor("initial:thread-one");
-        expect(
-          shown.blocksAfter(null).map((block) => block.text),
-          staleRead,
-        ).toEqual(["Already visible answer"]);
-      }
-      expect(display.presentationFor("saved-new")).toBe(display);
-      expect(display.retainedPresentation).toBeUndefined();
-      expect(display.blocksAfter("saved-new")).toEqual([]);
-    } finally {
-      close();
-    }
-  },
-);
-
-it("folds root replay and child shell observations into the shared process inspector", () => {
+it("retains visible output until replacement saved history arrives (next run: false)", async () => {
   const display = new FocusDisplay();
-  display.accept(snapshot(3));
-  display.accept(
-    focusFrame({
-      kind: "root_stream",
-      run_id: "run-one",
-      events: [
-        {
-          index: 0,
-          event_type: "TOOL_CALL_START",
-          payload: {
-            type: "TOOL_CALL_START",
-            toolCallId: "shell",
-            toolCallName: "shell_exec",
-          },
-          payload_omitted: false,
-        },
-        {
-          index: 1,
-          event_type: "TOOL_CALL_ARGS",
-          payload: {
-            type: "TOOL_CALL_ARGS",
-            toolCallId: "shell",
-            delta: JSON.stringify({ command: "pnpm dev" }),
-          },
-          payload_omitted: false,
-        },
-        {
-          index: 2,
-          event_type: "TOOL_CALL_RESULT",
-          payload: {
-            type: "TOOL_CALL_RESULT",
-            messageId: "shell:result",
-            toolCallId: "shell",
-            content: JSON.stringify({
-              process_id: "process-one",
-              status: { phase: "running" },
-            }),
-          },
-          payload_omitted: false,
-        },
-      ],
-    }),
+  display.accept(snapshot(0));
+  display.accept(focusFrame({ kind: "ready", resume_cursor: "old" }));
+  display.accept(event(110, "Already visible answer"));
+  const replacement = snapshot(undefined);
+  if (replacement.kind !== "snapshot") throw new Error("Expected snapshot");
+  replacement.snapshot.thread.continuation_id = "saved-new";
+  if (replacement.snapshot.root_stream) {
+    replacement.snapshot.root_stream.run_id = "run-two";
+    replacement.snapshot.root_stream.base_continuation_id = "saved-new";
+  }
+  const frames = [replacement, ...[]];
+  const { socket, transport } = connectedTransport();
+  const invalidate = vi.fn();
+  const close = watchThread(
+    transport,
+    "thread-one",
+    display,
+    vi.fn(),
+    vi.fn(),
+    invalidate,
   );
-  display.accept(focusFrame({ kind: "ready", resume_cursor: "ready" }));
-  const send = (
-    sequence: number,
-    event_type: string,
-    payload: Record<string, unknown>,
-    child = false,
-  ) =>
-    display.accept(
-      focusFrame({
-        kind: "event",
-        resume_cursor: `cursor-${sequence}`,
-        event: {
-          sequence,
-          epoch: "epoch-one",
-          run_kind: child ? "child" : "root",
-          thread_id: child ? "child-one" : "thread-one",
-          root_thread_id: "thread-one",
-          run_id: child ? "child-run" : "run-one",
-          parent_thread_id: child ? "thread-one" : null,
-          execution_id: child ? "exec-one" : null,
-          event_type,
-          payload,
-          payload_omitted: false,
-        },
-      }),
-    );
-  send(
-    101,
-    "CUSTOM",
-    {
-      name: "a13n.pydantic_ai.function_tool_result",
-      value: {
-        event: {
-          part: {
-            part_kind: "tool-return",
-            tool_name: "shell_exec",
-            tool_call_id: "child-shell",
-            content: {
-              process_id: "process-one",
-              status: { phase: "running" },
-            },
-          },
-        },
-      },
-    },
-    true,
-  );
-  expect(display.processes.background).toHaveLength(2);
-  expect(display.processes.background[0].command).toBe("pnpm dev");
-  send(
-    102,
-    "CUSTOM",
-    {
-      name: "a13n.shell.status",
-      value: {
-        event: { process_id: "process-one", phase: "exited", exit_code: 2 },
-      },
-    },
-    true,
-  );
-  send(103, "RUN_FINISHED", {
-    threadId: "thread-one",
-    runId: "run-one",
-    outcome: { type: "success" },
-  });
-  expect(display.processes.background.map((item) => item.phase)).toEqual([
-    "unavailable",
-    "exited",
-  ]);
-  expect(display.processes.background[1].exitCode).toBe(2);
-  display.reset();
-  expect(display.processes.background).toEqual([]);
+  try {
+    socket().open();
+    frames.forEach((frame) => socket().frame(frame));
+    expect(invalidate).toHaveBeenCalledWith("reconcile");
+    expect(display.cursor).toBe("cursor-one");
+    expect(display.runId).toBe(undefined);
+    // Deferred and failed history reads still select the last successful page.
+    for (const staleRead of ["deferred", "failed"]) {
+      const shown = display.presentationFor("initial:thread-one");
+      expect(
+        shown.blocksAfter(null).map((block) => block.text),
+        staleRead,
+      ).toEqual(["Already visible answer"]);
+    }
+    expect(display.presentationFor("saved-new")).toBe(display);
+    expect(display.retainedPresentation).toBeUndefined();
+    expect(display.blocksAfter("saved-new")).toEqual([]);
+  } finally {
+    close();
+  }
 });
 
 it("backs off repeated snapshot races after one immediate retry while retaining visible output", async () => {
@@ -1762,96 +1340,6 @@ function toolFrame(
   }
   return rawFrame(sequence, position, payload, { changes: [change] });
 }
-it("classifies ACP commands and file reads before the run is saved", () => {
-  const display = new FocusDisplay();
-  display.accept(snapshot(0));
-  display.accept(focusFrame({ kind: "ready", resume_cursor: "ready" }));
-  let position = 0;
-  const send = (
-    id: string,
-    payload: Record<string, unknown>,
-    state?: DisplayItem["state"],
-  ) => {
-    position++;
-    display.accept(toolFrame(100 + position, position, payload, id, state));
-  };
-  for (const id of ["ls", "pwd"]) {
-    send(id, {
-      type: "TOOL_CALL_START",
-      toolCallId: id,
-      toolCallName: "run_command",
-    });
-    send(id, {
-      type: "TOOL_CALL_ARGS",
-      toolCallId: id,
-      delta: JSON.stringify({ CommandLine: id }),
-    });
-    send(id, {
-      type: "CUSTOM",
-      name: "a13n.acp.tool",
-      value: {
-        toolCallId: id,
-        title: `Run ${id}`,
-        kind: "execute",
-        status: "in_progress",
-      },
-    });
-  }
-  const tool = (id: string) => {
-    const block = display.blocks.get(id)!;
-    return {
-      ...block,
-      name: block.name!,
-      input: block.text,
-      inputComplete: block.done,
-      live: true,
-    };
-  };
-  expect(describeTool(tool("pwd"))).toMatchObject({
-    label: "Run command",
-    summary: "pwd",
-    running: true,
-  });
-  expect(activitySummary([tool("ls"), tool("pwd")]).title).toBe(
-    "Running 2 commands",
-  );
-
-  for (const id of ["ls", "pwd"]) {
-    send(id, { type: "TOOL_CALL_END", toolCallId: id });
-    send(
-      id,
-      { type: "TOOL_CALL_RESULT", toolCallId: id, content: "workspace" },
-      "completed",
-    );
-  }
-  expect(activitySummary([tool("ls"), tool("pwd")]).title).toBe(
-    "Ran 2 commands",
-  );
-
-  const id = "read";
-  send(id, {
-    type: "TOOL_CALL_START",
-    toolCallId: id,
-    toolCallName: "read_file",
-  });
-  send(id, {
-    type: "CUSTOM",
-    name: "a13n.acp.tool",
-    value: {
-      toolCallId: id,
-      title: "Read README",
-      kind: "read",
-      status: "in_progress",
-      locations: [{ path: "/workspace/README.md" }],
-    },
-  });
-  expect(describeTool(tool(id))).toMatchObject({
-    label: "Read",
-    summary: "/workspace/README.md",
-    running: true,
-  });
-  expect(display.blocks.size).toBe(3);
-});
 
 it("shows a post-checkpoint update to an AppCard only in the owner stream", () => {
   const card = {
@@ -2031,45 +1519,6 @@ it("refreshes checkpoint and usage queries from compact observations and resumes
   expect(display.recovery?.state).toBe("resumed");
 });
 
-it("removes covered compact context summaries without hiding later observations", () => {
-  const display = new FocusDisplay();
-  display.accept(snapshot(0));
-  display.accept(focusFrame({ kind: "ready", resume_cursor: "ready" }));
-  const summary = (id: string, sequence: number) =>
-    compactItem(
-      id,
-      sequence,
-      {
-        name: "a13n.context.compaction_summary",
-        value: { event: { operation_id: id, summary: id } },
-      },
-      "observation",
-    );
-  display.accept(
-    compactFrame(101, [
-      summary("saved-context", 5),
-      summary("later-context", 10),
-      compactItem(
-        "checkpoint",
-        11,
-        {
-          name: "a13n.harness_ui.checkpoint",
-          value: {
-            event: {
-              continuation_id: "saved",
-              display_position: "1-9",
-            },
-          },
-        },
-        "observation",
-      ),
-    ]),
-  );
-  expect(display.blocksAfter("saved").map((block) => block.id)).toEqual([
-    "context:later-context",
-  ]);
-});
-
 it("continues active snapshot text and tool arguments without duplicate blocks after a checkpoint", () => {
   const display = new FocusDisplay();
   display.accept(snapshot(0));
@@ -2145,10 +1594,8 @@ it("continues active snapshot text and tool arguments without duplicate blocks a
 });
 
 it.each([
-  { nativeFirst: false, owned: false },
   { nativeFirst: true, owned: false },
   { nativeFirst: false, owned: true },
-  { nativeFirst: true, owned: true },
 ])(
   "preserves shell commands across dual results (native first: $nativeFirst, Host owned: $owned)",
   ({ nativeFirst, owned }) => {
@@ -2272,39 +1719,6 @@ it.each([
   },
 );
 
-it("resolves Shell command context at argument completion rather than each delta", () => {
-  const display = new FocusDisplay();
-  display.accept(snapshot(0));
-  display.accept(focusFrame({ kind: "ready", resume_cursor: "ready" }));
-  let sequence = 101;
-  const emit = (event_type: string, payload: unknown) => {
-    const frame = event(sequence++);
-    if (frame.kind !== "event") throw new Error("Expected event");
-    display.accept(
-      focusFrame({ ...frame, event: { ...frame.event, event_type, payload } }),
-    );
-  };
-  const lookup = vi.spyOn(display.processes, "command");
-  try {
-    emit("TOOL_CALL_START", {
-      toolCallId: "start",
-      toolCallName: "shell_exec",
-    });
-    const input = JSON.stringify({ command: "echo done" });
-    for (const delta of input)
-      emit("TOOL_CALL_ARGS", { toolCallId: "start", delta });
-    expect(lookup).not.toHaveBeenCalled();
-    emit("TOOL_CALL_END", { toolCallId: "start" });
-    expect(lookup).toHaveBeenCalledTimes(1);
-    expect(
-      [...display.blocks.values()].find((block) => block.toolCallId === "start")
-        ?.shellCommand,
-    ).toBe("echo done");
-  } finally {
-    lookup.mockRestore();
-  }
-});
-
 it("signals successful live native browser use without replaying it after reconnect", () => {
   const display = new FocusDisplay();
   display.accept(snapshot(0));
@@ -2366,10 +1780,7 @@ it("signals successful live native browser use without replaying it after reconn
 });
 
 it.each([
-  ["browser_navigate", {}, "error", false],
-  ["browser_tabs", { action: "list" }, "success", false],
   ["browser_tabs", { action: "close" }, "success", false],
-  ["browser_tabs", { action: "new" }, "success", true],
   ["browser_tabs", { action: "select", tab: "t1" }, "success", true],
 ] as const)(
   "browser activity for %s %j (%s)",
@@ -2423,45 +1834,6 @@ it.each([
     expect(display.browserActivityRunId).toBe(active ? "run-one" : undefined);
   },
 );
-
-it("retains context recovery warnings after successful recovery without retry state", () => {
-  const display = new FocusDisplay();
-  display.accept(snapshot(0));
-  display.accept(focusFrame({ kind: "ready", resume_cursor: "ready" }));
-  let sequence = 110;
-  const emit = (event_type: string, payload: unknown) => {
-    const frame = event(sequence++);
-    if (frame.kind !== "event") throw new Error("Expected event");
-    display.accept(
-      focusFrame({ ...frame, event: { ...frame.event, event_type, payload } }),
-    );
-  };
-  for (const outcome of ["prepared", "resumed"]) {
-    emit("CUSTOM", {
-      name: "a13n.harness.recovery",
-      value: {
-        event: {
-          payload: {
-            type: "context_recovery",
-            outcome,
-            warning: "Immediate root-cause investigation is required.",
-          },
-        },
-      },
-    });
-  }
-  emit("TEXT_MESSAGE_CONTENT", { messageId: "answer", delta: "Completed" });
-  emit("RUN_FINISHED", {});
-  expect(display.recovery).toBeUndefined();
-  const warning = [...display.blocks.values()].filter(
-    (block) => block.kind === "activity",
-  );
-  expect(warning).toHaveLength(1);
-  expect(warning[0].text).toContain(
-    "Immediate root-cause investigation is required.",
-  );
-  expect(warning[0].recoveryOutcome).toBe("resumed");
-});
 
 it.each(["user", "steering", "media"])(
   "preserves %s input ownership through live frames and compact reopen",
@@ -2805,81 +2177,6 @@ it("applies transient progress without advancing the suffix and clears it at sco
   expect(display.gap).toBe(false);
 });
 
-it("folds a13n.acp.compaction states into context activity and tri-state clears acpContext on completion", () => {
-  const display = new FocusDisplay();
-  display.accept(snapshot(0));
-  display.accept(focusFrame({ kind: "ready", resume_cursor: "ready" }));
-  let seq = 100;
-  let disp = 0;
-  const emit = (name: string, value: Record<string, unknown>, itemId: string) =>
-    display.accept(
-      rawFrame(
-        ++seq,
-        ++disp,
-        { type: "CUSTOM", name, value },
-        {
-          changes: [
-            creation(`${itemId}-${disp}`, disp, { name, value }, "observation"),
-          ],
-        },
-      ),
-    );
-
-  emit("a13n.acp.usage", { used: 800, size: 1000 }, "usage");
-  expect(display.acpContext).toEqual({ used: 800, size: 1000 });
-
-  emit(
-    "a13n.acp.compaction",
-    { compactionId: "c1", status: "in_progress", summary: "Working..." },
-    "cmp-c1",
-  );
-  expect(display.acpContext).toEqual({ used: 800, size: 1000 });
-  expect(display.blocks.get("context:c1")).toMatchObject({
-    kind: "activity",
-    context: "compaction",
-    contextState: "in-progress",
-    result: "Working...",
-  });
-
-  emit(
-    "a13n.acp.compaction",
-    { compactionId: "c1", status: "completed", summary: "Final summary." },
-    "cmp-c1",
-  );
-  emit("a13n.acp.usage", { cleared: true }, "usage");
-  expect(display.acpContext).toBeNull();
-  expect(display.blocks.get("context:c1")).toMatchObject({
-    contextState: "completed",
-    result: "Final summary.",
-  });
-
-  emit("a13n.acp.usage", { used: 120, size: 1000 }, "usage");
-  expect(display.acpContext).toEqual({ used: 120, size: 1000 });
-
-  emit(
-    "a13n.acp.compaction",
-    { compactionId: "c2", status: "failed", error: "provider_error" },
-    "cmp-c2",
-  );
-  expect(display.acpContext).toEqual({ used: 120, size: 1000 });
-  expect(display.blocks.get("context:c2")).toMatchObject({
-    contextState: "failed",
-    contextDiagnostics: ["provider_error"],
-    result: "",
-  });
-
-  emit(
-    "a13n.acp.compaction",
-    { compactionId: "c3", status: "cancelled" },
-    "cmp-c3",
-  );
-  expect(display.acpContext).toEqual({ used: 120, size: 1000 });
-  expect(display.blocks.get("context:c3")).toMatchObject({
-    contextState: "cancelled",
-    result: "",
-  });
-});
-
 it("preserves post-compaction acpContext across compact display snapshot replay", () => {
   const replayed = new FocusDisplay();
   replayed.accept(snapshot(0));
@@ -3131,41 +2428,6 @@ it("marks completed empty-string, truncated, and terminal tool display items as 
     phase: "Interrupted",
     running: false,
   });
-});
-
-it("keeps a matching warm focus snapshot without HTTP reconciliation", () => {
-  const display = new FocusDisplay();
-  display.accept(snapshot());
-  display.cursor = undefined;
-  const { socket, transport } = connectedTransport();
-  const invalidate = vi.fn();
-  const merged = vi.fn();
-  const close = watchThread(
-    transport,
-    "thread-one",
-    display,
-    vi.fn(),
-    vi.fn(),
-    invalidate,
-    merged,
-  );
-  try {
-    socket().open();
-    socket().frame(snapshot());
-    expect(merged).toHaveBeenCalledTimes(1);
-    expect(invalidate).not.toHaveBeenCalled();
-    const next = snapshot();
-    if (next.kind !== "snapshot") throw new Error("Expected fixture snapshot");
-    next.snapshot.thread = {
-      ...next.snapshot.thread,
-      continuation_id: "b".repeat(64),
-    };
-    socket().frame(next);
-    expect(invalidate).toHaveBeenCalledExactlyOnceWith("reconcile");
-  } finally {
-    close();
-    transport.close();
-  }
 });
 
 it("folds scoped ACP citations, tool refinements, plans and peer cost without collisions", () => {

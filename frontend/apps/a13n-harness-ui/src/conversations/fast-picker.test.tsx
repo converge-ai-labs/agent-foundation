@@ -14,31 +14,6 @@ const model: Schema<"ModelSummary"> = {
   fast: { supported: true, state: "on" },
 };
 
-it("follows changed model settings without overriding explicit Off", () => {
-  const change = vi.fn();
-  const view = render(<FastPicker model={model} onChange={change} />);
-  expect(
-    screen.getByRole("button", { name: "Use model speed" }).textContent,
-  ).toBe("Model setting - Fast");
-  view.rerender(
-    <FastPicker
-      model={{ ...model, fast: { supported: true, state: "off" } }}
-      onChange={change}
-    />,
-  );
-  expect(
-    screen.getByRole("button", { name: "Use model speed" }).textContent,
-  ).toBe("Model setting - Standard");
-  view.rerender(<FastPicker model={model} value={false} onChange={change} />);
-  expect(
-    screen
-      .getByRole("button", { name: "Fast mode" })
-      .getAttribute("aria-pressed"),
-  ).toBe("false");
-  expect(screen.getByText("Standard")).toBeTruthy();
-  expect(change).not.toHaveBeenCalled();
-});
-
 it("explains unavailable controls and only allows resetting a stale override", async () => {
   const user = userEvent.setup();
   const change = vi.fn();

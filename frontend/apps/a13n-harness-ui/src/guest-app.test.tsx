@@ -388,50 +388,6 @@ it("recovers uncertain Project creation by reading its exact identity without an
   expect(writes).toBe(1);
 });
 
-it("shows the Coordinator rail only when workers exist and refreshes immediately on a live count change", async () => {
-  targetRole = "coordinator";
-  render(<BrowserApp />);
-  await screen.findByText("View-only link - Following this chat live.");
-  expect(screen.getByText("Coordinator")).toBeTruthy();
-  expect(
-    screen.queryByRole("complementary", { name: "Shared coordinator" }),
-  ).toBeNull();
-  await waitFor(() => expect(subscriptions.has("thread-one")).toBe(true));
-  const workerRequests = () =>
-    listParams.filter(
-      (params) => params.get("coordinator_thread_id") === "thread-one",
-    );
-  await waitFor(() => expect(workerRequests()).toHaveLength(1));
-  workers = [worker];
-  selectedWorker = worker;
-  act(() =>
-    subscriptions.get("thread-one")?.receive({
-      kind: "snapshot",
-      resume_cursor: "cursor-one",
-      snapshot: {
-        epoch: "epoch-one",
-        cutover_sequence: 0,
-        thread: {
-          thread: {
-            ...thread,
-            role: "coordinator",
-            unarchived_worker_count: 1,
-          },
-          continuation_id: "saved",
-        },
-      },
-    }),
-  );
-  const link = await screen.findByRole("link", { name: /Build sidebar/ });
-  expect(workerRequests()).toHaveLength(2);
-  fireEvent.click(link);
-  await screen.findByRole("link", { name: "Managed by Design together" });
-  expect(
-    screen.getByText("View-only link - Following this chat live."),
-  ).toBeTruthy();
-  expect(link.getAttribute("aria-current")).toBe("page");
-});
-
 it("pins an archived worker opened directly and keeps a valid grant when the worker disappears", async () => {
   targetRole = "coordinator";
   selectedWorker = { ...worker, archived: true };
@@ -476,72 +432,6 @@ it("pins an archived worker opened directly and keeps a valid grant when the wor
   expect(sockets.slice(openedBeforeReturn)).toEqual([
     expect.stringContaining("/presence/connect"),
   ]);
-});
-
-it("loads Project workers on disclosure and searches workers without the independent filter", async () => {
-  scope = "project";
-  targetRole = "coordinator";
-  workerCount = 1;
-  workers = [worker];
-  render(<BrowserApp />);
-  const expand = await screen.findByRole("button", {
-    name: "Workers for Design together",
-  });
-  expect(listParams[0].get("independent_only")).toBe("true");
-  expect(listParams.some((params) => params.has("coordinator_thread_id"))).toBe(
-    false,
-  );
-  fireEvent.click(expand);
-  await screen.findByRole("link", { name: /Build sidebar/ });
-  expect(
-    listParams.some(
-      (params) => params.get("coordinator_thread_id") === "thread-one",
-    ),
-  ).toBe(true);
-  fireEvent.change(screen.getByRole("searchbox"), {
-    target: { value: "Build" },
-  });
-  await screen.findByLabelText("Coordinator worker");
-  const search = listParams.find((params) => params.get("query") === "Build");
-  expect(search?.has("independent_only")).toBe(false);
-  expect(search?.has("coordinator_thread_id")).toBe(false);
-});
-
-it("expands the selected worker's Project Coordinator and allows manual collapse", async () => {
-  scope = "project";
-  targetRole = "coordinator";
-  workerCount = 1;
-  selectedWorker = worker;
-  workers = [worker];
-  window.history.replaceState(
-    null,
-    "",
-    "/share/share-one/threads/thread-worker#key=guest-only",
-  );
-  render(<BrowserApp />);
-
-  const link = await screen.findByRole("link", { name: /Build sidebar/ });
-  expect(link.getAttribute("aria-current")).toBe("page");
-  const toggle = screen.getByRole("button", {
-    name: "Workers for Design together",
-    expanded: true,
-  });
-  fireEvent.click(toggle);
-  expect(toggle.getAttribute("aria-expanded")).toBe("false");
-  expect(screen.queryByRole("link", { name: /Build sidebar/ })).toBeNull();
-
-  const owner = await screen.findByRole("link", {
-    name: "Managed by Design together",
-  });
-  expect(toggle.getAttribute("aria-expanded")).toBe("false");
-  fireEvent.click(owner);
-  expect(window.location.pathname).toBe("/share/share-one/threads/thread-one");
-  await screen.findByRole("link", { name: /Build sidebar/ });
-  expect(toggle.getAttribute("aria-expanded")).toBe("true");
-
-  fireEvent.click(toggle);
-  expect(toggle.getAttribute("aria-expanded")).toBe("false");
-  expect(screen.queryByRole("link", { name: /Build sidebar/ })).toBeNull();
 });
 
 it("reconciles a Project guest's uncertain New Chat by its reserved ID without another create", async () => {

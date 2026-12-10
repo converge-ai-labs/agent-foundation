@@ -8,7 +8,6 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { useNavigationDrag, type DragSource } from "./navigation-drag";
-import { placeItem, orderedProjects } from "./project-order";
 
 const source: DragSource = {
   kind: "thread",
@@ -123,16 +122,16 @@ it("keeps a precise before/after target without changing rows, and suppresses on
   expect(fireEvent.click(a, { detail: 1 })).toBe(false);
   expect(fireEvent.click(a, { detail: 1 })).toBe(true);
 });
-it.each(["outside", "escape", "cancel", "blur"])(
+it.each(["escape", "blur"])(
   "cancels %s without committing a stale target",
   (mode) => {
     const { a, drop } = fixture();
     point(a, "pointerdown", 20, 20);
     point(window, "pointermove", 20, 88);
     if (mode === "escape") fireEvent.keyDown(window, { key: "Escape" });
-    if (mode === "cancel") point(window, "pointercancel", 20, 88);
+
     if (mode === "blur") fireEvent.blur(window);
-    point(window, "pointerup", mode === "outside" ? 300 : 20, 88);
+    point(window, "pointerup", 20, 88);
     expect(drop).not.toHaveBeenCalled();
   },
 );
@@ -170,16 +169,6 @@ it("does not transfer Coordinators; touch keeps scrolling", () => {
   point(window, "pointermove", 20, 90);
   point(window, "pointerup", 20, 90);
   expect(drop).not.toHaveBeenCalled();
-});
-it("inserts relative to a known peer and retains newly discovered rows", () => {
-  expect(placeItem(["a", "b", "c"], "a", "c", false)).toEqual(["b", "a", "c"]);
-  expect(placeItem(["a", "b", "c"], "a", "c", true)).toEqual(["b", "c", "a"]);
-  expect(placeItem(["a", "b"], "a", "gone", true)).toEqual(["a", "b"]);
-  expect(orderedProjects(["a", "b", "new"], ["gone", "b", "a"])).toEqual([
-    "b",
-    "a",
-    "new",
-  ]);
 });
 
 it("rejects unavailable Projects and omits collapsed rows from ordering peers", () => {

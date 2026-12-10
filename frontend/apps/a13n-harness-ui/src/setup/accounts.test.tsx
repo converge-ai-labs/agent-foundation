@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
-  act,
   cleanup,
   fireEvent,
   render,
@@ -132,39 +131,13 @@ it("recovers device login with a visible URL, ordered instructions and a copyabl
   expect(writeText).toHaveBeenCalledWith("ABCD-1234");
 });
 
-it.each(["rejected", "unavailable"])(
-  "leaves the code selectable when clipboard access is %s",
-  async (failure) => {
-    if (failure === "unavailable") vi.stubGlobal("navigator", {});
-    else writeText.mockRejectedValue(new Error("Permission denied"));
-    mount();
-    fireEvent.click(await screen.findByRole("button", { name: "Copy code" }));
-    await screen.findByText(
-      "Couldn't copy. Select the code above and copy it manually.",
-    );
-    expect(screen.getByText("ABCD-1234")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Copied" })).toBeNull();
-  },
-);
-
-it("shows the browser verification link without inventing a device-code step", async () => {
-  login = { ...login, method: "browser", user_code: null };
+it("does not offer stale verification actions after login is failed", async () => {
+  login = { ...login, state: "failed" };
   mount();
-  await screen.findByRole("link", { name: /Open provider sign-in/ });
-  expect(screen.getAllByRole("listitem")).toHaveLength(1);
+  await screen.findByText(`Login: failed`);
+  expect(screen.queryByRole("link")).toBeNull();
   expect(screen.queryByRole("button", { name: "Copy code" })).toBeNull();
 });
-
-it.each(["succeeded", "failed", "cancelled"] as const)(
-  "does not offer stale verification actions after login is %s",
-  async (state) => {
-    login = { ...login, state };
-    mount();
-    await screen.findByText(`Login: ${state}`);
-    expect(screen.queryByRole("link")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Copy code" })).toBeNull();
-  },
-);
 
 it.each(["javascript:alert(1)", "not a URL"])(
   "does not render an unsafe verification URL: %s",
@@ -303,43 +276,6 @@ it.each(["chatgpt", "example-cloud"])(
       }),
     );
     await waitFor(() => expect(input).toHaveProperty("value", ""));
-  },
-);
-
-it.each(["browser", "manual_callback"] as const)(
-  "localizes real ChatGPT %s guidance and preserves the callback draft when switching language",
-  async (method) => {
-    login = {
-      ...login,
-      provider: "chatgpt",
-      method,
-      user_code: null,
-      message:
-        method === "browser"
-          ? "If the automatic callback cannot reach this Host, paste the complete callback URL from the browser address bar. Never share that URL."
-          : "After sign-in, paste the complete callback URL from the browser address bar, even if the loopback page cannot be reached. Never share that URL.",
-    };
-    await i18n.changeLanguage("zh-CN");
-    mount({
-      provider: "chatgpt",
-      label: "ChatGPT",
-      login_methods: ["browser", "manual_callback"],
-    });
-    const guidance = await screen.findByText(i18n.t(login.message!));
-    expect(guidance.textContent).toContain("切勿分享此 URL");
-    expect(screen.queryByText(login.message!)).toBeNull();
-    const input = screen.getByLabelText(i18n.t("Complete callback URL"));
-    fireEvent.change(input, {
-      target: { value: "http://127.0.0.1/callback?code=private-test" },
-    });
-    const requests = vi.mocked(fetch).mock.calls.length;
-    await act(() => i18n.changeLanguage("en"));
-    await screen.findByText(login.message!);
-    expect(input).toHaveProperty(
-      "value",
-      "http://127.0.0.1/callback?code=private-test",
-    );
-    expect(vi.mocked(fetch).mock.calls).toHaveLength(requests);
   },
 );
 

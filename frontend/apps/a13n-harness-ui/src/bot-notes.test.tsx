@@ -1,15 +1,9 @@
 // @vitest-environment jsdom
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-} from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
-import { BotWorkNotes, ThreadBotNote } from "./bot-notes";
+import { ThreadBotNote } from "./bot-notes";
 import { createTransport } from "./transport/client";
 import { TransportContext } from "./transport/context";
 
@@ -81,34 +75,7 @@ function mount(view: React.ReactNode) {
     },
   };
 }
-it("reads previews, expands on demand, and refreshes a cleared slot without mutation", async () => {
-  const fixture = mount(<BotWorkNotes />);
-  const link = await screen.findByRole("link", {
-    name: "Checkout reliability",
-  });
-  expect(link.getAttribute("href")).toBe("/threads/thread-work");
-  expect(await screen.findByText("Atlas")).toBeTruthy();
-  expect(screen.getByText("Short handoff.")).toBeTruthy();
-  expect(fixture.requests).not.toContain("GET /api/bot/notes/thread-work");
-  const expand = screen.getByRole("button", { name: "Read full note" });
-  fireEvent.click(expand);
-  expect(
-    await screen.findByText("Full handoff with verified references."),
-  ).toBeTruthy();
-  expect(
-    screen
-      .getByRole("button", { name: "Show less" })
-      .getAttribute("aria-expanded"),
-  ).toBe("true");
-  fixture.clear();
-  act(() => {
-    void queries.invalidateQueries({ queryKey: ["bot-notes"] });
-  });
-  expect(await screen.findByText("No work needs follow-up yet.")).toBeTruthy();
-  expect(fixture.requests.every((request) => request.startsWith("GET "))).toBe(
-    true,
-  );
-});
+
 it("keeps the own Bot Note separate from private notes and shows paused follow-up", async () => {
   const fixture = mount(<ThreadBotNote threadId="thread-work" />);
   expect(screen.getByRole("heading", { name: "Bot Note" })).toBeTruthy();

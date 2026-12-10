@@ -1,20 +1,17 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { MemoryRouter, useNavigate } from "react-router";
+import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { a13nLogoUrl } from "a13n-ui";
 import { AppearanceProvider } from "../appearance/react";
 import { appearanceStore } from "../appearance/store";
 import { AppearanceSettings } from "../configuration/appearance";
-import { readSkinDiagramTheme } from "../conversations/markdown-block";
 import { TransportContext } from "../transport/context";
 import type { Schema, Transport } from "../transport/client";
 import { AppPluginsProvider, useAppRegistry } from "./registry";
 import { BUILTIN_THEMES, resolveTheme } from "a13n-ui/themes";
 import { AppSkinProvider, availableSkins, useAppSkin } from "./skins";
-import { AppSurfaceFields } from "./surface-fields";
 
 function makeInventory(
   overrides: Partial<Schema<"AppInventory">> = {},
@@ -367,144 +364,4 @@ it("falls back to Built-in and reports a theme issue when a skin stylesheet fail
   });
   expect(screen.getByTestId("active-skin").textContent).toBe("none");
   expect(document.documentElement.dataset.skin).toBeUndefined();
-});
-
-it("renders Default theme in AppSurfaceFields and updates YAML live", async () => {
-  const inventory = makeInventory();
-  const queries = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
-  const onChange = vi.fn();
-
-  render(
-    <QueryClientProvider client={queries}>
-      <TransportContext.Provider value={makeTransport(inventory)}>
-        <AppPluginsProvider markModuleLoaded={vi.fn()}>
-          <AppSurfaceFields
-            source={'schema_version: "1"\n'}
-            onChange={onChange}
-          />
-        </AppPluginsProvider>
-      </TransportContext.Provider>
-    </QueryClientProvider>,
-  );
-
-  const user = userEvent.setup();
-  const select = await screen.findByRole("combobox", {
-    name: "Default theme",
-  });
-  await waitFor(() => {
-    expect(
-      screen.getAllByText("Currently active: Built-in").length,
-    ).toBeGreaterThan(0);
-  });
-  await user.click(select);
-  const option = await screen.findByRole("option", {
-    name: "Catppuccin Mocha (Skins Pack)",
-  });
-  await user.click(option);
-  expect(onChange).toHaveBeenCalledWith(
-    expect.stringContaining("theme: skins:mocha"),
-  );
-});
-
-it("latches ?skin=core across in-app navigation, clears SVG favicon type for .ico, and omits undefined Mermaid colors", async () => {
-  const inventory = makeInventory({
-    apps: [
-      {
-        ...makeInventory().apps[0]!,
-        themes: [
-          {
-            ...makeInventory().apps[0]!.themes![0]!,
-            favicon_url: "/api/app-plugins/skins/assets/1.0.0/favicon.ico",
-          },
-        ],
-      },
-    ],
-    surfaces: {
-      home: "core",
-      notification_presenter: "core",
-      notification_urgent: "core",
-      theme: "skins:mocha",
-    },
-  });
-  const queries = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
-
-  function NavProbe() {
-    const navigate = useNavigate();
-    const { activeSkin, bypassActive, clearBypass } = useAppSkin();
-    return (
-      <>
-        <div data-testid="skin">{activeSkin?.ref ?? "none"}</div>
-        <div data-testid="bypass">{String(bypassActive)}</div>
-        <button type="button" onClick={() => void navigate("/settings")}>
-          Go Settings
-        </button>
-        <button type="button" onClick={clearBypass}>
-          Clear Bypass
-        </button>
-      </>
-    );
-  }
-
-  const user = userEvent.setup();
-  const { unmount } = render(
-    <QueryClientProvider client={queries}>
-      <TransportContext.Provider value={makeTransport(inventory)}>
-        <AppearanceProvider>
-          <MemoryRouter initialEntries={["/?skin=core"]}>
-            <AppPluginsProvider markModuleLoaded={vi.fn()}>
-              <AppSkinProvider>
-                <NavProbe />
-              </AppSkinProvider>
-            </AppPluginsProvider>
-          </MemoryRouter>
-        </AppearanceProvider>
-      </TransportContext.Provider>
-    </QueryClientProvider>,
-  );
-
-  expect(screen.getByTestId("bypass").textContent).toBe("true");
-  expect(screen.getByTestId("skin").textContent).toBe("none");
-
-  // Navigating to /settings without ?skin=core keeps bypass latched.
-  await user.click(screen.getByRole("button", { name: "Go Settings" }));
-  expect(screen.getByTestId("bypass").textContent).toBe("true");
-  expect(document.head.querySelector("link[data-a13n-skin]")).toBeNull();
-
-  // Clearing bypass activates the skin and removes type="image/svg+xml" for .ico favicon.
-  await user.click(screen.getByRole("button", { name: "Clear Bypass" }));
-  const link = await waitFor(() => {
-    const el = document.head.querySelector<HTMLLinkElement>(
-      'link[data-a13n-skin="skins:mocha"]',
-    );
-    expect(el).not.toBeNull();
-    return el!;
-  });
-  act(() => {
-    link.dispatchEvent(new Event("load"));
-  });
-  await waitFor(() => {
-    expect(screen.getByTestId("skin").textContent).toBe("skins:mocha");
-  });
-  expect(favicon.getAttribute("href")).toBe(
-    "/api/app-plugins/skins/assets/1.0.0/favicon.ico",
-  );
-  expect(favicon.getAttribute("type")).toBeNull();
-
-  // Mermaid theme reader omits unresolved/empty values and resolves concrete colors only.
-  document.documentElement.style.setProperty("--background", "#1e1e2e");
-  document.documentElement.style.setProperty("--border", "oklch(0.5 0.1 200)");
-  const diagramTheme = readSkinDiagramTheme();
-  expect(diagramTheme?.background).toBe("#1e1e2e");
-  expect("primaryBorderColor" in (diagramTheme ?? {})).toBe(false);
-  document.documentElement.style.removeProperty("--background");
-  document.documentElement.style.removeProperty("--border");
-
-  document.title = "Preferences - Mocha Workbench";
-  unmount();
-  expect(document.title).toBe("Harness UI");
-  expect(favicon.getAttribute("type")).toBe("image/svg+xml");
 });

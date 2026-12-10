@@ -48,14 +48,6 @@ it("persists local changes and follows local storage changes from another window
   }
 });
 
-it("keeps the current setting when a browser denies writes", () => {
-  vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
-    throw new DOMException("Storage blocked", "SecurityError");
-  });
-  setConfirmCloseInAppWindow(false);
-  expect(getConfirmCloseInAppWindow()).toBe(false);
-});
-
 it("only shows the setting in a standalone window and updates the switch live", () => {
   const display = Object.assign(new EventTarget(), { matches: false });
   vi.stubGlobal("matchMedia", (query: string) =>

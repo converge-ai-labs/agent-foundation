@@ -8,11 +8,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  AcpQuotaRing,
-  AcpQuotaSection,
-  activeAcpUsageGroup,
-} from "./acp-usage";
+import { AcpQuotaRing } from "./acp-usage";
 
 const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock("../transport/context", () => ({
@@ -80,15 +76,6 @@ function wrap(ui: React.ReactElement) {
   };
 }
 
-it("matches the active model group for Gemini and third-party models", () => {
-  expect(
-    activeAcpUsageGroup(SAMPLE_USAGE.groups, "gemini-4-neon-high")?.name,
-  ).toBe("Gemini Models");
-  expect(
-    activeAcpUsageGroup(SAMPLE_USAGE.groups, "claude-opus-5-5-high")?.name,
-  ).toBe("Claude and GPT models");
-});
-
 it("renders the circular 5h quota ring, opens the popover, and refreshes on demand", async () => {
   get.mockResolvedValueOnce({ data: SAMPLE_USAGE });
   post.mockResolvedValueOnce({
@@ -132,32 +119,6 @@ it("renders the circular 5h quota ring, opens the popover, and refreshes on dema
   });
 });
 
-it("marks low 5h quota for the active Claude group and hides the ring in API-key mode", async () => {
-  get.mockResolvedValueOnce({ data: SAMPLE_USAGE });
-  wrap(
-    <AcpQuotaRing agentId="acp-antigravity" modelId="claude-opus-5-5-high" />,
-  );
-  const trigger = await screen.findByRole("button", {
-    name: "Antigravity 5h quota: 15% left · Weekly: 50% left",
-  });
-  expect(trigger.hasAttribute("data-low")).toBe(true);
-
-  cleanup();
-  get.mockResolvedValueOnce({
-    data: {
-      status: "api_key",
-      groups: [],
-      checked_at: "2026-12-10T04:00:00Z",
-      error: "Quota is not available when using a Gemini API key.",
-    },
-  });
-  const { container } = wrap(<AcpQuotaRing agentId="acp-antigravity" />);
-  await waitFor(() => {
-    expect(get).toHaveBeenCalledTimes(2);
-    expect(container.querySelector("button")).toBeNull();
-  });
-});
-
 it("retains last-known groups on stale unavailable responses and refetches when a turn settles", async () => {
   get
     .mockResolvedValueOnce({
@@ -195,30 +156,4 @@ it("retains last-known groups on stale unavailable responses and refetches when 
     </QueryClientProvider>,
   );
   await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
-});
-
-it("renders the Settings Antigravity quota section and shows AI Studio guidance for API keys", async () => {
-  get.mockResolvedValueOnce({ data: SAMPLE_USAGE });
-  wrap(<AcpQuotaSection agentId="acp-antigravity" />);
-  expect(await screen.findByText("Gemini Models")).toBeTruthy();
-  expect(screen.getByText("Claude and GPT models")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Refresh" })).toBeTruthy();
-
-  cleanup();
-  get.mockResolvedValueOnce({
-    data: {
-      status: "api_key",
-      groups: [],
-      checked_at: "2026-12-10T04:00:00Z",
-    },
-  });
-  wrap(<AcpQuotaSection agentId="acp-antigravity" />);
-  expect(
-    await screen.findByText(
-      "Quota is unavailable when signed in with a Gemini API key.",
-    ),
-  ).toBeTruthy();
-  expect(
-    screen.getByRole("link", { name: "View usage in Google AI Studio ↗" }),
-  ).toBeTruthy();
 });

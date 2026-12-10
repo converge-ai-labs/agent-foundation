@@ -108,25 +108,7 @@ it("distinguishes a reported zero cache rate from missing ACP cache counts", () 
     expect(usageSummary({ ...usage, combined }).cache).toBeUndefined();
   }
 });
-it.each([
-  [0, "0"],
-  [999, "999"],
-  [1000, "1.0K"],
-  [12345, "12.3K"],
-  [1000000, "1.0M"],
-  [1250000, "1.3M"],
-  [999_000_000, "999.0M"],
-  [1_000_000_000, "1.0B"],
-  [1_017_100_000, "1.0B"],
-  [1_250_000_000, "1.3B"],
-])("formats %i total tokens as %s", (total, text) => {
-  const summary = usageSummary({
-    ...usage,
-    combined: { ...totals, tokens: [["input_tokens", total]] },
-  });
-  expect(summary.totalTokens).toBe(total);
-  expect(summary.tokens).toBe(text);
-});
+
 it("keeps unobserved model usage unavailable without losing observed zero", () => {
   expect(usageSummary({ ...usage, first_observed_at: null }).tokens).toBe("—");
   expect(

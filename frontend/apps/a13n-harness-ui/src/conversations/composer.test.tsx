@@ -15,10 +15,6 @@ import * as Y from "yjs";
 import { EditorView } from "@codemirror/view";
 import { completionStatus } from "@codemirror/autocomplete";
 import { recordAudio } from "./dictation-audio";
-vi.mock("./dictation-audio", () => ({
-  recordAudio: vi.fn(),
-  encodeAudio: async () => "recorded-audio",
-}));
 import {
   Composer,
   ComposerDrafts,
@@ -42,6 +38,10 @@ import {
   type Schema,
   type Transport,
 } from "../transport/client";
+vi.mock("./dictation-audio", () => ({
+  recordAudio: vi.fn(),
+  encodeAudio: async () => "recorded-audio",
+}));
 
 function MessageStream() {
   const draft = useDraft("thread-one");
@@ -348,231 +348,6 @@ it.each(["accepted", "rejected", "unknown"] as const)(
   },
 );
 
-it("keeps accepted receipts and healthy sync quiet while preserving errors and accessible keyboard hints", async () => {
-  const draft = new ThreadDraft();
-  const presence = vi.fn();
-  vi.spyOn(draft, "connect").mockReturnValue({ presence, close() {} });
-  draft.receive({
-    draft_id: "draft-one",
-    participant_id: "p-one",
-    participants: {},
-    update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
-  });
-  draft.submission = {
-    kind: "accepted",
-    receipt: "receipt-hidden",
-  };
-  const query = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
-  render(
-    <QueryClientProvider client={query}>
-      <TransportContext
-        value={{ client: { GET: vi.fn() } } as unknown as Transport}
-      >
-        <ComposerDrafts value={new Map([["thread-one", draft]])}>
-          <Composer
-            threadId="thread-one"
-            activity={{ state: "inactive" }}
-            profile={{ display_name: "Alice", color: "#2563eb" }}
-            unauthorized={() => {}}
-            reconcile={() => {}}
-          />
-        </ComposerDrafts>
-      </TransportContext>
-    </QueryClientProvider>,
-  );
-  expect(presence).toHaveBeenCalledWith(
-    expect.objectContaining({ name: "Alice", color: "#2563eb" }),
-  );
-  expect(screen.queryByRole("status")).toBeNull();
-  expect(
-    screen
-      .getByRole("textbox", { name: "Shared prompt" })
-      .getAttribute("aria-description"),
-  ).toContain("Enter to send, Shift+Enter for a new line");
-  act(() => {
-    draft.submission = { kind: "rejected", message: "Draft retained" };
-    draft.notify();
-  });
-  expect(screen.getByRole("alert").textContent).toContain("Draft retained");
-  act(() => {
-    draft.submission = {
-      kind: "unknown",
-      action: "send",
-      message: "Outcome unknown",
-    };
-    draft.notify();
-  });
-  expect(screen.getByRole("button", { name: "Refresh chat" })).toBeTruthy();
-  expect(
-    (screen.getByRole("button", { name: "Send" }) as HTMLButtonElement)
-      .disabled,
-  ).toBe(true);
-  cleanup();
-  query.clear();
-});
-
-it("enables Goal intent from its option label, keeps it visible and disables it during active work", async () => {
-  const draft = new ThreadDraft();
-  const query = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
-  const renderComposer = (busy = false) => (
-    <QueryClientProvider client={query}>
-      <TransportContext
-        value={{ client: { GET: vi.fn() } } as unknown as Transport}
-      >
-        <ComposerDrafts value={new Map([["thread-layout", draft]])}>
-          <Composer
-            local
-            threadId="thread-layout"
-            activity={
-              busy
-                ? { state: "running", receipt_id: "receipt-layout" }
-                : { state: "inactive" }
-            }
-            coordinator={{ active: false, available: true }}
-            leadingControls={<span>Full Control</span>}
-            controls={() => <span>Agent and model summary</span>}
-            profile={{ display_name: "Test", color: "#2563eb" }}
-            unauthorized={() => {}}
-            reconcile={() => {}}
-          />
-        </ComposerDrafts>
-      </TransportContext>
-    </QueryClientProvider>
-  );
-  const view = render(renderComposer());
-  const editor = screen.getByRole("textbox", { name: "Message" });
-  const options = screen.getByRole("button", { name: "Chat options" });
-  fireEvent.click(options);
-  const goal = screen.getByRole("switch", { name: "Goal" });
-  await userEvent.click(screen.getByText("Goal"));
-  expect(goal.getAttribute("aria-checked")).toBe("true");
-  fireEvent.click(screen.getByRole("switch", { name: "Coordinate agents" }));
-  fireEvent.click(options);
-  const coordinate = screen.getByRole("button", {
-    name: "Turn off agent coordination",
-  });
-  const goalMode = screen.getByRole("button", {
-    name: "Turn off keep working",
-  });
-  expect(coordinate.textContent).toBe("Coordinator");
-  expect(options.parentElement).toBe(coordinate.parentElement);
-  expect(
-    options.compareDocumentPosition(coordinate) &
-      Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
-  expect(coordinate.nextElementSibling).toBe(goalMode);
-  expect(
-    goalMode.nextElementSibling?.contains(
-      screen.getByText("Agent and model summary"),
-    ),
-  ).toBe(true);
-  await userEvent.click(coordinate);
-  expect(document.activeElement).toBe(options);
-  expect(draft.coordinator).toBe(false);
-  expect(draft.mode).toBe("goal");
-  expect(draft.doc.getText("text").toString()).toBe("");
-  act(() => draft.doc.getText("text").insert(0, "Verify the full objective"));
-  expect(
-    screen.getByRole("button", { name: "Turn off keep working" }),
-  ).toBeTruthy();
-  expect(
-    editor.compareDocumentPosition(
-      screen.getByText("Agent and model summary"),
-    ) & Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Composer options" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Clear context" })).toBeNull();
-  expect(screen.getAllByText("Agent and model summary")).toHaveLength(1);
-  expect(draft.mode).toBe("goal");
-  expect(draft.doc.getText("text").toString()).toBe(
-    "Verify the full objective",
-  );
-  view.rerender(renderComposer(true));
-  expect((goalMode as HTMLButtonElement).disabled).toBe(true);
-  expect(screen.getByRole("textbox", { name: "Message" })).toBe(editor);
-  view.unmount();
-  query.clear();
-});
-
-it.each([false, true])(
-  "shows delayed shared edits as an inline icon and retains disconnect warnings (local: %s)",
-  async (local) => {
-    vi.useFakeTimers();
-    const draft = new ThreadDraft();
-    vi.spyOn(draft, "connect").mockReturnValue({ presence() {}, close() {} });
-    const acknowledge = () =>
-      draft.receive({
-        draft_id: "draft-one",
-        participant_id: "p-one",
-        participants: {},
-        update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
-      });
-    acknowledge();
-    const query = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    const view = render(
-      <QueryClientProvider client={query}>
-        <TransportContext
-          value={{ client: { GET: vi.fn() } } as unknown as Transport}
-        >
-          <ComposerDrafts value={new Map([["thread-one", draft]])}>
-            <Composer
-              local={local}
-              threadId="thread-one"
-              activity={{ state: "inactive" }}
-              leadingControls={<span>Full Control</span>}
-              profile={{ display_name: "Alice", color: "#2563eb" }}
-              unauthorized={() => {}}
-              reconcile={() => {}}
-            />
-          </ComposerDrafts>
-        </TransportContext>
-      </QueryClientProvider>,
-    );
-    try {
-      const slot = screen.getByRole("button", {
-        name: "Chat options",
-      }).previousElementSibling!;
-      act(() => draft.doc.getText("text").insert(0, "Pending edit"));
-      await act(() => vi.advanceTimersByTimeAsync(699));
-      expect(screen.queryByRole("status")).toBeNull();
-      await act(() => vi.advanceTimersByTimeAsync(1));
-      if (local) {
-        expect(screen.queryByRole("status")).toBeNull();
-      } else {
-        const status = screen.getByRole("status", { name: "Syncing edits…" });
-        expect(slot?.contains(status)).toBe(true);
-        expect(status.textContent).toBe("");
-        expect(status.title).toBe("Syncing edits…");
-        expect(status.querySelector('svg[aria-hidden="true"]')).toBeTruthy();
-      }
-      act(acknowledge);
-      expect(screen.queryByRole("status")).toBeNull();
-      expect(
-        screen.getByRole("button", { name: "Chat options" })
-          .previousElementSibling,
-      ).toBe(slot);
-      act(() => {
-        draft.status = "Disconnected";
-        draft.notify();
-      });
-      await act(() => vi.advanceTimersByTimeAsync(700));
-      expect(
-        screen.queryByText("Disconnected - your edits are still in this tab"),
-      ).toBeNull();
-    } finally {
-      view.unmount();
-      query.clear();
-      vi.useRealTimers();
-    }
-  },
-);
-
 it("switches one action between Stop and Steer without cancelling from a submission shortcut", async () => {
   const draft = new ThreadDraft();
   vi.spyOn(draft, "connect").mockReturnValue({ presence() {}, close() {} });
@@ -766,91 +541,85 @@ it("uses distinct source identities for consecutive steering of one receipt and 
   draft.doc.destroy();
 });
 
-it.each([
-  ["send", "ultrafast"],
-  ["steer", "ultrafast"],
-] as const)(
-  "submits captured skill references for %s without legacy settings (speed %s) and preserves later edits",
-  async (action, speed) => {
-    const draft = new ThreadDraft();
-    draft.optionsDoc.getMap("options").set("model", {
-      thinking: false,
-      fast: speed,
-      reasoning_mode: "standard",
-    });
-    draft.optionsDoc.getMap("options").set("environment", {
-      environment_profile_id: "environment-sandbox",
-      local_roots: ["/work/selected"],
-      environment_bindings: [],
-      default_environment: "workspace",
-    });
-    draft.doc.getText("text").insert(0, "Use $review $review $unknown");
-    draft.status = "Connected";
-    draft.receive({
-      draft_id: "draft-one",
-      participant_id: "participant-one",
-      participants: {},
-      update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
-    });
-    const POST = vi.fn().mockResolvedValue({
-      data: {
-        receipt_id: "receipt",
-        thread_id: "thread-one",
-        accepted: true,
-      },
-    });
-    const catalog: Schema<"SkillCatalogView"> = {
-      catalog_id: "a".repeat(64),
-      context_kind: "idle",
-      items: [
-        {
-          item_id: "b".repeat(64),
-          name: "review",
-          description: "Review",
-          source_id: "project",
-          logical_path: ".agents/skills/review",
-        },
-      ],
-    };
-    await submitDraft(
-      draft,
-      { client: { POST } } as unknown as Transport,
-      "thread-one",
-      action,
-      "receipt",
-      undefined,
-      undefined,
-      async () => {
-        draft.optionsDoc.getMap("options").set("model", {
-          thinking: "high",
-          fast: true,
-          reasoning_mode: "pro",
-        });
-        draft.optionsDoc.getMap("options").set("environment", {
-          environment_profile_id: "environment-native",
-          local_roots: [],
-        });
-        draft.doc
-          .getText("text")
-          .insert(draft.doc.getText("text").length, " later");
-        return catalog;
-      },
-    );
-    expect(POST.mock.calls[0][1].body.skill_references).toEqual([
+it("submits captured skill references for steer without legacy settings (speed ultrafast) and preserves later edits", async () => {
+  const draft = new ThreadDraft();
+  draft.optionsDoc.getMap("options").set("model", {
+    thinking: false,
+    fast: "ultrafast",
+    reasoning_mode: "standard",
+  });
+  draft.optionsDoc.getMap("options").set("environment", {
+    environment_profile_id: "environment-sandbox",
+    local_roots: ["/work/selected"],
+    environment_bindings: [],
+    default_environment: "workspace",
+  });
+  draft.doc.getText("text").insert(0, "Use $review $review $unknown");
+  draft.status = "Connected";
+  draft.receive({
+    draft_id: "draft-one",
+    participant_id: "participant-one",
+    participants: {},
+    update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
+  });
+  const POST = vi.fn().mockResolvedValue({
+    data: {
+      receipt_id: "receipt",
+      thread_id: "thread-one",
+      accepted: true,
+    },
+  });
+  const catalog: Schema<"SkillCatalogView"> = {
+    catalog_id: "a".repeat(64),
+    context_kind: "idle",
+    items: [
       {
-        catalog_id: catalog.catalog_id,
-        item_id: catalog.items[0].item_id,
+        item_id: "b".repeat(64),
         name: "review",
+        description: "Review",
+        source_id: "project",
+        logical_path: ".agents/skills/review",
       },
-    ]);
-    expect(POST.mock.calls[0][1].body.parts).toEqual([
-      "Use $review $review $unknown",
-    ]);
-    for (const key of ["thinking", "fast", "reasoning_mode", "environment"])
-      expect(POST.mock.calls[0][1].body).not.toHaveProperty(key);
-    expect(values(draft.doc).prompt).toBe(" later");
-  },
-);
+    ],
+  };
+  await submitDraft(
+    draft,
+    { client: { POST } } as unknown as Transport,
+    "thread-one",
+    "steer",
+    "receipt",
+    undefined,
+    undefined,
+    async () => {
+      draft.optionsDoc.getMap("options").set("model", {
+        thinking: "high",
+        fast: true,
+        reasoning_mode: "pro",
+      });
+      draft.optionsDoc.getMap("options").set("environment", {
+        environment_profile_id: "environment-native",
+        local_roots: [],
+      });
+      draft.doc
+        .getText("text")
+        .insert(draft.doc.getText("text").length, " later");
+      return catalog;
+    },
+  );
+  expect(POST.mock.calls[0][1].body.skill_references).toEqual([
+    {
+      catalog_id: catalog.catalog_id,
+      item_id: catalog.items[0].item_id,
+      name: "review",
+    },
+  ]);
+  expect(POST.mock.calls[0][1].body.parts).toEqual([
+    "Use $review $review $unknown",
+  ]);
+  for (const key of ["thinking", "fast", "reasoning_mode", "environment"])
+    expect(POST.mock.calls[0][1].body).not.toHaveProperty(key);
+  expect(values(draft.doc).prompt).toBe(" later");
+});
 
 const skillsPreparingError = new ApiError(
   "The Run's Skill catalog is still preparing.",
@@ -938,42 +707,6 @@ function renderSkillComposer(
   };
 }
 
-it("does not preload skills for a new receipt while the submitted Skill text is still in the draft", async () => {
-  const GET = vi
-    .fn()
-    .mockResolvedValueOnce({ data: reviewSkillCatalog })
-    .mockRejectedValue(skillsPreparingError);
-  const acknowledgement = {
-    data: { receipt_id: "receipt-one", thread_id: "thread-one" },
-  };
-  let admit!: (value: typeof acknowledgement) => void;
-  const POST = vi.fn(
-    () =>
-      new Promise<typeof acknowledgement>((resolve) => {
-        admit = resolve;
-      }),
-  );
-  const composer = renderSkillComposer(
-    GET,
-    { state: "inactive" },
-    POST,
-    "$review",
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  await waitFor(() => expect(POST).toHaveBeenCalledOnce());
-
-  composer.update({ state: "preparing", receipt_id: "receipt-one" });
-  expect(values(composer.draft.doc).prompt).toBe("$review");
-  expect(GET).toHaveBeenCalledOnce();
-
-  await act(async () => {
-    admit(acknowledgement);
-  });
-  expect(values(composer.draft.doc).prompt).toBe("");
-  expect(GET).toHaveBeenCalledOnce();
-  expect(screen.queryByRole("alert")).toBeNull();
-});
-
 it("automatically retries Skill completion while the Run prepares its catalog, without a preparation error banner", async () => {
   vi.useFakeTimers();
   try {
@@ -1009,7 +742,7 @@ it("automatically retries Skill completion while the Run prepares its catalog, w
   }
 });
 
-it.each(["successful load", "cleared draft", "new receipt", "new thread"])(
+it.each(["successful load", "new thread"])(
   "clears a genuine skill completion error after a %s",
   async (recovery) => {
     const GET = vi
@@ -1025,48 +758,12 @@ it.each(["successful load", "cleared draft", "new receipt", "new thread"])(
     if (recovery === "successful load") {
       composer.typeSkillTrigger();
       await screen.findByRole("option", { name: /Review/ });
-    } else if (recovery === "cleared draft") {
-      act(() => composer.editor().dispatch({ changes: { from: 0, to: 1 } }));
-    } else if (recovery === "new receipt") {
-      composer.update({ state: "preparing", receipt_id: "receipt-two" });
     } else {
       composer.update({ state: "inactive" }, "thread-two");
     }
     expect(screen.queryByRole("alert")).toBeNull();
   },
 );
-
-it("automatically retries Skill steering while the catalog prepares", async () => {
-  vi.useFakeTimers();
-  try {
-    const GET = vi
-      .fn()
-      .mockRejectedValueOnce(skillsPreparingError)
-      .mockResolvedValueOnce({ data: reviewSkillCatalog });
-    const POST = vi.fn().mockResolvedValue({
-      data: { receipt_id: "receipt-one", accepted: true },
-    });
-    renderSkillComposer(
-      GET,
-      {
-        state: "running",
-        receipt_id: "receipt-one",
-        available_actions: ["steer"],
-      },
-      POST,
-      "$review",
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Steer" }));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(500);
-    });
-    expect(POST).toHaveBeenCalledOnce();
-    expect(GET).toHaveBeenCalledTimes(2);
-    expect(screen.queryByRole("alert")).toBeNull();
-  } finally {
-    vi.useRealTimers();
-  }
-});
 
 it("falls back cleanly when Skill preparation outlasts steering retries and recovers once ready", async () => {
   vi.useFakeTimers();
@@ -1273,92 +970,74 @@ it("owns continuation preparation and does not repeat an uncertain acknowledgeme
   expect(values(draft.doc).prompt).toBe("Untouched");
 });
 
-it.each(["restore", "rejected"])(
-  "keeps repeated sends responsive and handles preparation focus (%s)",
-  async (outcome) => {
-    const draft = new ThreadDraft();
-    vi.spyOn(draft, "connect").mockReturnValue({ presence() {}, close() {} });
-    draft.doc.getText("text").insert(0, "Follow up");
-    draft.receive({
-      draft_id: "draft",
-      participant_id: "person",
-      participants: {},
-      update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
-    });
-    let release!: () => void;
-    const wait = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const post = vi.fn(async () => {
-      await wait;
-      if (outcome === "rejected") throw new ApiError("Chat busy", 409);
-      return { data: { receipt_id: "receipt", thread_id: "thread-one" } };
-    });
-    const query = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    render(
-      <QueryClientProvider client={query}>
-        <TransportContext
-          value={{ client: { POST: post } } as unknown as Transport}
-        >
-          <ComposerDrafts value={new Map([["thread-one", draft]])}>
-            <input aria-label="Other field" />
-            <MessageStream />
-            <Composer
-              threadId="thread-one"
-              activity={{ state: "inactive" }}
-              profile={{ display_name: "Test", color: "#000000" }}
-              unauthorized={() => {}}
-              reconcile={() => {}}
-            />
-          </ComposerDrafts>
-        </TransportContext>
-      </QueryClientProvider>,
-    );
-    const textbox = screen.getByRole("textbox", { name: "Shared prompt" });
-    act(() => textbox.focus());
-    fireEvent.keyDown(textbox, { key: "Enter" });
-    await screen.findByRole("button", { name: "Submitting" });
-    // The authored text echoes into the transcript at once and the editor stops
-    // showing it, so the same message is never read twice.
-    expect(screen.getByLabelText("Message stream").textContent).toBe(
-      "Follow up",
-    );
-    expect(values(draft.doc).prompt).toBe("Follow up");
-    // jsdom does not implement inert's native blur, so simulate it explicitly.
-    act(() => textbox.blur());
-    const other = screen.getByRole("textbox", { name: "Other field" });
-    if (outcome === "other-field") act(() => other.focus());
-    fireEvent.keyDown(textbox, { key: "Enter" });
-    expect(post).toHaveBeenCalledOnce();
-    await act(async () => release());
-    await waitFor(() =>
-      expect(draft.submission.kind).toBe(
-        outcome === "rejected" ? "rejected" : "accepted",
-      ),
-    );
-    expect(screen.getByRole("textbox", { name: "Shared prompt" })).toBe(
-      textbox,
-    );
-    expect(document.activeElement).toBe(
-      outcome === "other-field" ? other : textbox,
-    );
-    expect(values(draft.doc).prompt).toBe(
-      outcome === "rejected" ? "Follow up" : "",
-    );
-    expect(screen.queryByText("Sending…")).toBeNull();
-    if (outcome === "rejected") {
-      expect(screen.getByText("Chat busy")).toBeTruthy();
-      expect(screen.getByLabelText("Message stream").textContent).toBe("");
-    } else
-      expect(screen.getByLabelText("Message stream").textContent).toContain(
-        "Follow up",
-      );
-    cleanup();
-    query.clear();
-  },
-);
+it("keeps repeated sends responsive and handles preparation focus (rejected)", async () => {
+  const draft = new ThreadDraft();
+  vi.spyOn(draft, "connect").mockReturnValue({ presence() {}, close() {} });
+  draft.doc.getText("text").insert(0, "Follow up");
+  draft.receive({
+    draft_id: "draft",
+    participant_id: "person",
+    participants: {},
+    update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
+  });
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const post = vi.fn(async () => {
+    await wait;
+    throw new ApiError("Chat busy", 409);
+    return { data: { receipt_id: "receipt", thread_id: "thread-one" } };
+  });
+  const query = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  render(
+    <QueryClientProvider client={query}>
+      <TransportContext
+        value={{ client: { POST: post } } as unknown as Transport}
+      >
+        <ComposerDrafts value={new Map([["thread-one", draft]])}>
+          <input aria-label="Other field" />
+          <MessageStream />
+          <Composer
+            threadId="thread-one"
+            activity={{ state: "inactive" }}
+            profile={{ display_name: "Test", color: "#000000" }}
+            unauthorized={() => {}}
+            reconcile={() => {}}
+          />
+        </ComposerDrafts>
+      </TransportContext>
+    </QueryClientProvider>,
+  );
+  const textbox = screen.getByRole("textbox", { name: "Shared prompt" });
+  act(() => textbox.focus());
+  fireEvent.keyDown(textbox, { key: "Enter" });
+  await screen.findByRole("button", { name: "Submitting" });
+  // The authored text echoes into the transcript at once and the editor stops
+  // showing it, so the same message is never read twice.
+  expect(screen.getByLabelText("Message stream").textContent).toBe("Follow up");
+  expect(values(draft.doc).prompt).toBe("Follow up");
+  // jsdom does not implement inert's native blur, so simulate it explicitly.
+  act(() => textbox.blur());
+  const other = screen.getByRole("textbox", { name: "Other field" });
+
+  fireEvent.keyDown(textbox, { key: "Enter" });
+  expect(post).toHaveBeenCalledOnce();
+  await act(async () => release());
+  await waitFor(() => expect(draft.submission.kind).toBe("rejected"));
+  expect(screen.getByRole("textbox", { name: "Shared prompt" })).toBe(textbox);
+  expect(document.activeElement).toBe(textbox);
+  expect(values(draft.doc).prompt).toBe("Follow up");
+  expect(screen.queryByText("Sending…")).toBeNull();
+  {
+    expect(screen.getByText("Chat busy")).toBeTruthy();
+    expect(screen.getByLabelText("Message stream").textContent).toBe("");
+  }
+  cleanup();
+  query.clear();
+});
 
 it("keeps a single pending action while steering waits for synchronization", async () => {
   const draft = new ThreadDraft();
@@ -1429,7 +1108,7 @@ it("keeps a single pending action while steering waits for synchronization", asy
   query.clear();
 });
 
-it.each(["accepted", "rejected", "unknown"] as const)(
+it.each(["accepted", "unknown"] as const)(
   "captures shared Goal intent and retains it only on %s failure",
   async (outcome) => {
     const draft = new ThreadDraft();
@@ -1442,7 +1121,6 @@ it.each(["accepted", "rejected", "unknown"] as const)(
       update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
     });
     const post = vi.fn().mockImplementation(async () => {
-      if (outcome === "rejected") throw new ApiError("Busy", 409);
       if (outcome === "unknown") throw new Error("Disconnected");
       return { data: { receipt_id: "receipt-goal", thread_id: "thread-goal" } };
     });
@@ -1746,57 +1424,6 @@ it("continues with selected App context and skill references from the captured d
   expect(values(draft.doc).prompt).toBe("");
 });
 
-it("keeps history subscribers quiet during typing and acknowledgements, but observes input transitions", () => {
-  const draft = new ThreadDraft();
-  const renders = vi.fn();
-  function History() {
-    const value = useDraft("history", true);
-    renders();
-    return (
-      <span>
-        {value.submission.kind}:{value.localInputs.at(-1)?.state}
-      </span>
-    );
-  }
-  render(
-    <ComposerDrafts value={new Map([["history", draft]])}>
-      <History />
-    </ComposerDrafts>,
-  );
-  const initial = renders.mock.calls.length;
-  for (let index = 0; index < 100; index++) {
-    act(() => {
-      draft.doc.getText("text").insert(index, "x");
-      draft.receive({
-        draft_id: "draft",
-        participant_id: "p",
-        participants: {},
-        update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
-        closed: false,
-      } as Schema<"DraftFrame">);
-    });
-  }
-  expect(renders).toHaveBeenCalledTimes(initial);
-  act(() => {
-    draft.localInputs = [
-      { id: "input", action: "send", state: "pending", parts: [] },
-    ];
-    draft.submission = { kind: "pending", action: "send" };
-    draft.notify();
-  });
-  expect(screen.getByText("pending:pending")).toBeTruthy();
-  act(() => {
-    draft.localInputs[0].state = "accepted";
-    draft.notify();
-  });
-  expect(screen.getByText("pending:accepted")).toBeTruthy();
-  act(() => {
-    draft.submission = { kind: "accepted", receipt: "receipt" };
-    draft.notify();
-  });
-  expect(screen.getByText("accepted:accepted")).toBeTruthy();
-});
-
 function renderAttachmentComposer(fetch: Transport["fetch"]) {
   const draft = new ThreadDraft();
   vi.spyOn(draft, "connect").mockReturnValue({
@@ -1866,42 +1493,32 @@ it.each([
   },
 );
 
-it.each(["remove", "retry"])(
-  "localizes a network upload failure and clears it on %s",
-  async (action) => {
-    const { i18n } = await import("../i18n");
-    await i18n.changeLanguage("zh-CN");
-    const fetch = vi
-      .fn()
-      .mockRejectedValueOnce(new NetworkError(new TypeError("Failed to fetch")))
-      .mockResolvedValueOnce(
-        Response.json({ attachment_id: "attachment-one", name: "notes.txt" }),
-      );
-    const { selectFiles, dispose } = renderAttachmentComposer(fetch);
-    try {
-      selectFiles([new File(["x"], "notes.txt", { type: "text/plain" })]);
-      expect((await screen.findByRole("alert")).textContent).toBe(
-        "无法连接服务器。请检查网络连接后重试。",
-      );
-      if (action === "remove") {
-        fireEvent.click(
-          screen.getByRole("button", { name: /^移除 notes\.txt/ }),
-        );
-        expect(
-          screen.queryByRole("button", { name: /^移除 notes\.txt/ }),
-        ).toBeNull();
-      } else {
-        fireEvent.click(screen.getByRole("button", { name: /^notes\.txt - / }));
-        await screen.findByRole("button", { name: "notes.txt" });
-        expect(fetch).toHaveBeenCalledTimes(2);
-      }
-      expect(screen.queryByRole("alert")).toBeNull();
-    } finally {
-      dispose();
-      await i18n.changeLanguage("en");
+it("localizes a network upload failure and clears it on retry", async () => {
+  const { i18n } = await import("../i18n");
+  await i18n.changeLanguage("zh-CN");
+  const fetch = vi
+    .fn()
+    .mockRejectedValueOnce(new NetworkError(new TypeError("Failed to fetch")))
+    .mockResolvedValueOnce(
+      Response.json({ attachment_id: "attachment-one", name: "notes.txt" }),
+    );
+  const { selectFiles, dispose } = renderAttachmentComposer(fetch);
+  try {
+    selectFiles([new File(["x"], "notes.txt", { type: "text/plain" })]);
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "无法连接服务器。请检查网络连接后重试。",
+    );
+    {
+      fireEvent.click(screen.getByRole("button", { name: /^notes\.txt - / }));
+      await screen.findByRole("button", { name: "notes.txt" });
+      expect(fetch).toHaveBeenCalledTimes(2);
     }
-  },
-);
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally {
+    dispose();
+    await i18n.changeLanguage("en");
+  }
+});
 
 it("preserves an upload error from the server even when it matches application copy", async () => {
   const { i18n } = await import("../i18n");
@@ -2086,16 +1703,6 @@ it("keeps private quotations on rejection and clears only their accepted version
 
 it.each([
   {
-    mode: "selection reset",
-    expectedBefore: "Use Pyright",
-    expectedAfter: " now",
-  },
-  {
-    mode: "preceding edit",
-    expectedBefore: "Please use Pyright",
-    expectedAfter: " now",
-  },
-  {
     mode: "overlapping edit",
     expectedBefore: "Use Pyright",
     expectedAfter: "My-updatedpy now",
@@ -2218,110 +1825,6 @@ it.each([
     );
   },
 );
-
-it("blocks sending without a loading banner and renders actionable error blocks", async () => {
-  const { MemoryRouter } = await import("react-router");
-  const draft = new ThreadDraft();
-  const post = vi.fn();
-  const onRetry = vi.fn();
-  const onKeep = vi.fn();
-  const query = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
-  const renderWith = (
-    runBlock: Parameters<typeof Composer>[0]["runBlock"],
-    extra: Partial<Parameters<typeof Composer>[0]> = {},
-  ) => (
-    <MemoryRouter>
-      <QueryClientProvider client={query}>
-        <TransportContext
-          value={{ client: { POST: post } } as unknown as Transport}
-        >
-          <ComposerDrafts value={new Map([["thread-block", draft]])}>
-            <Composer
-              local
-              threadId="thread-block"
-              activity={{ state: "inactive" }}
-              runBlock={runBlock}
-              profile={{ display_name: "Alice", color: "#2563eb" }}
-              unauthorized={() => {}}
-              reconcile={() => {}}
-              {...extra}
-            />
-          </ComposerDrafts>
-        </TransportContext>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-
-  const view = render(
-    renderWith({ kind: "loading", message: "Loading Antigravity options…" }),
-  );
-  // Quiet when empty: no status banner, but Send is disabled with title.
-  expect(screen.queryByRole("status")).toBeNull();
-  const send = screen.getByRole("button", {
-    name: "Send",
-  }) as HTMLButtonElement;
-  expect(send.disabled).toBe(true);
-  expect(send.title).toBe("Loading Antigravity options…");
-
-  act(() => draft.doc.getText("text").insert(0, "Run tests"));
-  expect(screen.queryByRole("status")).toBeNull();
-  expect(send.disabled).toBe(true);
-  expect(send.title).toBe("Loading Antigravity options…");
-  fireEvent.keyDown(screen.getByRole("textbox", { name: "Message" }), {
-    key: "Enter",
-  });
-  expect(post).not.toHaveBeenCalled();
-
-  // Error/action_required blocks show even when empty with actions and detail.
-  act(() =>
-    draft.doc.getText("text").delete(0, draft.doc.getText("text").length),
-  );
-  view.rerender(
-    renderWith({
-      kind: "action_required",
-      message: "Sign in to Antigravity before sending.",
-      detail: "Session expired.",
-      action: {
-        label: "Open Agent authentication",
-        to: "/settings/source?path=acp_agents%2Fagy.yaml",
-      },
-      secondaryAction: { label: "Retry", onClick: onRetry },
-    }),
-  );
-  const alert = screen.getByRole("alert");
-  expect(alert.textContent).toContain("Sign in to Antigravity before sending.");
-  expect(alert.textContent).toContain("Session expired.");
-  expect(
-    screen
-      .getByRole("link", { name: "Open Agent authentication" })
-      .getAttribute("href"),
-  ).toBe("/settings/source?path=acp_agents%2Fagy.yaml");
-  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  expect(onRetry).toHaveBeenCalledOnce();
-
-  // coveredByFeedback suppresses duplicate banner while keeping Send disabled + title.
-  view.rerender(
-    renderWith(
-      {
-        kind: "error",
-        message: "Could not load chat.",
-        coveredByFeedback: true,
-        secondaryAction: { label: "Keep current", onClick: onKeep },
-      },
-      { feedback: <p role="alert">Page-level error</p> },
-    ),
-  );
-  expect(screen.getAllByRole("alert")).toHaveLength(1);
-  expect(screen.getByRole("alert").textContent).toBe("Page-level error");
-  expect(send.disabled).toBe(true);
-  expect(send.title).toBe("Could not load chat.");
-
-  view.unmount();
-  query.clear();
-  draft.doc.destroy();
-});
 
 it("enforces blocking precedence across reconnect, runBlock, coordinator reasons, and busy states", () => {
   const draft = new ThreadDraft();

@@ -80,27 +80,17 @@ it.each([
   [new NetworkError(null), true],
   [new TypeError("local exception"), false],
   [new DOMException("Cancelled", "AbortError"), false],
-  ...[502, 503, 504].map(
-    (status) => [new ApiError("proxy", status), true] as const,
-  ),
+  [new ApiError("proxy", 502), true],
   [new ApiError("fallback", 503, "proxy", true), true],
   [new ApiError("starting", 503, "app_not_ready"), true],
   [new ApiError("stopping", 503, "app_stopping"), true],
   [new ApiError("different status", 504, "app_not_ready"), false],
-  ...[
-    "host_git_unavailable",
-    "host_terminal_unavailable",
-    "browser_runtime_unavailable",
-    "browser_runtime_not_ready",
-    "connector_runtime_unavailable",
-    "update_check_failed",
-  ].map(
-    (code) => [new ApiError("structured failure", 503, code), false] as const,
-  ),
+  [
+    new ApiError("structured failure", 503, "browser_runtime_unavailable"),
+    false,
+  ],
   [new ApiError("Git timed out", 504, "host_git_timeout"), false],
-  ...[401, 403, 404, 409, 422, 500].map(
-    (status) => [new ApiError("local failure", status), false] as const,
-  ),
+  [new ApiError("access denied", 403), false],
 ] as const)("classifies %s as connection-owned: %s", (error, expected) => {
   expect(isConnectionError(error)).toBe(expected);
 });

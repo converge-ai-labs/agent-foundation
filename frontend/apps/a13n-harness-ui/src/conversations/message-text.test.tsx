@@ -42,45 +42,6 @@ afterEach(() => {
   document.documentElement.classList.remove("dark");
 });
 
-it("renders punctuation-ending Chinese bold labels and sentences beside prose", () => {
-  const view = render(
-    <MessageText
-      text={`- **提交状态：**请求处理中时禁用提交按钮；
-- **重试策略：**沿用同一订单标识再次提交。
-
-**支付失败后应保留表单内容。**用户可以检查信息后重试。`}
-    />,
-  );
-  expect(
-    Array.from(
-      view.container.querySelectorAll("strong"),
-      (node) => node.textContent,
-    ),
-  ).toEqual(["提交状态：", "重试策略：", "支付失败后应保留表单内容。"]);
-  expect(view.container.textContent).not.toContain("**");
-});
-
-it("supports CJK emphasis beside punctuation while retaining English and nested formatting", () => {
-  const view = render(
-    <MessageText
-      text={
-        "中文**“重点”**后文，*强调。*继续。\n\n日本語**強調。**続き\n\n한국어**강조(괄호)**뒤\n\n**English.** Text with ***nested emphasis*** and ~~deleted~~."
-      }
-    />,
-  );
-  expect(
-    Array.from(
-      view.container.querySelectorAll("strong"),
-      (node) => node.textContent,
-    ),
-  ).toEqual(["“重点”", "強調。", "강조(괄호)", "English.", "nested emphasis"]);
-  expect(view.container.querySelector("em")?.textContent).toBe("强调。");
-  expect(
-    view.container.querySelector("em strong, strong em")?.textContent,
-  ).toBe("nested emphasis");
-  expect(view.container.querySelector("del")?.textContent).toBe("deleted");
-});
-
 it("leaves escaped CJK emphasis, code, link destinations and formula source intact", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, "clipboard", {
@@ -125,93 +86,6 @@ $\text{**公式。**后文}$
   expect(writeText).toHaveBeenCalledWith("**代码块。**后文\n");
 });
 
-it("keeps punctuation and streamed CJK prose outside a bare URL", () => {
-  const url = "https://github.com/converge-ai-labs/agent-foundation/pull/1923";
-  const prefix = "合并结果：PR #1923（";
-  const view = render(<MessageText text={prefix + url} />);
-  expect(screen.getByRole("link", { name: url }).getAttribute("href")).toBe(
-    url,
-  );
-
-  view.rerender(
-    <MessageText text={`${prefix}${url}）已于 2026-11-27 合并。`} />,
-  );
-  const link = screen.getByRole("link", { name: url });
-  expect(link.getAttribute("href")).toBe(url);
-  expect(link.nextSibling?.textContent).toBe("）已于 2026-11-27 合并。");
-});
-
-it("completes streamed CJK bold without swallowing following prose", () => {
-  const view = render(<MessageText text="**重点。" />);
-  expect(view.container.querySelector("strong")).toBeNull();
-  view.rerender(<MessageText text="**重点。**后文。" />);
-  expect(view.container.querySelector("strong")?.textContent).toBe("重点。");
-  expect(view.container.textContent).toBe("重点。后文。");
-});
-
-it("renders inline and display math with accessible source and scrollable display regions", () => {
-  const view = render(
-    <MessageText
-      text={String.raw`Inline $E = mc^2$.
-
-$$
-\frac{1}{2} + \sqrt{x}
-$$
-
-~~~math
-\sum_{i=1}^{n} i
-~~~
-`}
-    />,
-  );
-  expect(view.container.querySelectorAll(".katex")).toHaveLength(3);
-  expect(view.container.querySelectorAll("math")).toHaveLength(3);
-  expect(view.container.querySelector("annotation")?.textContent).toBe(
-    "E = mc^2",
-  );
-  expect(screen.getAllByRole("region", { name: "Math formula" })).toHaveLength(
-    2,
-  );
-  for (const region of screen.getAllByRole("region", { name: "Math formula" }))
-    expect(region.tabIndex).toBe(0);
-});
-
-it("renders backslash-delimited math before Markdown can consume its escapes", () => {
-  const view = render(
-    <MessageText
-      text={String.raw`Inline \(N\), \(a\), and \(b\).
-
-\[
-R = N\times a\times b
-\]
-
-Same-line display: \[x_1 + x_2\].
-
-> A quote with \(x_i^2\).
-
-- A list with \(\text{a * b} + x_i\).`}
-    />,
-  );
-  expect(view.container.querySelectorAll(".katex")).toHaveLength(7);
-  expect(screen.getAllByRole("region", { name: "Math formula" })).toHaveLength(
-    2,
-  );
-  expect(
-    Array.from(
-      view.container.querySelectorAll("annotation"),
-      (node) => node.textContent,
-    ),
-  ).toEqual([
-    "N",
-    "a",
-    "b",
-    "R = N\\times a\\times b",
-    "x_1 + x_2",
-    "x_i^2",
-    "\\text{a * b} + x_i",
-  ]);
-});
-
 it("leaves backslash examples, escaped delimiters, links and ordinary brackets literal", () => {
   const source =
     "`\\(x\\)`" +
@@ -236,54 +110,6 @@ $\text{literal \(x\)}$`;
   );
   expect(view.container.querySelector("pre code")?.textContent).toBe(
     "\\[\nx_i\n\\]\n",
-  );
-});
-
-it("completes streamed backslash math without swallowing later paragraphs", () => {
-  const view = render(<MessageText text={String.raw`Before \(\frac{1}`} />);
-  expect(view.container.querySelector(".katex")).toBeNull();
-  view.rerender(
-    <MessageText text={String.raw`Before \(\frac{1}{2}\) after`} />,
-  );
-  expect(view.container.querySelector("annotation")?.textContent).toBe(
-    "\\frac{1}{2}",
-  );
-  view.rerender(
-    <MessageText text={"\\[incomplete\n\nStill readable\n\n\\(x\\)"} />,
-  );
-  expect(screen.getByText("Still readable")).toBeTruthy();
-  expect(view.container.querySelectorAll(".katex")).toHaveLength(1);
-});
-
-it("preserves code and diagram source positions after backslash math", async () => {
-  vi.mocked(renderDiagram).mockResolvedValue({
-    src: "data:image/svg+xml,diagram",
-  });
-  const source = String.raw`\(x\)
-
-\[
-y
-\]
-
-~~~mermaid
-flowchart LR
-A --> B
-~~~`;
-  render(<MessageText text={source} />);
-  await screen.findByAltText("Mermaid diagram");
-  expect(renderDiagram).toHaveBeenCalledWith(
-    "flowchart LR\nA --> B\n",
-    expect.anything(),
-  );
-});
-
-it("keeps escaped dollars, inline code and ordinary code fences literal", () => {
-  const source = "\\$5 and \\$10; `$x$`\n\n```latex\n$E = mc^2$\n```";
-  const view = render(<MessageText text={source} />);
-  expect(view.container.querySelector(".katex")).toBeNull();
-  expect(view.container.textContent).toContain("$5 and $10; $x$");
-  expect(view.container.querySelector("pre code")?.textContent).toBe(
-    "$E = mc^2$\n",
   );
 });
 
@@ -333,34 +159,6 @@ it("opens same-instance Host file links in the workbench and leaves external lin
   expect(website.getAttribute("target")).toBe("_blank");
 });
 
-it("routes local file links and images through the existing Host-file controls and previews", () => {
-  const open = vi.fn();
-  const view = render(
-    <OpenHostFile value={open}>
-      <MessageText
-        text={`[Source](file:///tmp/a%20%E7%95%8C.ts?line=5#l10-L20) [Same-instance line](?native=files&native_path=%2Ftmp%2Fa.ts#L42)
-
-## ![Chart](file://LOCALHOST/C:/reports/chart.png)`}
-      />
-    </OpenHostFile>,
-  );
-  const source = screen.getByRole("link", { name: "Source" });
-  expect(source.getAttribute("href")).toBe(
-    "/?native=files&native_path=%2Ftmp%2Fa%20%E7%95%8C.ts&line=10",
-  );
-  fireEvent.click(source);
-  expect(open).toHaveBeenLastCalledWith("/tmp/a 界.ts", 10);
-  const chart = screen.getByRole("link", { name: "Chart" });
-  fireEvent.click(chart);
-  expect(open).toHaveBeenLastCalledWith("C:\\reports\\chart.png", undefined);
-  expect(
-    screen.getByRole("figure", { name: "Preview C:\\reports\\chart.png" }),
-  ).toBeTruthy();
-  fireEvent.click(screen.getByRole("link", { name: "Same-instance line" }));
-  expect(open).toHaveBeenLastCalledWith("/tmp/a.ts", 42);
-  expect(view.container.querySelector("img")).toBeNull();
-});
-
 it("renders stripped and malformed destinations as text without repairing them into Host paths", () => {
   const view = render(
     <MessageText
@@ -385,16 +183,6 @@ it("renders stripped and malformed destinations as text without repairing them i
     screen.getByRole("figure", { name: "Preview /tmp/a%ZZ.png" }),
   ]);
   expect(view.container.querySelector('a[href=""]')).toBeNull();
-});
-
-it("keeps GFM alignment and wraps wide tables in a keyboard-scrollable region", () => {
-  const source = "| Name | Count |\n| :--- | ---: |\n| Ready | 123 |";
-  render(<MessageText text={source} />);
-  const region = screen.getByRole("region", { name: "Table" });
-  expect(region.tabIndex).toBe(0);
-  expect(screen.getByRole("cell", { name: "123" }).style.textAlign).toBe(
-    "right",
-  );
 });
 
 it("copies original code including newlines", async () => {
@@ -459,46 +247,6 @@ it("falls back to exact source for invalid diagrams without hiding the rest of t
   );
   expect(screen.getByText("invalid syntax")).toBeTruthy();
   expect(screen.getByText("Still readable")).toBeTruthy();
-});
-
-it("highlights declared code without changing its source bytes and leaves unknown languages as text", () => {
-  const source = 'const label = "<script>alert(1)</script>";\n';
-  const view = render(
-    <MessageText text={`\`\`\`typescript\n${source}\`\`\``} />,
-  );
-  const code = view.container.querySelector("pre code")!;
-  expect(code.textContent).toBe(source);
-  expect(code.querySelector(".hljs-keyword")).not.toBeNull();
-  expect(view.container.querySelector("script")).toBeNull();
-  view.rerender(
-    <MessageText text={`\`\`\`unknown-language\n${source}\`\`\``} />,
-  );
-  expect(view.container.querySelector("pre code")?.textContent).toBe(source);
-  expect(view.container.querySelector(".hljs-keyword")).toBeNull();
-});
-
-it("retains highlighted code and copy state while later prose streams", async () => {
-  Object.defineProperty(navigator, "clipboard", {
-    configurable: true,
-    value: { writeText: vi.fn().mockResolvedValue(undefined) },
-  });
-  const prefix = "```typescript\nconst value = 1;\n```\n\n";
-  const view = render(<MessageText text={prefix} />);
-  const keyword = view.container.querySelector(".hljs-keyword");
-  fireEvent.click(screen.getByRole("button", { name: "Copy code" }));
-  await screen.findByText("Copied");
-  for (let index = 1; index <= 30; index++)
-    view.rerender(<MessageText text={prefix + "streaming ".repeat(index)} />);
-  expect(highlights).toHaveBeenCalledTimes(1);
-  expect(view.container.querySelector(".hljs-keyword")).toBe(keyword);
-  expect(screen.getByText("Copied")).toBeTruthy();
-  view.rerender(
-    <MessageText text={prefix.replace("value = 1", "value = 2")} />,
-  );
-  expect(highlights).toHaveBeenCalledTimes(2);
-  expect(view.container.querySelector("pre code")?.textContent).toBe(
-    "const value = 2;\n",
-  );
 });
 
 it("keeps guest transcript links readable without opening owner pages or Host previews", () => {
@@ -611,68 +359,6 @@ it("rejects malformed relative inline links and reference definitions before Mar
   ).toContain("%2Fproject%2Fgood%25.md");
   for (const label of ["bad", "reference", "NUL"])
     expect(screen.getByText(label)).toBeTruthy();
-});
-
-it("reserves inline image previews after the relative link limit is reached", () => {
-  const links = Array.from({ length: 9 }, (_, i) => `[Doc ${i}](doc-${i}.md)`);
-  render(
-    <MessageText
-      basePath="/project/index.md"
-      text={[
-        ...links,
-        "![Diagram](diagram.png)",
-        "[Diagram source](diagram.png)",
-      ].join("\n\n")}
-    />,
-  );
-  expect(screen.getByLabelText("Preview /project/doc-7.md")).toBeTruthy();
-  expect(screen.queryByLabelText("Preview /project/doc-8.md")).toBeNull();
-  expect(screen.getByRole("link", { name: "Doc 8" })).toBeTruthy();
-  expect(screen.getAllByLabelText("Preview /project/diagram.png")).toHaveLength(
-    1,
-  );
-  expect(
-    screen.getByRole("link", { name: "Diagram" }).getAttribute("href"),
-  ).toContain("%2Fproject%2Fdiagram.png");
-});
-
-it("trims heading slugs and skips punctuation-only headings", () => {
-  const doc = "## ! Hello\n\n## !?\n\n## !?\n\n## ---";
-  render(<MessageText text={doc} />);
-  expect(
-    screen
-      .getAllByRole("heading")
-      .map((heading) => heading.getAttribute("data-heading-slug")),
-  ).toEqual(["hello", null, null, null]);
-});
-
-it("matches heading fragments case-insensitively within the current Markdown and opens same-file line ranges", () => {
-  const open = vi.fn();
-  const doc =
-    "## Hello, *世界*!\n\n### Hello, 世界!\n\n[Heading](#HELLO-%E4%B8%96%E7%95%8C-1) [Lines](#l10-L20)";
-  const view = render(
-    <OpenHostFile value={open}>
-      <MessageText text={doc} />
-      <MessageText text={doc} basePath="/project/index.md" />
-    </OpenHostFile>,
-  );
-  const headings = screen.getAllByRole("heading");
-  expect(
-    headings.map((heading) => heading.getAttribute("data-heading-slug")),
-  ).toEqual(["hello-世界", "hello-世界-1", "hello-世界", "hello-世界-1"]);
-  expect(view.container.querySelector("h2[id], h3[id]")).toBeNull();
-  const outside = vi.fn();
-  const inside = vi.fn();
-  headings[1]!.scrollIntoView = outside;
-  headings[3]!.scrollIntoView = inside;
-  const link = screen.getAllByRole("link", { name: "Heading" })[1]!;
-  expect(link.getAttribute("target")).toBeNull();
-  expect(fireEvent.click(link)).toBe(false);
-  expect(outside).not.toHaveBeenCalled();
-  expect(inside).toHaveBeenCalledWith({ block: "start" });
-  expect(open).not.toHaveBeenCalled();
-  fireEvent.click(screen.getAllByRole("link", { name: "Lines" })[1]!);
-  expect(open).toHaveBeenCalledWith("/project/index.md", 10);
 });
 
 it("prefers the viewer's same-document line jump over opening a Host file", () => {

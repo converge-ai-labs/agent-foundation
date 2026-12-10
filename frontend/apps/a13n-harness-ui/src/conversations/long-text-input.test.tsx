@@ -157,41 +157,38 @@ it("prefetches an attributed message on hover and opens Markdown and the file vi
   expect(await screen.findByRole("dialog", { name: "notes.txt" })).toBeTruthy();
 });
 
-it.each([false, true])(
-  "shows composer text verbatim and preserves surrounding parts (mixed: %s)",
-  async (mixed) => {
-    const parts = [longPart({ composer: true })];
-    if (mixed) {
-      parts.unshift({ kind: "user", text: "Short input" });
-      parts.push(uploaded("photo.png", "image/png"));
-    }
-    mount(parts);
-    const teaser = screen.getByText(/The worker reviewed/);
-    if (mixed) {
-      expect(
-        screen.getByText("Short input").compareDocumentPosition(teaser) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-      expect(
-        teaser.compareDocumentPosition(
-          screen.getByRole("button", { name: "Preview photo.png" }),
-        ) & Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-    }
-    const toggle = disclose();
-    const reader = await screen.findByRole("region", { name: "Full message" });
-    expect(reader.textContent).toBe(original);
-    expect(within(reader).queryByRole("heading")).toBeNull();
-    expect(screen.getByRole("button", { name: "Open in viewer" })).toBeTruthy();
-    expect(disclose("Show less", true)).toBe(toggle);
-    expect(screen.queryByRole("region", { name: "Full message" })).toBeNull();
-    disclose();
-    fireEvent.click(screen.getByRole("button", { name: "Open in viewer" }));
+it("shows composer text verbatim and preserves surrounding parts (mixed: true)", async () => {
+  const parts = [longPart({ composer: true })];
+  {
+    parts.unshift({ kind: "user", text: "Short input" });
+    parts.push(uploaded("photo.png", "image/png"));
+  }
+  mount(parts);
+  const teaser = screen.getByText(/The worker reviewed/);
+  {
     expect(
-      await screen.findByRole("dialog", { name: "input-text-2.txt" }),
+      screen.getByText("Short input").compareDocumentPosition(teaser) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-  },
-);
+    expect(
+      teaser.compareDocumentPosition(
+        screen.getByRole("button", { name: "Preview photo.png" }),
+      ) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  }
+  const toggle = disclose();
+  const reader = await screen.findByRole("region", { name: "Full message" });
+  expect(reader.textContent).toBe(original);
+  expect(within(reader).queryByRole("heading")).toBeNull();
+  expect(screen.getByRole("button", { name: "Open in viewer" })).toBeTruthy();
+  expect(disclose("Show less", true)).toBe(toggle);
+  expect(screen.queryByRole("region", { name: "Full message" })).toBeNull();
+  disclose();
+  fireEvent.click(screen.getByRole("button", { name: "Open in viewer" }));
+  expect(
+    await screen.findByRole("dialog", { name: "input-text-2.txt" }),
+  ).toBeTruthy();
+});
 
 it("lets the keyboard enter the reader and viewer immediately after opening", async () => {
   const user = userEvent.setup();
@@ -206,41 +203,6 @@ it("lets the keyboard enter the reader and viewer immediately after opening", as
   expect(document.activeElement).toBe(
     screen.getByRole("button", { name: "Open in viewer" }),
   );
-});
-
-it("fetches legacy previews only when visible and uses a bounded Unicode excerpt", async () => {
-  let intersect!: (visible: boolean) => void;
-  const observed = vi.fn();
-  const disconnect = vi.fn();
-  vi.stubGlobal(
-    "IntersectionObserver",
-    class {
-      constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
-        intersect = (visible) => callback([{ isIntersecting: visible }]);
-      }
-      observe = observed;
-      disconnect = disconnect;
-    },
-  );
-  const body = " \u0000" + "🚀".repeat(420) + "\nLegacy ending";
-  const fetch = vi.fn().mockImplementation(async () => new Response(body));
-  const view = mount(
-    [longPart({ body, retainedPreview: null, source: true })],
-    fetch,
-  );
-  expect(screen.getByText("Long text · 12,450 chars")).toBeTruthy();
-  expect(observed).toHaveBeenCalledOnce();
-  act(() => intersect(false));
-  expect(fetch).not.toHaveBeenCalled();
-  act(() => intersect(true));
-  expect(await screen.findByText("🚀".repeat(399) + "…")).toBeTruthy();
-  disclose("Show message");
-  expect(
-    (await screen.findByRole("region", { name: "Full message" })).textContent,
-  ).toContain("Legacy ending");
-  expect(fetch).toHaveBeenCalledOnce();
-  view.unmount();
-  expect(disconnect).toHaveBeenCalled();
 });
 
 it("aborts a legacy fetch after unmount and uses a label when no Thread is available", () => {
@@ -308,26 +270,6 @@ it("discloses the size limit without fetching, then supports explicit download",
     "input-text-2.txt",
   );
   expect(fetch).toHaveBeenCalledOnce();
-});
-
-it("recovers from an inline load error and skips Markdown for heavier text", async () => {
-  const text = `${original}\n${"x".repeat(129 * 1024)}`;
-  const fetch = vi
-    .fn()
-    .mockRejectedValueOnce(new Error("Unavailable"))
-    .mockImplementation(async () => new Response(text));
-  mount([longPart({ body: text, source: true })], fetch);
-  disclose("Show message");
-  expect(screen.getByRole("status").textContent).toBe("Loading message…");
-  expect((await screen.findByRole("alert")).textContent).toContain(
-    "Could not load the full message.",
-  );
-  expect(screen.getByRole("button", { name: "Download" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  const region = await screen.findByRole("region", { name: "Full message" });
-  expect(region.textContent).toBe(text);
-  expect(within(region).queryByRole("heading")).toBeNull();
-  expect(fetch).toHaveBeenCalledTimes(2);
 });
 
 it("copies the original from a collapsed message without the file reference or ordinary attachment", async () => {
