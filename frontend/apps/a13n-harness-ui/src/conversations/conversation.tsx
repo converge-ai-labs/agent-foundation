@@ -66,6 +66,7 @@ import {
   acpOptionLabel,
   acpOptionsKey,
   acpRunBlock,
+  acpThinkingOption,
   useAcpOptionChange,
   useAcpOptions,
 } from "./acp-options";
@@ -75,7 +76,8 @@ import {
   ThreadRunChoices,
 } from "./thread-run-choices";
 import { Decisions, useDecisionPlacement } from "./decisions";
-import { AcpQuotaRing } from "../configuration/acp-usage";
+import { AcpQuotaPanel, useAcpQuotaAlert } from "../configuration/acp-usage";
+import { CodexQuotaPanel, useCodexQuotaAlert } from "./codex-quota";
 import { McpInputs, useMcpInputRequests } from "./mcp-inputs";
 import { ConversationDetails } from "./details";
 import {
@@ -1077,6 +1079,8 @@ function ConversationContent({
     !!acpAgent && !guest && !readOnly && !thread?.archived;
   const savedExternalModel =
     detail.data?.model_display?.model_name ?? undefined;
+  const savedExternalModelId =
+    detail.data?.model_display?.model_id ?? savedExternalModel;
   const savedExternalThinking =
     detail.data?.model_display?.thinking_summary ?? undefined;
   const optionsKey = acpOptionsKey(
@@ -1101,10 +1105,47 @@ function ConversationContent({
     acpAgent,
     detail.data?.continuation_id,
   );
+  const ownerCanCompose = !guest && !readOnly && !thread?.archived;
   const modelOption = acpModelOption(acpOptions.data);
-  const thinkingOption = acpOptions.data?.find(
-    (item) => item.category === "thought_level" || item.id === "thought_level",
+  const thinkingOption = acpThinkingOption(acpOptions.data);
+  const selectedAgent = selectors.data?.agents.find(
+    (item) => item.agent_id === thread?.configuration.agent_source.id,
   );
+  const acpPreset = acpAgent ? selectedAgent?.preset : undefined;
+  const antigravityAgentId =
+    ownerCanCompose && acpAgent && acpPreset === "antigravity"
+      ? acpAgent
+      : undefined;
+  const effectiveExternalModelId =
+    (modelOption && modelOption.value !== ""
+      ? String(modelOption.value)
+      : undefined) ?? savedExternalModelId;
+  const acpQuotaAlert = useAcpQuotaAlert(
+    antigravityAgentId,
+    effectiveExternalModelId,
+    acpActive,
+  );
+  const nativeModelId =
+    thread?.configuration.agent_source.kind === "agent"
+      ? (thread.configuration.default_model_id ?? selectedAgent?.model_id)
+      : undefined;
+  const selectedNativeModel = nativeModelId
+    ? selectors.data?.models?.find((item) => item.model_id === nativeModelId)
+    : undefined;
+  const codexSubscriptionGroupId =
+    ownerCanCompose && selectedNativeModel?.subscription?.provider === "codex"
+      ? selectedNativeModel.subscription.group_id
+      : undefined;
+  const codexMainAccount = acpActive
+    ? observedOperation.data?.main_account
+    : thread?.last_execution?.main_account;
+  const codexQuotaAlert = useCodexQuotaAlert({
+    enabled: !!codexSubscriptionGroupId,
+    groupId: codexSubscriptionGroupId,
+    modelId: selectedNativeModel?.model_id,
+    modelRoute: selectedNativeModel?.route,
+    active: acpActive,
+  });
   const acpChange = useAcpOptionChange(
     threadId,
     acpActive,
@@ -1941,28 +1982,24 @@ function ConversationContent({
                     acpOptionLabel(modelOption, t("No model selected")) ??
                     savedExternalModel
                   }
-                  externalModelId={
-                    (modelOption && modelOption.value !== ""
-                      ? String(modelOption.value)
-                      : undefined) ?? savedExternalModel
-                  }
+                  externalModelId={effectiveExternalModelId}
                   externalThinking={
                     acpOptionLabel(thinkingOption) ?? savedExternalThinking
                   }
-                  externalQuota={
-                    !guest &&
-                    acpAgent &&
-                    selectors.data?.agents.find(
-                      (item) => item.agent_id === acpAgent,
-                    )?.preset === "antigravity" ? (
-                      <AcpQuotaRing
-                        agentId={acpAgent}
-                        modelId={
-                          modelOption && modelOption.value !== ""
-                            ? String(modelOption.value)
-                            : savedExternalModel
-                        }
-                        active={thread?.root_activity.state !== "inactive"}
+                  quotaAlert={acpQuotaAlert ?? codexQuotaAlert}
+                  quota={
+                    antigravityAgentId ? (
+                      <AcpQuotaPanel
+                        agentId={antigravityAgentId}
+                        modelId={effectiveExternalModelId}
+                      />
+                    ) : codexSubscriptionGroupId ? (
+                      <CodexQuotaPanel
+                        groupId={codexSubscriptionGroupId}
+                        modelId={selectedNativeModel?.model_id}
+                        modelRoute={selectedNativeModel?.route}
+                        mainAccount={codexMainAccount}
+                        active={acpActive}
                       />
                     ) : undefined
                   }
@@ -1971,11 +2008,7 @@ function ConversationContent({
                       threadId={threadId}
                       active={acpActive}
                       agentId={acpAgent}
-                      preset={
-                        selectors.data?.agents.find(
-                          (item) => item.agent_id === acpAgent,
-                        )?.preset
-                      }
+                      preset={acpPreset}
                       options={acpOptions}
                       change={acpChange}
                       continuation={detail.data?.continuation_id}

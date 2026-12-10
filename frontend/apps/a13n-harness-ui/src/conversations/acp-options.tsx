@@ -247,6 +247,15 @@ export function acpModelOption(options?: Schema<"AcpOption">[]) {
   );
 }
 
+export function acpThinkingOption(options?: Schema<"AcpOption">[]) {
+  return options?.find(
+    (option) =>
+      option.category === "thought_level" ||
+      option.id === "thought_level" ||
+      option.id === "reasoning_effort",
+  );
+}
+
 export function acpOptionLabel(
   option?: Schema<"AcpOption">,
   emptyLabel?: string,
@@ -256,6 +265,42 @@ export function acpOptionLabel(
     ? (option.choices?.find((choice) => choice.value === option.value)?.name ??
         String(option.value))
     : undefined;
+}
+
+export function acpSelectedLabels(
+  options?: readonly Schema<"AcpOption">[],
+  values?: Record<string, string | boolean>,
+): Record<string, string> {
+  if (!options?.length || !values) return {};
+  const labels: Record<string, string> = {};
+  for (const option of options) {
+    const selected = values[option.id];
+    if (typeof selected !== "string" || !selected.trim()) continue;
+    const match = option.choices?.find((choice) => choice.value === selected);
+    const label = match?.name.trim();
+    if (label) labels[option.id] = label;
+  }
+  return labels;
+}
+
+export function acpSelectedRoles(
+  options?: readonly Schema<"AcpOption">[],
+  values?: Record<string, string | boolean>,
+): Record<string, string> {
+  if (!options?.length || !values) return {};
+  const roles: Record<string, string> = {};
+  const model = options.find(
+    (option) => option.category === "model" || option.id === "model",
+  );
+  if (model && model.id in values) roles.model = model.id;
+  const thinking = options.find(
+    (option) =>
+      option.category === "thought_level" ||
+      option.id === "thought_level" ||
+      option.id === "reasoning_effort",
+  );
+  if (thinking && thinking.id in values) roles.thinking = thinking.id;
+  return roles;
 }
 
 export function AcpOptions({

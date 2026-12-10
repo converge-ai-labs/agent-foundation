@@ -1,6 +1,9 @@
 .popup {
   width: min(244px, calc(100vw - 24px));
 }
+.popup[data-page="quota"] {
+  width: min(320px, calc(100vw - 24px));
+}
 .popup [data-slot="popover-viewport"] {
   padding: 0;
 }
@@ -146,10 +149,18 @@
 .modelTrigger {
   max-width: min(360px, 100%);
   min-width: 0;
+  padding-inline: 6px;
   color: var(--a13n-secondary);
   font-size: var(--a13n-text-body);
   font-weight: 400;
-  gap: 8px;
+  gap: 6px;
+}
+.quotaAlert {
+  width: 6px;
+  height: 6px;
+  border-radius: 99px;
+  background: var(--warning-foreground);
+  flex-shrink: 0;
 }
 .readOnlyModel {
   max-width: min(360px, 100%);

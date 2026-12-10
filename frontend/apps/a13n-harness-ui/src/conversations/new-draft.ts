@@ -214,7 +214,23 @@ function restore(): Omit<NewDraft, "save"> | undefined {
       typeof saved.acp.selection.values === "object" &&
       Object.values(saved.acp.selection.values).every(
         (value) => typeof value === "string" || typeof value === "boolean",
-      )
+      ) &&
+      (saved.acp.selection.labels === undefined ||
+        (saved.acp.selection.labels &&
+          typeof saved.acp.selection.labels === "object" &&
+          !Array.isArray(saved.acp.selection.labels) &&
+          Object.values(saved.acp.selection.labels).every(
+            (value) => typeof value === "string",
+          ))) &&
+      (saved.acp.selection.roles === undefined ||
+        (saved.acp.selection.roles &&
+          typeof saved.acp.selection.roles === "object" &&
+          !Array.isArray(saved.acp.selection.roles) &&
+          Object.entries(saved.acp.selection.roles).every(
+            ([role, value]) =>
+              (role === "model" || role === "thinking") &&
+              typeof value === "string",
+          )))
         ? saved.acp
         : undefined,
     created: saved.created,

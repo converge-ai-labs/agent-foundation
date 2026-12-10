@@ -1,6 +1,7 @@
 import { useConnectivity } from "../shell/connection";
 import { useWorktreeMode } from "../native/thread-links";
-import { AcpQuotaRing } from "../configuration/acp-usage";
+import { AcpQuotaPanel, useAcpQuotaAlert } from "../configuration/acp-usage";
+import { CodexQuotaPanel, useCodexQuotaAlert } from "./codex-quota";
 import {
   localAlias,
   selectedWorkingDirectory,
@@ -10,6 +11,9 @@ import {
   acpModelOption,
   acpOptionLabel,
   acpRunBlock,
+  acpSelectedLabels,
+  acpSelectedRoles,
+  acpThinkingOption,
 } from "./acp-options";
 import {
   createContext,
@@ -621,7 +625,14 @@ function NewConversation({
         queries.cancelQueries({ queryKey: baseKey, exact: true }),
       ]);
       if (activeAcpKey.current !== key) return;
-      const selection = { scope: updated.scope, values: updated.selections };
+      const labels = acpSelectedLabels(updated.options, updated.selections);
+      const roles = acpSelectedRoles(updated.options, updated.selections);
+      const selection: Schema<"AcpOptionSelection"> = {
+        scope: updated.scope,
+        values: updated.selections,
+        ...(Object.keys(labels).length ? { labels } : {}),
+        ...(Object.keys(roles).length ? { roles } : {}),
+      };
       if (Object.keys(updated.selections ?? {}).length) {
         queries.setQueryData(queryKey, updated);
         draft.acp = { key, selection };
@@ -652,6 +663,31 @@ function NewConversation({
   const acpUpdating = acpEnabled && acpChange.isPending && acpChangeMatches;
   const acpUpdateError =
     acpEnabled && acpChangeMatches ? acpChange.error : null;
+  const acpModel = acpModelOption(acp.data?.options);
+  const antigravityAgentId =
+    effectiveAgent?.preset === "antigravity" && acpAgent ? acpAgent : undefined;
+  const antigravityModelId =
+    acpModel && acpModel.value !== "" ? String(acpModel.value) : undefined;
+  const acpQuotaAlert = useAcpQuotaAlert(
+    antigravityAgentId,
+    antigravityModelId,
+  );
+  const nativeModelId = !acpAgent
+    ? (defaults.default_model_id ?? effectiveAgent?.model_id)
+    : undefined;
+  const selectedNativeModel = nativeModelId
+    ? selectors.data?.models?.find((item) => item.model_id === nativeModelId)
+    : undefined;
+  const codexSubscriptionGroupId =
+    selectedNativeModel?.subscription?.provider === "codex"
+      ? selectedNativeModel.subscription.group_id
+      : undefined;
+  const codexQuotaAlert = useCodexQuotaAlert({
+    enabled: !!codexSubscriptionGroupId,
+    groupId: codexSubscriptionGroupId,
+    modelId: selectedNativeModel?.model_id,
+    modelRoute: selectedNativeModel?.route,
+  });
   const sources = useSources(acpEnabled);
   const acpSource =
     acpAgent &&
@@ -1044,21 +1080,20 @@ function NewConversation({
                       : undefined
                   }
                   externalThinking={acpOptionLabel(
-                    acp.data?.options.find(
-                      (option) =>
-                        option.category === "thought_level" ||
-                        option.id === "thought_level",
-                    ),
+                    acpThinkingOption(acp.data?.options),
                   )}
-                  externalQuota={
-                    effectiveAgent?.preset === "antigravity" && acpAgent ? (
-                      <AcpQuotaRing
-                        agentId={acpAgent}
-                        modelId={
-                          modelOption && modelOption.value !== ""
-                            ? String(modelOption.value)
-                            : defaults.default_model_id
-                        }
+                  quotaAlert={acpQuotaAlert ?? codexQuotaAlert}
+                  quota={
+                    antigravityAgentId ? (
+                      <AcpQuotaPanel
+                        agentId={antigravityAgentId}
+                        modelId={antigravityModelId}
+                      />
+                    ) : codexSubscriptionGroupId ? (
+                      <CodexQuotaPanel
+                        groupId={codexSubscriptionGroupId}
+                        modelId={selectedNativeModel?.model_id}
+                        modelRoute={selectedNativeModel?.route}
                       />
                     ) : undefined
                   }

@@ -1,7 +1,7 @@
 .identity {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
   max-width: 100%;
   vertical-align: middle;

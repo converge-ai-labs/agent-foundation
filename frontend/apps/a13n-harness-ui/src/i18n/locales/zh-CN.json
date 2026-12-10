@@ -4471,5 +4471,18 @@
   "Refresh failed; showing last known quota.": "刷新失败，当前显示上次记录的额度。",
   "Refresh failed · Last observed {{time}}": "刷新失败 · 上次记录 {{time}}",
   "Reported by local Antigravity CLI": "由本地 Antigravity CLI 提供",
-  "5-hour and weekly quotas reported by your local Antigravity CLI. Cached for 3 minutes and refreshed on demand.": "由本地 Antigravity CLI 报告的 5 小时与每周额度，缓存 3 分钟并支持按需刷新。"
+  "5-hour and weekly quotas reported by your local Antigravity CLI. Cached for 3 minutes and refreshed on demand.": "由本地 Antigravity CLI 报告的 5 小时与每周额度，缓存 3 分钟并支持按需刷新。",
+  "Quota": "额度",
+  "Sign in required": "需要登录",
+  "View details": "查看详情",
+  "Antigravity weekly quota: {{weekly}}% left": "Antigravity 每周额度：剩余 {{weekly}}%",
+  "Antigravity quota low: {{window}} {{percent}}% left": "Antigravity 额度偏低：{{window}} 剩余 {{percent}}%",
+  "Codex quota": "Codex 额度",
+  "About Codex quota": "关于 Codex 额度",
+  "Cached allowance for this Codex subscription account. Refresh updates the account from Codex.": "此 Codex 订阅账号的缓存额度，刷新会向 Codex 拉取最新状态。",
+  "Codex quota low: {{window}} {{percent}}% left": "Codex 额度偏低：{{window}} 剩余 {{percent}}%",
+  "Codex included allowance unavailable": "Codex 包含额度已用尽",
+  "Included allowance reached; paid credits may still be used.": "包含额度已用尽，仍可能使用付费额度。",
+  "Manage in Subscriptions": "在订阅设置中管理",
+  "Manage subscriptions": "管理订阅"
 }

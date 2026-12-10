@@ -8,7 +8,7 @@ import {
 } from "../shell/model-identity";
 import { Button, ModalFrame } from "a13n-ui";
 import { CaretRight, Desktop } from "@phosphor-icons/react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Schema } from "../transport/client";
 import { thinkingLevelLabel } from "./thinking-label";
 import { acpProfileSummary } from "../configuration/acp-profile-summary";
@@ -443,7 +443,8 @@ type RunChoiceProps = ModelControlProps & {
   onAgentChange: (value: string) => void;
   onModelChange: (value: string | undefined) => void;
   externalOptions?: ReactNode;
-  externalQuota?: ReactNode;
+  quota?: ReactNode;
+  quotaAlert?: string;
   externalModel?: string;
   externalModelId?: string;
   externalThinking?: string;
@@ -503,7 +504,7 @@ export function GuestModelBadge({
             external
               ? acpModelIdentity(
                   model.model_name ?? undefined,
-                  undefined,
+                  model.model_id ?? undefined,
                   model.model_identity ?? undefined,
                 )
               : (model.model_identity ?? undefined)
@@ -543,6 +544,14 @@ export function ThreadRunChoices(props: RunChoiceProps) {
     (selectedModelId
       ? t("{{name}} (unavailable)", { name: selectedModelId })
       : t("Model unavailable"));
+  const triggerDescription =
+    [
+      props.externalLoading ? t("Loading Agent options…") : undefined,
+      !isAcp ? speedDescription : undefined,
+      props.quotaAlert,
+    ]
+      .filter(Boolean)
+      .join(" · ") || undefined;
   return (
     <div
       className={panelStyles.identity}
@@ -552,13 +561,10 @@ export function ThreadRunChoices(props: RunChoiceProps) {
       })}
       title={`${agent?.name ?? t("Default agent")} - ${modelName}`}
     >
-      {isAcp && props.externalQuota}
       <ComposerSettings
         onOpen={isAcp ? props.onExternalOptionsOpen : undefined}
         loading={props.externalLoading}
-        triggerDescription={
-          props.externalLoading ? t("Loading Agent options…") : speedDescription
-        }
+        triggerDescription={triggerDescription}
         label={
           <span className={panelStyles.modelSummary}>
             {isAcp ? (
@@ -578,6 +584,13 @@ export function ThreadRunChoices(props: RunChoiceProps) {
             )}
             {!isAcp && thinking && <small>{thinking}</small>}
             {!isAcp && <SpeedIndicator speed={speed} />}
+            {props.quotaAlert && (
+              <span
+                className={panelStyles.quotaAlert}
+                aria-hidden="true"
+                data-quota-alert=""
+              />
+            )}
           </span>
         }
       >
@@ -599,6 +612,7 @@ function AgentModelChoices({
   onAgentChange,
   onModelChange,
   externalOptions,
+  quota,
   active,
   settingsError,
   modelControlsError,
@@ -669,6 +683,11 @@ function AgentModelChoices({
   const model = catalog?.models?.find(
     (item) => item.model_id === (modelId ?? inheritedModelId),
   );
+  useEffect(() => {
+    if (settings.page === "quota" && !quota) {
+      settings.navigate("root");
+    }
+  }, [quota, settings]);
   if (settings.page === "model" && !isAcp)
     return (
       <ModelOptions
@@ -700,11 +719,13 @@ function AgentModelChoices({
     );
   return (
     <>
-      {active && <p role="status">{t("Applies to next run")}</p>}
-      {settingsError != null && (
+      {settings.page !== "quota" && active && (
+        <p role="status">{t("Applies to next run")}</p>
+      )}
+      {settings.page !== "quota" && settingsError != null && (
         <ErrorNotice error={settingsError} retry={onRefreshSettings} />
       )}
-      {modelControlsError && (
+      {settings.page !== "quota" && modelControlsError && (
         <div role="alert">
           <p>{modelControlsError}</p>
           <Button
@@ -751,6 +772,7 @@ function AgentModelChoices({
           disabled={disabled || !catalog}
         />
       )}
+      {quota}
     </>
   );
 }

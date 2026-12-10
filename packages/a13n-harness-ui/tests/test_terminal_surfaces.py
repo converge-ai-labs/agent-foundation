@@ -489,3 +489,33 @@ async def test_plain_admission_never_previews_skills_and_active_catalog_waits_fo
         finish.set()
         with fail_after(10):
             assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+
+
+async def test_selector_catalog_exposes_codex_subscription_group_only_for_codex_auth(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    configuration = _write_configuration(tmp_path, projects=(("project-one", "One", workspace),))
+    (tmp_path / "subscription_groups").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "subscription_groups" / "work.yaml").write_text(
+        'schema_version: "1"\nkind: subscription_group\nid: codex-work\nname: Codex Work\nprovider: codex\naccounts: []\n'
+    )
+    (tmp_path / "models" / "codex-default.yaml").write_text(
+        'schema_version: "1"\nkind: model\nid: model-codex-default\nname: Codex Default\nroute: openai-codex:gpt-5.4\nauthentication: {kind: codex_subscription}\n'
+    )
+    (tmp_path / "models" / "codex-work.yaml").write_text(
+        'schema_version: "1"\nkind: model\nid: model-codex-work\nname: Codex Work\nroute: openai-codex:gpt-5.4\nauthentication: {kind: codex_subscription, group: codex-work}\n'
+    )
+    async with open_harness_ui_app(_settings(tmp_path / "state"), configuration_path=configuration) as app:
+        catalog = await app.thread_selectors()
+    models = {item.model_id: item for item in catalog.models}
+    assert models["model-main"].subscription is None
+    assert models["model-codex-default"].subscription is not None
+    assert models["model-codex-default"].subscription.model_dump() == {
+        "provider": "codex",
+        "group_id": "codex-default",
+    }
+    assert models["model-codex-work"].subscription is not None
+    assert models["model-codex-work"].subscription.model_dump() == {
+        "provider": "codex",
+        "group_id": "codex-work",
+    }

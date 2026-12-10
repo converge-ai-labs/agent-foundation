@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -83,6 +83,8 @@ class AcpSessionState(BaseModel):
     peer_title: str | None = None
     commands: tuple[AcpCommand, ...] = ()
     options: dict[str, str | bool] = Field(default_factory=dict)
+    option_labels: dict[str, str] = Field(default_factory=dict)
+    display_option_ids: dict[Literal["model", "thinking"], str] = Field(default_factory=dict)
     explicit_options: frozenset[str] = frozenset()
     synced_messages: int = 0
     synced_message_key: str | None = None
@@ -124,6 +126,8 @@ class AcpOptionsPreview(SurfaceModel):
 class AcpOptionSelection(SurfaceModel):
     scope: str
     values: dict[str, str | bool] = Field(default_factory=dict, max_length=64)
+    labels: dict[str, str] = Field(default_factory=dict, max_length=64)
+    roles: dict[Literal["model", "thinking"], str] = Field(default_factory=dict)
 
 
 class AcpOptionPreviewChange(SurfaceModel):
@@ -331,6 +335,38 @@ def acp_current_model_id(runtime: AcpSessionRuntime) -> str | None:
             value = option.current_value
             return (value.strip() or None) if isinstance(value, str) else None
     return None
+
+
+def acp_display_option_ids(options: Sequence[AcpOption]) -> dict[Literal["model", "thinking"], str]:
+    roles: dict[Literal["model", "thinking"], str] = {}
+    model = next((item for item in options if item.is_model), None)
+    if model is not None:
+        roles["model"] = model.id
+    thinking = next(
+        (
+            item
+            for item in options
+            if item.category == "thought_level" or item.id in {"thought_level", "reasoning_effort"}
+        ),
+        None,
+    )
+    if thinking is not None:
+        roles["thinking"] = thinking.id
+    return roles
+
+
+def acp_option_labels(options: Sequence[AcpOption]) -> dict[str, str]:
+    labels: dict[str, str] = {}
+    for option in options:
+        if not isinstance(option.value, str) or not option.value.strip():
+            continue
+        label = next(
+            (choice.name.strip() for choice in option.choices if choice.value == option.value and choice.name.strip()),
+            None,
+        )
+        if label is not None:
+            labels[option.id] = label
+    return labels
 
 
 def acp_options(runtime: AcpSessionRuntime) -> tuple[AcpOption, ...]:

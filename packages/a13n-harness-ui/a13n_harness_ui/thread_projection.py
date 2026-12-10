@@ -495,10 +495,11 @@ class ThreadProjectionService:
 
     def active_acp_model_display(self, thread_id: str, *, agent_name: str, preset: str | None) -> ThreadModelDisplay:
         """Project the resident for a caller that has checked the active receipt."""
-        model, thinking = _acp_option_display(self._acp_sessions.options(thread_id))
+        model, model_id, thinking = _acp_option_display(self._acp_sessions.options(thread_id))
         return ThreadModelDisplay(
             agent_name=agent_name,
             model_name=model,
+            model_id=model_id,
             model_identity=preset if preset != "custom" else None,
             thinking_summary=thinking,
             external=True,
@@ -526,17 +527,31 @@ class ThreadProjectionService:
         cwd = configuration.local_roots[0] if configuration.local_roots else str(self._store.settings.data_root)
         scope = acp_options_scope(resource, cwd)
         options = self._acp_sessions.options(thread.thread_id, scope=scope)
-        model_name = thinking_summary = None
+        model_name = model_id = thinking_summary = None
         if options:
-            model_name, thinking_summary = _acp_option_display(options)
+            model_name, model_id, thinking_summary = _acp_option_display(options)
         elif (raw := await self._store.threads.acp_state(thread.thread_id)) is not None:
             saved = AcpSessionState.model_validate_json(raw)
             if await saved_acp_selection_matches(self._store, self._thread_files, thread, saved, scope):
-                model_name = _nonblank(saved.options.get("model"))
-                thinking_summary = _nonblank(
-                    saved.options.get("thought_level") or saved.options.get("reasoning_effort")
-                )
-        return display.model_copy(update={"model_name": model_name, "thinking_summary": thinking_summary})
+                model_key = saved.display_option_ids.get("model") or "model"
+                model_id = _nonblank(saved.options.get(model_key))
+                model_name = _nonblank(saved.option_labels.get(model_key)) or model_id
+                thinking_key = saved.display_option_ids.get("thinking")
+                if thinking_key is None:
+                    thinking_key = (
+                        "thought_level"
+                        if _nonblank(saved.options.get("thought_level")) is not None
+                        else "reasoning_effort"
+                        if _nonblank(saved.options.get("reasoning_effort")) is not None
+                        else None
+                    )
+                if thinking_key is not None and _nonblank(saved.options.get(thinking_key)) is not None:
+                    thinking_summary = _nonblank(saved.option_labels.get(thinking_key)) or _nonblank(
+                        saved.options.get(thinking_key)
+                    )
+        return display.model_copy(
+            update={"model_name": model_name, "model_id": model_id, "thinking_summary": thinking_summary}
+        )
 
     async def retains_mcp_app(self, reference: AppReference) -> bool:
         """Search the selected display history, including entries outside the visible page."""
@@ -1339,7 +1354,7 @@ def _nonblank(value: str | bool | None) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
 
 
-def _acp_option_display(options: tuple[AcpOption, ...]) -> tuple[str | None, str | None]:
+def _acp_option_display(options: tuple[AcpOption, ...]) -> tuple[str | None, str | None, str | None]:
     model = next((item for item in options if item.is_model), None)
     thinking = next(
         (
@@ -1349,7 +1364,8 @@ def _acp_option_display(options: tuple[AcpOption, ...]) -> tuple[str | None, str
         ),
         None,
     )
-    return _acp_option_label(model), _acp_option_label(thinking)
+    model_id = _nonblank(model.value) if model is not None else None
+    return _acp_option_label(model), model_id, _acp_option_label(thinking)
 
 
 def _acp_option_label(option: AcpOption | None) -> str | None:

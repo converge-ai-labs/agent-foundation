@@ -14,9 +14,14 @@ Harness WebUI owns its i18next runtime and catalogs; shared UI receives applicat
 - **Live switching:** Switching updates UI text and document `lang` immediately without reloading, refetching, mutating config, or losing drafts, undo history, attachments, open panels/dialogs, Browser leases, or pending/uncertain receipts. Embedded MCP Apps receive the resolved locale via Host-context updates without remounting.
 - **Verbatim values:** User/model content, authored titles, Project/resource names, identifiers, paths, commands, logs, currency codes, recorded amounts, and unknown backend/provider diagnostics stay verbatim.
 
-## Antigravity quota
+## Antigravity and Codex quota
 
-Owner chats using an Antigravity ACP Agent show a compact circular five-hour quota ring beside the composer Agent & Model control. The ring reflects remaining capacity for the active model group, uses a quiet unavailable state while loading or when the CLI cannot report usage, and omits itself for API-key authentication. Activating the ring opens an upward-aligned **Antigravity quota** popover with five-hour and weekly meters, local reset times, observation freshness, error guidance, and an explicit Refresh action. Settings → the Antigravity Agent source shows the same quota details beneath ACP authentication. Guests and shared viewers never receive these controls or quota requests.
+Owner chats keep the collapsed composer bar clean and display quota inside the **Agent & Model** popover:
+
+- **Antigravity ACP**: The root view includes a compact **Quota** row with paired 5-hour and weekly circular rings for the confirmed active model group (falling back to a details link when multiple groups are present and the active model is not yet confirmed, and omitted for API-key authentication). Selecting the row navigates to the **Antigravity quota** detail view with all model groups, 5-hour and weekly meters, local reset times, observation freshness, error guidance, and an explicit Refresh action. When the confirmed active model group's 5-hour or weekly quota drops to 20% or below, the collapsed Agent & Model trigger shows a quiet warning dot and includes the low-quota summary in its accessible description. Settings → the Antigravity Agent source shows the same quota details beneath ACP authentication.
+- **Codex subscription**: For a single-account Codex subscription group, the root view shows the same compact **Quota** row with the account's name and paired remaining-allowance rings, opening the **Codex quota** detail view with window meters, local reset times, on-demand Refresh, and a link to Settings → Subscriptions; when that connected account has fresh low or exhausted allowance, the collapsed trigger shows the same quiet warning dot. For a multi-account Codex subscription group, the root view shows a single-line **Quota** link displaying the verified routed account name when observed for the current model and group (or the group name otherwise) and navigating to Settings → Subscriptions without guessing upcoming routing.
+
+Guests, read-only viewers, and archived chats never receive these controls or quota requests.
 
 ## App Window
 

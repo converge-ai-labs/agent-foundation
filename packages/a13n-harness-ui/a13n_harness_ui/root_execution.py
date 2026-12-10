@@ -67,6 +67,8 @@ from a13n_harness_ui.acp_sessions import (
     AcpOptionChange,
     AcpSessions,
     AcpSessionState,
+    acp_display_option_ids,
+    acp_option_labels,
     acp_options_scope,
     acp_session_digest,
     local_transport,
@@ -741,8 +743,19 @@ class RootRunExecutor:
         assert current is not None
         values = {option.id: option.value for option in options}
         values.update((key, value) for key, value in current.options.items() if key in unrestored)
+        labels = acp_option_labels(options)
+        for key in unrestored:
+            labels.pop(key, None)
+            if key in current.option_labels:
+                labels[key] = current.option_labels[key]
+        display_option_ids = acp_display_option_ids(options)
+        for role, saved_key in current.display_option_ids.items():
+            if saved_key in unrestored:
+                display_option_ids[role] = saved_key
         update: dict[str, Any] = {
             "options": values,
+            "option_labels": labels,
+            "display_option_ids": display_option_ids,
             "explicit_options": frozenset(
                 key for key in values if not current.prompted and (key == change.id or key in current.explicit_options)
             ),

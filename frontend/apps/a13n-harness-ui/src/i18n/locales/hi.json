@@ -4510,5 +4510,18 @@
   "Refresh failed; showing last known quota.": "रीफ़्रेश विफल रहा; अंतिम ज्ञात कोटा दिखाया जा रहा है।",
   "Refresh failed · Last observed {{time}}": "रीफ़्रेश विफल · अंतिम अपडेट {{time}}",
   "Reported by local Antigravity CLI": "स्थानीय Antigravity CLI द्वारा रिपोर्ट किया गया",
-  "5-hour and weekly quotas reported by your local Antigravity CLI. Cached for 3 minutes and refreshed on demand.": "आपके स्थानीय Antigravity CLI द्वारा रिपोर्ट किया गया 5-घंटे और साप्ताहिक कोटा, 3 मिनट तक कैश किया जाता है और मांग पर रीफ़्रेश होता है।"
+  "5-hour and weekly quotas reported by your local Antigravity CLI. Cached for 3 minutes and refreshed on demand.": "आपके स्थानीय Antigravity CLI द्वारा रिपोर्ट किया गया 5-घंटे और साप्ताहिक कोटा, 3 मिनट तक कैश किया जाता है और मांग पर रीफ़्रेश होता है।",
+  "Quota": "कोटा",
+  "Sign in required": "साइन इन आवश्यक है",
+  "View details": "विवरण देखें",
+  "Antigravity weekly quota: {{weekly}}% left": "Antigravity साप्ताहिक कोटा: {{weekly}}% शेष",
+  "Antigravity quota low: {{window}} {{percent}}% left": "Antigravity कोटा कम है: {{window}} {{percent}}% शेष",
+  "Codex quota": "Codex कोटा",
+  "About Codex quota": "Codex कोटा के बारे में",
+  "Cached allowance for this Codex subscription account. Refresh updates the account from Codex.": "इस Codex सब्सक्रिप्शन खाते का कैश किया गया कोटा। रीफ़्रेश करने पर Codex से ताज़ा स्थिति मिलती है।",
+  "Codex quota low: {{window}} {{percent}}% left": "Codex कोटा कम है: {{window}} {{percent}}% शेष",
+  "Codex included allowance unavailable": "Codex शामिल कोटा उपलब्ध नहीं है",
+  "Included allowance reached; paid credits may still be used.": "शामिल कोटा पूरा हो गया है; भुगतान किए गए क्रेडिट अभी भी उपयोग हो सकते हैं।",
+  "Manage in Subscriptions": "सब्सक्रिप्शन में प्रबंधित करें",
+  "Manage subscriptions": "सब्सक्रिप्शन प्रबंधित करें"
 }

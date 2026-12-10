@@ -706,13 +706,17 @@ async def test_acp_thread_model_display_reads_live_and_saved_options_without_sta
         detail = await app.get_thread(thread_id)
         display = detail.model_display
         assert display is not None and display.model_identity == "antigravity"
-        assert (display.model_name, display.thinking_summary) == ("a", "high")
+        assert (display.model_name, display.model_id, display.thinking_summary) == ("a", "a", "high")
         assert journal.read_text() == preview_only and thread_id not in app._acp_sessions._threads
 
         receipt = await app.submit_thread(thread_id=thread_id, prompt="Hello")
         assert (await app.wait_root_operation(receipt.receipt_id)).status == "completed"
         live = (await app.get_thread(thread_id)).model_display
-        assert live is not None and (live.model_name, live.thinking_summary) == ("Model A", "High reasoning")
+        assert live is not None and (live.model_name, live.model_id, live.thinking_summary) == (
+            "Model A",
+            "a",
+            "High reasoning",
+        )
         assert live.model_identity == "antigravity"
         before_read = journal.read_text()
         share = await app.sharing.create(ShareCreate(scope="thread", target_id=thread_id))
@@ -722,14 +726,63 @@ async def test_acp_thread_model_display_reads_live_and_saved_options_without_sta
         assert raw is not None
         saved = AcpSessionState.model_validate_json(raw)
         assert saved.options_scope == base.scope
+        assert saved.option_labels["model"] == "Model A"
+        assert saved.option_labels["thought_level"] == "High reasoning"
         assert await app._acp_sessions.retire_idle(thread_id, saved)
         for options_scope in (saved.options_scope, None):
-            # Existing checkpoints without a display scope are still verifiable.
+            # Existing checkpoints without a display scope keep resolved labels.
             state = saved.model_copy(update={"options_scope": options_scope})
             await app._store.threads.save_acp_state(thread_id, state.model_dump_json())
             stored = (await app.get_thread(thread_id)).model_display
-            assert stored is not None and (stored.model_name, stored.thinking_summary) == ("a", "high")
+            assert stored is not None and (stored.model_name, stored.model_id, stored.thinking_summary) == (
+                "Model A",
+                "a",
+                "High reasoning",
+            )
+        # Legacy checkpoints without persisted option_labels still fall back to raw option values.
+        legacy_state = saved.model_copy(update={"option_labels": {}})
+        await app._store.threads.save_acp_state(thread_id, legacy_state.model_dump_json())
+        legacy_stored = (await app.get_thread(thread_id)).model_display
+        assert legacy_stored is not None and (
+            legacy_stored.model_name,
+            legacy_stored.model_id,
+            legacy_stored.thinking_summary,
+        ) == ("a", "a", "high")
+        await app._store.threads.save_acp_state(thread_id, saved.model_dump_json())
         assert journal.read_text() == before_read and not app._acp_sessions.options(thread_id)
+
+        labeled = await app.create_thread(
+            acp_options=AcpOptionSelection(
+                scope=base.scope,
+                values={"model": "a", "thought_level": "high"},
+                labels={"model": "Model A", "thought_level": "High reasoning"},
+            )
+        )
+        labeled_display = (await app.get_thread(labeled.thread_id)).model_display
+        assert labeled_display is not None and (
+            labeled_display.model_name,
+            labeled_display.model_id,
+            labeled_display.thinking_summary,
+        ) == ("Model A", "a", "High reasoning")
+
+        custom_state = AcpSessionState(
+            digest=saved.digest,
+            options_scope=base.scope,
+            thread_id=thread_id,
+            session_id=saved.session_id,
+            prompted=True,
+            options={"engine": "custom-m", "effort": "max"},
+            option_labels={"engine": "Custom Engine", "effort": "Maximum"},
+            display_option_ids={"model": "engine", "thinking": "effort"},
+        )
+        await app._store.threads.save_acp_state(thread_id, custom_state.model_dump_json())
+        custom_display = (await app.get_thread(thread_id)).model_display
+        assert custom_display is not None and (
+            custom_display.model_name,
+            custom_display.model_id,
+            custom_display.thinking_summary,
+        ) == ("Custom Engine", "custom-m", "Maximum")
+        await app._store.threads.save_acp_state(thread_id, saved.model_dump_json())
 
         changed = resource.model_copy(update={"preset": "antigravity", "name": "Updated Fixture"})
         resource_path.write_text(changed.model_dump_json(exclude_none=True))
@@ -901,7 +954,11 @@ async def test_acp_default_options_only_seed_fresh_sessions_across_configuration
             assert event.thread_id is None
         assert (await app.acp_agent_options("acp-fixture", "project-main")).scope == catalog.scope
         display = (await app.get_thread(warm.thread_id)).model_display
-        assert display is not None and (display.model_name, display.thinking_summary) == ("b", "high")
+        assert display is not None and (display.model_name, display.model_id, display.thinking_summary) == (
+            "Model B",
+            "b",
+            "High",
+        )
         await prompt(warm.thread_id)
         resumed = await saved(warm.thread_id)
         assert (resumed.session_id, resumed.digest, resumed.options) == (original.session_id, original.digest, initial)
@@ -928,6 +985,9 @@ async def test_acp_prewarm_does_not_discard_an_explicit_choice_the_peer_rejects(
         catalog = await app.acp_agent_options("acp-fixture", None)
         thread = await app.create_thread(acp_options=_selection(catalog.scope, mode="plan"))
         assert {option.id: option.value for option in await app.acp_options(thread.thread_id)}["mode"] == "chat"
+        prewarmed = AcpSessionState.model_validate_json(await app._store.threads.acp_state(thread.thread_id) or "{}")
+        assert prewarmed.options["mode"] == "plan"
+        assert "mode" not in prewarmed.option_labels
         receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="hello")
         result = await app.wait_root_operation(receipt.receipt_id)
         assert result.status == "failed"

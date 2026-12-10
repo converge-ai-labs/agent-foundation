@@ -23,6 +23,7 @@ from a13n_harness_ui.composition import (
     ThreadCompositionSelection,
 )
 from a13n_harness_ui.configuration import LoadedHarnessUiConfiguration
+from a13n_harness_ui.configuration.models import CodexSubscriptionAuthentication
 from a13n_harness_ui.environment_bindings import EnvironmentSelectionPatch
 from a13n_harness_ui.environment_profiles import built_in_environment_profile
 from a13n_harness_ui.environment_runtime import EnvironmentRunService
@@ -46,6 +47,7 @@ from a13n_harness_ui.surfaces import (
     LaunchProjectResolution,
     LaunchProjectSelected,
     LaunchProjectUnmatched,
+    ModelSubscriptionSummary,
     ModelSummary,
     NewThreadDefaults,
     NotePage,
@@ -539,6 +541,12 @@ class TerminalProjectionService:
                     route=item.route,
                     **describe_model_controls(item.route, item.settings).model_dump(),
                     media_capabilities=item.media_capabilities(),
+                    subscription=ModelSubscriptionSummary(
+                        provider="codex",
+                        group_id=item.authentication.group or "codex-default",
+                    )
+                    if isinstance(item.authentication, CodexSubscriptionAuthentication)
+                    else None,
                 )
                 for item in sorted(source.models.values(), key=lambda item: (item.name.casefold(), item.id))
             ),

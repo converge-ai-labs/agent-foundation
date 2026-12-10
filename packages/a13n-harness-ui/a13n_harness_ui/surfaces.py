@@ -298,6 +298,7 @@ class ThreadModelDisplay(SurfaceModel):
 
     agent_name: str | None = None
     model_name: str | None = None
+    model_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     model_identity: str | None = None
     thinking_summary: str | None = None
     fast: FastState = "default"
@@ -965,6 +966,11 @@ class SelectableResourceSummary(SurfaceModel):
     selected_tool_count: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
 
 
+class ModelSubscriptionSummary(SurfaceModel):
+    provider: Literal["codex"]
+    group_id: str = Field(min_length=1, max_length=128)
+
+
 class ModelSummary(SurfaceModel):
     model_id: str = Field(min_length=1, max_length=128)
     name: str = Field(min_length=1, max_length=256)
@@ -974,6 +980,7 @@ class ModelSummary(SurfaceModel):
     fast: FastControl | None = None
     reasoning_mode: ReasoningModeControl | None = None
     media_capabilities: tuple[NativeInputMediaKind, ...] = ()
+    subscription: ModelSubscriptionSummary | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ThreadSelectorCatalog(SurfaceModel):

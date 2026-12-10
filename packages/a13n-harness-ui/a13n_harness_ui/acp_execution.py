@@ -77,6 +77,9 @@ from a13n_harness_ui.acp_sessions import (
     AcpSessionState,
     acp_commands,
     acp_current_model_id,
+    acp_display_option_ids,
+    acp_option_labels,
+    acp_options,
     acp_options_scope,
     acp_session_deadline,
     apply_acp_options,
@@ -1098,7 +1101,10 @@ class AcpTurn(AbstractHarnessPlugin):
                 session_id = runtime.session_id
                 assert session_id is not None
                 commands = acp_commands(runtime)
-                options = {option.id: option.current_value for option in runtime.config_options}
+                resolved_options = acp_options(runtime)
+                options = {option.id: option.value for option in resolved_options}
+                option_labels = acp_option_labels(resolved_options)
+                display_option_ids = acp_display_option_ids(resolved_options)
                 if self.prewarm and saved is not None:
                     # Keep unconfirmed explicit choices for strict validation on the first turn.
                     resident.unrestored_options = frozenset(saved.options.keys() - options.keys()) | frozenset(
@@ -1107,6 +1113,13 @@ class AcpTurn(AbstractHarnessPlugin):
                         if options.get(key) != saved.options[key]
                     )
                     options.update({key: saved.options[key] for key in resident.unrestored_options})
+                    for key in resident.unrestored_options:
+                        option_labels.pop(key, None)
+                        if key in saved.option_labels:
+                            option_labels[key] = saved.option_labels[key]
+                    for role, saved_key in saved.display_option_ids.items():
+                        if saved_key in resident.unrestored_options:
+                            display_option_ids[role] = saved_key
                 initial_context_window = (
                     runtime.client.context_window
                     if runtime.client.context_window_version > 0 or runtime.client.context_window is not None
@@ -1147,6 +1160,8 @@ class AcpTurn(AbstractHarnessPlugin):
                         else None
                     ),
                     options=options,
+                    option_labels=option_labels,
+                    display_option_ids=display_option_ids,
                 )
                 if self.persist is not None and active != saved:
                     await self.persist(active)
@@ -1620,9 +1635,12 @@ class AcpTurn(AbstractHarnessPlugin):
                         self._pending_steers.clear()
                         self.runtime = None
                     commands = acp_commands(runtime)
+                    final_options = acp_options(runtime)
                     active = active.model_copy(
                         update={
-                            "options": {option.id: option.current_value for option in runtime.config_options},
+                            "options": {option.id: option.value for option in final_options},
+                            "option_labels": acp_option_labels(final_options),
+                            "display_option_ids": acp_display_option_ids(final_options),
                             "commands": commands if commands is not None else active.commands,
                         }
                     )

@@ -8308,6 +8308,16 @@ export interface components {
                 [key: string]: components["schemas"]["JsonValue"];
             };
         };
+        /** ModelSubscriptionSummary */
+        ModelSubscriptionSummary: {
+            /**
+             * Provider
+             * @constant
+             */
+            provider: "codex";
+            /** Group Id */
+            group_id: string;
+        };
         /** ModelSummary */
         ModelSummary: {
             /** Model Id */
@@ -8329,6 +8339,7 @@ export interface components {
              * @default []
              */
             media_capabilities?: components["schemas"]["NativeInputMediaKind"][];
+            subscription?: components["schemas"]["ModelSubscriptionSummary"] | null;
         };
         /** ModelToolChoice */
         ModelToolChoice: {
@@ -10632,6 +10643,11 @@ export interface components {
              * @default null
              */
             model_name?: string | null;
+            /**
+             * Model Id
+             * @default null
+             */
+            model_id?: string | null;
             /**
              * Model Identity
              * @default null
@@ -13187,6 +13203,14 @@ export interface components {
             /** Values */
             values?: {
                 [key: string]: string | boolean;
+            };
+            /** Labels */
+            labels?: {
+                [key: string]: string;
+            };
+            /** Roles */
+            roles?: {
+                [key: string]: string;
             };
         };
         /** NewThreadDefaults */

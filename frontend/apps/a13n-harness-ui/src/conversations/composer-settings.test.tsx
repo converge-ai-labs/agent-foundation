@@ -1064,3 +1064,88 @@ it("shows only the ACP model name in the collapsed selector and guest badge whil
   ).toBe("Antigravity");
   expect(screen.getAllByText("Antigravity")).toHaveLength(2);
 });
+
+it("shows a quiet low-quota alert indicator on the collapsed ACP trigger only when quota is low", () => {
+  const acpCatalog: Schema<"ThreadSelectorCatalog"> = {
+    ...catalog,
+    agents: [
+      {
+        agent_id: "acp-agy",
+        name: "Antigravity",
+        kind: "acp_agent",
+        preset: "antigravity",
+        source_path: "acp_agents/agy.yaml",
+      },
+    ],
+  };
+
+  const view = render(
+    <LanguageProvider>
+      <ThreadRunChoices
+        catalog={acpCatalog}
+        agentId="acp-agy"
+        controls={{}}
+        onControlsChange={() => {}}
+        disabled={false}
+        onAgentChange={() => {}}
+        onModelChange={() => {}}
+        externalModel="Gemini 4 Neon"
+        externalModelId="gemini-4-neon"
+        externalThinking="High"
+      />
+    </LanguageProvider>,
+  );
+
+  const trigger = screen.getByRole("button", {
+    name: "Agent & Model settings",
+  });
+  expect(trigger.querySelector("[data-quota-alert]")).toBeNull();
+  expect(trigger.getAttribute("aria-description")).toBeNull();
+
+  view.rerender(
+    <LanguageProvider>
+      <ThreadRunChoices
+        catalog={acpCatalog}
+        agentId="acp-agy"
+        controls={{}}
+        onControlsChange={() => {}}
+        disabled={false}
+        onAgentChange={() => {}}
+        onModelChange={() => {}}
+        externalModel="Gemini 4 Neon"
+        externalModelId="gemini-4-neon"
+        externalThinking="High"
+        quotaAlert="Antigravity quota low: 5h 15% left"
+      />
+    </LanguageProvider>,
+  );
+
+  expect(trigger.querySelector("[data-quota-alert]")).not.toBeNull();
+  expect(trigger.getAttribute("aria-description")).toBe(
+    "Antigravity quota low: 5h 15% left",
+  );
+
+  view.rerender(
+    <LanguageProvider>
+      <ThreadRunChoices
+        catalog={acpCatalog}
+        agentId="acp-agy"
+        controls={{}}
+        onControlsChange={() => {}}
+        disabled={false}
+        onAgentChange={() => {}}
+        onModelChange={() => {}}
+        externalModel="Gemini 4 Neon"
+        externalModelId="gemini-4-neon"
+        externalThinking="High"
+        externalLoading
+        quotaAlert="Antigravity quota low: 5h 15% left"
+      />
+    </LanguageProvider>,
+  );
+
+  expect(trigger.querySelector("[data-quota-alert]")).not.toBeNull();
+  expect(trigger.getAttribute("aria-description")).toBe(
+    "Loading Agent options… · Antigravity quota low: 5h 15% left",
+  );
+});
