@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import os
 import re
 import secrets
 from collections.abc import Mapping
@@ -18,13 +17,14 @@ from urllib.parse import parse_qsl, urlsplit
 import httpx2
 import jwt
 from cryptography.hazmat.primitives.asymmetric import ec
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 from ....http import MODEL_OWNS_RETRY
+from ..google_ai_plan import SCHEME
+from ..google_ai_plan import GoogleAIPlanClient as GoogleAIPlanClient
 from .flow import OAuthFlow, append_query, expiry, no_auth, positive_integer, required_string
 from .models import CredentialRefreshError, ModelAuthenticationError
 
-SCHEME = "google-ai-plan"
 AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs"
@@ -88,51 +88,6 @@ class DPoPKey(BaseModel):
                 "jwk": self.model_dump(exclude={"d"}),
             },
         )
-
-
-class GoogleAIPlanClient(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
-
-    client_id: str = Field(min_length=1, max_length=256, title="Client ID")
-    client_secret: SecretStr = Field(min_length=1, max_length=1024, repr=False, title="Client secret")
-
-    @field_validator("client_id")
-    @classmethod
-    def _validate_client_id(cls, value: str) -> str:
-        if not _registration_value(value, limit=256):
-            raise ValueError("Enter a valid OAuth client ID without spaces.")
-        return value
-
-    @field_validator("client_secret")
-    @classmethod
-    def _validate_client_secret(cls, value: SecretStr) -> SecretStr:
-        if not _registration_value(value.get_secret_value(), limit=1024):
-            raise ValueError("Enter a valid OAuth client secret without spaces.")
-        return value
-
-    @property
-    def binding(self) -> str:
-        """Identify the full registration within the private OAuth store."""
-        return _sha256(json.dumps([self.client_id, self.client_secret.get_secret_value()]))
-
-    @classmethod
-    def configured(cls, client_id: str | None, client_secret: str | None) -> Self:
-        if not _registration_value(client_id, limit=256) or not _registration_value(client_secret, limit=1024):
-            raise ModelAuthenticationError(SCHEME, "Configure an approved Google AI Plan OAuth client ID and secret.")
-        assert client_id is not None and client_secret is not None
-        return cls(client_id=client_id, client_secret=SecretStr(client_secret))
-
-    @classmethod
-    def from_environment(cls) -> Self:
-        return cls.configured(
-            os.environ.get("A13N_GOOGLE_AI_PLAN_CLIENT_ID"), os.environ.get("A13N_GOOGLE_AI_PLAN_CLIENT_SECRET")
-        )
-
-
-def _registration_value(value: str | None, *, limit: int) -> bool:
-    return bool(
-        value and len(value) <= limit and value.isascii() and value.isprintable() and not any(map(str.isspace, value))
-    )
 
 
 class GoogleAIPlanReconnectRequired(CredentialRefreshError):

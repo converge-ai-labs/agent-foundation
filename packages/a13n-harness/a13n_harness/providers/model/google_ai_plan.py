@@ -2,15 +2,26 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import json
 import os
 from typing import TYPE_CHECKING, Annotated, Any, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    StringConstraints,
+    TypeAdapter,
+    field_validator,
+    model_validator,
+)
 
 from ..authentication import Authentication, CredentialMode
 from .definition import GoogleAIPlanModelOAuth, ModelProviderDefinition
 from .headers import ExtraHeaders, validate_header_names
-from .oauth.google_ai_plan import GoogleAIPlanClient
 from .types import ProviderConfiguration
 
 if TYPE_CHECKING:
@@ -20,6 +31,7 @@ if TYPE_CHECKING:
     from .oauth.google_ai_plan import GoogleAIPlanCredentialSource
 
 
+SCHEME = "google-ai-plan"
 BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 RESERVED_HEADERS = (
     "accept",
@@ -33,6 +45,54 @@ RESERVED_HEADERS = (
     "x-goog-user-project",
 )
 InferenceUserAgent = Annotated[str, StringConstraints(pattern=r"^[!-~](?:[ -~]*[!-~])?$", min_length=1, max_length=256)]
+
+
+class GoogleAIPlanClient(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    client_id: str = Field(min_length=1, max_length=256, title="Client ID")
+    client_secret: SecretStr = Field(min_length=1, max_length=1024, repr=False, title="Client secret")
+
+    @field_validator("client_id")
+    @classmethod
+    def _validate_client_id(cls, value: str) -> str:
+        if not _registration_value(value, limit=256):
+            raise ValueError("Enter a valid OAuth client ID without spaces.")
+        return value
+
+    @field_validator("client_secret")
+    @classmethod
+    def _validate_client_secret(cls, value: SecretStr) -> SecretStr:
+        if not _registration_value(value.get_secret_value(), limit=1024):
+            raise ValueError("Enter a valid OAuth client secret without spaces.")
+        return value
+
+    @property
+    def binding(self) -> str:
+        """Identify the full registration within the private OAuth store."""
+        registration = json.dumps([self.client_id, self.client_secret.get_secret_value()]).encode()
+        return base64.urlsafe_b64encode(hashlib.sha256(registration).digest()).decode().rstrip("=")
+
+    @classmethod
+    def configured(cls, client_id: str | None, client_secret: str | None) -> Self:
+        if not _registration_value(client_id, limit=256) or not _registration_value(client_secret, limit=1024):
+            from .oauth.models import ModelAuthenticationError
+
+            raise ModelAuthenticationError(SCHEME, "Configure an approved Google AI Plan OAuth client ID and secret.")
+        assert client_id is not None and client_secret is not None
+        return cls(client_id=client_id, client_secret=SecretStr(client_secret))
+
+    @classmethod
+    def from_environment(cls) -> Self:
+        return cls.configured(
+            os.environ.get("A13N_GOOGLE_AI_PLAN_CLIENT_ID"), os.environ.get("A13N_GOOGLE_AI_PLAN_CLIENT_SECRET")
+        )
+
+
+def _registration_value(value: str | None, *, limit: int) -> bool:
+    return bool(
+        value and len(value) <= limit and value.isascii() and value.isprintable() and not any(map(str.isspace, value))
+    )
 
 
 class GoogleAIPlanInference(BaseModel):

@@ -56,6 +56,8 @@ def test_package_import_and_provider_metadata_stay_inert(tmp_path: Path) -> None
         "chatgpt = next(item for item in BUILT_IN_MODEL_PROVIDERS if item.type == 'openai_chatgpt')\n"
         "assert chatgpt.configuration_model.model_json_schema()\n"
         "assert chatgpt.configuration_model().client_id is None\n"
+        "google = next(item for item in BUILT_IN_MODEL_PROVIDERS if item.type == 'google_ai_plan')\n"
+        "assert google.credential_model.model_json_schema()['properties']['client_secret']['writeOnly']\n"
         "assert all(item.configuration_model.model_json_schema() for item in BUILT_IN_MEMORY_PROVIDERS)\n"
         "assert built_in_web_providers()\n"
         # Selecting one built-in needs no other Provider runtime.
