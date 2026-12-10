@@ -170,6 +170,7 @@ class _ThreadCursor(SurfaceModel):
     pinned: bool | None = None
     unread: bool | None = None
     active_only: bool | None = None
+    pending_only: bool | None = None
     updated_at: datetime
     thread_id: str
 
@@ -268,6 +269,8 @@ class ThreadProjectionService:
         sort: Literal["updated", "activity", "touched", "pinned"] = "updated",
         active_only: bool | None = None,
         active_thread_ids: tuple[str, ...] = (),
+        pending_only: bool | None = None,
+        waiting_ids: tuple[str, ...] = (),
         cursor: str | None = None,
         limit: int = 20,
         count: Literal["filtered", "unpartitioned", "none"] = "filtered",
@@ -310,6 +313,7 @@ class ThreadProjectionService:
                 or decoded.app_id != app_id
                 or decoded.sort != sort
                 or decoded.active_only != active_only
+                or decoded.pending_only != pending_only
             ):
                 raise ThreadError("Thread cursor belongs to another query.", code="thread_cursor_mismatch")
             before = (decoded.updated_at, decoded.thread_id)
@@ -333,6 +337,8 @@ class ThreadProjectionService:
                 else visible_thread_ids
             ),
             exclude_thread_ids=active_thread_ids if active_only is False else (),
+            pending_only=pending_only,
+            waiting_ids=waiting_ids,
             include_hidden=include_hidden,
             exclude_app_threads=exclude_app_threads,
             app_id=app_id,
@@ -355,6 +361,7 @@ class ThreadProjectionService:
                     pinned=pinned,
                     unread=unread,
                     active_only=active_only,
+                    pending_only=pending_only,
                     updated_at={
                         "updated": last.updated_at,
                         "activity": last.activity_at or last.created_at,
@@ -467,7 +474,7 @@ class ThreadProjectionService:
                     coordinator is not None
                     and worker_count > 0
                     and self._active_thread_ids is not None
-                    and thread_id in await self._store.threads.active_worker_owners(await self._active_thread_ids())
+                    and thread_id in await self._store.threads.unarchived_worker_owners(await self._active_thread_ids())
                 )
                 if not has_active_workers:
                     actions.append("archive")

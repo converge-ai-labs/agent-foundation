@@ -37,6 +37,8 @@ Guest access reports `target_role` for a Thread target and null for a Project ta
 
 Permissions apply on the server to finite requests and interactive connections. Guests enter an explicitly admitted API surface; existing administrative routes do not accept share keys. Child, operation and attachment identifiers are checked against their owning Thread rather than being treated as capabilities. Project creation ignores no supplied overrides: its narrow schema accepts only a create-only Thread identity and optional title.
 
+Guest Thread metadata omits local roots, remote Device bindings and their working directories, default mount aliases, and sidebar Branch and Host values. This redaction applies to list, detail, creation, and realtime Thread snapshots. Prompt execution continues to use the owner's existing selection.
+
 Both interaction deadline extension routes are owner-only. Guests cannot extend a native decision or an in-Thread MCP/ACP input, even when their share allows prompts.
 
 Realtime subscriptions authorize the requested root and never expose the instance-wide summary stream or participant directory. A guest sees presence only on authorized conversation pages. Incoming draft edits recheck prompt permission. Expiry, revocation and membership changes end ongoing guest delivery within a bounded connection revalidation interval; they do not cancel already admitted Runs. Permission downgrade disconnects write-capable draft participation and the browser refreshes its permission state.

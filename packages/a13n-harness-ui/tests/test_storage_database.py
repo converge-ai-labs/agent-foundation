@@ -441,6 +441,31 @@ def test_thread_metadata_migration_backfills_existing_rows(tmp_path: Path) -> No
         engine.dispose()
 
 
+def test_branch_snapshot_migration_preserves_thread_expression_indexes(tmp_path: Path) -> None:
+    path = tmp_path / "metadata.sqlite3"
+    migrator = DatabaseMigrator(path)
+    previous = "7e7dff662336"
+    migrator._run(lambda config: command.upgrade(config, previous), write=True)
+    engine = create_engine(f"sqlite:///{path}")
+    indexes = text("SELECT name, sql FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'thread' ORDER BY name")
+    try:
+        with engine.connect() as connection:
+            before = connection.execute(indexes).all()
+        assert "ix_thread_root_touched" in {row.name for row in before}
+
+        migrator.upgrade()
+        with engine.connect() as connection:
+            assert connection.execute(indexes).all() == before
+            assert "git_branch_snapshot" in {column["name"] for column in inspect(connection).get_columns("thread")}
+
+        migrator._run(lambda config: command.downgrade(config, previous), write=True)
+        with engine.connect() as connection:
+            assert connection.execute(indexes).all() == before
+            assert "git_branch_snapshot" not in {column["name"] for column in inspect(connection).get_columns("thread")}
+    finally:
+        engine.dispose()
+
+
 def test_thread_store_downgrade_is_rejected_before_schema_change(tmp_path: Path) -> None:
     path = tmp_path / "metadata.sqlite3"
     migrator = DatabaseMigrator(path)

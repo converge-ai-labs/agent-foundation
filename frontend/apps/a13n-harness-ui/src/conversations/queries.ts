@@ -72,6 +72,7 @@ export function useThreads(
     archivedOnly = false,
     includeActive = false,
     includeStarred = false,
+    includePending = false,
     pinned,
     coordinatorThreadId,
     independentOnly = false,
@@ -83,6 +84,7 @@ export function useThreads(
     archivedOnly?: boolean;
     includeActive?: boolean;
     includeStarred?: boolean;
+    includePending?: boolean;
     pinned?: boolean;
     coordinatorThreadId?: string;
     independentOnly?: boolean;
@@ -106,6 +108,7 @@ export function useThreads(
       independentOnly,
       pinned,
       sidebar,
+      includePending,
     ],
     enabled,
     ...(sidebar && {
@@ -125,6 +128,7 @@ export function useThreads(
               archived_only: archivedOnly,
               include_active: includeActive,
               include_starred: includeStarred,
+              include_pending: includePending || undefined,
               pinned,
               coordinator_thread_id: coordinatorThreadId,
               independent_only: independentOnly,
@@ -144,6 +148,7 @@ export function useThreads(
         rows: page.rows.map(retain),
         active_rows: page.active_rows?.map(retain),
         starred_rows: page.starred_rows?.map(retain),
+        pending_rows: page.pending_rows?.map(retain),
         // Pagination observes only its new page, not the rows already loaded.
         observedAt: Date.now(),
       };
@@ -165,6 +170,7 @@ export function useThreads(
     archivedOnly,
     includeActive,
     includeStarred,
+    includePending,
     pinned,
     coordinatorThreadId,
     independentOnly,
@@ -199,6 +205,9 @@ export function useThreads(
         pages: data.pages.map((page) => ({
           ...page,
           rows: page.rows.filter(keep),
+          ...(page.pending_rows && {
+            pending_rows: page.pending_rows.filter(keep),
+          }),
           ...(page.active_rows && {
             active_rows: page.active_rows.filter(keepActive),
           }),

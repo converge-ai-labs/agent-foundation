@@ -12,7 +12,7 @@ from typing import Literal
 import httpx2
 from a13n_harness.model_context import ModelContextBlock, ModelContextHistory, ModelContextPlacement
 from a13n_logging import get_logger
-from anyio import CancelScope, CapacityLimiter
+from anyio import CancelScope, CapacityLimiter, move_on_after
 from anyio.abc import TaskGroup
 from pydantic import AnyHttpUrl, TypeAdapter, ValidationError
 
@@ -20,7 +20,7 @@ from a13n_harness_ui.environment_bindings import default_local_root
 from a13n_harness_ui.errors import HarnessUiError, ThreadError
 from a13n_harness_ui.github_link_status import GitHubLinkStatus
 from a13n_harness_ui.host_git import GitRepository, HostGit
-from a13n_harness_ui.storage.contracts import ResolvedThreadConfiguration, Thread
+from a13n_harness_ui.storage.contracts import GitBranchSnapshot, ResolvedThreadConfiguration, Thread
 from a13n_harness_ui.storage.repositories import ThreadRepository
 from a13n_harness_ui.thread_link_models import (
     ThreadLink,
@@ -34,6 +34,7 @@ from a13n_harness_ui.thread_link_models import (
 
 logger = get_logger(__name__)
 LinkRefresh = Literal["sync", "background"]
+GitObservation = tuple[GitRepository | None, Literal["observed", "removed", "unobserved"]]
 _MAX_REFRESHES = 16
 
 WORKTREE_PRESET = (
@@ -127,19 +128,19 @@ class ThreadLinks:
     def _native_git(self, thread: Thread) -> bool:
         return thread.configuration.environment_profile_id == "environment-native" and self._git.available
 
-    async def _discover(self, path: str, *, fresh: bool) -> tuple[GitRepository | None, bool]:
+    async def _discover(self, path: str, *, fresh: bool) -> GitObservation:
         try:
             async with self._git_slots:
-                return (await self._git.discover(path, fresh=fresh)).repository, False
+                return (await self._git.discover(path, fresh=fresh)).repository, "observed"
         except HarnessUiError as exc:
-            return None, exc.code == "host_git_not_found"
+            return None, "removed" if exc.code == "host_git_not_found" else "unobserved"
 
-    def _cached_discover(self, path: str) -> tuple[GitRepository | None, bool]:
+    def _cached_discover(self, path: str) -> GitObservation:
         try:
             cached = self._git.cached_discovery(path)
-            return cached.repository if cached is not None else None, False
+            return (cached.repository, "observed") if cached is not None else (None, "unobserved")
         except HarnessUiError as exc:
-            return None, exc.code == "host_git_not_found"
+            return None, "removed" if exc.code == "host_git_not_found" else "unobserved"
 
     async def require_worktree_mode(
         self,
@@ -184,6 +185,8 @@ class ThreadLinks:
             normalized = await self._canonical_path(normalized, allow_host_git=allow_host_git)
         link = await self._threads.link(thread_id, kind, normalized, label)
         self._invalidate(thread_id, kind)
+        if kind == "worktree" and allow_host_git:
+            await self.observe_branch(await self._thread(thread_id))
         return link
 
     async def unlink(self, thread_id: str, kind: ThreadLinkKind, target: str, *, allow_host_git: bool = False) -> bool:
@@ -196,7 +199,24 @@ class ThreadLinks:
                 removed = await self._threads.unlink(thread_id, kind, canonical)
         if removed:
             self._invalidate(thread_id, kind)
+            if kind == "worktree":
+                await self.observe_branch(await self._thread(thread_id))
         return removed
+
+    async def observe_branch(self, thread: Thread, observed: GitRepository | None = None) -> None:
+        if not self._native_git(thread):
+            return
+        try:
+            with move_on_after(2):
+                links = await self._threads.links(thread.thread_id)
+                await self._worktrees(
+                    thread,
+                    [link for link in links if isinstance(link, WorktreeLink)],
+                    mode="background",
+                    observed=observed,
+                )
+        except Exception:
+            logger.warning("Could not observe thread branch: %s", thread.thread_id, exc_info=True)
 
     async def context(self, thread_id: str, history: ModelContextHistory) -> ModelContextBlock | None:
         source = "a13n-harness-ui.thread-links"
@@ -280,7 +300,12 @@ class ThreadLinks:
         return thread.configuration
 
     async def _worktrees(
-        self, thread: Thread, links: list[WorktreeLink], *, mode: Literal["sync", "background", "cached"]
+        self,
+        thread: Thread,
+        links: list[WorktreeLink],
+        *,
+        mode: Literal["sync", "background", "cached"],
+        observed: GitRepository | None = None,
     ) -> tuple[tuple[WorktreeLinkView, ...], bool]:
         native = self._native_git(thread)
         configuration = await self._configuration(thread) if native else thread.configuration
@@ -291,22 +316,54 @@ class ThreadLinks:
         if mode == "cached":
             observations = {path: self._cached_discover(path) for path in paths}
         else:
-            observed = await asyncio.gather(*(self._discover(path, fresh=mode == "sync") for path in paths))
-            observations = dict(zip(paths, observed, strict=True))
-        primary, _ = observations.get(_path(root), (None, False)) if root is not None else (None, False)
+
+            async def discover(path: str) -> GitObservation:
+                if observed is not None and path == _path(observed.root):
+                    return observed, "observed"
+                return await self._discover(path, fresh=mode == "sync")
+
+            observations = dict(zip(paths, await asyncio.gather(*(discover(path) for path in paths)), strict=True))
+        primary, primary_state = observations[_path(root)] if root is not None else (None, "observed")
         worktrees: dict[str, WorktreeLinkView] = {}
         for link in links:
-            repository, removed = observations.get(link.path, (None, False))
+            repository, state = observations.get(link.path, (None, "unobserved"))
             # The saved reference remains the action target, even if the path is
             # now nested inside another repository.
             if repository is not None and _path(repository.root) != link.path:
                 repository = None
-            worktrees[link.path] = _worktree_view(link.path, link.label, repository, removed=removed)
+            worktrees[link.path] = _worktree_view(link.path, link.label, repository, removed=state == "removed")
+        if native and mode != "cached":
+            try:
+                # An unobserved higher-priority candidate must not replace a retained snapshot.
+                for link in reversed(links):
+                    if observations[link.path][1] == "unobserved":
+                        break
+                    choice = worktrees[link.path]
+                    if choice.state in {"ready", "detached"}:
+                        await self._save_branch(thread, links, GitBranchSnapshot(branch=choice.branch))
+                        break
+                else:
+                    if primary_state != "unobserved":
+                        latest_configuration = await self._configuration(thread)
+                        if root == default_local_root(
+                            latest_configuration.local_roots, latest_configuration.default_environment
+                        ):
+                            await self._save_branch(
+                                thread,
+                                links,
+                                GitBranchSnapshot(branch=primary.branch, primary_root=root) if primary else None,
+                            )
+            except Exception:
+                logger.warning("Could not save thread branch: %s", thread.thread_id, exc_info=True)
         if primary is not None and _path(primary.git_dir) != _path(primary.common_dir):
             path = _path(primary.root)
             if path not in worktrees:
                 worktrees[path] = _worktree_view(path, None, primary, implicit=True)
         return tuple(worktrees.values()), primary is not None and thread.configuration.project_id is not None
+
+    async def _save_branch(self, thread: Thread, links: list[WorktreeLink], snapshot: GitBranchSnapshot | None) -> None:
+        if await self._threads.save_git_branch_snapshot(thread, links, snapshot):
+            self._changed(thread.thread_id)
 
 
 def _worktree_view(

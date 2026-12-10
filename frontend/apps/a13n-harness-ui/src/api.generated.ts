@@ -10295,6 +10295,11 @@ export interface components {
              * @default []
              */
             starred_rows?: components["schemas"]["ThreadActivityView"][];
+            /**
+             * Pending Rows
+             * @default []
+             */
+            pending_rows?: components["schemas"]["ThreadActivityView"][];
             /** Total */
             total: number;
             /** Next Cursor */
@@ -10309,6 +10314,35 @@ export interface components {
             agent_name: string;
             /** Environment Name */
             environment_name: string;
+            /** Git Branch */
+            git_branch?: string | null;
+            /**
+             * Git Detached
+             * @default false
+             */
+            git_detached?: boolean;
+            /** Default Device Name */
+            default_device_name?: string | null;
+            /**
+             * Default Device Remote
+             * @default false
+             */
+            default_device_remote?: boolean;
+            /**
+             * Additional Device Count
+             * @default 0
+             */
+            additional_device_count?: number;
+            /**
+             * Active Worker Count
+             * @default 0
+             */
+            active_worker_count?: number;
+            /**
+             * Waiting Worker
+             * @default false
+             */
+            waiting_worker?: boolean;
             pending_decision?: components["schemas"]["PendingDecisionSummary"] | null;
             latest_operation?: components["schemas"]["RootOperationSummary"] | null;
             children?: components["schemas"]["ChildStatusCounts"];
@@ -16610,6 +16644,7 @@ export interface operations {
                 offset?: number;
                 limit?: number;
                 expected_revision?: string | null;
+                thread_id?: string | null;
             };
             header?: never;
             path?: never;
@@ -19898,6 +19933,7 @@ export interface operations {
                 archived_only?: boolean;
                 include_active?: boolean;
                 include_starred?: boolean;
+                include_pending?: boolean;
                 pinned?: boolean | null;
                 coordinator_thread_id?: string | null;
                 independent_only?: boolean;

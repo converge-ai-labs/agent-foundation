@@ -4198,6 +4198,23 @@
               ],
               "title": "Expected Revision"
             }
+          },
+          {
+            "name": "thread_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 80
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Thread Id"
+            }
           }
         ],
         "responses": {
@@ -8786,6 +8803,16 @@
               "type": "boolean",
               "default": false,
               "title": "Include Starred"
+            }
+          },
+          {
+            "name": "include_pending",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Include Pending"
             }
           },
           {
@@ -29890,6 +29917,14 @@
             "title": "Starred Rows",
             "default": []
           },
+          "pending_rows": {
+            "items": {
+              "$ref": "#/components/schemas/ThreadActivityView"
+            },
+            "type": "array",
+            "title": "Pending Rows",
+            "default": []
+          },
           "total": {
             "type": "integer",
             "minimum": 0.0,
@@ -29939,6 +29974,55 @@
             "maxLength": 256,
             "minLength": 1,
             "title": "Environment Name"
+          },
+          "git_branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Branch"
+          },
+          "git_detached": {
+            "type": "boolean",
+            "title": "Git Detached",
+            "default": false
+          },
+          "default_device_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Device Name"
+          },
+          "default_device_remote": {
+            "type": "boolean",
+            "title": "Default Device Remote",
+            "default": false
+          },
+          "additional_device_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Additional Device Count",
+            "default": 0
+          },
+          "active_worker_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Active Worker Count",
+            "default": 0
+          },
+          "waiting_worker": {
+            "type": "boolean",
+            "title": "Waiting Worker",
+            "default": false
           },
           "pending_decision": {
             "anyOf": [

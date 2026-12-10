@@ -1,3 +1,4 @@
+import { navigationStatus } from "./navigation-projection";
 import { canConnect, pageLifecycle } from "../page-lifecycle";
 import {
   replaceEqualDeep,
@@ -15,6 +16,7 @@ type Page = Schema<"ThreadActivityPage"> & {
   observedAt: number;
   rows: ObservedRow[];
   active_rows?: ObservedRow[];
+  pending_rows?: ObservedRow[];
   starred_rows?: ObservedRow[];
 };
 type Row = Schema<"ThreadActivityView">;
@@ -116,7 +118,12 @@ export function applyActivityUpdates(
     }
     const existing = new Map<string, ObservedRow>();
     for (const page of data.pages) {
-      for (const rows of [page.rows, page.active_rows, page.starred_rows]) {
+      for (const rows of [
+        page.rows,
+        page.active_rows,
+        page.starred_rows,
+        page.pending_rows,
+      ]) {
         for (const row of rows ?? [])
           if (idsSet.has(row.thread.thread_id))
             existing.set(row.thread.thread_id, row);
@@ -124,9 +131,16 @@ export function applyActivityUpdates(
     }
     const reconcile: string[] = [];
     const affected: string[] = [];
+    const statusMode = query.queryKey[13] === true;
     for (const id of ids) {
       const old = existing.get(id);
       const next = updates.get(id);
+      if (statusMode && next?.thread.coordinator_thread_id) {
+        // A worker may promote an owner whose row is outside the loaded pages.
+        reconcile.push(id);
+        affected.push(id);
+        continue;
+      }
       if (!old && (!next || !belongs(query, next, client))) continue;
       affected.push(id);
       // Content-only checkpoints replace one normalized row. Membership, order,
@@ -143,6 +157,8 @@ export function applyActivityUpdates(
               next.thread.excerpt?.latest_input ||
             old.thread.excerpt?.latest_reply !==
               next.thread.excerpt?.latest_reply)) ||
+        (statusMode &&
+          navigationStatus(old).group !== navigationStatus(next).group) ||
         old.thread.touched_at !== next.thread.touched_at ||
         old.thread.archived !== next.thread.archived ||
         old.thread.starred !== next.thread.starred ||
@@ -186,10 +202,12 @@ export function applyActivityUpdates(
       const rows = updateRows(page.rows)!;
       const active_rows = updateRows(page.active_rows);
       const starred_rows = updateRows(page.starred_rows);
+      const pending_rows = updateRows(page.pending_rows);
       if (
         rows === page.rows &&
         active_rows === page.active_rows &&
-        starred_rows === page.starred_rows
+        starred_rows === page.starred_rows &&
+        pending_rows === page.pending_rows
       )
         return page;
       anyChanged = true;
@@ -198,6 +216,7 @@ export function applyActivityUpdates(
         rows,
         ...(active_rows && { active_rows }),
         ...(starred_rows && { starred_rows }),
+        ...(pending_rows && { pending_rows }),
       };
     });
     if (anyChanged)

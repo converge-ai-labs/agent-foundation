@@ -1,6 +1,11 @@
 import { canShareThread } from "../sharing";
 import type { TFunction } from "i18next";
 import { useTranslation } from "../i18n";
+import {
+  NavigationDisplay,
+  metadataIcons,
+  type MetadataField,
+} from "./navigation-display";
 import { memo, useContext, useId, useRef, useState } from "react";
 import { NavLink, useNavigate, useLocation } from "react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -85,6 +90,14 @@ function ThreadStateIcon({ row }: { row: ActivityRow }) {
 type ActivityRow = Pick<Schema<"ThreadActivityView">, "thread"> &
   Partial<Schema<"ThreadActivityView">>;
 
+function compactUpdated(t: TFunction, timestamp: number, now: number) {
+  const minutes = Math.max(0, Math.floor((now - timestamp) / 60_000));
+  if (minutes < 60) return t("{{count, number}}m", { count: minutes });
+  if (minutes < 1440)
+    return t("{{count, number}}h", { count: Math.floor(minutes / 60) });
+  return t("{{count, number}}d", { count: Math.floor(minutes / 1440) });
+}
+
 function ThreadRowView({
   row,
   activeWorkerCount = 0,
@@ -98,7 +111,8 @@ function ThreadRowView({
   pinnedSection?: boolean;
   projectName?: string;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const display = useContext(NavigationDisplay);
   const drag = useContext(NavigationDragContext);
   const rowElement = useRef<HTMLDivElement>(null);
   const sortable =
@@ -135,6 +149,58 @@ function ThreadRowView({
     composers.get(row.thread.thread_id)?.localInputs,
     t("Untitled chat"),
   );
+  const projectId = row.thread.configuration.project_id;
+  const project =
+    projectName ??
+    (projectId
+      ? (display?.projects.get(projectId) ??
+        (display?.projectsLoaded
+          ? t("Unavailable projects")
+          : (row.project_name ?? t("Unavailable projects"))))
+      : t("No project"));
+  const showProjectTooltip =
+    !display?.metadata.includes("project") &&
+    (pinnedSection || (display != null && display.groupBy !== "projects"));
+  const metadata: { field: MetadataField; text: string; tooltip?: string }[] =
+    [];
+  if (
+    display?.metadata.includes("branch") &&
+    (row.git_branch || row.git_detached)
+  ) {
+    metadata.push({
+      field: "branch",
+      text: row.git_branch || t("Detached HEAD"),
+    });
+  }
+  if (display?.metadata.includes("project"))
+    metadata.push({ field: "project", text: project });
+  if (display?.metadata.includes("host")) {
+    const device = row.default_device_remote
+      ? (row.default_device_name ?? t("Unavailable device"))
+      : t("Local");
+    const count = row.additional_device_count ?? 0;
+    metadata.push({
+      field: "host",
+      text: count
+        ? t("{{device}} +{{count, number}}", { device, count })
+        : device,
+    });
+  }
+  if (display?.metadata.includes("updated")) {
+    const timestamp = Date.parse(
+      row.thread.touched_at ?? row.thread.created_at,
+    );
+    if (Number.isFinite(timestamp)) {
+      metadata.push({
+        field: "updated",
+        text: compactUpdated(t, timestamp, display.now),
+        tooltip: new Intl.DateTimeFormat(i18n.resolvedLanguage, {
+          dateStyle: "full",
+          timeStyle: "long",
+        }).format(timestamp),
+      });
+    }
+  }
   const isCoordinator = row.thread.role === "coordinator";
   const state = threadState(row, t);
   const workerActivity =
@@ -244,6 +310,7 @@ function ThreadRowView({
         ref={rowElement}
         key={row.thread.thread_id}
         className={styles.threadRow}
+        data-metadata={metadata.length > 0 || undefined}
         onContextMenu={(event) => {
           if (!event.currentTarget.contains(event.target as Node)) return;
           event.preventDefault();
@@ -321,14 +388,28 @@ function ThreadRowView({
         >
           <span className={styles.threadLabel}>
             <strong
-              title={
-                pinnedSection && projectName
-                  ? `${title} · ${projectName}`
-                  : title
-              }
+              title={showProjectTooltip ? `${title} · ${project}` : title}
             >
               {title}
             </strong>
+            {metadata.length > 0 && (
+              <span className={styles.threadMetadata}>
+                {metadata.map(({ field, text, tooltip }) => {
+                  const Icon = metadataIcons[field];
+                  return (
+                    <span
+                      key={field}
+                      className={styles.metadataItem}
+                      data-field={field}
+                      title={tooltip ?? text}
+                    >
+                      <Icon aria-hidden="true" />
+                      <span className={styles.metadataValue}>{text}</span>
+                    </span>
+                  );
+                })}
+              </span>
+            )}
             {row.thread.role === "coordinator" &&
               title !== t("Coordinator") && (
                 <span className={styles.srOnly}>{t("Coordinator")}</span>
@@ -571,6 +652,12 @@ export const ThreadRow = memo(
   (before, after) =>
     before.row.thread === after.row.thread &&
     before.row.pending_decision === after.row.pending_decision &&
+    before.row.project_name === after.row.project_name &&
+    before.row.git_branch === after.row.git_branch &&
+    before.row.git_detached === after.row.git_detached &&
+    before.row.default_device_remote === after.row.default_device_remote &&
+    before.row.default_device_name === after.row.default_device_name &&
+    before.row.additional_device_count === after.row.additional_device_count &&
     before.activeWorkerCount === after.activeWorkerCount &&
     before.disclosure?.expanded === after.disclosure?.expanded &&
     before.disclosure?.onToggle === after.disclosure?.onToggle &&
