@@ -14,6 +14,10 @@ Harness WebUI owns its i18next runtime and catalogs; shared UI receives applicat
 - **Live switching:** Switching updates UI text and document `lang` immediately without reloading, refetching, mutating config, or losing drafts, undo history, attachments, open panels/dialogs, Browser leases, or pending/uncertain receipts. Embedded MCP Apps receive the resolved locale via Host-context updates without remounting.
 - **Verbatim values:** User/model content, authored titles, Project/resource names, identifiers, paths, commands, logs, currency codes, recorded amounts, and unknown backend/provider diagnostics stay verbatim.
 
+## Antigravity quota
+
+Owner chats using an Antigravity ACP Agent show a compact circular five-hour quota ring beside the composer Agent & Model control. The ring reflects remaining capacity for the active model group, uses a quiet unavailable state while loading or when the CLI cannot report usage, and omits itself for API-key authentication. Activating the ring opens an upward-aligned **Antigravity quota** popover with five-hour and weekly meters, local reset times, observation freshness, error guidance, and an explicit Refresh action. Settings → the Antigravity Agent source shows the same quota details beneath ACP authentication. Guests and shared viewers never receive these controls or quota requests.
+
 ## App Window
 
 Settings → Preferences → App window shows **Confirm before closing or reloading** in the standalone app window. This browser-local preference is on by default and takes effect immediately in the authenticated owner workbench. It requests the browser's native confirmation for document exits, including reloads. The browser controls whether it shows a dialog and may require prior interaction; the browser and operating system determine which Quit actions reach the page. The WebUI's programmatic logout reload skips this preference. File and composer data-loss protections apply independently.

@@ -2,14 +2,26 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+import os
+import signal
+import time
+from collections.abc import Awaitable, Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field
-from typing import Any
+from datetime import UTC, datetime
+from typing import Any, Literal
 
 from a13n_harness.events import UsageReportPayload
 from a13n_harness.usage import ModelUsageRecord
 from acp.schema import Usage
-from pydantic import ValidationError
+from anyio import CancelScope
+from pydantic import BaseModel, ConfigDict, ValidationError
 
+from a13n_harness_ui.acp_sessions import ACP_CLOSE_SECONDS, resolve_local_transport
+from a13n_harness_ui.configuration.models import AcpAgentResource
+from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.storage.usage import unknown_acp_cache_counts
 from a13n_harness_ui.surfaces import ContextUsageView
 
@@ -93,3 +105,366 @@ def report_data(report: UsageReportPayload, *, breakdown: bool) -> dict[str, Any
         records.append(view)
     result["records"] = records
     return result
+
+
+# Antigravity quota probing is kept here with the ACP usage projection so both
+# process-local observations share the package's usage boundary.
+
+ACP_USAGE_TTL_SECONDS = 180.0
+ACP_USAGE_REFRESH_DEBOUNCE_SECONDS = 10.0
+ACP_USAGE_TIMEOUT_SECONDS = 15.0
+ACP_USAGE_MAX_OUTPUT_BYTES = 256 * 1024
+
+AcpUsageStatus = Literal["ready", "api_key", "auth_required", "unsupported", "executable_missing", "unavailable"]
+
+
+class AcpUsageBucket(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    id: str
+    label: str
+    window: str
+    remaining_percent: float
+    reset_at: datetime | None = None
+    description: str | None = None
+
+
+class AcpUsageGroup(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    name: str
+    description: str | None = None
+    buckets: tuple[AcpUsageBucket, ...] = ()
+
+
+class AcpAgentUsage(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    status: AcpUsageStatus
+    groups: tuple[AcpUsageGroup, ...] = ()
+    description: str | None = None
+    observed_at: datetime | None = None
+    checked_at: datetime
+    error: str | None = None
+
+
+def _clean_text(value: object, *, limit: int = 512) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = " ".join(value.split())
+    if not text:
+        return None
+    return text[:limit]
+
+
+def _reset_at(value: object) -> datetime | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        if value <= 0:
+            return None
+        return datetime.fromtimestamp(value, UTC)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    if parsed.timestamp() <= 0:
+        return None
+    return parsed.astimezone(UTC)
+
+
+def _bounded_fraction(value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return 0.0
+    try:
+        parsed = float(value)
+    except ValueError:
+        return 0.0
+    if parsed != parsed:  # NaN
+        return 0.0
+    return max(0.0, min(1.0, parsed))
+
+
+def parse_acp_usage(payload: object, *, now: datetime | None = None) -> AcpAgentUsage:
+    """Parse the structured quota snapshot emitted by ``agy usage --json``."""
+    timestamp = (now or datetime.now(UTC)).astimezone(UTC)
+    if isinstance(payload, Mapping) and str(payload.get("status", "")).upper() == "ERROR":
+        diagnostic = " ".join(part for part in (payload.get("error"), payload.get("response")) if isinstance(part, str))
+        status, message = _classify_usage_error(diagnostic, 1)
+        return AcpAgentUsage(status=status, checked_at=timestamp, error=message)
+    root: object = payload
+    if isinstance(root, Mapping) and isinstance(root.get("command"), Mapping):
+        root = root["command"]
+    data = root.get("data", root) if isinstance(root, Mapping) else None
+    if not isinstance(data, Mapping):
+        raise ValueError("usage payload has no data")
+    raw_groups = data.get("groups")
+    if not isinstance(raw_groups, list):
+        raise ValueError("usage payload has no groups")
+    groups: list[AcpUsageGroup] = []
+    for raw_group in raw_groups:
+        if not isinstance(raw_group, Mapping):
+            continue
+        raw_buckets = raw_group.get("buckets")
+        if not isinstance(raw_buckets, list):
+            continue
+        buckets: list[AcpUsageBucket] = []
+        for raw_bucket in raw_buckets:
+            if not isinstance(raw_bucket, Mapping):
+                continue
+            bucket_id = _clean_text(raw_bucket.get("id"), limit=128)
+            if not bucket_id:
+                continue
+            label = (
+                _clean_text(raw_bucket.get("name"), limit=128)
+                or _clean_text(raw_bucket.get("label"), limit=128)
+                or bucket_id
+            )
+            window = _clean_text(raw_bucket.get("window"), limit=64) or bucket_id
+            buckets.append(
+                AcpUsageBucket(
+                    id=bucket_id,
+                    label=label,
+                    window=window,
+                    remaining_percent=round(_bounded_fraction(raw_bucket.get("remaining_fraction")) * 100, 2),
+                    reset_at=_reset_at(raw_bucket.get("reset_time")),
+                    description=_clean_text(raw_bucket.get("description"), limit=512),
+                )
+            )
+        if not buckets:
+            continue
+        groups.append(
+            AcpUsageGroup(
+                name=_clean_text(raw_group.get("name"), limit=128) or "Antigravity",
+                description=_clean_text(raw_group.get("description"), limit=512),
+                buckets=tuple(buckets),
+            )
+        )
+    return AcpAgentUsage(
+        status="ready",
+        groups=tuple(groups),
+        description=_clean_text(data.get("description"), limit=1024),
+        observed_at=timestamp,
+        checked_at=timestamp,
+    )
+
+
+class AcpUsageCache:
+    """Process-local TTL cache with single-flight coalescing and stale-while-error retention."""
+
+    def __init__(
+        self,
+        *,
+        ttl_seconds: float = ACP_USAGE_TTL_SECONDS,
+        debounce_seconds: float = ACP_USAGE_REFRESH_DEBOUNCE_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.ttl_seconds = ttl_seconds
+        self.debounce_seconds = debounce_seconds
+        self._clock = clock
+        self._entries: dict[str, tuple[float, AcpAgentUsage]] = {}
+        self._inflight: dict[str, tuple[int, asyncio.Task[AcpAgentUsage]]] = {}
+        self._generation = 0
+        self._lock = asyncio.Lock()
+
+    def invalidate(self, key: str | None = None) -> None:
+        self._generation += 1
+        if key is None:
+            self._entries.clear()
+            self._inflight.clear()
+        else:
+            self._entries.pop(key, None)
+            self._inflight.pop(key, None)
+
+    async def get(
+        self, key: str, probe: Callable[[], Awaitable[AcpAgentUsage]], *, force: bool = False
+    ) -> AcpAgentUsage:
+        now = self._clock()
+        async with self._lock:
+            entry = self._entries.get(key)
+            if entry is not None:
+                checked_mono, cached = entry
+                age = now - checked_mono
+                if not force and age < self.ttl_seconds:
+                    return cached
+                if force and age < self.debounce_seconds:
+                    return cached
+            inflight = self._inflight.get(key)
+            if inflight is not None and inflight[0] == self._generation:
+                task = inflight[1]
+            else:
+                generation = self._generation
+                task = asyncio.create_task(self._run_probe(key, generation, probe))
+                self._inflight[key] = (generation, task)
+        return await asyncio.shield(task)
+
+    async def _run_probe(
+        self, key: str, generation: int, probe: Callable[[], Awaitable[AcpAgentUsage]]
+    ) -> AcpAgentUsage:
+        try:
+            result = await probe()
+        finally:
+            async with self._lock:
+                current = self._inflight.get(key)
+                if current is not None and current[0] == generation:
+                    self._inflight.pop(key, None)
+        finished_mono = self._clock()
+        async with self._lock:
+            if generation != self._generation:
+                return result
+            previous = self._entries.get(key)
+            previous_snapshot = previous[1] if previous is not None else None
+            if result.status == "ready":
+                self._entries[key] = (finished_mono, result)
+                return result
+            if result.status == "unavailable" and previous_snapshot is not None and previous_snapshot.groups:
+                merged = result.model_copy(
+                    update={
+                        "groups": previous_snapshot.groups,
+                        "description": previous_snapshot.description,
+                        "observed_at": previous_snapshot.observed_at,
+                    }
+                )
+                self._entries[key] = (finished_mono, merged)
+                return merged
+            # Clear stale quota groups for auth/API-key/unsupported/missing or when no prior groups exist.
+            self._entries[key] = (finished_mono, result)
+            return result
+
+
+def _classify_usage_error(diagnostic: str, returncode: int | None) -> tuple[AcpUsageStatus, str]:
+    text = diagnostic.lower()
+    if (
+        "gemini_api_key" in text
+        or "aistudio.google.com" in text
+        or "ai studio" in text
+        or "api key" in text
+        or (returncode == 2 and "quota" in text and "key" in text)
+    ):
+        return "api_key", "Quota is not available when using a Gemini API key. Check usage in Google AI Studio."
+    if any(
+        needle in text
+        for needle in (
+            "sign in",
+            "log in",
+            "login",
+            "not signed in",
+            "not authenticated",
+            "authentication required",
+            "unauthenticated",
+            "verify your account",
+            "not eligible",
+            "eligibility",
+        )
+    ):
+        return "auth_required", "Sign in to the Antigravity CLI on this Host to view quota."
+    if (
+        "unknown command" in text
+        or "unknown subcommand" in text
+        or ("usage" in text and any(needle in text for needle in ("unrecognized", "invalid", "not found", "unknown")))
+    ):
+        return "unsupported", "Upgrade the Antigravity CLI to v1.5.22 or newer to view quota."
+    return "unavailable", "Antigravity quota is temporarily unavailable."
+
+
+async def _terminate_process(process: asyncio.subprocess.Process) -> None:
+    if process.returncode is None:
+        if os.name == "posix":
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+        else:
+            with suppress(ProcessLookupError):
+                process.kill()
+    with CancelScope(shield=True), suppress(TimeoutError, OSError):
+        async with asyncio.timeout(ACP_CLOSE_SECONDS):
+            await process.wait()
+
+
+async def _read_bounded(stream: asyncio.StreamReader, limit: int) -> bytes:
+    chunks: list[bytes] = []
+    remaining = limit + 1
+    while remaining > 0:
+        chunk = await stream.read(min(65536, remaining))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+async def probe_acp_usage(resource: AcpAgentResource, cwd: str) -> AcpAgentUsage:
+    if resource.preset != "antigravity":
+        raise HarnessUiError("Quota usage is supported only for Antigravity ACP agents.", code="acp_usage_unsupported")
+    transport, availability = resolve_local_transport(resource, cwd, check_npx=False)
+    checked = datetime.now(UTC)
+    if availability == "missing":
+        return AcpAgentUsage(
+            status="executable_missing",
+            checked_at=checked,
+            error="Install the Antigravity CLI on this Host to view quota.",
+        )
+    command = [transport.executable, "--log-file", os.devnull, "usage", "--json"]
+    process: asyncio.subprocess.Process | None = None
+    try:
+        async with asyncio.timeout(ACP_USAGE_TIMEOUT_SECONDS):
+            process = await asyncio.create_subprocess_exec(
+                *command,
+                cwd=transport.cwd,
+                env=transport.environment,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=(os.name == "posix"),
+            )
+            assert process.stdout is not None and process.stderr is not None
+            stdout, stderr = await asyncio.gather(
+                _read_bounded(process.stdout, ACP_USAGE_MAX_OUTPUT_BYTES),
+                _read_bounded(process.stderr, ACP_USAGE_MAX_OUTPUT_BYTES),
+            )
+            if len(stdout) > ACP_USAGE_MAX_OUTPUT_BYTES or len(stderr) > ACP_USAGE_MAX_OUTPUT_BYTES:
+                await _terminate_process(process)
+                return AcpAgentUsage(
+                    status="unavailable",
+                    checked_at=checked,
+                    error="Antigravity quota response was too large.",
+                )
+            returncode = await process.wait()
+        if returncode != 0:
+            diagnostic = stderr.decode("utf-8", "replace") + "\n" + stdout.decode("utf-8", "replace")
+            status, message = _classify_usage_error(diagnostic, returncode)
+            return AcpAgentUsage(status=status, checked_at=checked, error=message)
+        try:
+            return parse_acp_usage(json.loads(stdout), now=checked)
+        except (ValueError, TypeError, json.JSONDecodeError):
+            return AcpAgentUsage(
+                status="unavailable",
+                checked_at=checked,
+                error="Antigravity quota returned invalid data.",
+            )
+    except FileNotFoundError:
+        return AcpAgentUsage(
+            status="executable_missing",
+            checked_at=checked,
+            error="Install the Antigravity CLI on this Host to view quota.",
+        )
+    except TimeoutError:
+        if process is not None:
+            await _terminate_process(process)
+        return AcpAgentUsage(
+            status="unavailable",
+            checked_at=checked,
+            error="Antigravity quota check timed out.",
+        )
+    except asyncio.CancelledError:
+        if process is not None:
+            await _terminate_process(process)
+        raise
+    except OSError:
+        if process is not None:
+            await _terminate_process(process)
+        return AcpAgentUsage(
+            status="unavailable",
+            checked_at=checked,
+            error="Antigravity quota is temporarily unavailable.",
+        )

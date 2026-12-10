@@ -4,6 +4,10 @@
 
 `a13n-harness-ui acp` serves [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) v1 over stdio on POSIX systems and Windows. Stdout carries only newline-delimited UTF-8 ACP frames; stderr carries diagnostics. The App owns admission, model execution, cancellation, and Thread state. An ACP session ID is the durable root Thread ID; connection admission, turn IDs, tool decisions, and ephemeral MCP entries are process-local. The ACP process runs under the selected Harness UI Environment. It is not a translation of a client's sandbox or network policy. Only trusted clients should be permitted to supply executable MCP commands, which run on the ACP host.
 
+## Antigravity quota usage
+
+For an ACP Agent whose `preset` is `antigravity`, Harness UI probes the local CLI with `agy --log-file <os.devnull> usage --json`. The probe is owner-only and never runs for custom or other ACP executables. The response exposes model groups and time-window buckets with remaining percentages and normalized reset times. Harness UI caches successful snapshots for three minutes, coalesces concurrent probes, and applies a ten-second minimum debounce to explicit refreshes. Transient failures retain the last successful groups while reporting the new checked time and sanitized error; authentication, API-key, unsupported-version, and missing-executable states clear stale quota data. Client responses never include raw stderr, verification links, tokens, or local paths. The usage endpoints use the same connection admission as other ACP operations and are unavailable to guests and shared viewers.
+
 ## Terminal authentication
 
 `a13n-harness-ui acp --setup` runs the interactive `setup` command with the same global configuration and data paths. `--setup` and `--unattended` are mutually exclusive.

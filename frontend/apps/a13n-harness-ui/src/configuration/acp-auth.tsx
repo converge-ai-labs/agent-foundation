@@ -92,9 +92,13 @@ export function AcpAuth(target: AcpAuthTarget) {
     mutationFn: (body: Schema<"AcpAuthRequest">) => {
       forgetStatus();
       if (agentId) {
-        // Account changes can invalidate an opted-in project catalog, even if sign-in is interrupted.
+        // Account changes can invalidate an opted-in project catalog and quota snapshot.
         void queries.invalidateQueries({
           queryKey: ["acp-agent-options", "settings", agentId],
+          refetchType: "none",
+        });
+        void queries.invalidateQueries({
+          queryKey: ["acp-agent-usage", agentId],
           refetchType: "none",
         });
       }
@@ -112,6 +116,11 @@ export function AcpAuth(target: AcpAuthTarget) {
       setReauth(false);
       explicitProbe.current = true;
       void probe.refetch();
+      if (agentId) {
+        void queries.invalidateQueries({
+          queryKey: ["acp-agent-usage", agentId],
+        });
+      }
     },
     onSettled: () => {
       loginRequest.current = null;

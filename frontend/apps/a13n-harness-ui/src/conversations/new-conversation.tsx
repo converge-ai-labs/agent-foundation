@@ -1,5 +1,6 @@
 import { useConnectivity } from "../shell/connection";
 import { useWorktreeMode } from "../native/thread-links";
+import { AcpQuotaRing } from "../configuration/acp-usage";
 import {
   localAlias,
   selectedWorkingDirectory,
@@ -1049,6 +1050,18 @@ function NewConversation({
                         option.id === "thought_level",
                     ),
                   )}
+                  externalQuota={
+                    effectiveAgent?.preset === "antigravity" && acpAgent ? (
+                      <AcpQuotaRing
+                        agentId={acpAgent}
+                        modelId={
+                          modelOption && modelOption.value !== ""
+                            ? String(modelOption.value)
+                            : defaults.default_model_id
+                        }
+                      />
+                    ) : undefined
+                  }
                   externalOptions={
                     acpAgent && (
                       <AcpOptionFields

@@ -70,7 +70,9 @@ from a13n_harness_ui.acp_sessions import (
     AcpOptionSelection,
     AcpOptionsPreview,
     AcpSessions,
+    resolve_local_transport,
 )
+from a13n_harness_ui.acp_usage import AcpAgentUsage, AcpUsageCache, probe_acp_usage
 from a13n_harness_ui.app_cards import AppCard
 from a13n_harness_ui.app_plugin_types import AppHost, AppIngress, AppPluginConfiguration, AppPluginDiagnostic
 from a13n_harness_ui.app_plugins import AppPluginCatalog
@@ -642,6 +644,7 @@ class HarnessUiApp:
         self._mcp_connections = mcp_connections or (mcp_apps.connections if mcp_apps else None)
         self._mcp_inputs = mcp_inputs
         self._acp_auth_active: set[str] = set()
+        self._acp_usage_cache = AcpUsageCache()
         self._mcp_operations = mcp_operations
         self._mcp_app_owners = (
             mcp_operations.owners
@@ -2272,6 +2275,28 @@ class HarnessUiApp:
             cwd = self._threads.acp_workspace(configuration)
             return await self._acp_sessions.preview_options(resource, cwd, request)
 
+    async def acp_agent_usage(self, agent_id: str, *, force: bool = False) -> AcpAgentUsage:
+        async with self._operation():
+            source = await self._configurations.current()
+            resource = source.acp_agents.get(agent_id) if source is not None else None
+            if resource is None:
+                raise HarnessUiError("The external Agent is not configured.", code="acp_agent_missing")
+            if resource.preset != "antigravity":
+                raise HarnessUiError(
+                    "Quota usage is supported only for Antigravity ACP agents.", code="acp_usage_unsupported"
+                )
+            transport, availability = resolve_local_transport(
+                resource, str(self._store.settings.data_root), check_npx=False
+            )
+            if availability == "missing":
+                self._acp_usage_cache.invalidate(transport.executable)
+                return await probe_acp_usage(resource, str(self._store.settings.data_root))
+            return await self._acp_usage_cache.get(
+                transport.executable,
+                lambda: probe_acp_usage(resource, str(self._store.settings.data_root)),
+                force=force,
+            )
+
     async def acp_auth(self, agent_id: str, request: AcpAuthRequest) -> AcpAuthStatus:
         async with self._operation():
             source = await self._configurations.current()
@@ -2295,6 +2320,7 @@ class HarnessUiApp:
         finally:
             self._acp_auth_active.discard(scope)
             if request.action != "probe":
+                self._acp_usage_cache.invalidate()
                 with CancelScope(shield=True):
                     await self._acp_sessions.clear_previews()
                     await self._summary_hub.publish(kind="acp_options")
@@ -4947,6 +4973,7 @@ class HarnessUiApp:
             return False
         await self._acp_sessions.clear_previews()
         if previous is None or previous.acp_agents != source.acp_agents:
+            self._acp_usage_cache.invalidate()
             await self._summary_hub.publish(kind="acp_options")
         self._memory_organizer.configuration_changed(source)
         await self._refresh_mcp_configuration(source)
