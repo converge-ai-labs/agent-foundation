@@ -306,6 +306,7 @@ description: Service 设置的每个字段，及其环境变量、类型、范�
 | `providers.auto_prompt_cache.openai`      | `A13N_PROVIDERS__AUTO_PROMPT_CACHE`（JSON 字段 `openai`）    | 布尔值、"30m"、"12h"、"all"、"off" 或 null             | default=null                                                  |
 | `providers.forward_model_context_headers` | `A13N_PROVIDERS__FORWARD_MODEL_CONTEXT_HEADERS`              | 布尔值                                                 | default=true                                                  |
 | `providers.forward_mcp_context_headers`   | `A13N_PROVIDERS__FORWARD_MCP_CONTEXT_HEADERS`                | 布尔值                                                 | default=true                                                  |
+| `providers.direct_tool_grants`            | `A13N_PROVIDERS__DIRECT_TOOL_GRANTS`                         | 对象                                                   | —                                                             |
 | `providers.http_origins`                  | `A13N_PROVIDERS__HTTP_ORIGINS`                               | 字符串数组                                             | default=[]                                                    |
 | `providers.require_https`                 | `A13N_PROVIDERS__REQUIRE_HTTPS`                              | 布尔值                                                 | default=true                                                  |
 | `providers.return_urls`                   | `A13N_PROVIDERS__RETURN_URLS`                                | 字符串数组                                             | default=[]                                                    |
@@ -319,6 +320,9 @@ description: Service 设置的每个字段，及其环境变量、类型、范�
 | `providers.response_bytes`                | `A13N_PROVIDERS__RESPONSE_BYTES`                             | 整数                                                   | minimum=65536; maximum=268435456; default=16777216            |
 | `providers.chatgpt_client_id`             | `A13N_PROVIDERS__CHATGPT_CLIENT_ID`                          | 字符串或 null                                          | minLength=1; maxLength=256; default=null                      |
 | `providers.chatgpt_redirect_uri`          | `A13N_PROVIDERS__CHATGPT_REDIRECT_URI`                       | 字符串                                                 | maxLength=2048; default="http://127.0.0.1:1456/auth/callback" |
+| `providers.google_ai_plan_client_id`      | `A13N_PROVIDERS__GOOGLE_AI_PLAN_CLIENT_ID`                   | 字符串或 null                                          | minLength=1; maxLength=256; default=null                      |
+| `providers.google_ai_plan_client_secret`  | `A13N_PROVIDERS__GOOGLE_AI_PLAN_CLIENT_SECRET`               | 字符串或 null                                          | format="password"; default=null                               |
+| `providers.google_ai_plan_redirect_uri`   | `A13N_PROVIDERS__GOOGLE_AI_PLAN_REDIRECT_URI`                | 字符串                                                 | default="http://127.0.0.1:1457/oauth2callback"                |
 
 ## `connector_events`
 

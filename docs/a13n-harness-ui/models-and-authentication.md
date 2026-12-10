@@ -127,6 +127,16 @@ Harness UI skips accounts that require reauthentication when routing requests. I
 
 Run `a13n-harness-ui login copilot`, open the printed GitHub verification URL, and enter the device code. No custom OAuth App registration is required. Use `route: github-copilot:<model-id>` with `authentication: {kind: copilot_subscription}`.
 
+### Google AI Plan subscription
+
+Google limits the [Ultra pilot](https://aistudio.google.com/docs/google-ai-plan-in-other-apps) to listed apps through January 9, 2027 ([announcement](https://blog.google/innovation-and-ai/technology/developers-tools/google-ai-ultra-eligible-coding-agents/)). Agent Foundation is not listed. To use Gemini without Google's approval for your own app, configure a Gemini API key instead. See [pilot eligibility, quota, and reference implementations](../a13n-harness/model-authentication.md#google-ai-plan-subscription).
+
+For an approved integration, open **Settings → Accounts & keys → Subscription accounts**. Open the Google AI Plan account, choose **Configure**, and save your app's approved OAuth client pair. Then select **Connect account** and sign in as the eligible personal Ultra subscriber. For a remote Host, use manual callback and paste the full loopback URL from the browser. **Clear saved client** restores the deployment pair (`A13N_GOOGLE_AI_PLAN_CLIENT_ID` and `A13N_GOOGLE_AI_PLAN_CLIENT_SECRET`). Reconnect every seven days or when Google rejects the grant with `invalid_grant` or `invalid_dpop_proof`.
+
+In **Configure → Request headers**, optionally set a `User-Agent` or add, edit, or remove individual headers. Leave an existing header value blank to keep it. Choose **Reset headers**, then **Save**, to restore deployment defaults. Saved values stay in the Host-private store and are not displayed. Changing headers preserves your sign-in.
+
+The monthly allowance is shared across eligible apps and models and is separate from Antigravity. Google's [Unpaid Services terms](https://aistudio.google.com/docs/terms#unpaid-services) apply; prompts, code context, tool calls, and responses may be logged and used to improve products and models. Avoid confidential or regulated code. There is no automatic fallback to a paid Gemini API key.
+
 ### Account store locations
 
 Credentials and subscription groups (`subscription_groups/*.yaml`) live under your Harness UI state directory (`~/.a13n-harness-ui/` by default) with owner-only file permissions. Never put raw API keys or OAuth tokens into YAML files.

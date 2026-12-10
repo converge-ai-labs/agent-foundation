@@ -48,10 +48,14 @@ async def service(runtime):
 @pytest.mark.parametrize("api", list(MODEL_APIS))
 def test_override_schema_is_api_qualified(api: str) -> None:
     schema = settings_schema(api)
-    assert "default" not in schema["properties"]["extra_headers"]
-    assert check_settings(schema, {"extra_headers": {"X-Experiment": "on"}}, field="settings") == {
-        "extra_headers": {"x-experiment": "on"}
-    }
+    headers = {"extra_headers": {"X-Experiment": "on"}}
+    if api == "google.interactions":
+        assert "extra_headers" not in schema["properties"]
+        with pytest.raises(ServiceError, match="invalid request override"):
+            check_settings(schema, headers, field="settings")
+    else:
+        assert "default" not in schema["properties"]["extra_headers"]
+        assert check_settings(schema, headers, field="settings") == {"extra_headers": {"x-experiment": "on"}}
     raw = {"extra_body": {"future_option": {"model": "nested-data", "enabled": True}}}
     if api in {"openai.responses", "openai.chat_completions"}:
         assert check_settings(schema, raw, field="settings") == raw

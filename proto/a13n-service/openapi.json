@@ -18167,7 +18167,7 @@
             "patternProperties": {
               "^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$": {
                 "maxLength": 2048,
-                "pattern": "^[\\x20-\\x7e]*$",
+                "pattern": "^(?:[!-~](?:[ -~]*[!-~])?)?$",
                 "type": "string"
               }
             },
@@ -18258,7 +18258,7 @@
             "patternProperties": {
               "^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$": {
                 "maxLength": 2048,
-                "pattern": "^[\\x20-\\x7e]*$",
+                "pattern": "^(?:[!-~](?:[ -~]*[!-~])?)?$",
                 "type": "string"
               }
             },
@@ -22640,7 +22640,7 @@
             "patternProperties": {
               "^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$": {
                 "maxLength": 2048,
-                "pattern": "^[\\x20-\\x7e]*$",
+                "pattern": "^(?:[!-~](?:[ -~]*[!-~])?)?$",
                 "type": "string"
               }
             },
@@ -23126,7 +23126,7 @@
                 "anyOf": [
                   {
                     "maxLength": 2048,
-                    "pattern": "^[\\x20-\\x7e]*$",
+                    "pattern": "^(?:[!-~](?:[ -~]*[!-~])?)?$",
                     "type": "string"
                   },
                   {

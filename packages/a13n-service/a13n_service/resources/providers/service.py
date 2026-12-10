@@ -17,6 +17,7 @@ from a13n_harness.providers.connector.events import HasEvents
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from a13n_harness.providers.model.apis import MODEL_APIS
 from a13n_harness.providers.model.definition import ModelProviderDefinition
+from a13n_harness.providers.model.oauth.google_ai_plan import SCHEME as GOOGLE_SCHEME
 from a13n_harness.providers.model.types import ProviderConfiguration
 from a13n_harness.providers.web.definition import WebProviderDefinition
 from pydantic import JsonValue, ValidationError
@@ -287,18 +288,26 @@ async def update_provider[R: ProviderRow](
             )
         # Only a configuration the body sets is compared: the stored one stays as it was normalized.
         changed = [] if body.config is None else assign(row, {"config": config})
-        oauth_config_changed = bool(changed) or replaces_credential
+        config_changed = bool(changed)
         if replaces_credential and (body.credential is not None or row.credential is not None):
             row.credential = None if body.credential is None else _protect(keys, row, body.credential)
             changed.append("credential")
-        if oauth_config_changed and isinstance(row, ModelProviderRow) and row.type == "openai_chatgpt":
-            oauth_row = await session.get(ModelProviderOAuthRow, row.id, with_for_update=True)
-            if oauth_row is not None:
-                # A changed registration supersedes both unconsumed and in-flight sign-ins.
-                # Existing grants retain their own client authentication for renewal.
-                oauth_row.pending = None
-                oauth_row.pending_id = None
-                oauth_row.login_claim = None
+        if isinstance(row, ModelProviderRow):
+            oauth = registry.get("model", row.type).oauth
+            # Google Provider config is inference-only. Its OAuth registration is a separate credential.
+            if oauth is not None and (replaces_credential or (config_changed and oauth.scheme != GOOGLE_SCHEME)):
+                oauth_row = await session.get(ModelProviderOAuthRow, row.id, with_for_update=True)
+                if oauth_row is not None:
+                    oauth_row.pending = None
+                    oauth_row.pending_id = None
+                    oauth_row.login_claim = None
+                    if "credential" in changed and oauth.scheme == GOOGLE_SCHEME:
+                        oauth_row.tokens = None
+                        oauth_row.subject = oauth_row.email = oauth_row.client_id = None
+                        oauth_row.expires_at = None
+                        oauth_row.refresh_claim = None
+                        oauth_row.refresh_started_at = None
+                        oauth_row.refresh_blocked = False
         changed += assign(row, {"extra_headers": headers, **given(body, "name", "enabled")})
         if record_update(session, actor, row, changed):
             await session.flush()

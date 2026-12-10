@@ -27,7 +27,7 @@ from a13n_harness_ui.model_accounts.models import (
 )
 
 from .catalog import Registration
-from .sdk import AuthorizedAccount, OAuthContext, https_url, origin
+from .sdk import AuthorizedAccount, ModelProviderPlugin, OAuthContext, OAuthReauthenticationRequired, https_url, origin
 from .transport import provider_http_client
 
 
@@ -88,7 +88,7 @@ class PluginAccountStore:
             provider=self.provider,
         )
 
-    async def inspect(self) -> AccountProjection:
+    async def inspect(self, plugin: ModelProviderPlugin | None = None) -> AccountProjection:
         snapshot = await self.read()
         account = snapshot.account
         if account is None:
@@ -101,15 +101,29 @@ class PluginAccountStore:
                 required_action=RequiredAction.LOGIN,
                 account_id=self.account_id,
             )
+        message = None
+        try:
+            await self.check_account(account, plugin)
+        except OAuthReauthenticationRequired as error:
+            message = str(error)
         return AccountProjection(
             provider=self.provider,
             availability=Availability.AVAILABLE,
             source=StoreKind.FILE,
-            usable=True,
+            usable=message is None,
             expiry=expiry_status(account.expires_at, datetime.now(UTC), timedelta(minutes=1)),
             expires_at=account.expires_at,
             account_id=self.account_id,
+            required_action=RequiredAction.REAUTHENTICATE if message is not None else RequiredAction.NONE,
+            message=message,
         )
+
+    @staticmethod
+    async def check_account(account: AuthorizedAccount, plugin: ModelProviderPlugin | None) -> None:
+        if account.reauthentication_required:
+            raise OAuthReauthenticationRequired("The Model Provider requires a new sign-in. Approve all permissions.")
+        if plugin is not None:
+            await plugin.check_account(account)
 
     async def logout(self) -> bool:
         async with store_lock(self.path):
@@ -153,6 +167,12 @@ class PluginCredentialSource:
                 code="oauth_account_switch",
                 provider=self.store.provider,
             )
+        try:
+            await self.store.check_account(snapshot.account, self.registration.plugin)
+        except OAuthReauthenticationRequired as error:
+            raise AccountStoreError(
+                str(error), code="oauth_reauthentication_required", provider=self.store.provider
+            ) from None
         return snapshot.account, snapshot.digest, snapshot.generation
 
     async def current(self) -> tuple[AuthorizedAccount, str]:
@@ -172,6 +192,14 @@ class PluginCredentialSource:
                         refreshed = await self.registration.plugin.refresh_credentials(OAuthContext(client), current)
                 if not isinstance(refreshed, AuthorizedAccount) or refreshed.expired(datetime.now(UTC)):
                     raise ValueError
+            except OAuthReauthenticationRequired as error:
+                with CancelScope(shield=True):
+                    await self.store.write(
+                        current.model_copy(update={"reauthentication_required": True}), digest, generation=generation
+                    )
+                raise AccountStoreError(
+                    str(error), code="oauth_reauthentication_required", provider=self.store.provider
+                ) from None
             except Exception:
                 raise AccountStoreError(
                     "The Model Provider could not refresh credentials. Sign in again.",
@@ -185,7 +213,8 @@ class PluginCredentialSource:
                     provider=self.store.provider,
                 )
             with CancelScope(shield=True):
-                await self.store.write(refreshed, digest, generation=generation)
+                async with self.registration.plugin.publish_grant(refreshed):
+                    await self.store.write(refreshed, digest, generation=generation)
             account, latest_digest, _ = await self._read_authorized()
             return account, latest_digest
 
