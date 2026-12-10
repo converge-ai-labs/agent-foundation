@@ -7,7 +7,7 @@ from sqlalchemy import ForeignKeyConstraint, String
 # revisions by the memory, provider authorization by its provider, provisioning facts by workspace/component, and a
 # run's display pages by ordinal and pending answers by tool call. Memory organization state is keyed by Space or Memory;
 # successful history consumption is keyed by target Memory and source Run;
-# model dispatches are keyed by Harness call ID. Browser bindings use Thread IDs; tabs and selections use
+# model dispatches are keyed by Harness call ID. Browser bindings use Thread/Browser pairs; tabs and selections use
 # Browser/target and Browser/Thread pairs; downloads use Browser/generation/GUID. Every other row has a Service object ID.
 NOT_OBJECT_KEYED = {
     "app_databases",  # Deployment namespace ownership is keyed by the installed App ID.
@@ -65,7 +65,10 @@ def test_rows_have_object_ids_unless_keyed_by_another_owner() -> None:
         "environment_id",
         "working_directory",
     ]
-    assert [column.name for column in metadata.tables["thread_browsers"].primary_key.columns] == ["thread_id"]
+    assert [column.name for column in metadata.tables["thread_browsers"].primary_key.columns] == [
+        "thread_id",
+        "browser_id",
+    ]
     assert [column.name for column in metadata.tables["browser_downloads"].primary_key.columns] == [
         "browser_id",
         "generation",
