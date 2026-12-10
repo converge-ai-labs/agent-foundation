@@ -4,10 +4,16 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Annotated, Literal, Self
 from uuid import uuid4
 
-from a13n_harness.providers.model.google_ai_plan import MODEL_SUGGESTIONS, GoogleAIPlanInference
+from a13n_harness.providers.model.google_ai_plan import (
+    MODEL_SUGGESTIONS,
+    RESERVED_HEADERS,
+    GoogleAIPlanInference,
+    InferenceUserAgent,
+)
+from a13n_harness.providers.model.headers import HeaderName, HeaderValue, normalize_header_names, validate_header_names
 from a13n_harness.providers.model.oauth.google_ai_plan import (
     CALLBACK_PATH,
     LOGIN_TIMEOUT,
@@ -21,7 +27,7 @@ from a13n_harness.providers.model.oauth.google_ai_plan import (
     refresh_google_ai_plan,
 )
 from a13n_harness.providers.model.oauth.models import ModelAuthenticationError
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, model_validator
 
 from a13n_harness_ui.model_accounts._common import read_json_snapshot, write_json_if_unchanged
 from a13n_harness_ui.model_accounts.coordination import store_lock
@@ -55,6 +61,26 @@ class GoogleAIPlanInferenceStatus(BaseModel):
     saved: bool
     user_agent: str | None = None
     header_names: tuple[str, ...] = ()
+
+
+class GoogleAIPlanInferenceUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    user_agent: InferenceUserAgent | None = None
+    # A full replacement can add 32 names and remove 32 old names in one patch.
+    extra_headers: (
+        Annotated[dict[HeaderName, HeaderValue | None], Field(max_length=64), BeforeValidator(normalize_header_names)]
+        | None
+    ) = None
+
+    @model_validator(mode="after")
+    def safe_header_changes(self) -> Self:
+        updates = self.extra_headers or {}
+        validate_header_names(
+            (key for key, value in updates.items() if value is not None or key in RESERVED_HEADERS),
+            reserved=RESERVED_HEADERS,
+        )
+        return self
 
 
 class _RegistrationState(BaseModel):
@@ -140,7 +166,7 @@ class GoogleAIPlanPlugin(ModelProviderPlugin):
             saved=True, user_agent=inference.user_agent, header_names=tuple(sorted(inference.extra_headers or {}))
         )
 
-    async def update_inference(self, changes: GoogleAIPlanInference | None) -> GoogleAIPlanInferenceStatus:
+    async def update_inference(self, changes: GoogleAIPlanInferenceUpdate | None) -> GoogleAIPlanInferenceStatus:
         assert self._path is not None
         async with store_lock(self._path):
             state, digest = await self._snapshot()
@@ -148,10 +174,23 @@ class GoogleAIPlanPlugin(ModelProviderPlugin):
             if changes is None:
                 state.inference = None
             else:
-                values = before.model_dump() if before is not None else {}
-                state.inference = GoogleAIPlanInference.model_validate(
-                    {**values, **changes.model_dump(exclude_unset=True)}
-                )
+                saved = before or GoogleAIPlanInference()
+                user_agent = changes.user_agent if "user_agent" in changes.model_fields_set else saved.user_agent
+                headers = saved.extra_headers
+                if "extra_headers" in changes.model_fields_set:
+                    if changes.extra_headers is None:
+                        headers = None
+                    elif changes.extra_headers:
+                        updated = dict(headers or {})
+                        for name, value in changes.extra_headers.items():
+                            if value is None:
+                                updated.pop(name, None)
+                            else:
+                                updated[name] = value
+                        if headers is not None or updated:
+                            headers = updated
+                if user_agent != saved.user_agent or headers != saved.extra_headers:
+                    state.inference = GoogleAIPlanInference(user_agent=user_agent, extra_headers=headers)
             if state.inference != before:
                 await write_json_if_unchanged(self._path, state.private_document(), digest, provider=SCHEME)
         return await self.inference_status()

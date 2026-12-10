@@ -12999,16 +12999,13 @@ export interface components {
              */
             client_secret: string;
         };
-        /**
-         * GoogleAIPlanInference
-         * @description Inference-only settings; separate from the identity binding and OAuth transport.
-         */
-        GoogleAIPlanInference: {
+        /** GoogleAIPlanInferenceUpdate */
+        GoogleAIPlanInferenceUpdate: {
             /** User Agent */
             user_agent?: string | null;
             /** Extra Headers */
             extra_headers?: {
-                [key: string]: string;
+                [key: string]: string | null;
             } | null;
         };
         /** ApiKeyInput */
@@ -17615,7 +17612,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["GoogleAIPlanInference"];
+                "application/json": components["schemas"]["GoogleAIPlanInferenceUpdate"];
             };
         };
         responses: {

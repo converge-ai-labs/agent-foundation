@@ -1,308 +1,476 @@
+import { Plus, X } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, DisclosureSection, FormField, Input, Textarea } from "a13n-ui";
-import { useState } from "react";
+import { Button, FormField, Input, ModalFrame } from "a13n-ui";
+import { useId, useState } from "react";
 import { useTranslation } from "../i18n";
 import { ErrorNotice } from "../shell/ui";
-import styles from "../shell/workbench.module.css";
 import { result, type Schema } from "../transport/client";
 import { useTransport } from "../transport/context";
-import accountStyles from "./accounts.module.css";
+import styles from "./accounts.module.css";
 
-const path = "/api/auth/google-ai-plan/client";
+const clientPath = "/api/auth/google-ai-plan/client";
+const headersPath = "/api/auth/google-ai-plan/inference";
+const queryKey = ["google-ai-plan-settings"];
+const headerName = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/;
+const printable = /^[!-~](?:[ -~]*[!-~])?$/;
+const oauthValue = /^[!-~]+$/;
+
+type Settings = {
+  registration: Schema<"GoogleAIPlanClientStatus">;
+  headers: Schema<"GoogleAIPlanInferenceStatus">;
+};
+type HeaderRow = {
+  id: string;
+  savedName?: string;
+  name: string;
+  value: string;
+};
+
+function savedRows(status: Settings["headers"]): HeaderRow[] {
+  return (status.header_names ?? []).map((name) => ({
+    id: name,
+    savedName: name,
+    name,
+    value: "",
+  }));
+}
 
 export function GoogleAIPlanClientSettings() {
   const { t } = useTranslation();
   const { client } = useTransport();
-  const cache = useQueryClient();
-  const [editing, setEditing] = useState(false);
-  const [id, setId] = useState("");
-  const [secret, setSecret] = useState("");
-  const queryKey = ["google-ai-plan-client"];
-  const registration = useQuery({
+  const query = useQuery({
     queryKey,
-    queryFn: ({ signal }) => result(client.GET(path, { signal })),
-  });
-  function updated(value: Schema<"GoogleAIPlanClientStatus">) {
-    setEditing(false);
-    setId("");
-    setSecret("");
-    cache.setQueryData(queryKey, value);
-    void cache.invalidateQueries({ queryKey: ["account"] });
-    void cache.invalidateQueries({ queryKey: ["subscriptions"] });
-  }
-  const save = useMutation({
-    gcTime: 0,
-    mutationFn: () => {
-      const client_secret = secret;
-      setSecret("");
-      return result(
-        client.PUT(path, { body: { client_id: id, client_secret } }),
-      );
+    queryFn: async ({ signal }): Promise<Settings> => {
+      const [registration, headers] = await Promise.all([
+        result(client.GET(clientPath, { signal })),
+        result(client.GET(headersPath, { signal })),
+      ]);
+      return { registration, headers };
     },
-    onSuccess: updated,
   });
-  const clear = useMutation({
-    gcTime: 0,
-    mutationFn: () => result(client.DELETE(path)),
-    onSuccess: updated,
-  });
-  const pending = save.isPending || clear.isPending;
-  const source = registration.data?.source;
+  const source = query.data?.registration.source;
+  const status =
+    query.isError && !query.data
+      ? t("Unavailable")
+      : t(
+          source === "stored"
+            ? "Saved on this Host"
+            : source === "deployment"
+              ? "Deployment default"
+              : source === "unconfigured"
+                ? "Not configured"
+                : "Loading…",
+        );
   return (
     <section
-      className={accountStyles.googleClient}
-      aria-label={t("Google OAuth client")}
+      className={styles.googleSettings}
+      aria-label={t("Google AI Plan settings")}
     >
-      <div className={accountStyles.accountHeader}>
-        <div className={accountStyles.identity}>
-          <strong>{t("Google OAuth client")}</strong>
-          <p>
-            {t(
-              source === "stored"
-                ? "Saved on this Host"
-                : source === "deployment"
-                  ? "Using the deployment client"
-                  : source === "unconfigured"
-                    ? "No approved client configured"
-                    : "Checking client configuration…",
-            )}
-          </p>
+      <div className={styles.googleSummary}>
+        <div>
+          <strong>{t("OAuth client")}</strong>
+          {": "}
+          <span>{status}</span>
+          {(query.data?.headers.user_agent ||
+            !!query.data?.headers.header_names?.length) && (
+            <span className={styles.googleSummaryMeta}>
+              {t("Custom request headers")}
+            </span>
+          )}
         </div>
-        {!editing && source && (
-          <div className={styles.actions}>
-            <Button
-              variant="outline"
-              type="button"
-              disabled={pending}
-              onClick={() => {
-                save.reset();
-                clear.reset();
-                setId(registration.data?.client_id ?? "");
-                setEditing(true);
-              }}
-            >
-              {t(source === "stored" ? "Replace client" : "Add client")}
-            </Button>
-            {source === "stored" && (
-              <Button
-                variant="ghost"
-                type="button"
-                disabled={pending}
-                onClick={() => clear.mutate()}
-              >
-                {t("Clear saved client")}
-              </Button>
-            )}
-          </div>
+        {query.data ? (
+          <SettingsModal settings={query.data} />
+        ) : query.isError ? (
+          <Button variant="outline" onClick={() => void query.refetch()}>
+            {t("Retry")}
+          </Button>
+        ) : (
+          <Button variant="outline" disabled>
+            {t("Configure")}
+          </Button>
         )}
       </div>
-      <p className={accountStyles.help}>
+      <p className={styles.googleNote}>
         {t(
-          "Google requires an approved app, a personal Gmail account that pays for Ultra, a verified age of 18 or older, and a supported region. Eligible apps and models share a separate monthly allowance.",
-        )}{" "}
-        {t(
-          "Prompts, code context, tool calls, and responses may be logged and used to improve Google products and models. Avoid confidential or regulated code.",
+          "Requires personal AI Ultra. Eligible apps and models share a monthly quota.",
         )}{" "}
         <a
           href="https://aistudio.google.com/docs/terms#unpaid-services"
           target="_blank"
           rel="noreferrer"
-          className="underline underline-offset-2"
         >
           {t("Google’s Unpaid Services terms")}
         </a>
       </p>
-      {editing && (
-        <>
-          <p className={accountStyles.help}>
-            {t(
-              "Use an OAuth client approved by Google for AI Ultra. A saved client takes priority over deployment defaults.",
-            )}
-          </p>
-          <FormField label={t("Client ID")}>
-            <Input
-              value={id}
-              autoComplete="off"
-              spellCheck={false}
-              maxLength={256}
-              disabled={pending}
-              onChange={(event) => setId(event.target.value)}
-            />
-          </FormField>
-          <FormField label={t("Client secret")}>
-            <Input
-              type="password"
-              value={secret}
-              autoComplete="new-password"
-              maxLength={1024}
-              disabled={pending}
-              onChange={(event) => setSecret(event.target.value)}
-            />
-          </FormField>
-          <div className={styles.actions}>
-            <Button
-              type="button"
-              disabled={!id.trim() || !secret.trim() || pending}
-              loading={save.isPending}
-              onClick={() => save.mutate()}
-            >
-              {t("Save client")}
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              disabled={pending}
-              onClick={() => {
-                setEditing(false);
-                setId("");
-                setSecret("");
-                save.reset();
-              }}
-            >
-              {t("Cancel")}
-            </Button>
-          </div>
-        </>
-      )}
-      <ErrorNotice error={registration.error || save.error || clear.error} />
-      <DisclosureSection title={t("Inference settings")}>
-        <GoogleAIPlanInferenceSettings />
-      </DisclosureSection>
     </section>
   );
 }
 
-const inferencePath = "/api/auth/google-ai-plan/inference";
-const inferenceQuery = ["google-ai-plan-inference"];
-
-function GoogleAIPlanInferenceSettings() {
-  const { t } = useTranslation();
-  const { client } = useTransport();
-  const query = useQuery({
-    queryKey: inferenceQuery,
-    queryFn: ({ signal }) => result(client.GET(inferencePath, { signal })),
-  });
-  if (query.isPending)
-    return <p className={accountStyles.help}>{t("Loading…")}</p>;
-  if (query.error) return <ErrorNotice inline error={query.error} />;
-  return query.data && <InferenceForm status={query.data} />;
-}
-
-function InferenceForm({
-  status,
-}: {
-  status: Schema<"GoogleAIPlanInferenceStatus">;
-}) {
+function SettingsModal({ settings }: { settings: Settings }) {
   const { t } = useTranslation();
   const { client } = useTransport();
   const cache = useQueryClient();
-  const [userAgent, setUserAgent] = useState(status.user_agent ?? "");
-  const [headers, setHeaders] = useState("");
-  const [error, setError] = useState<string>();
+  const formId = useId();
+  const [open, setOpen] = useState(false);
+  const [initial, setInitial] = useState(settings);
+  const [clientId, setClientId] = useState("");
+  const [secret, setSecret] = useState("");
+  const [clearClient, setClearClient] = useState(false);
+  const [userAgent, setUserAgent] = useState("");
+  const [rows, setRows] = useState<HeaderRow[]>([]);
+  const [resetHeaders, setResetHeaders] = useState(false);
+  const [headersSaved, setHeadersSaved] = useState(false);
+  const [validate, setValidate] = useState(false);
+  const [focusRow, setFocusRow] = useState<string>();
+  const storedClient = initial.registration.source === "stored";
+  const savedId = storedClient ? (initial.registration.client_id ?? "") : "";
+  const changeClient = clearClient || clientId.trim() !== savedId || !!secret;
+  const names = rows.map((row) => row.name.trim().toLowerCase());
+  const existingNames = initial.headers.header_names ?? [];
+  const headersChanged =
+    resetHeaders ||
+    userAgent !== (initial.headers.user_agent ?? "") ||
+    rows.some((row, index) => row.savedName !== names[index] || row.value) ||
+    existingNames.some((name) => !names.includes(name));
+  const idError =
+    changeClient && !clearClient && !oauthValue.test(clientId.trim())
+      ? t("Enter a valid OAuth client ID without spaces.")
+      : undefined;
+  const secretError =
+    changeClient && !clearClient && !oauthValue.test(secret)
+      ? t("Enter a valid OAuth client secret without spaces.")
+      : undefined;
+  const uaError =
+    !resetHeaders && userAgent && !printable.test(userAgent)
+      ? t("Enter printable ASCII without leading or trailing spaces.")
+      : undefined;
+  const rowErrors = resetHeaders
+    ? []
+    : rows.map((row, index) => ({
+        name: !headerName.test(names[index])
+          ? t("Enter a valid HTTP header name.")
+          : names.indexOf(names[index]) !== names.lastIndexOf(names[index])
+            ? t("Header names must be unique.")
+            : undefined,
+        value:
+          !row.value && row.savedName !== names[index]
+            ? t("Enter a value for this header.")
+            : row.value && !printable.test(row.value)
+              ? t("Enter printable ASCII without leading or trailing spaces.")
+              : undefined,
+      }));
   const save = useMutation({
     gcTime: 0,
-    mutationFn: (body: Schema<"GoogleAIPlanInference"> | null) =>
-      body === null
-        ? result(client.DELETE(inferencePath))
-        : result(client.PUT(inferencePath, { body })),
-    onSuccess(next) {
-      cache.setQueryData(inferenceQuery, next);
-      setUserAgent(next.user_agent ?? "");
-      setHeaders("");
-      setError(undefined);
+    async mutationFn() {
+      if (headersChanged) {
+        const patch: Schema<"GoogleAIPlanInferenceUpdate"> = {};
+        if (userAgent !== (initial.headers.user_agent ?? ""))
+          patch.user_agent = userAgent || null;
+        const updates = new Map<string, string | null>();
+        rows.forEach((row, index) => {
+          if (row.value) updates.set(names[index], row.value);
+        });
+        existingNames.forEach((name) => {
+          if (!names.includes(name)) updates.set(name, null);
+        });
+        if (updates.size) patch.extra_headers = Object.fromEntries(updates);
+        const headers = await (resetHeaders
+          ? result(client.DELETE(headersPath))
+          : result(client.PUT(headersPath, { body: patch })));
+        cache.setQueryData<Settings>(queryKey, (current) => ({
+          ...(current ?? settings),
+          headers,
+        }));
+        setInitial((current) => ({ ...current, headers }));
+        setRows(savedRows(headers));
+        setUserAgent(headers.user_agent ?? "");
+        setResetHeaders(false);
+        setHeadersSaved(true);
+      }
+      if (changeClient) {
+        const registration = await (clearClient
+          ? result(client.DELETE(clientPath))
+          : result(
+              client.PUT(clientPath, {
+                body: { client_id: clientId.trim(), client_secret: secret },
+              }),
+            ));
+        cache.setQueryData<Settings>(queryKey, (current) => ({
+          ...(current ?? settings),
+          registration,
+        }));
+        void cache.invalidateQueries({ queryKey: ["account"] });
+        void cache.invalidateQueries({ queryKey: ["subscriptions"] });
+      }
+    },
+    onSuccess() {
+      setSecret("");
+      setOpen(false);
     },
   });
-  function submit() {
-    const body: Schema<"GoogleAIPlanInference"> = {
-      user_agent: userAgent || null,
-    };
-    if (userAgent && !/^[!-~](?:[ -~]*[!-~])?$/.test(userAgent)) {
-      setError(t("Enter printable ASCII without leading or trailing spaces."));
-      return;
+  function changeOpen(next: boolean) {
+    if (next) {
+      setInitial(settings);
+      setClientId(
+        settings.registration.source === "stored"
+          ? (settings.registration.client_id ?? "")
+          : "",
+      );
+      setSecret("");
+      setClearClient(false);
+      setUserAgent(settings.headers.user_agent ?? "");
+      setRows(savedRows(settings.headers));
+      setResetHeaders(false);
+      setHeadersSaved(false);
+      setValidate(false);
+      setFocusRow(undefined);
+      save.reset();
+    } else {
+      setSecret("");
     }
-    if (headers.trim()) {
-      try {
-        const value: unknown = JSON.parse(headers);
-        if (
-          !value ||
-          typeof value !== "object" ||
-          Array.isArray(value) ||
-          Object.values(value).some((header) => typeof header !== "string")
-        ) {
-          throw new Error();
-        }
-        body.extra_headers = value as Record<string, string>;
-      } catch {
-        setError(t("Enter a JSON object with header names and string values."));
-        return;
-      }
-    }
-    setError(undefined);
-    save.mutate(body);
+    setOpen(next);
   }
+  function editRow(id: string, field: "name" | "value", value: string) {
+    setRows((current) =>
+      current.map((row) => (row.id === id ? { ...row, [field]: value } : row)),
+    );
+  }
+  const pending = save.isPending;
   return (
-    <>
-      <FormField
-        label={t("Inference User-Agent")}
-        description={t(
-          "Optional application identity sent only to Google AI Plan inference.",
-        )}
-      >
-        <Input
-          autoComplete="off"
-          spellCheck={false}
-          maxLength={256}
-          value={userAgent}
-          disabled={save.isPending}
-          onChange={(event) => setUserAgent(event.target.value)}
-        />
-      </FormField>
-      <FormField
-        label={t("Extra inference headers")}
-        description={t(
-          "Enter a JSON object to replace saved headers. Leave blank to keep them, or enter {} to clear them.",
-        )}
-      >
-        <Textarea
-          autoComplete="off"
-          spellCheck={false}
-          rows={3}
-          value={headers}
-          disabled={save.isPending}
-          onChange={(event) => setHeaders(event.target.value)}
-        />
-      </FormField>
-      {!!status.header_names?.length && (
-        <p className={accountStyles.help}>
-          {t("Saved header names: {{names}}", {
-            names: status.header_names.join(", "),
-          })}
-        </p>
-      )}
-      <div className={styles.actions}>
-        <Button
-          type="button"
-          loading={save.isPending}
-          disabled={
-            save.isPending ||
-            (!headers.trim() && userAgent === (status.user_agent ?? ""))
-          }
-          onClick={submit}
-        >
-          {t("Save settings")}
-        </Button>
-        {status.saved && (
+    <ModalFrame
+      open={open}
+      onOpenChange={(next, details) =>
+        pending ? details.cancel() : changeOpen(next)
+      }
+      trigger={<Button variant="outline">{t("Configure")}</Button>}
+      title={t("Google AI Plan settings")}
+      closeLabel={t("Close")}
+      footer={
+        <>
+          {initial.headers.saved && (
+            <Button
+              type="button"
+              variant="ghost"
+              className={styles.googleReset}
+              disabled={pending}
+              onClick={() => setResetHeaders(!resetHeaders)}
+            >
+              {t(resetHeaders ? "Undo reset" : "Reset headers")}
+            </Button>
+          )}
           <Button
             type="button"
-            variant="ghost"
-            disabled={save.isPending}
-            onClick={() => save.mutate(null)}
+            variant="outline"
+            disabled={pending}
+            onClick={() => changeOpen(false)}
           >
-            {t("Use deployment defaults")}
+            {t("Cancel")}
           </Button>
+          <Button
+            type="submit"
+            form={formId}
+            loading={pending}
+            disabled={pending || (!changeClient && !headersChanged)}
+          >
+            {t("Save")}
+          </Button>
+        </>
+      }
+    >
+      <form
+        id={formId}
+        className={styles.googleForm}
+        onSubmit={(event) => {
+          event.preventDefault();
+          setValidate(true);
+          if (
+            pending ||
+            (!changeClient && !headersChanged) ||
+            idError ||
+            secretError ||
+            uaError ||
+            rowErrors.some((error) => error.name || error.value)
+          )
+            return;
+          save.mutate();
+        }}
+      >
+        <section className={styles.googleFormGroup}>
+          <div className={styles.googleSectionTitle}>
+            <h3>{t("OAuth client")}</h3>
+            {storedClient && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={pending}
+                onClick={() => setClearClient(!clearClient)}
+              >
+                {t(clearClient ? "Undo clear" : "Clear saved client")}
+              </Button>
+            )}
+          </div>
+          {clearClient ? (
+            <p className={styles.googleNote}>
+              {t(
+                "Saving clears the Host client and requires signing in again.",
+              )}
+            </p>
+          ) : (
+            <>
+              <p className={styles.googleNote}>
+                {t(
+                  "Use a Google-approved OAuth client. Changing it requires signing in again.",
+                )}
+              </p>
+              <FormField
+                label={t("Client ID")}
+                error={validate ? idError : undefined}
+              >
+                <Input
+                  value={clientId}
+                  autoComplete="off"
+                  spellCheck={false}
+                  maxLength={256}
+                  disabled={pending}
+                  onChange={(event) => setClientId(event.target.value)}
+                />
+              </FormField>
+              <FormField
+                label={t("Client secret")}
+                error={validate ? secretError : undefined}
+              >
+                <Input
+                  value={secret}
+                  type="password"
+                  placeholder={storedClient ? t("Saved value") : undefined}
+                  autoComplete="new-password"
+                  maxLength={1024}
+                  disabled={pending}
+                  onChange={(event) => setSecret(event.target.value)}
+                />
+              </FormField>
+            </>
+          )}
+        </section>
+        <section className={styles.googleFormGroup}>
+          <div className={styles.googleSectionTitle}>
+            <h3>{t("Request headers")}</h3>
+          </div>
+          {resetHeaders ? (
+            <p className={styles.googleNote}>
+              {t(
+                "Saving restores the deployment defaults for request headers.",
+              )}
+            </p>
+          ) : (
+            <>
+              <FormField
+                label={t("User-Agent")}
+                error={validate ? uaError : undefined}
+              >
+                <Input
+                  value={userAgent}
+                  placeholder={t("agent-foundation/<version>")}
+                  autoComplete="off"
+                  spellCheck={false}
+                  maxLength={256}
+                  disabled={pending}
+                  onChange={(event) => setUserAgent(event.target.value)}
+                />
+              </FormField>
+              {rows.some((row) => row.savedName) && (
+                <p className={styles.googleNote}>
+                  {t("Leave saved values blank to keep them.")}
+                </p>
+              )}
+              {rows.map((row, index) => (
+                <div
+                  key={row.id}
+                  className={styles.googleHeaderRow}
+                  data-leading={index === 0 || undefined}
+                >
+                  <FormField
+                    label={t("Header name {{number}}", { number: index + 1 })}
+                    hideLabel={index > 0}
+                    error={validate ? rowErrors[index]?.name : undefined}
+                  >
+                    <Input
+                      value={row.name}
+                      placeholder={t("X-Custom-Header")}
+                      autoFocus={focusRow === row.id}
+                      autoComplete="off"
+                      spellCheck={false}
+                      maxLength={128}
+                      disabled={pending}
+                      onChange={(event) =>
+                        editRow(row.id, "name", event.target.value)
+                      }
+                    />
+                  </FormField>
+                  <FormField
+                    label={t("Header value {{number}}", { number: index + 1 })}
+                    hideLabel={index > 0}
+                    error={validate ? rowErrors[index]?.value : undefined}
+                  >
+                    <Input
+                      value={row.value}
+                      placeholder={
+                        row.savedName === names[index]
+                          ? t("Saved value")
+                          : undefined
+                      }
+                      type="password"
+                      autoComplete="new-password"
+                      maxLength={2048}
+                      disabled={pending}
+                      onChange={(event) =>
+                        editRow(row.id, "value", event.target.value)
+                      }
+                    />
+                  </FormField>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className={styles.googleRemoveHeader}
+                    aria-label={t("Remove header {{number}}", {
+                      number: index + 1,
+                    })}
+                    disabled={pending}
+                    onClick={() =>
+                      setRows(rows.filter((item) => item.id !== row.id))
+                    }
+                  >
+                    <X aria-hidden />
+                  </Button>
+                </div>
+              ))}
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className={styles.googleAddHeader}
+                disabled={pending || rows.length >= 32}
+                onClick={() => {
+                  const id = crypto.randomUUID();
+                  setRows([...rows, { id, name: "", value: "" }]);
+                  setFocusRow(id);
+                }}
+              >
+                <Plus aria-hidden />
+                {t("Add header")}
+              </Button>
+            </>
+          )}
+        </section>
+        {headersSaved && save.error && changeClient && (
+          <p className={styles.googleNote} role="status">
+            {t("Request headers were saved. The OAuth client was not saved.")}
+          </p>
         )}
-      </div>
-      <ErrorNotice inline error={error || save.error} />
-    </>
+        <ErrorNotice inline error={save.error} />
+      </form>
+    </ModalFrame>
   );
 }

@@ -446,9 +446,8 @@ async def test_google_ai_plan_requires_explicit_client_registration(monkeypatch)
 
 
 async def test_google_ai_plan_host_inference_settings_are_private_and_separate(tmp_path, monkeypatch):
-    from a13n_harness.providers.model.google_ai_plan import GoogleAIPlanInference
     from a13n_harness.providers.model.oauth.google_ai_plan import GoogleAIPlanClient
-    from a13n_harness_ui.model_providers.google_ai_plan import GoogleAIPlanPlugin
+    from a13n_harness_ui.model_providers.google_ai_plan import GoogleAIPlanInferenceUpdate, GoogleAIPlanPlugin
     from pydantic import ValidationError
     from pydantic_ai.exceptions import ModelAPIError
     from pydantic_ai.messages import ModelRequest, UserPromptPart
@@ -459,13 +458,16 @@ async def test_google_ai_plan_host_inference_settings_are_private_and_separate(t
     plugin = GoogleAIPlanPlugin()
     plugin.bind_store(tmp_path)
     await plugin.update_client(GoogleAIPlanClient.configured("fixture-id", "fixture-secret"))
+    status = await plugin.update_inference(GoogleAIPlanInferenceUpdate(extra_headers={"X-Missing": None}))
+    assert not status.saved
+    assert (await plugin.load_inference()).extra_headers == {"x-deployment": "fixture-deployment"}
     state, _ = await plugin._snapshot()
     before = state.revision
     with pytest.raises(ValidationError):
-        await plugin.update_inference(GoogleAIPlanInference(extra_headers={"Proxy-Tag": "blocked"}))
-    status = await plugin.update_inference(GoogleAIPlanInference(extra_headers={"X-Fixture": "fixture-private"}))
+        await plugin.update_inference(GoogleAIPlanInferenceUpdate(extra_headers={"Proxy-Tag": "blocked"}))
+    status = await plugin.update_inference(GoogleAIPlanInferenceUpdate(extra_headers={"X-Fixture": "fixture-private"}))
     assert status.header_names == ("x-fixture",) and status.user_agent is None
-    status = await plugin.update_inference(GoogleAIPlanInference(user_agent="my-org-agent/1.0"))
+    status = await plugin.update_inference(GoogleAIPlanInferenceUpdate(user_agent="my-org-agent/1.0"))
     assert status.header_names == ("x-fixture",) and "fixture-private" not in status.model_dump_json()
     restored = GoogleAIPlanPlugin()
     restored.bind_store(tmp_path)
@@ -484,7 +486,21 @@ async def test_google_ai_plan_host_inference_settings_are_private_and_separate(t
         model = restored.build_model(BuildModelContext(client, lambda _: httpx2.Auth(), "gemini-4-hydrogen", None))
         with override_allow_model_requests(True), pytest.raises(ModelAPIError):
             await model.request([ModelRequest(parts=[UserPromptPart("Hello")])], None, ModelRequestParameters())
-    await restored.update_inference(GoogleAIPlanInference(extra_headers={}))
+    mixed = await restored.update_inference(GoogleAIPlanInferenceUpdate(extra_headers={"X-Next": "added"}))
+    assert mixed.header_names == ("x-fixture", "x-next")
+    changed = await restored.update_inference(
+        GoogleAIPlanInferenceUpdate(extra_headers={"X-Fixture": None, "X-Next": "changed"})
+    )
+    assert changed.header_names == ("x-next",) and "changed" not in changed.model_dump_json()
+    assert (await restored.load_inference()).extra_headers == {"x-next": "changed"}
+    with pytest.raises(ValidationError):
+        GoogleAIPlanInferenceUpdate(extra_headers={"X-Next": None, "x-next": "duplicate"})
+    with pytest.raises(ValidationError):
+        await restored.update_inference(
+            GoogleAIPlanInferenceUpdate(extra_headers={f"X-Fresh-{index}": "new" for index in range(32)})
+        )
+    assert (await restored.inference_status()).header_names == ("x-next",)
+    await restored.update_inference(GoogleAIPlanInferenceUpdate(extra_headers={"X-Next": None}))
     assert (await restored.load_inference()).extra_headers == {}
     await restored.update_inference(None)
     assert (await restored.load_inference()).extra_headers == {"x-deployment": "fixture-deployment"}

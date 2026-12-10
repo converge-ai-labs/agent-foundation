@@ -371,7 +371,7 @@ it("saves Google AI Plan request identity and headers without an OAuth credentia
               properties: {
                 user_agent: {
                   type: "string",
-                  title: "Inference User-Agent",
+                  title: "User-Agent",
                   maxLength: 256,
                 },
                 forward_context_headers: { type: "boolean", enum: [false] },
@@ -385,13 +385,19 @@ it("saves Google AI Plan request identity and headers without an OAuth credentia
     </QueryClientProvider>,
   );
   const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: /Advanced settings/ }));
+  await user.click(screen.getByRole("button", { name: "Request headers" }));
   expect(screen.queryByLabelText("Forward context headers")).toBeNull();
-  await user.type(
-    screen.getByLabelText(/Inference User-Agent/),
-    "my-org-agent/1.0",
-  );
+  await user.type(screen.getByLabelText("User-Agent"), "my-org-agent/1.0");
   await user.click(screen.getByRole("button", { name: "Add header" }));
+  expect(screen.getByPlaceholderText("X-Custom-Header")).toBe(
+    screen.getByLabelText("Header name 1"),
+  );
+  expect(screen.queryByPlaceholderText("X-API-Key")).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Configuration" })).toBeNull();
+  expect(
+    (screen.getByRole("button", { name: "Authorize" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(false);
   await user.type(screen.getByLabelText("Header name 1"), "x-request-tag");
   await user.type(screen.getByLabelText("Header value 1"), "fixture-only");
   await user.click(screen.getByRole("button", { name: "Save changes" }));

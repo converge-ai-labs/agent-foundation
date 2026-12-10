@@ -194,8 +194,8 @@ from a13n_harness_ui.model_controls import ModelControlSelection
 from a13n_harness_ui.model_providers.google_ai_plan import (
     GoogleAIPlanClient,
     GoogleAIPlanClientStatus,
-    GoogleAIPlanInference,
     GoogleAIPlanInferenceStatus,
+    GoogleAIPlanInferenceUpdate,
 )
 from a13n_harness_ui.page_presence import (
     PRESENCE_REFRESH_SECONDS,
@@ -2128,10 +2128,16 @@ def create_webui(
     @server.put(
         "/api/auth/google-ai-plan/inference",
         response_model=GoogleAIPlanInferenceStatus,
-        openapi_extra=_body(GoogleAIPlanInference),
+        openapi_extra=_body(GoogleAIPlanInferenceUpdate),
     )
     async def put_google_ai_plan_inference(request: Request) -> GoogleAIPlanInferenceStatus:
-        return await app().update_google_ai_plan_inference(await _document(request, GoogleAIPlanInference))
+        changes = await _document(request, GoogleAIPlanInferenceUpdate)
+        try:
+            return await app().update_google_ai_plan_inference(changes)
+        except ValidationError:
+            raise HarnessUiError(
+                "A maximum of 32 custom request headers can be saved.", code="request_invalid"
+            ) from None
 
     @server.delete("/api/auth/google-ai-plan/inference", response_model=GoogleAIPlanInferenceStatus)
     async def delete_google_ai_plan_inference() -> GoogleAIPlanInferenceStatus:

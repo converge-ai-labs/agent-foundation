@@ -5556,7 +5556,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/GoogleAIPlanInference"
+                "$ref": "#/components/schemas/GoogleAIPlanInferenceUpdate"
               }
             }
           },
@@ -36888,7 +36888,7 @@
         ],
         "title": "GoogleAIPlanClient"
       },
-      "GoogleAIPlanInference": {
+      "GoogleAIPlanInferenceUpdate": {
         "properties": {
           "user_agent": {
             "anyOf": [
@@ -36909,13 +36909,20 @@
               {
                 "patternProperties": {
                   "^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$": {
-                    "type": "string",
-                    "maxLength": 2048,
-                    "pattern": "^(?:[!-~](?:[ -~]*[!-~])?)?$"
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 2048,
+                        "pattern": "^(?:[!-~](?:[ -~]*[!-~])?)?$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "type": "object",
-                "maxProperties": 32
+                "maxProperties": 64
               },
               {
                 "type": "null"
@@ -36926,8 +36933,7 @@
         },
         "additionalProperties": false,
         "type": "object",
-        "title": "GoogleAIPlanInference",
-        "description": "Inference-only settings; separate from the identity binding and OAuth transport."
+        "title": "GoogleAIPlanInferenceUpdate"
       },
       "ApiKeyInput": {
         "properties": {

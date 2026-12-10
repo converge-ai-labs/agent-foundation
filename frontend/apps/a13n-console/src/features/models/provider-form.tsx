@@ -88,7 +88,7 @@ export function ProviderForm({
         <FormSection
           title={t("Google OAuth client")}
           description={t(
-            "Use an OAuth client approved by Google for AI Ultra. Clearing this pair restores the deployment default, if configured.",
+            "Use a Google-approved OAuth client. Clearing it restores the deployment default.",
           )}
         >
           {credential}
@@ -101,31 +101,40 @@ export function ProviderForm({
         <ProviderAuthorization
           provider={original.value}
           configurationDirty={
-            JSON.stringify(draft.configuration) !==
-              JSON.stringify(original.value.config) ||
+            (!google &&
+              JSON.stringify(draft.configuration) !==
+                JSON.stringify(original.value.config)) ||
             Object.keys(draft.section.credential).length > 0 ||
             draft.section.removing
           }
         />
       )}
-      {definition?.oauth_scheme && (
-        <FormSection title={t("Configuration")}>
-          <DisclosureSection
-            title={t("Advanced settings")}
-            open={draft.advancedOpen}
-            onOpenChange={draft.setAdvancedOpen}
-          >
-            {configuration}
-            {google ? (
-              <ProviderHeaders
-                rows={draft.headers}
-                onChange={draft.setHeaders}
-              />
-            ) : (
-              credential
-            )}
-          </DisclosureSection>
-        </FormSection>
+      {google ? (
+        <DisclosureSection
+          title={t("Request headers")}
+          open={draft.advancedOpen}
+          onOpenChange={draft.setAdvancedOpen}
+        >
+          {configuration}
+          <ProviderHeaders
+            rows={draft.headers}
+            onChange={draft.setHeaders}
+            namePlaceholder="X-Custom-Header"
+          />
+        </DisclosureSection>
+      ) : (
+        definition?.oauth_scheme && (
+          <FormSection title={t("Configuration")}>
+            <DisclosureSection
+              title={t("Advanced settings")}
+              open={draft.advancedOpen}
+              onOpenChange={draft.setAdvancedOpen}
+            >
+              {configuration}
+              {credential}
+            </DisclosureSection>
+          </FormSection>
+        )
       )}
       {definition && !definition.oauth_scheme && (
         <FormSection title={t("Configuration")}>

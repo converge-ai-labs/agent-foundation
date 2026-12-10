@@ -146,7 +146,11 @@ export function ProviderAuthorization({
             ? t("Google AI Plan authorization")
             : t("Authorization")
       }
-      description={t("Shared by this workspace, not a personal connection.")}
+      description={t(
+        google
+          ? "Shared by this workspace."
+          : "Shared by this workspace, not a personal connection.",
+      )}
     >
       {configurationDirty && (
         <p className="text-xs leading-relaxed text-muted-foreground">
@@ -177,7 +181,7 @@ export function ProviderAuthorization({
       {google && !connected && !attempt && !reauthenticate && (
         <p className="text-xs leading-relaxed text-muted-foreground">
           {t(
-            "Google requires an approved app, a personal Gmail account that pays for Ultra, a verified age of 18 or older, and a supported region. Eligible apps and models share a separate monthly allowance.",
+            "Requires personal AI Ultra. Eligible apps and models share a monthly quota.",
           )}{" "}
           <a
             className="underline"
@@ -186,10 +190,7 @@ export function ProviderAuthorization({
             rel="noreferrer"
           >
             {t("Google’s Unpaid Services terms")}
-          </a>{" "}
-          {t(
-            "Prompts, code context, tool calls, and responses may be logged and used to improve Google products and models. Avoid confidential or regulated code.",
-          )}
+          </a>
         </p>
       )}
       {attempt && (

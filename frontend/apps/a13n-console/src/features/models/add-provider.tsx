@@ -195,6 +195,9 @@ export function ProviderConnectForm({
       autoFocus
       labelAction={keyLink && <ProviderKeyLink {...keyLink} />}
       schema={draft.section.schema}
+      requireFields={
+        !google || Object.values(draft.section.credential).some(Boolean)
+      }
       value={draft.section.credential}
       onChange={draft.section.setCredential}
     />
@@ -232,7 +235,7 @@ export function ProviderConnectForm({
           <FormSection
             title={t("Google OAuth client")}
             description={t(
-              "Use an OAuth client approved by Google for AI Ultra. Leave both fields blank to use the deployment default, if configured.",
+              "Use a Google-approved OAuth client, or leave blank for the deployment default.",
             )}
           >
             {credential}
@@ -241,41 +244,49 @@ export function ProviderConnectForm({
         {!definition.oauth_scheme && credential && (
           <FormSection title={t("Credentials")}>{credential}</FormSection>
         )}
-        <FormSection title={t("Configuration")}>
-          {definition.oauth_scheme ? (
-            <DisclosureSection
-              title={t("Advanced settings")}
-              open={draft.advancedOpen}
-              onOpenChange={draft.setAdvancedOpen}
-            >
-              {configuration}
-              {google ? (
-                <ProviderHeaders
-                  rows={draft.headers}
-                  onChange={draft.setHeaders}
-                />
-              ) : (
-                credential
-              )}
-            </DisclosureSection>
-          ) : (
-            <>
-              {configuration}
-              <ProviderConnection
-                type={type}
-                schema={definition.configuration_schema}
-                configuration={draft.configuration}
-                onChange={draft.setConfiguration}
-                headers={draft.headers}
-                onHeadersChange={draft.setHeaders}
+        {google ? (
+          <DisclosureSection
+            title={t("Request headers")}
+            open={draft.advancedOpen}
+            onOpenChange={draft.setAdvancedOpen}
+          >
+            {configuration}
+            <ProviderHeaders
+              rows={draft.headers}
+              onChange={draft.setHeaders}
+              namePlaceholder="X-Custom-Header"
+            />
+          </DisclosureSection>
+        ) : (
+          <FormSection title={t("Configuration")}>
+            {definition.oauth_scheme ? (
+              <DisclosureSection
+                title={t("Advanced settings")}
                 open={draft.advancedOpen}
                 onOpenChange={draft.setAdvancedOpen}
-                onBaseUrlChange={draft.changeBaseUrl}
-                onSuggestedApi={draft.setSuggestedApi}
-              />
-            </>
-          )}
-        </FormSection>
+              >
+                {configuration}
+                {credential}
+              </DisclosureSection>
+            ) : (
+              <>
+                {configuration}
+                <ProviderConnection
+                  type={type}
+                  schema={definition.configuration_schema}
+                  configuration={draft.configuration}
+                  onChange={draft.setConfiguration}
+                  headers={draft.headers}
+                  onHeadersChange={draft.setHeaders}
+                  open={draft.advancedOpen}
+                  onOpenChange={draft.setAdvancedOpen}
+                  onBaseUrlChange={draft.changeBaseUrl}
+                  onSuggestedApi={draft.setSuggestedApi}
+                />
+              </>
+            )}
+          </FormSection>
+        )}
         <ErrorNotice error={save.error} />
         <FormActions
           pending={save.isPending}

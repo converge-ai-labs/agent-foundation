@@ -103,6 +103,6 @@ Google 的 [Ultra 试点](https://aistudio.google.com/docs/google-ai-plan-in-oth
 
 自有应用获批后，创建 `google_ai_plan` 模型 provider。在 **Google OAuth 客户端**中输入自有应用的注册信息，也可将两项同时留空以使用部署默认值。Service 加密保存 provider 凭据，并优先于 `providers.google_ai_plan_client_id` 和 `providers.google_ai_plan_client_secret`（或 `A13N_GOOGLE_AI_PLAN_CLIENT_ID` 和 `A13N_GOOGLE_AI_PLAN_CLIENT_SECRET`）。保存后用符合资格的个人 Ultra 账号登录，粘贴完整的回环 URL。替换或清除客户端会断开当前授权。Google 要求每七天重新连接；刷新返回 `invalid_grant` 或 `invalid_dpop_proof` 时也需重新登录。
 
-在**配置 → 高级设置**中填写**推理 User-Agent**（`config.user_agent`）或额外请求头（`extra_headers`）。未设置时，User-Agent 依次使用 `A13N_GOOGLE_AI_PLAN_USER_AGENT` 和 `agent-foundation/<version>`。Service 按 provider 加密保存额外请求头的值。这些设置仅用于 `google.interactions` 推理，模型默认值和单次请求无法覆盖。
+在**请求头**中填写 **User-Agent**（`config.user_agent`）或额外请求头（`extra_headers`）。未设置时，User-Agent 依次使用 `A13N_GOOGLE_AI_PLAN_USER_AGENT` 和 `agent-foundation/<version>`。Service 按 provider 加密保存额外请求头的值。这些设置仅用于 `google.interactions` 推理，模型默认值和单次请求无法覆盖。
 
 获准应用和模型共用一个独立于 Antigravity 的月额度池。适用 [Google 非付费服务条款](https://aistudio.google.com/docs/terms#unpaid-services)：Google 可能记录提示词、代码上下文、工具调用和响应，并用于改进产品和模型。请勿通过这一路径发送机密或受法规约束的代码。Google Search grounding 需要另行配置 API 密钥。Service 不会自动改用付费推理。

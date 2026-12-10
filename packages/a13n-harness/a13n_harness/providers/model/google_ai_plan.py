@@ -74,8 +74,8 @@ class Config(ProviderConfiguration):
     forward_context_headers: bool = Field(default=False, exclude=True, json_schema_extra={"enum": [False]})
     user_agent: InferenceUserAgent | None = Field(
         default=None,
-        title="Inference User-Agent",
-        description="Optional application identity sent only to Google AI Plan inference.",
+        title="User-Agent",
+        description="Sent with model requests only.",
     )
 
     @model_validator(mode="after")

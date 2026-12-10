@@ -281,7 +281,11 @@ export function ProviderAccount({
   const accountActions = (
     <div className={styles.actions}>
       <Button
-        variant={reauthenticate ? "default" : "outline"}
+        variant={
+          reauthenticate || (provider === "google-ai-plan" && !ready)
+            ? "default"
+            : "outline"
+        }
         loading={start.isPending}
         disabled={!!activeLogin.data?.session_id || !loginMethods.length}
         onClick={() => start.mutate(false)}
@@ -324,7 +328,6 @@ export function ProviderAccount({
       />
       {!active && (
         <>
-          {provider === "google-ai-plan" && <GoogleAIPlanClientSettings />}
           <div className={accountStyles.accountHeader}>
             <div className={accountStyles.identity}>
               <p
@@ -334,14 +337,15 @@ export function ProviderAccount({
                 {reauthenticate && <WarningCircle aria-hidden />}
                 {account.isPending ? t("Checking account…") : t(status.label)}
               </p>
-              {account.data?.account_id && (
-                <p>
-                  {t("Account: {{id}}", { id: account.data.account_id })} -{" "}
-                  {account.data.shared_with_cli
-                    ? t("Shared with {{provider}} CLI", { provider: label })
-                    : t("Host account", { context: "model" })}
-                </p>
-              )}
+              {account.data?.account_id &&
+                (provider !== "google-ai-plan" || ready) && (
+                  <p>
+                    {t("Account: {{id}}", { id: account.data.account_id })} -{" "}
+                    {account.data.shared_with_cli
+                      ? t("Shared with {{provider}} CLI", { provider: label })
+                      : t("Host account", { context: "model" })}
+                  </p>
+                )}
               {!reauthenticate && account.data?.expires_at && (
                 <p className={accountStyles.help}>
                   {t("Session expires {{date}}", {
@@ -359,6 +363,7 @@ export function ProviderAccount({
               {accountMessage(account.data.message, t)}
             </p>
           )}
+          {provider === "google-ai-plan" && <GoogleAIPlanClientSettings />}
           {!inline && connection.allowance_view === "copilot" && (
             <CopilotAllowance
               key={identity}

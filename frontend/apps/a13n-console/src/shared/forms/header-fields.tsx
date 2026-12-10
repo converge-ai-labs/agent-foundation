@@ -36,9 +36,11 @@ export function HeaderFields({
   onChange,
   disabled = false,
   maxRows = 32,
+  namePlaceholder = "X-API-Key",
 }: {
   disabled?: boolean;
   maxRows?: number;
+  namePlaceholder?: string;
   rows: HeaderDraft[];
   onChange: (rows: HeaderDraft[]) => void;
 }) {
@@ -79,7 +81,7 @@ export function HeaderFields({
             <Input
               disabled={disabled}
               required
-              placeholder="X-API-Key"
+              placeholder={namePlaceholder}
               value={row.name}
               autoComplete="off"
               onChange={(event) => update(row.id, { name: event.target.value })}
