@@ -95,7 +95,7 @@ Capabilities → Credentials manages workspace [egress credentials](../a13n-serv
 
 The workspace Browser page manages [Browser resources](../a13n-service/14-browsers.md): managed creation, external CDP attachment, status and classified failure, retained-profile start/stop, and terminal release. Retention views separate idle stop from terminal deletion (including legacy `idle_seconds`). Provider configuration uses registered Browser type schemas.
 
-A Session's Thread Browser action edits the desired binding, tab access, and preparation separately from any accepted Run's frozen binding, pairing a Thread version read before the binding read so refreshes cannot mix versions.
+A Session’s Thread Browser action edits the ordered desired bindings, including each Browser’s tab access and preparation. The first binding is the default. The panel selects a Browser for its own control and viewer, and saves the whole desired list using the Thread ETag from the bindings response. After a version conflict, **Reload** replaces the draft with the current ordered bindings and their ETag. Run details show the frozen list independently of subsequent edits.
 
 Take control, renew, and return control follow the Service Browser control episode and finite lease. Only the authorized controller opens sensitive viewer credentials. `iframe` viewers keep supplier presentation; self-hosted `vnc` viewers use the authenticated same-origin WebSocket relay and noVNC (`wss` over HTTPS). Closing the viewer releases only the local connection and credentials. Console displays control state and lease expiry explicitly and requires manual renewal.
 

@@ -4,7 +4,6 @@ from datetime import datetime, timedelta
 
 import anyio
 from sqlalchemy import select, update
-from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.infra.db import now, short_session, transaction
@@ -12,21 +11,14 @@ from a13n_service.infra.errors import ServiceError, conflict, invalid
 from a13n_service.infra.http import require_match
 from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.outbox import enqueue_once
-from a13n_service.providers.browser.definition import BrowserProvider, ResizableBrowserProvider, ViewerGrant
+from a13n_service.providers.browser.definition import ResizableBrowserProvider, ViewerGrant
 from a13n_service.resources.providers.service import resolve_provider
 from a13n_service.resources.providers.tables import BrowserProviderRow
 from a13n_service.runs.browsers import lifecycle, service
 from a13n_service.runs.browsers.schemas import Browser, RenewControl, Takeover, Viewer
-from a13n_service.runs.browsers.tables import (
-    BrowserBlockedRow,
-    BrowserRow,
-    BrowserSelectionRow,
-    BrowserTabRow,
-    ThreadBrowserRow,
-)
+from a13n_service.runs.browsers.tables import BrowserBlockedRow, BrowserRow
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.tables import ThreadRow
-from a13n_service.runs.threads import get_thread, require_open
 from a13n_service.tenancy.access import principal_for, workspace_scope
 from a13n_service.tenancy.authorize import Principal, WorkspaceScope, authorize
 
@@ -52,11 +44,16 @@ async def takeover(
 ) -> Browser:
     async with transaction(runtime.storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "run")
-        thread = await get_thread(session, workspace_id, body.thread_id, lock=True)
-        require_open(thread)
-        binding = await session.get(ThreadBrowserRow, thread.id)
-        if binding is None or binding.browser_id != browser_id:
-            raise conflict("thread", thread.id, "browser_binding_missing")
+        # Legacy clients may supply a Thread as a viewport selection hint. It grants no control rights.
+        thread_id = (
+            await session.scalar(
+                select(ThreadRow.id)
+                .where(ThreadRow.id == body.thread_id, ThreadRow.workspace_id == workspace_id)
+                .with_for_update(read=True, key_share=True)
+            )
+            if body.thread_id is not None
+            else None
+        )
         row = await lifecycle.find(session, workspace_id, browser_id, lock=True)
         require_match(if_match, row.id, row.version)
         lifecycle.usable(row)
@@ -71,10 +68,10 @@ async def takeover(
         row.control = "draining"
         row.control_due_at = None
         row.episode += 1
-        row.controller_id, row.controller_thread_id = actor.id, thread.id
+        row.controller_id, row.controller_thread_id = actor.id, thread_id
         row.viewer_id = new_object_id("bview")
         row.viewer_revoked = False
-        row.viewer = row.human_baseline = None
+        row.viewer = None
         row.observation_epoch += 1
         await session.execute(
             update(BrowserBlockedRow)
@@ -101,7 +98,7 @@ async def handback(
         require_viewer(row)
         if row.control == "automation":
             return Browser.model_validate(row)
-        await return_control(session, row, await now(session), explicit=True)
+        await return_control(session, row)
         service.audit(session, actor, row, "handback")
     await reconcile(runtime, workspace_id, browser_id)
     return await service.get(runtime, actor, workspace_id, browser_id)
@@ -146,22 +143,18 @@ async def renew(runtime: Runtime, actor: Principal, workspace_id: str, browser_i
     return result
 
 
-async def return_control(session: AsyncSession, row: BrowserRow, current: datetime, *, explicit: bool = False) -> None:
+async def return_control(session: AsyncSession, row: BrowserRow, *, may_have_granted: bool = False) -> None:
     """Shared manual/expiry intent; only a proven pre-grant cancellation avoids revocation."""
-    active_claim = row.claim_until is not None and row.claim_until > current
-    if row.control == "draining" and row.human_baseline is None and row.viewer is None:
-        if active_claim and explicit:
-            raise conflict("browser", row.id, "browser_operation_pending")
-        if not active_claim:
-            row.control = "automation"
-            row.control_expires_at = None
-            row.viewer_id = row.controller_id = row.controller_thread_id = None
-            row.claim_id = row.claim_until = None
-            row.observation_epoch += 1
-            await session.execute(
-                update(BrowserBlockedRow).where(BrowserBlockedRow.browser_id == row.id).values(suppressed=True)
-            )
-            return
+    if row.control == "draining" and row.claim_id is None and row.viewer is None and not may_have_granted:
+        row.control = "automation"
+        row.control_expires_at = None
+        row.viewer_id = row.controller_id = row.controller_thread_id = None
+        row.claim_id = row.claim_until = None
+        row.observation_epoch += 1
+        await session.execute(
+            update(BrowserBlockedRow).where(BrowserBlockedRow.browser_id == row.id).values(suppressed=True)
+        )
+        return
     # Changing intent fences publication immediately; an active claim still owns its I/O window.
     if row.control != "returning":
         row.control_due_at = None
@@ -222,21 +215,8 @@ async def viewer(runtime: Runtime, actor: Principal, workspace_id: str, browser_
         return value
 
 
-async def inventory(provider: BrowserProvider, state: dict) -> set[str]:
-    browser = await provider.connect(state)
-    try:
-        infos = (await browser.send("Target.getTargets"))["targetInfos"]
-        return {info["targetId"] for info in infos if info["type"] == "page"}
-    finally:
-        with anyio.CancelScope(shield=True), anyio.move_on_after(10):
-            await browser.close()
-
-
 async def controller_allowed(session: AsyncSession, runtime: Runtime, row: BrowserRow) -> bool:
-    if row.controller_id is None or row.controller_thread_id is None:
-        return False
-    thread = await session.get(ThreadRow, row.controller_thread_id)
-    if thread is None or thread.archived_at is not None:
+    if row.controller_id is None:
         return False
     scope = WorkspaceScope(row.organization_id, row.workspace_id)
     try:
@@ -285,7 +265,7 @@ async def reconcile(runtime: Runtime, workspace_id: str, browser_id: str, lease:
                 reason = "browser_viewer_expired"
             if reason is not None:
                 row.failure = reason
-                await return_control(session, row, current)
+                await return_control(session, row)
             elif row.control == "human":
                 assert previous is not None and row.control_expires_at is not None
                 if previous.expires_at >= row.control_expires_at or previous.expires_at > current + recovery_window(
@@ -305,21 +285,15 @@ async def reconcile(runtime: Runtime, workspace_id: str, browser_id: str, lease:
             return
         if row.claim_until is not None and row.claim_until > current:
             return
-        if row.control == "draining" and await lifecycle.unsettled(session, row.id):
-            row.failure = "browser_operations_unsettled"
-            return
         selected = await lifecycle.target(session, runtime, row)
         assert selected.account is not None
         phase, generation, episode, grant_id = row.control, row.generation, row.episode, row.viewer_id
         assert grant_id is not None and selected.state is not None
         deadline = row.control_expires_at
-        baseline = row.human_baseline
-        owner = row.controller_thread_id
         row.claim_id = claim
         # Provider open and operation each have a separate budget; close is shielded for 10s.
         row.claim_until = current + timedelta(seconds=2 * runtime.settings.providers.operation_seconds + 25)
     granted: ViewerGrant | None = None
-    pages: set[str] = set()
     geometry = None
     failure = None
     try:
@@ -329,18 +303,14 @@ async def reconcile(runtime: Runtime, workspace_id: str, browser_id: str, lease:
                     assert deadline is not None
                     if not selected.account.enabled:
                         raise conflict("browser", browser_id, "browser_provider_disabled")
-                    if phase == "draining" and baseline is None:
-                        pages = await inventory(provider, selected.state)
                     async with transaction(runtime.storage) as session:
                         row = await lifecycle.find(session, workspace_id, browser_id, lock=True)
                         current = await now(session)
                         if not owns_claim(row, claim, generation, episode, phase, current):
                             return
                         if row.control_expires_at is None or row.control_expires_at <= current:
-                            await return_control(session, row, current)
+                            await return_control(session, row)
                             return
-                        if phase == "draining" and baseline is None:
-                            row.human_baseline = sorted(pages)
                         deadline = row.control_expires_at
                     granted = await provider.ensure_viewer(
                         selected.state, grant_id, episode=episode, expires_at=deadline
@@ -348,7 +318,6 @@ async def reconcile(runtime: Runtime, workspace_id: str, browser_id: str, lease:
                 else:
                     await provider.revoke_viewer(selected.state, grant_id, episode=episode)
                     if phase == "returning":
-                        pages = await inventory(provider, selected.state)
                         if isinstance(provider, ResizableBrowserProvider):
                             with anyio.move_on_after(3):
                                 try:
@@ -358,7 +327,6 @@ async def reconcile(runtime: Runtime, workspace_id: str, browser_id: str, lease:
     except Exception:
         failure = "browser_viewer_grant_failed" if phase in {"draining", "human"} else "browser_viewer_revoke_failed"
     async with transaction(runtime.storage) as session:
-        await lifecycle.lock_owners(session, (owner,) if owner is not None else ())
         row = await lifecycle.find(session, workspace_id, browser_id, lock=True)
         current = await now(session)
         if not owns_claim(row, claim, generation, episode, phase, current):
@@ -383,7 +351,7 @@ async def reconcile(runtime: Runtime, workspace_id: str, browser_id: str, lease:
                     failure = "browser_viewer_lifetime_short"
             if failure is not None:
                 row.failure = failure
-                await return_control(session, row, current)
+                await return_control(session, row, may_have_granted=True)
                 return
             assert granted is not None
             # Never replace a newer grant observation with an older URL/expiry.
@@ -424,28 +392,7 @@ async def reconcile(runtime: Runtime, workspace_id: str, browser_id: str, lease:
         row.viewer_revoked = True
         if geometry is not None:
             record(row, *geometry)
-        if row.human_baseline is not None and row.controller_thread_id is not None:
-            for target_id in pages - set(row.human_baseline):
-                await session.execute(
-                    insert(BrowserTabRow)
-                    .values(
-                        browser_id=row.id,
-                        workspace_id=workspace_id,
-                        target_id=target_id,
-                        thread_id=row.controller_thread_id,
-                        generation=row.generation,
-                    )
-                    .on_conflict_do_nothing()
-                )
-        await session.execute(
-            update(BrowserSelectionRow)
-            .where(
-                BrowserSelectionRow.browser_id == row.id,
-                BrowserSelectionRow.target_id.not_in(pages),
-            )
-            .values(target_id=None)
-        )
-        row.viewer = row.human_baseline = None
+        row.viewer = None
         row.viewer_id = row.controller_id = row.controller_thread_id = None
         row.control = "automation"
         row.control_expires_at = None

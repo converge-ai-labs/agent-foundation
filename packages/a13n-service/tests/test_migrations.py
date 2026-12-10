@@ -248,7 +248,7 @@ async def test_session_binding_cutover_preserves_views_and_history(service, scri
         connection.commit()
     thread_id = submitted["thread"]["id"]
     history_query = f"SELECT message_history::text, version::text, updated_at::text FROM threads WHERE id='{thread_id}'"
-    runs_query = f"SELECT (to_jsonb(runs) - ARRAY['app_activation', 'app_id', 'app_context', 'trigger_app_id'])::text FROM runs WHERE thread_id='{thread_id}' ORDER BY id"
+    runs_query = f"SELECT (to_jsonb(runs) - ARRAY['app_activation', 'app_id', 'app_context', 'trigger_app_id', 'browser_bindings'])::text FROM runs WHERE thread_id='{thread_id}' ORDER BY id"
     mounts_query = "SELECT thread_id, environment_id, name, working_directory, permission_ceiling::text, created_at::text FROM thread_environments"
     before = [rows(database, query) for query in (history_query, runs_query, mounts_query)]
     upgrade(database, OSS)
@@ -381,3 +381,102 @@ async def test_catalog_pricing_revision_backfills_existing_models_and_validates_
             connection.execute(text("UPDATE models SET pricing_mode = 'custom' WHERE key = 'metered'"))
     finally:
         engine.dispose()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("waiting", [False, True])
+async def test_ordered_browser_migration_retains_legacy_thread_and_run(service, scripted_model, runs_kit, waiting):
+    from .test_browsers import setup
+
+    _, browser = await setup(service, runs_kit)
+    agent = await runs_kit.create_agent(service, scripted_model, user_questions=waiting)
+    submitted = await runs_kit.start_thread(service, agent, "Keep legacy browser")
+    run_id = submitted["run"]["id"]
+    thread_id = submitted["thread"]["id"]
+    if waiting:
+        scripted_model.call("ask_user_question", {"questions": [runs_kit.QUESTION]}, call_id="call_question")
+    else:
+        scripted_model.say("Done")
+    await (await runs_kit.attempt(service))
+    database = service.runtime.settings.database
+    with migration_connection(database, OSS) as config:
+        command.downgrade(config, "b684f589e53b")
+        connection = config.attributes["connection"]
+        params = {"workspace": browser["workspace_id"], "thread": thread_id, "browser": browser["id"], "run": run_id}
+        connection.execute(
+            text(
+                "INSERT INTO thread_browsers (workspace_id, thread_id, browser_id, tab_access, preparation) "
+                "VALUES (:workspace, :thread, :browser, 'global', 'first_use')"
+            ),
+            params,
+        )
+        # Set up a historical snapshot in a Run whose status is already waiting or sealed.
+        connection.execute(text("ALTER TABLE runs DISABLE TRIGGER guard_run"))
+        connection.execute(
+            text(
+                "UPDATE runs SET browser_binding = jsonb_build_object("
+                "'browser_id', CAST(:browser AS text), 'tab_access', 'global', "
+                "'preparation', 'first_use') WHERE id=:run"
+            ),
+            params,
+        )
+        connection.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
+        connection.execute(text("ALTER TABLE runs ENABLE TRIGGER guard_run"))
+        connection.commit()
+    snapshot = f"SELECT browser_binding::text, version::text, updated_at::text FROM runs WHERE id='{run_id}'"
+    before = rows(database, snapshot)
+    upgrade(database, OSS)
+    assert rows(database, snapshot) == before
+    assert rows(database, f"SELECT position::text FROM thread_browsers WHERE thread_id='{thread_id}'") == [("0",)]
+    result = await runs_kit.get_run(service, run_id)
+    assert result["status"] == ("waiting" if waiting else "completed")
+    expected = {"browser_id": browser["id"], "tab_access": "global", "preparation": "first_use"}
+    assert result["browser_bindings"] == [expected] and result["browser_binding"] == expected
+    thread = await service.client.get(f"{service.api}/threads/{thread_id}/browsers")
+    assert thread.json() == {"items": [expected]}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("source", ["schedule", "occurrence"])
+async def test_ordered_browser_downgrade_rejects_plural_schedule_snapshots(service, scripted_model, runs_kit, source):
+    from .test_browsers import setup
+    from .test_schedule_dispatch import trigger
+
+    _, browser = await setup(service, runs_kit)
+    agent = await runs_kit.create_agent(service, scripted_model)
+    response = await service.client.post(
+        f"{service.api}/schedules",
+        json={
+            "name": "Ordered browser migration",
+            "target": {"mode": "new_thread"},
+            "schedule": {"expression": "0 9 * * *", "timezone": "UTC"},
+            "invocation": {
+                "agent_id": agent["id"],
+                "agent_revision_id": None,
+                "payload": {"content": [{"type": "text", "text": "Report today"}]},
+                "browser_bindings": [{"browser_id": browser["id"], "tab_access": "thread"}],
+            },
+        },
+        headers=runs_kit.fresh_key(),
+    )
+    assert response.status_code == 201, response.text
+    schedule = response.json()
+    database = service.runtime.settings.database
+    if source == "occurrence":
+        item = await trigger(service, schedule, runs_kit)
+        with migration_connection(database, OSS) as config:
+            connection = config.attributes["connection"]
+            assert connection.scalar(
+                text("SELECT snapshot->'invocation' ? 'browser_bindings' FROM schedule_occurrences WHERE id=:id"),
+                {"id": item["id"]},
+            )
+            connection.execute(
+                text("UPDATE schedules SET invocation = invocation - 'browser_bindings' WHERE id=:id"),
+                {"id": schedule["id"]},
+            )
+            connection.commit()
+    with migration_connection(database, OSS) as config:
+        with pytest.raises(DBAPIError, match="Cannot downgrade with ordered browser bindings"):
+            command.downgrade(config, "b684f589e53b")
+        config.attributes["connection"].rollback()
+    assert rows(database, "SELECT version_num FROM alembic_version") == [("e098f5597208",)]

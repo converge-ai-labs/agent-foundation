@@ -1,14 +1,16 @@
 """Browser resource operations and desired Thread bindings."""
 
+from collections.abc import Sequence
+
 from pydantic import ValidationError
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.app_provenance import AppProvenance
 from a13n_service.infra import cursors
 from a13n_service.infra.audit import record
 from a13n_service.infra.db import now, short_session, transaction
-from a13n_service.infra.errors import conflict, invalid
+from a13n_service.infra.errors import conflict, invalid, not_found
 from a13n_service.infra.http import require_match
 from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.outbound import validate_cdp_endpoint
@@ -93,7 +95,7 @@ async def attach(runtime: Runtime, actor: Principal, workspace_id: str, body: Br
     async with transaction(runtime.storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "run")
         try:
-            await validate_cdp_endpoint(runtime.endpoint_policy, body.cdp_url.get_secret_value())
+            endpoint = await validate_cdp_endpoint(runtime.endpoint_policy, body.cdp_url.get_secret_value())
             headers = normalize_headers(
                 {name: value.get_secret_value() for name, value in body.headers.items()}, authentication=True
             )
@@ -111,9 +113,7 @@ async def attach(runtime: Runtime, actor: Principal, workspace_id: str, body: Br
             idle_seconds=body.idle_seconds,
             created_by_id=actor.id,
         )
-        row.handle = lifecycle.protect(
-            runtime, row, "handle", {"cdp_url": body.cdp_url.get_secret_value(), "headers": headers}
-        )
+        row.handle = lifecycle.protect(runtime, row, "handle", {"cdp_url": endpoint, "headers": headers})
         session.add(row)
         await session.flush()
         audit(session, actor, row, "attach")
@@ -193,13 +193,10 @@ async def release(
         require_match(if_match, row.id, row.version)
         if row.status == "deleted":
             return Browser.model_validate(row)
-        # Explicit retirement fences future use; it does not claim unknown calls completed.
-        # Idle release retains the default unsettled-operation gate.
         retiring_return = row.source == "managed" and row.control == "returning"
         if row.status != "lost" and await lifecycle.in_use(
             session,
             row,
-            include_unsettled=False,
             include_control=not retiring_return,
             include_notices=not retiring_return,
         ):
@@ -216,42 +213,82 @@ async def release(
     return await get(runtime, actor, workspace_id, browser_id)
 
 
-async def binding(runtime: Runtime, actor: Principal, workspace_id: str, thread_id: str) -> BrowserBinding | None:
+async def desired_bindings(session: AsyncSession, thread_id: str) -> list[BrowserBinding]:
+    rows = await session.scalars(
+        select(ThreadBrowserRow).where(ThreadBrowserRow.thread_id == thread_id).order_by(ThreadBrowserRow.position)
+    )
+    return [BrowserBinding.model_validate(row) for row in rows]
+
+
+def single_binding(thread_id: str, selected: Sequence[BrowserBinding]) -> BrowserBinding | None:
+    if len(selected) > 1:
+        raise conflict(
+            "thread", thread_id, "browser_multiple_bindings", endpoint=f"/api/v1/threads/{thread_id}/browsers"
+        )
+    return selected[0] if selected else None
+
+
+async def bindings(
+    runtime: Runtime, actor: Principal, workspace_id: str, thread_id: str
+) -> tuple[list[BrowserBinding], int]:
     async with short_session(runtime.storage) as session:
         await workspace_scope(session, actor, workspace_id, "read")
-        await get_thread(session, workspace_id, thread_id)
-        row = await session.get(ThreadBrowserRow, thread_id)
-        return BrowserBinding.model_validate(row) if row else None
+        # Read the Thread version and desired rows under one READ COMMITTED statement snapshot.
+        result = await session.execute(
+            select(ThreadRow.version, ThreadBrowserRow)
+            .outerjoin(ThreadBrowserRow, ThreadBrowserRow.thread_id == ThreadRow.id)
+            .where(ThreadRow.id == thread_id, ThreadRow.workspace_id == workspace_id)
+            .order_by(ThreadBrowserRow.position)
+        )
+        rows = result.all()
+        if not rows:
+            raise not_found("thread", thread_id)
+        return [BrowserBinding.model_validate(row) for _, row in rows if row is not None], rows[0][0]
 
 
-async def _binding_target(
+async def _lock_bindings(
     session: AsyncSession,
     actor: Principal,
     scope: WorkspaceScope,
-    selected: BrowserBinding,
+    selected: Sequence[BrowserBinding],
     *,
     authority: ExecutionAuthority | None = None,
-) -> BrowserRow:
-    row = await lifecycle.find(session, scope.workspace_id, selected.browser_id, lock=True)
-    lifecycle.usable(row)
-    await lifecycle.authorize_use(session, actor, row, scope, authority=authority)
-    return row
+    previous: Sequence[BrowserBinding] = (),
+) -> list[BrowserRow]:
+    fresh = {item.browser_id for item in selected}
+    locked = {}
+    for browser_id in sorted(fresh | {item.browser_id for item in previous}):
+        row = await lifecycle.find(session, scope.workspace_id, browser_id, lock=True)
+        if browser_id in fresh:
+            lifecycle.usable(row)
+            await lifecycle.authorize_use(session, actor, row, scope, authority=authority)
+        locked[browser_id] = row
+    return [locked[item.browser_id] for item in selected]
+
+
+def _insert_bindings(session: AsyncSession, thread: ThreadRow, selected: Sequence[BrowserBinding]) -> None:
+    session.add_all(
+        ThreadBrowserRow(thread_id=thread.id, workspace_id=thread.workspace_id, position=position, **item.model_dump())
+        for position, item in enumerate(selected)
+    )
 
 
 async def bind_initial(
     session: AsyncSession,
     actor: Principal,
     thread: ThreadRow,
-    selected: BrowserBinding,
+    selected: Sequence[BrowserBinding],
     *,
     authority: ExecutionAuthority,
 ) -> None:
-    """Install the desired binding before submitting the new Thread's first input."""
+    """Install desired bindings before submitting the new Thread's first input."""
     scope = WorkspaceScope(thread.organization_id, thread.workspace_id)
-    row = await _binding_target(session, actor, scope, selected, authority=authority)
-    if row.expires_at is not None and row.expires_at <= await now(session):
-        raise conflict("browser", row.id, "browser_expired")
-    session.add(ThreadBrowserRow(thread_id=thread.id, workspace_id=thread.workspace_id, **selected.model_dump()))
+    rows = await _lock_bindings(session, actor, scope, selected, authority=authority)
+    current = await now(session)
+    for row in rows:
+        if row.expires_at is not None and row.expires_at <= current:
+            raise conflict("browser", row.id, "browser_expired")
+    _insert_bindings(session, thread, selected)
     await session.flush()
 
 
@@ -260,16 +297,21 @@ async def bind(
     actor: Principal,
     workspace_id: str,
     thread_id: str,
-    body: BrowserBinding | None,
+    items: list[BrowserBinding],
     *,
     if_match: str | None,
-) -> BrowserBinding | None:
+    singular: bool = False,
+) -> int:
     async with transaction(runtime.storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "run")
-        thread = await get_thread(session, workspace_id, thread_id, lock=True)
+        thread = await get_thread(session, workspace_id, thread_id, lock="acceptance", history=False)
         require_open(thread)
+        previous = await desired_bindings(session, thread.id)
+        if singular:
+            single_binding(thread.id, previous)
         require_match(if_match, thread.id, thread.version)
-        return await replace_binding(session, actor, scope, thread, body)
+        await replace_binding(session, actor, scope, thread, items, previous=previous)
+        return thread.version
 
 
 async def replace_binding(
@@ -277,24 +319,23 @@ async def replace_binding(
     actor: Principal,
     scope: WorkspaceScope,
     thread: ThreadRow,
-    body: BrowserBinding | None,
-) -> BrowserBinding | None:
-    thread_id, workspace_id = thread.id, scope.workspace_id
-    previous = await session.get(ThreadBrowserRow, thread_id)
-    if body is not None:
-        await _binding_target(session, actor, scope, body)
-    if previous is not None:
-        await session.delete(previous)
-        await session.flush()
-    if body is not None:
-        session.add(ThreadBrowserRow(thread_id=thread_id, workspace_id=workspace_id, **body.model_dump()))
-    # Rebinding ends pending auto-continuation, but never closes borrowed tabs.
-    await session.execute(
-        update(BrowserBlockedRow).where(BrowserBlockedRow.thread_id == thread_id).values(suppressed=True)
-    )
+    selected: list[BrowserBinding],
+    *,
+    previous: list[BrowserBinding],
+) -> None:
+    await _lock_bindings(session, actor, scope, selected, previous=previous)
+    if previous != selected:
+        await session.execute(delete(ThreadBrowserRow).where(ThreadBrowserRow.thread_id == thread.id))
+        _insert_bindings(session, thread, selected)
+        changed = {item.browser_id for item in previous if item not in selected}
+        if changed:
+            await session.execute(
+                update(BrowserBlockedRow)
+                .where(BrowserBlockedRow.thread_id == thread.id, BrowserBlockedRow.browser_id.in_(changed))
+                .values(suppressed=True)
+            )
     thread.updated_at = await now(session)
     await session.flush()
-    return body
 
 
 async def freeze(
@@ -304,17 +345,22 @@ async def freeze(
     authority: ExecutionAuthority,
     *,
     inherited: RunRow | None = None,
-) -> dict | None:
-    """Resume keeps its exact binding. New Runs freeze desired state; children/forks opt in explicitly."""
+    handback_origin: RunRow | None = None,
+) -> list[dict]:
+    """Freeze desired state, the exact resumed snapshot, or the handback's matching subset."""
     if inherited is not None:
-        selected = BrowserBinding.model_validate(inherited.browser_binding) if inherited.browser_binding else None
+        selected = [BrowserBinding.model_validate(item) for item in inherited.frozen_browser_bindings]
     else:
-        row = await session.get(ThreadBrowserRow, thread.id)
-        selected = BrowserBinding.model_validate(row) if row else None
-    if selected is None:
-        return None
-    browser = await _binding_target(
-        session, actor, WorkspaceScope(thread.organization_id, thread.workspace_id), selected, authority=authority
-    )
-    browser.last_used_at = await now(session)
-    return selected.model_dump(mode="json")
+        selected = await desired_bindings(session, thread.id)
+        if handback_origin is not None:
+            selected = [
+                item for item in selected if item.model_dump(mode="json") in handback_origin.frozen_browser_bindings
+            ]
+    if selected:
+        rows = await _lock_bindings(
+            session, actor, WorkspaceScope(thread.organization_id, thread.workspace_id), selected, authority=authority
+        )
+        current = await now(session)
+        for row in rows:
+            row.last_used_at = current
+    return [item.model_dump(mode="json") for item in selected]

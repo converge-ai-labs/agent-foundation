@@ -20,9 +20,11 @@ let thread: Schema["ThreadView"];
 let session: Schema["SessionView"];
 let browser: Schema["Browser"];
 let options: Schema["Browser"][];
+let bindings: Schema["BrowserBinding"][];
 let catalogFails: boolean;
 let refuse: boolean;
 let requests: Request[];
+let detailRequests: string[];
 let supportsStop: boolean;
 let supportsViewer: boolean;
 let recipeSchema: Record<string, unknown> | undefined;
@@ -63,9 +65,13 @@ beforeEach(() => {
     episode: 0,
   } as Schema["Browser"];
   options = [browser];
+  bindings = [
+    { browser_id: browser.id, tab_access: "thread", preparation: "first_use" },
+  ];
   catalogFails = false;
   refuse = false;
   requests = [];
+  detailRequests = [];
   cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client = createClient({
     baseUrl: "https://service.test",
@@ -81,7 +87,16 @@ beforeEach(() => {
             { error: { code: "precondition_failed", message: "Changed" } },
             { status: 412 },
           );
-        return Response.json(path.endsWith("/browser") ? thread : browser);
+        if (path.endsWith("/threads/thr_1/browsers")) {
+          const payload = (await request.clone().json()) as {
+            items: typeof bindings;
+          };
+          bindings = payload.items;
+          return Response.json(payload, {
+            headers: { ETag: `"thr_1:${thread.version}"` },
+          });
+        }
+        return Response.json(browser);
       }
       if (path.endsWith("/provider-types/browser"))
         return Response.json({
@@ -101,15 +116,21 @@ beforeEach(() => {
           ],
           next_cursor: null,
         });
-      if (path.endsWith("/threads/thr_1/browser"))
-        return Response.json({
-          browser_id: browser.id,
-          tab_access: "thread",
-          preparation: "first_use",
-        });
+      if (path.endsWith("/threads/thr_1/browsers"))
+        return Response.json(
+          { items: bindings },
+          { headers: { ETag: `"thr_1:${thread.version}"` } },
+        );
       if (path.endsWith("/threads/thr_1")) return Response.json(thread);
       if (path.endsWith("/sessions/ses_1")) return Response.json(session);
-      if (path.endsWith("/browsers/browser_1")) return Response.json(browser);
+      if (path.endsWith("/browsers/browser_1")) {
+        detailRequests.push("browser_1");
+        return Response.json(browser);
+      }
+      if (path.endsWith("/browsers/browser_2")) {
+        detailRequests.push("browser_2");
+        return Response.json(options[1]);
+      }
       if (path.endsWith("/browsers"))
         return catalogFails
           ? Response.json(
@@ -157,7 +178,7 @@ it("preserves the binding draft while a closed panel disconnects only its viewer
   const view = render(panel(true));
   await user.click(await screen.findByRole("button", { name: "Open viewer" }));
   await screen.findByText("Mounted viewer");
-  await user.click(screen.getByRole("button", { name: "Select browser" }));
+  await user.click(screen.getByRole("button", { name: "Edit browsers" }));
   await user.click(screen.getByRole("combobox", { name: "Tab access" }));
   await user.click(
     await screen.findByRole("option", { name: "All browser tabs" }),
@@ -175,7 +196,7 @@ it("preserves the binding draft while a closed panel disconnects only its viewer
   await waitFor(() => expect(requests).toHaveLength(1));
   expect(requests[0].headers.get("If-Match")).toBe('\"thr_1:1\"');
   expect(await requests[0].clone().json()).toMatchObject({
-    tab_access: "global",
+    items: [{ tab_access: "global" }],
   });
 });
 it.each(["viewer", "application", "child", "archived"])(
@@ -188,17 +209,18 @@ it.each(["viewer", "application", "child", "archived"])(
       thread = fixtureThread({ archived_at: "2026-10-31T00:00:00Z" });
     start();
     await screen.findByText("Retained browser");
-    expect(screen.queryByRole("button", { name: "Select browser" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit browsers" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Take control" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Stop browser" })).toBeNull();
     expect(requests).toEqual([]);
   },
 );
-it("keeps the edit's Thread version through refresh and explicitly reloads after refusal", async () => {
+it("reloads remote bindings and their Thread version after a conflict", async () => {
   const user = userEvent.setup();
+  options.push({ ...browser, id: "browser_2", name: "Remote browser" });
   start();
   await user.click(
-    await screen.findByRole("button", { name: "Select browser" }),
+    await screen.findByRole("button", { name: "Edit browsers" }),
   );
   await waitFor(() =>
     expect(
@@ -218,11 +240,26 @@ it("keeps the edit's Thread version through refresh and explicitly reloads after
   await screen.findByRole("button", { name: "Reload" });
   expect(requests[0].headers.get("If-Match")).toBe('"thr_1:1"');
   expect(await requests[0].clone().json()).toEqual({
-    browser_id: "browser_1",
-    tab_access: "thread",
-    preparation: "first_use",
+    items: [
+      {
+        browser_id: "browser_1",
+        tab_access: "thread",
+        preparation: "first_use",
+      },
+    ],
   });
+  const remote = {
+    browser_id: "browser_2",
+    tab_access: "global",
+    preparation: "run_start",
+  } as const;
+  bindings = [...bindings, remote];
   await user.click(screen.getByRole("button", { name: "Reload" }));
+  await waitFor(() =>
+    expect(
+      screen.getAllByRole("button", { name: "Remove browser" }),
+    ).toHaveLength(2),
+  );
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "Reload" })).toBeNull(),
   );
@@ -230,6 +267,29 @@ it("keeps the edit's Thread version through refresh and explicitly reloads after
   await user.click(screen.getByRole("button", { name: "Save selection" }));
   await waitFor(() => expect(requests).toHaveLength(2));
   expect(requests[1].headers.get("If-Match")).toBe('"thr_1:2"');
+  expect(await requests[1].clone().json()).toEqual({ items: bindings });
+  expect(bindings[1]).toEqual(remote);
+});
+it("defers detail queries for all bindings until the panel opens", async () => {
+  options.push({ ...browser, id: "browser_2", name: "Other browser" });
+  bindings.push({ ...bindings[0], browser_id: "browser_2" });
+  const panel = (active: boolean) => (
+    <QueryClientProvider client={cache}>
+      <MemoryRouter>
+        <ThreadBrowserPanel
+          thread={thread}
+          active={active}
+          onClose={() => {}}
+        />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  const view = render(panel(false));
+  await screen.findByText("browser_2");
+  expect(detailRequests).toEqual([]);
+  view.rerender(panel(true));
+  await screen.findByText("Other browser");
+  expect(detailRequests.sort()).toEqual(["browser_1", "browser_2"]);
 });
 it("does not pair a cached binding with a newer streamed Thread version before editing", async () => {
   const user = userEvent.setup();
@@ -240,7 +300,7 @@ it("does not pair a cached binding with a newer streamed Thread version before e
   act(() =>
     cache.setQueryData(conversationKeys("ws").thread(thread.id), thread),
   );
-  await user.click(screen.getByRole("button", { name: "Select browser" }));
+  await user.click(screen.getByRole("button", { name: "Edit browsers" }));
   await waitFor(() =>
     expect(
       (
@@ -255,7 +315,7 @@ it("does not pair a cached binding with a newer streamed Thread version before e
   await screen.findByRole("button", { name: "Reload" });
   expect(requests[0].headers.get("If-Match")).toBe('\"thr_1:1\"');
   expect(await requests[0].clone().json()).toMatchObject({
-    browser_id: "browser_1",
+    items: [{ browser_id: "browser_1" }],
   });
 });
 it.each(["missing", "failed"])(
@@ -265,7 +325,7 @@ it.each(["missing", "failed"])(
     catalogFails = kind === "failed";
     start();
     await userEvent.click(
-      await screen.findByRole("button", { name: "Select browser" }),
+      await screen.findByRole("button", { name: "Edit browsers" }),
     );
     await screen.findByText("browser_1");
     await waitFor(() =>
@@ -427,4 +487,32 @@ it("explains when a managed provider cannot offer human control", async () => {
     "This browser provider does not support a viewer or human control.",
   );
   expect(screen.queryByRole("button", { name: "Take control" })).toBeNull();
+});
+
+it("saves reordered browser bindings and shows the new default", async () => {
+  const user = userEvent.setup();
+  options.push({ ...browser, id: "browser_2", name: "Second browser" });
+  start();
+  await user.click(
+    await screen.findByRole("button", { name: "Edit browsers" }),
+  );
+  await waitFor(() =>
+    expect(
+      (screen.getByRole("button", { name: "Add browser" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false),
+  );
+  await user.click(screen.getByRole("button", { name: "Add browser" }));
+  await user.click(
+    screen.getAllByRole("button", { name: "Move browser up" })[1],
+  );
+  await user.click(screen.getByRole("button", { name: "Save selection" }));
+  await waitFor(() => expect(requests).toHaveLength(1));
+  expect(await requests[0].clone().json()).toMatchObject({
+    items: [{ browser_id: "browser_2" }, { browser_id: "browser_1" }],
+  });
+  const selected = await screen.findByRole("button", {
+    name: /Second browser.*Default/,
+  });
+  expect(selected.getAttribute("aria-pressed")).toBe("true");
 });

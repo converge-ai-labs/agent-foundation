@@ -306,3 +306,68 @@ async def test_fixed_schedule_target_requires_clearing_initial_resources(service
             path, json={"invocation": schedule["invocation"]}, headers=runs_kit.if_match(updated.json())
         )
         assert invalid.status_code == 400, invalid.text
+
+
+async def test_initial_browser_catalog_and_atomic_replacement(service, runs_kit, resources):
+    fields, _ = resources
+    first = fields["browser_binding"]
+    response = await service.client.post(
+        f"{service.api}/browsers/attach",
+        json={"name": "Another", "cdp_url": "wss://example.com/devtools/browser/static"},
+    )
+    assert response.status_code == 201, response.text
+    second_id = response.json()["id"]
+    second = {"browser_id": second_id, "tab_access": "global", "preparation": "run_start"}
+    expected = [second, first]
+    created = await service.client.post(
+        f"{service.api}/threads",
+        json=runs_kit.message(service.agent, "First input", browser_bindings=[second, first["browser_id"]]),
+        headers=runs_kit.fresh_key(),
+    )
+    assert created.status_code == 201, created.text
+    thread = created.json()["thread"]
+    run = created.json()["run"]
+    assert run["browser_bindings"] == expected and run["browser_binding"] == second
+    path = f"{service.api}/threads/{thread['id']}/browsers"
+    current = await service.client.get(path)
+    assert current.json() == {"items": expected}
+    tag = current.headers["ETag"]
+    for method in ("GET", "PUT"):
+        legacy = await service.client.request(method, path[:-1], json=second_id, headers={"If-Match": tag})
+        assert legacy.status_code == 409 and "browser_multiple_bindings" in legacy.text, legacy.text
+    duplicate = await service.client.put(path, json={"items": [second_id, second]}, headers={"If-Match": tag})
+    assert duplicate.status_code == 400, duplicate.text
+    updated = await service.client.put(path, json={"items": list(reversed(expected))}, headers={"If-Match": tag})
+    assert updated.status_code == 200 and updated.headers["ETag"] != tag, updated.text
+    assert updated.json()["items"] == list(reversed(expected))
+    stale = await service.client.put(path, json={"items": []}, headers={"If-Match": tag})
+    assert stale.status_code == 412, stale.text
+    cleared = await service.client.put(path, json={"items": []}, headers={"If-Match": updated.headers["ETag"]})
+    assert cleared.json() == {"items": []}
+    legacy = await service.client.put(path[:-1], json=second_id, headers={"If-Match": cleared.headers["ETag"]})
+    assert legacy.status_code == 200 and legacy.json()["browser_id"] == second_id, legacy.text
+    frozen = await runs_kit.get_run(service, run["id"])
+    assert frozen["browser_bindings"] == expected and frozen["browser_binding"] == second
+
+
+async def test_fresh_schedule_freezes_browser_catalog(service, runs_kit, resources):
+    fields, _ = resources
+    first = fields["browser_binding"]
+    response = await service.client.post(
+        f"{service.api}/browsers/attach", json={"name": "Another", "cdp_url": "https://example.com/gateway"}
+    )
+    assert response.status_code == 201, response.text
+    second = {"browser_id": response.json()["id"], "tab_access": "global", "preparation": "first_use"}
+    requested = {"browser_bindings": [first["browser_id"], second]}
+    response = await create_schedule(service, runs_kit, service.agent, requested)
+    assert response.status_code == 201, response.text
+    schedule = response.json()
+    occurrence = await trigger(service, schedule, runs_kit, key="catalog-trigger")
+    await dispatch.process(service.runtime, schedule["id"])
+    async with short_session(service.runtime.storage) as session:
+        item = await session.get_one(OccurrenceRow, occurrence["id"])
+        entry = await session.get_one(InboxEntryRow, item.entry_id)
+        assert entry.assigned_run_id
+    run = await runs_kit.get_run(service, entry.assigned_run_id)
+    assert run["browser_bindings"] == [first, second]
+    assert run["browser_binding"] == first

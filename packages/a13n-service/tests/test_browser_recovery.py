@@ -4,15 +4,13 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from a13n_harness.capabilities.browser import BrowserError, BrowserHumanControl
-from a13n_service.infra import outbox
+from a13n_harness.capabilities.browser import BrowserHumanControl
 from a13n_service.infra.db import transaction
 from a13n_service.infra.errors import ServiceError
 from a13n_service.runs.attempts import AttemptControl
-from a13n_service.runs.browsers import admission, control, lifecycle, maintenance
-from a13n_service.runs.browsers.tables import BrowserBlockedRow, BrowserOperationRow, BrowserRow
+from a13n_service.runs.browsers import admission, lifecycle, maintenance
+from a13n_service.runs.browsers.tables import BrowserOperationRow, BrowserRow
 from a13n_service.runs.execute import execute
-from sqlalchemy import select
 
 from .test_browser_external import attach
 from .test_browser_external import external_connect as external_connect
@@ -54,9 +52,6 @@ async def test_unknown_operation_retirement_is_terminal(service, runs_kit, scrip
         row.idle_seconds = 60
         row.last_used_at = datetime.now(UTC) - timedelta(minutes=2)
     await maintenance.maintain(service.runtime, browser["workspace_id"], browser["id"])
-    async with transaction(service.runtime.storage) as session:
-        assert (await session.get_one(BrowserRow, browser["id"])).status == "ready"
-    assert (await command(service, runs_kit, browser["id"], "release"))["status"] == "deleted"
     async with transaction(service.runtime.storage) as session:
         assert (await session.get_one(BrowserOperationRow, permit.id)).settled_at is None
         row = await session.get_one(BrowserRow, browser["id"])
@@ -106,73 +101,32 @@ async def test_explicit_retirement_protects_all_active_borrowers(service, runs_k
     assert response.status_code == 409 and "browser_in_use" in response.text
 
 
-async def test_unknown_takeover_can_cancel_before_grant_then_retire(service, runs_kit, scripted_model):
+async def test_expired_attempt_operation_does_not_block_recovered_run_or_takeover(service, runs_kit, scripted_model):
     supplier, browser = await setup(service, runs_kit)
-    await command(service, runs_kit, browser["id"], "prepare")
-    lease, binding = await bound_run(service, runs_kit, scripted_model, browser)
+    agent = await runs_kit.create_agent(service, scripted_model)
+    lease, binding = await bound_run(service, runs_kit, scripted_model, browser, agent=agent)
     permit = await admission.admit(service.runtime, lease, binding)
-    taken = await command(service, runs_kit, browser["id"], "takeover", thread_id=lease.thread_id)
-    assert taken["control"] == "draining" and not supplier.grants
+    from a13n_service.runs.tables import AttemptRow
+
+    async with transaction(service.runtime.storage) as session:
+        attempt = await session.get_one(AttemptRow, lease.attempt_id)
+        attempt.lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    other, _ = await bound_run(service, runs_kit, scripted_model, browser, agent=agent)
+    recovered = await admission.admit(service.runtime, other, binding)
+    await admission.settle(service.runtime, recovered)
+    taken = await command(service, runs_kit, browser["id"], "takeover")
+    assert taken["control"] == "human" and supplier.grants
     with pytest.raises(BrowserHumanControl):
-        await admission.admit(service.runtime, lease, binding)
-    current = (await service.client.get(f"{service.api}/browsers/{browser['id']}")).json()
-    response = await service.client.post(
-        f"{service.api}/browsers/{browser['id']}/release", headers=runs_kit.if_match(current)
-    )
-    assert response.status_code == 409 and "browser_in_use" in response.text
+        await admission.admit(service.runtime, other, binding)
     returned = await command(service, runs_kit, browser["id"], "handback")
-    assert returned["control"] == "automation" and not supplier.grants and not supplier.revoked
+    assert returned["control"] == "automation" and not supplier.grants and supplier.revoked
+    reopened = await admission.admit(service.runtime, other, binding)
+    await admission.settle(service.runtime, reopened)
     async with transaction(service.runtime.storage) as session:
         assert (await session.get_one(BrowserOperationRow, permit.id)).settled_at is None
-        assert (await session.scalars(select(BrowserBlockedRow))).one().suppressed
-    assert not await outbox.claim(
-        service.runtime.storage, "browser_handback", owner="test", limit=10, lease_seconds=60, max_attempts=12
-    )
-    with pytest.raises(BrowserError, match="unsettled"):
-        await admission.admit(service.runtime, lease, binding)
-    await complete(service, runs_kit, scripted_model, lease)
-    assert (await command(service, runs_kit, browser["id"], "release"))["status"] == "deleted"
 
 
-@pytest.mark.parametrize("expired", [False, True])
-async def test_cancel_fences_concurrent_inventory_before_viewer_grant(
-    service, runs_kit, scripted_model, monkeypatch, expired
-):
-    supplier, browser = await setup(service, runs_kit)
-    lease, _ = await bound_run(service, runs_kit, scripted_model, browser)
-    entered, finish = asyncio.Event(), asyncio.Event()
-    original = control.inventory
-
-    async def inventory(*args):
-        pages = await original(*args)
-        entered.set()
-        await finish.wait()
-        return pages
-
-    monkeypatch.setattr(control, "inventory", inventory)
-    taking = asyncio.create_task(command(service, runs_kit, browser["id"], "takeover", thread_id=lease.thread_id))
-    try:
-        await asyncio.wait_for(entered.wait(), 5)
-        if expired:
-            async with transaction(service.runtime.storage) as session:
-                (await session.get_one(BrowserRow, browser["id"])).claim_until = datetime.now(UTC) - timedelta(
-                    seconds=1
-                )
-        current = (await service.client.get(f"{service.api}/browsers/{browser['id']}")).json()
-        response = await service.client.post(
-            f"{service.api}/browsers/{browser['id']}/handback", headers=runs_kit.if_match(current)
-        )
-        if expired:
-            assert response.status_code == 200 and response.json()["control"] == "automation", response.text
-        else:
-            assert response.status_code == 409 and "browser_operation_pending" in response.text
-    finally:
-        finish.set()
-        await taking
-    assert bool(supplier.grants) != expired
-
-
-async def test_persisted_baseline_requires_revoke_not_cancellation(service, runs_kit, scripted_model, monkeypatch):
+async def test_uncertain_viewer_grant_requires_revoke_not_cancellation(service, runs_kit, scripted_model, monkeypatch):
     supplier, browser = await setup(service, runs_kit)
     lease, _ = await bound_run(service, runs_kit, scripted_model, browser)
 
@@ -185,7 +139,7 @@ async def test_persisted_baseline_requires_revoke_not_cancellation(service, runs
     assert current["control"] == "returning" and supplier.grants
     async with transaction(service.runtime.storage) as session:
         row = await session.get_one(BrowserRow, browser["id"])
-        assert row.human_baseline is not None and row.viewer is None
+        assert row.viewer is None and not supplier.connections
     current = await command(service, runs_kit, browser["id"], "handback")
     assert current["control"] == "automation" and not supplier.grants and supplier.revoked
 
@@ -225,46 +179,31 @@ async def test_explicit_release_preserves_handback_obligation(service, runs_kit,
     assert response.status_code == 409 and "browser_in_use" in response.text
 
 
-async def test_expired_inventory_cannot_grant_after_cancel_and_retake(service, runs_kit, scripted_model, monkeypatch):
+async def test_late_viewer_grant_cannot_publish_after_handback_and_retake(service, runs_kit, monkeypatch):
     supplier, browser = await setup(service, runs_kit)
-    lease, _ = await bound_run(service, runs_kit, scripted_model, browser)
     entered, finish = asyncio.Event(), asyncio.Event()
-    original_inventory = control.inventory
+    original = supplier.ensure_viewer
 
-    async def inventory(*args):
-        pages = await original_inventory(*args)
-        entered.set()
-        await finish.wait()
-        return pages
+    async def ensure(state, grant_id, *, episode, expires_at):
+        if episode == 1:
+            entered.set()
+            await finish.wait()
+        return await original(state, grant_id, episode=episode, expires_at=expires_at)
 
-    monkeypatch.setattr(control, "inventory", inventory)
-    taking = asyncio.create_task(command(service, runs_kit, browser["id"], "takeover", thread_id=lease.thread_id))
-    retaking = None
-    retake_entered, retake_finish = asyncio.Event(), asyncio.Event()
-    original_prepare = lifecycle.prepare
-
-    async def prepare(*args, **kwargs):
-        retake_entered.set()
-        await retake_finish.wait()
-        return await original_prepare(*args, **kwargs)
-
+    monkeypatch.setattr(supplier, "ensure_viewer", ensure)
+    taking = asyncio.create_task(command(service, runs_kit, browser["id"], "takeover"))
     try:
         await asyncio.wait_for(entered.wait(), 5)
         async with transaction(service.runtime.storage) as session:
             row = await session.get_one(BrowserRow, browser["id"])
             old_grant = row.viewer_id
             row.claim_until = datetime.now(UTC) - timedelta(seconds=1)
-        await command(service, runs_kit, browser["id"], "handback")
-        monkeypatch.setattr(lifecycle, "prepare", prepare)
-        retaking = asyncio.create_task(command(service, runs_kit, browser["id"], "takeover", thread_id=lease.thread_id))
-        await asyncio.wait_for(retake_entered.wait(), 5)
-        finish.set()
-        await taking
-        assert not supplier.grants
+        returned = await command(service, runs_kit, browser["id"], "handback")
+        assert returned["control"] == "automation" and old_grant in supplier.revoked
+        retaken = await command(service, runs_kit, browser["id"], "takeover")
+        assert retaken["episode"] == 2 and retaken["control"] == "human"
     finally:
         finish.set()
-        retake_finish.set()
         await taking
-        if retaking is not None:
-            await retaking
-    assert supplier.grants and old_grant not in supplier.grants
+    assert len(supplier.grants) == 1 and old_grant not in supplier.grants
+    assert not supplier.connections

@@ -11,7 +11,7 @@ from a13n_service.runs.browsers.tables import BrowserRow, BrowserSelectionRow, B
 from sqlalchemy import select
 
 from .test_browser_recovery import complete
-from .test_browsers import Supplier, bound_run, command, setup
+from .test_browsers import Supplier, bound_run, command, pending_browser_work, setup
 from .test_browsers import invocation as invocation
 
 pytestmark = pytest.mark.anyio
@@ -150,20 +150,17 @@ async def test_observed_runtime_replacement_invalidates_generation(service, runs
     assert (await command(service, runs_kit, browser["id"], "prepare"))["generation"] == 2
 
 
-async def test_stop_refuses_unknown_operations_and_active_borrowers(service, runs_kit, scripted_model):
+async def test_stop_refuses_active_borrowers_but_not_stale_operations(service, runs_kit, scripted_model):
     _, browser = await setup(service, runs_kit, supplier=RetainedSupplier(), supports_stop=True)
     lease, binding = await bound_run(service, runs_kit, scripted_model, browser)
-    permit = await admission.admit(service.runtime, lease, binding)
-    await lifecycle.ready_target(service.runtime, browser["workspace_id"], browser["id"])
-    for active in (True, False):
-        if not active:
-            await complete(service, runs_kit, scripted_model, lease)
-        current = (await service.client.get(f"{service.api}/browsers/{browser['id']}")).json()
-        response = await service.client.post(
-            f"{service.api}/browsers/{browser['id']}/stop", headers=runs_kit.if_match(current)
-        )
-        assert response.status_code == 409 and "browser_in_use" in response.text
-    await admission.settle(service.runtime, permit)
+    await command(service, runs_kit, browser["id"], "prepare")
+    await admission.admit(service.runtime, lease, binding)
+    current = (await service.client.get(f"{service.api}/browsers/{browser['id']}")).json()
+    response = await service.client.post(
+        f"{service.api}/browsers/{browser['id']}/stop", headers=runs_kit.if_match(current)
+    )
+    assert response.status_code == 409 and "browser_in_use" in response.text
+    await complete(service, runs_kit, scripted_model, lease)
     assert (await command(service, runs_kit, browser["id"], "stop"))["status"] == "stopped"
 
 
@@ -202,7 +199,7 @@ async def test_paid_refusal_never_publishes_reconcilable_intent(
     async with transaction(service.runtime.storage) as session:
         row = await session.get_one(BrowserRow, browser["id"])
         assert row.status == status and row.generation == 1
-        assert not await lifecycle.unsettled(session, row.id)
+        assert not await pending_browser_work(session, row.id)
 
     # An allowed call still publishes one generation-consistent preparation and permit.
     invocation.tool_call.side_effect = None
@@ -212,7 +209,7 @@ async def test_paid_refusal_never_publishes_reconcilable_intent(
     async with transaction(service.runtime.storage) as session:
         row = await session.get_one(BrowserRow, browser["id"])
         assert row.status == "ready" and row.generation == (2 if status == "stopped" else 1)
-        assert not await lifecycle.unsettled(session, row.id)
+        assert not await pending_browser_work(session, row.id)
 
 
 @pytest.mark.parametrize("browser_budget", [2, 5])

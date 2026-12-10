@@ -9,6 +9,7 @@ from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.outbox import Claim, Handler, settle
 from a13n_service.runs import inbox
 from a13n_service.runs.browsers import lifecycle
+from a13n_service.runs.browsers.schemas import BrowserBinding
 from a13n_service.runs.browsers.tables import BrowserBlockedRow, BrowserRow, ThreadBrowserRow
 from a13n_service.runs.notices import StaleNotice
 from a13n_service.runs.runtime import Runtime
@@ -31,7 +32,7 @@ async def eligible(session: AsyncSession, runtime: Runtime, registration: Browse
     row = await session.get(BrowserRow, registration.browser_id)
     origin = await session.get(RunRow, registration.run_id)
     thread = await session.get(ThreadRow, registration.thread_id)
-    binding = await session.get(ThreadBrowserRow, registration.thread_id)
+    binding = await session.get(ThreadBrowserRow, (registration.thread_id, registration.browser_id))
     current = await now(session)
     if (
         registration.suppressed
@@ -49,7 +50,7 @@ async def eligible(session: AsyncSession, runtime: Runtime, registration: Browse
         or thread is None
         or thread.archived_at is not None
         or binding is None
-        or binding.browser_id != row.id
+        or BrowserBinding.model_validate(binding).model_dump(mode="json") not in origin.frozen_browser_bindings
     ):
         return None
     scope = WorkspaceScope(row.organization_id, row.workspace_id)

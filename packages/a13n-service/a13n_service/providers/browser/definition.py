@@ -172,6 +172,7 @@ class BrowserProviderDefinition[C: BaseModel, K: BaseModel](ProviderDefinition[C
     supports_viewer: bool = False
     supports_stop: bool = False
     supports_files: bool = False
+    supports_resize: bool = False
 
     def validate_domain(self) -> None:
         if not isinstance(self.recipe_model, type) or not issubclass(self.recipe_model, BaseModel):

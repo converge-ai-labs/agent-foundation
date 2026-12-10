@@ -31,7 +31,7 @@ from a13n_harness.tool_execution import ToolExecutionRuntime
 
 if TYPE_CHECKING:
     from a13n_harness.builder import AgentDefinition, SubagentDefinition
-    from a13n_harness.capabilities.browser import BrowserBackend
+    from a13n_harness.capabilities.browser import BrowserBackend, BrowserBinding
     from a13n_harness.capabilities.steering import SteeringBridge
     from a13n_harness.capabilities.web import WebBinding
     from a13n_harness.capabilities.working_state import TaskStateBinding, WorkingStateObserver
@@ -179,6 +179,7 @@ class RunBindings:
     unattended: bool = field(default=False, kw_only=True)
     capabilities: tuple[AbstractCapability[AgentContext], ...] = ()
     browser_backend: BrowserBackend | None = None
+    browser_bindings: tuple[BrowserBinding, ...] = field(default=(), kw_only=True)
     web: WebBinding | None = None
     object_store: ObjectStore | None = None
     document_converter: DocumentConverter | None = None
@@ -250,6 +251,12 @@ class RunBindings:
             raise TypeError("observation must be a HarnessObservationContext or None")
         if self.state_store is not None and not isinstance(self.state_store, StateStore):
             raise TypeError("RunBindings.state_store must implement StateStore")
+        if self.browser_bindings:
+            from a13n_harness.capabilities.browser import browser_catalog
+
+            if self.browser_backend is not None:
+                raise ValueError("Specify either browser_bindings or browser_backend.")
+            object.__setattr__(self, "browser_bindings", browser_catalog(self.browser_bindings))
         if self.browser_backend is not None:
             from a13n_harness.capabilities.browser import BrowserBackend
 
@@ -314,6 +321,7 @@ class RunBindings:
         usage_reporter: UsageReporter | UsageDeltaReporter | None = None,
         capabilities: Sequence[AbstractCapability[AgentContext]] = (),
         browser_backend: BrowserBackend | None = None,
+        browser_bindings: Sequence[BrowserBinding] = (),
         web: WebBinding | None = None,
         object_store: ObjectStore | None = None,
         document_converter: DocumentConverter | None = None,
@@ -354,6 +362,7 @@ class RunBindings:
             usage_reporter=usage_reporter,
             capabilities=tuple(capabilities),
             browser_backend=browser_backend,
+            browser_bindings=tuple(browser_bindings),
             web=web,
             object_store=object_store,
             document_converter=document_converter,
@@ -511,6 +520,7 @@ class AgentContext:
     )
     _started_at_monotonic: float = field(default_factory=monotonic, repr=False, compare=False)
     browser_backend: BrowserBackend | None = None
+    browser_bindings: tuple[BrowserBinding, ...] = field(default=(), kw_only=True)
     web: WebBinding | None = None
     object_store: ObjectStore | None = None
     document_converter: DocumentConverter | None = None

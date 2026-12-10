@@ -1,10 +1,10 @@
 """Managed Browser identities, desired bindings and public observations."""
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from a13n_harness.capabilities.browser.geometry import BrowserResizeResult, BrowserSize, DisplaySize, ViewportSize
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, JsonValue, SecretStr
 
 from a13n_service.infra.ids import ObjectId
 
@@ -43,6 +43,33 @@ class BrowserBinding(BaseModel):
     preparation: Literal["first_use", "run_start"] = "first_use"
 
 
+def _normalize_binding(value: object) -> object:
+    return {"browser_id": value} if isinstance(value, str) else value
+
+
+type BrowserBindingInput = Annotated[
+    BrowserBinding, BeforeValidator(_normalize_binding, json_schema_input_type=ObjectId | BrowserBinding)
+]
+
+
+def _unique_bindings(items: list[BrowserBinding]) -> list[BrowserBinding]:
+    if len({item.browser_id for item in items}) != len(items):
+        raise ValueError("Browser binding IDs must be unique")
+    return items
+
+
+type BrowserBindingsInput = Annotated[list[BrowserBindingInput], Field(max_length=16), AfterValidator(_unique_bindings)]
+
+
+class BrowserBindingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    items: BrowserBindingsInput
+
+
+class BrowserBindingsView(BaseModel):
+    items: list[BrowserBinding]
+
+
 class Browser(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: str
@@ -77,7 +104,7 @@ class BrowserPage(BaseModel):
 
 class Takeover(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-    thread_id: ObjectId
+    thread_id: ObjectId | None = None
     lease_seconds: int | None = Field(default=None, ge=1, strict=True)
 
 

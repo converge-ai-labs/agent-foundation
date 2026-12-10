@@ -1,4 +1,8 @@
 {
+  "Get Browser Bindings": "获取浏览器绑定列表",
+  "List desired browser bindings in default-first order.": "按顺序列出期望的浏览器绑定，默认浏览器排在首位。",
+  "Replace Browser Bindings": "替换浏览器绑定列表",
+  "Replace all desired browser bindings, with the default first.": "替换全部期望的浏览器绑定，列表中的第一项为默认浏览器。",
   "Explicit native file-input capabilities. Null fields inherit the provider's value.": "显式指定原生文件输入能力。值为 null 的字段沿用提供方的设置。",
   "Native file-input profile overrides for the model; null fields inherit provider defaults.": "覆盖模型的原生文件输入配置；值为 null 的字段沿用提供方的默认设置。",
   "Match the owning Service Run's recorded Agent ID. Traces without Agent correlation are excluded; omit this filter to retain historical lookup behavior.": "匹配所属 Service Run 记录的 Agent ID。缺少 Agent 关联的 Trace 不会匹配；省略此条件可保留历史查询行为。",

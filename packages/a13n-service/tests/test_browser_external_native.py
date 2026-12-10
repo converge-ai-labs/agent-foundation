@@ -4,18 +4,18 @@ import asyncio
 from dataclasses import replace
 
 import pytest
-from a13n_harness.capabilities.browser import BrowserError
+from a13n_harness.capabilities.browser import BrowserError, BrowserRuntimeChanged
 from a13n_harness.capabilities.browser.cdp import Chromium
 from a13n_service.infra.db import transaction
 from a13n_service.runs.attempts import AttemptControl
-from a13n_service.runs.browsers import execution, lifecycle
+from a13n_service.runs.browsers import execution
 from a13n_service.runs.browsers.tables import BrowserSelectionRow, BrowserTabRow
 from a13n_service.runs.claim import claim
 from a13n_service.runs.execute import execute
 from sqlalchemy import select
 
 from .test_browser_external import attach
-from .test_browsers import bound_run, command
+from .test_browsers import bound_run, command, pending_browser_work
 from .test_browsers import invocation as invocation
 
 pytestmark = pytest.mark.anyio
@@ -64,8 +64,9 @@ async def finish(service, runs_kit, scripted_model, lease):
     assert run["status"] == "completed", run.get("failure")
 
 
+@pytest.mark.parametrize("discovery", [False, True])
 async def test_external_attach_native_tools_and_cross_run_reconnect(
-    service, runs_kit, scripted_model, invocation, external_chromium
+    service, runs_kit, scripted_model, invocation, external_chromium, discovery
 ):
     endpoint, process = external_chromium
     origin = endpoint.replace("ws://", "http://").split("/devtools/")[0]
@@ -81,7 +82,7 @@ async def test_external_attach_native_tools_and_cross_run_reconnect(
             for info in (await observer.send("Target.getTargets"))["targetInfos"]
             if info["type"] == "page"
         }
-        browser = await attach(service, runs_kit, cdp_url=endpoint, headers={})
+        browser = await attach(service, runs_kit, cdp_url=origin if discovery else endpoint, headers={})
         agent = await runs_kit.create_agent(service, scripted_model, toolsets={"browser": {"enabled": True}})
         first, binding = await bound_run(service, runs_kit, scripted_model, browser, agent=agent)
         scripted_model.call("browser_tabs", {"action": "new"}, call_id="call_external_new")
@@ -93,7 +94,7 @@ async def test_external_attach_native_tools_and_cross_run_reconnect(
             owned = ownership.target_id
             assert owned not in original and ownership.thread_id == first.thread_id
             assert (await session.get_one(BrowserSelectionRow, (browser["id"], first.thread_id))).target_id == owned
-            assert not await lifecycle.unsettled(session, browser["id"])
+            assert not await pending_browser_work(session, browser["id"])
         # A new Run borrows the same attachment with exact persisted ownership and selection.
         response = await runs_kit.submit(service, first.thread_id, runs_kit.message(agent, "Continue"))
         assert response.status_code == 201, response.text
@@ -115,6 +116,8 @@ async def test_external_attach_native_tools_and_cross_run_reconnect(
             await backend.tabs("select", target=popup)
             old = backend.native.browser
             await old.client.ws.close()
+            with pytest.raises(BrowserRuntimeChanged, match="re-established"):
+                await backend.tabs("list")
             tabs = await backend.tabs("list")
             assert backend.native.browser is not old
             assert next(tab for tab in tabs if tab.selected).target == popup

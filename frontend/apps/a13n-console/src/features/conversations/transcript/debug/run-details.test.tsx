@@ -93,3 +93,38 @@ it.each<{
     }
   },
 );
+
+it("lists the captured browser order and the default", async () => {
+  const run = fixtureRun({
+    browser_bindings: [
+      { browser_id: "browser_default", tab_access: "thread" },
+      { browser_id: "browser_secondary", tab_access: "global" },
+    ],
+  });
+  get.mockImplementation(async (path: string) => ({
+    response: new Response(),
+    data:
+      path === "/api/v1/runs/{run_id}"
+        ? run
+        : path.endsWith("/usage")
+          ? { models: [] }
+          : { items: [], next_cursor: null },
+  }));
+  const cache = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  render(
+    <QueryClientProvider client={cache}>
+      <MemoryRouter>
+        <RunDetailsDialog run={run} index={1} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Details" }));
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Captured browsers" }),
+  );
+  expect(await screen.findByText("browser_default")).toBeTruthy();
+  expect(screen.getByText("browser_secondary")).toBeTruthy();
+  expect(screen.getByText("Default")).toBeTruthy();
+});
