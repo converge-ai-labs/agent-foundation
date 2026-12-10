@@ -393,8 +393,9 @@ async def test_google_ai_plan_login_and_private_refresh(tmp_path, monkeypatch, m
         )
         == initial
     )
-    assert (oauth_root / "accounts" / f"{account_id}.json").stat().st_mode & 0o777 == 0o600
-    assert (oauth_root / "google-ai-plan-client.json").stat().st_mode & 0o777 == 0o600
+    if os.name == "posix":
+        assert (oauth_root / "accounts" / f"{account_id}.json").stat().st_mode & 0o777 == 0o600
+        assert (oauth_root / "google-ai-plan-client.json").stat().st_mode & 0o777 == 0o600
     plugin = google_ai_plan.GoogleAIPlanPlugin()
     plugin.bind_store(oauth_root)
     admitted = ModelProviderCatalog((plugin,), installed=()).registrations["google-ai-plan"]
@@ -472,7 +473,8 @@ async def test_google_ai_plan_host_inference_settings_are_private_and_separate(t
     restored = GoogleAIPlanPlugin()
     restored.bind_store(tmp_path)
     assert (await restored._snapshot())[0].revision == before
-    assert (tmp_path / "google-ai-plan-client.json").stat().st_mode & 0o777 == 0o600
+    if os.name == "posix":
+        assert (tmp_path / "google-ai-plan-client.json").stat().st_mode & 0o777 == 0o600
 
     def respond(request):
         assert request.headers["user-agent"] == "my-org-agent/1.0"
