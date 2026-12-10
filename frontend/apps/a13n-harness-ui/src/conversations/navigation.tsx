@@ -77,6 +77,7 @@ import { writePreference } from "../shell/preferences";
 import {
   NavigationDisplay,
   metadataFields,
+  metadataIcons,
   readGrouping,
   readMetadata,
   type MetadataField,
@@ -623,18 +624,24 @@ export function ConversationNavigation({
                   <MenuSeparator />
                   <MenuGroup>
                     <MenuGroupLabel>{t("Show")}</MenuGroupLabel>
-                    {visibleFields.map((field) => (
-                      <MenuCheckboxItem
-                        key={field}
-                        checked={metadata.includes(field)}
-                        closeOnClick={false}
-                        onCheckedChange={(checked) =>
-                          changeMetadata(field, checked)
-                        }
-                      >
-                        {metadataLabels[field]}
-                      </MenuCheckboxItem>
-                    ))}
+                    {visibleFields.map((field) => {
+                      const Icon = metadataIcons[field];
+                      return (
+                        <MenuCheckboxItem
+                          key={field}
+                          checked={metadata.includes(field)}
+                          closeOnClick={false}
+                          onCheckedChange={(checked) =>
+                            changeMetadata(field, checked)
+                          }
+                        >
+                          <span className={styles.metadataMenuItem}>
+                            <Icon aria-hidden="true" />
+                            <span>{metadataLabels[field]}</span>
+                          </span>
+                        </MenuCheckboxItem>
+                      );
+                    })}
                   </MenuGroup>
                 </MenuPopup>
               </Menu>

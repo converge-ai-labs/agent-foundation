@@ -251,7 +251,7 @@ export function RecentNavigation({
                   </Button>
                 )}
               </div>
-              <div hidden={!open}>
+              <div hidden={!open} className={styles.groupThreads}>
                 {group === "attention" && markReadFailed && (
                   <ErrorNotice
                     inline

@@ -3575,6 +3575,7 @@ it("shows persistent opt-in metadata on Project, pinned, and expanded worker row
   );
   for (const name of ["Branch", "Project", "Host", "Updated time"]) {
     const item = screen.getByRole("menuitemcheckbox", { name });
+    expect(item.querySelector("svg")).toBeTruthy();
     expect(item.getAttribute("aria-checked")).toBe("false");
     await user.click(item);
     expect(
@@ -3584,23 +3585,28 @@ it("shows persistent opt-in metadata on Project, pinned, and expanded worker row
     ).toBe("true");
   }
   await user.keyboard("{Escape}");
-  expect(pinned.getByTitle(longBranch).getAttribute("data-field")).toBe(
-    "branch",
-  );
+  const branchItem = pinned.getByTitle(longBranch);
+  expect(branchItem.getAttribute("data-field")).toBe("branch");
+  expect(branchItem.querySelector("svg")).toBeTruthy();
   expect(pinned.getByText("Build Device +1")).toBeTruthy();
-  expect(pinned.getByText("2m").getAttribute("title")).toBeTruthy();
+  expect(
+    pinned.getByText("2m").closest("[data-field]")?.getAttribute("title"),
+  ).toBeTruthy();
   expect(pinned.getByText("Pinned lead").getAttribute("title")).toBe(
     "Pinned lead",
   );
   await user.click(pinned.getByRole("button", { name: /expand workers/i }));
-  expect((await pinned.findByText(workerBranch)).getAttribute("title")).toBe(
-    workerBranch,
-  );
+  expect(
+    (await pinned.findByText(workerBranch))
+      .closest("[data-field]")
+      ?.getAttribute("title"),
+  ).toBe(workerBranch);
   await user.click(screen.getByRole("button", { name: "One" }));
   const group = within(screen.getByRole("region", { name: "One" }));
   expect(
     (await group.findAllByText("One")).some(
-      (item) => item.getAttribute("data-field") === "project",
+      (item) =>
+        item.closest("[data-field]")?.getAttribute("data-field") === "project",
     ),
   ).toBe(true);
   view.unmount();

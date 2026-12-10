@@ -1,9 +1,17 @@
 import { createContext } from "react";
+import { Clock, Folder, GitBranch, Monitor } from "@phosphor-icons/react";
 import { readPreference } from "../shell/preferences";
 
 export const metadataFields = ["branch", "project", "host", "updated"] as const;
 export type MetadataField = (typeof metadataFields)[number];
 export type GroupBy = "projects" | "status" | "recent";
+
+export const metadataIcons = {
+  branch: GitBranch,
+  project: Folder,
+  host: Monitor,
+  updated: Clock,
+} as const;
 
 export function readGrouping(): GroupBy {
   const saved = readPreference("navigation-view", "projects");

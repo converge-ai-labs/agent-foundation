@@ -1,8 +1,12 @@
 import { canShareThread } from "../sharing";
 import type { TFunction } from "i18next";
 import { useTranslation } from "../i18n";
-import { NavigationDisplay, type MetadataField } from "./navigation-display";
-import { Fragment, memo, useContext, useId, useRef, useState } from "react";
+import {
+  NavigationDisplay,
+  metadataIcons,
+  type MetadataField,
+} from "./navigation-display";
+import { memo, useContext, useId, useRef, useState } from "react";
 import { NavLink, useNavigate, useLocation } from "react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -390,18 +394,20 @@ function ThreadRowView({
             </strong>
             {metadata.length > 0 && (
               <span className={styles.threadMetadata}>
-                {metadata.map(({ field, text, tooltip }, index) => (
-                  <Fragment key={field}>
-                    {index > 0 && (
-                      <span className={styles.metadataSep} aria-hidden="true">
-                        ·
-                      </span>
-                    )}
-                    <span data-field={field} title={tooltip ?? text}>
-                      {text}
+                {metadata.map(({ field, text, tooltip }) => {
+                  const Icon = metadataIcons[field];
+                  return (
+                    <span
+                      key={field}
+                      className={styles.metadataItem}
+                      data-field={field}
+                      title={tooltip ?? text}
+                    >
+                      <Icon aria-hidden="true" />
+                      <span className={styles.metadataValue}>{text}</span>
                     </span>
-                  </Fragment>
-                ))}
+                  );
+                })}
               </span>
             )}
             {row.thread.role === "coordinator" &&

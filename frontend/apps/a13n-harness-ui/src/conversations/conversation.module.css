@@ -42,6 +42,16 @@
   :is([data-slot="menu-radio-item"], [data-slot="menu-checkbox-item"]) {
   font-size: var(--harness-nav-font);
 }
+.metadataMenuItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.metadataMenuItem > svg {
+  width: 14px;
+  height: 14px;
+  color: var(--a13n-secondary);
+}
 .navigationHeading > span {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -107,10 +117,11 @@
     opacity: 1;
   }
 }
-.projectGroup {
+.projectGroup,
+.statusGroup {
   margin-bottom: 2px;
 }
-.projectGroup:has(.groupThreads:not([hidden])) {
+:is(.projectGroup, .statusGroup):has(.groupThreads:not([hidden])) {
   margin-bottom: 12px;
 }
 .projectPreview {
@@ -281,9 +292,6 @@
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
-}
-.statusGroup {
-  margin-block-end: 8px;
 }
 .statusToggle {
   flex: 1;
@@ -535,7 +543,7 @@
 .threadMetadata {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 8px;
   width: max-content;
   max-width: 100%;
   min-width: 0;
@@ -544,14 +552,22 @@
   line-height: 15px;
   color: var(--a13n-secondary);
 }
-.threadMetadata > span {
+.metadataItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+.metadataItem > svg {
+  flex-shrink: 0;
+  width: 11px;
+  height: 11px;
+  color: var(--a13n-tertiary);
+}
+.metadataValue {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.metadataSep {
-  flex-shrink: 0;
-  color: var(--a13n-tertiary);
 }
 .threadMetadata > :is([data-field="branch"], [data-field="project"]) {
   flex: 1 1 0;
