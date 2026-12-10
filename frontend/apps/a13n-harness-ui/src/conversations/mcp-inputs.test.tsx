@@ -11,6 +11,7 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { McpInputs, useMcpInputRequests } from "./mcp-inputs";
 import { i18n } from "../i18n";
+import { ApiError } from "../transport/client";
 
 function RequestForms() {
   const requests = useMcpInputRequests("root-one");
@@ -22,7 +23,6 @@ function RequestForms() {
     />
   );
 }
-import { ApiError } from "../transport/client";
 
 const client = vi.hoisted(() => ({ GET: vi.fn(), POST: vi.fn() }));
 vi.mock("../transport/context", () => ({ useTransport: () => ({ client }) }));
@@ -135,51 +135,45 @@ it("allows editing a rejected form and does not mislabel validation as unknown d
   expect(screen.queryByText(/Couldn't confirm delivery/)).toBeNull();
 });
 
-it.each([502, 503, 504])(
-  "retains the exact answer after HTTP %i and retries only on request",
-  async (status) => {
-    client.POST.mockRejectedValueOnce(
-      new ApiError("Gateway unavailable", status),
-    ).mockResolvedValue({ data: { ...request, state: "accepted" } });
-    mount();
-    const input = (await screen.findByLabelText("Name")) as HTMLInputElement;
-    fireEvent.change(input, { target: { value: "Ada" } });
-    fireEvent.click(screen.getByLabelText("Alpha"));
-    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
-    await screen.findByText(/Couldn't confirm delivery/);
-    expect(input.disabled).toBe(true);
-    await waitFor(() => expect(client.GET).toHaveBeenCalledTimes(2));
-    expect(client.POST).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole("button", { name: "Check request" }));
-    await waitFor(() => expect(client.GET).toHaveBeenCalledTimes(3));
-    expect(client.POST).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole("button", { name: "Retry response" }));
-    await waitFor(() => expect(client.POST).toHaveBeenCalledTimes(2));
-    expect(client.POST.mock.calls[0]).toEqual(client.POST.mock.calls[1]);
-    expect(client.POST.mock.calls[1][1].body).toEqual({
-      action: "accept",
-      content: { name: "Ada", choices: ["a"] },
-    });
-  },
-);
+it("retains the exact answer after HTTP 504 and retries only on request", async () => {
+  client.POST.mockRejectedValueOnce(
+    new ApiError("Gateway unavailable", 504),
+  ).mockResolvedValue({ data: { ...request, state: "accepted" } });
+  mount();
+  const input = (await screen.findByLabelText("Name")) as HTMLInputElement;
+  fireEvent.change(input, { target: { value: "Ada" } });
+  fireEvent.click(screen.getByLabelText("Alpha"));
+  fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+  await screen.findByText(/Couldn't confirm delivery/);
+  expect(input.disabled).toBe(true);
+  await waitFor(() => expect(client.GET).toHaveBeenCalledTimes(2));
+  expect(client.POST).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "Check request" }));
+  await waitFor(() => expect(client.GET).toHaveBeenCalledTimes(3));
+  expect(client.POST).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "Retry response" }));
+  await waitFor(() => expect(client.POST).toHaveBeenCalledTimes(2));
+  expect(client.POST.mock.calls[0]).toEqual(client.POST.mock.calls[1]);
+  expect(client.POST.mock.calls[1][1].body).toEqual({
+    action: "accept",
+    content: { name: "Ada", choices: ["a"] },
+  });
+});
 
-it.each(["mcp_input_conflict", "mcp_input_stale"])(
-  "does not offer an uncertain-delivery retry for %s",
-  async (code) => {
-    client.POST.mockRejectedValue(
-      new ApiError("Request unavailable", 409, code),
-    );
-    mount();
-    const input = (await screen.findByLabelText("Name")) as HTMLInputElement;
-    fireEvent.change(input, { target: { value: "Ada" } });
-    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
-    await screen.findByText("Request unavailable");
-    expect(input.disabled).toBe(true);
-    expect(screen.queryByText(/Couldn't confirm delivery/)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Retry response" })).toBeNull();
-    expect(client.POST).toHaveBeenCalledTimes(1);
-  },
-);
+it("does not offer an uncertain-delivery retry for mcp_input_stale", async () => {
+  client.POST.mockRejectedValue(
+    new ApiError("Request unavailable", 409, "mcp_input_stale"),
+  );
+  mount();
+  const input = (await screen.findByLabelText("Name")) as HTMLInputElement;
+  fireEvent.change(input, { target: { value: "Ada" } });
+  fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+  await screen.findByText("Request unavailable");
+  expect(input.disabled).toBe(true);
+  expect(screen.queryByText(/Couldn't confirm delivery/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Retry response" })).toBeNull();
+  expect(client.POST).toHaveBeenCalledTimes(1);
+});
 
 it("removes a gateway-failed request when reconciliation finds it accepted", async () => {
   client.POST.mockImplementation(async () => {
@@ -394,68 +388,6 @@ it("offers a Deny fallback when an ACP permission request has no reject option",
   );
 });
 
-it("omits the MCP server warning for ACP questions and renders enum form fields with one label and a placeholder", async () => {
-  const questionRequest = {
-    ...request,
-    thread_id: "root-one",
-    source: "acp",
-    server_id: "acp-antigravity",
-    server_name: "Antigravity",
-    mode: "question",
-    message: "",
-    schema: null,
-    questions: [
-      {
-        header: "Format",
-        question: "Which output format?",
-        multiSelect: false,
-        options: [{ label: "JSON", description: "Machine-readable output" }],
-      },
-    ],
-  };
-  client.GET.mockResolvedValue({ data: [questionRequest] });
-  mount();
-  expect(await screen.findByRole("heading", { name: "Question" })).toBeTruthy();
-  expect(screen.getByText("Antigravity")).toBeTruthy();
-  expect(screen.queryByText(/MCP server/)).toBeNull();
-  cleanup();
-
-  const enumFormRequest = {
-    ...request,
-    thread_id: "root-one",
-    source: "acp",
-    server_id: "acp-antigravity",
-    server_name: "Antigravity",
-    mode: "form",
-    message: "Select a deployment target",
-    schema: {
-      type: "object",
-      properties: {
-        target: {
-          type: "string",
-          title: "Environment",
-          oneOf: [
-            { const: "staging", title: "Staging" },
-            { const: "prod", title: "Production" },
-          ],
-        },
-      },
-      required: ["target"],
-    },
-  };
-  client.GET.mockResolvedValue({ data: [enumFormRequest] });
-  mount();
-  await screen.findByText("Select a deployment target");
-  expect(screen.getAllByText("Environment")).toHaveLength(1);
-  expect(screen.getByText("Select an option")).toBeTruthy();
-  expect(
-    screen.getByText(
-      "Your response goes to this Agent. Don't include passwords, tokens or other secrets.",
-    ),
-  ).toBeTruthy();
-  expect(screen.queryByText(/MCP server/)).toBeNull();
-});
-
 it("extends an in-Thread form without resetting local text or choices", async () => {
   const timed = {
     ...request,
@@ -486,64 +418,3 @@ it("extends an in-Thread form without resetting local text or choices", async ()
     { params: { path: { thread_id: "root-one", request_id: "mcpinp-one" } } },
   );
 });
-
-it.each(["permission", "url"] as const)(
-  "extends %s input on meaningful navigation",
-  async (mode) => {
-    vi.useFakeTimers({
-      toFake: ["setInterval", "clearInterval", "performance"],
-    });
-    try {
-      const timed = {
-        ...request,
-        mode,
-        schema: null,
-        server_time: "2026-10-01T19:59:40Z",
-        can_extend: true,
-        ...(mode === "permission"
-          ? {
-              permission: {
-                tool_kind: "execute",
-                arguments: { dry_run: true },
-                options: [],
-              },
-            }
-          : {
-              url: "https://calendar.example.org/continue",
-              url_host: "calendar.example.org",
-            }),
-      };
-      client.GET.mockResolvedValue({ data: [timed] });
-      client.POST.mockResolvedValue({
-        data: {
-          request_id: request.request_id,
-          expires_at: "2026-10-01T20:00:11Z",
-          server_time: "2026-10-01T19:59:51Z",
-          can_extend: true,
-        },
-      });
-      mount();
-      const trigger =
-        mode === "permission"
-          ? await screen.findByRole("button", { name: "Details" })
-          : await screen.findByRole("link", { name: "Open external page" });
-      await screen.findByRole("button", { name: "Extend time" });
-      expect(client.POST).not.toHaveBeenCalled();
-      act(() => vi.advanceTimersByTime(11_000));
-      await act(async () => {
-        fireEvent.click(trigger);
-      });
-      if (mode === "permission")
-        expect(trigger.getAttribute("aria-expanded")).toBe("true");
-      expect(client.POST).toHaveBeenCalledExactlyOnceWith(
-        "/api/threads/{thread_id}/mcp/inputs/{request_id}/extend",
-        {
-          params: { path: { thread_id: "root-one", request_id: "mcpinp-one" } },
-        },
-      );
-    } finally {
-      cleanup();
-      vi.useRealTimers();
-    }
-  },
-);

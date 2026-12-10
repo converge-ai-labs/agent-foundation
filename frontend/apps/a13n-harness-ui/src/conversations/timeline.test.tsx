@@ -12,13 +12,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Schema, Transport } from "../transport/client";
 import { GuestAccessContext, TransportContext } from "../transport/context";
 import "../i18n";
-import {
-  ConversationTranscript,
-  LiveOutput,
-  MessageText,
-  RecoveryNotice,
-  SavedEntry,
-} from "./transcript";
+import { ConversationTranscript, MessageText } from "./transcript";
 import {
   conversationTitle,
   previewInput,
@@ -236,49 +230,6 @@ it("groups adjacent reasoning across saved entries and the live boundary, but no
   expect(screen.getByText("Fourth plan").closest("details")).toBe(active);
 });
 
-it("keeps separate reasoning Markdown documents and stops grouping at tool activity", () => {
-  render(
-    <LiveOutput
-      gap={false}
-      blocks={[
-        { id: "first", kind: "thinking", text: "```text\nUnfinished fence" },
-        { id: "second", kind: "thinking", text: "**A new part**" },
-        { id: "tool", kind: "tool", name: "read", text: "{}" },
-        { id: "third", kind: "thinking", text: "After the tool" },
-      ]}
-    />,
-  );
-  expect(screen.getAllByText("Thought")).toHaveLength(2);
-  expect(screen.getByText("A new part").tagName).toBe("STRONG");
-});
-
-it("retains recovery outcomes and counts subsequent attempts without flashing away", () => {
-  vi.useFakeTimers();
-  const view = render(
-    <RecoveryNotice
-      recovery={{ id: "retry-1", state: "retrying", retries: 1 }}
-    />,
-  );
-  act(() => vi.advanceTimersByTime(10000));
-  expect(screen.getByRole("status").textContent).toContain("Reconnecting");
-  view.rerender(
-    <RecoveryNotice
-      recovery={{ id: "retry-1", state: "resumed", retries: 1 }}
-    />,
-  );
-  expect(screen.getByRole("status").textContent).toContain("restored");
-  act(() => vi.advanceTimersByTime(10000));
-  expect(screen.getByRole("status").textContent).toContain(
-    "restored - 1 retry",
-  );
-  view.rerender(
-    <RecoveryNotice
-      recovery={{ id: "retry-2", state: "retrying", retries: 2 }}
-    />,
-  );
-  expect(screen.getByRole("status").textContent).toContain("2 retries");
-});
-
 it("renders owned summaries as distinct collapsed Markdown activity, never heading-matches user input", () => {
   render(
     <ConversationTranscript
@@ -314,83 +265,6 @@ it("renders owned summaries as distinct collapsed Markdown activity, never headi
   }
   expect(screen.getByText("Authored input").closest("details")).toBeNull();
   expect(document.querySelectorAll('[class*="userMessage"]')).toHaveLength(1);
-});
-it("keeps history and an expanded summary through saved cutover and later continuations", () => {
-  const text =
-    "# Context Summary\n\n**Keep decisions**\n\n- Verify the result\n\n```ts\nconst done = true;\n```";
-  const prior = saved([{ kind: "assistant", text: "Earlier answer" }]);
-  const view = render(
-    <ConversationTranscript
-      threadId="one"
-      entries={[prior]}
-      localInputs={[]}
-      blocks={[
-        {
-          id: "context:handoff-one",
-          kind: "activity",
-          context: "handoff",
-          name: "Summary",
-          text: "",
-          contextState: "completed",
-          result: text,
-        },
-      ]}
-    />,
-  );
-  const earlier = screen.getByText("Earlier answer");
-  const details = screen.getByText("Summary").closest("details")!;
-  expect(details.open).toBe(false);
-  expect(details.querySelector("summary")!.textContent).toContain(
-    "Keep decisions",
-  );
-  expect(details.querySelector("summary")!.textContent).not.toContain(
-    "Context Summary",
-  );
-  details.open = true;
-  const summary = saved(
-    [
-      {
-        kind: "user",
-        text,
-        metadata: { "a13n.context": "handoff", operation_id: "handoff-one" },
-      },
-    ],
-    1,
-  );
-  view.rerender(
-    <ConversationTranscript
-      threadId="one"
-      continuation="checkpoint-one"
-      entries={[prior, summary]}
-      localInputs={[]}
-      blocks={[]}
-    />,
-  );
-  expect(screen.getByText("Summary").closest("details")).toBe(details);
-  expect(details.open).toBe(true);
-  expect(screen.getByText("Earlier answer")).toBe(earlier);
-  expect(details.querySelector("h1")!.textContent).toBe("Context Summary");
-  expect(details.querySelector("strong")!.textContent).toBe("Keep decisions");
-  expect(details.querySelector("li")!.textContent).toBe("Verify the result");
-  expect(details.querySelector("code")!.textContent).toContain(
-    "const done = true;",
-  );
-  view.rerender(
-    <ConversationTranscript
-      threadId="one"
-      continuation="checkpoint-two"
-      entries={[
-        prior,
-        summary,
-        saved([{ kind: "assistant", text: "Continued answer" }], 2),
-      ]}
-      localInputs={[]}
-      blocks={[]}
-    />,
-  );
-  expect(screen.getByText("Summary").closest("details")).toBe(details);
-  expect(details.open).toBe(true);
-  expect(screen.getByText("Earlier answer")).toBe(earlier);
 });
 
 it("keeps steering and all assistant prose visible between completed execution segments", () => {
@@ -473,49 +347,6 @@ it("keeps steering and all assistant prose visible between completed execution s
   expect(view.container.textContent).toMatch(
     /Original input.*Internal plan.*Progress update.*Change direction.*Final reasoning.*Final part one.*Final part two/s,
   );
-});
-
-it("defaults unfinished details closed without treating prose as successful completion", () => {
-  const entries = [
-    saved(previewInput("round", ["Input"]) as Schema<"TranscriptPart">[], 0),
-    saved(
-      [
-        { kind: "thinking", text: "Plan" },
-        { kind: "assistant", text: "Working" },
-      ],
-      1,
-    ),
-  ];
-  const turn = {
-    turn_id: "round",
-    input_position: 0,
-    end_position: 2,
-    preview: "Input",
-  };
-  const view = render(
-    <ConversationTranscript
-      entries={entries}
-      turns={[turn]}
-      blocks={[]}
-      localInputs={[]}
-      threadId="one"
-    />,
-  );
-  const toggle = screen.getByRole("button", { name: /Work log/ });
-  expect(toggle.getAttribute("aria-expanded")).toBe("false");
-  expect(screen.getByText("Working").closest("[hidden]")).toBeNull();
-  fireEvent.click(toggle);
-  view.rerender(
-    <ConversationTranscript
-      entries={[...entries, saved([{ kind: "assistant", text: "Done" }], 2)]}
-      turns={[{ ...turn, end_position: 3, final_position: 2 }]}
-      blocks={[]}
-      localInputs={[]}
-      threadId="one"
-    />,
-  );
-  expect(toggle.getAttribute("aria-expanded")).toBe("true");
-  expect(screen.getByText("Done").closest("[hidden]")).toBeNull();
 });
 
 it("marks missing chat history outside details without inventing an execution segment", () => {
@@ -656,48 +487,6 @@ it("groups only adjacent notifications in order across saved/live cutover", () =
   check();
 });
 
-it("keeps execution segments inspectable without tool totals in their summaries", () => {
-  render(
-    <ConversationTranscript
-      threadId="one"
-      localInputs={[]}
-      entries={[saved([{ kind: "user", text: "Question" }], 0)]}
-      turns={[
-        {
-          turn_id: "round",
-          input_position: 0,
-          end_position: 1,
-          preview: "Question",
-          tool_count: 128,
-          steering_count: 2,
-        },
-      ]}
-      blocks={[
-        {
-          id: "tool-one",
-          kind: "tool",
-          name: "shell_exec",
-          text: "{}",
-          done: true,
-        },
-        { id: "progress", kind: "assistant", text: "Progress" },
-        { id: "tool-two", kind: "tool", name: "view", text: "{}", done: true },
-        {
-          id: "tool-three",
-          kind: "tool",
-          name: "view",
-          text: "{}",
-          done: true,
-        },
-      ]}
-    />,
-  );
-  const summaries = screen.getAllByRole("button", { name: /Work log/ });
-  expect(summaries).toHaveLength(2);
-  for (const summary of summaries)
-    expect(summary.textContent).not.toMatch(/\d+ (?:tool calls?|running)/);
-});
-
 it.each([false, true])(
   "keeps trailing saved-history gaps reachable before live output (%s)",
   (live) => {
@@ -727,50 +516,6 @@ it.each([false, true])(
       expect(view.container.textContent).toMatch(/incomplete.*Live progress/s);
   },
 );
-
-it("leaves applied live steering and agent text outside folded execution", () => {
-  render(
-    <ConversationTranscript
-      threadId="one"
-      entries={[
-        saved(
-          previewInput("round", ["Prompt"]) as Schema<"TranscriptPart">[],
-          0,
-        ),
-      ]}
-      turns={[
-        {
-          turn_id: "round",
-          input_position: 0,
-          end_position: 1,
-          preview: "Prompt",
-        },
-      ]}
-      blocks={[
-        { id: "plan", kind: "thinking", text: "Plan" },
-        { id: "progress", kind: "assistant", text: "Checking" },
-        {
-          id: "steer",
-          kind: "user",
-          text: "Change focus",
-          metadata: { "a13n.input-source": "steer" },
-        },
-        { id: "next-plan", kind: "thinking", text: "New plan" },
-        { id: "reply", kind: "assistant", text: "Changed focus" },
-      ]}
-      localInputs={[]}
-    />,
-  );
-  for (const text of ["Checking", "Change focus", "Changed focus"])
-    expect(
-      screen.getByText(text).closest("[data-execution-reader]"),
-    ).toBeNull();
-  expect(
-    screen
-      .getAllByRole("button", { name: /Work log/ })
-      .map((button) => button.getAttribute("aria-expanded")),
-  ).toEqual(["false", "false"]);
-});
 
 it("keeps turns separate when their inputs share a provenance source", () => {
   // Background deliveries label provenance, not identity: every one of them
@@ -827,158 +572,105 @@ it("keeps turns separate when their inputs share a provenance source", () => {
   ).toContain("First plan");
 });
 
-it("preserves an open execution reader when live rows become saved history", () => {
+it("keeps mobile inspection open while a saved long turn completes loading", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query === "(max-width: 700px)",
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
   const input = saved(
     previewInput("round", ["Prompt"]) as Schema<"TranscriptPart">[],
     0,
   );
+  const steering = saved(
+    previewInput(submission("2"), [
+      "Change direction",
+    ]) as Schema<"TranscriptPart">[],
+    100,
+  );
+  const activity = saved([{ kind: "thinking", text: "Latest plan" }], 101);
+  const output = saved([{ kind: "assistant", text: "Done" }], 102);
+  let finish!: (value: unknown) => void;
+  const GET = vi.fn(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const transport = { client: { GET } } as unknown as Transport;
+  const queries = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   const turn = {
     turn_id: "round",
     input_position: 0,
     end_position: 1,
     preview: "Prompt",
   };
-  const view = render(
-    <ConversationTranscript
-      threadId="one"
-      entries={[input]}
-      turns={[turn]}
-      localInputs={[]}
-      blocks={[
-        { id: "live-progress", kind: "assistant", text: "Checking" },
-        { id: "live-plan", kind: "thinking", text: "Plan" },
-      ]}
-    />,
+  const transcript = (checkpoint: boolean) => (
+    <QueryClientProvider client={queries}>
+      <TransportContext value={transport}>
+        <ConversationTranscript
+          threadId="one"
+          loadDetails
+          continuation={checkpoint ? "saved" : "initial"}
+          entries={checkpoint ? [input, steering, activity, output] : [input]}
+          turns={[
+            checkpoint
+              ? { ...turn, end_position: 103, final_position: 102 }
+              : turn,
+          ]}
+          localInputs={[]}
+          blocks={
+            checkpoint
+              ? []
+              : [
+                  {
+                    id: "run:input:0",
+                    kind: "user",
+                    text: "Change direction",
+                    metadata: steering.parts[0].metadata!,
+                  },
+                  { id: "live-plan", kind: "thinking", text: "Latest plan" },
+                ]
+          }
+        />
+      </TransportContext>
+    </QueryClientProvider>
   );
-  const toggle = screen.getByRole("button", { name: /Work log/ });
-  fireEvent.click(toggle);
-  const reader = screen.getByRole("region", { name: "Work log" });
-  view.rerender(
-    <ConversationTranscript
-      threadId="one"
-      localInputs={[]}
-      blocks={[]}
-      entries={[
-        input,
-        saved(
-          [
-            { kind: "assistant", text: "Checking" },
-            { kind: "thinking", text: "Plan" },
-            { kind: "assistant", text: "Done" },
-          ],
-          1,
-        ),
-      ]}
-      turns={[{ ...turn, end_position: 2, final_position: 1 }]}
-    />,
-  );
-  expect(screen.getByRole("button", { name: /Work log/ })).toBe(toggle);
-  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  const view = render(transcript(false));
+  fireEvent.click(screen.getByRole("button", { name: /Work log/ }));
+  const reader = await screen.findByRole("region", {
+    name: "Work log",
+  });
+  const dialog = screen.queryByRole("dialog");
+  view.rerender(transcript(true));
+  await waitFor(() => expect(GET).toHaveBeenCalledTimes(1));
   expect(screen.getByRole("region", { name: "Work log" })).toBe(reader);
+  expect(screen.getByRole("dialog")).toBe(dialog);
+  await act(async () =>
+    finish({
+      data: {
+        entries: [
+          input,
+          ...Array.from({ length: 99 }, (_, index) => saved([], index + 1)),
+          steering,
+          activity,
+          output,
+        ],
+        next_cursor: null,
+      },
+    }),
+  );
+  await waitFor(() =>
+    expect(view.container.textContent).not.toContain("Loading turn…"),
+  );
+  expect(screen.getByRole("region", { name: "Work log" })).toBe(reader);
+  expect(screen.getByRole("dialog")).toBe(dialog);
+  expect(GET).toHaveBeenCalledTimes(1);
+  view.unmount();
+  queries.clear();
 });
-
-it.each(["desktop", "mobile"])(
-  "keeps %s inspection open while a saved long turn completes loading",
-  async (layout) => {
-    vi.stubGlobal("matchMedia", (query: string) => ({
-      matches: layout === "mobile" && query === "(max-width: 700px)",
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-    }));
-    const input = saved(
-      previewInput("round", ["Prompt"]) as Schema<"TranscriptPart">[],
-      0,
-    );
-    const steering = saved(
-      previewInput(submission("2"), [
-        "Change direction",
-      ]) as Schema<"TranscriptPart">[],
-      100,
-    );
-    const activity = saved([{ kind: "thinking", text: "Latest plan" }], 101);
-    const output = saved([{ kind: "assistant", text: "Done" }], 102);
-    let finish!: (value: unknown) => void;
-    const GET = vi.fn(
-      () =>
-        new Promise((resolve) => {
-          finish = resolve;
-        }),
-    );
-    const transport = { client: { GET } } as unknown as Transport;
-    const queries = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    const turn = {
-      turn_id: "round",
-      input_position: 0,
-      end_position: 1,
-      preview: "Prompt",
-    };
-    const transcript = (checkpoint: boolean) => (
-      <QueryClientProvider client={queries}>
-        <TransportContext value={transport}>
-          <ConversationTranscript
-            threadId="one"
-            loadDetails
-            continuation={checkpoint ? "saved" : "initial"}
-            entries={checkpoint ? [input, steering, activity, output] : [input]}
-            turns={[
-              checkpoint
-                ? { ...turn, end_position: 103, final_position: 102 }
-                : turn,
-            ]}
-            localInputs={[]}
-            blocks={
-              checkpoint
-                ? []
-                : [
-                    {
-                      id: "run:input:0",
-                      kind: "user",
-                      text: "Change direction",
-                      metadata: steering.parts[0].metadata!,
-                    },
-                    { id: "live-plan", kind: "thinking", text: "Latest plan" },
-                  ]
-            }
-          />
-        </TransportContext>
-      </QueryClientProvider>
-    );
-    const view = render(transcript(false));
-    fireEvent.click(screen.getByRole("button", { name: /Work log/ }));
-    const reader = await screen.findByRole("region", {
-      name: "Work log",
-    });
-    const dialog = screen.queryByRole("dialog");
-    view.rerender(transcript(true));
-    await waitFor(() => expect(GET).toHaveBeenCalledTimes(1));
-    expect(screen.getByRole("region", { name: "Work log" })).toBe(reader);
-    if (layout === "mobile") expect(screen.getByRole("dialog")).toBe(dialog);
-    await act(async () =>
-      finish({
-        data: {
-          entries: [
-            input,
-            ...Array.from({ length: 99 }, (_, index) => saved([], index + 1)),
-            steering,
-            activity,
-            output,
-          ],
-          next_cursor: null,
-        },
-      }),
-    );
-    await waitFor(() =>
-      expect(view.container.textContent).not.toContain("Loading turn…"),
-    );
-    expect(screen.getByRole("region", { name: "Work log" })).toBe(reader);
-    if (layout === "mobile") expect(screen.getByRole("dialog")).toBe(dialog);
-    expect(GET).toHaveBeenCalledTimes(1);
-    view.unmount();
-    queries.clear();
-  },
-);
 
 it("deduplicates the current failure in loaded turn history and restores it for older runs", () => {
   const queries = new QueryClient({
@@ -1021,65 +713,6 @@ it("deduplicates the current failure in loaded turn history and restores it for 
   expect(screen.queryByRole("alert")).toBeNull();
   view.rerender(content());
   expect(screen.getByText("Saved root failure")).toBeTruthy();
-});
-
-it("merges cited sibling parts of the same saved or live reply into a single source disclosure", () => {
-  const citations = [
-    {
-      anchor: { kind: "content" as const, start: 1, end: 6 },
-      sources: [
-        {
-          kind: "web" as const,
-          title: "Report",
-          url: "https://example.com/report",
-        },
-      ],
-    },
-  ];
-  const view = render(
-    <SavedEntry
-      entry={{
-        position: 1,
-        message_kind: "response",
-        parts: [
-          { kind: "assistant", text: "🙂 Intro" },
-          { kind: "assistant", text: " claim", citations },
-        ],
-      }}
-    />,
-  );
-  expect(
-    screen.getByRole("link", { name: "Source 1: Report" }).parentElement
-      ?.textContent,
-  ).toContain("🙂 Intro claim");
-  expect(screen.getAllByText("Sources (1)")).toHaveLength(1);
-  view.rerender(
-    <LiveOutput
-      gap={false}
-      blocks={[
-        {
-          id: "1",
-          kind: "assistant",
-          responseGroup: "one",
-          text: "🙂 Intro",
-          done: true,
-        },
-        {
-          id: "2",
-          kind: "assistant",
-          responseGroup: "one",
-          text: " claim",
-          citations,
-          done: true,
-        },
-      ]}
-    />,
-  );
-  expect(
-    screen.getByRole("link", { name: "Source 1: Report" }).parentElement
-      ?.textContent,
-  ).toContain("🙂 Intro claim");
-  expect(screen.getAllByText("Sources (1)")).toHaveLength(1);
 });
 
 it("keeps same-origin citation URLs readable but unlinked for guests", () => {

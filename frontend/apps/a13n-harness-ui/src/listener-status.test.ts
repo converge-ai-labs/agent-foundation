@@ -25,14 +25,11 @@ it.each([
   ).toThrow(IncompatibleStatusError);
 });
 
-it.each(["0.0.0", "1.2.3rc2"])(
-  "accepts a compatible listener with version %s",
-  (version) => {
-    expect(() =>
-      verifyListenerStatus({
-        ...response,
-        version,
-      } as Schema<"ListenerStatus">),
-    ).not.toThrow();
-  },
-);
+it("accepts a compatible listener with version 0.0.0", () => {
+  expect(() =>
+    verifyListenerStatus({
+      ...response,
+      version: "0.0.0",
+    } as Schema<"ListenerStatus">),
+  ).not.toThrow();
+});

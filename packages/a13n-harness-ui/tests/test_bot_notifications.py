@@ -101,12 +101,29 @@ async def test_intermediate_text_notifies_before_slow_work_and_survives_terminal
             ]
             assert await app._store.threads.acknowledge_read((receipt(read),)) == ()
         assert len({notice.message_id for notice in notices}) == len(notices)
+        snapshot = await bot.snapshot()
+        history = await app.get_thread_transcript(thread_id=BOT_THREAD_ID, limit=100)
+        prose = [part for entry in history.entries for part in entry.parts if part.kind == "assistant"]
+        assert [part.text for part in prose] == [notice.brief for notice in notices]
+        publications = [message for message in snapshot.messages if message.role == "assistant"]
+        assert [(message.text, message.display_ids) for message in publications] == [
+            (part.text, (part.display_id,)) for part in prose
+        ]
         # Old final display items must not be re-published under a later receipt.
         await bot.submit(BotSubmit(input_id="later", text="Next short task"))
         assert (await consumed(app, "later")).state == "completed"
         assert [notice.brief for notice in notices][-1] == "Another result."
         assert notices[-1].origin_browser_id is None
         assert len(notices) == (2 if ending == "silent" else 3)
+        if ending == "final":
+            snapshot = await bot.snapshot()
+            history = await app.get_thread_transcript(thread_id=BOT_THREAD_ID, limit=100)
+    if ending == "final":
+        async with open_harness_ui_app(
+            _settings(tmp_path / "state"), configuration_path=root, host_mode="webui"
+        ) as app:
+            assert (await app.get_thread_transcript(thread_id=BOT_THREAD_ID, limit=100)).entries == history.entries
+            assert (await (await ready(app)).snapshot()).messages == snapshot.messages
 
 
 async def test_each_new_publication_atomically_fences_read_reports_and_duplicate_is_noop(tmp_path):

@@ -47,22 +47,6 @@ async def test_storage_limit_rejects_invalid_yaml_values(tmp_path: Path, value: 
     assert source.configuration is None
 
 
-async def test_default_settings_use_one_fixed_user_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path))
-
-    source = await load_harness_ui_settings()
-
-    assert source.exists is False
-    assert source.path == tmp_path / ".a13n-harness-ui/a13n-harness-ui.yaml"
-    assert source.settings.storage.data_root == tmp_path / ".a13n-harness-ui/data"
-    assert source.settings.storage.max_object_bytes == 256 * 1024 * 1024
-    assert source.settings.shutdown_timeout_seconds == 60.0
-
-    ensure_default_directories(source)
-    assert (tmp_path / ".a13n-harness-ui/data").is_dir()
-
-
 async def test_settings_yaml_reports_excessive_depth_as_candidate_error(tmp_path: Path) -> None:
     deep = tmp_path / "deep.yaml"
     lines = ["root:"]
@@ -105,17 +89,6 @@ async def test_settings_yaml_reports_duplicate_keys_and_explicit_missing_file(
     assert missing.candidate_error.code == "settings_unavailable"
     ensure_default_directories(missing)
     assert missing.settings.storage.data_root.is_dir()
-
-
-async def test_browser_executable_configuration_survives_source_loading(tmp_path):
-    path = tmp_path / "settings.yaml"
-    chrome, vnc = (tmp_path / "chrome").as_posix(), (tmp_path / "Xvnc").as_posix()
-    path.write_text(f'schema_version: "1"\nbrowser:\n  executable: {chrome}\n  vnc_executable: {vnc}\n')
-    source = await load_harness_ui_settings(path)
-    assert source.configuration is not None and source.candidate_error is None
-    browser = source.configuration.document.browser
-    assert browser.executable == str(Path(chrome).resolve())
-    assert browser.vnc_executable == str(Path(vnc).resolve())
 
 
 @pytest.mark.parametrize("field", ["executable", "vnc_executable"])

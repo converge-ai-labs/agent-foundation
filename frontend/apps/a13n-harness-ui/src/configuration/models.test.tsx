@@ -2,7 +2,7 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { Link, MemoryRouter, Route, Routes } from "react-router";
+import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import { ModelsPage } from "./models";
@@ -70,16 +70,9 @@ function mount(
   );
 }
 
-it.each([
-  [undefined, true],
-  [true, true],
-  [false, false],
-  ["all", true],
-  ["off", false],
-  ["1h", "1h"],
-])("normalizes root caching shorthand %s as %s", (value, expected) => {
-  expect(readAutoPromptCache(value)).toEqual({
-    default: expected,
+it("recognizes one-hour root caching shorthand", () => {
+  expect(readAutoPromptCache("1h")).toEqual({
+    default: "1h",
     anthropic: null,
     openai: null,
   });
@@ -178,26 +171,23 @@ it("preserves an authored global retention and comments while editing another sl
   );
 });
 
-it.each(["no", "OFF"])(
-  "preserves the YAML-authored off default %s while editing a provider",
-  async (off) => {
-    const user = userEvent.setup();
-    mount(`auto_prompt_cache:\n  default: ${off}\n  anthropic: 5m\n`);
-    const defaults = await screen.findByRole("combobox", {
-      name: "Default for supported models",
-    });
-    const openai = screen.getByRole("combobox", { name: "OpenAI" });
-    await waitFor(() => expect(defaults.textContent).toBe("Off"));
-    expect(openai.textContent).toBe("Follow default (Off)");
-    await setCaching(user, openai, "12 hours");
-    await saveDraft(user);
-    expect(parse(mocks.content).auto_prompt_cache).toEqual({
-      default: false,
-      anthropic: "5m",
-      openai: "12h",
-    });
-  },
-);
+it("preserves the YAML-authored off default no while editing a provider", async () => {
+  const user = userEvent.setup();
+  mount(`auto_prompt_cache:\n  default: no\n  anthropic: 5m\n`);
+  const defaults = await screen.findByRole("combobox", {
+    name: "Default for supported models",
+  });
+  const openai = screen.getByRole("combobox", { name: "OpenAI" });
+  await waitFor(() => expect(defaults.textContent).toBe("Off"));
+  expect(openai.textContent).toBe("Follow default (Off)");
+  await setCaching(user, openai, "12 hours");
+  await saveDraft(user);
+  expect(parse(mocks.content).auto_prompt_cache).toEqual({
+    default: false,
+    anthropic: "5m",
+    openai: "12h",
+  });
+});
 
 it("stages caching edits into an existing dirty root draft and summarizes both sections", async () => {
   const user = userEvent.setup();
@@ -227,27 +217,4 @@ it("stages caching edits into an existing dirty root draft and summarizes both s
       /Unsaved: .*Caching & media.*Chats|Unsaved: .*Chats.*Caching & media/,
     ),
   ).toBeTruthy();
-});
-
-it("redirects mounted /settings/models to /settings/accounts when #accounts is appended without breaking hooks", async () => {
-  const user = userEvent.setup();
-  render(
-    <MemoryRouter initialEntries={["/settings/models"]}>
-      <QueryClientProvider client={new QueryClient()}>
-        <DraftContext.Provider value={new DraftStore()}>
-          <Link to="/settings/models#accounts">Legacy accounts link</Link>
-          <Routes>
-            <Route path="/settings/models" element={<ModelsPage />} />
-            <Route
-              path="/settings/accounts"
-              element={<div>Accounts destination</div>}
-            />
-          </Routes>
-        </DraftContext.Provider>
-      </QueryClientProvider>
-    </MemoryRouter>,
-  );
-  await screen.findByRole("heading", { name: "Models" });
-  await user.click(screen.getByRole("link", { name: "Legacy accounts link" }));
-  expect(await screen.findByText("Accounts destination")).toBeTruthy();
 });

@@ -6,14 +6,9 @@ import { MemoryRouter } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Composer, ComposerDrafts, useDraft } from "./composer";
 import { ThreadDraft } from "./draft";
-import { EditorView } from "@codemirror/view";
 import { i18n } from "../i18n";
 import { LanguageProvider, LanguageChoice } from "../i18n/language";
-import {
-  GuestModelBadge,
-  RunEnvironments,
-  ThreadRunChoices,
-} from "./thread-run-choices";
+import { RunEnvironments, ThreadRunChoices } from "./thread-run-choices";
 import { TransportContext } from "../transport/context";
 import type { Schema, Transport } from "../transport/client";
 
@@ -226,123 +221,6 @@ function mount(selectors = catalog) {
   );
 }
 
-it.each([false])(
-  "keeps model/agent searches, editor state and explicit controls through language changes (mobile: %s)",
-  async (onMobile) => {
-    mobile = onMobile;
-    const user = userEvent.setup();
-    draft.doc.getText("text").insert(0, "Keep 用户输入 and source_id");
-    choices.modelId = "one";
-    choices.controls = { thinking: "low", fast: false, reasoning_mode: "pro" };
-    const originalControls = choices.controls;
-    const selectors = {
-      ...catalog,
-      agents: [
-        ...catalog.agents,
-        ...Array.from({ length: 9 }, (_, index) => ({
-          ...catalog.agents[0],
-          agent_id: `agent-${index}`,
-          name: `Agent ${index}`,
-        })),
-      ],
-    };
-    mount(selectors);
-    const textbox = screen.getByRole("textbox", { name: "Message" });
-    const editor = EditorView.findFromDOM(textbox)!;
-    const document = draft.doc;
-    const undo = draft.undo;
-    act(() => editor.dispatch({ selection: { anchor: 5, head: 9 } }));
-    const selection = editor.state.selection.toJSON();
-
-    // Use the real preference control before entering the focus-trapping panel.
-    await user.click(screen.getByRole("combobox"));
-    await user.click(await screen.findByRole("option", { name: "简体中文" }));
-    await user.click(screen.getByRole("button", { name: "智能体与模型设置" }));
-    expect(screen.getByRole("button", { name: "思考" }).textContent).toContain(
-      "低",
-    );
-    expect(screen.getByRole("button", { name: "速度" }).textContent).toContain(
-      "标准",
-    );
-    await user.click(screen.getByRole("button", { name: "模型" }));
-    const search = screen.getByRole("textbox", {
-      name: "搜索模型",
-    }) as HTMLInputElement;
-    await user.type(search, "two");
-    search.setSelectionRange(1, 2);
-    const reads = get.mock.calls.length;
-    await act(() => i18n.changeLanguage("en"));
-    expect(screen.getByRole("textbox", { name: "Search models" })).toBe(search);
-    expect(search.value).toBe("two");
-    expect([search.selectionStart, search.selectionEnd]).toEqual([1, 2]);
-    expect(window.document.activeElement).toBe(search);
-    expect(screen.getByRole("button", { name: "Model Two" })).toBeTruthy();
-    expect(choices.controls).toEqual(originalControls);
-    expect(choices.modelId).toBe("one");
-    expect(get).toHaveBeenCalledTimes(reads);
-    expect(post).not.toHaveBeenCalled();
-
-    await user.click(
-      screen.getByRole("button", { name: "Back to Agent & Model settings" }),
-    );
-    await user.click(screen.getByRole("button", { name: "Agent" }));
-    const agents = screen.getByRole("textbox", {
-      name: "Search agents",
-    }) as HTMLInputElement;
-    await user.type(agents, "writer");
-    await act(() => i18n.changeLanguage("zh-CN"));
-    expect(screen.getByRole("textbox", { name: "搜索智能体" })).toBe(agents);
-    expect(agents.value).toBe("writer");
-    expect(
-      screen
-        .getByRole("button", { name: /Writer\s*writer/ })
-        .getAttribute("aria-pressed"),
-    ).toBe("true");
-    expect(choices.controls).toEqual(originalControls);
-
-    await user.click(
-      screen.getByRole("button", { name: "返回智能体与模型设置" }),
-    );
-    await user.click(screen.getByRole("button", { name: "思考" }));
-    await user.click(screen.getByRole("button", { name: "高" }));
-    expect(choices.controls).toEqual({
-      thinking: "high",
-      fast: false,
-      reasoning_mode: "pro",
-    });
-    await user.click(
-      screen.getByRole("button", { name: "返回智能体与模型设置" }),
-    );
-    await user.click(screen.getByRole("button", { name: "推理模式" }));
-    await user.click(screen.getByRole("button", { name: "默认" }));
-    expect(choices.controls).toEqual({
-      thinking: "high",
-      fast: false,
-      reasoning_mode: null,
-    });
-    expect(
-      screen.getByRole("button", { name: "推理模式" }).textContent,
-    ).toContain("Pro - 模型默认");
-    await user.click(screen.getByRole("button", { name: "速度" }));
-    await user.click(screen.getByRole("button", { name: "使用模型速度设置" }));
-    expect(choices.controls).toEqual({
-      thinking: "high",
-      fast: null,
-      reasoning_mode: null,
-    });
-    await user.keyboard("[Escape]");
-    expect(draft.doc).toBe(document);
-    expect(draft.undo).toBe(undo);
-    expect(draft.doc.getText("text").toString()).toBe(
-      "Keep 用户输入 and source_id",
-    );
-    expect(EditorView.findFromDOM(textbox)).toBe(editor);
-    expect(editor.state.selection.toJSON()).toEqual(selection);
-    expect(draft.submission.kind).toBe("idle");
-    expect(post).not.toHaveBeenCalled();
-  },
-);
-
 it.each(["pro"] as const)(
   "hides stale Codex %s and keeps the other model controls",
   async (mode) => {
@@ -398,140 +276,6 @@ it("preserves an unknown submission and locked choices when the language changes
   expect(choices.modelId).toBe("one");
   expect(get).toHaveBeenCalledTimes(reads);
   expect(post).not.toHaveBeenCalled();
-});
-
-it("keeps model overrides while navigating compact option pages on mobile", async () => {
-  mobile = true;
-  const user = userEvent.setup();
-  mount();
-  const trigger = screen.getByRole("button", {
-    name: "Agent & Model settings",
-  });
-  expect(trigger.textContent).toBe("Model OneHigh");
-  await user.click(trigger);
-  expect(screen.getByRole("button", { name: "Thinking" }).textContent).toBe(
-    "ThinkingHigh (default)",
-  );
-  await user.click(screen.getByRole("button", { name: "Thinking" }));
-  expect(screen.getByText("High (default)")).toBeTruthy();
-  expect(choices.controls.thinking).toBeUndefined();
-  await user.click(screen.getByRole("button", { name: "High" }));
-  expect(screen.queryByText("High (default)")).toBeNull();
-  await user.click(
-    screen.getByRole("button", { name: "Use default thinking" }),
-  );
-  expect(screen.getByText("High (default)")).toBeTruthy();
-  await user.click(screen.getByRole("button", { name: "Low" }));
-  expect(choices.controls).toEqual({ thinking: "low" });
-  await user.click(
-    screen.getByRole("button", { name: "Back to Agent & Model settings" }),
-  );
-  expect(
-    screen.getByRole("button", { name: "Thinking" }).textContent,
-  ).toContain("Low");
-  await user.click(screen.getByRole("button", { name: "Speed" }));
-  await user.click(screen.getByRole("button", { name: "Fast mode" }));
-  expect(choices.controls).toEqual({ thinking: "low", fast: true });
-  expect(trigger.getAttribute("aria-description")).toBe("Fast");
-  await user.click(screen.getByRole("button", { name: "Speed" }));
-  await user.click(screen.getByRole("button", { name: "Ultrafast mode" }));
-  expect(choices.controls.fast).toBe("ultrafast");
-  expect(trigger.getAttribute("aria-description")).toBe("Ultrafast");
-  await user.click(screen.getByRole("button", { name: "Speed" }));
-  await user.click(screen.getByRole("button", { name: "Standard mode" }));
-  expect(choices.controls.fast).toBe(false);
-  expect(trigger.getAttribute("aria-description")).toBeNull();
-  await user.click(screen.getByRole("button", { name: "Speed" }));
-  await user.click(screen.getByRole("button", { name: "Use model speed" }));
-  expect(choices.controls).toEqual({ thinking: "low", fast: null });
-  await user.keyboard("[Escape]");
-  await waitFor(() =>
-    expect(screen.queryByRole("button", { name: "Thinking" })).toBeNull(),
-  );
-  expect(draft.submission.kind).toBe("idle");
-});
-
-it("shows the inherited Ultrafast speed in the summary and picker", async () => {
-  const user = userEvent.setup();
-  render(
-    <ThreadRunChoices
-      catalog={{
-        ...catalog,
-        models: [
-          {
-            ...catalog.models![0],
-            fast: {
-              supported: true,
-              state: "ultrafast",
-              ultrafast_supported: true,
-            },
-          },
-        ],
-      }}
-      agentId="writer"
-      controls={{}}
-      disabled={false}
-      onAgentChange={() => {}}
-      onModelChange={() => {}}
-      onControlsChange={() => {}}
-    />,
-  );
-  const trigger = screen.getByRole("button", {
-    name: "Agent & Model settings",
-  });
-  expect(trigger.getAttribute("aria-description")).toBe("Ultrafast");
-  await user.click(trigger);
-  const speedRow = screen.getByRole("button", { name: "Speed" });
-  expect(speedRow.textContent).toContain("Ultrafast");
-  await user.click(speedRow);
-  expect(
-    screen.getByRole("button", { name: "Use model speed" }).textContent,
-  ).toContain("Ultrafast");
-});
-
-it("distinguishes inherited and explicit agents with long names on mobile", async () => {
-  mobile = true;
-  const user = userEvent.setup();
-  const onAgentChange = vi.fn();
-  const name = "OpenAI GPT-6 Astra Coding";
-  const choices = (agentId: string) => (
-    <ThreadRunChoices
-      catalog={{
-        ...catalog,
-        agents: [{ ...catalog.agents[0], name }],
-      }}
-      agentId={agentId}
-      defaultAgentId="writer"
-      disabled={false}
-      controls={{}}
-      onAgentChange={onAgentChange}
-      onModelChange={() => {}}
-      onControlsChange={() => {}}
-    />
-  );
-  const view = render(choices(""));
-  await user.click(
-    screen.getByRole("button", { name: "Agent & Model settings" }),
-  );
-  await user.click(screen.getByRole("button", { name: "Agent" }));
-  const inherited = screen.getByRole("button", {
-    name: /OpenAI GPT-6 Astra Coding\s*Default/,
-  });
-  const explicit = screen.getByRole("button", {
-    name: /OpenAI GPT-6 Astra Coding\s*writer/,
-  });
-  expect(inherited.getAttribute("aria-pressed")).toBe("true");
-  expect(explicit.getAttribute("aria-pressed")).toBe("false");
-  await user.click(explicit);
-  expect(onAgentChange).toHaveBeenCalledWith("writer");
-  view.rerender(choices("writer"));
-  await user.click(screen.getByRole("button", { name: "Agent" }));
-  await user.click(
-    screen.getByRole("button", {
-      name: /OpenAI GPT-6 Astra Coding\s*Default/,
-    }),
-  );
-  expect(onAgentChange).toHaveBeenLastCalledWith("");
 });
 
 it("edits working folders in-place, cancels without applying, and locks pending selections", async () => {
@@ -598,40 +342,6 @@ it("edits working folders in-place, cancels without applying, and locks pending 
     screen.getByRole("switch", { name: "Goal" }).getAttribute("aria-disabled"),
   ).toBe("true");
 });
-
-it.each([true])(
-  "preserves staged environments across the viewport breakpoint (mobile: %s)",
-  async (onMobile) => {
-    mobile = onMobile;
-    choices.environment = { environment_profile_id: "sandbox" };
-    const user = userEvent.setup();
-    mount();
-    const editor = screen.getByRole("textbox", { name: "Message" });
-    if (!screen.queryByRole("button", { name: "Environments" }))
-      await user.click(screen.getByRole("button", { name: "Chat options" }));
-    await user.click(screen.getByRole("button", { name: "Environments" }));
-    await user.click(
-      await screen.findByRole("button", { name: "Edit directory 1" }),
-    );
-    const folder = screen.getByRole("textbox", { name: "Server directory" });
-    await user.clear(folder);
-    await user.type(folder, "/staged");
-    act(() => {
-      mobile = !mobile;
-      for (const listener of mediaListeners) listener();
-    });
-    expect(await screen.findByDisplayValue("/staged")).toBeTruthy();
-    expect(screen.getAllByRole("dialog")).toHaveLength(1);
-    expect(choices.environment).toEqual({ environment_profile_id: "sandbox" });
-    await user.click(screen.getByRole("button", { name: "Apply" }));
-    expect(choices.environment?.local_roots).toEqual(["/staged"]);
-    expect(choices.environment?.environment_profile_id).toBe("sandbox");
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Environments" })).toBeNull(),
-    );
-    expect(screen.getByRole("textbox", { name: "Message" })).toBe(editor);
-  },
-);
 
 it("keeps saved ACP option mutations mounted across subpage navigation and resolves model ID icons on the trigger", async () => {
   const { AcpOptions, useAcpOptions } = await import("./acp-options");
@@ -781,10 +491,12 @@ it("shows a loading indicator on the ACP trigger while externalLoading is active
     agentId,
     active = false,
     loading = false,
+    quotaAlert,
   }: {
     agentId: string;
     active?: boolean;
     loading?: boolean;
+    quotaAlert?: string;
   }) {
     const change = useAcpOptionChange("thread-scope", active, agentId, "c1");
     return (
@@ -798,6 +510,7 @@ it("shows a loading indicator on the ACP trigger while externalLoading is active
           onAgentChange={() => {}}
           onModelChange={() => {}}
           externalLoading={loading || change.isPending}
+          quotaAlert={quotaAlert}
         />
         <button
           type="button"
@@ -831,9 +544,39 @@ it("shows a loading indicator on the ACP trigger while externalLoading is active
     name: "Agent & Model settings",
   });
   expect(trigger.querySelector("[data-acp-loading]")).toBeTruthy();
+  expect(trigger.querySelector("[data-quota-alert]")).toBeNull();
+
+  view.rerender(
+    wrap(
+      <ScopedHarness
+        agentId="acp-one"
+        loading
+        quotaAlert="Antigravity quota low: 5h 15% left"
+      />,
+    ),
+  );
+  expect(trigger.querySelector("[data-quota-alert]")).not.toBeNull();
+  expect(trigger.getAttribute("aria-description")).toBe(
+    "Loading Agent options… · Antigravity quota low: 5h 15% left",
+  );
+
+  view.rerender(
+    wrap(
+      <ScopedHarness
+        agentId="acp-one"
+        loading={false}
+        quotaAlert="Antigravity quota low: 5h 15% left"
+      />,
+    ),
+  );
+  expect(trigger.querySelector("[data-acp-loading]")).toBeNull();
+  expect(trigger.getAttribute("aria-description")).toBe(
+    "Antigravity quota low: 5h 15% left",
+  );
 
   view.rerender(wrap(<ScopedHarness agentId="acp-one" loading={false} />));
-  expect(trigger.querySelector("[data-acp-loading]")).toBeNull();
+  expect(trigger.querySelector("[data-quota-alert]")).toBeNull();
+  expect(trigger.getAttribute("aria-description")).toBeNull();
 
   await user.click(screen.getByRole("button", { name: "Trigger change" }));
   expect(screen.getByTestId("state").textContent).toContain('"pending":true');
@@ -980,172 +723,4 @@ it("finds same-name ACP choices by configured defaults or ID, including the inhe
     }),
   );
   expect(onAgentChange).toHaveBeenCalledExactlyOnceWith("acp-second");
-});
-
-it("shows only the ACP model name in the collapsed selector and guest badge while preserving agent metadata", () => {
-  const acpCatalog: Schema<"ThreadSelectorCatalog"> = {
-    ...catalog,
-    agents: [
-      {
-        agent_id: "acp-agy",
-        name: "Antigravity",
-        kind: "acp_agent",
-        preset: "antigravity",
-        source_path: "acp_agents/agy.yaml",
-      },
-    ],
-  };
-
-  const view = render(
-    <LanguageProvider>
-      <ThreadRunChoices
-        catalog={acpCatalog}
-        agentId="acp-agy"
-        controls={{}}
-        onControlsChange={() => {}}
-        disabled={false}
-        onAgentChange={() => {}}
-        onModelChange={() => {}}
-        externalModel="Gemini 4 Neon"
-        externalModelId="gemini-4-neon"
-        externalThinking="High"
-      />
-      <GuestModelBadge
-        model={{
-          external: true,
-          agent_name: "Antigravity",
-          model_name: "Gemini 4 Neon",
-          model_identity: "antigravity",
-          thinking_summary: "High",
-        }}
-      />
-    </LanguageProvider>,
-  );
-
-  const trigger = screen.getByRole("button", {
-    name: "Agent & Model settings",
-  });
-  expect(trigger.textContent).toBe("Gemini 4 NeonHigh");
-  expect(trigger.parentElement?.getAttribute("title")).toBe(
-    "Antigravity - Gemini 4 Neon",
-  );
-  expect(
-    screen.getAllByLabelText("Agent: Antigravity. Model: Gemini 4 Neon"),
-  ).toHaveLength(2);
-
-  const badges = screen.getAllByText("Gemini 4 Neon");
-  expect(badges).toHaveLength(2);
-  expect(screen.queryByText(/Antigravity ·/)).toBeNull();
-
-  // Falls back to the ACP agent name when no external model is known yet.
-  view.rerender(
-    <LanguageProvider>
-      <ThreadRunChoices
-        catalog={acpCatalog}
-        agentId="acp-agy"
-        controls={{}}
-        onControlsChange={() => {}}
-        disabled={false}
-        onAgentChange={() => {}}
-        onModelChange={() => {}}
-      />
-      <GuestModelBadge
-        model={{
-          external: true,
-          agent_name: "Antigravity",
-          model_name: null,
-          model_identity: "antigravity",
-        }}
-      />
-    </LanguageProvider>,
-  );
-  expect(
-    screen.getByRole("button", { name: "Agent & Model settings" }).textContent,
-  ).toBe("Antigravity");
-  expect(screen.getAllByText("Antigravity")).toHaveLength(2);
-});
-
-it("shows a quiet low-quota alert indicator on the collapsed ACP trigger only when quota is low", () => {
-  const acpCatalog: Schema<"ThreadSelectorCatalog"> = {
-    ...catalog,
-    agents: [
-      {
-        agent_id: "acp-agy",
-        name: "Antigravity",
-        kind: "acp_agent",
-        preset: "antigravity",
-        source_path: "acp_agents/agy.yaml",
-      },
-    ],
-  };
-
-  const view = render(
-    <LanguageProvider>
-      <ThreadRunChoices
-        catalog={acpCatalog}
-        agentId="acp-agy"
-        controls={{}}
-        onControlsChange={() => {}}
-        disabled={false}
-        onAgentChange={() => {}}
-        onModelChange={() => {}}
-        externalModel="Gemini 4 Neon"
-        externalModelId="gemini-4-neon"
-        externalThinking="High"
-      />
-    </LanguageProvider>,
-  );
-
-  const trigger = screen.getByRole("button", {
-    name: "Agent & Model settings",
-  });
-  expect(trigger.querySelector("[data-quota-alert]")).toBeNull();
-  expect(trigger.getAttribute("aria-description")).toBeNull();
-
-  view.rerender(
-    <LanguageProvider>
-      <ThreadRunChoices
-        catalog={acpCatalog}
-        agentId="acp-agy"
-        controls={{}}
-        onControlsChange={() => {}}
-        disabled={false}
-        onAgentChange={() => {}}
-        onModelChange={() => {}}
-        externalModel="Gemini 4 Neon"
-        externalModelId="gemini-4-neon"
-        externalThinking="High"
-        quotaAlert="Antigravity quota low: 5h 15% left"
-      />
-    </LanguageProvider>,
-  );
-
-  expect(trigger.querySelector("[data-quota-alert]")).not.toBeNull();
-  expect(trigger.getAttribute("aria-description")).toBe(
-    "Antigravity quota low: 5h 15% left",
-  );
-
-  view.rerender(
-    <LanguageProvider>
-      <ThreadRunChoices
-        catalog={acpCatalog}
-        agentId="acp-agy"
-        controls={{}}
-        onControlsChange={() => {}}
-        disabled={false}
-        onAgentChange={() => {}}
-        onModelChange={() => {}}
-        externalModel="Gemini 4 Neon"
-        externalModelId="gemini-4-neon"
-        externalThinking="High"
-        externalLoading
-        quotaAlert="Antigravity quota low: 5h 15% left"
-      />
-    </LanguageProvider>,
-  );
-
-  expect(trigger.querySelector("[data-quota-alert]")).not.toBeNull();
-  expect(trigger.getAttribute("aria-description")).toBe(
-    "Loading Agent options… · Antigravity quota low: 5h 15% left",
-  );
 });

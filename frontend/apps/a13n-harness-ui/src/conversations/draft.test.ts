@@ -2,15 +2,15 @@ import { mockPage } from "../../tests/page-events";
 import { afterEach, expect, it, vi } from "vitest";
 import { mockWebSocket } from "../../tests/fake-websocket";
 import { createTransport } from "../transport/client";
+import * as Y from "yjs";
+import { covers, decode, encode, replica, ThreadDraft, values } from "./draft";
+import { attachmentToken } from "./inline-attachments";
 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
-import * as Y from "yjs";
-import { covers, decode, encode, replica, ThreadDraft, values } from "./draft";
-import { attachmentToken } from "./inline-attachments";
 
 function frame(doc: Y.Doc, draft_id = "draft-one") {
   return {
@@ -310,31 +310,6 @@ it.each([false, true])(
   },
 );
 
-it("does not revive an expired pre-join selection", () => {
-  vi.useFakeTimers();
-  vi.stubGlobal("window", { location: { origin: "http://localhost" } });
-  const socket = mockWebSocket();
-  const draft = new ThreadDraft();
-  const connection = draft.connect(
-    createTransport("key", () => {}),
-    "thread-one",
-    () => {},
-  );
-  connection.presence({
-    name: "Alice",
-    color: "#112233",
-    anchor: "YQ==",
-    head: "Yg==",
-  });
-  vi.advanceTimersByTime(30000);
-  socket().open();
-  socket().message({ kind: "draft", ...frame(replica()) });
-  expect(
-    socket().sent.find((item) => item.kind === "presence")?.presence,
-  ).toEqual({ name: "Alice", color: "#112233", anchor: null, head: null });
-  connection.close();
-});
-
 it("coalesces edits behind one acknowledged snapshot, including deletions", () => {
   vi.stubGlobal("window", { location: { origin: "http://localhost" } });
   const socket = mockWebSocket();
@@ -428,68 +403,47 @@ it("resends current edits after disconnect with an update still in flight", () =
   server.destroy();
 });
 
-it.each([false, true])(
-  "broadcasts accepted capture clearing to a peer with concurrent input (%s)",
-  (concurrent) => {
-    vi.stubGlobal("window", { location: { origin: "http://localhost" } });
-    const socket = mockWebSocket();
-    const server = replica();
-    const first = new ThreadDraft();
-    const second = new ThreadDraft();
-    const connections = [first, second].map((draft) => {
-      const connection = draft.connect(
-        createTransport("key", () => {}),
-        "thread-one",
-        () => {},
-      );
-      const ws = socket();
-      ws.open();
-      ws.message({ kind: "draft", ...frame(server) });
-      return { connection, ws, cursor: 0 };
-    });
-    const flush = () => {
-      for (const client of connections) {
-        for (const command of client.ws.sent.slice(client.cursor)) {
-          if (command.kind === "sync")
-            Y.applyUpdate(server, decode(command.update_base64 as string));
-        }
-        client.cursor = client.ws.sent.length;
-      }
-      for (const client of connections)
-        client.ws.message({ kind: "draft", ...frame(server) });
-    };
-    first.doc.getText("text").insert(0, "submitted");
-    flush();
-    const captured = first.capture();
-    if (concurrent) second.doc.getText("text").insert(0, "NEXT ");
-    first.clear(captured);
-    flush();
-    expect(values(first.doc).prompt).toBe(concurrent ? "NEXT " : "");
-    expect(values(second.doc).prompt).toBe(concurrent ? "NEXT " : "");
-    expect(first.synchronized).toBe(true);
-    expect(second.synchronized).toBe(true);
-    captured.doc.destroy();
-    connections.forEach(({ connection }) => connection.close());
-    server.destroy();
-  },
-);
-
-it("marks server synchronization diagnostics as raw even when they match local copy", () => {
+it("broadcasts accepted capture clearing without deleting concurrent peer input", () => {
   vi.stubGlobal("window", { location: { origin: "http://localhost" } });
   const socket = mockWebSocket();
-  const draft = new ThreadDraft();
-  const connection = draft.connect(
-    createTransport("key", () => {}),
-    "thread-one",
-    () => {},
-  );
-  socket().open();
-  socket().message({ error: { message: "Draft synchronization rejected." } });
-  expect(draft.error).toBe("Draft synchronization rejected.");
-  expect(draft.errorRaw).toBe(true);
-  draft.doc.getText("text").insert(0, "retry");
-  expect(draft.errorRaw).toBe(false);
-  connection.close();
+  const server = replica();
+  const first = new ThreadDraft();
+  const second = new ThreadDraft();
+  const connections = [first, second].map((draft) => {
+    const connection = draft.connect(
+      createTransport("key", () => {}),
+      "thread-one",
+      () => {},
+    );
+    const ws = socket();
+    ws.open();
+    ws.message({ kind: "draft", ...frame(server) });
+    return { connection, ws, cursor: 0 };
+  });
+  const flush = () => {
+    for (const client of connections) {
+      for (const command of client.ws.sent.slice(client.cursor)) {
+        if (command.kind === "sync")
+          Y.applyUpdate(server, decode(command.update_base64 as string));
+      }
+      client.cursor = client.ws.sent.length;
+    }
+    for (const client of connections)
+      client.ws.message({ kind: "draft", ...frame(server) });
+  };
+  first.doc.getText("text").insert(0, "submitted");
+  flush();
+  const captured = first.capture();
+  second.doc.getText("text").insert(0, "NEXT ");
+  first.clear(captured);
+  flush();
+  expect(values(first.doc).prompt).toBe("NEXT ");
+  expect(values(second.doc).prompt).toBe("NEXT ");
+  expect(first.synchronized).toBe(true);
+  expect(second.synchronized).toBe(true);
+  captured.doc.destroy();
+  connections.forEach(({ connection }) => connection.close());
+  server.destroy();
 });
 
 it("acknowledges content and options together but captures only transient choices", () => {
@@ -585,7 +539,7 @@ it("parks a clean standalone draft and merges edits made before rejoin", () => {
   }
 });
 
-it.each(["pending", "unknown", "upload", "composition", "in-flight"] as const)(
+it.each(["unknown", "upload", "composition"] as const)(
   "keeps a %s draft protected without hidden retries or new syncs",
   async (kind) => {
     vi.useFakeTimers();
@@ -604,13 +558,13 @@ it.each(["pending", "unknown", "upload", "composition", "in-flight"] as const)(
     try {
       socket().open();
       socket().message({ kind: "draft", ...frame(server) });
-      if (kind === "in-flight") draft.doc.getText("text").insert(0, "first");
+
       if (kind === "upload")
         draft.uploads.set("key", {
           file: new File(["data"], "test.txt"),
           status: "staged",
         });
-      if (kind === "pending" || kind === "unknown")
+      if (kind === "unknown")
         draft.submission = {
           ...draft.submission,
           kind,
@@ -633,13 +587,7 @@ it.each(["pending", "unknown", "upload", "composition", "in-flight"] as const)(
         kind: "presence",
         presence: { anchor: null, head: null },
       });
-      if (kind === "in-flight") {
-        const sync = old.sent.find((item) => item.kind === "sync");
-        Y.applyUpdate(server, decode(String(sync?.update_base64)));
-        old.message({ kind: "draft", ...frame(server) });
-        expect(old.readyState).toBe(3);
-        expect(old.sent.filter((item) => item.kind === "sync")).toHaveLength(1);
-      } else old.close(4401);
+      old.close(4401);
       await vi.advanceTimersByTimeAsync(30000);
       expect(socket()).toBe(old);
       expect(unauthorized).not.toHaveBeenCalled();

@@ -46,6 +46,16 @@ it("requires explicit confirmation and focuses the non-destructive cancel action
   expect(onConfirm).not.toHaveBeenCalled();
   await waitFor(() => expect(document.activeElement).toBe(trigger));
   await user.click(trigger);
+  await screen.findByRole("dialog");
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await user.click(trigger);
+  await user.click(
+    await screen.findByRole("button", { name: "Close confirmation" }),
+  );
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(onConfirm).not.toHaveBeenCalled();
+  await user.click(trigger);
   await user.click(
     within(await screen.findByRole("dialog")).getByRole("button", {
       name: "Discard draft",
@@ -53,20 +63,6 @@ it("requires explicit confirmation and focuses the non-destructive cancel action
   );
   expect(onConfirm).toHaveBeenCalledTimes(1);
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-});
-
-it("preserves input when dismissed with Escape or the close control", async () => {
-  const { user, onConfirm } = setup();
-  await user.click(screen.getByRole("button", { name: "Discard draft" }));
-  await screen.findByRole("dialog");
-  await user.keyboard("{Escape}");
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  await user.click(screen.getByRole("button", { name: "Discard draft" }));
-  await user.click(
-    await screen.findByRole("button", { name: "Close confirmation" }),
-  );
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(onConfirm).not.toHaveBeenCalled();
 });
 
 it("keeps explicitly unguarded actions immediate", async () => {

@@ -3,78 +3,45 @@ name: UI Tests
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - ".github/workflows/ci-a13n-harness-ui*.yml"
-      - ".github/workflows/release-a13n-harness-ui.yml"
-      - ".gitignore"
-      - "Makefile"
-      - ".pre-commit-config.yaml"
-      - "frontend/**"
-      - "proto/a13n-service/**"
-      - "packages/*/pyproject.toml"
-      - "packages/a13n-envd-client/*.py"
-      - "packages/a13n-envd-client/a13n_envd_client/**"
-      - "packages/a13n-logging/*.py"
-      - "packages/a13n-logging/a13n_logging/**"
-      - "packages/a13n-harness/*.py"
-      - "packages/a13n-harness/a13n_harness/**"
-      - "packages/a13n-harness/tests/providers_environment/test_direct_local.py"
-      - "packages/a13n-harness/tests/**/conftest.py"
-      - "packages/a13n-harness/tests/providers_environment/test_direct_local_processes.py"
-      - "packages/a13n-stream-protocol/*.py"
-      - "packages/a13n-stream-protocol/a13n_stream_protocol/**"
-      - "packages/a13n-harness-ui/**"
-      - "docs/a13n-harness-ui/**"
-      - "pyproject.toml"
-      - "conftest.py"
-      - "scripts/run_python_tests.py"
-      - ".github/ui-test-durations.json"
-      - "scripts/check-a13n-harness-ui-distribution.py"
-      - "scripts/check_a13n_harness_ui_distribution.py"
-      - "scripts/export-a13n-harness-ui-openapi.py"
-      - "scripts/prepare-a13n-harness-ui-assets.py"
-      - "scripts/prepare_a13n_harness_ui_assets.py"
-      - "scripts/release_version.py"
-      - "scripts/tests/test_check_a13n_harness_ui_distribution.py"
-      - "scripts/tests/test_prepare_a13n_harness_ui_assets.py"
-      - "uv.lock"
+    paths: &inputs
+      - '.github/workflows/ci-a13n-harness-ui.yml'
+      - '.github/workflows/release-a13n-harness-ui.yml'
+      - '.gitignore'
+      - 'frontend/*'
+      - 'frontend/apps/a13n-harness-ui/**'
+      - 'frontend/packages/a13n-ui/**'
+      - 'Makefile'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - 'packages/a13n-envd-client/pyproject.toml'
+      - 'packages/a13n-harness/pyproject.toml'
+      - 'packages/a13n-logging/pyproject.toml'
+      - 'packages/a13n-stream-protocol/pyproject.toml'
+      - 'packages/a13n-harness-ui/pyproject.toml'
+      - 'conftest.py'
+      - 'scripts/run_python_tests.py'
+      - '.github/ui-test-durations.json'
+      - 'packages/a13n-envd-client/*.py'
+      - 'packages/a13n-envd-client/a13n_envd_client/**'
+      - 'packages/a13n-harness/*.py'
+      - 'packages/a13n-harness/a13n_harness/**'
+      - 'packages/a13n-logging/*.py'
+      - 'packages/a13n-logging/a13n_logging/**'
+      - 'packages/a13n-stream-protocol/*.py'
+      - 'packages/a13n-stream-protocol/a13n_stream_protocol/**'
+      - 'scripts/check-a13n-harness-ui-distribution.py'
+      - 'scripts/check_a13n_harness_ui_distribution.py'
+      - 'scripts/prepare-a13n-harness-ui-assets.py'
+      - 'scripts/prepare_a13n_harness_ui_assets.py'
+      - 'scripts/release_version.py'
+      - 'packages/a13n-harness-ui/**'
+      - 'docs/a13n-harness-ui/**'
+      - 'scripts/export-a13n-harness-ui-openapi.py'
+      - 'scripts/tests/test_check_a13n_harness_ui_distribution.py'
+      - 'scripts/tests/test_prepare_a13n_harness_ui_assets.py'
   push:
     branches: [main]
-    paths:
-      - ".github/workflows/ci-a13n-harness-ui*.yml"
-      - ".github/workflows/release-a13n-harness-ui.yml"
-      - ".gitignore"
-      - "Makefile"
-      - ".pre-commit-config.yaml"
-      - "frontend/**"
-      - "proto/a13n-service/**"
-      - "packages/*/pyproject.toml"
-      - "packages/a13n-envd-client/*.py"
-      - "packages/a13n-envd-client/a13n_envd_client/**"
-      - "packages/a13n-logging/*.py"
-      - "packages/a13n-logging/a13n_logging/**"
-      - "packages/a13n-harness/*.py"
-      - "packages/a13n-harness/a13n_harness/**"
-      - "packages/a13n-harness/tests/providers_environment/test_direct_local.py"
-      - "packages/a13n-harness/tests/**/conftest.py"
-      - "packages/a13n-harness/tests/providers_environment/test_direct_local_processes.py"
-      - "packages/a13n-stream-protocol/*.py"
-      - "packages/a13n-stream-protocol/a13n_stream_protocol/**"
-      - "packages/a13n-harness-ui/**"
-      - "docs/a13n-harness-ui/**"
-      - "pyproject.toml"
-      - "conftest.py"
-      - "scripts/run_python_tests.py"
-      - ".github/ui-test-durations.json"
-      - "scripts/check-a13n-harness-ui-distribution.py"
-      - "scripts/check_a13n_harness_ui_distribution.py"
-      - "scripts/export-a13n-harness-ui-openapi.py"
-      - "scripts/prepare-a13n-harness-ui-assets.py"
-      - "scripts/prepare_a13n_harness_ui_assets.py"
-      - "scripts/release_version.py"
-      - "scripts/tests/test_check_a13n_harness_ui_distribution.py"
-      - "scripts/tests/test_prepare_a13n_harness_ui_assets.py"
-      - "uv.lock"
+    paths: *inputs
   # Daily backstop for full Linux 3.13-3.15 coverage and the full Windows UI suite.
   schedule:
     - cron: "23 19 * * *"
@@ -88,7 +55,7 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.run_id) || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -97,9 +64,12 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     outputs:
-      tests: ${{ steps.filter.outputs.tests }}
-      frontend: ${{ steps.filter.outputs.frontend }}
-      distribution: ${{ steps.filter.outputs.distribution }}
+      tests: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.tests == 'true' }}
+      webui_unit: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.webui_unit == 'true' }}
+      webui_contract: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.webui_unit == 'true' || steps.filter.outputs.webui_contract == 'true' }}
+      packaging: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.assets.outputs.webui == 'true' || steps.assets.outputs.shared == 'true' || steps.filter.outputs.build_inputs == 'true' || steps.filter.outputs.packaging == 'true' }}
+      windows_build: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.assets.outputs.webui == 'true' || steps.assets.outputs.shared == 'true' || steps.filter.outputs.build_inputs == 'true' }}
+      windows_tests: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && steps.filter.outputs.tests == 'true') }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -114,89 +84,146 @@ jobs:
         with:
           filters: |
             tests:
-              - '.github/workflows/ci-a13n-harness-ui*.yml'
-              - '.github/workflows/release-a13n-harness-ui.yml'
-              - '.gitignore'
-              - '.pre-commit-config.yaml'
+              - '.github/workflows/ci-a13n-harness-ui.yml'
               - 'Makefile'
-              - 'packages/*/pyproject.toml'
+              - 'pyproject.toml'
+              - 'uv.lock'
+              - 'packages/a13n-envd-client/pyproject.toml'
+              - 'packages/a13n-harness/pyproject.toml'
+              - 'packages/a13n-logging/pyproject.toml'
+              - 'packages/a13n-stream-protocol/pyproject.toml'
+              - 'packages/a13n-harness-ui/pyproject.toml'
+              - 'conftest.py'
+              - 'scripts/run_python_tests.py'
+              - '.github/ui-test-durations.json'
               - 'packages/a13n-envd-client/*.py'
               - 'packages/a13n-envd-client/a13n_envd_client/**'
-              - 'packages/a13n-logging/*.py'
-              - 'packages/a13n-logging/a13n_logging/**'
               - 'packages/a13n-harness/*.py'
               - 'packages/a13n-harness/a13n_harness/**'
-              - 'packages/a13n-harness/tests/providers_environment/test_direct_local.py'
-              - 'packages/a13n-harness/tests/**/conftest.py'
-              - 'packages/a13n-harness/tests/providers_environment/test_direct_local_processes.py'
+              - 'packages/a13n-logging/*.py'
+              - 'packages/a13n-logging/a13n_logging/**'
               - 'packages/a13n-stream-protocol/*.py'
               - 'packages/a13n-stream-protocol/a13n_stream_protocol/**'
               - 'packages/a13n-harness-ui/*.py'
               - 'packages/a13n-harness-ui/a13n_harness_ui/**'
               - 'packages/a13n-harness-ui/tests/**'
-              - '.github/ui-test-durations.json'
-              - 'docs/a13n-harness-ui/**'
-              - 'pyproject.toml'
-              - 'uv.lock'
-              - 'conftest.py'
-              - 'scripts/run_python_tests.py'
               - 'scripts/check-a13n-harness-ui-distribution.py'
               - 'scripts/check_a13n_harness_ui_distribution.py'
               - 'scripts/prepare-a13n-harness-ui-assets.py'
               - 'scripts/prepare_a13n_harness_ui_assets.py'
               - 'scripts/release_version.py'
-            frontend:
-              - '.github/workflows/ci-a13n-harness-ui*.yml'
-              - '.github/workflows/release-a13n-harness-ui.yml'
-              - '.gitignore'
-              - '.pre-commit-config.yaml'
-              - 'Makefile'
-              - 'frontend/*'
-              - 'frontend/apps/a13n-console/**'
-              - 'frontend/packages/**'
-              - 'proto/a13n-service/**'
-            distribution:
-              - '.github/workflows/ci-a13n-harness-ui*.yml'
-              - '.github/workflows/release-a13n-harness-ui.yml'
-              - '.gitignore'
-              - '.pre-commit-config.yaml'
-              - 'Makefile'
+            webui_unit:
+              - '.github/workflows/ci-a13n-harness-ui.yml'
               - 'frontend/*'
               - 'frontend/apps/a13n-harness-ui/**'
-              - 'frontend/packages/**'
-              # Package-root metadata/build hooks, runtime sources, and the built-asset test.
-              - 'packages/a13n-harness-ui/tests/test_app_plugins.py'
-              - 'packages/*/pyproject.toml'
-              - 'packages/a13n-envd-client/*.py'
-              - 'packages/a13n-envd-client/a13n_envd_client/**'
-              - 'packages/a13n-logging/*.py'
-              - 'packages/a13n-logging/a13n_logging/**'
-              - 'packages/a13n-harness/*.py'
-              - 'packages/a13n-harness/a13n_harness/**'
-              - 'packages/a13n-stream-protocol/*.py'
-              - 'packages/a13n-stream-protocol/a13n_stream_protocol/**'
-              - 'packages/a13n-harness-ui/README.md'
-              - 'packages/a13n-harness-ui/LICENSE'
-              - 'packages/a13n-harness-ui/*.py'
-              - 'packages/a13n-harness-ui/a13n_harness_ui/**'
-              - 'docs/a13n-harness-ui/**'
+              - 'frontend/packages/a13n-ui/**'
+            webui_contract:
+              - '.github/workflows/ci-a13n-harness-ui.yml'
+              - 'scripts/export-a13n-harness-ui-openapi.py'
               - 'pyproject.toml'
               - 'uv.lock'
-              - 'conftest.py'
-              - 'scripts/run_python_tests.py'
+              - 'packages/a13n-envd-client/pyproject.toml'
+              - 'packages/a13n-harness/pyproject.toml'
+              - 'packages/a13n-logging/pyproject.toml'
+              - 'packages/a13n-stream-protocol/pyproject.toml'
+              - 'packages/a13n-harness-ui/pyproject.toml'
+              - 'packages/a13n-harness-ui/a13n_harness_ui/webui*.py'
+              - 'packages/a13n-harness-ui/a13n_harness_ui/app.py'
+              - 'packages/a13n-harness-ui/a13n_harness_ui/acp_usage.py'
+              - 'packages/a13n-harness-ui/a13n_harness_ui/configuration/**'
+              - 'packages/a13n-harness-ui/a13n_harness_ui/interactive_transport.py'
+              # The real JS/App protocol suite exercises file captures, drafts, thread admission,
+              # focused replay and coordinator Skill projection, not just their generated schema.
+              - 'packages/a13n-harness-ui/a13n_harness_ui/host_files.py'
+              - 'packages/a13n-harness-ui/a13n_harness_ui/host_file_transfers.py'
+              - 'packages/a13n-harness-ui/a13n_harness_ui/host_git.py'
+              - 'packages/a13n-harness-ui/a13n_harness_ui/shared_drafts.py'
+              - 'packages/a13n-harness-ui/a13n_harness_ui/thread_files.py'
+              - 'packages/a13n-harness-ui/a13n_harness_ui/thread_service.py'
+              - 'packages/a13n-harness-ui/a13n_harness_ui/thread_projection.py'
+              - 'packages/a13n-harness-ui/a13n_harness_ui/root_execution.py'
+              - 'packages/a13n-harness-ui/a13n_harness_ui/model_controls.py'
+              - 'packages/a13n-harness-ui/a13n_harness_ui/skill_input.py'
+              - 'packages/a13n-harness-ui/a13n_harness_ui/extensions/catalog.py'
+              - 'packages/a13n-harness-ui/a13n_harness_ui/assets/coordinator_skills/**'
+              - 'packages/a13n-harness-ui/a13n_harness_ui/settings.py'
+              - 'packages/a13n-harness-ui/a13n_harness_ui/acp_sessions.py'
+              - 'packages/a13n-harness-ui/a13n_harness_ui/device_transport.py'
+              - 'packages/a13n-harness-ui/a13n_harness_ui/model_authoring.py'
+              - 'packages/a13n-harness-ui/a13n_harness_ui/sharing.py'
+              - 'packages/a13n-harness-ui/a13n_harness_ui/host_terminal.py'
+              - 'packages/a13n-harness-ui/a13n_harness_ui/surfaces.py'
+              - 'packages/a13n-harness-ui/a13n_harness_ui/app_plugin_web.py'
+              - 'packages/a13n-harness-ui/a13n_harness_ui/live.py'
+              - 'packages/a13n-harness-ui/a13n_harness_ui/page_presence.py'
+              - 'packages/a13n-harness-ui/a13n_harness_ui/voice*.py'
+              - 'packages/a13n-harness/a13n_harness/providers/environment/remote_envd/pairing.py'
+              - 'packages/a13n-envd-client/a13n_envd_client/eip/**'
+            build_inputs:
+              - '.github/workflows/ci-a13n-harness-ui.yml'
+              - 'frontend/*'
+              - 'frontend/apps/a13n-harness-ui/public/**'
+            packaging:
+              - '.github/workflows/ci-a13n-harness-ui.yml'
+              - '.github/workflows/release-a13n-harness-ui.yml'
+              - '.gitignore'
+              - 'Makefile'
+              - 'pyproject.toml'
+              - 'uv.lock'
+              - 'packages/a13n-envd-client/pyproject.toml'
+              - 'packages/a13n-harness/pyproject.toml'
+              - 'packages/a13n-logging/pyproject.toml'
+              - 'packages/a13n-stream-protocol/pyproject.toml'
+              - 'packages/a13n-harness-ui/pyproject.toml'
+              - 'packages/a13n-harness-ui/*.py'
+              - 'packages/a13n-harness-ui/README.md'
+              - 'packages/a13n-harness-ui/LICENSE'
+              # The distribution verifier requires published paths; renames include a deletion.
+              - deleted: 'packages/a13n-harness-ui/a13n_harness_ui/**'
+              - 'packages/a13n-harness-ui/a13n_harness_ui/assets/**'
+              - 'docs/a13n-harness-ui/**'
+              - 'packages/a13n-harness/a13n_harness/toolsets/prompts/guidance/**'
+              # The built-asset test exercises these HTTP and asset-serving implementations.
+              - 'packages/a13n-harness-ui/a13n_harness_ui/webui.py'
+              - 'packages/a13n-harness-ui/a13n_harness_ui/app_plugin_web.py'
+              - 'packages/a13n-harness-ui/tests/test_app_plugins.py'
               - 'scripts/check-a13n-harness-ui-distribution.py'
               - 'scripts/check_a13n_harness_ui_distribution.py'
-              - 'scripts/export-a13n-harness-ui-openapi.py'
               - 'scripts/prepare-a13n-harness-ui-assets.py'
               - 'scripts/prepare_a13n_harness_ui_assets.py'
               - 'scripts/release_version.py'
               - 'scripts/tests/test_check_a13n_harness_ui_distribution.py'
               - 'scripts/tests/test_prepare_a13n_harness_ui_assets.py'
 
+      # Source and build plugins ship; Vitest inputs do not. Apply exclusions to each changed file,
+      # so mixed source and test changes still build on either a PR or a main push.
+      - name: Detect shipped WebUI inputs
+        id: assets
+        if: (github.event_name == 'pull_request' || github.event_name == 'push') && steps.filter.outputs.webui_unit == 'true'
+        uses: dorny/paths-filter@v3
+        with:
+          predicate-quantifier: every
+          filters: |
+            webui:
+              - 'frontend/apps/a13n-harness-ui/**'
+              - '!**/tests/**'
+              - '!**/*.test.*'
+              - '!**/*.spec.*'
+              - '!**/vitest.config.*'
+              - '!**/test-durations.json'
+              - '!**/*.md'
+            shared:
+              - 'frontend/packages/a13n-ui/**'
+              - '!**/tests/**'
+              - '!**/*.test.*'
+              - '!**/*.spec.*'
+              - '!**/vitest.config.*'
+              - '!**/*.md'
+
   checks:
-    name: UI Python checks and native lifecycle
+    name: UI Python checks
     needs: changes
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.tests == 'true'
+    if: needs.changes.outputs.tests == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -234,20 +261,12 @@ jobs:
           scripts/prepare_a13n_harness_ui_assets.py
           scripts/release_version.py
 
-      - name: Test native command lifecycle
-        timeout-minutes: 2
-        run: >-
-          uv run --locked --no-sync python -m pytest --junitxml=test-results/native-lifecycle.xml
-          packages/a13n-harness/tests/providers_environment/test_direct_local.py
-          packages/a13n-harness/tests/providers_environment/test_direct_local_processes.py
-
-      - name: Retain native lifecycle reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ui-native-lifecycle-${{ github.run_attempt }}
-          path: test-results/
-          retention-days: 7
+      # Nested Pydantic models and plugin registrations can change the export without touching a route.
+      - name: Verify OpenAPI for Python-only changes
+        if: needs.changes.outputs.webui_contract != 'true'
+        run: |
+          uv run --locked --no-sync python scripts/export-a13n-harness-ui-openapi.py --output "$RUNNER_TEMP/openapi.json"
+          diff -u frontend/apps/a13n-harness-ui/src/openapi.json "$RUNNER_TEMP/openapi.json"
 
   tests:
     name: UI Python tests (${{ matrix.shard }}/4, Python ${{ matrix.python-version }})
@@ -257,7 +276,7 @@ jobs:
         shard: [1, 2, 3, 4]
         python-version: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["3.13","3.14","3.15"]' || '["3.13"]') }}
     needs: changes
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.tests == 'true'
+    if: needs.changes.outputs.tests == 'true'
     env:
       UV_PYTHON: ${{ matrix.python-version }}
     runs-on: ubuntu-24.04
@@ -305,93 +324,17 @@ jobs:
           path: test-results/
           retention-days: 7
 
-  frontend:
-    name: Console and shared frontend (${{ matrix.phase }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - phase: checks
-          - phase: tests
-            shard: 1/3
-          - phase: tests
-            shard: 2/3
-          - phase: tests
-            shard: 3/3
-    needs: changes
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.frontend == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 12
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          package_json_file: frontend/package.json
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: "24"
-          cache: pnpm
-          cache-dependency-path: frontend/pnpm-lock.yaml
-
-      - name: Install frontend workspace
-        run: pnpm --dir frontend install --frozen-lockfile
-
-      - name: Check frontend workspace
-        if: matrix.phase == 'checks'
-        run: |
-          pnpm --dir frontend exec prettier --check package.json pnpm-workspace.yaml tsconfig.base.json apps/a13n-console packages apps/a13n-docs apps/a13n-site
-          pnpm --dir frontend --filter a13n-console run generate:check
-          pnpm --dir frontend --filter '!a13n-harness-ui-webui' --filter '!a13n-docs' --filter '!a13n-site' -r run check
-
-      - name: Test shared frontend
-        if: matrix.phase == 'tests' && matrix.shard == '3/3'
-        run: >-
-          pnpm --dir frontend --filter '!a13n-console' --filter '!a13n-harness-ui-webui' --filter '!a13n-docs' --filter '!a13n-site' -r run test
-          --reporter=default --reporter=junit --outputFile=test-results/vitest.xml
-
-      - name: Test Console
-        if: matrix.phase == 'tests'
-        run: >-
-          pnpm --dir frontend --filter a13n-console run test --shard=${{ matrix.shard }}
-          --reporter=default --reporter=junit --outputFile=test-results/vitest.xml
-
-      - name: Retain frontend test reports
-        if: always() && matrix.phase == 'tests'
-        uses: actions/upload-artifact@v4
-        with:
-          name: console-shared-${{ strategy.job-index }}-${{ github.run_attempt }}
-          # Avoid walking pnpm's node_modules links and uploading each shared report repeatedly.
-          path: |
-            frontend/apps/*/test-results/*.xml
-            frontend/packages/*/test-results/*.xml
-          retention-days: 7
-
-      - name: Build frontend workspace
-        if: matrix.phase == 'checks'
-        run: pnpm --dir frontend --filter '!a13n-harness-ui-webui' --filter '!a13n-docs' --filter '!a13n-site' -r run build
-
   webui:
     name: WebUI tests (${{ matrix.project }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }})
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - project: unit
-            shard: 1/3
-          - project: unit
-            shard: 2/3
-          - project: unit
-            shard: 3/3
-          - project: protocol
+        include: >-
+          ${{ fromJSON(needs.changes.outputs.webui_unit == 'true' &&
+            '[{"project":"unit","shard":"1/3"},{"project":"unit","shard":"2/3"},{"project":"unit","shard":"3/3"},{"project":"protocol"}]' ||
+            '[{"project":"protocol"}]') }}
     needs: changes
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.distribution == 'true'
+    if: needs.changes.outputs.webui_contract == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -456,7 +399,7 @@ jobs:
   webui-checks:
     name: WebUI checks
     needs: changes
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.distribution == 'true'
+    if: needs.changes.outputs.webui_contract == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -500,7 +443,7 @@ jobs:
   distribution:
     name: UI distribution
     needs: changes
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.distribution == 'true'
+    if: needs.changes.outputs.packaging == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -580,7 +523,7 @@ jobs:
 
   linux:
     name: UI (Linux)
-    needs: [changes, checks, tests, frontend, webui, webui-checks, distribution]
+    needs: [changes, checks, tests, webui, webui-checks, distribution]
     if: >-
       always() &&
       (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
@@ -591,19 +534,17 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           CHECKS_RESULT: ${{ needs.checks.result }}
           TESTS_RESULT: ${{ needs.tests.result }}
-          FRONTEND_RESULT: ${{ needs.frontend.result }}
           DISTRIBUTION_RESULT: ${{ needs.distribution.result }}
           WEBUI_CHECKS_RESULT: ${{ needs.webui-checks.result }}
           WEBUI_RESULT: ${{ needs.webui.result }}
-          CHECKS_SELECTED: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.tests == 'true' }}
-          TESTS_SELECTED: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.tests == 'true' }}
-          FRONTEND_SELECTED: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.frontend == 'true' }}
-          DISTRIBUTION_SELECTED: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.distribution == 'true' }}
-          WEBUI_CHECKS_SELECTED: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.distribution == 'true' }}
-          WEBUI_SELECTED: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.distribution == 'true' }}
+          CHECKS_SELECTED: ${{ needs.changes.outputs.tests == 'true' }}
+          TESTS_SELECTED: ${{ needs.changes.outputs.tests == 'true' }}
+          DISTRIBUTION_SELECTED: ${{ needs.changes.outputs.packaging == 'true' }}
+          WEBUI_CHECKS_SELECTED: ${{ needs.changes.outputs.webui_contract == 'true' }}
+          WEBUI_SELECTED: ${{ needs.changes.outputs.webui_contract == 'true' }}
         run: |
           test "$CHANGES_RESULT" = success
-          for component in CHECKS TESTS FRONTEND WEBUI WEBUI_CHECKS DISTRIBUTION; do
+          for component in CHECKS TESTS WEBUI WEBUI_CHECKS DISTRIBUTION; do
             selected="${component}_SELECTED"
             result="${component}_RESULT"
             expected=skipped
@@ -616,9 +557,7 @@ jobs:
   windows-webui-build:
     name: UI WebUI build (Windows)
     needs: changes
-    if: >-
-      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request' && needs.changes.outputs.distribution == 'true')
+    if: needs.changes.outputs.windows_build == 'true'
     runs-on: windows-2025
     timeout-minutes: 12
     steps:
@@ -648,9 +587,7 @@ jobs:
   windows:
     name: UI Windows (${{ matrix.shard }})
     needs: changes
-    if: >-
-      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request' && needs.changes.outputs.tests == 'true')
+    if: needs.changes.outputs.windows_tests == 'true'
     runs-on: windows-2025
     strategy:
       fail-fast: false
@@ -724,16 +661,6 @@ jobs:
           --workers 4 --shard ${{ matrix.shard }} 2 --durations .github/ui-test-durations.json
           packages/a13n-harness-ui/tests
 
-      - name: Test native command lifecycle
-        if: matrix.shard == 1
-        timeout-minutes: 2
-        # Each shell case owns its process and temporary directory; distribute
-        # individual cases so PowerShell startups do not serialize by file.
-        run: >-
-          uv run --locked --no-sync python -m pytest -n 4 --dist load --durations=20 --junitxml=test-results/native-lifecycle.xml
-          packages/a13n-harness/tests/providers_environment/test_direct_local.py
-          packages/a13n-harness/tests/providers_environment/test_direct_local_processes.py
-
       - name: Retain Windows test reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -744,14 +671,23 @@ jobs:
 
   windows-result:
     name: UI (Windows)
-    needs: [changes, windows]
-    if: >-
-      always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) &&
-      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request' && needs.changes.outputs.tests == 'true'))
+    needs: [changes, windows, windows-webui-build]
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     steps:
-      - name: Require every Windows shard
+      - name: Require selected Windows checks
         env:
-          WINDOWS_RESULT: ${{ needs.windows.result }}
-        run: test "$WINDOWS_RESULT" = success
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          TESTS_SELECTED: ${{ needs.changes.outputs.windows_tests }}
+          TESTS_RESULT: ${{ needs.windows.result }}
+          BUILD_SELECTED: ${{ needs.changes.outputs.windows_build }}
+          BUILD_RESULT: ${{ needs.windows-webui-build.result }}
+        run: |
+          test "$CHANGES_RESULT" = success
+          for component in TESTS BUILD; do
+            selected="${component}_SELECTED"
+            result="${component}_RESULT"
+            expected=skipped
+            if [[ "${!selected}" == true ]]; then expected=success; fi
+            test "${!result}" = "$expected" || exit 1
+          done

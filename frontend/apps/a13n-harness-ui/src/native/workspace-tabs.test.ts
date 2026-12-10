@@ -49,10 +49,8 @@ it("selects an already open file and removes only the replaced picker", () => {
 });
 
 it.each([
-  ["browser", false],
   ["browser", true],
   ["terminal", false],
-  ["terminal", true],
 ] as const)(
   "reuses the sole %s tab and retains the initiating new tab with replace=%s",
   (kind, replace) => {

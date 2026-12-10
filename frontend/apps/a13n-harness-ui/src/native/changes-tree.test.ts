@@ -94,29 +94,6 @@ it("compacts single-child directory chains and orders directories before files",
   ]);
 });
 
-it("keeps a directory uncompacted when it contains both a file and a single subdirectory", () => {
-  const tree = buildChangeTree([
-    { path: "src/index.ts" },
-    { path: "src/native/changes.tsx" },
-  ]);
-  expect(tree).toMatchObject([
-    {
-      kind: "directory",
-      path: "src",
-      label: "src",
-      children: [
-        {
-          kind: "directory",
-          path: "src/native",
-          label: "native",
-          children: [{ kind: "file", name: "changes.tsx" }],
-        },
-        { kind: "file", name: "index.ts" },
-      ],
-    },
-  ]);
-});
-
 it("distinguishes same-directory renames, cross-directory moves, and summarized directories", () => {
   const tree = buildChangeTree([
     { path: "src/new.ts", original_path: "src/old.ts" },

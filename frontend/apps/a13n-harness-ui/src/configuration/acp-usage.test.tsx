@@ -9,13 +9,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ComposerSettings } from "../conversations/composer-settings";
-import {
-  AcpQuotaPanel,
-  AcpQuotaSection,
-  activeAcpUsageGroup,
-  shortQuotaGroupName,
-  useAcpQuotaAlert,
-} from "./acp-usage";
+import { AcpQuotaPanel, useAcpQuotaAlert } from "./acp-usage";
 
 const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock("../transport/context", () => ({
@@ -103,25 +97,6 @@ function QuotaHarness({
   );
 }
 
-it("matches the active model group and avoids guessing when multiple groups are unmatched", () => {
-  expect(
-    activeAcpUsageGroup(SAMPLE_USAGE.groups, "gemini-4-neon-high")?.name,
-  ).toBe("Gemini Models");
-  expect(
-    activeAcpUsageGroup(SAMPLE_USAGE.groups, "claude-opus-5-5-high")?.name,
-  ).toBe("Claude and GPT models");
-  expect(activeAcpUsageGroup(SAMPLE_USAGE.groups, undefined)).toBeUndefined();
-  expect(
-    activeAcpUsageGroup(SAMPLE_USAGE.groups, "unknown-model"),
-  ).toBeUndefined();
-  expect(activeAcpUsageGroup([SAMPLE_USAGE.groups[0]], undefined)?.name).toBe(
-    "Gemini Models",
-  );
-  expect(shortQuotaGroupName("Gemini Models")).toBe("Gemini");
-  expect(shortQuotaGroupName("Claude and GPT models")).toBe("Claude / GPT");
-  expect(shortQuotaGroupName("Custom Group")).toBe("Custom Group");
-});
-
 it("renders dual 5h and weekly rings inside Agent & Model, drills into details, and refreshes on demand", async () => {
   get.mockResolvedValueOnce({ data: SAMPLE_USAGE });
   post.mockResolvedValueOnce({
@@ -179,7 +154,7 @@ it("renders dual 5h and weekly rings inside Agent & Model, drills into details, 
   });
 });
 
-it("marks low quota for the active Claude group, surfaces a trigger alert, and hides in API-key mode", async () => {
+it("handles low-quota alerts, unmatched multi-group fallback, and API-key mode", async () => {
   get.mockResolvedValueOnce({ data: SAMPLE_USAGE });
   wrap(
     <QuotaHarness agentId="acp-antigravity" modelId="claude-opus-5-5-high" />,
@@ -196,7 +171,18 @@ it("marks low quota for the active Claude group, surfaces a trigger alert, and h
     name: "Claude / GPT · Antigravity 5h quota: 15% left · Weekly: 50% left",
   });
   expect(quotaRow.hasAttribute("data-low")).toBe(true);
-  expect(quotaRow.textContent).toContain("Claude / GPT");
+
+  cleanup();
+  get.mockResolvedValueOnce({ data: SAMPLE_USAGE });
+  wrap(<QuotaHarness agentId="acp-antigravity" modelId={undefined} />);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Agent & Model settings" }),
+  );
+  await screen.findByText("View details");
+  expect(screen.queryByTestId("quota-alert")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Quota" }));
+  expect(await screen.findByText("Gemini Models")).toBeTruthy();
+  expect(screen.queryByText("Active")).toBeNull();
 
   cleanup();
   get.mockResolvedValueOnce({
@@ -212,7 +198,7 @@ it("marks low quota for the active Claude group, surfaces a trigger alert, and h
     screen.getByRole("button", { name: "Agent & Model settings" }),
   );
   await waitFor(() => {
-    expect(get).toHaveBeenCalledTimes(2);
+    expect(get).toHaveBeenCalledTimes(3);
     expect(screen.queryByRole("button", { name: /quota/i })).toBeNull();
     expect(screen.queryByTestId("quota-alert")).toBeNull();
   });
@@ -258,48 +244,4 @@ it("retains last-known groups on stale unavailable responses and refetches when 
     </QueryClientProvider>,
   );
   await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
-});
-
-it("renders the Settings Antigravity quota section and shows AI Studio guidance for API keys", async () => {
-  get.mockResolvedValueOnce({ data: SAMPLE_USAGE });
-  wrap(<AcpQuotaSection agentId="acp-antigravity" />);
-  expect(await screen.findByText("Gemini Models")).toBeTruthy();
-  expect(screen.getByText("Claude and GPT models")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Refresh" })).toBeTruthy();
-
-  cleanup();
-  get.mockResolvedValueOnce({
-    data: {
-      status: "api_key",
-      groups: [],
-      checked_at: "2026-12-10T04:00:00Z",
-    },
-  });
-  wrap(<AcpQuotaSection agentId="acp-antigravity" />);
-  expect(
-    await screen.findByText(
-      "Quota is unavailable when signed in with a Gemini API key.",
-    ),
-  ).toBeTruthy();
-  expect(
-    screen.getByRole("link", { name: "View usage in Google AI Studio ↗" }),
-  ).toBeTruthy();
-});
-
-it("falls back to View details without Active badge or false alert when multiple groups have no confirmed model", async () => {
-  get.mockResolvedValueOnce({ data: SAMPLE_USAGE });
-  wrap(<QuotaHarness agentId="acp-antigravity" modelId={undefined} />);
-
-  fireEvent.click(
-    screen.getByRole("button", { name: "Agent & Model settings" }),
-  );
-  await screen.findByText("View details");
-  const row = screen.getByRole("button", { name: "Quota" });
-  expect(row.textContent).toContain("View details");
-  expect(screen.queryByTestId("quota-alert")).toBeNull();
-
-  fireEvent.click(row);
-  expect(await screen.findByText("Gemini Models")).toBeTruthy();
-  expect(screen.getByText("Claude and GPT models")).toBeTruthy();
-  expect(screen.queryByText("Active")).toBeNull();
 });

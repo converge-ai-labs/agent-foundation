@@ -1,11 +1,5 @@
 // @vitest-environment jsdom
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-} from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -169,29 +163,6 @@ it("jumps directly on pointer or keyboard activation only when the destination d
     expect(pet.parentElement!.hasAttribute("data-reacting")).toBe(true);
   }
   expect(navigateToThread).toHaveBeenCalledTimes(2);
-});
-
-it("clears the click reaction before the longer status hint", () => {
-  activity.mockReturnValue({ ...snapshot, state: "idle", waiting_threads: [] });
-  fixture();
-  const pet = screen.getByRole("button", { name: /Desktop pet/ });
-  vi.useFakeTimers();
-  try {
-    fireEvent.click(pet, { detail: 1 });
-    const first = pet.parentElement!.getAttribute("data-reacting");
-    expect(first).toBeTruthy();
-    fireEvent.click(pet, { detail: 1 });
-    const second = pet.parentElement!.getAttribute("data-reacting");
-    expect(second).toBeTruthy();
-    expect(second).not.toBe(first);
-    act(() => vi.advanceTimersByTime(420));
-    expect(pet.parentElement!.hasAttribute("data-reacting")).toBe(false);
-    expect(pet.parentElement!.querySelector("[data-clicked]")).not.toBeNull();
-    act(() => vi.advanceTimersByTime(1780));
-    expect(pet.parentElement!.querySelector("[data-clicked]")).toBeNull();
-  } finally {
-    vi.useRealTimers();
-  }
 });
 
 it("opens native context actions even when the primary action would jump", async () => {

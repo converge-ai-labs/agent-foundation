@@ -1,9 +1,6 @@
+import { protocolApp } from "../../tests/protocol-app";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import {
-  appHookTimeout,
-  sharedOrStartApp,
-  waitForState,
-} from "../../tests/app-fixture";
+import { appHookTimeout, waitForState } from "../../tests/app-fixture";
 import { createTransport, result, type Transport } from "../transport/client";
 import { joinPath } from "./buffer";
 import { captureSource } from "./capture-source";
@@ -11,10 +8,10 @@ import { fileTransfer } from "./file-transfer";
 import { ThreadDraft, values } from "../conversations/draft";
 import { submitDraft } from "../conversations/submit-draft";
 
-let app: Awaited<ReturnType<typeof sharedOrStartApp>>;
+let app: ReturnType<typeof protocolApp>;
 let transport: Transport;
 beforeAll(async () => {
-  app = await sharedOrStartApp("--native");
+  app = protocolApp();
   vi.stubGlobal("window", { location: { origin: app.origin } });
   transport = createTransport("test-only-key", () => {
     throw new Error("Unexpected authentication failure");
@@ -27,7 +24,7 @@ beforeAll(async () => {
 afterAll(async () => {
   try {
     transport?.close();
-    await app?.close();
+    app?.close();
   } finally {
     vi.unstubAllGlobals();
   }

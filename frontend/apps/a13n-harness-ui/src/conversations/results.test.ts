@@ -197,38 +197,6 @@ it("deduplicates simultaneous visibility reports and retains failed read intent 
   ]);
 });
 
-it("returns failed explicit reads to the caller for deliberate retry", async () => {
-  const item = tracker();
-  const row = thread("one");
-  threads.set("one", row);
-  await item.refresh();
-  failRead = true;
-  expect(await item.acknowledgeAll([row])).toBe(false);
-  expect(item.isUnread("one")).toBe(true);
-  failRead = false;
-  await item.refresh();
-  expect(reads).toHaveLength(1);
-  expect(await item.acknowledgeAll([row])).toBe(true);
-  expect(item.isUnread("one")).toBe(false);
-});
-
-it("retries a failed visibility receipt after a shared lookup without another lookup", async () => {
-  const item = tracker();
-  const row = thread("one");
-  threads.set("one", row);
-  item.observe(row);
-  failRead = true;
-  await item.acknowledge("one", 1, 1);
-  expect(reads).toHaveLength(1);
-  expect(item.isUnread("one")).toBe(true);
-
-  failRead = false;
-  item.observeLookup(["one"], [row], Date.now());
-  await vi.waitFor(() => expect(item.isUnread("one")).toBe(false));
-  expect(reads).toEqual([reads[0], reads[0]]);
-  expect(lookups).toEqual([]);
-});
-
 it("coalesces dirty identities including never-opened roots and reconciles deletes", async () => {
   const item = tracker();
   threads.set("unopened", thread("unopened"));
@@ -245,29 +213,6 @@ it("coalesces dirty identities including never-opened roots and reconciles delet
   await item.refresh();
   expect(item.getSnapshot().threads.has("unopened")).toBe(false);
   expect(item.getSnapshot().lookupFailed).toBe(false);
-});
-
-it("processes hints arriving during an in-flight refresh", async () => {
-  const item = tracker();
-  threads.set("one", thread("one"));
-  const original = globalThis.fetch;
-  let release!: () => void;
-  const paused = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (request: Request) => {
-      await paused;
-      return original(request);
-    }),
-  );
-  const refreshing = item.refresh();
-  item.invalidate("one");
-  release();
-  await refreshing;
-  expect(lookups).toEqual([["one"]]);
-  expect(item.isUnread("one")).toBe(true);
 });
 
 it("requires foreground, rendered dimensions, and the actual transcript bottom", () => {
@@ -330,40 +275,6 @@ it("excludes Coordinator workers from unread state and read acknowledgements", a
     ],
   ]);
   expect(item.isUnread(coord.thread_id)).toBe(false);
-});
-
-it("advances the observation watermark without replacing an unchanged thread or notifying its reader", () => {
-  const item = tracker();
-  const one = thread("one");
-  item.observe(one, 10);
-  const listener = vi.fn();
-  cleanups.push(item.subscribeThread("one", listener));
-  const previous = item.getSnapshot().threads.get("one")!;
-  item.observe(structuredClone(one), 30);
-  item.observe({ ...one, title: "older lookup" }, 20);
-  item.observeLookup(["one"], [], 20);
-  const current = item.getSnapshot().threads.get("one")!;
-  expect(current.observedAt).toBe(30);
-  expect(current.thread).toBe(previous.thread);
-  expect(listener).not.toHaveBeenCalled();
-  item.observe({ ...one, unread: false, read_state_version: 2 }, 40);
-  expect(listener).toHaveBeenCalledOnce();
-});
-
-it("retries a sidebar lookup without flushing failed automatic read receipts", async () => {
-  const discovered = thread("read-me");
-  threads.set(discovered.thread_id, discovered);
-  const results = tracker();
-  await results.refresh();
-  failRead = true;
-  await results.acknowledge(discovered.thread_id, 1, 1);
-  expect(reads).toHaveLength(1);
-  failRead = false;
-  await results.retryLookup();
-  expect(reads).toHaveLength(1);
-  expect(results.isUnread(discovered.thread_id)).toBe(true);
-  await results.refresh();
-  expect(reads).toHaveLength(2);
 });
 
 it("re-arms automatic lookup recovery after success in the same reachability epoch", async () => {

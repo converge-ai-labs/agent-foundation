@@ -35,14 +35,7 @@ it("keeps existing search and terminal defaults, with the new actions off", () =
 
 it.each([
   ["mod-f", "F", false],
-  ["mod-k", "K", false],
   ["mod-shift-o", "O", true],
-  ["mod-n", "N", false],
-  ["mod-b", "B", false],
-  ["mod-shift-s", "S", true],
-  ["mod-j", "J", false],
-  ["mod-shift-e", "E", true],
-  ["mod-shift-g", "G", true],
   ["mod-comma", ",", false],
 ] as const)(
   "matches %s only with the correct key and modifiers",

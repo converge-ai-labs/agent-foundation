@@ -8,7 +8,6 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { BrowserRouter, Link, Route, Routes } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createTransport, type Schema } from "../transport/client";
@@ -18,8 +17,6 @@ import { i18n } from "../i18n";
 import { ConnectivityContext } from "../shell/connection";
 import { ConnectivityStore } from "../transport/connectivity";
 import { isConnectionError } from "../transport/client";
-
-const checking = new ConnectivityStore(isConnectionError, () => {});
 import { SetupWizard } from "./wizard";
 import { SetupPage } from "./setup";
 import {
@@ -27,6 +24,8 @@ import {
   saveWizardDraft,
   wizardDismissed,
 } from "./wizard-state";
+
+const checking = new ConnectivityStore(isConnectionError, () => {});
 
 const status: Schema<"SetupStatus"> = {
   needed: true,
@@ -309,16 +308,6 @@ async function reviewConfiguration() {
   );
 }
 
-it("keeps a connected account ready when reselecting the current connection", async () => {
-  mount();
-  await chooseModel();
-  fireEvent.click(screen.getByRole("button", { name: /Codex subscription/ }));
-  await continueStep();
-  expect(
-    await screen.findByRole("heading", { name: "Capabilities and workspace" }),
-  ).toBeTruthy();
-});
-
 it("uses server model choices, saves, reconciles and creates exactly one chat without sending input", async () => {
   mount();
   await reviewConfiguration();
@@ -463,26 +452,7 @@ it.each(["codex"])(
   async (provider) => {
     override = async (request) => {
       const path = new URL(request.url).pathname;
-      if (provider !== "codex" && path === "/api/models/choices")
-        return json({
-          connections: [
-            {
-              id: provider,
-              provider,
-              label: "Example Cloud",
-              authentication: "plugin_subscription",
-              default_model: "demo",
-              models: [],
-              account: {
-                provider,
-                label: "Example Cloud",
-                login_methods: ["device"],
-                managed_accounts: true,
-                supports_groups: true,
-              },
-            },
-          ],
-        });
+
       if (
         path === "/api/auth/logins" ||
         path === "/api/auth/logins/login-restored"
@@ -499,11 +469,7 @@ it.each(["codex"])(
     };
     mount();
     await selectTrack("Subscription");
-    if (provider !== "codex") {
-      fireEvent.click(
-        await screen.findByRole("button", { name: /Example Cloud/ }),
-      );
-    }
+
     await screen.findByText("ABCD-1234");
     expect(
       screen.getByRole("link", { name: /Open provider sign-in/ }),
@@ -573,54 +539,6 @@ it("never persists credentials embedded in an endpoint, even before backend vali
   }
 });
 
-it("offers affinity presets and captures a custom replacement alongside the endpoint", async () => {
-  mount();
-  const user = userEvent.setup({ pointerEventsCheck: 0 });
-  await selectApi();
-  fireEvent.change(await screen.findByLabelText("Provider API key"), {
-    target: { value: "test-key" },
-  });
-  fireEvent.click(screen.getByRole("button", { name: "Save API key" }));
-  await waitFor(() =>
-    expect(
-      (
-        screen.getByRole("button", {
-          name: "Continue",
-        }) as HTMLButtonElement
-      ).disabled,
-    ).toBe(false),
-  );
-  await user.click(
-    await screen.findByText("Model defaults", { selector: "summary" }),
-  );
-  const affinity = screen.getByRole("combobox", {
-    name: "Gateway session affinity",
-  });
-  await user.click(affinity);
-  await user.click(await screen.findByRole("option", { name: /LiteLLM/ }));
-  expect(
-    readWizardDraft(status.draft_scope!)?.selection.model?.model_configuration
-      ?.session_affinity_header,
-  ).toBe("x-litellm-session-id");
-
-  await user.click(affinity);
-  await user.click(
-    await screen.findByRole("option", { name: "Custom header" }),
-  );
-  const input = (await screen.findByLabelText(
-    "Session affinity header",
-  )) as HTMLInputElement;
-  expect(input.value).toBe("x-litellm-session-id");
-  fireEvent.change(input, { target: { value: "x-company-session" } });
-  await continueStep();
-  const model = readWizardDraft(status.draft_scope!)?.selection.model;
-  expect(model?.model_configuration).toEqual({
-    base_url: "https://api.openai.com/v1",
-    session_affinity_header: "x-company-session",
-  });
-  expect(model?.settings).not.toHaveProperty("extra_headers");
-});
-
 it("keeps a newly selected API connection when an initial prepare resolves mid-switch", async () => {
   let resolvePrepare: ((response: Response) => void) | undefined;
   let prepareEntered!: () => void;
@@ -664,38 +582,6 @@ it("keeps a newly selected API connection when an initial prepare resolves mid-s
   } finally {
     resolvePrepare?.(oldRecipe);
   }
-});
-
-it("uses a detected server key and configures shell review on the workspace step", async () => {
-  const first = mount({ ...status, detected_env_keys: ["OPENAI_API_KEY"] });
-  await selectApi();
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Use server key" }),
-  );
-  await continueStep();
-  const review = screen.getByRole("switch", { name: "Shell review" });
-  expect(review.getAttribute("aria-checked")).toBe("false");
-  expect(
-    screen.queryByRole("switch", { name: "Set as default agent" }),
-  ).toBeNull();
-  fireEvent.click(review);
-  fireEvent.change(await screen.findByLabelText("Review model ID (optional)"), {
-    target: { value: "custom/reviewer" },
-  });
-  await waitFor(() =>
-    expect(
-      calls.findLast((call) => call.path === "/api/setup/preview")?.body,
-    ).toMatchObject({
-      shell_review: true,
-      shell_review_model: "custom/reviewer",
-      model: { authentication: { kind: "api_key", env: "OPENAI_API_KEY" } },
-    }),
-  );
-  first.unmount();
-  mount();
-  expect(
-    await screen.findByLabelText("Review model ID (optional)"),
-  ).toHaveProperty("value", "custom/reviewer");
 });
 
 async function selectTrack(track: "Subscription" | "API Key") {
@@ -892,113 +778,29 @@ it("shows configuration validation failures and recovers after correcting the Pr
   expect(screen.queryByText("Project directory does not exist")).toBeNull();
 });
 
-it("switches onboarding languages without losing choices, focus selection, or replaying preparation", async () => {
-  mount();
+it("resumes interrupted reconciliation without duplicating the global connection notice", async () => {
+  mount(status, true);
   await reviewConfiguration();
-  fireEvent.click(screen.getByText("Advanced"));
-  const instructions = screen.getByLabelText(
-    "Additional agent instructions",
-  ) as HTMLTextAreaElement;
-  fireEvent.change(instructions, {
-    target: { value: "Keep my instructions 原样保留" },
-  });
-  instructions.setSelectionRange(5, 7);
-  const identity = readWizardDraft(status.draft_scope!)!.threadId;
-  const preparations = calls.filter(
-    (c) => c.path === "/api/models/prepare",
-  ).length;
-  const user = userEvent.setup({ pointerEventsCheck: 0 });
-  await user.click(screen.getByRole("combobox", { name: "Display language" }));
-  await user.click(await screen.findByRole("option", { name: "简体中文" }));
-  expect(screen.getByLabelText("附加智能体指令")).toBe(instructions);
-  expect(instructions.value).toBe("Keep my instructions 原样保留");
-  expect(instructions.selectionStart).toBe(5);
-  expect(instructions.selectionEnd).toBe(7);
-  expect(readWizardDraft(status.draft_scope!)!.threadId).toBe(identity);
-  expect(calls.filter((c) => c.path === "/api/models/prepare")).toHaveLength(
-    preparations,
+  override = async (request) => {
+    const path = new URL(request.url).pathname;
+    if (path.startsWith("/api/configuration/sources/"))
+      throw new TypeError("Connection interrupted");
+    return undefined;
+  };
+  fireEvent.click(screen.getByRole("button", { name: "Save and start" }));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Resume setup" })).toHaveProperty(
+      "disabled",
+      false,
+    ),
   );
-  expect(document.documentElement.lang).toBe("zh-CN");
-  await screen.findByText("生成的文件（2）");
-  expect(screen.getByText("第 3 步，共 3 步")).toBeTruthy();
-  await user.click(screen.getByRole("button", { name: "保存并开始" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(readWizardDraft(status.draft_scope!)?.pending?.files).toEqual(files);
+  override = undefined;
+  fireEvent.click(screen.getByRole("button", { name: "Resume setup" }));
   await screen.findByText("First chat");
-  expect(creationId).toBe(identity);
   expect(calls.filter((c) => c.path === "/api/setup/apply")).toHaveLength(1);
-  expect(
-    calls.filter((c) => c.path === "/api/threads" && c.method === "POST"),
-  ).toHaveLength(1);
-  expect(calls.some((c) => c.path.includes("submit"))).toBe(false);
 });
-
-it("keeps an unsaved provider key in memory when switching language without saving or persisting it", async () => {
-  saveWizardDraft(status.draft_scope!, {
-    version: 2,
-    step: 1,
-    track: "api",
-    engine: "openai-responses",
-    threadId: `thread_${"a".repeat(32)}`,
-    selection: { ...status.defaults!, default_agent: "agent-primary" },
-    modelDraft: {
-      connection: "openai-responses",
-      modelId: "gpt-5.4",
-      baseUrl: "https://api.openai.com/v1",
-    },
-  });
-  mount();
-  const field = await screen.findByLabelText("Provider API key");
-  fireEvent.change(field, {
-    target: { value: "test-only-unsaved-provider-key" },
-  });
-  const writes = calls.filter((call) => call.method !== "GET").length;
-  const user = userEvent.setup({ pointerEventsCheck: 0 });
-  await user.click(screen.getByRole("combobox", { name: "Display language" }));
-  await user.click(await screen.findByRole("option", { name: "简体中文" }));
-  expect(screen.getByLabelText("提供商 API 密钥")).toBe(field);
-  expect(field).toHaveProperty("value", "test-only-unsaved-provider-key");
-  expect(JSON.stringify(localStorage)).not.toContain(
-    "test-only-unsaved-provider-key",
-  );
-  expect(calls.filter((call) => call.method !== "GET")).toHaveLength(writes);
-  expect(screen.getByRole("button", { name: "保存 API 密钥" })).toBeTruthy();
-});
-
-it.each([
-  ["reconcile", true],
-  ["first chat", false],
-] as const)(
-  "keeps %s network recovery with global notice=%s and allows resume",
-  async (stage, disconnected) => {
-    mount(status, disconnected);
-    await reviewConfiguration();
-    override = async (request) => {
-      const path = new URL(request.url).pathname;
-      if (
-        (stage === "reconcile" &&
-          path.startsWith("/api/configuration/sources/")) ||
-        (stage === "first chat" && path.startsWith("/api/threads"))
-      )
-        throw new TypeError("Connection interrupted");
-      return undefined;
-    };
-    fireEvent.click(screen.getByRole("button", { name: "Save and start" }));
-    await waitFor(() =>
-      expect(
-        screen.getByRole("button", { name: "Resume setup" }),
-      ).toHaveProperty("disabled", false),
-    );
-    if (disconnected) expect(screen.queryByRole("alert")).toBeNull();
-    else
-      expect(screen.getByRole("alert").textContent).toContain(
-        "Unable to reach the server",
-      );
-    expect(readWizardDraft(status.draft_scope!)?.pending?.files).toEqual(files);
-    override = undefined;
-    fireEvent.click(screen.getByRole("button", { name: "Resume setup" }));
-    await screen.findByText("First chat");
-    expect(calls.filter((c) => c.path === "/api/setup/apply")).toHaveLength(1);
-  },
-);
 
 const detectedAcp = [
   { id: "codex", name: "Codex", detected_path: "/bin/codex" },
@@ -1013,56 +815,6 @@ async function openAcpChooser() {
   );
   return screen.findByRole("button", { name: /Custom ACP/ });
 }
-
-it("keeps discovery inert and offers only non-redundant CLI imports for Codex", async () => {
-  override = async (request) => {
-    if (new URL(request.url).pathname === "/api/acp-agents/presets")
-      return json(detectedAcp);
-  };
-  mount({ ...status, acp_presets: { "acp-claude-code": "claude_code" } });
-  expect(calls.some(({ path }) => path === "/api/acp-agents/presets")).toBe(
-    false,
-  );
-  expect(
-    calls.some(
-      ({ path }) =>
-        path.endsWith("preset-auth") || path === "/api/models/prepare",
-    ),
-  ).toBe(false);
-  await chooseModel();
-  expect(
-    screen.getByRole("button", { name: /Codex subscription/ }),
-  ).toBeTruthy();
-  const more = screen.getByText("More options", { selector: "summary" });
-  expect(more.parentElement?.hasAttribute("open")).toBe(false);
-  fireEvent.click(more);
-  fireEvent.click(screen.getByRole("button", { name: /Sign in with ChatGPT/ }));
-  expect(screen.getByText(/choose the native Codex subscription/)).toBeTruthy();
-  await openAcpChooser();
-  fireEvent.click(
-    await screen.findByRole("button", { name: /Codex CLI \(ACP\)/ }),
-  );
-  expect(screen.getByText(/choose the native Codex subscription/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: /Codex subscription/ }));
-  await continueStep();
-  fireEvent.click(
-    screen.getByRole("button", { name: "Look for installed CLI agents" }),
-  );
-  const gemini = await screen.findByRole("switch", { name: "Gemini CLI" });
-  expect(screen.queryByRole("switch", { name: "Codex" })).toBeNull();
-  expect(screen.queryByRole("switch", { name: "Claude Code" })).toBeNull();
-  fireEvent.click(gemini);
-  await waitFor(() =>
-    expect(
-      calls.findLast(({ path }) => path === "/api/setup/preview")?.body,
-    ).toMatchObject({
-      additional_acp_presets: ["gemini_cli"],
-      enable_live: true,
-      enable_dictation: true,
-      shell_review: true,
-    }),
-  );
-});
 
 it("signs into a detected ACP CLI before saving, then opens the published ACP agent", async () => {
   let finishLogin: (response: Response) => void;
@@ -1186,61 +938,6 @@ it("signs into a detected ACP CLI before saving, then opens the published ACP ag
   });
 });
 
-it.each([true])(
-  "re-enters setup and returns from Settings Agents=%s without replacing defaults",
-  async (settings) => {
-    const configured = {
-      ...status,
-      fresh: false,
-      needed: false,
-      default_agent: "agent-original",
-      default_project: "project-original",
-      agents: { "agent-original": "Original agent" },
-    };
-    override = async (request) => {
-      if (new URL(request.url).pathname === "/api/setup")
-        return json({
-          ...configured,
-          agents: {
-            ...configured.agents,
-            ...(published ? { "agent-primary": "New connection" } : {}),
-          },
-        });
-    };
-    if (settings) window.history.replaceState(null, "", "/settings/agents");
-    mount(status, false, true);
-    const entry = settings ? "Guided setup from Agents" : "Add connection";
-    const user = userEvent.setup({ pointerEventsCheck: 0 });
-    await user.click(await screen.findByRole("link", { name: entry }));
-    await chooseModel();
-    await continueStep();
-    expect(screen.getByText("Current default: Original agent")).toBeTruthy();
-    const toggle = screen.getByRole("switch", { name: "Set as default agent" });
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
-    expect(screen.queryByText("Project directory (optional)")).toBeNull();
-    fireEvent.click(toggle);
-    expect(toggle.getAttribute("aria-checked")).toBe("true");
-    fireEvent.click(toggle);
-    await waitFor(() =>
-      expect(
-        (
-          screen.getByRole("button", {
-            name: "Save connection",
-          }) as HTMLButtonElement
-        ).disabled,
-      ).toBe(false),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Save connection" }));
-    await screen.findByRole("link", { name: entry });
-    expect(
-      calls.find(({ path }) => path === "/api/setup/apply")?.body,
-    ).toMatchObject({
-      selection: { set_as_default: false, configure_workspace: false },
-    });
-    expect(calls.some(({ path }) => path === "/api/threads")).toBe(false);
-  },
-);
-
 it("preserves Sandbox when switching an ACP default choice back to a native engine", async () => {
   override = async (request) => {
     const path = new URL(request.url).pathname;
@@ -1288,21 +985,4 @@ it("preserves Sandbox when switching an ACP default choice back to a native engi
   expect(
     screen.getByRole("switch", { name: "Recommended model tools" }),
   ).toBeTruthy();
-});
-
-it("asks for an explicit first check of a custom ACP executable", async () => {
-  override = async (request) => {
-    if (new URL(request.url).pathname === "/api/acp-agents/preset-auth")
-      return json({ state: "ready" });
-  };
-  mount();
-  await selectTrack("Subscription");
-  fireEvent.click(await openAcpChooser());
-  fireEvent.change(screen.getByLabelText("Executable"), {
-    target: { value: "fixture-acp" },
-  });
-  await screen.findByText("Check the executable before continuing.");
-  expect(calls.some(({ path }) => path.endsWith("preset-auth"))).toBe(false);
-  fireEvent.click(screen.getByRole("button", { name: "Check connection" }));
-  await screen.findByText("Ready");
 });

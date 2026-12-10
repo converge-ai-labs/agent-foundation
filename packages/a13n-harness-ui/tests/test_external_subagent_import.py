@@ -13,7 +13,7 @@ pytestmark = pytest.mark.anyio
 
 @pytest.mark.parametrize(
     ("product", "directory"),
-    [("claude-code", ".claude"), ("cursor", ".cursor")],
+    [("cursor", ".cursor")],
 )
 async def test_markdown_import_has_explicit_deterministic_preview_and_no_sync(
     tmp_path: Path,

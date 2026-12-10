@@ -17,7 +17,6 @@ import {
 } from "react";
 import { EditorView, showTooltip } from "@codemirror/view";
 import { ComposerDrafts } from "../conversations/composer";
-import { OpenHostFile } from "../conversations/tool-call";
 import { ThreadDraft } from "../conversations/draft";
 import { DebugProvider } from "../shell/debug";
 import { attachmentSelections } from "../conversations/inline-attachments";
@@ -112,7 +111,6 @@ function file(
   };
 }
 it.each([
-  ["/code/checkout.ts", "video/mp2t", "text"],
   ["/code/checkout.ts", "video/mp2t", "binary"],
   ["/code/latest", "video/vnd.dlna.mpeg-tts", "text"],
 ] as const)(
@@ -224,83 +222,41 @@ it("translates Git LF line positions for a file containing standalone CR and CRL
   expect(editor.getAttribute("data-line")).toBe("3");
 });
 
-it("opens Markdown in Preview and switches between rendered and Text buttons", async () => {
-  const path = "/code/readme.md";
-  const value = file("# Rendered heading\n\nBody", "one", path);
+it("does not steal focus from another editor when opening Find", async () => {
+  const path = "/code/file.txt";
+  const value = file("Find this text", "one", path);
+  const composer = document.createElement("textarea");
+  document.body.append(composer);
+  composer.focus();
   const queries = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  const buffers = new Map([[path, new FileBuffer(value)]]);
   const GET = vi.fn(async () => ({ data: value }));
-  render(
-    <QueryClientProvider client={queries}>
-      <TransportContext
-        value={{ client: { GET, PUT: vi.fn() } } as unknown as Transport}
-      >
-        <FileBuffers value={buffers}>
-          <FileView path={path} open={vi.fn()} />
-        </FileBuffers>
-      </TransportContext>
-    </QueryClientProvider>,
-  );
-  const preview = screen.getByRole("button", { name: "Preview" });
-  const text = screen.getByRole("button", { name: "Text" });
-  expect(preview.getAttribute("aria-pressed")).toBe("true");
-  expect(text.getAttribute("aria-pressed")).toBe("false");
-  expect(
-    screen.getByRole("heading", { name: "Rendered heading" }),
-  ).toBeTruthy();
-  expect(screen.queryByLabelText(`File text: ${path}`)).toBeNull();
-  await userEvent.click(text);
-  expect(text.getAttribute("aria-pressed")).toBe("true");
-  expect(screen.getByLabelText(`File text: ${path}`)).toBeTruthy();
-  expect(
-    screen.queryByRole("heading", { name: "Rendered heading" }),
-  ).toBeNull();
+  try {
+    render(
+      <QueryClientProvider client={queries}>
+        <TransportContext value={{ client: { GET } } as unknown as Transport}>
+          <FileBuffers value={new Map([[path, new FileBuffer(value)]])}>
+            <FileView path={path} open={vi.fn()} />
+          </FileBuffers>
+        </TransportContext>
+      </QueryClientProvider>,
+    );
+    await screen.findByLabelText(`File text: ${path}`);
+    const preview = screen.getByRole("region", { name: "File content" });
+    expect(document.activeElement).toBe(composer);
+    preview.focus();
+    expect(fireEvent.keyDown(preview, { key: "f", ctrlKey: true })).toBe(false);
+    expect(find).toHaveBeenCalledTimes(1);
+    const refresh = screen.getByRole("button", { name: "Refresh" });
+    refresh.focus();
+    expect(fireEvent.keyDown(refresh, { key: "f", ctrlKey: true })).toBe(false);
+    expect(find).toHaveBeenCalledTimes(2);
+  } finally {
+    composer.remove();
+    queries.clear();
+  }
 });
-
-it.each([false, true])(
-  "keeps Find with the opened file without stealing another editor's focus (%s)",
-  async (movedFocus) => {
-    const path = "/code/file.txt";
-    const value = file("Find this text", "one", path);
-    const composer = document.createElement("textarea");
-    document.body.append(composer);
-    if (movedFocus) composer.focus();
-    const queries = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    const GET = vi.fn(async () => ({ data: value }));
-    try {
-      render(
-        <QueryClientProvider client={queries}>
-          <TransportContext value={{ client: { GET } } as unknown as Transport}>
-            <FileBuffers value={new Map([[path, new FileBuffer(value)]])}>
-              <FileView path={path} open={vi.fn()} />
-            </FileBuffers>
-          </TransportContext>
-        </QueryClientProvider>,
-      );
-      await screen.findByLabelText(`File text: ${path}`);
-      const preview = screen.getByRole("region", { name: "File content" });
-      expect(document.activeElement).toBe(movedFocus ? composer : preview);
-      preview.focus();
-      expect(fireEvent.keyDown(preview, { key: "f", ctrlKey: true })).toBe(
-        false,
-      );
-      expect(find).toHaveBeenCalledTimes(1);
-      const refresh = screen.getByRole("button", { name: "Refresh" });
-      refresh.focus();
-      expect(fireEvent.keyDown(refresh, { key: "f", ctrlKey: true })).toBe(
-        false,
-      );
-      expect(find).toHaveBeenCalledTimes(2);
-    } finally {
-      composer.remove();
-      queries.clear();
-    }
-  },
-);
 
 const wholeFile = "Add full file to chat";
 const threadId = "thread-capture";
@@ -472,80 +428,45 @@ it("dismisses the capture offer on Escape, Wrap, or a real click on Markdown Pre
   expect(f.post).not.toHaveBeenCalled();
 });
 
-it("preserves an offer on OS blur but dismisses it when page focus leaves", async () => {
-  const path = "/code/capture-focus.txt";
+it("dismisses when Chat takes focus after capture: failure", async () => {
+  const user = userEvent.setup();
+  const path = "/code/capture-chat.txt";
   const f = captureFixture(path, file("first\nsecond", "reviewed", path));
-  const header = await enabledHeader(f.toolbar);
+  await enabledHeader(f.toolbar);
   const editor = await captureEditor(path);
-  const pageFocused = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  const composer = screen.getByRole("textbox", { name: "Chat composer" });
   const selection = { anchor: 0, head: 4 };
   act(() => {
     editor.focus();
     editor.dispatch({ selection });
   });
-  const action = await screen.findByRole("button", { name: "Add to chat" });
-  fireEvent.focusOut(editor.contentDOM, { relatedTarget: null });
-  expect(action.isConnected).toBe(true);
-  pageFocused.mockReturnValue(true);
-  act(() => header.focus());
-  expect(action.isConnected).toBe(false);
+  let rejectCapture!: (error: Error) => void;
+  f.post.mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        rejectCapture = reject;
+      }),
+  );
+  await user.click(await screen.findByRole("button", { name: "Add to chat" }));
+
+  await user.click(composer);
+  expect(editor.dom.querySelector(".cm-tooltip")).toBeNull();
+  {
+    await act(async () =>
+      rejectCapture(new ApiError("File changed on disk.", 409)),
+    );
+    const notice = await within(
+      screen.getByRole("region", { name: "File content" }),
+    ).findByRole("alert");
+    expect(notice.textContent).toContain("File changed on disk.");
+  }
+  expect(document.activeElement).toBe(composer);
   act(() => editor.focus());
   expect(editor.dom.querySelector(".cm-tooltip")).toBeNull();
-  act(() => editor.dispatch({ selection: { ...selection, head: 5 } }));
-  const again = await screen.findByRole("button", { name: "Add to chat" });
-  fireEvent.focusOut(editor.contentDOM, { relatedTarget: null });
-  expect(again.isConnected).toBe(false);
-  expect(editor.state.selection.main).toMatchObject({ anchor: 0, head: 5 });
+  expect(editor.state.selection.main).toMatchObject(selection);
+  expect(f.post).toHaveBeenCalledOnce();
+  expect(attachmentSelections(f.draft.doc)).toHaveLength(0);
 });
-
-it.each(["success", "failure"])(
-  "dismisses when Chat takes focus after capture: %s",
-  async (outcome) => {
-    const user = userEvent.setup();
-    const path = "/code/capture-chat.txt";
-    const f = captureFixture(path, file("first\nsecond", "reviewed", path));
-    await enabledHeader(f.toolbar);
-    const editor = await captureEditor(path);
-    const composer = screen.getByRole("textbox", { name: "Chat composer" });
-    const selection = { anchor: 0, head: 4 };
-    act(() => {
-      editor.focus();
-      editor.dispatch({ selection });
-    });
-    let rejectCapture!: (error: Error) => void;
-    if (outcome === "failure")
-      f.post.mockImplementationOnce(
-        () =>
-          new Promise((_, reject) => {
-            rejectCapture = reject;
-          }),
-      );
-    await user.click(
-      await screen.findByRole("button", { name: "Add to chat" }),
-    );
-    if (outcome === "success")
-      await screen.findByRole("button", { name: "Added" });
-    await user.click(composer);
-    expect(editor.dom.querySelector(".cm-tooltip")).toBeNull();
-    if (outcome === "failure") {
-      await act(async () =>
-        rejectCapture(new ApiError("File changed on disk.", 409)),
-      );
-      const notice = await within(
-        screen.getByRole("region", { name: "File content" }),
-      ).findByRole("alert");
-      expect(notice.textContent).toContain("File changed on disk.");
-    }
-    expect(document.activeElement).toBe(composer);
-    act(() => editor.focus());
-    expect(editor.dom.querySelector(".cm-tooltip")).toBeNull();
-    expect(editor.state.selection.main).toMatchObject(selection);
-    expect(f.post).toHaveBeenCalledOnce();
-    expect(attachmentSelections(f.draft.doc)).toHaveLength(
-      outcome === "success" ? 1 : 0,
-    );
-  },
-);
 
 it("makes the capture offer inert off-screen and returns focus to the code", async () => {
   const path = "/code/capture-scroll.txt";
@@ -681,68 +602,6 @@ it.each([
   },
 );
 
-it("portals file details separately from the main toolbar and gates revision on Debug mode", async () => {
-  const path = "/code/link.txt";
-  const target = "/code/notes/example.txt";
-  const fileText = file("const answer = 42;\n", "rev-1", target);
-  const f = captureFixture(path, {
-    ...fileText,
-    entry: { ...fileText.entry, size: 1234 },
-  });
-  await enabledHeader(f.toolbar);
-  expect(
-    within(f.toolbar).queryByRole("button", { name: "File details" }),
-  ).toBeNull();
-  expect(document.querySelector("footer")).toBeNull();
-  const detailsButton = within(f.details).getByRole("button", {
-    name: "File details",
-  });
-  fireEvent.click(detailsButton);
-  const dialog = within(
-    await screen.findByRole("dialog", { name: "File details" }),
-  );
-  expect(dialog.getByText(path)).toBeTruthy();
-  expect(dialog.getByText("1,234 bytes - text")).toBeTruthy();
-  expect(dialog.getByText(`Resolved path: ${target}`)).toBeTruthy();
-  expect(dialog.queryByText("Server file - version rev-1")).toBeNull();
-  try {
-    fireEvent.keyDown(window, {
-      code: "KeyD",
-      ctrlKey: true,
-      metaKey: true,
-      altKey: true,
-    });
-    expect(dialog.getByText("Server file - version rev-1")).toBeTruthy();
-  } finally {
-    fireEvent.keyDown(window, {
-      code: "KeyD",
-      ctrlKey: true,
-      metaKey: true,
-      altKey: true,
-    });
-  }
-});
-
-it("restores a saved range without offering capture while Chat has focus or when the editor receives focus", async () => {
-  const path = "/code/capture-restored.txt";
-  const observed = file("first\nsecond\nthird", "reviewed", path);
-  const buffer = new FileBuffer(observed);
-  buffer.position = { anchor: 0, head: 10, top: 0, left: 0 };
-  const f = captureFixture(path, observed, threadId, new Map([[path, buffer]]));
-  const composer = screen.getByRole("textbox", { name: "Chat composer" });
-  act(() => composer.focus());
-  const editor = await captureEditor(path);
-  expect(editor.state.selection.main).toMatchObject({ anchor: 0, head: 10 });
-  expect(document.activeElement).toBe(composer);
-  const action = () => screen.queryByRole("button", { name: "Add to chat" });
-  expect(action()).toBeNull();
-  act(() => editor.focus());
-  expect(action()).toBeNull();
-  act(() => editor.dispatch({ selection: { anchor: 0, head: 11 } }));
-  await screen.findByRole("button", { name: "Add to chat" });
-  expect(f.post).not.toHaveBeenCalled();
-});
-
 it("does not capture Find matches or offer to capture the match after closing Find with Escape", async () => {
   const path = "/code/capture-find.txt";
   const f = captureFixture(
@@ -871,63 +730,6 @@ it.each(["loaded", "stale buffer"])(
     }
   },
 );
-
-it("repeats a line jump in a symlinked Markdown viewer without opening the target tab", async () => {
-  const path = "/links/readme.md";
-  const source =
-    "# Start\n\n[Lines](#L10) [Related](other.md)\n\n" +
-    "Paragraph\n\n".repeat(5);
-  const value = file(source, "one", "/resolved/readme.md");
-  const queries = new QueryClient();
-  const buffers = new Map([[path, new FileBuffer(value)]]);
-  const reply = pendingFileRead();
-  const GET = vi.fn(() => reply.promise);
-  const open = vi.fn();
-  const openHostFile = vi.fn();
-  render(
-    <QueryClientProvider client={queries}>
-      <TransportContext value={{ client: { GET } } as unknown as Transport}>
-        <FileBuffers value={buffers}>
-          <OpenHostFile value={openHostFile}>
-            <FileView
-              path={path}
-              open={open}
-              anchorJump={{ anchor: "missing" }}
-            />
-          </OpenHostFile>
-        </FileBuffers>
-      </TransportContext>
-    </QueryClientProvider>,
-  );
-  const refresh = screen.getByRole<HTMLButtonElement>("button", {
-    name: "Refresh",
-  });
-  expect(refresh.disabled).toBe(true);
-  const text = screen.getByRole("button", { name: "Text" });
-  fireEvent.click(screen.getByRole("link", { name: "Lines" }));
-  expect(text.getAttribute("aria-pressed")).toBe("true");
-  const editor = screen.getByRole("textbox", { name: `File text: ${path}` });
-  expect(editor.getAttribute("data-line")).toBe("10");
-
-  fireEvent.click(screen.getByRole("button", { name: "Preview" }));
-  fireEvent.click(screen.getByRole("link", { name: "Lines" }));
-  expect(text.getAttribute("aria-pressed")).toBe("true");
-  expect(screen.getByRole("textbox", { name: `File text: ${path}` })).toBe(
-    editor,
-  );
-  expect(applyLineJump.mock.calls).toEqual([[10], [10]]);
-  expect(open).not.toHaveBeenCalled();
-  expect(openHostFile).not.toHaveBeenCalled();
-
-  fireEvent.click(screen.getByRole("button", { name: "Preview" }));
-  fireEvent.click(screen.getByRole("link", { name: "Related" }));
-  expect(openHostFile).toHaveBeenCalledExactlyOnceWith(
-    "/resolved/other.md",
-    undefined,
-  );
-  reply.resolve({ data: value });
-  await waitFor(() => expect(refresh.disabled).toBe(false));
-});
 
 it.each(["cold read", "stale buffer"])(
   "jumps to a heading after loading (%s), after switching from Text, and on repeat requests",

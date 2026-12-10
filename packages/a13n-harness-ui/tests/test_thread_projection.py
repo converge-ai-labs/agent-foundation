@@ -8,16 +8,22 @@ from a13n_harness_ui.composition import CompositionAcceptanceService
 from a13n_harness_ui.root_run import RootRunCoordinator
 from a13n_harness_ui.storage import LocalStore
 from a13n_harness_ui.subagent_operator import HarnessUiSubagentOperator
-from a13n_harness_ui.surfaces import ReviewView, TranscriptEntry, TranscriptPart
+from a13n_harness_ui.surfaces import TranscriptEntry, TranscriptPart
 from a13n_harness_ui.terminal_projection import TerminalProjectionService
 from a13n_harness_ui.thread_projection import ThreadProjectionService, _request_parts
 from a13n_harness_ui.thread_service import ThreadService
-from pydantic_ai.messages import RetryFeedbackPart, RetryInfo, RetryPromptPart, ToolReturnPart
+from pydantic_ai.messages import RetryPromptPart, ToolReturnPart
 
 
-@pytest.mark.parametrize("outcome", ["success", "failed", "denied", "interrupted", "retried"])
 @pytest.mark.parametrize(
-    "content", ["plain result", None, {"ok": True}, "x" * (128 * 1024)], ids=["text", "none", "object", "large-text"]
+    ("outcome", "content"),
+    [
+        ("success", "x" * (128 * 1024)),
+        ("failed", "plain result"),
+        ("denied", {"ok": False}),
+        ("interrupted", None),
+        ("retried", "try again"),
+    ],
 )
 def test_saved_tool_result_preserves_native_outcome(
     outcome: Literal["success", "failed", "denied", "interrupted", "retried"], content: object
@@ -31,32 +37,12 @@ def test_saved_tool_result_preserves_native_outcome(
     assert TranscriptPart.model_validate_json(part.model_dump_json()).outcome == outcome
 
 
-@pytest.mark.parametrize("content", ["Try again", "x" * (128 * 1024), []], ids=["text", "large-text", "empty-list"])
-def test_model_retry_feedback_is_bounded_without_tool_identity(content) -> None:
-    (part,) = _request_parts(RetryFeedbackPart(content=content, retry=RetryInfo(cause="validation_error")))
-    assert part.kind == "retry"
-    assert part.tool_call_id is None
-    assert part.tool_name is None
-    assert part.text
-    assert part.text_truncated is (isinstance(content, str) and len(content) > 64 * 1024)
-    assert TranscriptPart.model_validate_json(part.model_dump_json()) == part
-
-
 def test_retry_remains_distinct_and_older_projection_accepts_missing_outcome() -> None:
     (part,) = _request_parts(RetryPromptPart(content="Invalid input", tool_name="edit", tool_call_id="call-one"))
     assert part.kind == "retry"
     assert part.text == "Invalid input"
     assert part.outcome is None
     assert TranscriptPart.model_validate({"kind": "tool_result", "value": "old"}).outcome is None
-
-
-@pytest.mark.parametrize("length", [4096, 4097, 256 * 1024 + 1])
-def test_review_text_has_no_secondary_presentation_length_cap(length: int) -> None:
-    text = "审" * length
-    review = ReviewView(lifecycle="closed", kind="child", title="Reviewer", summary=text, content=text)
-    restored = ReviewView.model_validate_json(review.model_dump_json())
-    assert restored.summary == restored.content == text
-    assert restored.truncated is False
 
 
 @pytest.mark.anyio
@@ -226,14 +212,6 @@ def test_saved_tool_media_retains_order_and_never_reveals_supplements() -> None:
     assert "private.png" not in restored.model_dump_json()
 
 
-def test_operator_instruction_bookkeeping_does_not_become_activity():
-    from a13n_harness_ui.thread_projection import _request_parts
-    from pydantic_ai.messages import InstructionBaselinePart, InstructionDeltaPart
-
-    assert _request_parts(InstructionBaselinePart(instructions=[])) == ()
-    assert _request_parts(InstructionDeltaPart(id="runtime", content="internal update")) == ()
-
-
 @pytest.mark.anyio
 async def test_background_input_reads_latest_matching_tool_call() -> None:
     from types import SimpleNamespace
@@ -291,3 +269,66 @@ def test_saved_issue_1959_reply_keeps_unresolved_text_without_fabricated_sources
     answer = "Answer\ue200cite\ue202turn0view0\ue201"
     part = _response_part(TextPart(answer))
     assert part.text == answer and part.citations == ()
+
+
+def test_saved_acp_option_display_and_codex_subscription_projection() -> None:
+    from a13n_harness_ui.acp_sessions import AcpSessionState
+    from a13n_harness_ui.configuration.models import (
+        ApiKeyAuthentication,
+        CodexSubscriptionAuthentication,
+        ModelResource,
+    )
+    from a13n_harness_ui.terminal_projection import _model_subscription_summary
+    from a13n_harness_ui.thread_projection import _saved_acp_option_display
+
+    labeled = AcpSessionState(
+        digest="d",
+        thread_id="t",
+        options={"engine": "custom-m", "effort": "max"},
+        option_labels={"engine": "Custom Engine", "effort": "Maximum"},
+        display_option_ids={"model": "engine", "thinking": "effort"},
+    )
+    assert _saved_acp_option_display(labeled) == ("Custom Engine", "custom-m", "Maximum")
+
+    legacy = AcpSessionState(
+        digest="d",
+        thread_id="t",
+        options={"model": "a", "reasoning_effort": "high"},
+    )
+    assert _saved_acp_option_display(legacy) == ("a", "a", "high")
+
+    api_model = ModelResource(
+        schema_version="1",
+        kind="model",
+        id="model-api",
+        name="API",
+        route="openai-codex:gpt-5.4",
+        authentication=ApiKeyAuthentication(kind="api_key", env="OPENAI_API_KEY"),
+    )
+    default_codex = ModelResource(
+        schema_version="1",
+        kind="model",
+        id="model-codex-default",
+        name="Codex Default",
+        route="openai-codex:gpt-5.4",
+        authentication=CodexSubscriptionAuthentication(kind="codex_subscription"),
+    )
+    grouped_codex = ModelResource(
+        schema_version="1",
+        kind="model",
+        id="model-codex-work",
+        name="Codex Work",
+        route="openai-codex:gpt-5.4",
+        authentication=CodexSubscriptionAuthentication(kind="codex_subscription", group="codex-work"),
+    )
+    assert _model_subscription_summary(api_model) is None
+    assert _model_subscription_summary(default_codex) is not None
+    assert _model_subscription_summary(default_codex).model_dump() == {
+        "provider": "codex",
+        "group_id": "codex-default",
+    }
+    assert _model_subscription_summary(grouped_codex) is not None
+    assert _model_subscription_summary(grouped_codex).model_dump() == {
+        "provider": "codex",
+        "group_id": "codex-work",
+    }

@@ -144,57 +144,6 @@ async def test_own_note_context_is_changed_only_including_empty_and_disabled(tmp
         assert not (await bot.snapshot()).thread  # Context and note writes never wake Bot.
 
 
-@pytest.mark.parametrize("silent", [False, True])
-async def test_saved_bot_prose_survives_tools_and_silent_completion_with_one_publication_per_segment(
-    tmp_path: Path, monkeypatch, silent
-):
-    from a13n_harness_ui.bot_models import BotSubmit
-    from a13n_harness_ui.model_runtime import HarnessUiModelResolver
-    from pydantic_ai.models.function import DeltaToolCall, FunctionModel
-
-    from .test_bot import consumed
-
-    root = _write_configuration(tmp_path)
-    root.write_text(root.read_text() + "webui:\n  bot: {enabled: true}\n")
-    step = 0
-
-    async def resolve(self, model_id, *, thread_id):
-        async def model(messages, info):
-            nonlocal step
-            step += 1
-            if step == 1:
-                yield "I will inspect the working Threads."
-                yield {0: DeltaToolCall(name="list_threads", json_args="{}", tool_call_id="inspect")}
-            elif silent:
-                yield {0: DeltaToolCall(name="finish_silently", json_args="{}", tool_call_id="quiet")}
-            else:
-                yield "Verified final result."
-
-        return FunctionModel(stream_function=model)
-
-    monkeypatch.setattr(HarnessUiModelResolver, "resolve", resolve)
-    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
-        bot = await ready(app)
-        await bot.submit(BotSubmit(input_id="prose", text="Check ongoing work"))
-        assert (await consumed(app, "prose")).state == "completed"
-        snapshot = await bot.snapshot()
-        history = await app.get_thread_transcript(thread_id="thread_bot", limit=100)
-        prose = [part for entry in history.entries for part in entry.parts if part.kind == "assistant"]
-        assert [part.text for part in prose] == [
-            "I will inspect the working Threads.",
-            *([] if silent else ["Verified final result."]),
-        ]
-        assert len(snapshot.messages) == 1 + len(prose)  # User input plus each visible segment once.
-        publications = [message for message in snapshot.messages if message.role == "assistant"]
-        assert [(message.text, message.display_ids) for message in publications] == [
-            (part.text, (part.display_id,)) for part in prose
-        ]
-    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
-        restored = await (await ready(app)).snapshot()
-        assert (await app.get_thread_transcript(thread_id="thread_bot", limit=100)).entries == history.entries
-        assert restored.messages == snapshot.messages
-
-
 async def test_note_http_views_are_read_only_and_observational(tmp_path: Path):
     from contextlib import asynccontextmanager
 

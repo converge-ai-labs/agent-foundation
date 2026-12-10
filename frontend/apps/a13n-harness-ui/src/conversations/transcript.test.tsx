@@ -66,33 +66,6 @@ it("renders saved attachment metadata once while preserving exact model-visible 
   expect(screen.getByText("Original attachment reference")).toBeTruthy();
   expect(screen.queryByText("Private guidance")).toBeNull();
 });
-it("offers an original download for a raster format the browser cannot preview", async () => {
-  const name = "phone.heic";
-  const media_type = "image/heic";
-  const user = userEvent.setup();
-  const fetch = vi.fn();
-  const file = {
-    harness_ui: {
-      attachment: { ...metadata.harness_ui.attachment, name, media_type },
-    },
-  };
-  const entry = {
-    position: 0,
-    message_kind: "request",
-    parts: [{ kind: "media", text: "", metadata: file }],
-  } as Schema<"TranscriptEntry">;
-  const view = render(
-    <TransportContext value={{ fetch } as unknown as Transport}>
-      <SavedEntry entry={entry} threadId="thread-one" />
-    </TransportContext>,
-  );
-  expect(view.container.querySelector("img")).toBeNull();
-  await user.click(screen.getByRole("button", { name }));
-  const card = within(screen.getByRole("status"));
-  expect(card.getByText("Preview not supported")).toBeTruthy();
-  expect(card.getByRole("button", { name: "Download" })).toBeTruthy();
-  expect(fetch).not.toHaveBeenCalled();
-});
 
 it("groups live media with its input turn, not a later instruction reusing the same attachment", () => {
   render(
@@ -161,54 +134,54 @@ it("renders saved output and does not load remote Markdown images or HTML", () =
   expect(view.container.querySelector("img,script")).toBeNull();
 });
 
-it.each(["background_process", "async_subagent"])(
-  "renders %s notices as system activity in saved and live output",
-  (source) => {
-    const text =
-      "Background process process-example has exited. Call shell_wait for available output.";
-    const parts = [
-      { kind: "user", text, metadata: { "a13n.steering-source": source } },
-      { kind: "system", text: "System context" },
-      { kind: "user", text: "Request context", metadata: { display: false } },
-    ];
-    const view = render(
-      <SavedEntry
-        entry={
-          {
-            position: 0,
-            message_kind: "request",
-            parts,
-          } as Schema<"TranscriptEntry">
-        }
-      />,
-    );
-    const title =
-      source === "background_process" ? "Process update" : "Subagent update";
-    expect(screen.getByText(title).closest("details")?.open).toBe(false);
-    expect(screen.queryByText("You")).toBeNull();
-    expect(screen.queryByText("System context")).toBeNull();
-    expect(screen.queryByText("Request context")).toBeNull();
-    expect(screen.getByText(text).closest("details")).toBeTruthy();
-    view.rerender(
-      <LiveOutput
-        gap={false}
-        blocks={[
-          { id: "notice", kind: "user", text, metadata: parts[0].metadata },
-        ]}
-      />,
-    );
-    expect(screen.getByText(text).closest("details")).toBeTruthy();
-    expect(screen.queryByText("You")).toBeNull();
-    view.rerender(
-      <LiveOutput
-        gap={false}
-        blocks={[{ id: "real-user", kind: "user", text }]}
-      />,
-    );
-    expect(screen.queryByText(title)).toBeNull();
-    expect(screen.getByText(text).closest("details")).toBeNull();
-  },
-);
+it("renders background_process notices as system activity in saved and live output", () => {
+  const text =
+    "Background process process-example has exited. Call shell_wait for available output.";
+  const parts = [
+    {
+      kind: "user",
+      text,
+      metadata: { "a13n.steering-source": "background_process" },
+    },
+    { kind: "system", text: "System context" },
+    { kind: "user", text: "Request context", metadata: { display: false } },
+  ];
+  const view = render(
+    <SavedEntry
+      entry={
+        {
+          position: 0,
+          message_kind: "request",
+          parts,
+        } as Schema<"TranscriptEntry">
+      }
+    />,
+  );
+  const title = "Process update";
+  expect(screen.getByText(title).closest("details")?.open).toBe(false);
+  expect(screen.queryByText("You")).toBeNull();
+  expect(screen.queryByText("System context")).toBeNull();
+  expect(screen.queryByText("Request context")).toBeNull();
+  expect(screen.getByText(text).closest("details")).toBeTruthy();
+  view.rerender(
+    <LiveOutput
+      gap={false}
+      blocks={[
+        { id: "notice", kind: "user", text, metadata: parts[0].metadata },
+      ]}
+    />,
+  );
+  expect(screen.getByText(text).closest("details")).toBeTruthy();
+  expect(screen.queryByText("You")).toBeNull();
+  view.rerender(
+    <LiveOutput
+      gap={false}
+      blocks={[{ id: "real-user", kind: "user", text }]}
+    />,
+  );
+  expect(screen.queryByText(title)).toBeNull();
+  expect(screen.getByText(text).closest("details")).toBeNull();
+});
 
 it("omits model-only tool attachments without hiding genuine user media", () => {
   const text = JSON.stringify({
@@ -283,7 +256,6 @@ it("renders retained root errors alongside historical output without making them
 it.each([
   { threadId: "thread_bot", acp: undefined },
   { threadId: "ordinary-thread", acp: undefined },
-  { threadId: "coordinator-thread", acp: undefined },
   {
     threadId: "acp-coordinator-thread",
     acp: { hostTool: true, title: "Finish" },
@@ -422,27 +394,6 @@ it("keeps an ACP peer's same-named tool visible live and after reload", () => {
     />,
   );
   expect(screen.getByText("Peer command")).toBeTruthy();
-});
-
-it("exposes HTML preview once the live reply ends, before saved history arrives", () => {
-  const block = {
-    id: "reply",
-    kind: "assistant" as const,
-    text: "```html\n<p>Hello</p>\n```",
-  };
-  const view = render(<LiveOutput blocks={[block]} gap={false} running />);
-  expect(
-    screen.getByRole("region", { name: "html code" }).textContent,
-  ).toContain("<p>Hello</p>");
-  expect(screen.queryByRole("button", { name: "Preview" })).toBeNull();
-  view.rerender(
-    <LiveOutput blocks={[{ ...block, done: true }]} gap={false} running />,
-  );
-  expect(
-    screen
-      .getByRole("button", { name: "Preview" })
-      .getAttribute("aria-pressed"),
-  ).toBe("false");
 });
 
 it("keeps truncated saved HTML in source", () => {

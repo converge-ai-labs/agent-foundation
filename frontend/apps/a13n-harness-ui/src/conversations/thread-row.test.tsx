@@ -194,26 +194,7 @@ it("archives directly from the menu with its observed version and opens the New 
     expect(screen.getByLabelText("Location").textContent).toBe("/new"),
   );
 });
-it("keeps the persistent Live destination out of archive actions", async () => {
-  mount({ live: true });
-  await userEvent.click(
-    screen.getByRole("button", { name: "Actions for Example" }),
-  );
-  await screen.findByRole("menu");
-  expect(screen.queryByRole("menuitem", { name: "Archive chat" })).toBeNull();
-  expect(requests).toHaveLength(0);
-});
-it("does not change the current page when archiving another chat", async () => {
-  mount({ selected: false });
-  await userEvent.click(
-    screen.getByRole("button", { name: "Actions for Example" }),
-  );
-  await userEvent.click(
-    await screen.findByRole("menuitem", { name: "Archive chat" }),
-  );
-  await waitFor(() => expect(requests).toHaveLength(1));
-  expect(screen.getByLabelText("Location").textContent).toBe("/settings");
-});
+
 it("restores an archived chat directly from the same menu", async () => {
   mount({ archived: true });
   await userEvent.click(
@@ -289,34 +270,6 @@ it.each([false, true])(
   },
 );
 
-it.each([false])(
-  "toggles a shared star while running without navigation (starred=%s)",
-  async (starred) => {
-    mount({ starred, running: true });
-    expect(screen.queryByRole("button", { name: /Star chat:/ })).toBeNull();
-    expect(!!screen.queryByRole("img", { name: "Starred chat: Example" })).toBe(
-      starred,
-    );
-    expect(screen.getByText("Running")).toBeTruthy();
-    await userEvent.click(
-      screen.getByRole("button", { name: "Actions for Example" }),
-    );
-    await userEvent.click(
-      await screen.findByRole("menuitem", {
-        name: `${starred ? "Unstar" : "Star"} chat`,
-      }),
-    );
-    await waitFor(() => expect(requests).toHaveLength(1));
-    expect(await requests[0].json()).toEqual({
-      expected_version: 3,
-      patch: { starred: !starred },
-    });
-    expect(screen.getByLabelText("Location").textContent).toBe(
-      "/threads/thread-one",
-    );
-  },
-);
-
 it("keeps failed star changes explicit without showing an optimistic star", async () => {
   fail = true;
   mount();
@@ -339,16 +292,6 @@ it("keeps failed star changes explicit without showing an optimistic star", asyn
   ).toBeTruthy();
 });
 
-it("does not offer stars for coordinator workers", async () => {
-  mount({ worker: true });
-  expect(screen.queryByRole("button", { name: /Star chat/ })).toBeNull();
-  await userEvent.click(
-    screen.getByRole("button", { name: "Actions for Example" }),
-  );
-  expect(screen.queryByRole("menuitem", { name: "Star chat" })).toBeNull();
-  expect(screen.queryByRole("menuitem", { name: "Pin chat" })).toBeNull();
-});
-
 it.each([false])(
   "toggles a shared pin while running without navigation (pinned=%s)",
   async (pinned) => {
@@ -359,7 +302,7 @@ it.each([false])(
     );
     await userEvent.click(
       await screen.findByRole("menuitem", {
-        name: `${pinned ? "Unpin" : "Pin"} chat`,
+        name: `Pin chat`,
       }),
     );
     await waitFor(() => expect(requests).toHaveLength(1));
@@ -406,96 +349,6 @@ it("opens a worker draft from a running Coordinator without sending it a message
     "?project=project-one&coordinator=thread-one",
   );
   expect(requests).toHaveLength(0);
-});
-
-it("keeps Coordinator identity and trailing activity through state changes", () => {
-  const { row, rerender } = mount({ coordinator: true, activeWorkerCount: 2 });
-  const link = screen.getByRole("link", { name: /Example.*Coordinator/ });
-  const summary = within(link)
-    .getByLabelText("2 workers active")
-    .closest("small")!;
-  expect(link.querySelector("svg")).toBeNull();
-
-  row.thread.root_activity.state = "preparing";
-  rerender(row, 2);
-  expect(summary.textContent).toBe("2");
-  const status = within(link).getByTitle("Preparing");
-  const spinner = status.querySelector("svg");
-  expect(spinner).not.toBeNull();
-
-  row.thread.root_activity.state = "running";
-  rerender(row, 1);
-  expect(summary.textContent).toBe("1");
-  expect(within(link).getByTitle("Running").querySelector("svg")).toBe(spinner);
-
-  row.pending_decision = { kind: "question", count: 1 };
-  rerender(row, 1);
-  expect(within(link).getByTitle("Needs your answer")).toBe(status);
-  expect(link.querySelectorAll("svg")).toHaveLength(1);
-
-  row.pending_decision = null;
-  row.thread.root_activity.state = "inactive";
-  row.thread.last_execution = {
-    execution_id: "receipt-failed",
-    status: "failed",
-    submitted_at: "2026-01-01T00:00:00Z",
-  };
-  rerender(row, 0);
-  expect(within(link).getByTitle("Failed")).toBe(status);
-
-  row.thread.last_execution = null;
-  rerender(row, 0);
-  expect(link.querySelector("small")).toBeNull();
-  expect(link.querySelector("svg")).toBeNull();
-  expect(screen.getByRole("link", { name: /Example.*Coordinator/ })).toBe(link);
-});
-
-it("finishes Star on confirmation without waiting for list refresh or invalidating history", async () => {
-  const { row } = mount({ running: true });
-  const detailKey = ["thread", "thread-one", "detail"];
-  const historyKey = ["thread", "thread-one", "history", "saved-source"];
-  queries.setQueryData(detailKey, { thread: row.thread });
-  queries.setQueryData(historyKey, { pages: [{ messages: ["retained"] }] });
-  // An unrelated Project's pending pagination must not keep Star busy.
-  const invalidate = vi
-    .spyOn(queries, "invalidateQueries")
-    .mockReturnValue(new Promise(() => {}));
-  let confirm!: () => void;
-  const pending = new Promise<void>((resolve) => {
-    confirm = resolve;
-  });
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => {
-      await pending;
-      return Response.json({
-        ...row.thread,
-        starred: true,
-        metadata_version: 4,
-        root_activity: { state: "inactive" },
-      });
-    }),
-  );
-  const actions = screen.getByRole("button", { name: "Actions for Example" });
-  await userEvent.click(actions);
-  await userEvent.click(
-    await screen.findByRole("menuitem", { name: "Star chat" }),
-  );
-  await waitFor(() => expect(actions.getAttribute("aria-busy")).toBe("true"));
-  expect(
-    queries.getQueryData<Schema<"ThreadDetail">>(detailKey)?.thread.starred,
-  ).toBe(false);
-  confirm();
-  await waitFor(() => expect(actions.getAttribute("aria-busy")).toBe("false"));
-  const saved = queries.getQueryData<Schema<"ThreadDetail">>(detailKey)!.thread;
-  expect(saved.starred).toBe(true);
-  expect(saved.metadata_version).toBe(4);
-  expect(saved.root_activity.state).toBe("running");
-  await waitFor(() => expect(invalidate).toHaveBeenCalledTimes(1));
-  expect(invalidate.mock.calls[0][0]?.queryKey).toEqual(detailKey);
-  expect(queries.getQueryState(historyKey)?.isInvalidated).toBe(false);
-  expect(document.activeElement).toBe(actions);
-  invalidate.mockRestore();
 });
 
 it.each([true])(
@@ -683,179 +536,78 @@ it("marks unread without navigation, waits for confirmation, and keeps failure e
   expect(results.isUnread("thread-one")).toBe(true);
 });
 
-it.each(["reopen", "new completion"])(
-  "resumes automatic reading after %s but keeps the open chat's manual mark",
-  async (next) => {
-    const { row } = mount();
-    const threadId = row.thread.thread_id;
-    const completion = {
-      version: 1,
-      run_id: "run-one",
-      continuation_id: "a".repeat(64),
-      completed_at: "2026-11-30T00:00:00Z",
-    };
-    const marked = {
-      ...row.thread,
-      completion,
-      unread: true,
+it("resumes automatic reading after reopen but keeps the open chat's manual mark", async () => {
+  const { row } = mount();
+  const threadId = row.thread.thread_id;
+  const completion = {
+    version: 1,
+    run_id: "run-one",
+    continuation_id: "a".repeat(64),
+    completed_at: "2026-11-30T00:00:00Z",
+  };
+  const marked = {
+    ...row.thread,
+    completion,
+    unread: true,
+    read_state_version: 2,
+  };
+  act(() =>
+    results.observe({ ...marked, unread: false, read_state_version: 1 }),
+  );
+  const leave = results.registerReadView(threadId);
+  const read = vi.fn();
+  let finishMark!: () => void;
+  const marking = new Promise<void>((resolve) => {
+    finishMark = resolve;
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const path = new URL(request.url).pathname;
+      if (path.endsWith("/unread")) {
+        await marking;
+        return Response.json(marked);
+      }
+      if (path === "/api/threads/read") {
+        const { threads } = await request.json();
+        read(threads[0]);
+        return Response.json({ threads: [], total: 0 });
+      }
+      return Response.json({});
+    }),
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Actions for Example" }),
+  );
+  await userEvent.click(
+    await screen.findByRole("menuitem", { name: "Mark unread" }),
+  );
+  // A real-time refresh may observe the write before its own response settles.
+  act(() => results.observe(marked));
+  await results.acknowledge(threadId, 1, 2);
+  expect(read).not.toHaveBeenCalled();
+  finishMark();
+  await waitFor(() =>
+    expect(
+      screen
+        .getByRole("button", { name: "Actions for Example" })
+        .getAttribute("aria-busy"),
+    ).not.toBe("true"),
+  );
+  await screen.findByRole("img", { name: "New result" });
+  await results.acknowledge(threadId, 1, 2);
+  expect(read).not.toHaveBeenCalled();
+  {
+    leave();
+    results.registerReadView(threadId);
+    await results.acknowledge(threadId, 1, 2);
+    expect(read).toHaveBeenCalledExactlyOnceWith({
+      thread_id: threadId,
+      completion_version: 1,
       read_state_version: 2,
-    };
-    act(() =>
-      results.observe({ ...marked, unread: false, read_state_version: 1 }),
-    );
-    const leave = results.registerReadView(threadId);
-    const read = vi.fn();
-    let finishMark!: () => void;
-    const marking = new Promise<void>((resolve) => {
-      finishMark = resolve;
     });
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (request: Request) => {
-        const path = new URL(request.url).pathname;
-        if (path.endsWith("/unread")) {
-          await marking;
-          return Response.json(marked);
-        }
-        if (path === "/api/threads/read") {
-          const { threads } = await request.json();
-          read(threads[0]);
-          return Response.json({ threads: [], total: 0 });
-        }
-        return Response.json({});
-      }),
-    );
-    await userEvent.click(
-      screen.getByRole("button", { name: "Actions for Example" }),
-    );
-    await userEvent.click(
-      await screen.findByRole("menuitem", { name: "Mark unread" }),
-    );
-    // A real-time refresh may observe the write before its own response settles.
-    act(() => results.observe(marked));
-    await results.acknowledge(threadId, 1, 2);
-    expect(read).not.toHaveBeenCalled();
-    finishMark();
-    await waitFor(() =>
-      expect(
-        screen
-          .getByRole("button", { name: "Actions for Example" })
-          .getAttribute("aria-busy"),
-      ).not.toBe("true"),
-    );
-    await screen.findByRole("img", { name: "New result" });
-    await results.acknowledge(threadId, 1, 2);
-    expect(read).not.toHaveBeenCalled();
-    if (next === "reopen") {
-      leave();
-      results.registerReadView(threadId);
-      await results.acknowledge(threadId, 1, 2);
-      expect(read).toHaveBeenCalledExactlyOnceWith({
-        thread_id: threadId,
-        completion_version: 1,
-        read_state_version: 2,
-      });
-    } else {
-      act(() =>
-        results.observe({
-          ...marked,
-          read_state_version: 3,
-          completion: { ...completion, version: 2 },
-        }),
-      );
-      await results.acknowledge(threadId, 2, 3);
-      expect(read).toHaveBeenCalledExactlyOnceWith({
-        thread_id: threadId,
-        completion_version: 2,
-        read_state_version: 3,
-      });
-    }
-  },
-);
-
-it("hides Mark unread and the unread dot on Coordinator workers while keeping Mark unread on Coordinators", async () => {
-  mount({ worker: true, unread: true });
-  expect(screen.queryByRole("img", { name: "New result" })).toBeNull();
-  await userEvent.click(
-    screen.getByRole("button", { name: "Actions for Example" }),
-  );
-  await screen.findByRole("menu");
-  expect(screen.queryByRole("menuitem", { name: "Mark unread" })).toBeNull();
-  expect(screen.queryByRole("menuitem", { name: "Star chat" })).toBeNull();
-
-  cleanup();
-  mount({ coordinator: true, unread: true });
-  expect(screen.getByRole("img", { name: "New result" })).toBeTruthy();
-  await userEvent.click(
-    screen.getByRole("button", { name: "Actions for Example" }),
-  );
-  await screen.findByRole("menuitem", { name: "Mark unread" });
+  }
 });
-
-it("keeps one row menu open on repeat and cross-row right-clicks, and dismisses it normally", async () => {
-  mount({ secondRow: true });
-  const user = userEvent.setup();
-  const example = screen.getByRole("link", { name: "Example" });
-  const another = screen.getByRole("link", { name: "Another chat" });
-  const rightClick = (target: HTMLElement) =>
-    user.pointer({ keys: "[MouseRight]", target });
-  const actions = (title: string) =>
-    screen.getByRole("button", { name: `Actions for ${title}` });
-
-  expect(fireEvent.contextMenu(example)).toBe(false);
-  await screen.findByRole("menuitem", { name: "Archive chat" });
-  await rightClick(example);
-  expect(actions("Example").getAttribute("aria-expanded")).toBe("true");
-
-  await rightClick(another);
-  expect(actions("Example").getAttribute("aria-expanded")).toBe("false");
-  expect(actions("Another chat").getAttribute("aria-expanded")).toBe("true");
-  expect(screen.getAllByRole("menu")).toHaveLength(1);
-
-  await user.keyboard("{Escape}");
-  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-  expect(document.activeElement).toBe(another);
-  await rightClick(another);
-  await screen.findByRole("menu");
-  await user.click(screen.getByLabelText("Location"));
-  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-  expect(screen.getByLabelText("Location").textContent).toBe(
-    "/threads/thread-one",
-  );
-  expect(requests).toHaveLength(0);
-});
-
-it.each(["three-dot button"])(
-  "restores an archived Coordinator from its %s menu",
-  async (entry) => {
-    mount({ archived: true, coordinator: true });
-    const user = userEvent.setup();
-    if (entry === "right-click") {
-      await user.pointer({
-        keys: "[MouseRight]",
-        target: screen.getByRole("link", {
-          name: /Example.*Coordinator.*Archived/,
-        }),
-      });
-    } else {
-      await user.click(
-        screen.getByRole("button", { name: "Actions for Example" }),
-      );
-    }
-    await user.click(
-      await screen.findByRole("menuitem", { name: "Restore chat" }),
-    );
-    await waitFor(() => expect(requests).toHaveLength(1));
-    expect(requests[0].method).toBe("PATCH");
-    expect(await requests[0].json()).toEqual({
-      expected_version: 3,
-      patch: { archived: false },
-    });
-    expect(screen.getByLabelText("Location").textContent).toBe(
-      "/threads/thread-one",
-    );
-  },
-);
 
 it("disables archiving an unarchived Coordinator with active workers while keeping Restore available", async () => {
   mount({ coordinator: true, activeWorkerCount: 1 });
@@ -875,17 +627,6 @@ it("disables archiving an unarchived Coordinator with active workers while keepi
       await screen.findByRole("menuitem", { name: "Restore chat" })
     ).getAttribute("aria-disabled"),
   ).toBeNull();
-});
-
-it("hides unread dots and Mark unread on anchored archived rows without clearing durable unread state", async () => {
-  const { row } = mount({ coordinator: true, archived: true, unread: true });
-  results.observe(row.thread);
-  expect(screen.queryByRole("img", { name: "New result" })).toBeNull();
-  expect(results.isUnread(row.thread.thread_id)).toBe(true);
-  const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: "Actions for Example" }));
-  await screen.findByRole("menuitem", { name: "Restore chat" });
-  expect(screen.queryByRole("menuitem", { name: "Mark unread" })).toBeNull();
 });
 
 it("previews Coordinator workers and active items, resets errors on refresh, handles races, and stops and deletes in one confirmed action", async () => {

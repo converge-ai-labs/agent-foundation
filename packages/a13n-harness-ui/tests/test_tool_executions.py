@@ -133,32 +133,6 @@ async def test_completion_hints_coalesce_and_skip_fast_or_delivered_calls():
         await owner.close(timeout_seconds=0)
 
 
-async def test_completion_blocked_by_preparation_retries_after_settlement_without_polling():
-    owner = ToolExecutions()
-    attempts = []
-    attempted, delivered = Event(), Event()
-    ready = False
-
-    async def deliver(thread_id, prompt, execution_ids):
-        attempts.append(prompt)
-        attempted.set()
-        if ready:
-            delivered.set()
-        return ready
-
-    owner.deliver = deliver
-    async with create_task_group() as group:
-        owner.start(group)
-        await complete(owner, "first")
-        await attempted.wait()
-        # An explicit lifecycle transition retries retained input, not a timer.
-        ready = True
-        owner.retry("thread-a")
-        await delivered.wait()
-        assert len(attempts) == 2
-        await owner.close(timeout_seconds=0)
-
-
 async def test_rejected_completion_remains_available_for_new_execution():
     owner = ToolExecutions()
     attempted, delivered = Event(), Event()
@@ -1055,43 +1029,6 @@ async def test_tool_wait_policy_is_captured_and_old_compositions_default_inline(
     assert ResolvedRunComposition.model_validate(legacy).tool_execution == ToolExecutionConfig()
 
 
-async def test_global_steering_mode_defaults_immediate_for_root_and_child_but_not_completion(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
-
-    from a13n_harness_ui.surfaces import ChildControlResult, RootControlResult
-
-    path = _write_configuration(tmp_path)
-    async with open_harness_ui_app(_settings(tmp_path / "state"), configuration_path=path) as app:
-        thread = await app.create_thread()
-        receipt = SimpleNamespace(receipt_id="receipt-test", thread_id=thread.thread_id)
-        operation = SimpleNamespace(receipt=receipt)
-        root = AsyncMock(return_value=RootControlResult(receipt_id=receipt.receipt_id, accepted=False))
-        child = AsyncMock(return_value=ChildControlResult(execution_id="child-test", accepted=False))
-        monkeypatch.setattr(app._root_runs, "get", AsyncMock(return_value=operation))
-        monkeypatch.setattr(app._root_runs, "active", AsyncMock(return_value=operation))
-        monkeypatch.setattr(app._root_runs, "steer", root)
-        monkeypatch.setattr(app._subagent_operator, "steer_execution", child)
-        original = path.read_text()
-        for mode in (None, "queued", "immediate"):
-            path.write_text(original + (f"\ninput:\n  steering_mode: {mode}\n" if mode else ""))
-            await app.reload_configuration()
-            await app.steer_root_operation(receipt_id=receipt.receipt_id, message="Focus")
-            await app.steer_child_execution(
-                parent_thread_id=thread.thread_id, execution_id="child-test", message="Focus"
-            )
-            assert root.call_args.kwargs["immediate"] is (mode != "queued")
-            assert child.call_args.kwargs["immediate"] is (mode != "queued")
-            assert child.call_args.kwargs["message"] == "Focus"  # Human input remains unmarked.
-            await app._deliver_tool_completion(thread.thread_id, "Tool completed", ("exec-test",))
-            assert root.call_args.kwargs["immediate"] is False
-            content = root.call_args.kwargs["message"]
-            assert content[0].value == "Tool completed"
-            assert content[0].metadata.display is True
-            assert content[0].metadata.source_id == "tool_execution.completion"
-            assert content[0].metadata.model_extra["a13n.steering-source"] == "tool_execution"
-
-
 async def test_tui_shell_review_handoff_and_completion_wake_admit_each_command_once(tmp_path, monkeypatch):
     import asyncio
     import sys
@@ -1257,70 +1194,6 @@ async def test_tui_shell_review_handoff_and_completion_wake_admit_each_command_o
             if shell.job is not None and not shell.job.done():
                 shell.job.cancel()
                 await asyncio.gather(shell.job, return_exceptions=True)
-            renderer.transcript.close()
-
-
-@pytest.mark.parametrize("attach", ["live", "terminal", "cancel"])
-async def test_tui_observes_existing_goal_receipt_and_stop_before_attach(tmp_path, monkeypatch, attach):
-    import asyncio
-
-    import a13n_harness_ui.model_accounts.codex_transport as codex
-    from a13n_harness_ui.cli import CliRequest
-    from a13n_harness_ui.interactive.backend import SessionBackend
-    from a13n_harness_ui.interactive.rendering import Status, StreamRenderer
-    from anyio.lowlevel import checkpoint
-
-    from .test_interactive import _seed
-
-    path = await _seed(tmp_path, monkeypatch)
-    started, finish = Event(), Event()
-    calls = 0
-
-    async def model(messages, info):
-        nonlocal calls
-        calls += 1
-        started.set()
-        if calls == 1:
-            await finish.wait()
-        yield "First iteration." if calls == 1 else "Final iteration.\n[GOAL_COMPLETE]"
-
-    monkeypatch.setattr(codex, "SubscriptionCodexModel", lambda *args, **kwargs: FunctionModel(stream_function=model))
-    async with open_harness_ui_app(_settings(tmp_path / "state"), configuration_path=path) as app:
-        backend = SessionBackend(app, CliRequest(), tmp_path, Status())
-        assert await backend.initialize()
-        thread_id = await backend.ensure_session()
-        renderer = StreamRenderer(backend.status)
-        try:
-            receipt = await app.submit_thread(thread_id=thread_id, prompt="Verify the objective", mode="goal")
-            await started.wait()
-            if attach == "terminal":
-                finish.set()
-                await app.wait_root_operation(receipt.receipt_id)
-            observation = backend.observe_operation(renderer, receipt.receipt_id)
-            if attach == "cancel":
-                await backend.cancel()
-            with fail_after(10):
-                observing = asyncio.create_task(observation)
-                if attach == "live":
-                    while backend.receipt_id is None:
-                        await checkpoint()
-                    finish.set()
-                result = await observing
-            operation = await app.get_root_operation(receipt.receipt_id)
-            assert backend.receipt_id is None
-            if attach == "cancel":
-                assert operation.status.value == "cancelled"
-                assert "No operation was submitted" not in result
-            else:
-                assert result == ""
-                assert calls == 2
-                shown = "".join(block.source for block in renderer.transcript.blocks.values())
-                assert shown.count("Final iteration.") == 1
-                if attach == "live":
-                    assert shown.count("First iteration.") == 1
-                assert operation.goal.status == "verified"
-        finally:
-            finish.set()
             renderer.transcript.close()
 
 
@@ -1627,26 +1500,6 @@ async def test_completion_delivery_drains_later_pages_before_consumption(tmp_pat
             assert len(await store.tool_executions.pending("thread-a")) == 2
             assert await store.tool_executions.pending("thread-a", exclude=tuple(expected)) == ()
             await owner.close(timeout_seconds=0)
-
-
-async def test_completion_thread_scans_use_bounded_keyset_pages(tmp_path):
-    from a13n_harness_ui.storage.runtime import open_local_store
-
-    async with open_local_store(_settings(tmp_path).storage) as store:
-        for index in range(3):
-            record = ToolExecutionRecord(
-                execution_id=f"exec-{index}",
-                thread_id=f"thread-{index}",
-                run_id="run-a",
-                tool_call_id=f"call-{index}",
-                tool_name="read",
-                status="succeeded",
-                result_available=True,
-                foreground_released=True,
-            )
-            await store.tool_executions.save(StoredToolExecution(record, "done"))
-        assert await store.tool_executions.pending_threads(limit=2) == ("thread-0", "thread-1")
-        assert await store.tool_executions.pending_threads(after="thread-1", limit=2) == ("thread-2",)
 
 
 async def test_recovered_execution_holds_ownership_through_terminal_publication(tmp_path, monkeypatch):

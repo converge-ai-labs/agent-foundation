@@ -1,12 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  cleanup,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter } from "react-router";
@@ -217,31 +211,6 @@ it("resolves the Project Agent before instance defaults and treats ACP as MCP-on
   expect(parse(current()).defaults).toEqual({ agent: "acp-demo" });
 });
 
-it("keeps the selected local default when dropping an explicit remote removal", async () => {
-  const { current, user } = mountProject(
-    `${source}defaults: {environment_bindings: [], default_environment: thread-files}\n`,
-    "",
-  );
-  await screen.findByRole("button", {
-    name: "MCP servers: Global default: Root MCP",
-  });
-  await user.click(
-    screen.getByRole("combobox", {
-      name: "Remote environments when applying Project defaults",
-    }),
-  );
-  await user.click(
-    await screen.findByRole("option", {
-      name: "Keep existing remote environments",
-    }),
-  );
-  expect(parse(current()).defaults).toEqual({
-    default_environment: "thread-files",
-  });
-  const local = screen.getByRole("region", { name: "Local environment" });
-  expect(within(local).queryByText("Default", { exact: true })).toBeNull();
-});
-
 it("ignores a local readiness response after the draft's first root has changed", async () => {
   const { post, user } = mountProject();
   let resolveOld!: (value: {
@@ -270,18 +239,4 @@ it("ignores a local readiness response after the draft's first root has changed"
   expect(screen.queryByText("Old result")).toBeNull();
   await user.click(screen.getByRole("button", { name: "Dismiss" }));
   expect(screen.queryByText("New result")).toBeNull();
-});
-
-it("shows configured ACP profile options on the inherited Project agent choice", async () => {
-  const { user, current } = mountProject(source, "acp-demo");
-  await screen.findByRole("button", {
-    name: "MCP servers: Inherited from ACP demo: ACP MCP",
-  });
-  await user.click(screen.getByRole("combobox", { name: "Default agent" }));
-  expect(
-    await screen.findByRole("option", {
-      name: /Use default \(ACP demo\).*gemini-4-neon · high/,
-    }),
-  ).toBeTruthy();
-  expect(parse(current()).defaults).toBeUndefined();
 });

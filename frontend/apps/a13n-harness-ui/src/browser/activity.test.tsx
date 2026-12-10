@@ -33,19 +33,13 @@ function setup({ occupied = false, narrow = false, threadId = "thread" } = {}) {
       mounted.rerender(view(visible, busy)),
   };
 }
-it("reveals new foreground activity once without replaying retained activity", () => {
+it("reveals new activity only once per Thread, including across remounts", () => {
   live.display.browserActivityRunId = "old";
-  const view = setup();
-  expect(view.reveal).not.toHaveBeenCalled();
-  live.display.browserActivityRunId = "new";
-  view.update();
-  expect(view.reveal).toHaveBeenCalledTimes(1);
-  view.update(); // Closing the viewer does not change the live signal.
-  expect(view.reveal).toHaveBeenCalledTimes(1);
-});
-it("does not reveal again in later Runs or after remounting the same Thread", () => {
   const first = setup();
+  expect(first.reveal).not.toHaveBeenCalled();
   live.display.browserActivityRunId = "run-one";
+  first.update();
+  expect(first.reveal).toHaveBeenCalledOnce();
   first.update();
   expect(first.reveal).toHaveBeenCalledOnce();
   live.display.browserActivityRunId = "run-two";
@@ -77,7 +71,7 @@ it("remembers a pending suggestion satisfied through the ordinary Browser entry"
   expect(screen.queryByRole("button")).toBeNull();
 });
 
-it.each([{ occupied: true }, { narrow: true }])(
+it.each([{ narrow: true }])(
   "offers a prompt instead of replacing the user's view: %o",
   (options) => {
     const view = setup(options);

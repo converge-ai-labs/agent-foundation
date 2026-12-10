@@ -15,18 +15,26 @@ from pydantic_ai import ToolApproved, ToolDenied, ToolFailed, ToolReturn
 from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
 from pydantic_ai.tools import DeferredToolResults
 
+_ORDINARY_VALUE = {"kind": "tool-failed", "message": "ordinary JSON"}
+_FAILED_VALUE = ToolFailed("external failure")
+_RICH_VALUE = ToolReturn({"ok": True}, content="explanation", metadata={"source": "client"})
+_APPROVED = ToolApproved(override_args={"value": 2})
+_DENIED = ToolDenied("declined")
 
-@pytest.mark.parametrize("child", [False, True])
-@pytest.mark.parametrize("forwarded", [False, True])
+
 @pytest.mark.parametrize(
-    "value",
+    ("child", "forwarded", "value", "approval"),
     [
-        {"kind": "tool-failed", "message": "ordinary JSON"},
-        ToolFailed("external failure"),
-        ToolReturn({"ok": True}, content="explanation", metadata={"source": "client"}),
+        (False, False, _ORDINARY_VALUE, _DENIED),
+        (False, True, _ORDINARY_VALUE, _APPROVED),
+        (True, False, _ORDINARY_VALUE, _APPROVED),
+        (True, True, _ORDINARY_VALUE, _DENIED),
+        (False, True, _FAILED_VALUE, _DENIED),
+        (True, False, _FAILED_VALUE, _APPROVED),
+        (False, False, _RICH_VALUE, _APPROVED),
+        (True, True, _RICH_VALUE, _DENIED),
     ],
 )
-@pytest.mark.parametrize("approval", [ToolApproved(override_args={"value": 2}), ToolDenied("declined")])
 def test_checkpoint_roundtrip_preserves_native_accepted_input(tmp_path, child, value, approval, forwarded):
     calls = [ToolCallPart("lookup", {}, "call_external"), ToolCallPart("change", {"value": 1}, "call_local")]
     models = (

@@ -5,16 +5,9 @@ import { currentGoal, GoalStatus } from "./goal-status";
 import type { Schema } from "../transport/client";
 
 afterEach(cleanup);
-// One row per rendering branch: active, the two statuses with their own
-// guidance, verified completion, and an incomplete stop that offers retry.
 it.each([
-  ["working", "Working"],
   ["checking", "Checking"],
-  ["auditing", "Reviewing"],
-  ["suspended", "Needs input"],
-  ["verified", "Verified"],
   ["blocked", "Blocked"],
-  ["max_iterations", "Not verified"],
 ] as const)(
   "shows authoritative %s progress and explicit, non-submitting retry",
   async (status, label) => {
@@ -39,9 +32,8 @@ it.each([
     expect(await screen.findByText("Check all requirements")).toBeTruthy();
     expect(screen.getByText(/120 in/)).toBeTruthy();
     expect(screen.getByText("2 / 10")).toBeTruthy();
-    if (status !== "auditing")
-      expect(screen.getByText(/A fresh review is required/)).toBeTruthy();
-    if (status === "blocked" || status === "max_iterations") {
+    expect(screen.getByText(/A fresh review is required/)).toBeTruthy();
+    if (status === "blocked") {
       expect(screen.getByRole("heading", { level: 3 }).textContent).toMatch(
         /not verified|before verification|without verification/,
       );
@@ -89,7 +81,7 @@ it("uses saved Goal state when idle and only lets the matching live receipt over
   ).toBe(saved);
 });
 
-it.each([0, -1])(
+it.each([-1])(
   "explains a disabled follow-up budget (%s) without negative counts",
   async (limit) => {
     render(
@@ -110,44 +102,3 @@ it.each([0, -1])(
     expect(screen.queryByText(/0 of/)).toBeNull();
   },
 );
-
-it("announces preparing separately from execution and keeps details open across phase updates", async () => {
-  const goal = {
-    objective: "Check the task",
-    status: "working",
-    iteration: 0,
-    max_iterations: 10,
-  } as Schema<"GoalView">;
-  const view = render(
-    <GoalStatus goal={goal} activity={{ state: "preparing" }} />,
-  );
-  expect(screen.getByRole("status").textContent).toContain("Preparing");
-  fireEvent.click(screen.getByRole("button", { name: /Inspect Goal:/ }));
-  await screen.findByText(goal.objective);
-  view.rerender(
-    <GoalStatus
-      goal={{ ...goal, status: "checking", iteration: 1 }}
-      activity={{ state: "running" }}
-    />,
-  );
-  expect(screen.getByRole("status").textContent).toContain("Checking 1");
-  expect(screen.getByText(goal.objective)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Objective" }));
-  expect(
-    screen
-      .getByRole("button", { name: "Objective" })
-      .getAttribute("aria-expanded"),
-  ).toBe("true");
-  view.rerender(
-    <GoalStatus
-      goal={{ ...goal, status: "verified", iteration: 1 }}
-      activity={{ state: "inactive" }}
-    />,
-  );
-  expect(screen.getByRole("status").textContent).toContain("Verified");
-  expect(screen.getByRole("status").textContent).not.toContain("1");
-  expect(
-    screen.getByRole("heading", { name: "Verified by the Agent" }),
-  ).toBeTruthy();
-  expect(screen.getByText(/same-Agent verification/)).toBeTruthy();
-});

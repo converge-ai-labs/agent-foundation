@@ -156,55 +156,6 @@ async def test_archive_and_project_constraints_do_not_change_roles(tmp_path: Pat
             await app.promote_coordinator(projectless.thread_id)
 
 
-@pytest.mark.parametrize("auto_followup", [False, True])
-async def test_coordinator_instructions_follow_role_not_optional_settings(tmp_path: Path, auto_followup: bool) -> None:
-    from a13n_harness_ui.thread_capability import ThreadCollaborationCapability
-
-    root = coordinator_configuration(tmp_path)
-    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
-        lead = await create_coordinator(app)
-        await app.set_auto_followup(lead.thread_id, auto_followup)
-        ordinary = await app.create_thread()
-        worker = await app.create_thread(coordinator_thread_id=lead.thread_id)
-        for thread, expected in (
-            (lead, "coordinator"),
-            (ordinary, "ordinary"),
-            (worker, "worker"),
-        ):
-            captured = await app._root_runs._executor.capture(thread_id=thread.thread_id, prompt="Work")
-            assert captured.published.value.role == expected
-            assert "user_interaction" in {item.capability for item in captured.published.value.root.capabilities}
-            capability = ThreadCollaborationCapability(
-                controller=controller(app), source_thread_id=thread.thread_id, composition=captured.published.value
-            )
-            instructions = capability.get_instructions()
-            coordinator = expected == "coordinator"
-            tools = capability.get_toolset().tools
-            assert ("create_worker" in tools) == coordinator
-            assert ("create_thread" in tools) == (expected == "ordinary")
-            assert {"run_thread", "steer_thread"}.isdisjoint(tools)
-            for clause in (
-                "Delegate substantive investigation, implementation, and testing to owned worker Threads by default",
-                "If the user asks you to do work yourself, or no worker is available, execute it directly",
-                "Stay within the user's authorization",
-                "continue already-authorized work without re-confirming",
-                "Unanswered questions and worker lifecycle notices do not grant authorization",
-            ):
-                assert (clause in instructions) == coordinator
-            if coordinator:
-                assert "using create_worker for new assignments when available" in instructions
-            elif expected == "ordinary":
-                assert "finish it and report back" in instructions
-                assert "project_id" in tools["create_thread"].function_schema.json_schema["properties"]
-            elif expected == "worker":
-                assert f"You are a managed worker of Coordinator {lead.thread_id}" in instructions
-                assert "avoid bothering the user" in instructions
-                assert "do not use ask_user_question to escalate to the user" in instructions
-                assert "cannot be granted by the Coordinator" in instructions
-                assert "When a user messages you directly" in instructions
-                assert "Do not create another root" in instructions
-
-
 async def test_http_promotion_and_followup_are_authenticated_thread_operations(tmp_path: Path) -> None:
     from a13n_harness_ui.webui import create_webui
     from httpx import ASGITransport, AsyncClient

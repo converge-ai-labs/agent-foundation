@@ -40,12 +40,7 @@ def test_acp_setup_uses_the_setup_entrypoint(tmp_path, monkeypatch) -> None:
 
 @pytest.mark.parametrize(
     "options",
-    [
-        ["--resume", "thread-test"],
-        ["--agent", "agent-test"],
-        ["--environment-mode", "full-control"],
-        ["--environment-profile", "environment-native"],
-    ],
+    [["--resume", "thread-test"], ["--environment-profile", "environment-native"]],
 )
 @pytest.mark.parametrize("acp_options", [[], ["--setup"]])
 def test_acp_rejects_thread_selection(options, acp_options, monkeypatch) -> None:

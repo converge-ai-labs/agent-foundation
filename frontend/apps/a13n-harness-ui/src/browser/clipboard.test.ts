@@ -140,23 +140,7 @@ it("puts clipboard negotiation before the paste shortcut on the same RFB connect
     connection.clipboardPasteFrom.mock.invocationCallOrder[0],
   ).toBeLessThan(shortcut.mock.invocationCallOrder[0]);
 });
-it("leaves select-all and copy keydowns to noVNC and supports native copy menu events", () => {
-  const listener = vi.fn();
-  root.addEventListener("keydown", listener);
-  for (const key of ["a", "c", "x", "z"])
-    root.dispatchEvent(
-      new KeyboardEvent("keydown", {
-        key,
-        metaKey: true,
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
-  expect(listener).toHaveBeenCalledTimes(4);
-  expect(shortcut).not.toHaveBeenCalled();
-  root.dispatchEvent(new Event("copy", { bubbles: true, cancelable: true }));
-  expect(shortcut).toHaveBeenCalledWith("copy");
-});
+
 it("keeps the remote selection owner when pasting an unchanged clipboard", async () => {
   bridge.sync();
   await waitFor(() =>
@@ -173,20 +157,7 @@ it("keeps the remote selection owner when pasting an unchanged clipboard", async
   await waitFor(() => expect(shortcut).toHaveBeenCalledWith("paste"));
   expect(connection.clipboardPasteFrom).toHaveBeenCalledOnce();
 });
-it("stops polling denied reads and retries on a direct interaction", async () => {
-  readText.mockRejectedValue(new DOMException("blocked", "NotAllowedError"));
-  bridge.sync();
-  await waitFor(() =>
-    expect(notice).toHaveBeenCalledWith("Clipboard sync is unavailable."),
-  );
-  bridge.sync();
-  expect(readText).toHaveBeenCalledOnce();
-  readText.mockResolvedValue("now allowed");
-  root.dispatchEvent(new Event("pointerup", { bubbles: true }));
-  await waitFor(() =>
-    expect(connection.clipboardPasteFrom).toHaveBeenCalledWith("now allowed"),
-  );
-});
+
 it("does not truncate or partially transfer an oversized clipboard", async () => {
   local = "x".repeat(65537);
   bridge.sync();

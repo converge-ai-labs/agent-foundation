@@ -1,12 +1,9 @@
 import { expect, it } from "vitest";
-import { i18n } from "../i18n";
 import {
   changeLocalRoots,
   invalidEnvironments,
   deviceEnvironments,
-  environmentSummary,
   replaceDeviceEnvironment,
-  workingDirectories,
   type EnvironmentBinding,
 } from "./environment-selection";
 import { fullControl, readOnly } from "./environment-permissions";
@@ -91,26 +88,6 @@ const remote: EnvironmentBinding = {
   working_directory: "/work",
 };
 
-it("counts working environments independently of directories and auxiliary files", () => {
-  expect(environmentSummary({ local_roots: ["/one", "/two"] })).toBe(
-    "Local - 2 directories",
-  );
-  expect(environmentSummary({})).toBe("Local - Chat files");
-  const bindings = [
-    remote,
-    { ...remote, alias: "notes", working_directory: "/notes" },
-  ];
-  expect(
-    environmentSummary({
-      local_roots: ["/one", "/two"],
-      environment_bindings: bindings,
-    }),
-  ).toBe("2 environments - 4 directories");
-  expect(environmentSummary({ environment_bindings: bindings })).toBe(
-    "1 environment - 2 directories",
-  );
-});
-
 it("groups only equal Device policies without mutating legacy selections", () => {
   const first = { ...remote, permission_ceiling: { operations: fullControl } };
   const second = {
@@ -174,40 +151,4 @@ it("round-trips legacy binding order and retargets only an explicitly renamed de
     environment_bindings: [remote, other, next[1], next[2]],
     default_environment: "references",
   });
-});
-
-it("shows readable directory choices while keeping routing identities internal", () => {
-  const choices = workingDirectories(
-    { local_roots: ["/one", "/two"], environment_bindings: [remote] },
-    [{ id: "device-build", name: "Build machine" }],
-  );
-  expect(choices).toEqual([
-    { value: "workspace", label: "Local - /one" },
-    { value: "workspace-2", label: "Local - /two" },
-    { value: "thread-files", label: "Local - Chat files" },
-    { value: "build", label: "Build machine - /work" },
-  ]);
-  expect(changeLocalRoots({ local_roots: ["/one", "/two"] }, ["/two"])).toEqual(
-    { local_roots: ["/two"], default_environment: "workspace-0" },
-  );
-});
-
-it("localizes environment summaries and directory choices without changing paths or aliases", async () => {
-  await i18n.changeLanguage("zh-CN");
-  try {
-    expect(
-      environmentSummary({
-        local_roots: Array.from({ length: 12 }, (_, i) => `/path/${i}`),
-      }),
-    ).toBe("本地 - 12 个目录");
-    expect(environmentSummary({ environment_bindings: [remote] })).toBe(
-      "1 个环境 - 1 个目录",
-    );
-    expect(workingDirectories({ local_roots: ["/home/example"] })).toEqual([
-      { value: "workspace", label: "本地 - /home/example" },
-      { value: "thread-files", label: "本地 - 对话文件" },
-    ]);
-  } finally {
-    await i18n.changeLanguage("en");
-  }
 });

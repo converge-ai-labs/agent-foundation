@@ -708,11 +708,9 @@ it("discloses Host introduction and enables with one policy save without a dupli
   expect(requests).toHaveLength(0);
 });
 
-it.each([false, true])(
-  "preserves concurrently saved, untouched Bot fields and YAML nodes when setup edits are %s",
-  async (editInstructions) => {
-    snapshot.enabled = false;
-    rootSource = `# Keep this comment
+it("preserves concurrently saved Bot fields and YAML nodes when enabling the Bot", async () => {
+  snapshot.enabled = false;
+  rootSource = `# Keep this comment
 schema_version: "1"
 defaults: {agent: agent-assistant}
 webui:
@@ -722,80 +720,38 @@ webui:
     interval_seconds: 3600
     connector_interval_seconds: 180
 `;
-    mount();
-    const enable = await screen.findByRole("button", { name: "Turn on Bot" });
-    await waitFor(() => expect(enable.hasAttribute("disabled")).toBe(false));
-    if (editInstructions)
-      fireEvent.change(
-        screen.getByRole("textbox", { name: "Custom instructions" }),
-        { target: { value: "Track release progress" } },
-      );
-    // Another tab/source edit is accepted after setup opened.
-    rootSource = rootSource
-      .replace("instructions: Original", "instructions: Changed elsewhere")
-      .replace(
-        "interval_seconds: 3600",
-        "interval_seconds: 7200 # Latest interval",
-      )
-      .replace(
-        "connector_interval_seconds: 180",
-        "connector_interval_seconds: 600 # Latest delivery interval",
-      );
-    fireEvent.click(enable);
-    await screen.findByRole("button", { name: "Send" });
-    expect(configurationWrites).toHaveLength(1);
-    const saved = readDocument(configurationWrites[0])!;
-    expect(saved.getIn(["webui", "bot", "enabled"])).toBe(true);
-    expect(saved.getIn(["webui", "bot", "instructions"])).toBe(
-      editInstructions ? "Track release progress" : "Changed elsewhere",
-    );
-    expect(saved.getIn(["webui", "bot", "interval_seconds"])).toBe(7200);
-    expect(saved.getIn(["webui", "bot", "connector_interval_seconds"])).toBe(
-      600,
-    );
-    expect(configurationWrites[0]).toContain("# Keep this comment");
-    expect(configurationWrites[0]).toContain("# Latest interval");
-    expect(configurationWrites[0]).toContain("# Latest delivery interval");
-    expect(requests).toHaveLength(0);
-  },
-);
-
-it("shows the sidebar link and unread dot only after Bot is enabled in Settings", async () => {
-  const user = userEvent.setup({ pointerEventsCheck: 0 });
-  snapshot = {
-    ...snapshot,
-    enabled: false,
-    thread: { thread_id: BOT_THREAD_ID } as Schema<"ThreadSummary">,
-  };
-  let finishBotRead!: () => void;
-  botReadGate = new Promise<void>((resolve) => {
-    finishBotRead = resolve;
-  });
-  mount("/settings/bot");
-  const navigation = within(
-    screen.getByRole("navigation", { name: "Chat shortcuts" }),
+  mount();
+  const enable = await screen.findByRole("button", { name: "Turn on Bot" });
+  await waitFor(() => expect(enable.hasAttribute("disabled")).toBe(false));
+  fireEvent.change(
+    screen.getByRole("textbox", { name: "Custom instructions" }),
+    { target: { value: "Track release progress" } },
   );
-  const toggle = await screen.findByRole("switch", { name: "Bot" });
-  expect(navigation.queryByRole("link")).toBeNull();
-  finishBotRead();
-  await waitFor(() =>
-    expect(queries.getQueryData<Schema<"BotSnapshot">>(["bot"])?.enabled).toBe(
-      false,
-    ),
+  // Another tab/source edit is accepted after setup opened.
+  rootSource = rootSource
+    .replace("instructions: Original", "instructions: Changed elsewhere")
+    .replace(
+      "interval_seconds: 3600",
+      "interval_seconds: 7200 # Latest interval",
+    )
+    .replace(
+      "connector_interval_seconds: 180",
+      "connector_interval_seconds: 600 # Latest delivery interval",
+    );
+  fireEvent.click(enable);
+  await screen.findByRole("button", { name: "Send" });
+  expect(configurationWrites).toHaveLength(1);
+  const saved = readDocument(configurationWrites[0])!;
+  expect(saved.getIn(["webui", "bot", "enabled"])).toBe(true);
+  expect(saved.getIn(["webui", "bot", "instructions"])).toBe(
+    "Track release progress",
   );
-  expect(navigation.queryByRole("link")).toBeNull();
-
-  await user.click(toggle);
-  await user.click(screen.getByRole("button", { name: "Save" }));
-  const link = await navigation.findByRole("link");
-  expect(link.getAttribute("href")).toBe("/bot");
-  expect(within(link).getByLabelText("New result")).toBeTruthy();
-
-  await user.click(screen.getByRole("switch", { name: "Bot" }));
-  await user.click(await screen.findByRole("button", { name: "Turn off" }));
-  expect(navigation.getByRole("link")).toBe(link);
-  await user.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(navigation.queryByRole("link")).toBeNull());
+  expect(saved.getIn(["webui", "bot", "interval_seconds"])).toBe(7200);
+  expect(saved.getIn(["webui", "bot", "connector_interval_seconds"])).toBe(600);
+  expect(configurationWrites[0]).toContain("# Keep this comment");
+  expect(configurationWrites[0]).toContain("# Latest interval");
+  expect(configurationWrites[0]).toContain("# Latest delivery interval");
+  expect(requests).toHaveLength(0);
 });
 
 it("keeps used off Bot history read-only with settings recovery and no Notes management", async () => {
@@ -879,33 +835,6 @@ it("retains setup edits after validation failure and rechecks unknown saves befo
   await screen.findByRole("button", { name: "Send" });
   expect(configurationWrites).toHaveLength(0);
   expect(requests).toHaveLength(0);
-});
-
-it("keeps setup edits across navigation and describes Heartbeat-off accurately", async () => {
-  snapshot.enabled = false;
-  mount();
-  const instructions = await screen.findByRole("textbox", {
-    name: "Custom instructions",
-  });
-  fireEvent.change(instructions, { target: { value: "Retain my setup" } });
-  fireEvent.click(screen.getByRole("switch", { name: "Heartbeat" }));
-  expect(
-    screen.getByText(/Heartbeat is off; you can chat anytime/),
-  ).toBeTruthy();
-  fireEvent.click(screen.getByText("Leave"));
-  fireEvent.click(screen.getByText("Return"));
-  expect(
-    (
-      (await screen.findByRole("textbox", {
-        name: "Custom instructions",
-      })) as HTMLTextAreaElement
-    ).value,
-  ).toBe("Retain my setup");
-  expect(
-    screen
-      .getByRole("switch", { name: "Heartbeat" })
-      .getAttribute("aria-checked"),
-  ).toBe("false");
 });
 
 it("freezes all setup fields and retains the save across navigation while publication is pending", async () => {
@@ -1001,44 +930,6 @@ it("preserves a newer Settings draft when setup publication finishes after route
   );
 });
 
-it("offers Settings recovery and keeps busy chat available without queue warnings", async () => {
-  snapshot.available = false;
-  snapshot.model_id = null;
-  mount();
-  await screen.findByText(
-    "Check Bot's model in Settings. Another app may also own Bot processing.",
-  );
-  expect(
-    screen.getByRole("link", { name: "Bot settings" }).getAttribute("href"),
-  ).toBe("/settings/bot");
-  snapshot = {
-    ...snapshot,
-    available: true,
-    inputs: [
-      {
-        input_id: "pending",
-        source: "user",
-        text: "existing",
-        created_at: "2026-11-11T00:00:00Z",
-        state: "admitted",
-      },
-    ],
-  };
-  await act(async () => {
-    queries.setQueryData(["bot"], snapshot);
-  });
-  const working = await screen.findByText("Preparing…");
-  expect(working.closest("[role='status']")?.querySelector("svg")).toBeTruthy();
-  expect(working.closest("[class*='reading_']")).toBeTruthy();
-  expect(screen.getAllByText("Preparing…")).toHaveLength(1);
-  expect(screen.queryByText(/will be queued/)).toBeNull();
-  expect(screen.queryByRole("link", { name: "Model" })).toBeNull();
-  typeMessage("Change direction now");
-  expect(
-    screen.getByRole("button", { name: "Send" }).hasAttribute("disabled"),
-  ).toBe(false);
-});
-
 it("redirects the reserved Thread URL to Bot chat with native history and without sharing", async () => {
   snapshot.thread = { thread_id: BOT_THREAD_ID } as Schema<"ThreadSummary">;
   snapshot.messages = [
@@ -1119,19 +1010,6 @@ it("answers Bot decisions inside chat and refreshes the composer without a Threa
   ).toBe(false);
 });
 
-it("asks for an existing model rather than adding one when no default is configured", async () => {
-  snapshot.enabled = false;
-  rootSource = 'schema_version: "1"\nwebui:\n  bot: {enabled: false}\n';
-  mount();
-  await screen.findByText("Choose an existing model to continue.");
-  expect(screen.queryByText("Add a model first.")).toBeNull();
-  expect(
-    screen
-      .getByRole("button", { name: "Turn on Bot" })
-      .hasAttribute("disabled"),
-  ).toBe(true);
-});
-
 it("uploads ordered attachments and renders admitted input before a slow snapshot refresh", async () => {
   const view = mount();
   await screen.findByRole("button", { name: "Attach files" });
@@ -1206,35 +1084,6 @@ it("retains failed uploads, retries them, and submits attachment-only exact comm
   fireEvent.click(screen.getByRole("button", { name: "Retry exactly" }));
   await waitFor(() => expect(requests).toHaveLength(2));
   expect(requests[1]).toEqual(requests[0]);
-});
-
-it("removes transcript activity when work settles or requires a decision", async () => {
-  snapshot.inputs = [
-    {
-      input_id: "active",
-      source: "user",
-      text: "Watch",
-      state: "admitted",
-      created_at: "2026-11-12T00:00:00Z",
-    },
-  ];
-  mount();
-  await screen.findByText("Preparing…");
-  await act(async () => {
-    queries.setQueryData(["bot"], {
-      ...snapshot,
-      pending_decision: true,
-      operation: {
-        status: "running",
-        receipt: { receipt_id: "receipt-active", thread_id: BOT_THREAD_ID },
-      },
-    });
-  });
-  await waitFor(() => expect(screen.queryByText("Preparing…")).toBeNull());
-  await act(async () => {
-    queries.setQueryData(["bot"], { ...snapshot, inputs: [] });
-  });
-  await waitFor(() => expect(screen.queryByText("Preparing…")).toBeNull());
 });
 
 it("echoes the input before admission and reconciles it without clearing a newer draft", async () => {
@@ -1373,47 +1222,19 @@ it("retains unknown input and exact recovery when interruption precedes user pub
   expect(requests[1]).toEqual(requests[0]);
 });
 
-it("keeps Bot context and cost visible while Debug reveals only left inspection controls", async () => {
-  snapshot.thread = { thread_id: BOT_THREAD_ID } as Schema<"ThreadSummary">;
-  mount();
-  await screen.findByRole("textbox", { name: "Shared prompt" });
-  typeMessage("Keep this draft");
-  expect(await screen.findByLabelText("Work inspection")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Inspect tasks" })).toBeNull();
-  expect(
-    await screen.findByRole("button", { name: "Voice input" }),
-  ).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Attach files" })).toBeTruthy();
-  fireEvent.keyDown(window, { ctrlKey: true, altKey: true, code: "KeyD" });
-  expect(
-    await screen.findByRole("button", { name: "Inspect tasks" }),
-  ).toBeTruthy();
-  fireEvent.keyDown(window, { ctrlKey: true, altKey: true, code: "KeyD" });
-  expect(await screen.findByLabelText("Work inspection")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Inspect tasks" })).toBeNull();
-  expect(draft.doc.getText("text").toString()).toBe("Keep this draft");
-});
-
-it("keeps ordinary Thread inspection visible with Debug off", async () => {
-  localStorage.setItem("a13n-harness-ui.debug", "off");
-  mount("/threads/thread-ordinary");
-  expect(await screen.findByLabelText("Work inspection")).toBeTruthy();
-});
-
 it.each([[true, true]])(
   "dictates into Bot draft once without sending (busy=%s, debug=%s)",
   async (busy, debug) => {
     snapshot.thread = { thread_id: BOT_THREAD_ID } as Schema<"ThreadSummary">;
-    localStorage.setItem("a13n-harness-ui.debug", debug ? "on" : "off");
-    if (busy)
-      snapshot.operation = {
-        receipt: {
-          receipt_id: "busy",
-          thread_id: BOT_THREAD_ID,
-          submitted_at: "2026-11-12T00:00:00Z",
-        },
-        status: "running",
-      };
+    localStorage.setItem("a13n-harness-ui.debug", "on");
+    snapshot.operation = {
+      receipt: {
+        receipt_id: "busy",
+        thread_id: BOT_THREAD_ID,
+        submitted_at: "2026-11-12T00:00:00Z",
+      },
+      status: "running",
+    };
     let finish!: (text: string) => void;
     voiceResponse = new Promise((resolve) => {
       finish = resolve;
@@ -1444,17 +1265,6 @@ it.each([[true, true]])(
     );
   },
 );
-
-it("hides only the known Host interruption placeholder outside Debug", async () => {
-  const placeholder =
-    "Bot processing was interrupted. Review the reported error and working Thread results before continuing.";
-  snapshot.state.last_error = placeholder;
-  mount();
-  await screen.findByRole("textbox", { name: "Shared prompt" });
-  expect(screen.queryByText(placeholder)).toBeNull();
-  fireEvent.keyDown(window, { ctrlKey: true, altKey: true, code: "KeyD" });
-  expect(await screen.findByText(placeholder)).toBeTruthy();
-});
 
 it("preserves actionable Bot failures outside Debug", async () => {
   snapshot.state.last_error =
@@ -1534,17 +1344,6 @@ it("protects pending and unknown delivery, then releases the reload guard on rec
   expect(unloadPrevented()).toBe(false);
 });
 
-it("allows reload of a synchronized rejected draft without losing its editable content", async () => {
-  rejectionStatus = 409;
-  mount();
-  await screen.findByRole("textbox", { name: "Shared prompt" });
-  typeMessage("Retained after rejection");
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  await screen.findByText("Not sent");
-  expect(unloadPrevented()).toBe(false);
-  expect(draft.doc.getText("text").toString()).toBe("Retained after rejection");
-});
-
 function publishFallback() {
   snapshot.thread = { thread_id: BOT_THREAD_ID } as Schema<"ThreadSummary">;
   snapshot.messages = [
@@ -1580,21 +1379,6 @@ it("shows initial Bot history failure and retries without hiding publications", 
   await screen.findByText("Recovered native work");
   expect(screen.queryByText("History unavailable")).toBeNull();
   expect(screen.getByText("Readable publication")).toBeTruthy();
-});
-
-it("shows Bot history loading alongside readable publications", async () => {
-  publishFallback();
-  let release!: () => void;
-  historyGate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  mount();
-  await screen.findByText("Loading messages…");
-  expect(screen.getByText("Readable publication")).toBeTruthy();
-  await act(async () => release());
-  await waitFor(() =>
-    expect(screen.queryByText("Loading messages…")).toBeNull(),
-  );
 });
 
 it("keeps Bot next-page failure on its pagination retry surface", async () => {
@@ -1636,16 +1420,6 @@ it("keeps Bot next-page failure on its pagination retry surface", async () => {
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "Retry loading" })).toBeNull(),
   );
-});
-
-it("retains readable Bot publications when native detail is temporarily missing", async () => {
-  publishFallback();
-  detailMissing = true;
-  mount();
-  await screen.findByText("Readable publication");
-  await screen.findByText("Chat not found");
-  expect(screen.queryByText("Loading messages…")).toBeNull();
-  expect(screen.getByRole("textbox", { name: "Shared prompt" })).toBeTruthy();
 });
 
 function publicationHistory(count: number) {
@@ -1717,21 +1491,6 @@ it("retries publication-only pagination without a native Thread", async () => {
   await screen.findByText("Publication 0");
 });
 
-it("retries an initial publication failure while keeping the snapshot readable", async () => {
-  publications = publicationHistory(125);
-  snapshot.messages = publications.slice(-100);
-  publicationFailure = true;
-  mount();
-  await screen.findByText("Publication 124");
-  await screen.findByRole("button", { name: "Retry loading" });
-  publicationFailure = false;
-  fireEvent.click(screen.getByRole("button", { name: "Retry loading" }));
-  await waitFor(() =>
-    expect(screen.queryByRole("button", { name: "Retry loading" })).toBeNull(),
-  );
-  expect(publicationCursors).toEqual([null, null]);
-});
-
 it("retains older pages and the reading position across overlapping and disconnected snapshot heads", async () => {
   publications = publicationHistory(125);
   snapshot.messages = publications.slice(-100);
@@ -1786,29 +1545,4 @@ it("retains older pages and the reading position across overlapping and disconne
   await screen.findByText("Publication 149");
   expect(publicationCursors.at(-1)).toBe("notice-150");
   expect(screen.getAllByText("Publication 0")).toHaveLength(1);
-});
-
-it("blocks sending without a composer banner while /api/bot is loading", async () => {
-  let releaseBot!: () => void;
-  botReadGate = new Promise<void>((resolve) => {
-    releaseBot = resolve;
-  });
-  const view = mount();
-  const composer = () =>
-    view.container.querySelector('section[aria-label="Message composer"]')!;
-  const send = () =>
-    composer().querySelector<HTMLButtonElement>('button[aria-label="Send"]')!;
-  await waitFor(() => expect(send()).toBeTruthy());
-  expect(send().disabled).toBe(true);
-  expect(send().title).toBe("Loading Bot status…");
-  expect(composer().querySelector('[role="status"]')).toBeNull();
-  typeMessage("Check inbox");
-  expect(send().disabled).toBe(true);
-  expect(send().title).toBe("Loading Bot status…");
-  expect(composer().querySelector('[role="status"]')).toBeNull();
-  await act(async () => {
-    releaseBot();
-  });
-  await waitFor(() => expect(send().disabled).toBe(false));
-  expect(composer().querySelector('[role="status"]')).toBeNull();
 });

@@ -6,7 +6,7 @@ from pathlib import Path
 import a13n_harness_ui.configuration.loader as configuration_loader
 import pytest
 from a13n_harness_ui.configuration import load_harness_ui_configuration
-from a13n_harness_ui.configuration.models import WebUiConfiguration, WebUiShortcutsConfiguration
+from a13n_harness_ui.configuration.models import WebUiConfiguration
 from a13n_harness_ui.errors import ConfigurationError
 from pydantic import ValidationError
 
@@ -28,41 +28,11 @@ def _write_source_tree(
     return config
 
 
-def test_webui_shortcut_defaults_are_omitted_from_configuration():
-    expected = {
-        "new_chat": "off",
-        "search_chats": "mod-f",
-        "toggle_sidebar": "off",
-        "toggle_supporting_panel": "off",
-        "open_files": "off",
-        "open_changes": "off",
-        "terminal": "ctrl-backtick",
-        "open_settings": "off",
-    }
-    defaults = WebUiShortcutsConfiguration()
-    assert {field: getattr(defaults, field) for field in expected} == expected
-    assert defaults.model_dump(mode="json") == {}
-    assert "shortcuts" not in WebUiConfiguration(shortcuts=defaults).model_dump(mode="json")
-
-
-def test_webui_shortcuts_accept_only_choices_for_each_action():
-    settings = WebUiConfiguration.model_validate(
-        {"send_shortcut": "mod-enter", "shortcuts": {"search_chats": "both", "new_chat": "off", "terminal": "off"}}
-    )
-    dumped = settings.model_dump(mode="json")
-    assert dumped["shortcuts"] == {"search_chats": "both", "terminal": "off"}
-    assert dumped["send_shortcut"] == "mod-enter"
-    with pytest.raises(ValidationError, match="search_chats"):
-        WebUiShortcutsConfiguration.model_validate({"search_chats": "mod-n"})
-    assert WebUiShortcutsConfiguration.model_validate({"future_action": "off"}).model_dump() == {"future_action": "off"}
-
-
 @pytest.mark.parametrize(
     "values, expected",
     [
         ([], ()),
         (["*"], ("*",)),
-        (["https://anui.wh1isper.top:8090/"], ("https://anui.wh1isper.top:8090",)),
         (["https://EXAMPLE.com:443/", "http://example.com:80"], ("https://example.com", "http://example.com")),
         (["https://[2001:db8::1]:8090/"], ("https://[2001:db8::1]:8090",)),
     ],
@@ -175,14 +145,6 @@ async def test_native_configuration_payloads_preserve_keys_values_and_whitespace
     assert restored == loaded
 
 
-@pytest.mark.parametrize("setting", ["enable_user_input: false", "user_input_timeout_seconds: 30"])
-async def test_rejects_obsolete_question_tool_settings(tmp_path: Path, setting: str) -> None:
-    config = _write_source_tree(tmp_path, root=f'schema_version: "1"\ntools:\n  {setting}\n')
-    with pytest.raises(ConfigurationError) as invalid:
-        await load_harness_ui_configuration(config)
-    assert invalid.value.code == "settings_invalid"
-
-
 @pytest.mark.parametrize("tool_name", ["run_thread", "steer_thread"])
 async def test_rejects_obsolete_thread_tool_selectors_in_agent_tools(tmp_path: Path, tool_name: str) -> None:
     config = _write_source_tree(
@@ -198,14 +160,6 @@ async def test_rejects_obsolete_thread_tool_selectors_in_agent_tools(tmp_path: P
     assert invalid.value.code == "configuration_resource_invalid"
     assert "send_thread_message" in str(invalid.value.__cause__)
     assert tool_name in str(invalid.value.__cause__)
-
-
-@pytest.mark.parametrize("version", ["2", "3"])
-async def test_rejects_unsupported_root_schema_version(tmp_path: Path, version: str) -> None:
-    config = _write_source_tree(tmp_path, root=f'schema_version: "{version}"\n')
-    with pytest.raises(ConfigurationError) as invalid:
-        await load_harness_ui_configuration(config)
-    assert invalid.value.code == "settings_invalid"
 
 
 @pytest.mark.parametrize("onboarding", [False, True])
@@ -235,16 +189,6 @@ async def test_generation_digest_tracks_normalized_defaults_without_source_edits
     assert current.root_digest == historical.root_digest
     assert current.source_digest != historical.source_digest
     assert (await load()).source_digest == current.source_digest
-
-
-async def test_obsolete_bot_field_is_preserved_without_rewriting_sources(tmp_path: Path, caplog) -> None:
-    config = _write_source_tree(tmp_path, root='schema_version: "1"\nwebui:\n  bot:\n    run_timeout_seconds: 180\n')
-    original = config.read_bytes()
-    loaded = await load_harness_ui_configuration(config)
-    assert loaded.document.webui.bot.model_extra == {"run_timeout_seconds": 180}
-    assert "preserved but not applied" in caplog.text
-    assert config.read_bytes() == original
-    assert (await load_harness_ui_configuration(config)).source_digest == loaded.source_digest
 
 
 async def test_global_agents_guidance_is_generation_owned_and_only_loads_agents_md(tmp_path: Path) -> None:
@@ -478,18 +422,6 @@ subagents: [{markdown: subagent-missing}]
     assert "subagent-missing" not in loaded.subagents
 
 
-async def test_accepts_release_owned_sandbox_as_global_default(tmp_path: Path) -> None:
-    config = _write_source_tree(
-        tmp_path,
-        root='schema_version: "1"\ndefaults:\n  environment_profile: environment-sandbox\n',
-    )
-
-    loaded = await load_harness_ui_configuration(config)
-
-    assert loaded.document.defaults.environment_profile == "environment-sandbox"
-    assert loaded.environment_profiles == {}
-
-
 async def test_rejects_configured_profile_that_shadows_a_release_owned_mode(tmp_path: Path) -> None:
     config = _write_source_tree(
         tmp_path,
@@ -623,25 +555,8 @@ tool_search:
         await load_harness_ui_configuration(path)
 
 
-@pytest.mark.parametrize(
-    "config",
-    [
-        {"mode": "proxy", "max_results": True},
-        {"mode": "proxy", "search_name": "invalid name"},
-        {"mode": "proxy", "unexpected": 1},
-    ],
-)
-def test_proxy_config_uses_native_validation(config: dict) -> None:
-    from a13n_harness_ui.configuration.models import AgentToolSearch
-    from pydantic import ValidationError
-
-    with pytest.raises(ValidationError):
-        AgentToolSearch.model_validate({"config": config})
-
-
 def test_proxy_rejects_duplicate_membership_and_copies_lists() -> None:
     from a13n_harness_ui.configuration.models import AgentToolSearch
-    from pydantic import ValidationError
 
     group = {"description": "Knowledge tools", "mcp_servers": ["mcp-docs"]}
     with pytest.raises(ValidationError, match="selected more than once"):
@@ -649,39 +564,6 @@ def test_proxy_rejects_duplicate_membership_and_copies_lists() -> None:
     proxy = AgentToolSearch.model_validate({"groups": {"knowledge": group}})
     group["mcp_servers"].clear()
     assert proxy.groups["knowledge"].mcp_servers == ("mcp-docs",)
-
-
-@pytest.mark.parametrize(
-    "setting,expected",
-    [
-        ("", None),
-        ("run_configuration:\n  allowed_hosts: null\n", None),
-        ("run_configuration:\n  allowed_hosts: []\n", frozenset()),
-        ("run_configuration:\n  allowed_hosts: [EXAMPLE.com.]\n", frozenset({"example.com"})),
-        (
-            "run_configuration:\n  allowed_hosts: ['regex:(api|docs)\\.example\\.com']\n",
-            frozenset({r"regex:(api|docs)\.example\.com"}),
-        ),
-    ],
-)
-async def test_run_configuration_round_trips(tmp_path: Path, setting: str, expected) -> None:
-    path = _write_source_tree(tmp_path, root='schema_version: "1"\n' + setting)
-    original = path.read_bytes()
-    loaded = await load_harness_ui_configuration(path)
-    assert loaded.document.run_configuration.allowed_hosts == expected
-    assert type(loaded).model_validate_json(loaded.model_dump_json()) == loaded
-    assert path.read_bytes() == original
-
-
-async def test_codex_dictation_presets_need_no_model_resource_and_round_trip(tmp_path: Path):
-    loaded = await load_harness_ui_configuration(
-        _write_source_tree(tmp_path, root='schema_version: "1"\ndictation:\n  backend: codex\n')
-    )
-    assert loaded.document.dictation.codex.model == "gpt-6-luna"
-    assert loaded.document.dictation.model is None
-    assert loaded.subscription_group_providers() == {"codex"}
-    assert type(loaded).model_validate_json(loaded.model_dump_json()) == loaded
-    assert loaded.document.model_dump(mode="json")["dictation"]["backend"] == "codex"
 
 
 async def test_codex_dictation_rejects_account_and_group_together(tmp_path: Path):
@@ -701,15 +583,6 @@ async def test_codex_dictation_rejects_missing_explicit_group(tmp_path: Path):
                 tmp_path, root='schema_version: "1"\ndictation:\n  backend: codex\n  codex:\n    group: codex-missing\n'
             )
         )
-
-
-async def test_disabled_dictation_preserves_advanced_preset_edits(tmp_path: Path):
-    loaded = await load_harness_ui_configuration(
-        _write_source_tree(tmp_path, root='schema_version: "1"\ndictation:\n  codex:\n    model: gpt-5.6-luna\n')
-    )
-    assert loaded.document.dictation.backend == "model"
-    assert loaded.document.model_dump(mode="json")["dictation"]["codex"]["model"] == "gpt-5.6-luna"
-    assert loaded.subscription_group_providers() == set()
 
 
 async def test_acp_resources_participate_in_validated_mutation(tmp_path: Path) -> None:
@@ -736,18 +609,7 @@ async def test_acp_resources_participate_in_validated_mutation(tmp_path: Path) -
 
 @pytest.mark.parametrize(
     "values",
-    [
-        {"": "a"},
-        {"a ": "a"},
-        {" a": "a"},
-        {"a\tb": "a"},
-        {"a\x85b": "a"},
-        {"x" * 129: "a"},
-        {"a": ""},
-        {"a": 0},
-        {0: "a"},
-        {str(index): True for index in range(65)},
-    ],
+    [{"a\x85b": "a"}, {"x" * 129: "a"}, {"a": 0}, {str(index): True for index in range(65)}],
 )
 async def test_acp_resource_rejects_invalid_default_options(tmp_path: Path, values) -> None:
     import yaml

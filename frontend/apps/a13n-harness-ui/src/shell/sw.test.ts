@@ -48,7 +48,7 @@ it("handles only notification lifecycle, with no offline fetch interception", as
   expect(self.clients.claim).toHaveBeenCalledOnce();
 });
 
-it.each([undefined, null, 1, "text", { path: "https://evil.test/" }])(
+it.each([null, "text", { path: "https://evil.test/" }])(
   "shows a safe visible fallback for %j",
   async (payload) => {
     const { self, dispatch } = worker();

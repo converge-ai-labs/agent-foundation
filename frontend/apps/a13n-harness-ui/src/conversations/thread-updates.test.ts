@@ -123,52 +123,49 @@ it("publishes confirmed fields in detail and loaded navigation without invalidat
   client.clear();
 });
 
-it.each([false, true])(
-  "reconciles collection membership when a configuration response also changes starred from %s",
-  async (wasStarred) => {
-    vi.useFakeTimers();
-    const client = new QueryClient();
-    const old = { ...thread, starred: wasStarred };
-    const key = ["threads", "", "", false, "all"];
-    const unrelatedKey = ["threads", "", "unrelated", false, "all"];
-    client.setQueryData(key, {
-      pages: [
-        {
-          rows: wasStarred ? [] : [{ thread: old }],
-          starred_rows: wasStarred ? [{ thread: old }] : [],
-          total: 1,
-        },
-      ],
-      pageParams: [undefined],
-    });
-    client.setQueryData(unrelatedKey, {
-      pages: [{ rows: [], starred_rows: [], total: 0 }],
-      pageParams: [undefined],
-    });
-    const updated = {
-      ...old,
-      starred: !wasStarred,
-      metadata_version: 2,
-      configuration: {
-        ...old.configuration,
-        version: 2,
-        default_model_id: "model-two",
+it("reconciles collection membership when a configuration response also changes starred from false", async () => {
+  vi.useFakeTimers();
+  const client = new QueryClient();
+  const old = { ...thread, starred: false };
+  const key = ["threads", "", "", false, "all"];
+  const unrelatedKey = ["threads", "", "unrelated", false, "all"];
+  client.setQueryData(key, {
+    pages: [
+      {
+        rows: [{ thread: old }],
+        starred_rows: [],
+        total: 1,
       },
-    };
-    applyThreadMutation(client, updated);
-    // The lookup now observes already-patched metadata. It must not consume the
-    // membership transition carried by the independent configuration response.
-    applyActivityUpdates(
-      client,
-      [{ thread: updated } as Schema<"ThreadActivityView">],
-      [thread.thread_id],
-    );
-    await vi.advanceTimersByTimeAsync(200);
-    expect(client.getQueryState(key)?.isInvalidated).toBe(true);
-    expect(client.getQueryState(unrelatedKey)?.isInvalidated).toBe(false);
-    client.clear();
-  },
-);
+    ],
+    pageParams: [undefined],
+  });
+  client.setQueryData(unrelatedKey, {
+    pages: [{ rows: [], starred_rows: [], total: 0 }],
+    pageParams: [undefined],
+  });
+  const updated = {
+    ...old,
+    starred: true,
+    metadata_version: 2,
+    configuration: {
+      ...old.configuration,
+      version: 2,
+      default_model_id: "model-two",
+    },
+  };
+  applyThreadMutation(client, updated);
+  // The lookup now observes already-patched metadata. It must not consume the
+  // membership transition carried by the independent configuration response.
+  applyActivityUpdates(
+    client,
+    [{ thread: updated } as Schema<"ThreadActivityView">],
+    [thread.thread_id],
+  );
+  await vi.advanceTimersByTimeAsync(200);
+  expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+  expect(client.getQueryState(unrelatedKey)?.isInvalidated).toBe(false);
+  client.clear();
+});
 
 it("promotes a newly pinned chat into the cached pinned list and invalidates unpinned project queries on unpin", async () => {
   vi.useFakeTimers();

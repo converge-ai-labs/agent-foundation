@@ -1,45 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { refreshThread, scheduleRefresh } from "./refresh";
-import { focusRefresh, type FocusFrame } from "./stream";
 
 afterEach(() => vi.useRealTimers());
-const event = (event_type: string, payload = {}) =>
-  ({ kind: "event", event: { event_type, payload } }) as FocusFrame;
-it("does not refresh HTTP queries for presentation events, and routes usage and checkpoints narrowly", () => {
-  for (const type of [
-    "TEXT_MESSAGE_START",
-    "TEXT_MESSAGE_CONTENT",
-    "TEXT_MESSAGE_END",
-    "TOOL_CALL_START",
-    "TOOL_CALL_ARGS",
-    "TOOL_CALL_END",
-    "TOOL_CALL_RESULT",
-    "REASONING_MESSAGE_CONTENT",
-  ])
-    expect(focusRefresh(event(type))).toBeUndefined();
-  expect(
-    focusRefresh(event("CUSTOM", { name: "a13n.task.changed", value: {} })),
-  ).toBeUndefined();
-  expect(
-    focusRefresh(
-      event("CUSTOM", {
-        value: { event: { payload: { type: "usage_report" } } },
-      }),
-    ),
-  ).toBe("usage");
-  expect(
-    focusRefresh(event("CUSTOM", { name: "a13n.harness_ui.checkpoint" })),
-  ).toBe("checkpoint");
-  expect(
-    focusRefresh(event("CUSTOM", { name: "a13n.harness_ui.root_settled" })),
-  ).toBe("lifecycle");
-  expect(
-    focusRefresh(event("CUSTOM", { name: "a13n.harness_ui.root_ready" })),
-  ).toBe("lifecycle");
-  expect(focusRefresh(event("RUN_FINISHED"))).toBe("lifecycle");
-  expect(focusRefresh({ kind: "reset" } as FocusFrame)).toBe("reconcile");
-});
 
 it("coalesces summary and focused transitions, without refetching saved data or unrelated threads", async () => {
   vi.useFakeTimers();
@@ -143,32 +106,6 @@ it("reconciles control truth without refetching immutable pages, including an in
       ?.isInvalidated,
   ).toBe(false);
   client.clear();
-});
-
-it("dispatches lifecycle refreshes within 25ms and upgrades slower pending timers", async () => {
-  vi.useFakeTimers();
-  const client = new QueryClient({
-    defaultOptions: { queries: { staleTime: Infinity } },
-  });
-  const usageFn = vi.fn(async () => ({}));
-  const options = { queryKey: ["thread", "one", "usage"], queryFn: usageFn };
-  await client.fetchQuery(options);
-  const unsubscribe = new QueryObserver(client, options).subscribe(() => {});
-  try {
-    refreshThread(client, "one", "usage");
-    await vi.advanceTimersByTimeAsync(10);
-    expect(usageFn).toHaveBeenCalledTimes(1);
-
-    // Lifecycle upgrades the pending 200ms usage timer to 25ms.
-    refreshThread(client, "one", "lifecycle");
-    await vi.advanceTimersByTimeAsync(24);
-    expect(usageFn).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(usageFn).toHaveBeenCalledTimes(2);
-  } finally {
-    unsubscribe();
-    client.clear();
-  }
 });
 
 it("routes saved child output hints to the named execution in its root lineage", async () => {

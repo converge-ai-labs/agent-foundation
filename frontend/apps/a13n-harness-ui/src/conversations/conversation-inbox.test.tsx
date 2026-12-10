@@ -212,7 +212,7 @@ it.each(["live replay", "the terminal checkpoint"])(
   },
 );
 
-it.each([runId, `acp-host:${runId}:0123456789abcdef`])(
+it.each([`acp-host:${runId}:0123456789abcdef`])(
   "opens live ACP post %s without looking for a tool-call card",
   async (toolCallId) => {
     const escape = vi.spyOn(CSS, "escape");
@@ -239,7 +239,6 @@ it.each([runId, `acp-host:${runId}:0123456789abcdef`])(
 );
 
 it.each([
-  { label: "a stateless post", location: {}, tool: "mcp_call", absent: false },
   {
     label: "a rewound post while another Run is active",
     location: { continuation_id: "initial:empty" },

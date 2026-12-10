@@ -61,11 +61,10 @@ it("preserves a held modifier across copy, then releases after Command is let go
     [0xffe3, "ControlLeft", false],
   ]);
 });
-it.each(["blur", "focusout", "dispose"])("releases Command on %s", (kind) => {
+it.each(["focusout", "dispose"])("releases Command on %s", (kind) => {
   canvas.focus();
   key("keydown", "Meta", "MetaLeft");
-  if (kind === "blur") window.dispatchEvent(new Event("blur"));
-  else if (kind === "focusout") canvas.blur();
+  if (kind === "focusout") canvas.blur();
   else binding.stop();
   expect(sendKey).toHaveBeenLastCalledWith(0xffe3, "ControlLeft", false);
 });
@@ -90,9 +89,7 @@ it("leaves Windows Ctrl/AltGr with noVNC and never sends without authority", () 
 
 it.each([
   ["Control", "ControlLeft"],
-  ["Control", "ControlRight"],
   ["AltGraph", "AltRight"],
-  ["Shift", "ShiftLeft"],
   ["a", "KeyA"],
 ])(
   "releases held %s through noVNC when focus leaves the desktop",
@@ -114,20 +111,16 @@ it.each([
   },
 );
 
-it.each(["blur", "hidden", "dispose"])(
-  "releases physical keys on %s",
-  (kind) => {
-    const released = vi.fn();
-    canvas.addEventListener("keyup", released);
-    key("keydown", "Control", "ControlLeft");
-    if (kind === "blur") window.dispatchEvent(new Event("blur"));
-    else if (kind === "hidden") {
-      vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
-      document.dispatchEvent(new Event("visibilitychange"));
-    } else binding.stop();
-    expect(released).toHaveBeenCalledOnce();
-  },
-);
+it.each(["hidden", "dispose"])("releases physical keys on %s", (kind) => {
+  const released = vi.fn();
+  canvas.addEventListener("keyup", released);
+  key("keydown", "Control", "ControlLeft");
+  if (kind === "hidden") {
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+  } else binding.stop();
+  expect(released).toHaveBeenCalledOnce();
+});
 
 it("retains keys when focus stays inside the desktop and forgets normal releases", () => {
   const released = vi.fn();

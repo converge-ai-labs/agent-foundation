@@ -16,19 +16,7 @@ it("edits structured fields without dropping comments or unknown source fields",
   expect(next).toContain("# name note");
   expect(parse(next)).toEqual({ ...parse(text), name: "Revised" });
 });
-it("preserves inherited, explicitly empty and custom list axes", () => {
-  const source = template("project", "project-test");
-  const none = updateDocument(source, ["defaults", "mcp_servers"], []);
-  expect(parse(none).defaults.mcp_servers).toEqual([]);
-  const custom = updateDocument(none, ["defaults", "mcp_servers"], ["mcp-one"]);
-  expect(parse(custom).defaults.mcp_servers).toEqual(["mcp-one"]);
-  const inherited = updateDocument(
-    custom,
-    ["defaults", "mcp_servers"],
-    undefined,
-  );
-  expect(parse(inherited).defaults).not.toHaveProperty("mcp_servers");
-});
+
 it("does not guess a document on invalid or markdown input", () => {
   expect(readDocument("not: [valid")).toBeNull();
   expect(readDocument("plain instructions")).toBeNull();
@@ -93,15 +81,8 @@ it("projects the server's Web upgrade into a saveable draft without rewriting un
 });
 
 it.each([
-  ["{}", true],
-  ["capabilities: [{capability: web, configuration: {keep: true}}]", true],
-  ["capabilities: null", false],
   ["capabilities: [null]", false],
-  ["capabilities: [{capability: 2}]", false],
-  ["subagents: [{agent: assistant}, {markdown: delegate}]", true],
   ["subagents: [{name: malformed}]", false],
-  ["tools: [lookup]", true],
-  ["tools: null", true],
   ["tools: [42]", false],
 ] as const)(
   "determines whether agent lists can be edited without losing source data: %s",

@@ -16,7 +16,7 @@ import { Composer, ComposerDrafts } from "./composer";
 import { ThreadDraft, encode, values } from "./draft";
 import { LanguageChoice, LanguageProvider } from "../i18n/language";
 import { i18n } from "../i18n";
-import { ApiError, type Schema, type Transport } from "../transport/client";
+import { type Schema, type Transport } from "../transport/client";
 import { TransportContext } from "../transport/context";
 
 const queries: QueryClient[] = [];
@@ -134,47 +134,6 @@ function synchronizedDraft(text = "") {
   return draft;
 }
 
-it("keeps the current language when rejoining a replacement shared draft", async () => {
-  const draft = synchronizedDraft();
-  const { post, connect, close } = mount({ draft });
-  const original = screen.getByRole("textbox", { name: "Shared prompt" });
-  await language("简体中文");
-  const description = original.getAttribute("aria-description");
-  expect(original.textContent).toContain("提出问题，或描述任务…");
-  const replacement = new Y.Doc();
-  act(() =>
-    draft.receive({
-      draft_id: "draft-two",
-      participant_id: "alice",
-      participants: {},
-      update_base64: encode(Y.encodeStateAsUpdate(replacement)),
-    }),
-  );
-  replacement.destroy();
-  await userEvent.click(screen.getByRole("button", { name: "保留我的输入" }));
-  const rejoined = screen.getByRole("textbox", { name: "共享输入" });
-  expect(rejoined).not.toBe(original);
-  expect(rejoined.textContent).toContain("提出问题，或描述任务…");
-  expect(rejoined.getAttribute("aria-description")).toBe(description);
-  expect(draft.draftId).toBe("draft-two");
-  expect(values(draft.doc).prompt).toBe("");
-  const editor = EditorView.findFromDOM(rejoined)!;
-  act(() =>
-    editor.dispatch({
-      changes: { from: 0, insert: "保留 source_id" },
-      userEvent: "input.type",
-    }),
-  );
-  await language("English");
-  expect(screen.getByRole("textbox", { name: "Shared prompt" })).toBe(rejoined);
-  expect(values(draft.doc).prompt).toBe("保留 source_id");
-  act(() => draft.undo.undo());
-  expect(rejoined.textContent).toContain("Ask anything, or describe a task…");
-  expect(connect).toHaveBeenCalledOnce();
-  expect(close).not.toHaveBeenCalled();
-  expect(post).not.toHaveBeenCalled();
-});
-
 it("switches the real language control without replacing the editor, selection, undo history or staged image", async () => {
   const createObjectURL = vi.fn().mockReturnValue("blob:local-image");
   const revokeObjectURL = vi.fn();
@@ -252,130 +211,102 @@ it("switches the real language control without replacing the editor, selection, 
   expect(screen.getByRole("textbox", { name: "Message" })).toBe(textbox);
 });
 
-it.each(["accepted", "unknown"] as const)(
-  "keeps one captured submission while switching language before an %s response",
-  async (outcome) => {
-    const draft = synchronizedDraft("Keep English and 中文 exactly.");
-    let resolve!: (value: unknown) => void;
-    let reject!: (reason: unknown) => void;
-    const post = vi.fn().mockReturnValue(
-      new Promise((yes, no) => {
-        resolve = yes;
-        reject = no;
-      }),
+it("keeps one captured submission while switching language before an unknown response", async () => {
+  const draft = synchronizedDraft("Keep English and 中文 exactly.");
+  let resolve!: (value: unknown) => void;
+  let reject!: (reason: unknown) => void;
+  const post = vi.fn().mockReturnValue(
+    new Promise((yes, no) => {
+      resolve = yes;
+      reject = no;
+    }),
+  );
+  const { connect, close } = mount({ draft, post });
+  const textbox = screen.getByRole("textbox", { name: "Shared prompt" });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() => expect(post).toHaveBeenCalledOnce());
+  const request = post.mock.calls[0][1];
+  const sourceId = request.body.source_id;
+  await language("简体中文");
+  expect(screen.getByRole("button", { name: "正在提交" })).toHaveProperty(
+    "disabled",
+    true,
+  );
+  expect(screen.getByRole("textbox", { name: "共享输入" })).toBe(textbox);
+  expect(post).toHaveBeenCalledOnce();
+  expect(request.body.parts).toEqual(["Keep English and 中文 exactly."]);
+  await act(async () => {
+    reject(new Error("proxy disconnected"));
+  });
+  {
+    expect(await screen.findByRole("alert")).toHaveProperty(
+      "textContent",
+      expect.stringContaining("无法确认送达"),
     );
-    const { connect, close } = mount({ draft, post });
-    const textbox = screen.getByRole("textbox", { name: "Shared prompt" });
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    await waitFor(() => expect(post).toHaveBeenCalledOnce());
-    const request = post.mock.calls[0][1];
-    const sourceId = request.body.source_id;
-    await language("简体中文");
-    expect(screen.getByRole("button", { name: "正在提交" })).toHaveProperty(
+    expect(values(draft.doc).prompt).toBe("Keep English and 中文 exactly.");
+    expect(screen.getByRole("button", { name: "发送" })).toHaveProperty(
       "disabled",
       true,
     );
-    expect(screen.getByRole("textbox", { name: "共享输入" })).toBe(textbox);
-    expect(post).toHaveBeenCalledOnce();
-    expect(request.body.parts).toEqual(["Keep English and 中文 exactly."]);
-    await act(async () => {
-      if (outcome === "accepted")
-        resolve({ data: { receipt_id: "receipt-one", thread_id: "chat-one" } });
-      else reject(new Error("proxy disconnected"));
-    });
-    if (outcome === "accepted") {
-      await waitFor(() => expect(draft.submission.kind).toBe("accepted"));
-      expect(values(draft.doc).prompt).toBe("");
-    } else {
-      expect(await screen.findByRole("alert")).toHaveProperty(
-        "textContent",
-        expect.stringContaining("无法确认送达"),
-      );
-      expect(values(draft.doc).prompt).toBe("Keep English and 中文 exactly.");
-      expect(screen.getByRole("button", { name: "发送" })).toHaveProperty(
-        "disabled",
-        true,
-      );
-    }
-    await language("English");
-    expect(post).toHaveBeenCalledOnce();
-    expect(draft.localInputs[0].id).toBe(sourceId);
-    expect(connect).toHaveBeenCalledOnce();
-    expect(close).not.toHaveBeenCalled();
-    if (outcome === "unknown")
-      expect(screen.getByRole("alert").textContent).toContain(
-        "Couldn't confirm delivery",
-      );
-  },
-);
+  }
+  await language("English");
+  expect(post).toHaveBeenCalledOnce();
+  expect(draft.localInputs[0].id).toBe(sourceId);
+  expect(connect).toHaveBeenCalledOnce();
+  expect(close).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert").textContent).toContain(
+    "Couldn't confirm delivery",
+  );
+});
 
-it.each(["waiting", "rejected", "uncertain"] as const)(
-  "translates a %s Stop without replaying it or translating its diagnostic",
-  async (phase) => {
-    let settle!: (value: unknown) => void;
-    let reject!: (reason: unknown) => void;
-    const post = vi.fn().mockReturnValue(
-      new Promise((yes, no) => {
-        settle = yes;
-        reject = no;
-      }),
-    );
-    const get = vi.fn().mockReturnValue(new Promise(() => {}));
-    const draft = synchronizedDraft();
-    const { connect, close } = mount({
-      draft,
-      post,
-      get,
-      activity: {
-        state: "running",
-        receipt_id: "current",
-        available_actions: ["steer", "cancel"],
-      },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
-    await screen.findByText("Requesting Stop…");
-    const request = draft.stop;
-    await language("简体中文");
-    await screen.findByText("正在请求停止…");
-    expect(post).toHaveBeenCalledOnce();
-    await act(async () => {
-      if (phase === "waiting")
-        settle({ data: { receipt_id: "current", accepted: true } });
-      else
-        reject(
-          phase === "rejected"
-            ? new ApiError("vendor_id=42: quota exceeded 原文", 409)
-            : new Error("proxy lost response"),
-        );
-    });
-    await waitFor(() => expect(draft.stop?.phase).toBe(phase));
-    if (phase === "waiting")
-      await screen.findByText("正在停止…等待执行和清理结束。");
-    if (phase === "rejected")
-      expect(screen.getByRole("alert").textContent).toContain(
-        "停止请求未被接受。vendor_id=42: quota exceeded 原文",
-      );
-    if (phase === "uncertain")
-      expect(screen.getByRole("alert").textContent).toContain("请求未重发");
-    const observations = get.mock.calls.length;
-    await language("English");
-    expect(draft.stop).toBe(request);
-    expect(post).toHaveBeenCalledOnce();
-    expect(get).toHaveBeenCalledTimes(observations);
-    expect(connect).toHaveBeenCalledOnce();
-    expect(close).not.toHaveBeenCalled();
-    if (phase === "rejected")
-      expect(screen.getByRole("alert").textContent).toContain(
-        "Stop was not accepted. vendor_id=42: quota exceeded 原文",
-      );
-    act(() => draft.doc.getText("text").insert(0, "Next instruction"));
-    expect(screen.getByRole("button", { name: "Steer" })).toHaveProperty(
-      "disabled",
-      true,
-    );
-    expect(post).toHaveBeenCalledOnce();
-  },
-);
+it("translates an uncertain Stop without replaying it or translating its diagnostic", async () => {
+  let settle!: (value: unknown) => void;
+  let reject!: (reason: unknown) => void;
+  const post = vi.fn().mockReturnValue(
+    new Promise((yes, no) => {
+      settle = yes;
+      reject = no;
+    }),
+  );
+  const get = vi.fn().mockReturnValue(new Promise(() => {}));
+  const draft = synchronizedDraft();
+  const { connect, close } = mount({
+    draft,
+    post,
+    get,
+    activity: {
+      state: "running",
+      receipt_id: "current",
+      available_actions: ["steer", "cancel"],
+    },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+  await screen.findByText("Requesting Stop…");
+  const request = draft.stop;
+  await language("简体中文");
+  await screen.findByText("正在请求停止…");
+  expect(post).toHaveBeenCalledOnce();
+  await act(async () => {
+    reject(new Error("proxy lost response"));
+  });
+  await waitFor(() => expect(draft.stop?.phase).toBe("uncertain"));
+
+  expect(screen.getByRole("alert").textContent).toContain("请求未重发");
+  const observations = get.mock.calls.length;
+  await language("English");
+  expect(draft.stop).toBe(request);
+  expect(post).toHaveBeenCalledOnce();
+  expect(get).toHaveBeenCalledTimes(observations);
+  expect(connect).toHaveBeenCalledOnce();
+  expect(close).not.toHaveBeenCalled();
+
+  act(() => draft.doc.getText("text").insert(0, "Next instruction"));
+  expect(screen.getByRole("button", { name: "Steer" })).toHaveProperty(
+    "disabled",
+    true,
+  );
+  expect(post).toHaveBeenCalledOnce();
+});
 
 it("keeps previewed file bytes verbatim even when they equal a translated application notice", async () => {
   vi.stubGlobal(

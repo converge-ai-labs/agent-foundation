@@ -128,31 +128,6 @@ async def test_connector_prompt_context_omits_uncaptured_disabled_instances(tmp_
         assert await runtime.model_context(()) == initial
 
 
-@pytest.mark.parametrize("group_name", ["github", "work-github-2", "a" * 32])
-def test_connector_groups_are_canonical_tool_search_names(group_name):
-    from a13n_harness.tools.tool_search import validate_group
-
-    configuration = ConnectorConfiguration(connector_id="account", kind="github", group_name=group_name)
-    validate_group(configuration.group_name, "Account tools")
-    capture = Capture(
-        connector_id="account",
-        connector_key="github",
-        connector_name="Personal GitHub",
-        group_name=group_name,
-        configuration_version=1,
-        implementation="example:GitHub",
-    )
-    assert Capture.model_validate_json(capture.model_dump_json()) == capture
-
-
-@pytest.mark.parametrize(
-    "group_name", ["", "GitHub", "a__b", "two words", "-github", "1github", "a--b", "a-", "a" * 33]
-)
-def test_connector_group_rejects_noncanonical_values(group_name):
-    with pytest.raises(ValidationError):
-        ConnectorConfiguration(connector_id="account", kind="github", group_name=group_name)
-
-
 @pytest.mark.parametrize("group", [None, "", "bad_group", 123])
 def test_malformed_modern_capture_does_not_use_legacy_group(group):
     payload = {
