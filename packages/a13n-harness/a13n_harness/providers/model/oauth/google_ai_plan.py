@@ -20,6 +20,7 @@ import jwt
 from cryptography.hazmat.primitives.asymmetric import ec
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
 
+from ....http import MODEL_OWNS_RETRY
 from .flow import OAuthFlow, append_query, expiry, no_auth, positive_integer, required_string
 from .models import CredentialRefreshError, ModelAuthenticationError
 
@@ -30,6 +31,7 @@ JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs"
 QUOTA_SCOPE = "https://www.googleapis.com/auth/generative-language.peruserquota"
 CALLBACK_PATH = "/oauth2callback"
 LOGIN_TIMEOUT = 600
+RECONNECT_MESSAGE = "Sign in again on this machine. Google AI Ultra requires reconnecting every 7 days."
 _RESPONSE_BYTES = 256 * 1024
 
 
@@ -133,6 +135,11 @@ def _registration_value(value: str | None, *, limit: int) -> bool:
     )
 
 
+class GoogleAIPlanReconnectRequired(CredentialRefreshError):
+    def __init__(self) -> None:
+        super().__init__(SCHEME, RECONNECT_MESSAGE)
+
+
 class GoogleAIPlanConsentRequired(ModelAuthenticationError):
     """The next authorization attempt must open Google's consent screen."""
 
@@ -147,7 +154,7 @@ class GoogleAIPlanCredentials(BaseModel):
 
     account_id: str = Field(min_length=1, max_length=255)
     client_id: str = Field(min_length=1, max_length=256)
-    access_token: str = Field(min_length=1, repr=False)
+    access_token: str = Field(pattern=r"^[A-Za-z0-9._~+/-]+=*$", repr=False)
     refresh_token: str = Field(min_length=1, repr=False)
     expires_at: AwareDatetime
     refresh_token_expires_at: AwareDatetime | None = None
@@ -162,7 +169,7 @@ class GoogleAIPlanCredentials(BaseModel):
 
     def require_active_grant(self) -> None:
         if self.grant_expired:
-            raise CredentialRefreshError(SCHEME, "Your Google AI Ultra sign-in expired. Sign in again.")
+            raise GoogleAIPlanReconnectRequired()
 
     def matches_registration(self, registration: GoogleAIPlanClient) -> bool:
         return self.client_id == registration.client_id and self.registration_binding == registration.binding
@@ -316,10 +323,12 @@ async def _google_oauth_request(
     data: Mapping[str, str] | None = None,
     proof: str | None = None,
 ) -> tuple[httpx2.Response, dict[str, object]]:
-    headers = {"User-Agent": user_agent(), "Accept": "application/json"}
+    headers = {"User-Agent": user_agent(), "Accept": "application/json", "Accept-Encoding": "identity"}
     if proof is not None:
         headers["DPoP"] = proof
-    async with client.stream(method, url, data=data, headers=headers, auth=no_auth, follow_redirects=False) as response:
+    request = httpx2.Request(method, url, data=data, headers=headers, extensions={MODEL_OWNS_RETRY: True})
+    response = await client.send(request, stream=True, auth=no_auth, follow_redirects=False)
+    try:
         body = bytearray()
         async for chunk in response.aiter_bytes():
             if len(body) + len(chunk) > _RESPONSE_BYTES:
@@ -332,6 +341,8 @@ async def _google_oauth_request(
         if not isinstance(document, dict):
             raise CredentialRefreshError(SCHEME, "The Google OAuth response is invalid.")
         return response, document
+    finally:
+        await response.aclose()
 
 
 async def _verified_subject(http_client: httpx2.AsyncClient, token: str, audience: str, nonce: str) -> str:
@@ -414,9 +425,9 @@ def _check_success(response: httpx2.Response, document: dict[str, object]) -> No
     error = document.get("error")
     if response.status_code == 200 and not error:
         return
-    if error == "invalid_grant":
-        message = "The Google authorization grant is no longer valid. Sign in again."
-    elif error in ("unauthorized_client", "invalid_client", "invalid_scope"):
+    if error in ("invalid_grant", "invalid_dpop_proof"):
+        raise GoogleAIPlanReconnectRequired()
+    if error in ("unauthorized_client", "invalid_client", "invalid_scope"):
         message = "Google rejected this OAuth client or scope. Check the approved registration."
     else:
         message = f"The Google token endpoint rejected the request (HTTP {response.status_code})."

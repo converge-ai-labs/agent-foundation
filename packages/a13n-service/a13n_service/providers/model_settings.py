@@ -248,7 +248,8 @@ def settings_schema(model_api: str) -> dict[str, JsonValue]:
         fields["openai_previous_response_id"] = (Literal["auto"], None)
     else:
         fields.pop("openai_transport", None)
-    fields["extra_headers"] = (ExtraHeaders, None)
+    if model_api != "google.interactions":
+        fields["extra_headers"] = (ExtraHeaders, None)
     if model_api in _RAW_BODY_APIS:
         fields["extra_body"] = (JsonSettings, None)
     settings = create_model(

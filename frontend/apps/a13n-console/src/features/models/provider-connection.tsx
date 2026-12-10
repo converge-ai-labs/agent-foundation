@@ -39,13 +39,18 @@ export function ordinaryConfigurationSchema(schema: Record<string, unknown>) {
   return {
     ...schema,
     properties: Object.fromEntries(
-      Object.entries(properties).filter(
-        ([key]) =>
+      Object.entries(properties).filter(([key, field]) => {
+        if (key === "forward_context_headers") {
+          const allowed = (field as { enum?: unknown[] }).enum;
+          if (allowed?.length === 1 && allowed[0] === false) return false;
+        }
+        return (
           !advancedFields.has(key) ||
           (key === "base_url" &&
             Array.isArray(schema.required) &&
-            schema.required.includes(key)),
-      ),
+            schema.required.includes(key))
+        );
+      }),
     ),
   };
 }

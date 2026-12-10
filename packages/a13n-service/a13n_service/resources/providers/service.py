@@ -288,29 +288,26 @@ async def update_provider[R: ProviderRow](
             )
         # Only a configuration the body sets is compared: the stored one stays as it was normalized.
         changed = [] if body.config is None else assign(row, {"config": config})
-        oauth_config_changed = bool(changed) or replaces_credential
+        config_changed = bool(changed)
         if replaces_credential and (body.credential is not None or row.credential is not None):
             row.credential = None if body.credential is None else _protect(keys, row, body.credential)
             changed.append("credential")
-        if (
-            oauth_config_changed
-            and isinstance(row, ModelProviderRow)
-            and registry.get("model", row.type).oauth is not None
-        ):
-            oauth_row = await session.get(ModelProviderOAuthRow, row.id, with_for_update=True)
-            if oauth_row is not None:
-                # Supersede unconsumed and in-flight sign-ins. Google grants also depend on the stored client secret.
-                oauth_row.pending = None
-                oauth_row.pending_id = None
-                oauth_row.login_claim = None
-                oauth = registry.get("model", row.type).oauth
-                if "credential" in changed and oauth is not None and oauth.scheme == GOOGLE_SCHEME:
-                    oauth_row.tokens = None
-                    oauth_row.subject = oauth_row.email = oauth_row.client_id = None
-                    oauth_row.expires_at = None
-                    oauth_row.refresh_claim = None
-                    oauth_row.refresh_started_at = None
-                    oauth_row.refresh_blocked = False
+        if isinstance(row, ModelProviderRow):
+            oauth = registry.get("model", row.type).oauth
+            # Google Provider config is inference-only. Its OAuth registration is a separate credential.
+            if oauth is not None and (replaces_credential or (config_changed and oauth.scheme != GOOGLE_SCHEME)):
+                oauth_row = await session.get(ModelProviderOAuthRow, row.id, with_for_update=True)
+                if oauth_row is not None:
+                    oauth_row.pending = None
+                    oauth_row.pending_id = None
+                    oauth_row.login_claim = None
+                    if "credential" in changed and oauth.scheme == GOOGLE_SCHEME:
+                        oauth_row.tokens = None
+                        oauth_row.subject = oauth_row.email = oauth_row.client_id = None
+                        oauth_row.expires_at = None
+                        oauth_row.refresh_claim = None
+                        oauth_row.refresh_started_at = None
+                        oauth_row.refresh_blocked = False
         changed += assign(row, {"extra_headers": headers, **given(body, "name", "enabled")})
         if record_update(session, actor, row, changed):
             await session.flush()

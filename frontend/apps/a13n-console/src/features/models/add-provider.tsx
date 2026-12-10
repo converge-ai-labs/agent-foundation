@@ -24,6 +24,7 @@ import {
 } from "./provider-connection";
 import { useModelProviderDefinitions } from "./provider-definitions";
 import { ProviderAuthorization } from "./provider-authorization";
+import { ProviderHeaders } from "./provider-headers";
 import { credentialFieldFor, useProviderDraft } from "./provider-draft";
 
 type Definition = Schema["ProviderType"];
@@ -248,7 +249,14 @@ export function ProviderConnectForm({
               onOpenChange={draft.setAdvancedOpen}
             >
               {configuration}
-              {!google && credential}
+              {google ? (
+                <ProviderHeaders
+                  rows={draft.headers}
+                  onChange={draft.setHeaders}
+                />
+              ) : (
+                credential
+              )}
             </DisclosureSection>
           ) : (
             <>

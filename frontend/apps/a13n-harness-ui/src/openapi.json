@@ -5532,6 +5532,66 @@
         }
       }
     },
+    "/api/auth/google-ai-plan/inference": {
+      "get": {
+        "summary": "Google Ai Plan Inference",
+        "operationId": "google_ai_plan_inference_api_auth_google_ai_plan_inference_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleAIPlanInferenceStatus"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Put Google Ai Plan Inference",
+        "operationId": "put_google_ai_plan_inference_api_auth_google_ai_plan_inference_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GoogleAIPlanInference"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleAIPlanInferenceStatus"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete Google Ai Plan Inference",
+        "operationId": "delete_google_ai_plan_inference_api_auth_google_ai_plan_inference_delete",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleAIPlanInferenceStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/auth/keys": {
       "get": {
         "summary": "Api Keys",
@@ -21353,6 +21413,38 @@
         ],
         "title": "GoogleAIPlanClientStatus"
       },
+      "GoogleAIPlanInferenceStatus": {
+        "properties": {
+          "saved": {
+            "type": "boolean",
+            "title": "Saved"
+          },
+          "user_agent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Agent"
+          },
+          "header_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Header Names",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "saved"
+        ],
+        "title": "GoogleAIPlanInferenceStatus"
+      },
       "GrantAccess": {
         "enum": [
           "read_only",
@@ -36795,6 +36887,47 @@
           "client_secret"
         ],
         "title": "GoogleAIPlanClient"
+      },
+      "GoogleAIPlanInference": {
+        "properties": {
+          "user_agent": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 1,
+                "pattern": "^[!-~](?:[ -~]*[!-~])?$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Agent"
+          },
+          "extra_headers": {
+            "anyOf": [
+              {
+                "patternProperties": {
+                  "^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$": {
+                    "type": "string",
+                    "maxLength": 2048,
+                    "pattern": "^(?:[!-~](?:[ -~]*[!-~])?)?$"
+                  }
+                },
+                "type": "object",
+                "maxProperties": 32
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extra Headers"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "GoogleAIPlanInference",
+        "description": "Inference-only settings; separate from the identity binding and OAuth transport."
       },
       "ApiKeyInput": {
         "properties": {

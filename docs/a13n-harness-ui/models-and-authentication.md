@@ -129,9 +129,13 @@ Run `a13n-harness-ui login copilot`, open the printed GitHub verification URL, a
 
 ### Google AI Plan subscription
 
-In **Settings → Accounts & API keys → Subscription accounts**, open the Google AI Plan setup, add your Google-approved OAuth client ID and secret, then connect an account with an active Google AI Ultra subscription. For a remote Host, choose manual callback and paste the full loopback URL from the browser. The stored pair takes priority over the Host defaults `A13N_GOOGLE_AI_PLAN_CLIENT_ID` and `A13N_GOOGLE_AI_PLAN_CLIENT_SECRET`; **Clear saved client** restores those defaults if they are set.
+Google limits the [Ultra pilot](https://aistudio.google.com/docs/google-ai-plan-in-other-apps) to listed apps through January 9, 2027 ([announcement](https://blog.google/innovation-and-ai/technology/developers-tools/google-ai-ultra-eligible-coding-agents/)). Agent Foundation is not listed. To use Gemini without Google's approval for your own app, configure a Gemini API key instead. See [pilot eligibility, quota, and reference implementations](../a13n-harness/model-authentication.md#google-ai-plan-subscription).
 
-If Google reports incomplete consent or your sign-in expires, start a new sign-in and approve the Gemini permission. The Flash-Lite aliases share a quota pool. The connection never falls back to a paid Gemini API key. Review the [Unpaid Services terms](https://aistudio.google.com/docs/terms#unpaid-services) before sending sensitive data.
+For an approved integration, open **Settings → Accounts & API keys → Subscription accounts**, add your app's approved OAuth client pair, then sign in as the eligible personal Ultra subscriber. For a remote Host, use manual callback and paste the full loopback URL from the browser. **Clear saved client** restores the deployment pair (`A13N_GOOGLE_AI_PLAN_CLIENT_ID` and `A13N_GOOGLE_AI_PLAN_CLIENT_SECRET`). Reconnect every seven days or when Google rejects the grant with `invalid_grant` or `invalid_dpop_proof`.
+
+Open **Inference settings** to set the app's `User-Agent` or extra headers on this Host. Keep the header field blank to retain saved values, or enter `{}` to clear the headers. **Use deployment defaults** restores the fallback settings. The form only shows saved header names; the values remain in the Host-private store. Inference configuration does not alter sign-in.
+
+The monthly allowance is shared across eligible apps and models and is separate from Antigravity. Google's [Unpaid Services terms](https://aistudio.google.com/docs/terms#unpaid-services) apply; prompts, code context, tool calls, and responses may be logged and used to improve products and models. Avoid confidential or regulated code. There is no automatic fallback to a paid Gemini API key.
 
 ### Account store locations
 

@@ -18,21 +18,26 @@ from a13n_harness.models.google_ai_plan import (
     GoogleAIPlanProvider,
     _payload,
 )
+from a13n_harness.models.transport import create_model_http_client
+from a13n_harness.providers.model.google_ai_plan import GoogleAIPlanInference
 from a13n_harness.providers.model.oauth.google_ai_plan import (
     JWKS_URL,
     QUOTA_SCOPE,
+    RECONNECT_MESSAGE,
     TOKEN_URL,
     DPoPKey,
     GoogleAIPlanClient,
     GoogleAIPlanConsentRequired,
     GoogleAIPlanCredentials,
     GoogleAIPlanFlow,
+    GoogleAIPlanReconnectRequired,
     callback_code,
     refresh_google_ai_plan,
 )
 from a13n_harness.providers.model.oauth.models import ModelAuthenticationError
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
+from pydantic import ValidationError
 from pydantic_ai import PydanticAIDeprecationWarning
 from pydantic_ai.messages import (
     BinaryContent,
@@ -53,6 +58,18 @@ from pydantic_ai.tools import ToolDefinition
 pytestmark = pytest.mark.anyio
 REDIRECT = "http://127.0.0.1:8765/oauth2callback"
 MODEL = "gemini-4-hydrogen"
+CLIENT_DEFAULT_HEADERS = {
+    "x-Goog-User-Project": "fixture-project",
+    "DPoP": "fixture-default-proof",
+    "Authorization": "Bearer fixture-default",
+    "X-Goog-Api-Key": "fixture-key",
+    "Cookie": "fixture=cookie",
+    "Proxy-Custom": "fixture-proxy",
+    "Connection": "x-fixture-default",
+    "X-Fixture-Default": "fixture\r\nunsafe",
+    "Transfer-Encoding": "chunked",
+    "Host": "fixture.example",
+}
 
 
 def proof(request: httpx2.Request) -> dict:
@@ -67,7 +84,9 @@ def proof(request: httpx2.Request) -> dict:
 
 
 @pytest.mark.parametrize("bad_subject", [False, True])
-async def test_google_login_pkce_oauth_proof_and_verified_subject(bad_subject):
+async def test_google_login_pkce_oauth_proof_and_verified_subject(bad_subject, monkeypatch):
+    monkeypatch.setenv("A13N_GOOGLE_AI_PLAN_USER_AGENT", "my-org-agent/1.0")
+    monkeypatch.setenv("A13N_GOOGLE_AI_PLAN_EXTRA_HEADERS", '{"X-Fixture-Configured":"fixture"}')
     registration = GoogleAIPlanClient.configured("fixture-client", "fixture-secret")
     rsa_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     public_key = {**RSAAlgorithm.to_jwk(rsa_key.public_key(), as_dict=True), "kid": "fixture"}
@@ -76,7 +95,11 @@ async def test_google_login_pkce_oauth_proof_and_verified_subject(bad_subject):
 
     def server(request: httpx2.Request) -> httpx2.Response:
         assert request.headers["user-agent"].startswith("agent-foundation/")
+        assert "x-fixture-configured" not in request.headers
+        assert not {name.lower() for name in CLIENT_DEFAULT_HEADERS} - {"host", "dpop"} & set(request.headers)
+        assert request.headers["host"] == request.url.host
         if str(request.url) == JWKS_URL:
+            assert "dpop" not in request.headers
             return httpx2.Response(200, json={"keys": [public_key]})
         assert str(request.url) == TOKEN_URL
         assert parse_qs(request.content.decode()) == {
@@ -115,7 +138,9 @@ async def test_google_login_pkce_oauth_proof_and_verified_subject(bad_subject):
             headers={"DPoP-Nonce": "initial-server-nonce"},
         )
 
-    async with httpx2.AsyncClient(transport=httpx2.MockTransport(server)) as client:
+    async with httpx2.AsyncClient(
+        transport=httpx2.MockTransport(server), headers=CLIENT_DEFAULT_HEADERS, follow_redirects=True
+    ) as client:
         flow = GoogleAIPlanFlow(
             registration,
             client,
@@ -366,7 +391,13 @@ async def test_google_stream_multimodal_thinking_usage_and_signed_tool_replay():
 @pytest.mark.parametrize(
     ("status", "body", "reason", "expected_attempts"),
     [
-        (429, {"error": {"message": "rate limit exceeded (limit: 8 requests per day)"}}, "daily_limit", 1),
+        (429, {"error": {"message": "monthly quota allowance reached"}}, "monthly_limit", 1),
+        (429, {"details": [{"violations": [{"quotaId": "GeneratePerMonth"}]}]}, "monthly_limit", 1),
+        (429, {"error": {"message": "1-minute burst limit reached"}}, "rate_limit", 2),
+        (429, {"details": [{"violations": [{"quotaId": "GeneratePerMinute"}]}]}, "rate_limit", 2),
+        (429, {"error": {"message": "rate limit exceeded (limit: 8 requests per day)"}}, "quota_limit", 1),
+        (400, {"error": {"message": "User location is not supported"}}, "region", 1),
+        (403, {"error": {"message": "Google Search grounding is not supported"}}, "model_not_on_plan", 1),
         (
             429,
             {"details": [{"violations": [{"quotaId": "GeneratePerDay", "quotaValue": "0"}]}]},
@@ -377,24 +408,34 @@ async def test_google_stream_multimodal_thinking_usage_and_signed_tool_replay():
         (403, [{"details": [{"reason": "SERVICE_DISABLED"}]}], "disabled", 1),
         (403, {"details": [{"reason": "ACCESS_TOKEN_SCOPE_INSUFFICIENT"}]}, "sign_in", 1),
         (402, {}, "ineligible", 1),
-        (429, {}, "rate_limit", 2),
+        (429, {}, "quota_limit", 1),
     ],
 )
-async def test_google_quota_retries_only_transient_errors(status, body, reason, expected_attempts):
+async def test_google_quota_retries_only_transient_errors(status, body, reason, expected_attempts, monkeypatch):
     calls = 0
+    delays = []
+
+    async def sleep(delay):
+        delays.append(delay)
+
+    monkeypatch.setattr("a13n_harness.models.google_ai_plan.anyio.sleep", sleep)
 
     def server(request):
         nonlocal calls
         calls += 1
         return httpx2.Response(status, json=body, headers={"Retry-After": "0"})
 
-    async with httpx2.AsyncClient(transport=httpx2.MockTransport(server)) as client:
+    async with create_model_http_client(transport=httpx2.MockTransport(server)) as client:
         model = GoogleAIPlanModel(
             MODEL, provider=GoogleAIPlanProvider(client, auth=httpx2.BasicAuth("fixture", "fixture"))
         )
         with override_allow_model_requests(True), pytest.raises(GoogleAIPlanError) as exc:
             await model.request([ModelRequest(parts=[UserPromptPart("question")])], None, ModelRequestParameters())
     assert exc.value.reason == reason and calls == expected_attempts
+    assert exc.value.retryable is (reason == "rate_limit")
+    assert delays == ([15] if reason == "rate_limit" else [])
+    if reason == "monthly_limit":
+        assert "switch" not in str(exc.value).lower()
 
 
 async def test_google_local_loopback_rejects_duplicate_callback_before_exchange(free_tcp_port, monkeypatch):
@@ -466,7 +507,7 @@ async def test_flash_lite_alias_maps_thinking_and_reports_shared_pool():
         payload = json.loads(request.content)
         assert payload["generation_config"]["thinking_level"] == "high"
         calls.append(payload["model"])
-        return httpx2.Response(429, json={"error": {"message": "rate limit exceeded (limit: 8 requests per day)"}})
+        return httpx2.Response(429, json={"error": {"message": "monthly quota allowance reached"}})
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(server)) as client:
         for key in models:
@@ -475,9 +516,116 @@ async def test_flash_lite_alias_maps_thinking_and_reports_shared_pool():
             )
             with (
                 override_allow_model_requests(True),
-                pytest.raises(GoogleAIPlanError, match="shared Gemini Flash-Lite pool"),
+                pytest.raises(GoogleAIPlanError, match="shared Google AI Ultra monthly allowance"),
             ):
                 await model.request(
                     [ModelRequest(parts=[UserPromptPart("hello")])], {"thinking": "xhigh"}, ModelRequestParameters()
                 )
     assert calls == list(models)
+
+
+@pytest.mark.parametrize("configured", [False, True])
+async def test_google_inference_ignores_client_defaults_and_model_context(configured, monkeypatch):
+    monkeypatch.setenv("A13N_GOOGLE_AI_PLAN_USER_AGENT", "fixture-deployment/1")
+    monkeypatch.setenv("A13N_GOOGLE_AI_PLAN_EXTRA_HEADERS", '{"x-fixture-env":"deployment"}')
+    requests = []
+
+    def transport(request):
+        requests.append(request)
+        return httpx2.Response(302, headers={"Location": "https://unrelated.example/"})
+
+    def bearer(request):
+        request.headers["Authorization"] = "Bearer fixture-access"
+        return request
+
+    async with httpx2.AsyncClient(
+        headers=CLIENT_DEFAULT_HEADERS,
+        cookies={"fixture": "client"},
+        params={"fixture": "client"},
+        follow_redirects=True,
+        transport=httpx2.MockTransport(transport),
+    ) as client:
+        provider = GoogleAIPlanProvider(
+            client,
+            auth=bearer,
+            user_agent="my-org-agent/1.0" if configured else None,
+            headers={"X-Fixture-Configured": "static"} if configured else None,
+        )
+        model = GoogleAIPlanModel(MODEL, provider=provider)
+        with override_allow_model_requests(True), pytest.raises(GoogleAIPlanError):
+            await model.request(
+                [ModelRequest(parts=[UserPromptPart("question")])],
+                {
+                    "extra_headers": {
+                        "x-fixture-configured": "unsafe",
+                        "x-fixture-env": "unsafe",
+                        "User-Agent": "unsafe",
+                    }
+                },
+                ModelRequestParameters(),
+            )
+        assert client.headers["x-goog-user-project"] == "fixture-project"
+    assert len(requests) == 1
+    request = requests[0]
+    assert str(request.url) == INTERACTIONS_URL
+    assert not ({name.lower() for name in CLIENT_DEFAULT_HEADERS} - {"host", "authorization"}) & set(request.headers)
+    assert request.headers["host"] == "generativelanguage.googleapis.com"
+    assert request.headers["authorization"] == "Bearer fixture-access"
+    assert request.headers["content-length"] == str(len(request.content))
+    assert request.headers["user-agent"] == ("my-org-agent/1.0" if configured else "fixture-deployment/1")
+    assert request.headers.get("x-fixture-configured") == ("static" if configured else None)
+    assert request.headers.get("x-fixture-env") == (None if configured else "deployment")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Authorization",
+        "DPoP",
+        "X-Goog-Api-Key",
+        "X-Goog-User-Project",
+        "Host",
+        "Cookie",
+        "Proxy-Foo",
+        "Content-Length",
+        "Transfer-Encoding",
+        "Keep-Alive",
+        "Connection",
+        "User-Agent",
+        "X-Invalid Name",
+    ],
+)
+def test_google_rejects_unsafe_inference_header_names(name):
+    with pytest.raises(ValidationError):
+        GoogleAIPlanInference(extra_headers={name: "fixture"})
+
+
+@pytest.mark.parametrize("value", ["", " ", "space ", "tab\tbreak", "line\r\nbreak", "é", "a" * 257])
+def test_google_rejects_unsafe_user_agent(value):
+    with pytest.raises(ValidationError):
+        GoogleAIPlanInference(user_agent=value)
+
+
+@pytest.mark.parametrize("value", ["line\r\nbreak", "bad ", " bad", " "])
+def test_google_rejects_unsafe_inference_header_values(value):
+    with pytest.raises(ValidationError):
+        GoogleAIPlanInference(extra_headers={"x-fixture": value})
+
+
+@pytest.mark.parametrize("error", ["invalid_grant", "invalid_dpop_proof"])
+async def test_google_refresh_requires_reconnecting_on_invalid_grant_or_proof(error):
+    registration = GoogleAIPlanClient.configured("fixture-client", "fixture-secret")
+    current = GoogleAIPlanCredentials(
+        account_id="fixture-account",
+        client_id=registration.client_id,
+        registration_binding=registration.binding,
+        access_token="fixture-access",
+        refresh_token="fixture-refresh",
+        dpop_jwk=DPoPKey.generate(),
+        expires_at=datetime.now(UTC) + timedelta(seconds=30),
+    )
+    async with httpx2.AsyncClient(
+        transport=httpx2.MockTransport(lambda _: httpx2.Response(400, json={"error": error})),
+    ) as client:
+        with pytest.raises(GoogleAIPlanReconnectRequired, match=RECONNECT_MESSAGE):
+            await refresh_google_ai_plan(registration, client, current)

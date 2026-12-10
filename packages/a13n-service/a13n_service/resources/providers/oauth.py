@@ -20,6 +20,7 @@ from a13n_harness.providers.model.oauth.chatgpt import (
 )
 from a13n_harness.providers.model.oauth.google_ai_plan import (
     LOGIN_TIMEOUT,
+    RECONNECT_MESSAGE,
     GoogleAIPlanClient,
     GoogleAIPlanConsentRequired,
     GoogleAIPlanCredentials,
@@ -230,8 +231,8 @@ def _view(
         if scheme == GOOGLE_SCHEME:
             credentials = _google_credentials(row, keys)
             granted = not credentials.grant_expired and not row.refresh_blocked and not _refresh_stale(row)
-            if credentials.grant_expired:
-                message = "Your Google AI Ultra sign-in expired. Sign in again."
+            if not granted:
+                message = RECONNECT_MESSAGE
         else:
             granted = _credentials(row, keys).plan_usage_granted
         state = "connected" if granted else "reauthentication_required"
@@ -553,7 +554,7 @@ class GoogleAIPlanCredentialSource:
             row = await self._row(session)
             current = self._bound(row)
             if row.refresh_blocked or _refresh_stale(row):
-                raise ModelAuthenticationError(GOOGLE_SCHEME, "Google AI Plan refresh needs a new sign-in.")
+                raise ModelAuthenticationError(GOOGLE_SCHEME, RECONNECT_MESSAGE)
         if current.expires_at <= datetime.now(UTC) + timedelta(seconds=30):
             return await self.refresh(current)
         return current
@@ -569,7 +570,7 @@ class GoogleAIPlanCredentialSource:
                         if current.account_id != expected.account_id or current.dpop_jwk != expected.dpop_jwk:
                             raise ModelAuthenticationError(GOOGLE_SCHEME, "The Google AI Plan authorization changed.")
                         if row.refresh_blocked or _refresh_stale(row):
-                            raise ModelAuthenticationError(GOOGLE_SCHEME, "Google AI Plan refresh needs a new sign-in.")
+                            raise ModelAuthenticationError(GOOGLE_SCHEME, RECONNECT_MESSAGE)
                         if current != expected:
                             return current
                         if row.refresh_claim is None:

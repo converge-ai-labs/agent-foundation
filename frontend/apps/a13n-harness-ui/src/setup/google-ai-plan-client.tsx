@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, FormField, Input } from "a13n-ui";
+import { Button, DisclosureSection, FormField, Input, Textarea } from "a13n-ui";
 import { useState } from "react";
 import { useTranslation } from "../i18n";
 import { ErrorNotice } from "../shell/ui";
@@ -98,12 +98,16 @@ export function GoogleAIPlanClientSettings() {
       </div>
       <p className={accountStyles.help}>
         {t(
-          "Requires an active Google AI Ultra subscription. Uses shared quota without falling back to a paid API key.",
+          "Google requires an approved app, a personal Gmail account that pays for Ultra, a verified age of 18 or older, and a supported region. Eligible apps and models share a separate monthly allowance.",
+        )}{" "}
+        {t(
+          "Prompts, code context, tool calls, and responses may be logged and used to improve Google products and models. Avoid confidential or regulated code.",
         )}{" "}
         <a
           href="https://aistudio.google.com/docs/terms#unpaid-services"
           target="_blank"
           rel="noreferrer"
+          className="underline underline-offset-2"
         >
           {t("Google’s Unpaid Services terms")}
         </a>
@@ -161,6 +165,144 @@ export function GoogleAIPlanClientSettings() {
         </>
       )}
       <ErrorNotice error={registration.error || save.error || clear.error} />
+      <DisclosureSection title={t("Inference settings")}>
+        <GoogleAIPlanInferenceSettings />
+      </DisclosureSection>
     </section>
+  );
+}
+
+const inferencePath = "/api/auth/google-ai-plan/inference";
+const inferenceQuery = ["google-ai-plan-inference"];
+
+function GoogleAIPlanInferenceSettings() {
+  const { t } = useTranslation();
+  const { client } = useTransport();
+  const query = useQuery({
+    queryKey: inferenceQuery,
+    queryFn: ({ signal }) => result(client.GET(inferencePath, { signal })),
+  });
+  if (query.isPending)
+    return <p className={accountStyles.help}>{t("Loading…")}</p>;
+  if (query.error) return <ErrorNotice inline error={query.error} />;
+  return query.data && <InferenceForm status={query.data} />;
+}
+
+function InferenceForm({
+  status,
+}: {
+  status: Schema<"GoogleAIPlanInferenceStatus">;
+}) {
+  const { t } = useTranslation();
+  const { client } = useTransport();
+  const cache = useQueryClient();
+  const [userAgent, setUserAgent] = useState(status.user_agent ?? "");
+  const [headers, setHeaders] = useState("");
+  const [error, setError] = useState<string>();
+  const save = useMutation({
+    gcTime: 0,
+    mutationFn: (body: Schema<"GoogleAIPlanInference"> | null) =>
+      body === null
+        ? result(client.DELETE(inferencePath))
+        : result(client.PUT(inferencePath, { body })),
+    onSuccess(next) {
+      cache.setQueryData(inferenceQuery, next);
+      setUserAgent(next.user_agent ?? "");
+      setHeaders("");
+      setError(undefined);
+    },
+  });
+  function submit() {
+    const body: Schema<"GoogleAIPlanInference"> = {
+      user_agent: userAgent || null,
+    };
+    if (userAgent && !/^[!-~](?:[ -~]*[!-~])?$/.test(userAgent)) {
+      setError(t("Enter printable ASCII without leading or trailing spaces."));
+      return;
+    }
+    if (headers.trim()) {
+      try {
+        const value: unknown = JSON.parse(headers);
+        if (
+          !value ||
+          typeof value !== "object" ||
+          Array.isArray(value) ||
+          Object.values(value).some((header) => typeof header !== "string")
+        ) {
+          throw new Error();
+        }
+        body.extra_headers = value as Record<string, string>;
+      } catch {
+        setError(t("Enter a JSON object with header names and string values."));
+        return;
+      }
+    }
+    setError(undefined);
+    save.mutate(body);
+  }
+  return (
+    <>
+      <FormField
+        label={t("Inference User-Agent")}
+        description={t(
+          "Optional application identity sent only to Google AI Plan inference.",
+        )}
+      >
+        <Input
+          autoComplete="off"
+          spellCheck={false}
+          maxLength={256}
+          value={userAgent}
+          disabled={save.isPending}
+          onChange={(event) => setUserAgent(event.target.value)}
+        />
+      </FormField>
+      <FormField
+        label={t("Extra inference headers")}
+        description={t(
+          "Enter a JSON object to replace saved headers. Leave blank to keep them, or enter {} to clear them.",
+        )}
+      >
+        <Textarea
+          autoComplete="off"
+          spellCheck={false}
+          rows={3}
+          value={headers}
+          disabled={save.isPending}
+          onChange={(event) => setHeaders(event.target.value)}
+        />
+      </FormField>
+      {!!status.header_names?.length && (
+        <p className={accountStyles.help}>
+          {t("Saved header names: {{names}}", {
+            names: status.header_names.join(", "),
+          })}
+        </p>
+      )}
+      <div className={styles.actions}>
+        <Button
+          type="button"
+          loading={save.isPending}
+          disabled={
+            save.isPending ||
+            (!headers.trim() && userAgent === (status.user_agent ?? ""))
+          }
+          onClick={submit}
+        >
+          {t("Save settings")}
+        </Button>
+        {status.saved && (
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={save.isPending}
+            onClick={() => save.mutate(null)}
+          >
+            {t("Use deployment defaults")}
+          </Button>
+        )}
+      </div>
+      <ErrorNotice inline error={error || save.error} />
+    </>
   );
 }

@@ -5,11 +5,15 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { Schema } from "../../shared/api";
 import { ProviderForm } from "./provider-form";
 
-const state = vi.hoisted(() => ({ PATCH: vi.fn(), close: vi.fn() }));
+const state = vi.hoisted(() => ({
+  PATCH: vi.fn(),
+  GET: vi.fn(),
+  close: vi.fn(),
+}));
 vi.mock("../../auth/context", () => ({
   useClient: () => ({
     http: { PATCH: state.PATCH },
-    workspace: () => ({ PATCH: state.PATCH }),
+    workspace: () => ({ PATCH: state.PATCH, GET: state.GET }),
   }),
 }));
 vi.mock("../../layout/workspace", () => ({
@@ -332,4 +336,68 @@ it("offers a probe only for a definition with the operation and permits absent h
   expect(
     screen.getByRole("button", { name: "Check connection" }),
   ).toBeDefined();
+});
+
+it("saves Google AI Plan request identity and headers without an OAuth credential change", async () => {
+  const google = {
+    ...provider,
+    name: "Google AI Plan",
+    type: "google_ai_plan",
+    config: {},
+    header_names: [],
+    credential_configured: false,
+  };
+  state.PATCH.mockResolvedValue({ data: google });
+  state.GET.mockResolvedValue({ data: { state: "disconnected" } });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ProviderForm
+        resource={{ value: google, etag: '"test"' }}
+        definitions={[
+          {
+            type: google.type,
+            display_name: google.name,
+            oauth_scheme: "google-ai-plan",
+            setup_label: null,
+            setup_url: null,
+            supports_test: false,
+            model_apis: ["google.interactions"],
+            default_model_api: "google.interactions",
+            model_api_labels: {},
+            authentication: { mode: "optional" },
+            credential_schema: {},
+            configuration_schema: {
+              type: "object",
+              properties: {
+                user_agent: {
+                  type: "string",
+                  title: "Inference User-Agent",
+                  maxLength: 256,
+                },
+                forward_context_headers: { type: "boolean", enum: [false] },
+              },
+            },
+          },
+        ]}
+        close={state.close}
+        reload={async () => {}}
+      />
+    </QueryClientProvider>,
+  );
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: /Advanced settings/ }));
+  expect(screen.queryByLabelText("Forward context headers")).toBeNull();
+  await user.type(
+    screen.getByLabelText(/Inference User-Agent/),
+    "my-org-agent/1.0",
+  );
+  await user.click(screen.getByRole("button", { name: "Add header" }));
+  await user.type(screen.getByLabelText("Header name 1"), "x-request-tag");
+  await user.type(screen.getByLabelText("Header value 1"), "fixture-only");
+  await user.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(state.close).toHaveBeenCalled());
+  const body = state.PATCH.mock.calls[0][1].body;
+  expect(body.config).toEqual({ user_agent: "my-org-agent/1.0" });
+  expect(body.extra_headers).toEqual({ "x-request-tag": "fixture-only" });
+  expect(body).not.toHaveProperty("credential");
 });

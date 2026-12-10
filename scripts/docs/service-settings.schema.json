@@ -2301,6 +2301,19 @@
           "title": "Forward Mcp Context Headers",
           "type": "boolean"
         },
+        "direct_tool_grants": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object"
+          },
+          "title": "Direct Tool Grants",
+          "type": "object"
+        },
         "http_origins": {
           "default": [],
           "items": {

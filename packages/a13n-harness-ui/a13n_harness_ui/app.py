@@ -329,6 +329,8 @@ from a13n_harness_ui.model_providers.google_ai_plan import (
 from a13n_harness_ui.model_providers.google_ai_plan import (
     GoogleAIPlanClient,
     GoogleAIPlanClientStatus,
+    GoogleAIPlanInference,
+    GoogleAIPlanInferenceStatus,
     GoogleAIPlanPlugin,
 )
 from a13n_harness_ui.model_providers.transport import provider_http_client
@@ -4687,6 +4689,16 @@ class HarnessUiApp:
     async def update_google_ai_plan_client(self, registration: GoogleAIPlanClient | None) -> GoogleAIPlanClientStatus:
         async with self._operation():
             return await self._google_ai_plan().update_client(registration)
+
+    async def google_ai_plan_inference_status(self) -> GoogleAIPlanInferenceStatus:
+        async with self._operation():
+            return await self._google_ai_plan().inference_status()
+
+    async def update_google_ai_plan_inference(
+        self, changes: GoogleAIPlanInference | None
+    ) -> GoogleAIPlanInferenceStatus:
+        async with self._operation():
+            return await self._google_ai_plan().update_inference(changes)
 
     async def _inspect_plugin_account(self, provider: str) -> AccountProjection:
         registration = self._catalog.model_providers.get(provider)

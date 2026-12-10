@@ -5152,11 +5152,14 @@
   "Use an OAuth client approved by Google for AI Ultra. Clearing this pair restores the deployment default, if configured.": "使用经 Google 批准用于 AI Ultra 的 OAuth 客户端。清除后将恢复部署默认值（如已配置）。",
   "Use an OAuth client approved by Google for AI Ultra. Leave both fields blank to use the deployment default, if configured.": "使用经 Google 批准用于 AI Ultra 的 OAuth 客户端。两项都留空将使用部署默认值（如已配置）。",
   "Google AI Plan authorization": "Google AI Plan 授权",
-  "Your Google AI Ultra sign-in expired. Sign in again.": "你的 Google AI Ultra 登录已过期，请重新登录。",
   "Google did not grant full access. Sign in again and approve the Gemini permission.": "Google 未授予完整权限。请重新登录并授予 Gemini 权限。",
   "Sign in again to restore Google AI Plan access.": "重新登录以恢复 Google AI Plan 访问。",
   "Sign in again": "重新登录",
   "Sign-in required": "需要登录",
-  "An active Google AI Ultra subscription is required. Requests use its shared quota and never fall back to a paid Gemini API key.": "需要有效的 Google AI Ultra 订阅。请求使用订阅共享额度，不会自动改用付费 Gemini API 密钥。",
-  "Google’s Unpaid Services terms": "Google 非付费服务条款"
+  "Google’s Unpaid Services terms": "Google 非付费服务条款",
+  "Inference User-Agent": "推理 User-Agent",
+  "Optional application identity sent only to Google AI Plan inference.": "可选的应用标识，仅随 Google AI Plan 推理请求发送。",
+  "Sign in again on this machine. Google AI Ultra requires reconnecting every 7 days.": "请在这台机器上重新登录。Google AI Ultra 要求每 7 天重新连接。",
+  "Google requires an approved app, a personal Gmail account that pays for Ultra, a verified age of 18 or older, and a supported region. Eligible apps and models share a separate monthly allowance.": "Google 要求使用已获批应用、付费订阅 Ultra 的个人 Gmail 账号，并已验证年满 18 岁、位于支持地区。获准应用和模型共用一个独立的月额度池。",
+  "Prompts, code context, tool calls, and responses may be logged and used to improve Google products and models. Avoid confidential or regulated code.": "Google 可能记录提示词、代码上下文、工具调用和响应，用于改进产品和模型。请勿发送机密或受法规约束的代码。"
 }

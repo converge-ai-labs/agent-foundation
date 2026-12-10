@@ -430,8 +430,8 @@ async def test_google_ai_plan_login_and_private_refresh(tmp_path, monkeypatch, m
     )
     projection = await store.inspect(plugin)
     assert not projection.usable and projection.required_action == "reauthenticate"
-    assert projection.message and "expired" in projection.message
-    with pytest.raises(AccountStoreError, match="expired"):
+    assert projection.message and "every 7 days" in projection.message
+    with pytest.raises(AccountStoreError, match="every 7 days"):
         await source.current()
     assert len(refreshes) == 1
     assert (await plugin.update_client(None)).source == "deployment"
@@ -443,3 +443,49 @@ async def test_google_ai_plan_requires_explicit_client_registration(monkeypatch)
     monkeypatch.delenv("A13N_GOOGLE_AI_PLAN_CLIENT_ID", raising=False)
     monkeypatch.delenv("A13N_GOOGLE_AI_PLAN_CLIENT_SECRET", raising=False)
     assert (await GoogleAIPlanPlugin().client_status()).source == "unconfigured"
+
+
+async def test_google_ai_plan_host_inference_settings_are_private_and_separate(tmp_path, monkeypatch):
+    from a13n_harness.providers.model.google_ai_plan import GoogleAIPlanInference
+    from a13n_harness.providers.model.oauth.google_ai_plan import GoogleAIPlanClient
+    from a13n_harness_ui.model_providers.google_ai_plan import GoogleAIPlanPlugin
+    from pydantic import ValidationError
+    from pydantic_ai.exceptions import ModelAPIError
+    from pydantic_ai.messages import ModelRequest, UserPromptPart
+    from pydantic_ai.models import ModelRequestParameters, override_allow_model_requests
+
+    monkeypatch.setenv("A13N_GOOGLE_AI_PLAN_USER_AGENT", "fixture-deployment/1")
+    monkeypatch.setenv("A13N_GOOGLE_AI_PLAN_EXTRA_HEADERS", '{"X-Deployment":"fixture-deployment"}')
+    plugin = GoogleAIPlanPlugin()
+    plugin.bind_store(tmp_path)
+    await plugin.update_client(GoogleAIPlanClient.configured("fixture-id", "fixture-secret"))
+    state, _ = await plugin._snapshot()
+    before = state.revision
+    with pytest.raises(ValidationError):
+        await plugin.update_inference(GoogleAIPlanInference(extra_headers={"Proxy-Tag": "blocked"}))
+    status = await plugin.update_inference(GoogleAIPlanInference(extra_headers={"X-Fixture": "fixture-private"}))
+    assert status.header_names == ("x-fixture",) and status.user_agent is None
+    status = await plugin.update_inference(GoogleAIPlanInference(user_agent="my-org-agent/1.0"))
+    assert status.header_names == ("x-fixture",) and "fixture-private" not in status.model_dump_json()
+    restored = GoogleAIPlanPlugin()
+    restored.bind_store(tmp_path)
+    assert (await restored._snapshot())[0].revision == before
+    assert (tmp_path / "google-ai-plan-client.json").stat().st_mode & 0o777 == 0o600
+
+    def respond(request):
+        assert request.headers["user-agent"] == "my-org-agent/1.0"
+        assert request.headers["x-fixture"] == "fixture-private"
+        assert "x-deployment" not in request.headers and "x-goog-user-project" not in request.headers
+        return httpx2.Response(400, json={})
+
+    async with httpx2.AsyncClient(
+        headers={"x-goog-user-project": "blocked"}, transport=httpx2.MockTransport(respond)
+    ) as client:
+        model = restored.build_model(BuildModelContext(client, lambda _: httpx2.Auth(), "gemini-4-hydrogen", None))
+        with override_allow_model_requests(True), pytest.raises(ModelAPIError):
+            await model.request([ModelRequest(parts=[UserPromptPart("Hello")])], None, ModelRequestParameters())
+    await restored.update_inference(GoogleAIPlanInference(extra_headers={}))
+    assert (await restored.load_inference()).extra_headers == {}
+    await restored.update_inference(None)
+    assert (await restored.load_inference()).extra_headers == {"x-deployment": "fixture-deployment"}
+    assert (await restored._snapshot())[0].revision == before

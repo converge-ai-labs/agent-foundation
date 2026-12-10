@@ -4424,10 +4424,20 @@
   "Client ID": "客户端 ID",
   "Client secret": "客户端密钥",
   "Save client": "保存客户端",
-  "Your Google AI Ultra sign-in expired. Sign in again.": "你的 Google AI Ultra 登录已过期，请重新登录。",
   "The Google OAuth client changed. Sign in again.": "Google OAuth 客户端已更改，请重新登录。",
   "The Model Provider requires a new sign-in. Approve all permissions.": "模型提供方要求重新登录，请授予全部权限。",
   "Google did not grant full access. Sign in again and approve the Gemini permission.": "Google 未授予完整权限。请重新登录并授予 Gemini 权限。",
-  "Requires an active Google AI Ultra subscription. Uses shared quota without falling back to a paid API key.": "需要有效的 Google AI Ultra 订阅。使用订阅共享额度，不会自动改用付费 API 密钥。",
-  "Google’s Unpaid Services terms": "Google 非付费服务条款"
+  "Google’s Unpaid Services terms": "Google 非付费服务条款",
+  "Inference User-Agent": "推理 User-Agent",
+  "Optional application identity sent only to Google AI Plan inference.": "可选的应用标识，仅随 Google AI Plan 推理请求发送。",
+  "Sign in again on this machine. Google AI Ultra requires reconnecting every 7 days.": "请在这台机器上重新登录。Google AI Ultra 要求每 7 天重新连接。",
+  "Google requires an approved app, a personal Gmail account that pays for Ultra, a verified age of 18 or older, and a supported region. Eligible apps and models share a separate monthly allowance.": "Google 要求使用已获批应用、付费订阅 Ultra 的个人 Gmail 账号，并已验证年满 18 岁、位于支持地区。获准应用和模型共用一个独立的月额度池。",
+  "Prompts, code context, tool calls, and responses may be logged and used to improve Google products and models. Avoid confidential or regulated code.": "Google 可能记录提示词、代码上下文、工具调用和响应，用于改进产品和模型。请勿发送机密或受法规约束的代码。",
+  "Inference settings": "推理设置",
+  "Extra inference headers": "额外推理请求头",
+  "Enter a JSON object to replace saved headers. Leave blank to keep them, or enter {} to clear them.": "输入 JSON 对象可替换已保存的请求头。留空则保留，输入 {} 则清空。",
+  "Enter printable ASCII without leading or trailing spaces.": "请输入可打印的 ASCII 字符，开头和结尾不要有空格。",
+  "Enter a JSON object with header names and string values.": "请输入 JSON 对象，以请求头名称为键，值为字符串。",
+  "Saved header names: {{names}}": "已保存的请求头：{{names}}",
+  "Use deployment defaults": "使用部署默认值"
 }

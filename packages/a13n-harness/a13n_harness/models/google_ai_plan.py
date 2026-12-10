@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import re
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -38,10 +38,17 @@ from pydantic_ai.providers import Provider
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RequestUsage
 
-from ..http import ProviderHttpError, bounded_response_body, retry_after_seconds
-from ..providers.model.google_ai_plan import BASE_URL, RESERVED_HEADERS
+from ..http import MODEL_OWNS_RETRY, ProviderHttpError, bounded_response_body, retry_after_seconds
+from ..providers.model.google_ai_plan import BASE_URL, GoogleAIPlanInference
 from ..providers.model.oauth.flow import no_auth
-from ..providers.model.oauth.google_ai_plan import SCHEME, GoogleAIPlanCredentialSource, user_agent
+from ..providers.model.oauth.google_ai_plan import (
+    RECONNECT_MESSAGE,
+    SCHEME,
+    GoogleAIPlanCredentialSource,
+)
+from ..providers.model.oauth.google_ai_plan import (
+    user_agent as default_user_agent,
+)
 
 INTERACTIONS_URL = f"{BASE_URL}/interactions:createPerUserQuota"
 _SKIP_SIGNATURE = "skip_thought_signature_validator"
@@ -63,14 +70,30 @@ class GoogleAIPlanProvider(Provider[httpx2.AsyncClient]):
         *,
         source: GoogleAIPlanCredentialSource | None = None,
         headers: dict[str, str] | None = None,
+        user_agent: str | None = None,
         auth: httpx2.Auth | Callable[[httpx2.Request], httpx2.Request] | None = None,
+        load_inference: Callable[[], Awaitable[GoogleAIPlanInference]] | None = None,
     ) -> None:
         if (source is None) == (auth is None):
             raise ValueError("Google AI Plan requires exactly one Host credential source or Bearer auth.")
         self._client = client
         self.auth = auth or no_auth
         self.source = source
-        self.headers = headers or {}
+        self._load_inference = load_inference
+        self._inference = GoogleAIPlanInference.resolve(user_agent, headers) if load_inference is None else None
+
+    async def inference_headers(self) -> httpx2.Headers:
+        inference = await self._load_inference() if self._load_inference is not None else self._inference
+        assert inference is not None
+        return httpx2.Headers(
+            {
+                **(inference.extra_headers or {}),
+                "User-Agent": inference.user_agent or default_user_agent(),
+                "Accept": "text/event-stream",
+                "Accept-Encoding": "identity",
+                "Content-Type": "application/json",
+            }
+        )
 
     @property
     def name(self) -> str:
@@ -99,17 +122,20 @@ class GoogleAIPlanError(ModelAPIError):
 
     def __init__(self, model_name: str, status: int, reason: str, *, retryable: bool = False) -> None:
         hint = {
-            "daily_limit": (
-                "Daily Google AI Ultra quota reached for the shared Gemini Flash-Lite pool. "
-                "Switch to a different model family or wait for quota reset."
-                if model_name in {"gemini-3.5-flash-lite", "gemini-flash-lite-latest"}
-                else "Daily Google AI Ultra quota reached; switch models or wait for quota reset."
+            "monthly_limit": (
+                "The shared Google AI Ultra monthly allowance is exhausted across eligible apps and models. "
+                "Wait for the allowance to reset."
             ),
-            "model_not_on_plan": "This model is not available on the Google AI Plan.",
-            "sign_in": "Google AI Plan authorization is no longer valid. Sign in again.",
-            "disabled": "Google AI Plan is unavailable for this application.",
-            "ineligible": "Using the subscription in this app requires an active Google AI Ultra plan.",
-            "rate_limit": "Google AI Plan temporarily rate limited this request.",
+            "model_not_on_plan": "This model or feature is not supported by Google AI Ultra in third-party apps.",
+            "sign_in": RECONNECT_MESSAGE,
+            "disabled": "Google AI Ultra is unavailable for this application's OAuth registration.",
+            "ineligible": (
+                "Use a personal Gmail account that pays for Google AI Ultra, as an individual or family plan manager. "
+                "Google requires a verified age of 18 or older and a region that supports Ultra and the Gemini API."
+            ),
+            "region": "Google AI Ultra and the Gemini API must both be available in your region.",
+            "rate_limit": "Google AI Ultra's one-minute burst limit was reached. Try again in 15-60 seconds.",
+            "quota_limit": "Google AI Ultra quota was rejected without a retryable limit being identified.",
             "unexpected_response": "Google AI Plan returned an unexpected response.",
         }.get(reason, "Google AI Plan rejected this request.")
         self.status_code = status
@@ -139,32 +165,54 @@ def classify_error(model_name: str, status: int, body: str) -> GoogleAIPlanError
     text = str(error.get("message", "")).lower()
     details = error.get("details")
     reasons: set[str] = set()
-    daily_limits: list[object] = []
+    metric_names: list[str] = []
+    zero_quota = False
     if isinstance(details, list):
         for item in details:
             detail = _object(item)
-            reasons.add(str(detail.get("reason", "")))
+            reasons.add(str(detail.get("reason", "")).upper())
             if isinstance(violations := detail.get("violations"), list):
-                daily_limits.extend(
-                    quota.get("quotaValue")
-                    for item in violations
-                    if "perday" in str((quota := _object(item)).get("quotaId", "")).lower()
-                )
+                for item in violations:
+                    quota = _object(item)
+                    metric_names.extend(str(quota.get(key, "")).lower() for key in ("quotaId", "quotaMetric"))
+                    zero_quota |= str(quota.get("quotaValue")) == "0"
     reason, retry = "rejected", False
-    if status == 429:
-        limit = re.search(r"\(limit: (\d+) (?:tokens|requests) per day\)", text)
-        if any(str(value) == "0" for value in daily_limits) or (limit is not None and limit[1] == "0"):
-            reason = "model_not_on_plan"
-        elif daily_limits or limit or re.search(r"reached today's .*? limit", text):
-            reason = "daily_limit"
-        else:
-            reason, retry = "rate_limit", True
-    elif status == 400 and "not supported for per-user quota" in text:
+    if status in (400, 403, 429) and (
+        zero_quota
+        or "zero-quota" in text
+        or re.search(r"\blimit:\s*0\b", text)
+        or "not supported for per-user quota" in text
+        or reasons & {"MODEL_NOT_SUPPORTED", "FEATURE_NOT_SUPPORTED"}
+        or re.search(r"(?:model|feature).*?(?:not available|not supported).*?(?:plan|quota)", text)
+        or re.search(
+            r"(?:grounding|google_search|deep research|file search|image generation|text.to.speech|tts).*?not supported",
+            text,
+        )
+    ):
         reason = "model_not_on_plan"
+    elif status == 429:
+        if (
+            reasons & {"MONTHLY_QUOTA_EXCEEDED", "MONTHLY_LIMIT_EXCEEDED", "MONTHLY_QUOTA_EXHAUSTED"}
+            or re.search(r"\b(?:monthly|per month|this month)\b", text)
+            or any("monthly" in metric or "permonth" in metric for metric in metric_names)
+        ):
+            reason = "monthly_limit"
+        elif (
+            reasons & {"BURST_LIMIT_EXCEEDED", "RATE_LIMIT_EXCEEDED", "PER_MINUTE_QUOTA_EXCEEDED"}
+            or re.search(r"\b(?:per minute|one.minute|1.minute|burst|rpm|tpm)\b", text)
+            or any("perminute" in metric for metric in metric_names)
+        ):
+            reason, retry = "rate_limit", True
+        else:
+            reason = "quota_limit"
     elif status == 401 or (
         status == 403 and ("ACCESS_TOKEN_SCOPE_INSUFFICIENT" in reasons or "insufficient authentication scopes" in text)
     ):
         reason = "sign_in"
+    elif status in (400, 403) and (
+        reasons & {"USER_LOCATION_NOT_SUPPORTED", "LOCATION_NOT_SUPPORTED"} or "location is not supported" in text
+    ):
+        reason = "region"
     elif status == 403 and ("SERVICE_DISABLED" in reasons or "oauth client is not authorized" in text):
         reason = "disabled"
     elif status in (402, 403):
@@ -510,31 +558,24 @@ class GoogleAIPlanModel(Model[httpx2.AsyncClient]):
         check_allow_model_requests()
         settings, params = self.prepare_request(model_settings, model_request_parameters)
         body = _payload(self.model_name, messages, settings or {}, params)
-        headers = httpx2.Headers(self._plan_provider.headers)
-        if settings:
-            headers.update(settings.get("extra_headers") or {})
-        for name in RESERVED_HEADERS:
-            headers.pop(name, None)
-        headers.update({"User-Agent": user_agent(), "Accept": "text/event-stream", "Content-Type": "application/json"})
+        headers = await self._plan_provider.inference_headers()
         source = self._plan_provider.source
         current = await source.current() if source is not None else None
         renewed = False
         async with AsyncExitStack() as stack:
             for status_attempt in range(2):
                 while True:
+                    # Build the final request without merging the client's defaults (headers, cookies or params).
+                    request = httpx2.Request(
+                        "POST", INTERACTIONS_URL, json=body, headers=headers, extensions={MODEL_OWNS_RETRY: True}
+                    )
                     if current is not None:
-                        headers["Authorization"] = f"Bearer {current.access_token}"
+                        request.headers["Authorization"] = f"Bearer {current.access_token}"
                     try:
-                        response = await stack.enter_async_context(
-                            self._plan_provider.client.stream(
-                                "POST",
-                                INTERACTIONS_URL,
-                                json=body,
-                                headers=headers,
-                                auth=self._plan_provider.auth,
-                                follow_redirects=False,
-                            )
+                        response = await self._plan_provider.client.send(
+                            request, stream=True, auth=self._plan_provider.auth, follow_redirects=False
                         )
+                        stack.push_async_callback(response.aclose)
                     except httpx2.HTTPError:
                         raise ModelAPIError(self.model_name, "Google AI Plan could not be reached.") from None
                     if response.status_code == 401 and not renewed and source is not None and current is not None:
@@ -554,8 +595,16 @@ class GoogleAIPlanModel(Model[httpx2.AsyncClient]):
                 except (ProviderHttpError, httpx2.HTTPError):
                     raise GoogleAIPlanError(self.model_name, response.status_code, "unexpected_response") from None
                 error = classify_error(self.model_name, response.status_code, error_body.decode(errors="replace"))
-                delay = retry_after_seconds(response.headers.get("Retry-After", "1"), max_seconds=10)
+                retry_after = response.headers.get("Retry-After")
                 await stack.aclose()
-                if not error.retryable or status_attempt or delay is None:
+                if not error.retryable or status_attempt:
+                    raise error
+                if error.reason == "rate_limit":
+                    delay = retry_after_seconds(retry_after or "15", max_seconds=60)
+                    if delay is not None:
+                        delay = max(15, delay)
+                else:
+                    delay = retry_after_seconds(retry_after or "1", max_seconds=10)
+                if delay is None:
                     raise error
                 await anyio.sleep(delay)

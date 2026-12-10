@@ -20,7 +20,7 @@ Discovery returns ordered `DiscoveredModel` choices containing the unchanged ups
 
 The built-in `openai_chatgpt` definition discovers through the official Sign in with ChatGPT plan-usage `GET https://api.openai.com/v1/models` endpoint using the same Host access-token source as inference. It includes only entries with `visibility=list`, preserves server order and original slugs. Vendor failures are normalized without exposing upstream bodies. The existing standalone ChatGPT discovery helper remains available to other Hosts.
 
-The `google_ai_plan` definition uses `google.interactions` with a fixed endpoint and the Host's [Google AI Plan OAuth source](16a-model-authentication.md#google-ai-plan). An optional approved OAuth client pair authenticates the application; model calls always use the Host-supplied account grant. Endpoint overrides are prohibited. Curated suggestions are authoring hints, not account discovery, entitlements, or per-token prices.
+The `google_ai_plan` definition uses `google.interactions` with a fixed endpoint and the Host's [Google AI Plan OAuth source](16a-model-authentication.md#google-ai-plan). An optional approved OAuth client pair authenticates the application; model calls always use the Host-supplied account grant. `user_agent` and configured extra headers apply only to inference; endpoint and context-header forwarding overrides are prohibited. Curated suggestions are authoring hints, not account discovery, entitlements, or per-token prices.
 
 ## Authentication
 

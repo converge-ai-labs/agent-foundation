@@ -4463,10 +4463,20 @@
   "Client ID": "Client ID",
   "Client secret": "Client secret",
   "Save client": "Save client",
-  "Your Google AI Ultra sign-in expired. Sign in again.": "Your Google AI Ultra sign-in expired. Sign in again.",
   "The Google OAuth client changed. Sign in again.": "The Google OAuth client changed. Sign in again.",
   "The Model Provider requires a new sign-in. Approve all permissions.": "The Model Provider requires a new sign-in. Approve all permissions.",
   "Google did not grant full access. Sign in again and approve the Gemini permission.": "Google did not grant full access. Sign in again and approve the Gemini permission.",
-  "Requires an active Google AI Ultra subscription. Uses shared quota without falling back to a paid API key.": "Requires an active Google AI Ultra subscription. Uses shared quota without falling back to a paid API key.",
-  "Google’s Unpaid Services terms": "Google’s Unpaid Services terms"
+  "Google’s Unpaid Services terms": "Google’s Unpaid Services terms",
+  "Inference User-Agent": "Inference User-Agent",
+  "Optional application identity sent only to Google AI Plan inference.": "Optional application identity sent only to Google AI Plan inference.",
+  "Sign in again on this machine. Google AI Ultra requires reconnecting every 7 days.": "Sign in again on this machine. Google AI Ultra requires reconnecting every 7 days.",
+  "Google requires an approved app, a personal Gmail account that pays for Ultra, a verified age of 18 or older, and a supported region. Eligible apps and models share a separate monthly allowance.": "Google requires an approved app, a personal Gmail account that pays for Ultra, a verified age of 18 or older, and a supported region. Eligible apps and models share a separate monthly allowance.",
+  "Prompts, code context, tool calls, and responses may be logged and used to improve Google products and models. Avoid confidential or regulated code.": "Prompts, code context, tool calls, and responses may be logged and used to improve Google products and models. Avoid confidential or regulated code.",
+  "Inference settings": "Inference settings",
+  "Extra inference headers": "Extra inference headers",
+  "Enter a JSON object to replace saved headers. Leave blank to keep them, or enter {} to clear them.": "Enter a JSON object to replace saved headers. Leave blank to keep them, or enter {} to clear them.",
+  "Enter printable ASCII without leading or trailing spaces.": "Enter printable ASCII without leading or trailing spaces.",
+  "Enter a JSON object with header names and string values.": "Enter a JSON object with header names and string values.",
+  "Saved header names: {{names}}": "Saved header names: {{names}}",
+  "Use deployment defaults": "Use deployment defaults"
 }

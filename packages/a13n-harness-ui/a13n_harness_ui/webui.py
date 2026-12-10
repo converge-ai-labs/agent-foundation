@@ -191,7 +191,12 @@ from a13n_harness_ui.model_authoring import (
 )
 from a13n_harness_ui.model_catalog import ModelCatalogSnapshot
 from a13n_harness_ui.model_controls import ModelControlSelection
-from a13n_harness_ui.model_providers.google_ai_plan import GoogleAIPlanClient, GoogleAIPlanClientStatus
+from a13n_harness_ui.model_providers.google_ai_plan import (
+    GoogleAIPlanClient,
+    GoogleAIPlanClientStatus,
+    GoogleAIPlanInference,
+    GoogleAIPlanInferenceStatus,
+)
 from a13n_harness_ui.page_presence import (
     PRESENCE_REFRESH_SECONDS,
     PRESENCE_TIMEOUT_SECONDS,
@@ -2115,6 +2120,22 @@ def create_webui(
     @server.delete("/api/auth/google-ai-plan/client", response_model=GoogleAIPlanClientStatus)
     async def delete_google_ai_plan_client() -> GoogleAIPlanClientStatus:
         return await app().update_google_ai_plan_client(None)
+
+    @server.get("/api/auth/google-ai-plan/inference", response_model=GoogleAIPlanInferenceStatus)
+    async def google_ai_plan_inference() -> GoogleAIPlanInferenceStatus:
+        return await app().google_ai_plan_inference_status()
+
+    @server.put(
+        "/api/auth/google-ai-plan/inference",
+        response_model=GoogleAIPlanInferenceStatus,
+        openapi_extra=_body(GoogleAIPlanInference),
+    )
+    async def put_google_ai_plan_inference(request: Request) -> GoogleAIPlanInferenceStatus:
+        return await app().update_google_ai_plan_inference(await _document(request, GoogleAIPlanInference))
+
+    @server.delete("/api/auth/google-ai-plan/inference", response_model=GoogleAIPlanInferenceStatus)
+    async def delete_google_ai_plan_inference() -> GoogleAIPlanInferenceStatus:
+        return await app().update_google_ai_plan_inference(None)
 
     @server.get("/api/auth/keys", response_model=tuple[ApiKeyStatus, ...])
     async def api_keys() -> tuple[ApiKeyStatus, ...]:

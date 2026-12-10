@@ -75,7 +75,9 @@ class ModelOAuth:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class GoogleAIPlanModelOAuth:
-    build_provider: Callable[[GoogleAIPlanCredentialSource, httpx2.AsyncClient, dict[str, str]], Provider[Any]]
+    build_provider: Callable[
+        [GoogleAIPlanCredentialSource, httpx2.AsyncClient, ProviderConfiguration, dict[str, str] | None], Provider[Any]
+    ]
     scheme: Literal["google-ai-plan"] = "google-ai-plan"
 
 
@@ -256,7 +258,12 @@ class ModelProviderDefinition[C: ProviderConfiguration, K: BaseModel](ProviderDe
             if isinstance(self.oauth, GoogleAIPlanModelOAuth):
                 if not isinstance(credential_source, GoogleAIPlanCredentialSource):
                     raise ValueError("Google AI Plan requires a Google credential source")
-                native = self.oauth.build_provider(credential_source, http_client, connection.extra_headers)
+                native = self.oauth.build_provider(
+                    credential_source,
+                    http_client,
+                    connection.configuration,
+                    connection.extra_headers if extra_headers is not None else None,
+                )
             else:
                 if isinstance(credential_source, GoogleAIPlanCredentialSource):
                     raise ValueError("ChatGPT requires a ChatGPT credential source")

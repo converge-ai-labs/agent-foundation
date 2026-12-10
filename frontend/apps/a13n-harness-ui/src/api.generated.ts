@@ -2190,6 +2190,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/auth/google-ai-plan/inference": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Google Ai Plan Inference */
+        get: operations["google_ai_plan_inference_api_auth_google_ai_plan_inference_get"];
+        /** Put Google Ai Plan Inference */
+        put: operations["put_google_ai_plan_inference_api_auth_google_ai_plan_inference_put"];
+        post?: never;
+        /** Delete Google Ai Plan Inference */
+        delete: operations["delete_google_ai_plan_inference_api_auth_google_ai_plan_inference_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/keys": {
         parameters: {
             query?: never;
@@ -7229,6 +7248,18 @@ export interface components {
             source: "stored" | "deployment" | "unconfigured";
             /** Client Id */
             client_id?: string | null;
+        };
+        /** GoogleAIPlanInferenceStatus */
+        GoogleAIPlanInferenceStatus: {
+            /** Saved */
+            saved: boolean;
+            /** User Agent */
+            user_agent?: string | null;
+            /**
+             * Header Names
+             * @default []
+             */
+            header_names?: string[];
         };
         /**
          * GrantAccess
@@ -12968,6 +12999,18 @@ export interface components {
              */
             client_secret: string;
         };
+        /**
+         * GoogleAIPlanInference
+         * @description Inference-only settings; separate from the identity binding and OAuth transport.
+         */
+        GoogleAIPlanInference: {
+            /** User Agent */
+            user_agent?: string | null;
+            /** Extra Headers */
+            extra_headers?: {
+                [key: string]: string;
+            } | null;
+        };
         /** ApiKeyInput */
         ApiKeyInput: {
             credential_ref: components["schemas"]["ResourceId"];
@@ -17539,6 +17582,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GoogleAIPlanClientStatus"];
+                };
+            };
+        };
+    };
+    google_ai_plan_inference_api_auth_google_ai_plan_inference_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoogleAIPlanInferenceStatus"];
+                };
+            };
+        };
+    };
+    put_google_ai_plan_inference_api_auth_google_ai_plan_inference_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GoogleAIPlanInference"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoogleAIPlanInferenceStatus"];
+                };
+            };
+        };
+    };
+    delete_google_ai_plan_inference_api_auth_google_ai_plan_inference_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoogleAIPlanInferenceStatus"];
                 };
             };
         };

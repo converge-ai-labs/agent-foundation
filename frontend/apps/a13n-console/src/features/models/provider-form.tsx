@@ -24,6 +24,7 @@ import {
   ordinaryConfigurationSchema,
 } from "./provider-connection";
 import { ProviderAuthorization } from "./provider-authorization";
+import { ProviderHeaders } from "./provider-headers";
 import { useProviderDraft } from "./provider-draft";
 
 /** Identity, connection and optional advanced settings share one staged draft. */
@@ -115,7 +116,14 @@ export function ProviderForm({
             onOpenChange={draft.setAdvancedOpen}
           >
             {configuration}
-            {!google && credential}
+            {google ? (
+              <ProviderHeaders
+                rows={draft.headers}
+                onChange={draft.setHeaders}
+              />
+            ) : (
+              credential
+            )}
           </DisclosureSection>
         </FormSection>
       )}

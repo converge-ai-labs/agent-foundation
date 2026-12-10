@@ -125,8 +125,11 @@ export function ProviderAuthorization({
   const message = status.data?.message;
   const guidance =
     google && reauthenticate
-      ? message === "Your Google AI Ultra sign-in expired. Sign in again."
-        ? t("Your Google AI Ultra sign-in expired. Sign in again.")
+      ? message ===
+        "Sign in again on this machine. Google AI Ultra requires reconnecting every 7 days."
+        ? t(
+            "Sign in again on this machine. Google AI Ultra requires reconnecting every 7 days.",
+          )
         : message ===
             "Google did not grant full access. Sign in again and approve the Gemini permission."
           ? t(
@@ -174,7 +177,7 @@ export function ProviderAuthorization({
       {google && !connected && !attempt && !reauthenticate && (
         <p className="text-xs leading-relaxed text-muted-foreground">
           {t(
-            "An active Google AI Ultra subscription is required. Requests use its shared quota and never fall back to a paid Gemini API key.",
+            "Google requires an approved app, a personal Gmail account that pays for Ultra, a verified age of 18 or older, and a supported region. Eligible apps and models share a separate monthly allowance.",
           )}{" "}
           <a
             className="underline"
@@ -183,7 +186,10 @@ export function ProviderAuthorization({
             rel="noreferrer"
           >
             {t("Google’s Unpaid Services terms")}
-          </a>
+          </a>{" "}
+          {t(
+            "Prompts, code context, tool calls, and responses may be logged and used to improve Google products and models. Avoid confidential or regulated code.",
+          )}
         </p>
       )}
       {attempt && (

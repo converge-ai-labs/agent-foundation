@@ -392,3 +392,69 @@ it("adds, replaces and clears a Google OAuth client without reading back its sec
   fireEvent.click(screen.getByRole("button", { name: "Clear saved client" }));
   expect(await screen.findByText("Using the deployment client")).toBeTruthy();
 });
+
+it("saves Google request identity and extra headers separately from OAuth credentials", async () => {
+  const writes: unknown[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/auth/google-ai-plan/client")
+        return json({ source: "unconfigured" });
+      if (path === "/api/auth/google-ai-plan/inference") {
+        if (request.method === "PUT") {
+          const body = await request.json();
+          writes.push(body);
+          return json({
+            saved: true,
+            user_agent: body.user_agent,
+            header_names: ["x-request-tag"],
+          });
+        }
+        return json({ saved: false, header_names: [] });
+      }
+      if (path === "/api/auth/logins") return json(null);
+      if (path.startsWith("/api/subscriptions/accounts/"))
+        return json({ usable: false, required_action: "login" });
+      throw new Error(`Unexpected request: ${path}`);
+    }),
+  );
+  mount({
+    provider: "google-ai-plan",
+    label: "Google AI Plan",
+    managed_accounts: true,
+    login_methods: ["manual_callback"],
+  });
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Inference settings" }),
+  );
+  const ua = (await screen.findByLabelText(
+    "Inference User-Agent",
+  )) as HTMLInputElement;
+  const extra = screen.getByLabelText(
+    "Extra inference headers",
+  ) as HTMLTextAreaElement;
+  fireEvent.change(ua, { target: { value: "my-org-agent/1.0" } });
+  fireEvent.change(extra, { target: { value: "[]" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+  expect(
+    await screen.findByText(
+      "Enter a JSON object with header names and string values.",
+    ),
+  ).toBeTruthy();
+  expect(writes).toEqual([]);
+  fireEvent.change(extra, {
+    target: { value: '{"X-Request-Tag":"fixture-only"}' },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+  expect(
+    await screen.findByText("Saved header names: x-request-tag"),
+  ).toBeTruthy();
+  expect(writes).toEqual([
+    {
+      user_agent: "my-org-agent/1.0",
+      extra_headers: { "X-Request-Tag": "fixture-only" },
+    },
+  ]);
+  expect(extra.value).toBe("");
+});

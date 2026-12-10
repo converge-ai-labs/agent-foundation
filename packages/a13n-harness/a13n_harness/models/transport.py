@@ -14,7 +14,7 @@ from pydantic_ai.retries import AsyncHTTPX2TenacityTransport, RetryConfig, wait_
 from tenacity import retry_if_exception, stop_after_attempt, wait_exponential
 
 from a13n_harness.configuration import RunConfiguration
-from a13n_harness.http import outbound_tls_verify
+from a13n_harness.http import MODEL_OWNS_RETRY, outbound_tls_verify
 
 
 @lru_cache(maxsize=8)
@@ -143,7 +143,7 @@ class _ModelHttpClient(httpx2.AsyncClient):
         retry = self._model_retry
         if retry is None:
             return transport
-        return AsyncHTTPX2TenacityTransport(
+        return _ModelRetryTransport(
             config=RetryConfig(
                 retry=retry_if_exception(lambda error: _is_retryable_http_error(error, retry)),
                 wait=wait_retry_after(
@@ -159,6 +159,14 @@ class _ModelHttpClient(httpx2.AsyncClient):
             wrapped=_RetryErrorBodyTransport(transport, retry.status_codes),
             validate_response=lambda response: _validate_retry_response(response, retry),
         )
+
+
+class _ModelRetryTransport(AsyncHTTPX2TenacityTransport):
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        if request.extensions.get(MODEL_OWNS_RETRY):
+            assert isinstance(self.wrapped, _RetryErrorBodyTransport)
+            return await self.wrapped.wrapped.handle_async_request(request)
+        return await super().handle_async_request(request)
 
 
 class _RetryErrorBodyTransport(httpx2.AsyncBaseTransport):

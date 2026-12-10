@@ -602,6 +602,27 @@ async def test_google_ai_plan_workspace_login_refresh_and_model(service, monkeyp
         pending = service.runtime.keys.reveal(Envelope.model_validate(row.pending), location)
         assert json.loads(pending)["state"] == query["state"][0]
 
+    current_etag = (await service.client.get(path)).headers["etag"]
+    for config, headers in (
+        ({"user_agent": "unsafe\r\nvalue"}, {}),
+        ({"forward_context_headers": True}, {}),
+        ({}, {"Proxy-Custom": "secret-invalid"}),
+        ({}, {"X-Goog-User-Project": "secret-invalid"}),
+        ({}, {"X-Safe": " invalid "}),
+    ):
+        rejected = await service.client.patch(
+            path, json={"config": config, "extra_headers": headers}, headers={"if-match": current_etag}
+        )
+        assert rejected.status_code == 400 and "secret-invalid" not in rejected.text
+    inference = await service.client.patch(
+        path,
+        json={"config": {"user_agent": "my-org-agent/1.0"}, "extra_headers": {"X-Fixture-Tag": "fixture-private"}},
+        headers={"if-match": current_etag},
+    )
+    assert inference.status_code == 200, inference.text
+    assert inference.json()["header_names"] == ["x-fixture-tag"] and "fixture-private" not in inference.text
+    assert (await service.client.get(path + "/authorization")).json()["pending"]
+
     initial = GoogleAIPlanCredentials(
         account_id="fixture-verified-subject",
         client_id=registration.client_id,
@@ -721,7 +742,9 @@ async def test_google_ai_plan_workspace_login_refresh_and_model(service, monkeyp
         no_task_connection()
         assert request.url.path == "/v1beta/interactions:createPerUserQuota"
         assert request.headers["authorization"] == "Bearer fixture-renewed-access"
-        assert request.headers["user-agent"].startswith("agent-foundation/")
+        assert request.headers["user-agent"] == "my-org-agent/1.0"
+        assert request.headers["x-fixture-tag"] == "fixture-private"
+        assert not {"x-goog-user-project", "dpop", "x-goog-api-key", "x-fixture-context"} & set(request.headers)
         payload = json.loads(request.content)
         assert payload["store"] is False and payload["stream"] is True
         completion = {
@@ -738,6 +761,8 @@ async def test_google_ai_plan_workspace_login_refresh_and_model(service, monkeyp
             yield client
 
     monkeypatch.setattr(models_runtime, "open_http", http)
+    from a13n_harness import RequestContext
+
     async with models_runtime.open_model(
         resolved,
         registry=service.runtime.registry,
@@ -745,9 +770,14 @@ async def test_google_ai_plan_workspace_login_refresh_and_model(service, monkeyp
         policy=service.runtime.endpoint_policy,
         settings=settings,
         storage=service.runtime.storage,
+        request_context=RequestContext(headers={"x-fixture-context": "never-forwarded"}),
     ) as model:
         assert isinstance(model, GoogleAIPlanModel)
-        result = await model.request([ModelRequest(parts=[UserPromptPart("Hello")])], None, ModelRequestParameters())
+        result = await model.request(
+            [ModelRequest(parts=[UserPromptPart("Hello")])],
+            {"extra_headers": {"x-fixture-tag": "never-forwarded"}},
+            ModelRequestParameters(),
+        )
     assert result.usage.input_tokens == 7
     assert responses == [initial]
 
@@ -760,7 +790,7 @@ async def test_google_ai_plan_workspace_login_refresh_and_model(service, monkeyp
             rotated.model_copy(update={"refresh_token_expires_at": datetime.now(UTC) - timedelta(seconds=1)}),
         )
     expired = await service.client.get(path + "/authorization")
-    assert expired.json()["state"] == "reauthentication_required" and "expired" in expired.json()["message"]
+    assert expired.json()["state"] == "reauthentication_required" and "every 7 days" in expired.json()["message"]
 
     async def reject_scope(registration, client, current):
         no_task_connection()
@@ -787,7 +817,8 @@ async def test_google_ai_plan_workspace_login_refresh_and_model(service, monkeyp
     denied = await service.client.get(path + "/authorization")
     assert denied.json()["state"] == "reauthentication_required" and not denied.json()["pending"]
 
-    cleared = await service.client.patch(path, json={"credential": None}, headers={"if-match": saved.headers["etag"]})
+    current = await service.client.get(path)
+    cleared = await service.client.patch(path, json={"credential": None}, headers={"if-match": current.headers["etag"]})
     assert cleared.status_code == 200 and not cleared.json()["credential_configured"]
     assert (await service.client.get(path + "/authorization")).json()["state"] == "disconnected"
     deployment = await service.client.post(path + "/authorize", json={})

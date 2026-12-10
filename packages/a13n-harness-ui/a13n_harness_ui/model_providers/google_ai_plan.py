@@ -7,15 +7,17 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
-from a13n_harness.providers.model.google_ai_plan import MODEL_SUGGESTIONS
+from a13n_harness.providers.model.google_ai_plan import MODEL_SUGGESTIONS, GoogleAIPlanInference
 from a13n_harness.providers.model.oauth.google_ai_plan import (
     CALLBACK_PATH,
     LOGIN_TIMEOUT,
+    RECONNECT_MESSAGE,
     SCHEME,
     GoogleAIPlanClient,
     GoogleAIPlanConsentRequired,
     GoogleAIPlanCredentials,
     GoogleAIPlanFlow,
+    GoogleAIPlanReconnectRequired,
     refresh_google_ai_plan,
 )
 from a13n_harness.providers.model.oauth.models import ModelAuthenticationError
@@ -49,10 +51,17 @@ class GoogleAIPlanClientStatus(BaseModel):
     client_id: str | None = None
 
 
+class GoogleAIPlanInferenceStatus(BaseModel):
+    saved: bool
+    user_agent: str | None = None
+    header_names: tuple[str, ...] = ()
+
+
 class _RegistrationState(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     registration: GoogleAIPlanClient | None = None
+    inference: GoogleAIPlanInference | None = None
     consent_binding: str | None = None
     revision: str | None = None
 
@@ -112,9 +121,40 @@ class GoogleAIPlanPlugin(ModelProviderPlugin):
         async with store_lock(self._path):
             state, digest = await self._snapshot()
             if state.registration != registration:
-                state = _RegistrationState(registration=registration, revision=uuid4().hex)
+                state.registration = registration
+                state.revision = uuid4().hex
+                state.consent_binding = None
                 await write_json_if_unchanged(self._path, state.private_document(), digest, provider=SCHEME)
         return await self.client_status()
+
+    async def load_inference(self) -> GoogleAIPlanInference:
+        state, _ = await self._snapshot()
+        saved = state.inference or GoogleAIPlanInference()
+        return GoogleAIPlanInference.resolve(saved.user_agent, saved.extra_headers)
+
+    async def inference_status(self) -> GoogleAIPlanInferenceStatus:
+        state, _ = await self._snapshot()
+        if (inference := state.inference) is None:
+            return GoogleAIPlanInferenceStatus(saved=False)
+        return GoogleAIPlanInferenceStatus(
+            saved=True, user_agent=inference.user_agent, header_names=tuple(sorted(inference.extra_headers or {}))
+        )
+
+    async def update_inference(self, changes: GoogleAIPlanInference | None) -> GoogleAIPlanInferenceStatus:
+        assert self._path is not None
+        async with store_lock(self._path):
+            state, digest = await self._snapshot()
+            before = state.inference
+            if changes is None:
+                state.inference = None
+            else:
+                values = before.model_dump() if before is not None else {}
+                state.inference = GoogleAIPlanInference.model_validate(
+                    {**values, **changes.model_dump(exclude_unset=True)}
+                )
+            if state.inference != before:
+                await write_json_if_unchanged(self._path, state.private_document(), digest, provider=SCHEME)
+        return await self.inference_status()
 
     async def _set_consent(self, client: GoogleAIPlanClient, revision: str | None, required: bool) -> None:
         if self._path is None:
@@ -187,7 +227,7 @@ class GoogleAIPlanPlugin(ModelProviderPlugin):
     async def check_account(self, current: AuthorizedAccount) -> None:
         credentials = _HostCredentials.model_validate(current.credentials)
         if credentials.grant_expired:
-            raise OAuthReauthenticationRequired("Your Google AI Ultra sign-in expired. Sign in again.")
+            raise OAuthReauthenticationRequired(RECONNECT_MESSAGE)
         state, _ = await self._snapshot()
         try:
             matched = credentials.registration_revision == state.revision and credentials.matches_registration(
@@ -226,12 +266,17 @@ class GoogleAIPlanPlugin(ModelProviderPlugin):
         except GoogleAIPlanConsentRequired as error:
             await self._set_consent(client, state.revision, True)
             raise OAuthReauthenticationRequired(str(error)) from None
+        except GoogleAIPlanReconnectRequired as error:
+            raise OAuthReauthenticationRequired(str(error)) from None
         return _account(updated, state.revision)
 
     def build_model(self, ctx: BuildModelContext) -> Model:
         from a13n_harness.models.google_ai_plan import GoogleAIPlanModel, GoogleAIPlanProvider
 
-        return GoogleAIPlanModel(ctx.model_id, provider=GoogleAIPlanProvider(ctx.http_client, auth=ctx.bearer_auth()))
+        return GoogleAIPlanModel(
+            ctx.model_id,
+            provider=GoogleAIPlanProvider(ctx.http_client, auth=ctx.bearer_auth(), load_inference=self.load_inference),
+        )
 
 
 def _account(credentials: GoogleAIPlanCredentials, revision: str | None) -> AuthorizedAccount:
