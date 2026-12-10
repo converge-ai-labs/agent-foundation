@@ -118,11 +118,39 @@ export function ProviderAuthorization({
   });
   const writable = can("write") && !configurationDirty,
     busy = start.isPending || complete.isPending || disconnect.isPending,
-    connected = status.data?.state === "connected";
+    connected = status.data?.state === "connected",
+    reauthenticate = status.data?.state === "reauthentication_required",
+    chatgpt = provider.type === "openai_chatgpt",
+    google = provider.type === "google_ai_plan";
+  const message = status.data?.message;
+  const guidance =
+    google && reauthenticate
+      ? message ===
+        "Sign in again on this machine. Google AI Ultra requires reconnecting every 7 days."
+        ? t(
+            "Sign in again on this machine. Google AI Ultra requires reconnecting every 7 days.",
+          )
+        : message ===
+            "Google did not grant full access. Sign in again and approve the Gemini permission."
+          ? t(
+              "Google did not grant full access. Sign in again and approve the Gemini permission.",
+            )
+          : t("Sign in again to restore Google AI Plan access.")
+      : message;
   return (
     <FormSection
-      title={t("ChatGPT authorization")}
-      description={t("Shared by this workspace, not a personal connection.")}
+      title={
+        chatgpt
+          ? t("ChatGPT authorization")
+          : google
+            ? t("Google AI Plan authorization")
+            : t("Authorization")
+      }
+      description={t(
+        google
+          ? "Shared by this workspace."
+          : "Shared by this workspace, not a personal connection.",
+      )}
     >
       {configurationDirty && (
         <p className="text-xs leading-relaxed text-muted-foreground">
@@ -137,11 +165,32 @@ export function ProviderAuthorization({
           : status.isPending
             ? t("Checking authorization…")
             : (status.data?.email ??
-              t(connected ? "Connected" : "Not connected"))}
+              t(
+                connected
+                  ? "Connected"
+                  : reauthenticate
+                    ? "Sign-in required"
+                    : "Not connected",
+              ))}
       </p>
-      {status.data?.message && (
+      {guidance && (
         <p className="text-xs leading-relaxed text-muted-foreground">
-          {status.data.message}
+          {guidance}
+        </p>
+      )}
+      {google && !connected && !attempt && !reauthenticate && (
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          {t(
+            "Requires personal AI Ultra. Eligible apps and models share a monthly quota.",
+          )}{" "}
+          <a
+            className="underline"
+            href="https://aistudio.google.com/docs/terms#unpaid-services"
+            target="_blank"
+            rel="noreferrer"
+          >
+            {t("Google’s Unpaid Services terms")}
+          </a>
         </p>
       )}
       {attempt && (
@@ -161,7 +210,11 @@ export function ProviderAuthorization({
               autoComplete="off"
               spellCheck={false}
               maxLength={16384}
-              placeholder="http://127.0.0.1:1456/auth/callback?code=…&state=…"
+              placeholder={
+                chatgpt
+                  ? "http://127.0.0.1:1456/auth/callback?code=…&state=…"
+                  : undefined
+              }
               value={callback}
               disabled={busy || !writable}
               onChange={(event) => setCallback(event.target.value)}
@@ -199,10 +252,14 @@ export function ProviderAuthorization({
           {t(
             connected || attempt
               ? "Restart authorization"
-              : "Continue with ChatGPT",
+              : reauthenticate && google
+                ? "Sign in again"
+                : chatgpt
+                  ? "Continue with ChatGPT"
+                  : "Authorize",
           )}
         </Button>
-        {status.data?.client_id && (
+        {chatgpt && status.data?.client_id && (
           <Button
             type="button"
             variant="ghost"
@@ -229,7 +286,7 @@ export function ProviderAuthorization({
           </Button>
         )}
       </div>
-      {tokensCleared && (
+      {chatgpt && tokensCleared && (
         <p role="status" className="text-sm">
           {t(
             "Local tokens were cleared. Manage remote access in ChatGPT settings.",

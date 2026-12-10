@@ -95,7 +95,12 @@ async def choose_account(
             store = accounts.store(account)
             if isinstance(store, PluginAccountStore) and account.login_generation is None:
                 continue
-            projection = await store.inspect()
+            if isinstance(store, PluginAccountStore):
+                projection, _ = await usage.inspect(account)
+                if not projection.usable:
+                    continue
+            else:
+                projection = await store.inspect()
             if projection.availability != Availability.AVAILABLE:
                 continue
             tier = await usage.tier(account, model_name, allow_credits=group.allow_credits)

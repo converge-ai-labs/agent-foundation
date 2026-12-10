@@ -122,6 +122,14 @@ def test_provider_seed_uses_the_discovered_credential_and_model_contract() -> No
         "/api/v1/provider-types/model": [
             dict(model_type, type="openrouter", display_name="OpenRouter", catalog_providers=["openrouter"]),
             dict(model_type, type="minimax", display_name="MiniMax"),
+            dict(
+                model_type,
+                type="google_ai_plan",
+                display_name="Google AI Plan",
+                authentication={"mode": "optional"},
+                oauth_scheme="google-ai-plan",
+                default_model_api="google.interactions",
+            ),
         ],
         "/api/v1/provider-types/environment": [
             dict(environment_type, type="local", display_name="Local"),
@@ -141,9 +149,18 @@ def test_provider_seed_uses_the_discovered_credential_and_model_contract() -> No
     assert accounts["model"]["openrouter"]["credential"]["api_key"] == "fictional-not-a-real-key"
     assert accounts["model"]["openrouter"]["extra_headers"] == {"x-title": "Northstar Studio"}
     assert accounts["model"]["minimax"]["enabled"] is False
+    assert accounts["model"]["google_ai_plan"]["credential"] == {
+        "client_id": "fictional-google-ai-plan-client",
+        "client_secret": "fictional-not-a-real-key",
+    }
     assert api.patch.call_args.args[0] == "/api/v1/model-providers/minimax"
     models = [call.args[1] for call in api.post.call_args_list if call.args[0] == "/api/v1/models"]
-    assert [model["key"] for model in models] == ["fictional-openrouter", "fictional-minimax"]
+    assert [model["key"] for model in models] == [
+        "fictional-openrouter",
+        "fictional-minimax",
+        "fictional-google-ai-plan",
+    ]
+    assert models[2]["config"]["model_api"] == "google.interactions"
     assert all(model["enabled"] is False for model in models)
     assert models[0]["catalog_ref"] == {"provider": "openrouter", "model": "anthropic/claude-opus-5"}
     assert models[1]["catalog_ref"] is None

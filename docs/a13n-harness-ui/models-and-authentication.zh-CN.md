@@ -127,6 +127,16 @@ auto_prompt_cache:
 
 运行 `a13n-harness-ui login copilot`，打开终端打印的 GitHub 验证链接并输入设备码，无需自行注册 OAuth App。模型配置使用 `route: github-copilot:<model-id>` 与 `authentication: {kind: copilot_subscription}`。
 
+### Google AI Plan 订阅
+
+Google 的 [Ultra 试点](https://aistudio.google.com/docs/google-ai-plan-in-other-apps)仅面向列名应用，截至 2027 年 1 月 9 日（参见[公告](https://blog.google/innovation-and-ai/technology/developers-tools/google-ai-ultra-eligible-coding-agents/)）。Agent Foundation 未列入名单。自有应用尚未获得 Google 批准时，请使用 Gemini API 密钥。详细规则和源码参考见[试点资格、额度和参考实现](../a13n-harness/model-authentication.md#google-ai-plan-subscription)。
+
+自有应用获批后，前往 **设置 → 账号和密钥 → 订阅账号**，打开 Google AI Plan 账号，选择**配置**，保存该应用获批的 OAuth 客户端。然后选择**连接账号**，使用符合资格的个人 Ultra 账号登录。远程 Host 可使用手动回调，粘贴浏览器中完整的回环 URL。**清除已保存的客户端**会恢复部署默认值（`A13N_GOOGLE_AI_PLAN_CLIENT_ID` 和 `A13N_GOOGLE_AI_PLAN_CLIENT_SECRET`）。每七天重新连接；收到 `invalid_grant` 或 `invalid_dpop_proof` 时也要重新登录。
+
+在 **配置 → 请求头**中可选填 `User-Agent`，也可逐条添加、修改或删除请求头。已有请求头的值留空即可保留。要恢复部署默认值，请选择**重置请求头**，再点**保存**。已保存的请求头值存放在 Host 私有存储中，表单不会显示。修改请求头不会影响登录授权。
+
+获准应用和模型共用一个独立于 Antigravity 的月额度池。适用 [Google 非付费服务条款](https://aistudio.google.com/docs/terms#unpaid-services)；Google 可能记录提示词、代码上下文、工具调用及响应，用于改进产品和模型。请勿发送机密或受法规约束的代码。系统不会自动改用付费 Gemini API 密钥。
+
 ### 账号存储位置
 
 凭据与订阅组（`subscription_groups/*.yaml`）均存放在 Harness UI 状态目录（默认 `~/.a13n-harness-ui/`）中并受仅属主可读权限保护。切勿将原始 API 密钥或 OAuth Token 写入 YAML。

@@ -306,6 +306,7 @@ The tables are generated from `Settings`. Contributors updating those definition
 | `providers.auto_prompt_cache.openai`      | `A13N_PROVIDERS__AUTO_PROMPT_CACHE` (JSON field `openai`)    | boolean or "30m", "12h" or "all", "off" or null               | default=null                                                  |
 | `providers.forward_model_context_headers` | `A13N_PROVIDERS__FORWARD_MODEL_CONTEXT_HEADERS`              | boolean                                                       | default=true                                                  |
 | `providers.forward_mcp_context_headers`   | `A13N_PROVIDERS__FORWARD_MCP_CONTEXT_HEADERS`                | boolean                                                       | default=true                                                  |
+| `providers.direct_tool_grants`            | `A13N_PROVIDERS__DIRECT_TOOL_GRANTS`                         | object                                                        | —                                                             |
 | `providers.http_origins`                  | `A13N_PROVIDERS__HTTP_ORIGINS`                               | array of string                                               | default=[]                                                    |
 | `providers.require_https`                 | `A13N_PROVIDERS__REQUIRE_HTTPS`                              | boolean                                                       | default=true                                                  |
 | `providers.return_urls`                   | `A13N_PROVIDERS__RETURN_URLS`                                | array of string                                               | default=[]                                                    |
@@ -319,6 +320,9 @@ The tables are generated from `Settings`. Contributors updating those definition
 | `providers.response_bytes`                | `A13N_PROVIDERS__RESPONSE_BYTES`                             | integer                                                       | minimum=65536; maximum=268435456; default=16777216            |
 | `providers.chatgpt_client_id`             | `A13N_PROVIDERS__CHATGPT_CLIENT_ID`                          | string or null                                                | minLength=1; maxLength=256; default=null                      |
 | `providers.chatgpt_redirect_uri`          | `A13N_PROVIDERS__CHATGPT_REDIRECT_URI`                       | string                                                        | maxLength=2048; default="http://127.0.0.1:1456/auth/callback" |
+| `providers.google_ai_plan_client_id`      | `A13N_PROVIDERS__GOOGLE_AI_PLAN_CLIENT_ID`                   | string or null                                                | minLength=1; maxLength=256; default=null                      |
+| `providers.google_ai_plan_client_secret`  | `A13N_PROVIDERS__GOOGLE_AI_PLAN_CLIENT_SECRET`               | string or null                                                | format="password"; default=null                               |
+| `providers.google_ai_plan_redirect_uri`   | `A13N_PROVIDERS__GOOGLE_AI_PLAN_REDIRECT_URI`                | string                                                        | default="http://127.0.0.1:1457/oauth2callback"                |
 
 ## `connector_events`
 

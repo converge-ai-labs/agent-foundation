@@ -140,10 +140,15 @@ async def test_shared_model_authoring_http_contract_is_inert_and_has_one_setup_s
     ):
         choices = await client.get("/api/models/choices")
         assert choices.status_code == 200
-        assert choices.json() == ModelChoices().model_dump(mode="json")
+        discovered = ModelChoices.model_validate(choices.json())
+        builtins = tuple(choice for choice in discovered.connections if choice.authentication != "plugin_subscription")
+        assert discovered.model_copy(update={"connections": builtins}) == ModelChoices()
+        google = next(choice for choice in discovered.connections if choice.id == "google-ai-plan")
+        assert google.authentication == "plugin_subscription"
+        assert google.account is not None and google.account.provider == "google-ai-plan"
         if connection == "codex":
-            codex = next(choice for choice in choices.json()["connections"] if choice["id"] == "codex")
-            assert codex["default_model"] == model_id
+            codex = next(choice for choice in builtins if choice.id == "codex")
+            assert codex.default_model == model_id
         catalog = await client.get("/api/models/catalog")
         assert catalog.status_code == 200 and catalog.json()["items"]
         request = {"connection": connection, "model_id": model_id}

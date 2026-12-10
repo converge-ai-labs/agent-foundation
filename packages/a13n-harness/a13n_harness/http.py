@@ -9,6 +9,7 @@ import httpx2
 
 # Connector and host transports never honour a delay longer than this.
 MAX_RETRY_AFTER_SECONDS = 3600.0
+MODEL_OWNS_RETRY = "a13n.model_owns_retry"
 OUTBOUND_TLS_VERIFY_ENV = "A13N_OUTBOUND_TLS_VERIFY"
 FORWARD_CONTEXT_HEADERS_ENV = "A13N_HARNESS_FORWARD_CONTEXT_HEADERS"
 
