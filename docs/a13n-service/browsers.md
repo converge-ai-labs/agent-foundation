@@ -54,5 +54,7 @@ Create a provider via `POST /api/v1/browser-providers` (`type: "docker"`, `brows
 }
 ```
 
+External CDP attaches one stable live browser instance. The endpoint URL and headers are secrets; supply the complete browser-level WebSocket URL, including its path and query, through the attachment API. A reusable URL does not prove that the same instance is still running: for example, [Cloudbrowser connection documentation](https://cloudbrowser.tv/docs/connections) describes reconnecting to the same URL after pause and resume, but a resumed browser can expose new CDP target IDs. If the external owner replaces the instance, register a new Browser identity and explicitly rebind it; do not restore tab selection by matching URLs or titles. Releasing an external attachment removes Service access without stopping the external browser.
+
 - **Lifecycle (`If-Match` required):** `POST /api/v1/browsers/{id}/prepare`, `/stop` (pauses self-hosted runtime while keeping profile), and `/release` (destroys managed browser/profile or forgets external CDP). Set `stop_after_seconds` / `delete_after_seconds` (self-hosted) or `idle_seconds` (cloud, default `1800`).
 - **Programmatic takeover:** `POST /api/v1/browsers/{id}/takeover` → `/viewer` → `/renew` → `/handback` (lease bounds configured under `[control] browser_control_*` in `service.toml`).
