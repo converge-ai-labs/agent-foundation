@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal, TypedDict, cast
@@ -535,7 +535,7 @@ class ThreadRepository:
             return None if row is None else _thread_value(row[0], _configuration_value(row[1]))
 
     async def save_git_branch_snapshot(
-        self, thread: Thread, links: list[WorktreeLink], snapshot: GitBranchSnapshot | None
+        self, thread: Thread, links: Sequence[WorktreeLink], snapshot: GitBranchSnapshot | None
     ) -> bool:
         if snapshot == thread.git_branch_snapshot:
             return False

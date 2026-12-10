@@ -40,7 +40,10 @@ def test_model_controls_forward_upgrade_preserves_saved_configuration_and_captur
         migrator.upgrade()
         migrator.verify_current()
         with engine.connect() as connection:
-            assert connection.execute(text("SELECT * FROM thread")).mappings().one() == before_thread
+            assert connection.execute(text("SELECT * FROM thread")).mappings().one() == {
+                **before_thread,
+                "git_branch_snapshot": None,
+            }
             assert connection.execute(text("SELECT * FROM thread_run")).mappings().one() == before_run
             assert connection.execute(text("SELECT * FROM thread_configuration")).mappings().one() == {
                 **before_config,
