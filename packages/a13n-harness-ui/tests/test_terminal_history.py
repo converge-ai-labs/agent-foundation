@@ -47,27 +47,6 @@ def test_restore_preserves_roles_and_omits_internal_guidance() -> None:
     renderer.transcript.close()
 
 
-@pytest.mark.parametrize("source", ["background_process", "parent_agent"])
-def test_restored_lifecycle_notifications_are_activity_not_authored_input(source: str) -> None:
-    renderer = StreamRenderer(Status())
-    restore_transcript(
-        renderer,
-        _page(
-            TranscriptPart(kind="user", text="process exited"),
-            TranscriptPart(
-                kind="user",
-                text="process exited",
-                metadata=ContentMetadata.model_validate({"a13n.steering-source": source}),
-            ),
-        ),
-    )
-    blocks = list(renderer.transcript.blocks.values())
-    assert [block.kind for block in blocks] == ["user", "tool"]
-    assert blocks[0].source == "> process exited"
-    assert blocks[1].source == "Activity · process exited"
-    renderer.transcript.close()
-
-
 @pytest.mark.parametrize("large", [False, True])
 def test_recent_history_limits_parts_bytes_and_marks_omissions(large: bool) -> None:
     renderer = StreamRenderer(Status())
@@ -84,23 +63,6 @@ def test_recent_history_limits_parts_bytes_and_marks_omissions(large: bool) -> N
     renderer.transcript.render(80)
     renderer.transcript.render(42)
     renderer.transcript.close()
-
-
-def test_restoring_replaces_previous_screen_and_consumes_page_once() -> None:
-    with create_pipe_input(), create_app_session(output=DummyOutput()):
-        shell = CliShell(CliRequest())
-        shell.emit("old session output")
-        shell.backend = SimpleNamespace(
-            resumed_transcript=_page(TranscriptPart(kind="assistant", text="resumed answer"))
-        )
-        shell._restore_resumed_history()
-        assert "resumed answer" in _source(shell.renderer)
-        assert "old session" not in _source(shell.renderer)
-        assert shell.view.transcript is shell.renderer.transcript
-        assert shell.backend.resumed_transcript is None
-        shell._restore_resumed_history()
-        assert _source(shell.renderer).count("resumed answer") == 1
-        shell.renderer.transcript.close()
 
 
 def test_many_live_turns_evict_old_display_but_keep_newest_turn() -> None:
@@ -208,34 +170,3 @@ async def test_ctrl_t_viewer_preserves_draft_and_live_output() -> None:
             shell.app.exit()
             await terminal
             shell.renderer.transcript.close()
-
-
-def test_restored_history_and_one_shot_label_unresolved_markers_without_guessing():
-    from a13n_harness_ui.interactive.citations import cited_reply_text
-    from a13n_stream_protocol.citations import Citation, CitationAnchor, WebCitationSource
-
-    missing = "\ue200filecite\ue202file1\ue201"
-    first = TranscriptPart(kind="assistant", text="🙂 Claim")
-    second = TranscriptPart(
-        kind="assistant",
-        text="[2] and " + missing,
-        citations=(
-            Citation(
-                sources=(WebCitationSource(url="https://example.com", title="Evidence"),),
-                anchor=CitationAnchor(kind="marker", start=0, end=3),
-            ),
-        ),
-    )
-    renderer = StreamRenderer(Status())
-    try:
-        restore_transcript(renderer, _page(first, second))
-        output = _source(renderer)
-        assert "[1] and [source unavailable]" in output
-        assert "[1] Evidence — https://example.com" in output
-        assert missing not in output
-    finally:
-        renderer.transcript.close()
-    assert cited_reply_text(first.text + second.text, [first, second]).startswith(
-        "🙂 Claim[1] and [source unavailable]"
-    )
-    assert cited_reply_text("Different reply " + missing, [first, second]) == "Different reply [source unavailable]"

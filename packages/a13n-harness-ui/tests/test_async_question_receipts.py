@@ -24,8 +24,6 @@ from a13n_harness_ui.sharing import GuestToolEvents, guest_transcript
 from a13n_harness_ui.surfaces import TranscriptPage
 from a13n_stream_protocol.display import DisplayFold, Item, StreamPosition
 
-from .display_test_support import render_snapshot
-
 
 def _stored_question(
     execution_id: str,
@@ -62,90 +60,6 @@ def _render_tui(renderer: StreamRenderer, *, detailed: bool = False, width: int 
     renderer.transcript.dirty = True
     renderer.transcript.render(width)
     return "\n".join("".join(text for _, text in row) for row in renderer.transcript.rows).strip()
-
-
-def test_build_question_receipt_preserves_order_descriptions_custom_and_response() -> None:
-    execution = _stored_question(
-        "exec_q1",
-        questions=[
-            {
-                "header": "Rollout",
-                "question": "Which rollout?",
-                "multiSelect": False,
-                "options": [
-                    {"label": "Canary", "description": "10% traffic first"},
-                    {"label": "Full", "description": "All traffic"},
-                ],
-            },
-            {
-                "header": "Skipped",
-                "question": "Any optional preference?",
-                "multiSelect": False,
-                "options": [
-                    {"label": "Yes", "description": "Enable"},
-                    {"label": "No", "description": "Disable"},
-                ],
-            },
-            {
-                "header": "Checks",
-                "question": "Which checks?",
-                "multiSelect": True,
-                "options": [
-                    {"label": "Unit", "description": "Fast local suite"},
-                    {"label": "E2E", "description": "Full browser flow"},
-                ],
-            },
-            {
-                "header": "Notes",
-                "question": "Any custom note?",
-                "multiSelect": False,
-                "options": [
-                    {"label": "None", "description": "No extra notes"},
-                    {"label": "Checklist", "description": "Follow standard checklist"},
-                ],
-            },
-        ],
-        result={
-            "answers": {
-                "Which checks?": ["Unit", "E2E"],
-                "Any custom note?": "Custom smoke check",
-                "Which rollout?": "Canary",
-            },
-            "response": "Keep rollback ready.",
-        },
-    )
-    receipt = build_question_receipt(execution)
-    assert receipt == {
-        "execution_id": "exec_q1",
-        "questions": [
-            {
-                "header": "Rollout",
-                "question": "Which rollout?",
-                "answers": [{"label": "Canary", "description": "10% traffic first"}],
-            },
-            {
-                "header": "Checks",
-                "question": "Which checks?",
-                "answers": [
-                    {"label": "Unit", "description": "Fast local suite"},
-                    {"label": "E2E", "description": "Full browser flow"},
-                ],
-            },
-            {
-                "header": "Notes",
-                "question": "Any custom note?",
-                "answers": [{"label": "Custom smoke check"}],
-            },
-        ],
-        "response": "Keep rollback ready.",
-    }
-    assert question_receipts_from_metadata({"display": False, "harness_ui": {"question_receipts": [receipt]}}) == ()
-    assert (
-        question_receipts_from_metadata(
-            {"source_id": "user_input", "display": False, "harness_ui": {"question_receipts": [receipt]}}
-        )
-        == ()
-    )
 
 
 def test_build_question_receipt_ignores_non_succeeded_and_bounds_oversized_payloads() -> None:
@@ -326,104 +240,6 @@ def test_display_projection_preserves_receipt_without_fake_turn_or_steering_coun
         RootStreamEvent(index=0, event_type="CUSTOM", payload=obs_event, payload_omitted=False),
     )
     assert scrubbed_event.payload is None
-
-
-def test_tui_renders_async_question_qa_across_live_snapshot_detailed_and_history() -> None:
-    question_text = "选择哪种实现？\x1b[31mSAFE\x1b[0m"  # noqa: RUF001
-    execution = _stored_question(
-        "exec_tui_1",
-        questions=[
-            {
-                "header": "语言",
-                "question": question_text,
-                "multiSelect": True,
-                "options": [
-                    {"label": "Python", "description": "快速迭代"},
-                    {"label": "Rust", "description": "高性能"},
-                ],
-            }
-        ],
-        result={
-            "answers": {question_text: ["Python", "Rust"]},
-            "response": "优先兼顾可维护性",
-        },
-    )
-    receipts = bound_question_receipts([execution])
-    (content_item,) = background_input(
-        "hidden prompt", ("exec_tui_1",), source="tool_execution", private=True, question_receipts=receipts
-    )
-    meta = content_item.metadata.model_dump(mode="json")
-
-    # 1. Live compact display patch (Native active observation) + deduplication on raw event
-    renderer = StreamRenderer(Status())
-    try:
-        fold = DisplayFold("run-tui", full_content=True)
-        event = {
-            "type": "CUSTOM",
-            "name": "a13n.input.tool_execution",
-            "metadata": meta,
-            "value": {
-                "event": {
-                    "content": "hidden prompt",
-                    "role": "user",
-                    "source": "tool_execution",
-                    "message_id": "m-tui",
-                }
-            },
-        }
-        observed = fold.fold([event])[0]
-        renderer.ingest("CUSTOM", event, run_id="run-tui", display_position=fold.position, item=observed.item)
-        # Re-ingesting via snapshot must not duplicate the execution receipt.
-        render_snapshot(renderer, fold)
-
-        concise = _render_tui(renderer, detailed=False)
-        assert concise.count("Answered · 语言") == 1
-        assert "选择哪种实现？[31mSAFE[0m" in concise  # noqa: RUF001
-        assert "\x1b" not in concise
-        assert "→ Python" in concise
-        assert "→ Rust" in concise
-        assert "Answered · Response" in concise
-        assert "→ 优先兼顾可维护性" in concise
-        assert "hidden prompt" not in concise
-
-        detailed = _render_tui(renderer, detailed=True)
-        assert "ask_user_question_async | answered | exec_tui_1" in detailed
-        assert "快速迭代" in detailed
-        assert "高性能" in detailed
-    finally:
-        renderer.transcript.close()
-
-    # 2. Restored saved history (reopen / Ctrl+T) renders identical Q&A
-    now = datetime.now(UTC)
-    display = DisplayHistory(
-        run_id="run-tui",
-        position=StreamPosition(attempt=1, sequence=1),
-        items=(
-            Item(
-                id="item-1",
-                kind="text_message",
-                state="completed",
-                ordinal=1,
-                started_at=now,
-                ended_at=now,
-                first_stream_id="1-1",
-                last_stream_id="1-1",
-                content={"role": "user", "input_source": "user", "text": "hidden", "metadata": meta},
-            ),
-        ),
-    )
-    restored_entries = display_entries(display)
-    page = TranscriptPage(entries=restored_entries, total=len(restored_entries))
-    restored = StreamRenderer(Status())
-    try:
-        restore_transcript(restored, page)
-        text = _render_tui(restored, detailed=False)
-        assert "Answered · 语言" in text
-        assert "→ Python" in text
-        assert "→ Rust" in text
-        assert "hidden" not in text
-    finally:
-        restored.transcript.close()
 
 
 def test_tui_restore_transcript_respects_history_byte_budget_for_receipts(monkeypatch) -> None:

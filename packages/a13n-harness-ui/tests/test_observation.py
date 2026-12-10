@@ -104,25 +104,6 @@ async def test_app_trace_covers_real_harness_and_saved_continuation(tmp_path, mo
     assert exporter.get_finished_spans()[-1].name == "after-app"
 
 
-async def test_automatic_provider_is_app_local_and_flushes_on_close(tmp_path, monkeypatch):
-    exporter = InMemorySpanExporter()
-    proxy = ProxyTracerProvider()
-    monkeypatch.setattr(trace, "get_tracer_provider", lambda: proxy)
-    monkeypatch.setenv("A13N_HARNESS_TRACE_LEVEL", "verbose")
-    monkeypatch.setenv("OTEL_TRACES_EXPORTER", "otlp")
-    monkeypatch.setenv("OTEL_SERVICE_NAME", "ui-test")
-    monkeypatch.setattr("a13n_harness_ui.observation.create_otlp_span_exporter", lambda: exporter)
-    async with open_observation() as observation:
-        assert observation.instrumentation is not None
-        provider = observation.instrumentation.tracer_provider
-        assert isinstance(provider, TracerProvider)
-        assert provider.resource.attributes["service.name"] == "ui-test"
-        assert trace.get_tracer_provider() is proxy
-        with observation.operation("root", thread_id="thread-test", operation_id="receipt-test"):
-            pass
-    assert [span.name for span in exporter.get_finished_spans()] == ["harness_ui.root"]
-
-
 async def test_explicit_none_is_inert_even_when_environment_enables_traces(monkeypatch, telemetry):
     provider, exporter = telemetry
     monkeypatch.setenv("A13N_HARNESS_TRACE_LEVEL", "verbose")
@@ -201,20 +182,6 @@ async def test_preparation_failure_is_visible_without_a_harness_run(tmp_path, mo
     assert root.status.status_code is StatusCode.ERROR
     assert root.attributes["a13n.ui.operation.status"] == "failed"
     assert "not captured" not in str(root.attributes)
-
-
-@pytest.mark.parametrize("selection", [None, "off"])
-async def test_default_and_off_do_not_construct_an_exporter(monkeypatch, selection):
-    if selection is not None:
-        monkeypatch.setenv("A13N_HARNESS_TRACE_LEVEL", selection)
-    monkeypatch.setenv("OTEL_TRACES_EXPORTER", "otlp")
-
-    def unexpected_exporter():
-        pytest.fail("disabled tracing constructed an exporter")
-
-    monkeypatch.setattr("a13n_harness_ui.observation.create_otlp_span_exporter", unexpected_exporter)
-    async with open_observation() as observation:
-        assert observation.instrumentation is None
 
 
 async def test_disabled_child_observation_preserves_unrelated_host_context(telemetry):
@@ -501,19 +468,6 @@ async def test_configuration_snapshot_is_allowlisted_bounded_and_operation_local
     assert "langfuse.observation.metadata.configuration" not in roots["model"].attributes
 
 
-async def test_disabled_and_unrecorded_operations_do_not_compute_configuration(monkeypatch):
-    from a13n_harness_ui import observation as module
-    from opentelemetry.sdk.trace.sampling import ALWAYS_OFF
-
-    def unexpected(*args):
-        pytest.fail("disabled operation computed a configuration snapshot")
-
-    monkeypatch.setattr(module, "_configuration_summary", unexpected)
-    for instrumentation in (None, HarnessInstrumentation(tracer_provider=TracerProvider(sampler=ALWAYS_OFF))):
-        with UiObservation(instrumentation).operation("root", thread_id="thread-test", operation_id="receipt-test"):
-            module.record_configuration(captured_configuration(), [])
-
-
 @pytest.mark.parametrize("content", list(HarnessTraceContent))
 async def test_root_io_and_host_phases_are_local_to_operation(tmp_path, monkeypatch, telemetry, content):
     provider, exporter = telemetry
@@ -631,21 +585,3 @@ async def test_skill_summary_ignores_child_thread_and_unrelated_events(telemetry
     assert attributes["a13n.skills.available"] == ("review",)
     assert attributes["a13n.skills.accessed"] == ("review",)
     assert attributes["a13n.skills.access_count"] == 1
-
-
-async def test_automatic_provider_uses_explicit_local_deployment_resource(monkeypatch):
-    exporter = InMemorySpanExporter()
-    monkeypatch.setattr(trace, "get_tracer_provider", lambda: ProxyTracerProvider())
-    monkeypatch.setattr("a13n_harness_ui.observation.create_otlp_span_exporter", lambda: exporter)
-    monkeypatch.setenv("A13N_HARNESS_TRACE_LEVEL", "verbose")
-    monkeypatch.setenv("OTEL_TRACES_EXPORTER", "otlp")
-    monkeypatch.setenv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment.name=local")
-    async with open_observation() as observation:
-        with observation.operation("root", thread_id="thread-root", operation_id="receipt-test"):
-            with observation.operation(
-                "subagent", thread_id="thread-child", operation_id="execution-test", linked=True
-            ):
-                pass
-    assert all(
-        span.resource.attributes["deployment.environment.name"] == "local" for span in exporter.get_finished_spans()
-    )

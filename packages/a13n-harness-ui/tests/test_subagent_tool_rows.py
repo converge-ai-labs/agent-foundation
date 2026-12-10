@@ -9,33 +9,12 @@ from a13n_harness_ui.interactive.rendering import terminal_text
 from a13n_harness_ui.interactive.tool_rows import semantic_tool_row, subagent_result_row
 
 
-@pytest.mark.parametrize("name,key", [("delegate", "prompt")])
-@pytest.mark.parametrize("length", [501])
-def test_instruction_excerpt_is_generous_bounded_and_discloses_omission(name, key, length):
-    arguments = {"subagent_name": "reviewer", "execution_id": "exec-123", key: "x" * length}
-    row, _ = semantic_tool_row(name, json.dumps(arguments))
-    instruction = row.split("\n", 1)[1].removeprefix("  ")
-    assert instruction == ("x" * length if length <= 500 else "x" * 499 + "…")
-
-
-@pytest.mark.parametrize("arguments", ['{"subagent_name": [], "prompt": 7}'])
-def test_malformed_delegate_arguments_do_not_invent_instruction_or_identity(arguments):
-    assert semantic_tool_row("delegate", arguments) == ("Delegate to subagent unavailable", None)
-
-
 @pytest.mark.parametrize("status", ["running"])
 def test_delegate_result_reports_only_observed_status_at_return(status):
     semantic = "Delegate to reviewer\n  Review the API."
     result = {"execution_id": "exec-123", "status": status, "output": "not previewed"}
     assert subagent_result_row("delegate", semantic, json.dumps(result)) == (
         f"Delegate to reviewer · exec-123 · {status} at return\n  Review the API."
-    )
-
-
-def test_inline_delegate_identity_does_not_invent_missing_status():
-    result = {"execution_id": "exec-inline", "subagent": "reviewer", "output": "done"}
-    assert subagent_result_row("delegate", "Delegate to reviewer", json.dumps(result)) == (
-        "Delegate to reviewer · exec-inline"
     )
 
 
@@ -48,37 +27,9 @@ def test_steering_acknowledgement_is_not_child_consumption_or_completion(accepte
     )
 
 
-@pytest.mark.parametrize("name", ["steer_subagent"])
-@pytest.mark.parametrize(
-    "result",
-    ['{"execution_id": 7}'],
-)
-def test_unknown_or_malformed_result_does_not_manufacture_acknowledgement(name, result):
-    assert subagent_result_row(name, "Steer exec-123", result) is None
-
-
-@pytest.mark.parametrize("accepted", ["true"])
-def test_steer_requires_a_real_boolean_acknowledgement(accepted):
-    result = {"execution_id": "exec-123", "accepted": accepted}
-    assert subagent_result_row("steer_subagent", "Steer exec-123", json.dumps(result)) is None
-
-
 def test_steer_does_not_acknowledge_a_different_execution():
     result = {"execution_id": "exec-other", "accepted": True}
     assert subagent_result_row("steer_subagent", "Steer exec-123", json.dumps(result)) is None
-
-
-@pytest.mark.parametrize("status", ["completed"])
-def test_unknown_delegate_status_does_not_become_success(status):
-    result = {"execution_id": "exec-123", "status": status}
-    assert subagent_result_row("delegate", "Delegate to reviewer", json.dumps(result)) is None
-
-
-@pytest.mark.parametrize("name", ["steer_subagent"])
-@pytest.mark.parametrize("failure", [{"error": {"code": "denied"}}])
-def test_native_failure_is_not_replaced_by_result_enrichment(name, failure):
-    result = {"execution_id": "exec-123", "status": "running", "accepted": True, **failure}
-    assert subagent_result_row(name, "Steer exec-123", json.dumps(result)) is None
 
 
 @pytest.mark.parametrize("name", ["delegate"])

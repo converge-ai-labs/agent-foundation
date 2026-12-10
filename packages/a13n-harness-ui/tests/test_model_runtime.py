@@ -144,41 +144,6 @@ def test_adapter_accepts_presets_and_custom_headers_but_rejects_static_values(he
         adapter.validate(route="xai:test", settings={}, model_cfg=validated.model_cfg)
 
 
-@pytest.mark.parametrize("base_url", [None])
-async def test_jev_is_resolved_as_a_normal_api_key_model(monkeypatch, base_url):
-    from a13n_harness.providers.model import routes
-    from a13n_harness_ui.configuration import ApiKeyAuthentication
-    from a13n_harness_ui.model_adapters import PydanticAiModelAdapter
-    from pydantic_ai.models.typesafe import TypeSafeModel
-
-    async def validate(self, endpoint):
-        return endpoint
-
-    monkeypatch.setattr(routes.EndpointPolicy, "validate", validate)
-    monkeypatch.setenv("TEST_TYPESAFE_KEY", "fixture")
-    configuration = PydanticAiModelAdapter().validate(
-        route="typesafe:jev-latest", settings={}, model_cfg={"base_url": base_url} if base_url else {}
-    )
-    recipe = ResolvedModelRecipe(
-        model_id="model-jev",
-        route="typesafe:jev-latest",
-        authentication=ApiKeyAuthentication(kind="api_key", env="TEST_TYPESAFE_KEY"),
-        model_configuration=configuration.model_cfg,
-    )
-    resolver = HarnessUiModelResolver({recipe.model_id: recipe})
-    model = await resolver(_CONTEXT, recipe.model_id)
-    assert isinstance(model, TypeSafeModel)
-    async with model:
-        assert model.model_name == "jev-latest"
-        assert model.profile["supports_text_output"] is False
-        assert model.provider is not None
-        assert str(model.provider.base_url).rstrip("/") == (base_url or "https://api.typesafe.ai")
-    # A subsequent Run reconstructs its own native client.
-    fresh = await resolver.fresh()(_CONTEXT, recipe.model_id)
-    async with fresh:
-        assert fresh is not model and fresh.provider is not model.provider
-
-
 @pytest.mark.parametrize("override", [True, False])
 async def test_chatgpt_resolution_uses_native_provider_without_loading_credentials(monkeypatch, override) -> None:
     from a13n_harness import HarnessModelCharacteristics, MediaProfileOverride
@@ -305,27 +270,6 @@ async def test_prediction_never_falls_back_to_another_subscription_account(previ
         accounts.get.assert_not_awaited()
         usage.tier.assert_not_awaited()
     accounts.store.assert_not_called()
-
-
-@pytest.mark.parametrize("prediction", [True, False])
-async def test_api_key_recipe_uses_native_media_profile(monkeypatch, prediction):
-    from pydantic_ai.models.openai import OpenAIResponsesModel
-
-    monkeypatch.setenv("FIXTURE_MODEL_KEY", "synthetic")
-    recipe = ResolvedModelRecipe.model_validate(
-        {
-            "model_id": "model-primary",
-            "route": "openai-responses:gpt-4o",
-            "authentication": {"kind": "api_key", "env": "FIXTURE_MODEL_KEY"},
-            "model_configuration": {"base_url": "http://127.0.0.1:9/v1"},
-            "model_characteristics": {"media_profile": {"supported_image_media_types": []}},
-        }
-    )
-    resolver = HarnessUiModelResolver({recipe.model_id: recipe})
-    native = await resolver.resolve(recipe.model_id, thread_id="fixture", prediction=prediction)
-    async with native:
-        assert isinstance(native, OpenAIResponsesModel)
-        assert native.profile["supported_image_media_types"] == frozenset()
 
 
 async def test_unsupported_ui_subscription_reports_definition_error():

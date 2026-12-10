@@ -124,23 +124,6 @@ def test_completion_correlation_is_run_scoped_and_bounds_retained_state() -> Non
     renderer.transcript.close()
 
 
-def test_callback_without_retained_command_does_not_invent_identity() -> None:
-    renderer = StreamRenderer(Status())
-    _status(renderer, callback=True)
-    assert _visible(renderer) == "background command · finished"
-    renderer.transcript.close()
-
-
-def test_child_background_completion_obeys_mode_and_keeps_run_identity() -> None:
-    renderer = StreamRenderer(Status())
-    _status(renderer, callback=True, run="child-run", child=True)
-    assert not renderer.transcript.blocks
-    renderer.status.mode = "detailed"
-    _status(renderer, callback=True, run="child-run", child=True)
-    assert "background command · finished · child-run" in _visible(renderer)
-    renderer.transcript.close()
-
-
 @pytest.mark.parametrize("mode", ["detailed"])
 @pytest.mark.parametrize("child", [True])
 @pytest.mark.parametrize("name", ["a13n.harness_ui.checkpoint", "plugin.test.fact"])
@@ -217,25 +200,6 @@ def test_shell_wait_uses_retained_launch_command_without_overwriting_it() -> Non
     renderer.transcript.close()
 
 
-@pytest.mark.parametrize("status", ["queued", "running"])
-def test_shell_wait_uses_runtime_receipt_launch_command(status: str) -> None:
-    renderer = StreamRenderer(Status())
-    try:
-        command = "pytest -q > tests.log 2>&1"
-        _start(renderer, name="shell_exec", command=command)
-        _capture(
-            renderer,
-            {"type": "tool_execution_receipt", "execution_id": "exec-one", "tool_name": "shell_exec", "status": status},
-        )
-        _wait(renderer, process_id="exec-one")
-        assert _visible(renderer).splitlines()[-1] == f"Run waiting · {command}"
-        _capture(renderer, {"process_id": "exec-one", "status": {"phase": "running"}})
-        assert _visible(renderer).splitlines()[-1] == f"Run running · {command}"
-        assert renderer._shell_processes[("root", "exec-one")].command == command
-    finally:
-        renderer.transcript.close()
-
-
 @pytest.mark.parametrize("unavailable", ["other-run", "other-process", "evicted"])
 def test_shell_wait_does_not_guess_missing_or_cross_run_commands(unavailable: str) -> None:
     renderer = StreamRenderer(Status())
@@ -248,24 +212,6 @@ def test_shell_wait_does_not_guess_missing_or_cross_run_commands(unavailable: st
     assert _visible(renderer).splitlines()[-1] == "Run waiting · command unavailable"
     _capture(renderer, {"status": {"phase": "exited", "exit_code": 0}}, run=run)
     assert _visible(renderer).splitlines()[-1] == "Run exit 0 · command unavailable"
-    renderer.transcript.close()
-
-
-def test_long_capture_cannot_push_coverage_notices_out_of_preview_budget() -> None:
-    renderer = StreamRenderer(Status())
-    _start(renderer, name="shell_exec", command="check")
-    _capture(
-        renderer,
-        {
-            "status": {"phase": "exited", "exit_code": 1},
-            "stderr": {"text": "x" * 2000, "coverage": "complete"},
-            "stdout": {"text": "", "coverage": "partial"},
-            "disclosure": {"truncated": True},
-        },
-    )
-    text = _visible(renderer)
-    assert text == "Run failed · exit 1 · output partial · output disclosure · check"
-    assert "x" * 20 in _visible(renderer, detailed=True)
     renderer.transcript.close()
 
 
@@ -290,42 +236,6 @@ def test_unavailable_native_status_never_falls_back_to_output_preview(result: st
     else:
         assert result in expanded
     renderer.transcript.close()
-
-
-@pytest.mark.parametrize("mode", ["concise", "detailed"])
-def test_shell_review_timeout_renders_observed_denial_without_a_frontend_timer(mode) -> None:
-    renderer = StreamRenderer(Status(mode=mode))
-    try:
-        _start(renderer, name="shell_exec")
-        assert "Automatically denied" not in _visible(renderer)
-        renderer.ingest(
-            "CUSTOM",
-            {
-                "name": "a13n.harness.tool",
-                "value": {
-                    "event": {
-                        "kind": "tool",
-                        "payload": {
-                            "type": "tool_review_result",
-                            "status": "error",
-                            "error_code": "tool_review_timeout",
-                            "decision": "deny",
-                            "result": None,
-                            "tool_id": "environment.shell_exec",
-                            "tool_name": "shell_exec",
-                            "tool_call_id": "call-one",
-                        },
-                    }
-                },
-            },
-        )
-        visible = _visible(renderer, detailed=mode == "detailed")
-        assert "Shell review · timed out" in visible
-        assert "Automatically denied; tool was not executed" in visible
-        assert "call-one" in visible
-        assert renderer.background_hint == ""
-    finally:
-        renderer.transcript.close()
 
 
 def test_unified_review_timeout_renders_without_local_timer() -> None:

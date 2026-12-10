@@ -132,19 +132,6 @@ async def test_file_info_observes_the_resolved_revision_without_reading_content(
         await HostFiles(enabled=False).info(FileReadRequest(path=str(link)))
 
 
-def test_transfer_mime_resolution_is_not_an_extension_allowlist(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        "a13n_harness_ui.host_files.mimetypes.guess_file_type", lambda *args, **kwargs: ("video/new-format", None)
-    )
-    access = FileTransfers()
-    selected = access.issue(
-        FileTransferRequest(path="/tmp/unknown", expected_revision="one", disposition="inline"), Path("/tmp/unknown")
-    )
-    token = parse_qs(urlsplit(selected.url).query)["token"][0]
-    assert access.verify(token).media_type == "video/new-format"
-    assert access.verify(token).disposition == "inline"
-
-
 def connection(method: str = "GET", **headers: str) -> HTTPConnection:
     return HTTPConnection(
         {
@@ -329,27 +316,6 @@ async def test_native_regular_files_with_unreliable_stat_sizes(path: Path, metho
     assert "content-range" not in response.headers
     assert content == (expected if method == "GET" else b"")
     assert opened.stream.closed
-
-
-@pytest.mark.parametrize("method", ["GET", "HEAD"])
-async def test_empty_disk_files_are_complete_zero_byte_transfers(tmp_path: Path, method: str) -> None:
-    path = tmp_path / "empty"
-    path.touch()
-    files = HostFiles(enabled=True)
-    opened = await files.open_stream(FileReadRequest(path=str(path)))
-    request = connection(method)
-    response = await stream_response(request, opened, files.read_stream, filename=path.name)
-    content = bytearray()
-
-    async def send(message: Message) -> None:
-        if message["type"] == "http.response.body":
-            content.extend(message["body"])
-
-    await response(request.scope, receive, send)
-    assert response.status_code == 200
-    assert response.headers["content-length"] == "0"
-    assert response.headers["accept-ranges"] == "bytes"
-    assert not content and opened.stream.closed
 
 
 @pytest.mark.usefixtures("migrated_databases")

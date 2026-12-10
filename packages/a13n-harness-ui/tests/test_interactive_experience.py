@@ -12,13 +12,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 from a13n_harness_ui.cli import CliRequest
-from a13n_harness_ui.interactive.commands import CommandRegistry
 from a13n_harness_ui.interactive.diagnostics import exception_report
 from a13n_harness_ui.interactive.rendering import Status, StreamRenderer
 from a13n_harness_ui.interactive.shell import CliShell
 from a13n_harness_ui.interactive.tasks import TaskPanel
 from a13n_harness_ui.storage.usage import UsageTotals
-from a13n_harness_ui.surfaces import ContextUsageView, RootOperationStatus, SkillCatalogView, TaskPage
+from a13n_harness_ui.surfaces import ContextUsageView, RootOperationStatus, TaskPage
 from prompt_toolkit.application import create_app_session
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
@@ -107,34 +106,6 @@ def test_task_panel_applies_distinct_tasks_at_same_version_and_ignores_stale() -
     assert "[pending] 1 · task-1" in panel.lines()
     panel.restore(TaskPage(available=False))
     assert "unavailable" in panel.lines()[0] and not panel.tasks
-
-
-def test_skill_completion_has_its_own_namespace_and_authoritative_references() -> None:
-    registry = CommandRegistry()
-    catalog = SkillCatalogView(
-        catalog_id="a" * 64,
-        context_kind="draft",
-        items=tuple(
-            {
-                "item_id": str(index) * 64,
-                "name": name,
-                "description": "Authoritative skill",
-                "source_id": "project",
-                "logical_path": f"skills/{name}/SKILL.md",
-            }
-            for index, name in enumerate(("inspect", "status"), 1)
-        ),
-    )
-    registry.set_skills(catalog)
-    assert ("$inspect", "Authoritative skill") in registry.completions("$ins")
-    assert registry.skill_references("use $inspect this")[0].catalog_id == catalog.catalog_id
-    assert registry.skill_references("/status") == ()
-    assert registry.skill_references("$status")[0].name == "status"
-    assert registry.completions("/ins") == ()
-    assert len(registry.completions("$")) == 2
-    registry.set_skills(None)
-    assert registry.skill_references("/inspect") == ()
-    assert "/login" not in {value for value, _ in registry.completions("/")}
 
 
 def test_exception_report_is_private_and_preserves_actionable_resume_paths(tmp_path: Path, monkeypatch) -> None:

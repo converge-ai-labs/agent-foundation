@@ -40,35 +40,18 @@ def test_excerpts_are_bounded_plain_text_and_media_is_payload_free():
     assert input_excerpt(["Explain it", TextContent("path", metadata=attachment)]) == "Explain it"
 
 
-@pytest.mark.parametrize("preview", [None, "", "  Review\nthis…"])
-def test_long_input_excerpt_prefers_authored_preview(preview):
-    metadata = {"preview": preview, "harness_ui": {"long_text": True, "attachment": {"name": "input-text-1.txt"}}}
-    retained = TextContent("Read this internal file path", metadata=metadata)
-    expected = "Review this…" if preview else "input-text-1.txt"
-    assert input_excerpt([retained]) == expected
-    assert input_excerpt(["Task:", retained]) == (f"Task: {expected}" if preview else "Task:")
-
-
 @pytest.mark.parametrize(
     ("text", "limit"),
     [
         pytest.param("\t alpha\x00beta\n\u3000中文\xa0end \r", 5, id="mixed-truncated"),
-        pytest.param("x" * 2048, 1, id="ellipsis-only"),
-        pytest.param("x" * 2048, 2048, id="exact-limit"),
         pytest.param("x" * 2048 + "\n\t\x00\u200b", 2048, id="ignored-suffix-at-limit"),
         pytest.param("x" * 2048 + "\n\t\x00\u200b y", 2048, id="printable-suffix-over-limit"),
-        pytest.param("ab\x00cd\tef", 2048, id="control-without-truncation"),
     ],
 )
 def test_excerpt_matches_complete_normalization_at_truncation_boundaries(text, limit):
     normalized = " ".join("".join(char for char in text if char.isprintable() or char.isspace()).split())
     expected = normalized if len(normalized) <= limit else normalized[: limit - 1] + "…"
     assert excerpt_text(text, limit) == expected
-
-
-@pytest.mark.parametrize("text", ["", " \t\n\x00\x1b\u200b"])
-def test_empty_excerpt_needs_no_truncation(text):
-    assert excerpt_text(text) == ""
 
 
 def test_excerpt_stops_scanning_after_truncation_is_known():

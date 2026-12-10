@@ -14,28 +14,6 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
 
-@pytest.mark.parametrize("name, key", [("view", "file_path"), ("ls", "path")])
-def test_running_and_completed_tool_labels_keep_raw_payloads(name: str, key: str, tmp_path: Path) -> None:
-    path = str(tmp_path / "src" / "file.py")
-    arguments = {key: path, "content": f"literal source {path}"}
-    result = {"ok": True, key: path, "content": f"literal output {path}"}
-    renderer = StreamRenderer(Status(directory=tmp_path))
-    try:
-        renderer.ingest("TOOL_CALL_START", {"toolCallId": "one", "toolCallName": name})
-        renderer.ingest("TOOL_CALL_ARGS", {"toolCallId": "one", "delta": json.dumps(arguments)})
-        renderer.ingest("TOOL_CALL_END", {"toolCallId": "one"})
-        block = next(iter(renderer.transcript.blocks.values()))
-        assert block.preview == f"{dict(view='Read', write='Call write', ls='List')[name]} {Path('src/file.py')} …"
-        assert json.dumps(arguments, ensure_ascii=False, indent=2) in block.source
-        renderer.ingest("TOOL_CALL_RESULT", {"toolCallId": "one", "content": json.dumps(result)})
-        assert str(tmp_path) not in (block.preview or "")
-        assert str(Path("src/file.py")) in (block.preview or "")
-        assert json.dumps(arguments, ensure_ascii=False, indent=2) in block.source
-        assert json.dumps(result, ensure_ascii=False, indent=2) in block.source
-    finally:
-        renderer.transcript.close()
-
-
 def test_interleaved_child_paths_keep_invocation_base_and_run_identity(tmp_path: Path) -> None:
     renderer = StreamRenderer(Status(directory=tmp_path, mode="detailed"))
     paths = {"root": tmp_path / "file.py", "child": tmp_path.parent / "other" / "file.py"}

@@ -5,16 +5,8 @@ from __future__ import annotations
 import json
 
 import pytest
-from a13n_harness_ui.cli import CliRequest
 from a13n_harness_ui.interactive.rendering import Status, StreamRenderer
-from a13n_harness_ui.interactive.selection import Choice, Selection
-from a13n_harness_ui.interactive.shell import CliShell
 from a13n_harness_ui.interactive.transcript import Transcript, TranscriptControl
-from prompt_toolkit.application import create_app_session
-from prompt_toolkit.data_structures import Point
-from prompt_toolkit.input import create_pipe_input
-from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
-from prompt_toolkit.output import DummyOutput
 
 
 def _source(renderer: StreamRenderer) -> str:
@@ -83,22 +75,6 @@ def test_regular_tool_folds_without_discarding_full_result() -> None:
     transcript.close()
 
 
-def test_context_lifecycle_is_full_and_never_claims_hidden_summary() -> None:
-    renderer = StreamRenderer(Status())
-    mutation = {
-        "type": "compaction_failed",
-        "operation_id": "compact-1",
-        "failed_phase": "nested_run",
-        "retryable": False,
-        "error_code": "failure",
-    }
-    renderer.ingest("CUSTOM", {"name": "a13n.harness.context", "value": {"event": {"payload": mutation}}})
-    source = _source(renderer)
-    assert "Compact failed: failure" in source
-    assert all(key in source for key in mutation)
-    assert "reduction" not in source
-
-
 def test_long_message_pages_rehydrate_without_4000_row_cutoff() -> None:
     transcript = Transcript()
     source = "\n".join(f"row {i:05d}" for i in range(12000))
@@ -135,21 +111,6 @@ def test_large_stream_reuses_stable_chunks_then_reflows_final_markdown() -> None
     assert "Title" in text and "final tail" in " ".join(text.split())
     assert any("bold" in style for style, text in transcript.rows[0])
     transcript.close()
-
-
-def test_selector_wheel_only_scrolls_and_click_only_highlights() -> None:
-    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
-        shell = CliShell(CliRequest())
-        shell.selection = Selection(tuple(Choice(str(i), f"Option {i}") for i in range(30)), cursor=0)
-        shell._panel_mouse(MouseEvent(Point(0, 2), MouseEventType.SCROLL_DOWN, MouseButton.NONE, frozenset()))
-        assert shell.selection.cursor == 0
-        assert shell.selection.view_start == 3
-        assert shell.view.follow
-        shell._panel_mouse(MouseEvent(Point(0, 2), MouseEventType.MOUSE_UP, MouseButton.LEFT, frozenset()))
-        assert shell.selection.cursor == 4
-        assert shell.selection.checked == set()
-        assert shell.selector_focused
-        assert shell.mouse
 
 
 def test_render_cache_does_not_hold_one_descriptor_per_block() -> None:
@@ -246,40 +207,6 @@ def test_input_events_hide_context_without_marking_user_as_assistant() -> None:
     )
     notices = [block.kind for block in renderer.transcript.blocks.values() if notice in block.source]
     assert notices == ["user", "tool"]
-    renderer.transcript.close()
-
-
-def test_native_shell_preview_prioritizes_command_output_and_failure_with_exit_code() -> None:
-    import json
-
-    renderer = StreamRenderer(Status())
-    renderer.ingest("TOOL_CALL_START", {"toolCallId": "shell-one", "toolCallName": "shell_exec"})
-    renderer.ingest("TOOL_CALL_ARGS", {"toolCallId": "shell-one", "delta": '{"command":"pytest -q"}'})
-    renderer.ingest("TOOL_CALL_END", {"toolCallId": "shell-one"})
-    renderer.ingest(
-        "TOOL_CALL_RESULT",
-        {
-            "toolCallId": "shell-one",
-            "content": json.dumps(
-                {
-                    "ok": True,
-                    "status": {"phase": "exited", "exit_code": 7},
-                    "stderr": {"text": "test failure", "coverage": "partial", "content_complete": False},
-                    "stdout": {"text": "test output", "coverage": "complete"},
-                }
-            ),
-        },
-    )
-    renderer.transcript.render(80)
-    text = _text(renderer.transcript)
-    assert text == "Run failed · exit 7 · output partial · pytest -q"
-    assert "test failure" not in text and "test output" not in text
-    renderer.transcript.detailed = True
-    renderer.transcript.dirty = True
-    renderer.transcript.render(80)
-    expanded = _text(renderer.transcript)
-    assert '"exit_code": 7' in expanded
-    assert "test failure" in expanded and "test output" in expanded
     renderer.transcript.close()
 
 

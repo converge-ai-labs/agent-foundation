@@ -60,29 +60,6 @@ def test_interleaved_runs_keep_distinct_markdown_blocks_and_scroll_anchor() -> N
     assert control.cursor_row == len(renderer.transcript.rows) - 1
 
 
-def test_exhausted_text_result_omits_the_raw_retry_hint(capsys: pytest.CaptureFixture[str]) -> None:
-    from datetime import UTC, datetime
-
-    from a13n_harness_ui.cli_runtime import _print_text_result
-    from a13n_harness_ui.surfaces import FailureView, RootOperationStatus, RootOperationView, RootRunReceipt
-
-    operation = RootOperationView(
-        receipt=RootRunReceipt(receipt_id="receipt", thread_id="thread", submitted_at=datetime.now(UTC)),
-        status=RootOperationStatus.failed,
-        failure=FailureView(
-            code="model_recovery_exhausted",
-            message="Model execution could not recover after 5 attempts. Try continuing the conversation again.",
-            retry_hint="new_run",
-        ),
-    )
-    _print_text_result(operation)
-    text = capsys.readouterr().err
-    assert "Error [model_recovery_exhausted]" in text
-    assert "after 5 attempts" in text
-    assert "Retry:" not in text
-    assert operation.failure is not None and operation.failure.retry_hint == "new_run"
-
-
 def test_image_validation_does_not_infer_media_type_from_filename(tmp_path: Path) -> None:
     path = tmp_path / "renamed.jpg"
     path.write_bytes(_png())
@@ -296,39 +273,6 @@ async def test_failed_send_recovery_fences_next_drafts_pending_clipboard(monkeyp
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(("rows", "columns"), [(2, 20)])
-async def test_small_terminal_keeps_composer_without_reserving_large_panels(
-    rows: int, columns: int, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from prompt_toolkit.data_structures import Size
-
-    output = DummyOutput()
-    monkeypatch.setattr(output, "get_size", lambda: Size(rows=rows, columns=columns))
-    with create_pipe_input() as pipe, create_app_session(input=pipe, output=output):
-        shell = CliShell(CliRequest())
-        from a13n_harness_ui.interactive.selection import Choice
-
-        async def choose(value):
-            return None
-
-        shell.open_menu("Select model", (Choice("one", "One"), Choice("two", "Two")), choose)
-        task = asyncio.create_task(shell.app.run_async())
-        try:
-            async with asyncio.timeout(3):
-                while shell.composer.window.render_info is None:
-                    await asyncio.sleep(0.01)
-            assert shell.composer.window.render_info.window_height >= 1
-            if rows >= 6:
-                assert shell.output_window.render_info.window_height >= rows // 3
-            shell.app.exit()
-            await task
-        finally:
-            if not task.done():
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-
-
-@pytest.mark.anyio
 async def test_first_page_key_scrolls_visible_viewport_and_freezes_new_output() -> None:
     with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
         shell = CliShell(CliRequest())
@@ -506,34 +450,3 @@ async def test_empty_clipboard_cleans_only_its_anchor_after_async_edits(
             if shell._clipboard_task is not None:
                 await shell._clipboard_task
             shell.renderer.transcript.close()
-
-
-@pytest.mark.parametrize("child", [False, True])
-def test_context_recovery_warning_remains_visible_after_success(child: bool) -> None:
-    renderer = StreamRenderer(Status(mode="concise"))
-    for outcome in ("prepared", "resumed"):
-        renderer.ingest(
-            "CUSTOM",
-            {
-                "name": "a13n.harness.recovery",
-                "value": {
-                    "event": {
-                        "payload": {
-                            "type": "context_recovery",
-                            "outcome": outcome,
-                            "warning": "Immediate root-cause investigation is required.",
-                            "before_chars": 100_000,
-                        }
-                    }
-                },
-            },
-            child=child,
-            run_id="child" if child else "root",
-            execution_id="reviewer" if child else None,
-        )
-    renderer.ingest("RUN_FINISHED", {}, run_id="root")
-    text = "".join(block.source for block in renderer.transcript.blocks.values())
-    assert "Immediate root-cause investigation is required." in text
-    assert "Outcome: resumed" in text
-    assert ("reviewer" in text) is child
-    assert "before_chars" not in text

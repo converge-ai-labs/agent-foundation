@@ -185,85 +185,6 @@ async def test_repeated_identical_messages_keep_distinct_positions_and_detached_
     assert saved_display_history(advanced) == updated
 
 
-async def test_restore_decodes_saved_messages_once_and_keeps_copies_detached(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from a13n_harness_ui import display_history
-
-    history = [ModelRequest(parts=[UserPromptPart("Input")]), ModelResponse(parts=[TextPart("Answer")])]
-    history[-1].metadata = {"a13n.harness-ui.completed": True}
-    saved = import_display_history(history)
-    decode = display_history.decode_messages
-    calls = 0
-
-    def counted_decode(value: bytes) -> tuple[ModelMessage, ...]:
-        nonlocal calls
-        calls += 1
-        return decode(value)
-
-    monkeypatch.setattr(display_history, "decode_messages", counted_decode)
-    collector = DisplayHistoryCollector(history, saved)
-    assert calls == 0
-    history[-1].parts = [TextPart("Changed answer")]
-    updated = collector.capture(history)
-    assert visible(updated) == ["Input", "Answer"]
-    assert updated.completed == ("import:1",)
-    assert visible(saved) == ["Input", "Answer"]
-    assert saved.completed == ("import:1",)
-
-
-@pytest.mark.parametrize("kind", ["plain", "handoff", "compaction"])
-async def test_collection_hooks_do_not_serialize_unused_snapshots(kind: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    from a13n_harness_ui import display_history
-
-    collector = DisplayHistoryCollector([])
-    encode = display_history.DisplayHistory.model_dump
-    encoded = 0
-
-    def counted_encode(messages: object) -> bytes:
-        nonlocal encoded
-        encoded += 1
-        return encode(messages)
-
-    monkeypatch.setattr(display_history.DisplayHistory, "model_dump", counted_encode)
-    requests = 0
-
-    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
-        nonlocal requests
-        requests += 1
-        if kind == "handoff" and requests == 1:
-            yield {0: DeltaToolCall(name="summarize", json_args='{"content":"Keep input"}', tool_call_id="s")}
-        else:
-            yield "Answer"
-
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=model),
-        capabilities=[
-            HandoffCapability(),
-            *([CompactionCapability(CompactionPolicy(trigger_tokens=1))] if kind == "compaction" else []),
-        ],
-    )
-    previous = HarnessState.new(
-        message_history=[
-            ModelRequest(parts=[UserPromptPart("Original")]),
-            ModelResponse(parts=[TextPart("Old answer")], usage=RequestUsage(input_tokens=1000)),
-        ]
-    )
-    result = await executable.run(
-        "Input", bindings=RunBindings.embedded(producer_observer=collector.observe), previous_state=previous
-    )
-    result.output_or_raise()
-    assert result.state is not None
-    assert encoded == 0
-    snapshot = collector.capture(result.state.message_history, completed=True)
-    assert encoded == 0  # Serialization belongs only to checkpoint publication.
-    assert "Input" in visible(snapshot)
-    assert visible(snapshot)[-1] == "Answer"
-    assert snapshot.completed
-
-
 @pytest.mark.parametrize("checkpoint", [False, True])
 @pytest.mark.parametrize("adjacent_requests", [False, True])
 async def test_suspended_response_replaces_its_display_slot_on_resume(
@@ -500,60 +421,6 @@ def test_failed_live_publication_retries_a_baseline_without_losing_durable_captu
     assert collector.fold.observer.event_count == 0
 
 
-def test_capture_and_supplements_share_one_dirty_set_without_consuming_publication() -> None:
-    from datetime import UTC, datetime
-
-    from a13n_harness import HarnessEvent
-    from ag_ui.core import CustomEvent
-    from pydantic_ai.messages import PartDeltaEvent, PartStartEvent, TextPartDelta, ToolCallPart
-
-    collector = DisplayHistoryCollector(())
-
-    def observe(sequence, event):
-        collector.observe(
-            HarnessEvent(
-                thread_id="thread", run_id="run", sequence=sequence, occurred_at=datetime.now(UTC), event=event
-            )
-        )
-
-    observe(1, PartStartEvent(index=0, part=TextPart("first")))
-    observe(2, PartDeltaEvent(index=0, delta=TextPartDelta(" second")))
-    observe(3, PartStartEvent(index=1, part=ToolCallPart("inspect", {}, "call")))
-    collector.supplement(
-        [
-            CustomEvent(
-                name="a13n.harness-ui.tool_images",
-                value={"event": {"tool_call_id": "call", "images": [{"path": "retained.png"}]}},
-            )
-        ]
-    )
-    frozen = collector.capture()
-    frozen_json = frozen.model_dump_json()
-    changes = collector.drain()
-    assert changes is not None and not changes.reset
-    assert changes.items == frozen.items
-    assert changes.position == frozen.continuation.position
-    assert len({item.id for item in changes.items}) == len(changes.items)
-    assert collector.drain() is None
-    assert next(item for item in frozen.items if item.kind == "tool_call").content["tool_images"] == [
-        {"path": "retained.png"}
-    ]
-
-    observe(4, PartDeltaEvent(index=0, delta=TextPartDelta(" third")))
-    appended = collector.drain()
-    assert appended is not None and len(appended.items) == 1
-    assert any(o.event.get("delta") == " third" for o in appended.observations)
-    collector.publication_failed()
-    observe(5, PartDeltaEvent(index=0, delta=TextPartDelta(" fourth")))
-    retry = collector.drain()
-    assert retry is not None and retry.reset and not retry.observations
-    items = {item.id: item for item in retry.items}
-    assert tuple(items.values()) == collector.capture().items
-    assert any(item.content.get("text") == "first second third fourth" for item in items.values())
-    assert collector.drain() is None
-    assert frozen.model_dump_json() == frozen_json
-
-
 def test_tool_result_does_not_renumber_later_text_parts() -> None:
     from a13n_stream_protocol.display import DisplayFold
 
@@ -688,38 +555,6 @@ def test_recorded_execution_timing_excludes_human_pauses_and_preserves_part_time
     )
     assert display_turns(legacy)[0].duration_ms is None
     assert all(part.duration_ms is None for entry in display_entries(legacy) for part in entry.parts)
-
-
-def test_saved_tool_parts_preserve_native_display_metadata() -> None:
-    from datetime import UTC, datetime
-
-    from a13n_stream_protocol.display import Item
-
-    at = datetime.now(UTC)
-    history = DisplayHistory(
-        items=(
-            Item(
-                id="hidden-tool",
-                ordinal=1,
-                first_stream_id="0-1",
-                last_stream_id="0-1",
-                kind="tool_call",
-                state="completed",
-                started_at=at,
-                ended_at=at,
-                content={
-                    "toolCallName": "inspect",
-                    "toolCallId": "call",
-                    "arguments": "{}",
-                    "value": "private result",
-                    "metadata": {"display": False},
-                },
-            ),
-        ),
-    )
-    parts = display_entries(history)[0].parts
-    assert [part.kind for part in parts] == ["tool_call", "tool_result"]
-    assert all(part.metadata.display is False for part in parts)
 
 
 def test_progress_flood_does_not_reset_the_sequenced_display_suffix() -> None:

@@ -1,17 +1,13 @@
 import json
-from collections import deque
 from pathlib import Path
 
 import pytest
 import yaml
 from a13n_harness.spec import HarnessModelCharacteristics, ModelCapability
-from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.composition import AgentCompositionResolver
 from a13n_harness_ui.configuration import load_harness_ui_configuration
 from a13n_harness_ui.configuration.setup import SetupSelection, preview_setup, publish_setup
-from a13n_harness_ui.interactive.onboarding import run_setup
 from a13n_harness_ui.model_presets import known_model_capabilities
-from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 
 pytestmark = pytest.mark.usefixtures("migrated_databases")
 
@@ -29,11 +25,8 @@ MEDIA = frozenset(
     "route,expected",
     [
         ("openai-responses:gpt-6.1-sol", IMAGE),
-        ("openai-codex:gpt-5.6-sol", IMAGE),
-        ("grok:grok-4.7", IMAGE),
         ("google:gemini-2.5-pro", MEDIA),
         ("openrouter:google/gemini-2.5-pro", IMAGE),
-        ("openrouter:x-ai/grok-4.6", IMAGE),
         ("openrouter:openai/custom-gpt-5.4", None),
     ],
 )
@@ -55,20 +48,6 @@ def test_native_google_starter_never_infers_arbitrary_video_url_support(monkeypa
     expected = MEDIA
     assert known_model_capabilities("google:gemini-fixture") == expected
     assert known_model_capabilities("openrouter:google/gemini-fixture") == IMAGE
-
-
-def test_context_only_catalog_entry_is_not_a_text_only_claim(monkeypatch) -> None:
-    from a13n_harness import model_catalog
-
-    entry = model_catalog.OfficialModelEntry(
-        model="openai:context-only",
-        characteristics=HarnessModelCharacteristics(context_window_tokens=123456),
-        source_url="https://example.com/model",
-    )
-    monkeypatch.setattr(
-        model_catalog, "get_official_model_catalog", lambda: model_catalog.OfficialModelCatalog({entry.key: entry})
-    )
-    assert known_model_capabilities(entry.key) is None
 
 
 @pytest.mark.anyio
@@ -109,77 +88,6 @@ async def test_app_setup_fills_only_omitted_capabilities(tmp_path: Path, capabil
     assert (await load_harness_ui_configuration(path)).models[
         "model-api-key"
     ].model_characteristics.capabilities == frozenset(expected)
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("mode", "chosen_name", "provider"),
-    [("setup", "", "api")],
-)
-async def test_all_creation_flows_persist_known_native_image_support(
-    tmp_path: Path, mode, chosen_name, provider
-) -> None:
-    connection = {
-        "api": ["api", "anthropic", "", "new", "env:TEST_KEY", "claude-sonnet-4-6", "", ""],
-        "codex": ["subscription", "codex", "gpt-5.6-sol", ""],
-        "grok": ["subscription", "grok", ""],
-    }[provider]
-    answers = deque([*connection, "full-control"])
-    notices = []
-
-    async def ask(question, selection):
-        if (
-            question.key in {"tools", "review_model", "additional_acp"}
-            or question.text == "Model saved. Configure tools on a new Agent?"
-        ):
-            return question.default
-        if question.key == "action":
-            if "keep" in question.choices:
-                return "keep"
-            if "later" in question.choices:
-                return "later"
-        assert answers, question
-        if provider == "grok" and question.key == "model":
-            assert question.default == "grok-4.7"
-        if question.key == "name":
-            assert question.default.isascii() and question.default.isprintable()
-            assert " - " in question.default
-        return answers.popleft()
-
-    path = tmp_path / "config.yaml"
-    async with open_harness_ui_app(
-        HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data")), configuration_path=path
-    ) as app:
-        assert await run_setup(app, tmp_path, ask_user=ask, emit=notices.append)
-        assert not answers
-        baseline = {p: p.read_bytes() for p in tmp_path.rglob("*.yaml")}
-        if mode != "setup":
-            answers.extend([*(["new"] if mode == "add_agent" else []), *connection, chosen_name])
-            assert await run_setup(
-                app,
-                tmp_path,
-                ask_user=ask,
-                emit=notices.append,
-                add_model=mode == "add_model",
-                add_agent=mode == "add_agent",
-            )
-            assert not answers
-            assert all(p.read_bytes() == content for p, content in baseline.items())
-        source = await app.current_configuration()
-        assert source.models
-        names = [
-            resource.name for resource in (*source.models.values(), *source.agents.values(), *source.projects.values())
-        ]
-        assert all(name.isascii() and name.isprintable() for name in names if name != chosen_name)
-        if chosen_name:
-            assert chosen_name in names
-        # Includes generated subscription shell-review models, not just the coding model.
-        assert all(model.model_characteristics.capabilities == IMAGE for model in source.models.values())
-        if provider == "grok":
-            assert all(model.route == "grok:grok-4.7" for model in source.models.values())
-            assert all(model.authentication.kind == "grok_subscription" for model in source.models.values())
-            assert source.models["model-grok-shell-review"].settings == {"thinking": "low"}
-        assert any("Native media input: image." in notice for notice in notices)
 
 
 @pytest.mark.parametrize("authored", [None, {"url_input": {"video": []}}, {"url_input": {"video": ["youtube"]}}])

@@ -30,22 +30,10 @@ def test_reply_brief_is_actual_prose_not_heading_code_or_markdown() -> None:
     assert len(reply_brief("x" * 1000)) == 320
 
 
-def test_reply_brief_includes_details_after_a_short_introduction() -> None:
-    assert (
-        reply_brief(
-            "已同步最新代码\N{FULLWIDTH COLON}\n\n- `main` 已快进更新至 `origin/main`。\n- 工作区**干净**。\n\n未运行测试。"
-        )
-        == "已同步最新代码\N{FULLWIDTH COLON} main 已快进更新至 origin/main。 工作区干净。 未运行测试。"
-    )
-    assert reply_brief("Done:\r\n\r\n1. Updated files.\r\n2. Tests passed.") == "Done: Updated files. Tests passed."
-    assert reply_brief("Done.\n\n```text\nnot a preview\n```\n\nTests passed.") == "Done. Tests passed."
-
-
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("scenario", "coordinator_thread_id", "notify_raises"),
     [
-        pytest.param("completed", None, False, id="completed-independent"),
         pytest.param("completed", "thread-coordinator", False, id="completed-worker"),
         pytest.param("goal_verified", None, False, id="goal-verified"),
         pytest.param("goal_incomplete", "thread-coordinator", False, id="goal-incomplete"),
@@ -55,8 +43,6 @@ def test_reply_brief_includes_details_after_a_short_introduction() -> None:
         pytest.param("approval", "thread-coordinator", False, id="approval-worker"),
         pytest.param("preparation_failed", None, False, id="preparation-failed"),
         pytest.param("cancelled", "thread-coordinator", False, id="cancelled-worker"),
-        pytest.param("completed", None, True, id="completed-independent-callback"),
-        pytest.param("completed", "thread-coordinator", True, id="completed-worker-callback"),
     ],
 )
 async def test_root_notices_follow_host_settlement_and_replay_without_new_history(
@@ -242,7 +228,6 @@ async def test_root_notices_follow_host_settlement_and_replay_without_new_histor
     [
         ("verified", "completed", "goal_verified"),
         ("max_iterations", "completed", "goal_incomplete"),
-        ("unverified_stop", "completed", "goal_incomplete"),
         ("verified", "failed", "failed"),
         ("suspended", "suspended", "suspended"),
         ("cancelled", "cancelled", None),

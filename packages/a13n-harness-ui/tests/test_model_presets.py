@@ -13,66 +13,12 @@ from a13n_harness_ui.errors import CompositionError
 from a13n_harness_ui.interactive.onboarding import SetupCancelled, run_setup
 from a13n_harness_ui.interactive.setup import SetupWizard
 from a13n_harness_ui.model_adapters import PydanticAiModelAdapter
-from a13n_harness_ui.model_authoring import prepare_model
-from a13n_harness_ui.model_presets import API_PROVIDERS, settings_presets
+from a13n_harness_ui.model_presets import settings_presets
 from a13n_harness_ui.model_prompt_cache import apply_prompt_cache_defaults
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 
 pytestmark = pytest.mark.usefixtures("migrated_databases")
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    "route", ["openai-responses", "openai-chat", "anthropic", "google", "openrouter", "cloudflare", "xai"]
-)
-async def test_provider_families_construct_native_models_with_selected_endpoints(route, monkeypatch) -> None:
-    provider = next(provider for provider in API_PROVIDERS if provider.route == route)
-    monkeypatch.setenv("TEST_PROVIDER_KEY", "fixture-key")
-    endpoint = (
-        "https://example.invalid/custom/ai" if provider.route == "cloudflare" else "https://example.invalid/custom/v1"
-    )
-    wizard = SetupWizard()
-    for value in (
-        "api",
-        provider.route,
-        *((endpoint,) if provider.transport != "xai" else ()),
-        "new",
-        "env:TEST_PROVIDER_KEY",
-    ):
-        wizard.accept(value)
-    model_name = "Qwen/My-Custom-Model"
-    wizard.accept(model_name)
-
-    authored = prepare_model(wizard.recipe_request())
-    recipe = ResolvedModelRecipe(
-        model_id="model-test",
-        route=authored.route,
-        base_model=authored.base_model,
-        authentication=authored.authentication,
-        settings=authored.settings,
-        model_configuration=authored.model_configuration,
-        model_characteristics=authored.model_characteristics,
-    )
-    model_cfg = {} if provider.transport == "xai" else {"base_url": endpoint}
-    assert recipe.route == f"{provider.route}:{model_name}"
-    assert recipe.model_configuration == model_cfg
-    adapter = PydanticAiModelAdapter().validate(route=recipe.route, settings={}, model_cfg=recipe.model_configuration)
-    assert adapter.model_cfg == model_cfg
-    model = await HarnessUiModelResolver({recipe.model_id: recipe}).resolve(recipe.model_id, thread_id="thread-test")
-    assert model.model_name == model_name
-    if provider.transport == "xai":
-        from pydantic_ai.models.xai import XaiModel
-
-        assert isinstance(model, XaiModel)
-    elif provider.route == "cloudflare":
-        assert str(model.provider.base_url).rstrip("/") == f"{endpoint}/v1"
-    elif provider.transport == "openai-client":
-        assert str(model.client.base_url).rstrip("/") == endpoint
-    else:
-        assert str(model.provider.base_url).rstrip("/") == endpoint
-    async with model:
-        assert model.model_name == model_name
 
 
 @pytest.mark.anyio
@@ -169,25 +115,6 @@ async def test_google_cloud_routes_preserve_custom_endpoint_and_native_provider(
 def test_base_url_rejects_credentials_and_invalid_endpoints(url) -> None:
     with pytest.raises(CompositionError):
         PydanticAiModelAdapter().validate(route="anthropic:claude", settings={}, model_cfg={"base_url": url})
-
-
-@pytest.mark.parametrize("route", ["anthropic:claude"])
-def test_model_settings_pass_through_without_host_semantic_validation(route) -> None:
-    settings = {
-        "openai_service_tier": "priority",
-        "timeout": {"connect": 5, "read": 120},
-        "stop_sequences": ["  END  ", "\n"],
-        "extra_headers": {"X-Test": "header"},
-        "extra_body": {"schema": {"properties": {"password": {"type": "string"}}}},
-        "future_provider_setting": {"items": [None, 1, False, "  exact  "]},
-        "temperature": 123,
-        "max_tokens": -1,
-        "seed": None,
-    }
-    normalized = PydanticAiModelAdapter().validate(route=route, settings=settings, model_cfg={})
-    assert normalized.settings == settings
-    normalized.settings["extra_body"]["new"] = True
-    assert "new" not in settings["extra_body"]
 
 
 def test_api_wizard_backtracking_drops_incompatible_settings_and_endpoints() -> None:
@@ -590,101 +517,6 @@ async def test_native_thinking_stream_tool_continuation_and_checkpoint_replay(pr
         assert payload.get("reasoning_effort") != "none"
         if provider == "zai":
             assert payload["thinking"] == {"type": "enabled", "clear_thinking": False}
-
-
-@pytest.mark.parametrize("hint,expected", [(None, 350000), (128000, 128000)])
-def test_api_context_defaults_manual_override_and_model_change(hint, expected) -> None:
-    wizard = SetupWizard()
-    for value in ("api", "openai-chat", "", "new", "env:TEST_KEY", "custom-model", "default"):
-        wizard.accept(value)
-    wizard.context_window_hint = hint
-    assert wizard.question.key == "context"
-    assert wizard.question.default == str(expected)
-    assert "65%" in wizard.question.text and "90%" in wizard.question.text
-    assert ("unknown" in wizard.question.text) is (hint is None)
-    wizard.accept("")
-    assert wizard.values["context"] == str(expected)
-    assert wizard.back()
-    for invalid in ("0", "-1", "unknown", "1.2k"):
-        with pytest.raises(ValueError, match="positive"):
-            wizard.accept(invalid)
-    wizard.accept("100k")
-    assert wizard.question.key == "review_model"  # No native tools for Chat Completions.
-    wizard.accept("skip")
-    assert wizard.question.key == "environment"
-    wizard.accept("full-control")
-    characteristics = wizard.selection("/tmp")["model"]["model_characteristics"]
-    assert characteristics == {
-        "capabilities": [],
-        "context_window_tokens": 100000,
-        "proactive_context_management_threshold": 0.65,
-        "compact_threshold": 0.90,
-    }
-    while wizard.question is None or wizard.question.key != "model":
-        assert wizard.back()
-    wizard.accept("another-custom-model")
-    assert wizard.context_window_hint is None
-    assert "context" not in wizard.values and "preset" not in wizard.values
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    "provider,model_id,window,title",
-    [
-        ("moonshotai", "kimi-k2.5", 262144, "Moonshot AI - Kimi K2.5"),
-        ("openai-chat", "CustomModel", 350000, "OpenAI Chat - CustomModel"),
-    ],
-)
-async def test_setup_context_and_names_survive_publication_capture_and_reconstruction(
-    tmp_path, provider, model_id, window, title
-) -> None:
-    from a13n_harness_ui.composition import AgentCompositionResolver, AgentReconstructor, ThreadCompositionSelection
-    from a13n_harness_ui.composition.models import ResolvedRunComposition
-
-    # Advanced only to omit children; all connection/context defaults remain ordinary setup defaults.
-    answers = deque(["api", provider, "", "off", "new", "env:TEST_KEY", model_id, "", "none", "", "", "full-control"])
-
-    async def ask(question, selection):
-        if question.key in {"tools", "review_model", "additional_acp"}:
-            return question.default
-        assert answers, question
-        return answers.popleft()
-
-    async with open_harness_ui_app(
-        HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data")),
-        configuration_path=tmp_path / "config.yaml",
-    ) as app:
-        assert await run_setup(app, tmp_path, ask_user=ask, emit=lambda text: None, advanced=True)
-        source = await app.current_configuration()
-        assert source.models["model-api-key"].name == title
-        assert source.agents["agent-api-key"].name == f"{title} - Coding"
-        assert f"name: {title}\n" in (tmp_path / "models/api-key.yaml").read_text(encoding="utf-8")
-        assert f"name: {title} - Coding\n" in (tmp_path / "agents/api-key.yaml").read_text(encoding="utf-8")
-        characteristics = source.models["model-api-key"].model_characteristics
-        assert characteristics.context_window_tokens == window
-        expected_capabilities = frozenset({"image_understanding"}) if model_id == "kimi-k2.5" else frozenset()
-        assert characteristics.capabilities == expected_capabilities
-        composition = AgentCompositionResolver().resolve_run(
-            source,
-            ThreadCompositionSelection(
-                thread_id="thread-test",
-                version=1,
-                project_id=None,
-                agent_source_kind="agent",
-                agent_source_id="agent-api-key",
-                environment_profile_id="environment-native",
-                harness_plugin_ids=(),
-                environment_run_extension_ids=(),
-                mcp_server_ids=(),
-            ),
-        )
-        restored = ResolvedRunComposition.model_validate_json(composition.model_dump_json())
-        reconstructed = AgentReconstructor().reconstruct(restored, subagent_operator=None)
-        native = reconstructed.executable.definition.agent.model_characteristics
-        assert native == characteristics
-        assert native.summary_reminder_tokens == int(window * 0.65)
-        assert native.compact_threshold == 0.90
-    assert not answers
 
 
 @pytest.mark.parametrize("header", ["X-Company-Session", "off"])

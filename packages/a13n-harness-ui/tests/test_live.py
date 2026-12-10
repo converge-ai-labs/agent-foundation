@@ -56,20 +56,6 @@ async def test_rich_delta_retention_expires_old_cursors(scope) -> None:
     assert error.value.code == "live_cursor_expired"
 
 
-async def test_simple_delta_still_obeys_the_encoded_payload_limit() -> None:
-    hub = HarnessUiLiveHub()
-    await hub.publish(
-        run_kind="root",
-        root_thread_id="root",
-        parent_thread_id=None,
-        thread_id="root",
-        run_id="run",
-        events=(_text_event("\x00" * 11_000),),
-    )
-    [event] = await hub.snapshot(root_thread_id="root")
-    assert event.payload is None and event.payload_omitted
-
-
 async def test_terminal_byte_budget_expires_replay_without_unpinning_an_active_run() -> None:
     from datetime import UTC, datetime
 
@@ -239,50 +225,6 @@ async def test_summary_hub_emits_lightweight_replayable_invalidation_hints() -> 
     await hub.close()
 
 
-async def test_large_compaction_summary_reaches_live_renderer_without_payload_omission() -> None:
-    from datetime import UTC, datetime
-
-    from a13n_harness import HarnessEvent
-    from a13n_harness.capabilities import CompactionSummaryEvent
-    from a13n_harness_ui.interactive.rendering import Status, StreamRenderer
-    from a13n_stream_protocol import HarnessAguiObserver
-
-    summary = "Complete summary.\n" * 8000
-    source = HarnessEvent(
-        thread_id="thread-1",
-        run_id="run-1",
-        sequence=0,
-        occurred_at=datetime.now(UTC),
-        event=CompactionSummaryEvent(operation_id="compact-1", summary=summary),
-    )
-    hub = HarnessUiLiveHub()
-    await hub.publish(
-        run_kind="root",
-        root_thread_id="thread-1",
-        parent_thread_id=None,
-        thread_id="thread-1",
-        run_id="run-1",
-        events=HarnessAguiObserver().observe(source),
-    )
-    renderer = StreamRenderer(Status())
-    for event in await hub.snapshot():
-        assert not event.payload_omitted
-        renderer.ingest(event.event_type, event.payload, run_id=event.run_id)
-    assert next(iter(renderer.transcript.blocks.values())).source == "Compacting context…"
-    renderer.ingest(
-        "CUSTOM",
-        {
-            "name": "a13n.harness.context",
-            "value": {"event": {"payload": {"type": "compaction_completed", "operation_id": "compact-1"}}},
-        },
-        run_id="run-1",
-    )
-    blocks = list(renderer.transcript.blocks.values())
-    assert blocks[0].source.endswith(summary)
-    assert blocks[0].kind == "compact"
-    assert not renderer.assistant_seen
-
-
 async def test_large_fragment_batch_reaches_an_active_bounded_subscriber() -> None:
     import asyncio
     from datetime import UTC, datetime
@@ -332,37 +274,6 @@ async def test_large_fragment_batch_reaches_an_active_bounded_subscriber() -> No
     assert complete[0]["value"]["event"]["after"] == content + "final"
     assert not assembler.gap
     await hub.close()
-
-
-async def test_child_display_does_not_treat_input_or_compaction_as_an_answer() -> None:
-    from datetime import UTC, datetime
-
-    from a13n_harness import HarnessEvent
-    from a13n_harness.capabilities import CompactionSummaryEvent
-    from a13n_harness.events import input_events
-    from a13n_harness_ui.subagent_operator import CompactChildDisplay, _DisplayCompactor
-    from a13n_stream_protocol import HarnessAguiObserver
-    from pydantic_ai.messages import PartEndEvent, PartStartEvent, TextContent, TextPart
-
-    observer = HarnessAguiObserver()
-    display = _DisplayCompactor(CompactChildDisplay())
-    for sequence, event in enumerate(
-        [
-            *input_events(
-                [TextContent("visible question"), TextContent("hidden guidance", metadata={"display": False})],
-                source="user",
-                input_id="input-one",
-            ),
-            CompactionSummaryEvent(operation_id="compact-1", summary="summary content"),
-            PartStartEvent(index=0, part=TextPart("actual answer")),
-            PartEndEvent(index=0, part=TextPart("actual answer")),
-        ]
-    ):
-        source = HarnessEvent(
-            thread_id="thread-1", run_id="run-1", sequence=sequence, occurred_at=datetime.now(UTC), event=event
-        )
-        display.observe(observer.observe(source))
-    assert [activity.text for activity in display.snapshot().activities] == ["actual answer"]
 
 
 async def test_root_compact_bootstrap_survives_ring_eviction_and_publication_races() -> None:

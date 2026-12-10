@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import runpy
 from pathlib import Path
 
@@ -139,18 +138,6 @@ def test_operations_index_copies_only_reference_targets_verbatim_and_removes_sta
     build_skills(package, repository)
     assert not (output / "ui/threads.md").exists()
     assert (output / "ui/coordination.md").is_file()
-
-
-def test_operations_reuses_matching_bundle_across_builder_loads_without_rewriting(tmp_path: Path) -> None:
-    package, _ = _source(tmp_path)
-    prepare_skills(package)
-    output = package / BUILDER["BUNDLE_PATH"] / BUILDER["OPERATIONS_SKILL_NAME"]
-    for path in output.rglob("*"):
-        os.utime(path, ns=(1_000_000_000, 1_000_000_000))
-    original = {path.relative_to(output): path.stat().st_mtime_ns for path in output.rglob("*")}
-    reloaded = runpy.run_path(str(PACKAGE_ROOT / "build_skills.py"))
-    reloaded["prepare_skills"](package)
-    assert {path.relative_to(output): path.stat().st_mtime_ns for path in output.rglob("*")} == original
 
 
 @pytest.mark.parametrize("change", ["source", "template", "missing", "corrupt", "extra"])

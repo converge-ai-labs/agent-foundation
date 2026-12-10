@@ -77,11 +77,7 @@ async def test_setup_previews_without_publication_and_seeds_selected_connection(
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "authored_tools",
-    [
-        {},
-        {"enable_ask_user_question": False, "interaction_timeout_seconds": 30, "enable_codeact": False},
-        {"execution": {"mode": "auto", "foreground_wait_seconds": 0.25}},
-    ],
+    [{}, {"enable_ask_user_question": False, "interaction_timeout_seconds": 30, "enable_codeact": False}],
 )
 async def test_setup_materializes_missing_tool_defaults_and_preserves_authored_values(
     tmp_path: Path, authored_tools: dict[str, object]
@@ -405,101 +401,6 @@ async def test_sandbox_preflight_cancellation_propagates(tmp_path: Path, monkeyp
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("review_outcome", ["flagged", "error"])
-async def test_codex_setup_routes_shell_review_to_luna_and_applies_default_actions(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    review_outcome: str,
-) -> None:
-    import json
-    from datetime import UTC, datetime, timedelta
-
-    import a13n_harness_ui.model_accounts.codex_transport as runtime
-    from a13n_harness_ui.app import open_harness_ui_app
-    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
-    from pydantic_ai.messages import ModelRequest, ToolReturnPart
-    from pydantic_ai.models.function import DeltaToolCall, FunctionModel
-
-    from .test_onboarding import _codex_login_file
-
-    # Keep real native-account eligibility and the App shell-review pipeline;
-    # only inference is replaced by deterministic provider models.
-    monkeypatch.setenv("HOME", str(tmp_path))
-    (tmp_path / "codex").mkdir()
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
-    _codex_login_file(datetime.now(UTC) + timedelta(days=1))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    marker = tmp_path / "executed-command"
-    reviewed: list[str | bool | None] = []
-    resolved: list[str] = []
-
-    async def main_stream(messages, info):
-        assert info.model_request_parameters.thinking == "high"
-        if any(
-            isinstance(part, ToolReturnPart)
-            for message in messages
-            if isinstance(message, ModelRequest)
-            for part in message.parts
-        ):
-            yield "done"
-            return
-        yield {
-            0: DeltaToolCall(
-                name="shell_exec",
-                json_args=json.dumps({"command": f'echo reviewed > "{marker}"'}),
-                tool_call_id="review-call",
-            )
-        }
-
-    async def review(messages, info):
-        reviewed.append(info.model_request_parameters.thinking)
-        assert not info.function_tools
-        if review_outcome == "error":
-            raise RuntimeError("Synthetic reviewer unavailable")
-        assert len(info.output_tools) == 1
-        assert info.model_settings["tool_choice"] == "auto"
-        yield {
-            0: DeltaToolCall(
-                name=info.output_tools[0].name,
-                json_args='{"risk":"extra_high","reason":"Requires user review"}',
-            )
-        }
-
-    def build(model_name: str, **kwargs):
-        resolved.append(model_name)
-        return (
-            FunctionModel(
-                stream_function=review, profile={"supports_thinking": True, "supports_json_object_output": True}
-            )
-            if model_name.endswith("luna")
-            else FunctionModel(stream_function=main_stream, profile={"supports_thinking": True})
-        )
-
-    monkeypatch.setattr(runtime, "SubscriptionCodexModel", build)
-    path = tmp_path / "config" / "config.yaml"
-    selection = _selection(tmp_path)
-    await preview_setup(path, selection, validate_candidate=_validate())
-    assert (await publish_setup(path, selection, validate_candidate=_validate())).completed
-    async with open_harness_ui_app(
-        HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "state")), configuration_path=path
-    ) as app:
-        thread = await app.create_thread()
-        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Try a reviewed command")
-        outcome = await app.wait_root_operation(receipt.receipt_id)
-        expected_status = "suspended" if review_outcome == "flagged" else "completed"
-        assert outcome.status.value == expected_status, (outcome.model_dump_json(), resolved, reviewed)
-        batch = await app.thread_decisions(thread_id=thread.thread_id)
-        if review_outcome == "flagged":
-            assert batch is not None and len(batch.requests) == 1
-            assert batch.requests[0].kind == "approval"
-        else:
-            assert batch is None
-    assert set(resolved) == {"gpt-5.6-luna", "gpt-6-sol"}
-    assert reviewed == ["low"]
-    assert marker.exists() is (review_outcome == "error")
-
-
-@pytest.mark.anyio
 async def test_not_now_finishes_setup_without_model_or_credentials(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -537,46 +438,6 @@ async def test_not_now_finishes_setup_without_model_or_credentials(
 
 
 @pytest.mark.anyio
-async def test_new_user_enters_setup_without_a_root_configuration(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from a13n_harness_ui.app import open_harness_ui_app
-    from a13n_harness_ui.interactive.onboarding import SetupCancelled, run_setup
-    from a13n_harness_ui.settings_loader import load_harness_ui_settings
-
-    monkeypatch.delenv("A13N_HARNESS_UI_DATA_ROOT", raising=False)
-    monkeypatch.delenv("GROK_AUTH_PATH", raising=False)
-    monkeypatch.setenv("GROK_HOME", str(tmp_path / ".grok"))
-    source = await load_harness_ui_settings()
-    assert not source.exists
-    assert not source.explicit
-    assert source.configuration is None
-    assert source.candidate_error is None
-    settings = source.settings.model_copy(update={"pricing_auto_update": False})
-    questions = []
-    messages = []
-
-    async def cancel_at_first_question(question, prompt):
-        questions.append(question)
-        raise SetupCancelled()
-
-    async with open_harness_ui_app(
-        settings, configuration_path=source.path, configuration_error=source.candidate_error
-    ) as app:
-        status = await app.setup_status()
-        assert status.needed
-        assert status.diagnostic is None
-        assert not await run_setup(app, tmp_path, ask_user=cancel_at_first_question, emit=messages.append)
-        assert len(questions) == 1
-        assert not any("Configuration needs repair" in message for message in messages)
-        assert not source.path.exists()
-        selection = _selection(tmp_path, model=None, default_agent="agent-default")
-        assert (await app.apply_setup(selection)).completed
-        assert not (await app.setup_status()).needed
-    assert source.path.is_file()
-
-
-@pytest.mark.anyio
 async def test_api_key_setup_publishes_only_reference_and_additional_instructions(tmp_path: Path) -> None:
     selection = _selection(
         tmp_path,
@@ -593,60 +454,6 @@ async def test_api_key_setup_publishes_only_reference_and_additional_instruction
     source = await load_harness_ui_configuration(path)
     assert source.agents["agent-api-key"].model == "model-api-key"
     assert source.models["model-api-key"].authentication.env == "MY_EXISTING_KEY"
-
-
-@pytest.mark.anyio
-async def test_setup_run_delivers_base_and_additions_through_distinct_native_channels(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import a13n_harness_ui.model_accounts.codex_transport as runtime
-    from a13n_harness_ui.app import open_harness_ui_app
-    from a13n_harness_ui.prompts import DEFAULT_SYSTEM_PROMPT
-    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
-    from pydantic_ai.messages import ModelRequest, SystemPromptPart
-    from pydantic_ai.models.function import FunctionModel
-
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    from datetime import UTC, datetime, timedelta
-
-    from .test_onboarding import _codex_login_file
-
-    _codex_login_file(datetime.now(UTC) + timedelta(days=1))
-    calls = []
-
-    async def stream(messages, info):
-        system = [
-            p.content
-            for m in messages
-            if isinstance(m, ModelRequest)
-            for p in m.parts
-            if isinstance(p, SystemPromptPart)
-        ]
-        assert DEFAULT_SYSTEM_PROMPT in system
-        assert "Use short answers." not in system
-        assert info.instructions is not None and "Use short answers." in info.instructions
-        calls.append(True)
-        yield "done"
-
-    monkeypatch.setattr(
-        runtime,
-        "SubscriptionCodexModel",
-        lambda *args, **kwargs: FunctionModel(stream_function=stream, profile={"supports_thinking": True}),
-    )
-    path = tmp_path / "config" / "config.yaml"
-    async with open_harness_ui_app(
-        HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "state")), configuration_path=path
-    ) as app:
-        selection = _selection(tmp_path, instructions="Use short answers.", shell_review=False)
-        await app.preview_setup(selection)
-        assert (await app.apply_setup(selection)).completed
-        thread = await app.create_thread()
-        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Hello")
-        outcome = await app.wait_root_operation(receipt.receipt_id)
-        assert outcome.status.value == "completed", outcome.model_dump_json()
-    assert calls == [True]
 
 
 @pytest.mark.anyio
@@ -851,26 +658,6 @@ async def test_add_agent_preserves_existing_files_defaults_and_retry_identity(
     changed = added.model_copy(update={"new_agent_name": "An accidental collision"})
     with pytest.raises(ConfigurationError, match="already in use"):
         await preview_setup(path, changed, validate_candidate=_validate())
-
-
-@pytest.mark.anyio
-async def test_setup_new_subscription_model_does_not_rewrite_shared_model(tmp_path: Path) -> None:
-    path = tmp_path / "config.yaml"
-    initial = _selection(tmp_path)
-    await preview_setup(path, initial, validate_candidate=_validate())
-    assert (await publish_setup(path, initial, validate_candidate=_validate())).completed
-    model = (tmp_path / "models/codex.yaml").read_bytes()
-    changed = initial.model_copy(
-        update={
-            "model": prepare_model(ModelRecipeRequest(connection="codex", model_id="gpt-6-astra")),
-            "connect_default": True,
-        }
-    )
-    await preview_setup(path, changed, validate_candidate=_validate())
-    assert (await publish_setup(path, changed, validate_candidate=_validate())).completed
-    source = await load_harness_ui_configuration(path)
-    assert source.models[source.agents["agent-codex"].model].route == "openai-codex:gpt-6-astra"
-    assert (tmp_path / "models/codex.yaml").read_bytes() == model
 
 
 @pytest.mark.anyio

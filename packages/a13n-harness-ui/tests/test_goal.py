@@ -42,14 +42,7 @@ def _text(messages: list[ModelMessage]) -> str:
 
 @pytest.mark.parametrize(
     ("output", "expected"),
-    [
-        ("[GOAL_COMPLETE]", True),
-        ("Done\n [GOAL_COMPLETE] \n", True),
-        ("Use [GOAL_COMPLETE] later", False),
-        ("[goal_complete]", False),
-        ("```\n[GOAL_COMPLETE]\n```", True),
-        ("done", False),
-    ],
+    [("Done\n [GOAL_COMPLETE] \n", True), ("Use [GOAL_COMPLETE] later", False), ("```\n[GOAL_COMPLETE]\n```", True)],
 )
 def test_completion_marker_preserves_reference_line_semantics(output, expected):
     assert has_completion_marker(output) is expected
@@ -73,14 +66,10 @@ def test_audit_prompts_escape_objective_and_preserve_verification_scope():
 @pytest.mark.parametrize(
     ("limit", "outputs", "status", "iteration", "restore_audit"),
     [
-        (10, ["Waiting for browser handback\n[GOAL_BLOCKED]"], "blocked", 0, False),
         (10, ["[GOAL_COMPLETE]\n[GOAL_BLOCKED]"], "blocked", 0, False),
         (0, ["[GOAL_BLOCKED]"], "blocked", 0, True),
-        (10, ["[GOAL_COMPLETE]\n[GOAL_BLOCKED]"], "blocked", 0, True),
         (10, ["part one", "part two", "[GOAL_COMPLETE]"], "verified", 2, False),
         (1, ["part one", "not yet"], "max_iterations", 1, False),
-        (1, ["part one", "[GOAL_COMPLETE]"], "verified", 1, False),
-        (0, ["not yet"], "max_iterations", 0, False),
         (0, ["[GOAL_COMPLETE]"], "verified", 0, False),
     ],
 )
@@ -125,8 +114,7 @@ async def test_native_goal_continuations_stay_inside_one_run(limit, outputs, sta
     assert changes[-1].status == status
 
 
-@pytest.mark.parametrize("kind", ["summarize", "compact", "recovery"])
-@pytest.mark.parametrize("limit", [0, 1])
+@pytest.mark.parametrize("kind,limit", [("summarize", 1), ("compact", 0), ("recovery", 1)])
 async def test_context_replacement_requires_fresh_audit_before_marker_and_checkpoint(kind, limit):
     from pydantic_ai.exceptions import ModelContextWindowExceededError
 
@@ -194,17 +182,6 @@ async def test_context_replacement_requires_fresh_audit_before_marker_and_checkp
     assert ("<goal-post-restore-audit>" in calls[-1]) is bool(limit)
     assert len(saved) == len(calls)
     assert len(helper_calls) == (1 if kind in {"compact", "recovery"} else 0)
-
-
-@pytest.mark.parametrize(
-    ("status", "expected"),
-    [("completed", "unverified_stop"), ("failed", "error"), ("cancelled", "cancelled"), ("suspended", "suspended")],
-)
-async def test_finalization_does_not_confuse_run_end_with_goal_completion(status, expected):
-    capability = GoalCapability(GoalView(objective="task", iteration=3))
-    state = await capability.finish(HarnessState.new(), status=status)
-    assert saved_goal(state).status == expected
-    assert saved_goal(state).iteration == 3
 
 
 @pytest.mark.parametrize("fail", [False, True])

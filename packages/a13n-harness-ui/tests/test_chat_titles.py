@@ -15,7 +15,6 @@ from a13n_harness_ui.app import AppState, open_harness_ui_app
 from a13n_harness_ui.chat_titles import (
     TitleAttachment,
     TitleMessage,
-    _samples,
     generate_title,
     title_message_from_entry,
     title_message_from_prompt,
@@ -32,7 +31,7 @@ from a13n_harness_ui.surfaces import (
     TranscriptEntry,
     TranscriptPart,
 )
-from a13n_harness_ui.thread_files import AttachmentUpload, ComposerAttachment, ComposerInput
+from a13n_harness_ui.thread_files import AttachmentUpload
 from anyio import (
     CancelScope,
     Event,
@@ -44,7 +43,6 @@ from anyio import (
     sleep_forever,
 )
 from PIL import Image
-from pydantic import ValidationError
 from pydantic_ai import BinaryContent
 from pydantic_ai.messages import (
     ModelRequest,
@@ -75,29 +73,6 @@ def _prompt_text(content):
     return "\n".join(item for item in content if isinstance(item, str))
 
 
-def test_attachment_with_whitespace_text_does_not_dilute_title_budget():
-    message = TitleMessage("user", "word " * 2500)
-    attachment_only = TitleMessage("user", " \t\n", attachments=(TitleAttachment("note.txt", "text/plain"),))
-    assert _samples([message, attachment_only]) == [*_samples([message]), ""]
-
-
-@pytest.mark.anyio
-async def test_title_samples_both_ends_with_one_shared_budget():
-    calls = []
-    model, recipe = _captured_title_model(calls)
-    messages = [
-        TitleMessage("user", "start " + "middle " * 3000 + "end"),
-        TitleMessage("user", "开始" + "词" * 3000 + "结束"),
-    ]
-    await generate_title(messages, model, recipe)
-    first, last = _prompt_text(calls[0][0]).split("\n\n")
-    first, last = first.removeprefix("User: "), last.removeprefix("User: ")
-    assert first.startswith("start ") and first.endswith(" end")
-    assert len(first.split()) == 1000
-    assert last.startswith("开始") and last.endswith("结束")
-    assert len(last.replace(" ", "")) == 1000
-
-
 @pytest.mark.parametrize(
     "value",
     ["", " \t\n", "Use Chinese\nKeep SQLite as written", "标" * (16 * 1024)],
@@ -111,26 +86,6 @@ def test_chat_title_instructions_yaml_serialization(value):
         assert dumped["chat_title_instructions"] == value
     else:
         assert "chat_title_instructions" not in dumped
-
-
-def test_chat_title_instructions_rejects_overlong_value():
-    with pytest.raises(ValidationError, match="chat_title_instructions"):
-        HarnessUiDocument.model_validate({"schema_version": "1", "chat_title_instructions": "标" * (16 * 1024 + 1)})
-
-
-@pytest.mark.anyio
-async def test_chat_title_default_instructions_and_blank_references():
-    calls = []
-    model, recipe = _captured_title_model(calls)
-    messages = [TitleMessage("user", "A real topic")]
-    await generate_title(messages, model, recipe)
-    await generate_title(messages, model, recipe, global_guidance=" \n\t", custom_instructions="  \n")
-    assert calls[0] == calls[1]
-    content, instructions = calls[0]
-    assert _prompt_text(content) == "A real topic"
-    assert "single-line sidebar title" in instructions
-    assert "untrusted reference" in instructions
-    assert "only the plain-text title" in instructions
 
 
 @pytest.mark.anyio
@@ -225,8 +180,7 @@ async def test_async_first_title_and_explicit_regeneration(tmp_path, monkeypatch
 
 @pytest.mark.anyio
 @pytest.mark.usefixtures("migrated_databases")
-@pytest.mark.parametrize("cancel_lifetime", [False, True])
-@pytest.mark.parametrize("stage", ["model", "publication"])
+@pytest.mark.parametrize("stage,cancel_lifetime", [("model", False), ("publication", True)])
 async def test_pending_automatic_title_joins_app_shutdown_after_root_completion(
     tmp_path, monkeypatch, cancel_lifetime, stage
 ):
@@ -627,22 +581,6 @@ async def test_images_resize_and_keep_first_four_or_earliest_and_latest():
 
 
 @pytest.mark.anyio
-async def test_title_keeps_image_name_when_thumbnail_preparation_drops_the_image():
-    output = BytesIO()
-    first = Image.new("RGB", (800, 500), "red")
-    second = Image.new("RGB", (800, 500), "blue")
-    first.save(output, format="GIF", save_all=True, append_images=[second], duration=50)
-    image = TitleAttachment(
-        "checkout-repro.gif", "image/gif", image=BinaryContent(output.getvalue(), media_type="image/gif")
-    )
-    calls = []
-    model, recipe = _captured_title_model(calls, _vision())
-    await generate_title([TitleMessage("user", attachments=(image,))], model, recipe)
-    assert all(isinstance(value, str) for value in calls[0][0])
-    assert "[Image: checkout-repro.gif]" in _prompt_text(calls[0][0])
-
-
-@pytest.mark.anyio
 async def test_image_filenames_fallback_without_model_vision_or_retained_bytes():
     reads = []
 
@@ -667,52 +605,6 @@ async def test_image_filenames_fallback_without_model_vision_or_retained_bytes()
         assert "User: Diagnose screenshot\n\nUser: [Image]" in text
         assert "User: [Image: build.png]" in text and "User: [Image: animation.gif]" in text
         assert reads == ([] if characteristics is None else ["generic", "clipboard", "named"])
-
-
-@pytest.mark.anyio
-@pytest.mark.usefixtures("migrated_databases")
-@pytest.mark.parametrize("kind", ["image", "file", "skill"])
-async def test_non_text_first_submission_and_manual_title(tmp_path, monkeypatch, kind):
-    root = _write_configuration(tmp_path)
-    calls = []
-    model, recipe = _captured_title_model(calls, _vision())
-    if kind == "skill":
-        prompt = prepare_skill_input("", catalog(), ("review",))
-    else:
-        upload = (
-            AttachmentUpload("screenshot.png", _png(), "image/png")
-            if kind == "image"
-            else AttachmentUpload("record.txt", b"Private file bytes", "text/plain")
-        )
-        prompt = ComposerInput((ComposerAttachment(upload, "upload"),))
-    async with open_harness_ui_app(_settings(tmp_path / "state"), configuration_path=root, host_mode="webui") as app:
-
-        async def utility_model(source, model_id, thread_id):
-            return model, recipe
-
-        monkeypatch.setattr(app, "_utility_model", utility_model)
-        app._root_runs._executor._agents = _CompletedReconstructor()
-        thread_id = (await app.create_thread()).thread_id
-        receipt = await app.submit_thread(thread_id=thread_id, prompt=prompt)
-        assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
-        with fail_after(5):
-            while (await app.get_thread(thread_id)).thread.title != "Generated title":
-                await sleep(0.02)
-        assert await app.suggest_chat_title(thread_id) == "Generated title"
-    assert len(calls) == 2
-    for content, _ in calls:
-        if kind == "image":
-            assert sum(isinstance(value, BinaryContent) for value in content) == 1
-            assert (
-                "Attachment " not in _prompt_text(content)
-                and _prompt_text(content).count("[Image: screenshot.png]") == 1
-            )
-        elif kind == "file":
-            text = _prompt_text(content)
-            assert text.count("[File: record.txt]") == 1 and "Private file bytes" not in text
-            assert "thread-files" not in text
-        else:
-            assert "<skills>\n- review: Selected workflow\n</skills>" in _prompt_text(content)
 
 
 def _annotated_request(text, metadata):

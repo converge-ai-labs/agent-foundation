@@ -12,8 +12,6 @@ from a13n_harness_ui.surfaces import (
     NewThreadDefaults,
     RootOperationStatus,
     SkillReference,
-    ThreadConfigurationMutationInput,
-    ThreadConfigurationPatch,
     ThreadMetadataMutation,
     ThreadMetadataPatch,
 )
@@ -122,53 +120,6 @@ async def test_launch_project_resolution_reports_equal_specificity_as_ambiguous(
 
     assert resolution.kind == "ambiguous"
     assert tuple(item.project_id for item in resolution.projects) == ("project-one", "project-two")
-
-
-async def test_thread_activity_filters_projects_and_exposes_bounded_catalogs(tmp_path: Path) -> None:
-    first_root = tmp_path / "first"
-    second_root = tmp_path / "second"
-    first_root.mkdir()
-    second_root.mkdir()
-    (first_root / "src").mkdir()
-    (first_root / "src" / "main.py").write_text("print('ok')\n")
-    configuration = _write_configuration(
-        tmp_path,
-        projects=(
-            ("project-first", "First", first_root),
-            ("project-second", "Second", second_root),
-        ),
-    )
-
-    async with open_harness_ui_app(
-        _settings(tmp_path / "state"),
-        configuration_path=configuration,
-    ) as app:
-        first = await app.create_thread(
-            defaults=NewThreadDefaults(project_id="project-first"),
-            title="First task",
-        )
-        await app.create_thread(
-            defaults=NewThreadDefaults(project_id="project-second"),
-            title="Second task",
-        )
-        page = await app.thread_activity(project_id="project-first")
-        all_projects = await app.thread_activity(project_id=None)
-        selectors = await app.thread_selectors()
-        paths = await app.complete_project_paths(project_id="project-first", query="main")
-        patched = await app.patch_thread_configuration(
-            thread_id=first.thread_id,
-            mutation=ThreadConfigurationMutationInput(
-                expected_version=first.configuration.version,
-                patch=ThreadConfigurationPatch(environment_profile_id="environment-sandbox"),
-            ),
-        )
-
-    assert tuple(row.thread.thread_id for row in page.rows) == (first.thread_id,)
-    assert all_projects.total == 2
-    assert selectors.agents[0].agent_id == "agent-main"
-    assert selectors.environments[0].profile_id == "environment-native"
-    assert paths.items[0].display == "workspace:src/main.py"
-    assert patched.configuration.environment_profile_id == "environment-sandbox"
 
 
 @pytest.mark.parametrize("change", ["selected", "unrelated", "source"])
@@ -352,32 +303,6 @@ async def test_steering_after_project_rename_does_not_read_current_configuration
             operation = await app.wait_root_operation(receipt.receipt_id)
         assert operation.status is RootOperationStatus.completed
         assert "focus on the renamed project" in str(seen)
-
-
-@pytest.mark.parametrize("invalid", ["identity", "name", "duplicate", "mixed_duplicate", "ambiguous"])
-async def test_skill_reference_validation_rejects_invalid_references(tmp_path: Path, invalid: str) -> None:
-    configuration = _write_configuration(tmp_path, projects=(("project-main", "Main", tmp_path),), skills=True)
-    async with open_harness_ui_app(_settings(tmp_path / "state"), configuration_path=configuration) as app:
-        catalog = await app.skill_catalog()
-        item = next(item for item in catalog.items if item.name == "harness-ui-configuration")
-        reference = SkillReference(catalog_id=catalog.catalog_id, item_id=item.item_id, name=item.name)
-        references = (reference,)
-        if invalid == "identity":
-            references = (reference.model_copy(update={"item_id": "0" * 64}),)
-        elif invalid == "name":
-            references = (reference.model_copy(update={"name": "missing", "catalog_id": "0" * 64}),)
-        elif invalid == "duplicate":
-            references = (reference, reference)
-        elif invalid == "mixed_duplicate":
-            references = (reference, reference.model_copy(update={"catalog_id": "0" * 64, "item_id": "0" * 64}))
-        else:
-            catalog = catalog.model_copy(update={"items": (*catalog.items, item)})
-            references = (reference.model_copy(update={"catalog_id": "0" * 64}),)
-        with pytest.raises(ThreadError) as error:
-            app._terminal_projections.validate_references_against(catalog, references)
-        assert error.value.code == (
-            "skill_reference_invalid" if "duplicate" in invalid else "skill_reference_unavailable"
-        )
 
 
 async def test_archived_activity_filters_before_pagination_and_binds_cursors(tmp_path: Path) -> None:

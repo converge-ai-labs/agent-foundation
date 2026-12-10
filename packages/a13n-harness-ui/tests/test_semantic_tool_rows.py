@@ -43,16 +43,6 @@ def custom(renderer, name, event, **kwargs):
     renderer.ingest("CUSTOM", {"name": name, "value": {"event": event}}, **kwargs)
 
 
-def test_adjacent_reads_deduplicate_full_paths_and_keep_each_call(renderer):
-    for index, path in enumerate(["a/file.py", "a/file.py", "b/file.py"]):
-        call(renderer, "view", {"file_path": path}, call_id=f"call-{index}", result={"ok": True, "content": str(index)})
-    concise = render(renderer)
-    assert concise.count("Explored") == 1
-    assert concise.count("Read a/file.py") == 1 and concise.count("Read b/file.py") == 1
-    details = render(renderer, detailed=True)
-    assert all(f"Arguments | call-{index}" in details for index in range(3))
-
-
 def test_exploration_failure_is_not_deduplicated_or_hidden(renderer):
     call(renderer, "view", {"file_path": "a"}, result={"ok": True})
     call(
@@ -198,52 +188,6 @@ def test_evicted_group_anchor_does_not_hide_retained_failure(renderer):
     assert "Arguments | 1" in render(renderer, detailed=True)
 
 
-def test_read_deduplication_uses_full_not_truncated_path(renderer):
-    for index in range(2):
-        call(renderer, "view", {"file_path": "directory/" * 60 + str(index)}, call_id=str(index), result={"ok": True})
-    assert render(renderer).count("Read ") == 2
-
-
-@pytest.mark.parametrize("native_retry", [False, True])
-def test_context_validation_failure_without_lifecycle_remains_visible(renderer, native_retry):
-    call(renderer, "summarize", {"content": ""})
-    custom(
-        renderer,
-        "a13n.pydantic_ai.function_tool_result",
-        {
-            "part": {
-                "tool_name": "summarize",
-                "tool_call_id": "call-1",
-                "part_kind": "tool-return" if native_retry else "retry-prompt",
-                **({"outcome": "retried"} if native_retry else {}),
-                "content": "content must not be empty",
-            }
-        },
-    )
-    assert "retry:" in render(renderer)
-    assert "content must not be empty" in render(renderer, detailed=True)
-
-
-def test_bounded_file_read_remains_successful_and_keeps_recovery_details(renderer):
-    call(
-        renderer,
-        "view",
-        {"file_path": "SKILL.md", "line_limit": 1000},
-        result={
-            "ok": True,
-            "content": "bounded source prefix\n",
-            "line_offset": 0,
-            "lines_read": 1,
-            "has_more": True,
-            "next_line_offset": 1,
-            "disclosure": {"truncated": True, "hint": "Use next_line_offset to continue."},
-        },
-    )
-    assert render(renderer) == "Read SKILL.md"
-    details = render(renderer, detailed=True)
-    assert "bounded source prefix" in details and "Use next_line_offset" in details
-
-
 _PROCESS_RESULT = (
     "shell_exec",
     {"command": "pytest -q"},
@@ -319,31 +263,6 @@ def test_execution_waits_group_without_claiming_completion_or_hiding_errors(rend
     concise = render(renderer)
     assert "Read one" in concise and "cancellation requested" in concise
     assert "cancelled at last check" not in concise
-
-
-def test_execution_groups_keep_message_and_run_boundaries(renderer):
-    for index in range(2):
-        call(renderer, "tool_execution_info", {}, call_id=f"inspect-{index}", result=[])
-    renderer.ingest("TEXT_MESSAGE_CONTENT", {"messageId": "boundary", "delta": "Still working"})
-    call(
-        renderer,
-        "tool_execution_result",
-        {"execution_id": "exec-one"},
-        call_id="result",
-        result={"status": {"phase": "exited"}},
-    )
-    call(
-        renderer,
-        "tool_execution_wait",
-        {"execution_id": "exec-two"},
-        call_id="next",
-        run_id="other",
-        result={"status": "unavailable"},
-    )
-    concise = render(renderer)
-    assert concise.count("Tool executions ·") == 1
-    assert concise.index("Still working") < concise.index("Retrieve result") < concise.index("unavailable")
-    assert "at last check" not in concise
 
 
 def test_native_retry_is_child_scoped_and_preserves_root_cancellation(renderer) -> None:

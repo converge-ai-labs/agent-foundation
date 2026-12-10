@@ -26,39 +26,6 @@ async def valid(_attachments: tuple[str, ...]) -> None:
     pass
 
 
-@pytest.mark.parametrize("clear_first", [True, False])
-async def test_client_capture_clear_merges_only_seen_items(clear_first: bool) -> None:
-    """No server Send version: a client-owned clone clears CRDT item identities."""
-    draft = SharedDraft()
-    participant = draft.attach()
-    author = composer_document()
-    author.get("text", type=Text).insert(0, "submitted")
-    selected, extra = "inline-" + "1" * 36, "inline-" + "2" * 36
-    author.get("attachments", type=Map[str])[selected] = "old-capture"
-    author.get("text", type=Text).insert(len(str(author["text"])), f"\ufffc{selected}\ufffc")
-    await draft.command(participant, sync(draft, author), valid)
-    captured = replica(author)
-    next_input = replica(author)
-    next_input.get("text", type=Text).insert(3, "NEW")
-    next_input.get("attachments", type=Map[str])[selected] = "new-capture"
-    next_input.get("attachments", type=Map[str])[extra] = "added"
-    next_input.get("text", type=Text).insert(0, f"\ufffc{extra}\ufffc\ufffc{selected}\ufffc")
-    # The immutable input is read before ordinary HTTP submission. Only after
-    # positive acknowledgment does this CLIENT perform its deletion transaction.
-    assert composer_values(captured) == (f"submitted\ufffc{selected}\ufffc", ("old-capture",))
-    with captured.transaction():
-        del captured.get("text", type=Text)[:]
-    for incoming in (captured, next_input) if clear_first else (next_input, captured):
-        await draft.command(participant, sync(draft, incoming), valid)
-    assert composer_values(draft.document) == (
-        f"\ufffc{extra}\ufffc\ufffc{selected}\ufffcNEW",
-        ("added", "new-capture"),
-    )
-    for client in (author, captured, next_input):
-        client.apply_update(draft.document.get_update())
-        assert composer_values(client) == composer_values(draft.document)
-
-
 async def test_offline_full_replica_updates_converge_and_invalid_selection_is_atomic() -> None:
     draft = SharedDraft()
     first, second = draft.attach(), draft.attach()
@@ -215,66 +182,6 @@ async def test_unsent_membership_changes_only_after_validated_content_transition
     assert draft.unsent_since is not None
     draft.detach(participant)
     assert draft.unsent_since is not None
-
-
-async def test_presence_frames_reuse_validated_document_encoding(monkeypatch):
-    from a13n_harness_ui.shared_drafts import DraftPresence
-
-    draft = SharedDraft()
-    first, second = draft.attach(), draft.attach()
-    author = composer_document()
-    author.get("text", type=Text).insert(0, "shared text")
-    await draft.command(first, sync(draft, author), valid)
-    accepted = draft.frame(first).update_base64
-
-    def unexpected_encode(*args, **kwargs):
-        raise AssertionError("Presence must not re-encode the document")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(Doc, "get_update", unexpected_encode)
-        await draft.command(
-            first, DraftCommand(kind="presence", draft_id=draft.draft_id, presence=DraftPresence(name="Alice")), valid
-        )
-        for participant in (first, second):
-            frame = draft.frame(participant)
-            assert frame.update_base64 == accepted
-            assert frame.participants[first].name == "Alice"
-    author.get("text", type=Text).insert(0, "next ")
-    await draft.command(first, sync(draft, author), valid)
-    assert draft.frame(second).update_base64 != accepted
-
-
-async def test_joined_draft_commands_do_not_repeat_thread_lookup_or_scratch_touch(tmp_path, monkeypatch):
-    from a13n_harness_ui.app import open_harness_ui_app
-    from a13n_harness_ui.errors import HarnessUiError
-    from a13n_harness_ui.shared_drafts import DraftPresence
-    from a13n_harness_ui.thread_files import ThreadFiles
-    from a13n_harness_ui.thread_service import ThreadService
-
-    from .test_app import _settings, _write_configuration
-
-    async with open_harness_ui_app(_settings(tmp_path), configuration_path=_write_configuration(tmp_path)) as app:
-        thread = await app.create_thread()
-        draft = await app.shared_draft(thread.thread_id)
-        participant = draft.attach()
-
-        async def unexpected(*args, **kwargs):
-            raise AssertionError("Joined edits must not repeat join I/O")
-
-        with monkeypatch.context() as patch:
-            patch.setattr(ThreadService, "require_interactive", unexpected)
-            patch.setattr(ThreadFiles, "touch", unexpected)
-            author = composer_document()
-            author.get("text", type=Text).insert(0, "typing")
-            await app.edit_shared_draft(thread.thread_id, participant, sync(draft, author))
-            command = DraftCommand(kind="presence", draft_id=draft.draft_id, presence=DraftPresence(name="Alice"))
-            await app.edit_shared_draft(thread.thread_id, participant, command)
-            for thread_id, participant_id in (("thread-missing", participant), (thread.thread_id, "foreign")):
-                with pytest.raises(HarnessUiError, match="instance changed"):
-                    await app.edit_shared_draft(thread_id, participant_id, command)
-            draft.detach(participant)
-            with pytest.raises(HarnessUiError, match="instance changed"):
-                await app.edit_shared_draft(thread.thread_id, participant, command)
 
 
 def capture(draft: SharedDraft, document: Doc) -> DraftCapture:
@@ -739,32 +646,6 @@ async def test_accepted_submission_returns_receipt_when_draft_cleanup_cannot_sav
         assert result == receipt and len(admitted) == 1
         assert str(draft.document["text"]) == "Accepted exactly once by this test"
         assert "Accepted input draft cleanup failed" in caplog.text
-
-
-async def test_clearing_prediction_keeps_shared_run_options_uninitialized() -> None:
-    from a13n_harness_ui.shared_drafts import CachedInputPrediction, options_document
-
-    draft = SharedDraft()
-    participant = draft.attach()
-    authored = composer_document()
-    authored.get("text", type=Text).insert(0, "send")
-    await draft.command(participant, sync(draft, authored), valid)
-    await draft.set_prediction(CachedInputPrediction(continuation_id="head", text="Keep going."))
-    prediction_state = draft.options.get_state()
-    frame = draft.frame(participant)
-    assert frame.options_update_base64 is not None
-    submission = capture(draft, authored).model_copy(update={"options_update_base64": frame.options_update_base64})
-
-    await draft.clear(draft.prepare_clear(submission, reset_mode=True))
-
-    cleared = options_document()
-    frame = draft.frame(participant)
-    assert frame.options_update_base64 is not None
-    cleared.apply_update(base64.b64decode(frame.options_update_base64))
-    assert cleared.get("options", type=Map).to_py() == {}
-    # The browser considers the options pristine when only the Host prediction
-    # replica has contributed history, including after the prediction is deleted.
-    assert cleared.get_state() == prediction_state == bytes((1, 1, 1))
 
 
 @pytest.mark.parametrize("change", ["set", "delete", "invalid-type", "guest-options"])

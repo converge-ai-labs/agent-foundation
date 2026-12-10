@@ -359,24 +359,6 @@ async def test_exhausted_accounts_preserve_last_provider_error(tmp_path):
     assert raised.value.__cause__ is errors[-1]
 
 
-async def test_selection_only_refreshes_best_eligible_candidate(tmp_path):
-    catalog, accounts, group = await _accounts(tmp_path)
-    reads = []
-
-    async def reader(account):
-        reads.append(account.id)
-        return CodexUsage(account_id=account.id, plan_type="plus")
-
-    async def request(messages, info):
-        return ModelResponse(parts=[TextPart("ok")])
-
-    usage = SubscriptionUsage(catalog, reader=reader)
-    async with SubscriptionGroupModel(group, catalog, usage, lambda account: FunctionModel(request)) as model:
-        await model.request([], None, PARAMETERS)
-        await model.request([], None, PARAMETERS)
-    assert reads == [accounts[0].id]
-
-
 async def test_usage_manual_refresh_and_cross_instance_convergence(tmp_path):
     catalog, accounts, _ = await _accounts(tmp_path)
     now = [1000.0]

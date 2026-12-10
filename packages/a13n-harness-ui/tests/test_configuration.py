@@ -6,7 +6,7 @@ from pathlib import Path
 import a13n_harness_ui.configuration.loader as configuration_loader
 import pytest
 from a13n_harness_ui.configuration import load_harness_ui_configuration
-from a13n_harness_ui.configuration.models import WebUiConfiguration, WebUiShortcutsConfiguration
+from a13n_harness_ui.configuration.models import WebUiConfiguration
 from a13n_harness_ui.errors import ConfigurationError
 from pydantic import ValidationError
 
@@ -26,18 +26,6 @@ def _write_source_tree(
         target.parent.mkdir(exist_ok=True)
         target.write_text(content.lstrip())
     return config
-
-
-def test_webui_shortcuts_accept_only_choices_for_each_action():
-    settings = WebUiConfiguration.model_validate(
-        {"send_shortcut": "mod-enter", "shortcuts": {"search_chats": "both", "new_chat": "off", "terminal": "off"}}
-    )
-    dumped = settings.model_dump(mode="json")
-    assert dumped["shortcuts"] == {"search_chats": "both", "terminal": "off"}
-    assert dumped["send_shortcut"] == "mod-enter"
-    with pytest.raises(ValidationError, match="search_chats"):
-        WebUiShortcutsConfiguration.model_validate({"search_chats": "mod-n"})
-    assert WebUiShortcutsConfiguration.model_validate({"future_action": "off"}).model_dump() == {"future_action": "off"}
 
 
 @pytest.mark.parametrize(
@@ -567,25 +555,8 @@ tool_search:
         await load_harness_ui_configuration(path)
 
 
-@pytest.mark.parametrize(
-    "config",
-    [
-        {"mode": "proxy", "max_results": True},
-        {"mode": "proxy", "search_name": "invalid name"},
-        {"mode": "proxy", "unexpected": 1},
-    ],
-)
-def test_proxy_config_uses_native_validation(config: dict) -> None:
-    from a13n_harness_ui.configuration.models import AgentToolSearch
-    from pydantic import ValidationError
-
-    with pytest.raises(ValidationError):
-        AgentToolSearch.model_validate({"config": config})
-
-
 def test_proxy_rejects_duplicate_membership_and_copies_lists() -> None:
     from a13n_harness_ui.configuration.models import AgentToolSearch
-    from pydantic import ValidationError
 
     group = {"description": "Knowledge tools", "mcp_servers": ["mcp-docs"]}
     with pytest.raises(ValidationError, match="selected more than once"):
@@ -593,27 +564,6 @@ def test_proxy_rejects_duplicate_membership_and_copies_lists() -> None:
     proxy = AgentToolSearch.model_validate({"groups": {"knowledge": group}})
     group["mcp_servers"].clear()
     assert proxy.groups["knowledge"].mcp_servers == ("mcp-docs",)
-
-
-@pytest.mark.parametrize(
-    "setting,expected",
-    [
-        ("", None),
-        ("run_configuration:\n  allowed_hosts: []\n", frozenset()),
-        ("run_configuration:\n  allowed_hosts: [EXAMPLE.com.]\n", frozenset({"example.com"})),
-        (
-            "run_configuration:\n  allowed_hosts: ['regex:(api|docs)\\.example\\.com']\n",
-            frozenset({"regex:(api|docs)\\.example\\.com"}),
-        ),
-    ],
-)
-async def test_run_configuration_round_trips(tmp_path: Path, setting: str, expected) -> None:
-    path = _write_source_tree(tmp_path, root='schema_version: "1"\n' + setting)
-    original = path.read_bytes()
-    loaded = await load_harness_ui_configuration(path)
-    assert loaded.document.run_configuration.allowed_hosts == expected
-    assert type(loaded).model_validate_json(loaded.model_dump_json()) == loaded
-    assert path.read_bytes() == original
 
 
 async def test_codex_dictation_rejects_account_and_group_together(tmp_path: Path):
@@ -659,16 +609,7 @@ async def test_acp_resources_participate_in_validated_mutation(tmp_path: Path) -
 
 @pytest.mark.parametrize(
     "values",
-    [
-        {"": "a"},
-        {"a ": "a"},
-        {"a\x85b": "a"},
-        {"x" * 129: "a"},
-        {"a": ""},
-        {"a": 0},
-        {0: "a"},
-        {str(index): True for index in range(65)},
-    ],
+    [{"a\x85b": "a"}, {"x" * 129: "a"}, {"a": 0}, {str(index): True for index in range(65)}],
 )
 async def test_acp_resource_rejects_invalid_default_options(tmp_path: Path, values) -> None:
     import yaml

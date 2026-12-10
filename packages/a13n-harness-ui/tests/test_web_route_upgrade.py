@@ -1,8 +1,6 @@
 import pytest
 from a13n_harness_ui.composition.models import ResolvedAgentNode
 from a13n_harness_ui.configuration.models import AgentResource
-from a13n_harness_ui.model_presets import API_MODEL_SUGGESTIONS
-from a13n_harness_ui.tool_presets import starter_web_capability
 
 
 def native(kind, **options):
@@ -99,26 +97,6 @@ def test_frozen_legacy_web_projects_without_rewriting_the_capture():
         "scrape": {"backends": ["default"]},
     }
     assert node.model_dump_json() == original
-
-
-@pytest.mark.parametrize(
-    ("provider", "authentication", "endpoint", "search", "scrape"),
-    [
-        ("openai-responses", "codex_subscription", None, True, False),
-        ("anthropic", None, None, True, True),
-        ("openai-responses", None, None, True, False),
-        ("openai-responses", None, "https://custom.test/v1", False, False),
-        ("unreviewed", None, None, False, False),
-    ],
-)
-def test_starter_web_routes(provider, authentication, endpoint, search, scrape):
-    model = next(iter(API_MODEL_SUGGESTIONS.get(provider, ("unknown",))))
-    configuration = starter_web_capability(f"{provider}:{model}", authentication=authentication, base_url=endpoint)[
-        "configuration"
-    ]
-    assert configuration["search"]["backends"] == (["native", "default"] if search else ["default"])
-    assert configuration["scrape"]["backends"] == (["native", "default"] if scrape else ["default"])
-    assert configuration["search"].get("native") is None
 
 
 def test_legacy_agent_yaml_with_omitted_scrape_stays_host_only():

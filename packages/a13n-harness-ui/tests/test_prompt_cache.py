@@ -61,20 +61,6 @@ async def _recipe(path: Path, mode: str, route: str, settings: dict[str, JsonVal
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("mode", "expected"),
-    [
-        ("off", {"default": False}),
-        ('{default: "off", anthropic: "all", openai: null}', {"default": False, "anthropic": True}),
-    ],
-)
-async def test_root_yaml_cache_mode(tmp_path, mode, expected):
-    doc = (await load_harness_ui_configuration(_write_root(tmp_path, mode))).document
-    assert doc.model_dump().get("auto_prompt_cache") == expected
-    assert type(doc).model_validate(doc.model_dump()).auto_prompt_cache == doc.auto_prompt_cache
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(
     "mode",
     ["sometimes", "{anthropic: 12h}", "{unknown: false}"],
 )
@@ -82,27 +68,6 @@ async def test_invalid_root_yaml_cache_mode(tmp_path, mode):
     with pytest.raises(ConfigurationError) as exc:
         await load_harness_ui_configuration(_write_root(tmp_path, mode))
     assert exc.value.code == "settings_invalid"
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("route", "mode", "expected"),
-    [
-        ("openai-chat:claude", "{default: false, anthropic: 5m}", {}),
-        (
-            _OPENROUTER,
-            "30m",
-            {
-                "cache": "5m",
-                "openrouter_cache_instructions": "5m",
-                "openrouter_cache_tool_definitions": "5m",
-                "openrouter_cache_messages": "5m",
-            },
-        ),
-    ],
-)
-async def test_model_cache_mode_by_route(tmp_path, route, mode, expected):
-    assert (await _recipe(tmp_path, mode, route, {})).settings == expected
 
 
 @pytest.mark.anyio

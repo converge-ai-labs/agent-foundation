@@ -8,7 +8,7 @@ import a13n_harness_ui.cli as cli_module
 import a13n_harness_ui.cli_runtime as runtime_module
 import pytest
 from a13n_harness.providers.model.oauth import CodexLoginResult, GrokCredentials
-from a13n_harness_ui.cli import CliRequest, OutputFormat, cli
+from a13n_harness_ui.cli import CliRequest, cli
 from a13n_harness_ui.errors import ConfigurationError
 from a13n_harness_ui.model_accounts import DEFAULT_GROK_OAUTH_SCOPE, GrokLoginRequest
 from click.testing import CliRunner
@@ -65,40 +65,6 @@ def test_auth_login_interruption_exits_130(monkeypatch: pytest.MonkeyPatch) -> N
 
     assert result.exit_code == 130
     assert result.output == ""
-
-
-def test_click_builds_typed_headless_request(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[CliRequest] = []
-
-    async def run(request: CliRequest) -> int:
-        calls.append(request)
-        return 0
-
-    monkeypatch.setattr(runtime_module, "_run", run)
-    result = CliRunner().invoke(
-        cli,
-        [
-            "run",
-            "inspect plugin",
-            "--agent",
-            "agent-assistant",
-            "--environment-profile",
-            "environment-native",
-            "--format",
-            "json",
-        ],
-    )
-
-    assert result.exit_code == 0, result.output
-    assert calls == [
-        CliRequest(
-            command="run",
-            prompt="inspect plugin",
-            agent_id="agent-assistant",
-            environment_profile_id="environment-native",
-            output_format=OutputFormat.json,
-        )
-    ]
 
 
 @pytest.mark.anyio

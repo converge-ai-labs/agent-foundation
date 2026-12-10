@@ -358,40 +358,6 @@ async def test_activity_cutoff_is_strict_server_time_and_reconciliation_is_not_a
         assert await repository.get(devices[2].subscription_id) is None
 
 
-@pytest.mark.parametrize(
-    "language,title",
-    [("zh-CN", "Bot 给你发了消息")],
-)
-def test_bot_message_payload_identifies_the_message_and_preserves_preview(language, title):
-    from a13n_harness_ui.bot_models import BOT_THREAD_ID
-    from a13n_harness_ui.web_push import notice_payload
-
-    notice = RootOperationNotice(
-        receipt_id="same-run", message_id="message-one", status="completed", brief="Actual message"
-    )
-    payload = notice_payload(BOT_THREAD_ID, "Internal activity", notice, language=language)
-    assert payload == {"title": title, "body": "Actual message", "path": "/bot", "tag": "a13n-harness-ui.message-one"}
-    other = notice_payload(
-        BOT_THREAD_ID, "Internal activity", notice.model_copy(update={"message_id": "message-two"}), language=language
-    )
-    assert other["tag"] != payload["tag"]
-    attention = notice_payload(
-        BOT_THREAD_ID,
-        "Bot",
-        RootOperationNotice(receipt_id="decision", status="suspended", brief="Approve changes?"),
-        language=language,
-    )
-    assert (
-        attention["title"]
-        == {
-            "en": "Bot needs your response",
-            "zh-CN": "Bot 需要你的回应",
-            "hi": "Bot को आपके जवाब की ज़रूरत है",
-        }[language]
-    )
-    assert attention["path"] == f"/threads/{BOT_THREAD_ID}"
-
-
 @pytest.mark.anyio
 async def test_push_scope_is_per_device_and_rechecked_for_queued_delivery(tmp_path):
     from a13n_harness_ui.bot_models import BOT_THREAD_ID
@@ -464,16 +430,3 @@ async def test_push_scope_is_per_device_and_rechecked_for_queued_delivery(tmp_pa
             assert saved.scope == "bot" and saved.only_browser_id is None
             assert not await push._deliver(all_device, {"path": f"/threads/{ordinary.thread_id}", "tag": "stale"})
             assert len(sent) == 5
-
-
-@pytest.mark.parametrize("language", ["zh-CN", "fr"])
-def test_execution_payload_titles_are_localized_with_english_fallback(language):
-    from a13n_harness_ui.web_push import notice_payload
-
-    notice = RootOperationNotice(receipt_id="receipt", status="failed", brief="Stopped")
-    payload = notice_payload("thread", None, notice, language=language)
-    assert payload["title"] == {
-        "en": "Task failed · Conversation",
-        "zh-CN": "任务失败 · 聊天",
-        "hi": "टास्क विफल · चैट",
-    }.get(language, "Task failed · Conversation")

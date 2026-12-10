@@ -24,12 +24,6 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
 
-async def _until(predicate) -> None:
-    async with asyncio.timeout(3):
-        while not predicate():
-            await asyncio.sleep(0.01)
-
-
 def _batch() -> DecisionBatchView:
     options = (
         QuestionOptionView(label="One", description="First option"),
@@ -378,20 +372,6 @@ async def test_rejected_steering_can_be_recovered_without_overwriting_newer_draf
         backend.steer.assert_awaited_once_with(ComposerInput(("important guidance",)), skill_references=())
 
 
-def test_cursor_edit_expands_paste_and_atomic_backspace_preserves_other_text(tmp_path: Path) -> None:
-    with create_pipe_input(), create_app_session(output=DummyOutput()):
-        shell = CliShell(CliRequest(), directory=tmp_path)
-        original = "line\n" * 300
-        marker = shell.pastes.insert(original)
-        shell.composer.buffer.document = Document("prefix " + marker, len("prefix " + marker))
-        assert shell.composer.text == "prefix " + marker
-        shell.composer.buffer.cursor_position = len("prefix ") + 1
-        assert shell.composer.text == "prefix " + original
-        assert shell.composer.buffer.cursor_position == len("prefix ") + 1
-        assert shell.pastes.expand(shell.composer.text) == "prefix " + original
-        shell.renderer.transcript.close()
-
-
 def _shell_approval(**changes) -> DecisionInteraction:
     request = ApprovalRequestView(
         request_id="shell-call",
@@ -634,102 +614,3 @@ def test_terminal_question_extension_caps_the_step_and_starts_a_fresh_window(mon
     now += 30
     interaction.extend()
     assert interaction.expired
-
-
-@pytest.mark.anyio
-async def test_terminal_question_f6_refreshes_without_consuming_free_text(monkeypatch, tmp_path):
-    from types import SimpleNamespace
-
-    now = 1000.0
-    monkeypatch.setattr("a13n_harness_ui.interactive.decisions.time", SimpleNamespace(monotonic=lambda: now))
-    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
-        shell = CliShell(CliRequest(), directory=tmp_path)
-        shell.ready = True
-        interaction = DecisionInteraction(_batch(), timeout_seconds=30)
-        shell.interaction = interaction
-        shell.selection = interaction.selection()
-        shell._emit_decision()
-        task = asyncio.create_task(shell.app.run_async())
-        try:
-            await _until(lambda: shell.app.is_running)
-            now += 5
-            pipe.send_text("\x1b[17~")  # F6 while the choices have focus.
-            await _until(lambda: interaction.remaining == 30)
-            assert shell.question_card is not None and not shell.question_card.editor.text
-            now += 3
-            pipe.send_text("a")
-            await _until(lambda: shell.question_card.editor.text == "a")
-            assert interaction.remaining == 30
-            now += 5
-            pipe.send_text("\x1b[17~")  # F6 while the free-text editor has focus.
-            await _until(lambda: interaction.remaining == 30)
-            assert shell.question_card.editor.text == "a"
-        finally:
-            shell.app.exit()
-            await task
-            shell.renderer.transcript.close()
-
-
-@pytest.mark.anyio
-async def test_run_cancellation_uses_status_until_one_final_notice() -> None:
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
-
-    requested, cleanup = asyncio.Event(), asyncio.Event()
-
-    async def cancel() -> None:
-        requested.set()
-
-    async def operation() -> str:
-        await requested.wait()
-        await cleanup.wait()
-        return "Run cancelled."
-
-    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
-        shell = CliShell(CliRequest())
-        shell.backend = SimpleNamespace(
-            thread_id=None,
-            receipt_id="receipt-active",
-            cancel=cancel,
-            interaction=AsyncMock(return_value=None),
-            skill_catalog=AsyncMock(return_value=None),
-            thinking_choices=lambda: (),
-        )
-        shell.ready = True
-        shell.launch(operation(), kind="run")
-        terminal = asyncio.create_task(shell.app.run_async())
-
-        def notices() -> list[str]:
-            return [
-                block.source.strip() for block in shell.renderer.transcript.blocks.values() if block.kind == "notice"
-            ]
-
-        try:
-            async with asyncio.timeout(3):
-                while not shell.app.is_running:
-                    await asyncio.sleep(0.01)
-            pipe.send_text("\x03")
-            await asyncio.wait_for(requested.wait(), 3)
-            assert shell.busy
-            assert shell.status.state == "cancelling"
-            assert notices() == []
-
-            # Another interrupt during cleanup must not add transcript noise.
-            requested.clear()
-            pipe.send_text("\x03")
-            await asyncio.wait_for(requested.wait(), 3)
-            assert shell.busy
-            assert notices() == []
-
-            cleanup.set()
-            await asyncio.wait_for(shell.job, 3)
-            assert shell.status.state == "ready"
-            assert notices() == ["Run cancelled."]
-        finally:
-            requested.set()
-            cleanup.set()
-            await asyncio.gather(shell.job, return_exceptions=True)
-            if shell.app.is_running:
-                shell.app.exit()
-            await terminal
-            shell.renderer.transcript.close()

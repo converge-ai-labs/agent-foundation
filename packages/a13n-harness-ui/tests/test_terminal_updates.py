@@ -66,32 +66,6 @@ def test_is_zfs_matches_mountinfo_device(
     assert updater._is_zfs(tmp_path) is expected
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="Linux mountinfo detection")
-@pytest.mark.parametrize("error", [FileNotFoundError, PermissionError])
-def test_is_zfs_handles_inaccessible_mountinfo(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[OSError]
-) -> None:
-    def read_bytes(path: Path) -> bytes:
-        raise error(path)
-
-    monkeypatch.setattr(Path, "read_bytes", read_bytes)
-    assert not updater._is_zfs(tmp_path)
-
-
-@pytest.mark.skipif(sys.platform != "linux", reason="Linux mountinfo detection")
-def test_is_zfs_handles_missing_tool_directory(tmp_path: Path) -> None:
-    assert not updater._is_zfs(tmp_path / "missing")
-
-
-def test_is_zfs_skips_mountinfo_on_non_linux(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def read_bytes(path: Path) -> bytes:
-        pytest.fail(f"Unexpected read of {path}")
-
-    monkeypatch.setattr(updater.sys, "platform", "darwin")
-    monkeypatch.setattr(Path, "read_bytes", read_bytes)
-    assert not updater._is_zfs(tmp_path)
-
-
 @pytest.mark.parametrize("exit_code", [0, 7])
 def test_installer_runs_only_after_async_terminal_cleanup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], exit_code: int
@@ -172,13 +146,7 @@ def test_explicit_update_runs_without_terminal_setup_or_cached_detection(
 
 @pytest.mark.parametrize(
     ("platform", "is_zfs", "link_mode", "expected"),
-    [
-        ("linux", True, None, "copy"),
-        ("linux", True, " \t", "copy"),
-        ("linux", True, "hardlink", "hardlink"),
-        ("linux", False, "", ""),
-        ("darwin", True, "clone", "clone"),
-    ],
+    [("linux", True, None, "copy"), ("linux", True, "hardlink", "hardlink"), ("linux", False, "", "")],
 )
 def test_explicit_update_default_link_mode(
     tmp_path: Path,

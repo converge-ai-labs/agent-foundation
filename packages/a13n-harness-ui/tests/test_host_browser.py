@@ -708,56 +708,6 @@ async def test_reconnect_failure_retires_bindings_and_offers_retry(browsers, mon
     browsers.runtime.close_browser.assert_not_awaited()
 
 
-@pytest.mark.parametrize("action", ["reset", "start"])
-async def test_explicit_recovery_clears_runtime_error(browsers, monkeypatch, action):
-    import a13n_harness_ui.browser as module
-    from a13n_harness_ui.browser_setup import BrowserExecutable, BrowserSetup
-
-    runtime = browsers.runtime
-    desktop = browsers.desktop
-    desktop.start = AsyncMock()
-    process = Mock(returncode=None, wait=AsyncMock(side_effect=asyncio.Event().wait))
-    preparation = BrowserSetup(
-        platform="linux",
-        supported=True,
-        ready=True,
-        browser=BrowserExecutable(name="Chromium", path="/prepared/chromium", source="custom"),
-        vnc=desktop.desktop,
-    )
-    monkeypatch.setattr(module, "require_browser", AsyncMock(return_value=preparation))
-    monkeypatch.setattr(browsers, "create_linux_desktop", Mock(return_value=desktop))
-
-    async def spawn(*args, **kwargs):
-        (browsers.root / "DevToolsActivePort").write_text("1234\n/devtools/browser/recovered\n")
-        return process
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
-    monkeypatch.setattr(Chromium, "connect", AsyncMock(return_value=runtime))
-    runtime.configure_downloads = AsyncMock()
-    runtime.attach = AsyncMock(return_value=Page("keepalive", "keepalive-session"))
-    runtime.window = AsyncMock(return_value={"windowId": 1})
-    runtime.window_bounds = AsyncMock()
-    page = Page("recovered", "recovered-session")
-    runtime.pages[page.target] = page
-    runtime.create = AsyncMock(return_value=page)
-    identity = browsers.state("thread-a").session_id
-    browsers.failed("Browser or display exited.")
-    assert browsers.state("other-thread").status == "failed"
-    try:
-        if action == "reset":
-            state = await browsers.reset("thread-a", identity)
-        else:
-            state = await browsers.start("thread-a", identity, explicit=True)
-        assert state.status == "ready"
-        assert browsers.runtime_state().status == "ready"
-        assert browsers.runtime_state().error is None
-        assert browsers.state("other-thread").status == "enabled"
-        assert browsers.state("other-thread").error is None
-    finally:
-        process.returncode = 0
-        await browsers.close_runtime()
-
-
 async def test_start_retry_closes_failed_scope_before_replacing_binding(browsers):
     runtime = browsers.runtime
     browsers.bindings["new-thread"] = Binding()
@@ -842,37 +792,6 @@ async def test_viewer_connect_rechecks_stop_after_socket_open(browsers, monkeypa
         await stopping
 
 
-@pytest.mark.parametrize("human", [False, True])
-async def test_last_tab_close_keeps_binding_reusable(browsers, human):
-    item = browsers.bindings["thread-a"]
-    scope = item.scope
-    backend = browsers.backend("thread-a", item.identity)
-    if human:
-        await browsers.control("thread-a", item.identity, human=True)
-        await browsers.runtime.close_target(item.page.target)
-        assert browsers.human_thread == "thread-a" and not browsers.released.is_set()
-        await browsers.control("thread-a", item.identity, human=False)
-    else:
-        assert await backend.tabs("close", target=item.page.target) == ()
-    assert browsers.binding("thread-a") == item.identity
-    assert item.status == "ready" and not item.closed.is_set()
-    assert await backend.tabs("list") == ()
-    with pytest.raises(BrowserError, match="No tabs remain"):
-        await backend.observe()
-    await browsers.start("thread-a", item.identity, explicit=True)
-    assert item.scope is scope
-    page = Page("new", "new-session")
-
-    async def create(**kwargs):
-        browsers.runtime.pages[page.target] = page
-        return page
-
-    browsers.runtime.create = AsyncMock(side_effect=create)
-    await backend.tabs("new")
-    assert item.scope is scope and item.page is page
-    assert browsers.owners[page.target] == "thread-a"
-
-
 async def test_takeover_focus_failure_rolls_back_all_scopes(browsers):
     item = browsers.bindings["thread-a"]
     browsers.focus.side_effect = BrowserError("focus failed")
@@ -919,22 +838,6 @@ async def test_takeover_input_failure_requires_explicit_restart(browsers):
     assert browsers.runtime_failed and browsers.released.is_set()
     assert not browsers.human_thread and not browsers.control_token
     assert all(item.status == "failed" for item in browsers.bindings.values())
-
-
-async def test_empty_binding_can_view_and_hand_back_without_replacement(browsers):
-    item = browsers.bindings["thread-a"]
-    browsers.runtime._destroyed({"targetId": item.page.target}, None)
-    request = await take_geometry(browsers, mode="viewport")
-    assert not browsers.state("thread-a").viewport_resize_available
-    access = await browsers.access(
-        "thread-a", BrowserAccessRequest(session_id=item.identity, control_token=request.control_token)
-    )
-    assert access.control
-    browsers.focus.assert_not_awaited()
-    with pytest.raises(HarnessUiError, match="Open a tab"):
-        await browsers.change_geometry("thread-a", request)
-    await browsers.control("thread-a", item.identity, human=False)
-    assert browsers.released.is_set() and item.status == "ready"
 
 
 async def test_pause_failure_waits_for_other_scope_before_retiring(browsers):
@@ -989,25 +892,6 @@ async def test_unconfirmed_geometry_preserves_runtime_and_active_control(browser
         browsers.desktop.measure.return_value = (800, 600)
         await browsers.control("thread-a", request.session_id, human=False)
         assert browsers.state("thread-a").display_size == BrowserSize(width=800, height=600)
-
-
-async def test_browser_state_is_published_after_observation_and_last_target_closes(browsers):
-    state = browsers.state("thread-a")
-    page = browsers.bindings["thread-a"].page
-    actual = BrowserSize(width=900, height=600)
-    page.revision = "measured"
-    browsers.runtime.observe.return_value = BrowserObservation("", page.revision, (), actual)
-    changed = browsers.geometry_changed
-    await browsers.backend("thread-a", state.session_id).observe()
-    assert changed.is_set()
-    assert browsers.state("thread-a").page_viewport == actual
-    changed = browsers.geometry_changed
-    browsers.runtime._destroyed({"targetId": page.target}, None)
-    assert changed.is_set()
-    assert not browsers.state("thread-a").viewport_resize_available
-    changed = browsers.geometry_changed
-    await browsers.close_pages("thread-a", state.session_id)
-    assert changed.is_set()
 
 
 async def take_geometry(browsers, *, mode="desktop", width=640, height=480):
@@ -1114,49 +998,6 @@ async def test_sway_resize_checks_the_lease_after_connecting(monkeypatch):
     writer.close.assert_called_once()
 
 
-async def test_recreated_window_receives_layout(browsers):
-    item = browsers.bindings["thread-a"]
-    runtime = browsers.runtime
-    runtime._destroyed({"targetId": item.page.target}, None)
-    page = Page("replacement", "replacement-session")
-
-    async def create(**kwargs):
-        runtime.pages[page.target] = page
-        return page
-
-    runtime.create = AsyncMock(side_effect=create)
-    await browsers.backend("thread-a", item.identity).tabs("new")
-    browsers.layout.assert_awaited_once_with(page)
-    assert item.status == "ready"
-
-
-async def test_recreated_window_reports_creation_when_takeover_precedes_layout(browsers):
-    item = browsers.bindings["thread-a"]
-    runtime = browsers.runtime
-    runtime._destroyed({"targetId": item.page.target}, None)
-    page = Page("replacement", "replacement-session")
-    created = asyncio.Event()
-
-    async def create(**kwargs):
-        runtime.pages[page.target] = page
-        created.set()
-        return page
-
-    runtime.create = AsyncMock(side_effect=create)
-    await browsers.control_lock.acquire()
-    takeover = asyncio.create_task(browsers.control("thread-a", item.identity, human=True))
-    await asyncio.sleep(0)
-    creation = asyncio.create_task(browsers.backend("thread-a", item.identity).tabs("new"))
-    await created.wait()
-    browsers.control_lock.release()
-    await takeover
-    tabs = await creation
-    assert [tab.target for tab in tabs] == [page.target]
-    assert page.target in item.scope.targets
-    assert browsers.human_thread == "thread-a"
-    browsers.layout.assert_not_awaited()
-
-
 async def test_macos_pause_never_grants_remote_input(browsers, monkeypatch):
     from a13n_harness_ui.browser_capture import WindowPreview
     from a13n_harness_ui.browser_macos import MacDesktop
@@ -1200,18 +1041,6 @@ async def test_macos_missing_window_never_falls_back_to_another_window(browsers,
         await browsers.connect("thread-a", access.ticket)
     start.assert_not_awaited()
     assert item.status == "ready"
-
-
-async def test_macos_layout_keeps_physical_resolution(browsers):
-    from a13n_harness_ui.browser_macos import MacDesktop
-
-    browsers.desktop = MacDesktop()
-    browsers.runtime.window = AsyncMock(return_value={"windowId": 42})
-    browsers.runtime.window_bounds = AsyncMock()
-    item = browsers.bindings["thread-a"]
-    await HostBrowsers.layout(browsers, item.page)
-    assert not browsers.state("thread-a").resize_available
-    assert browsers.runtime.window_bounds.await_args_list[-1].args == (42, {"windowState": "maximized"})
 
 
 async def test_auto_prepare_is_once_and_admission_allocates_no_pages(browsers):

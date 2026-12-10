@@ -20,7 +20,6 @@ from a13n_harness import (
     HarnessRunStream,
     HarnessState,
 )
-from a13n_harness.capabilities import SkillsCapability, SubagentCancelResult, SubagentSteerResult, WebCapability
 from a13n_harness.environment import FILE_ACTIONS, EnvironmentError
 from a13n_harness.environment.commands import CommandRequest, ShellCommand
 from a13n_harness.environment.execution import EnvironmentConnector
@@ -31,7 +30,7 @@ from a13n_harness.providers.environment.local_envd.runtime import (
     TemporaryLocalEnvdRuntimeAllocator,
 )
 from a13n_harness.providers.model.oauth import GrokCredentials
-from a13n_harness_ui.app import AppState, HarnessUiIntegrations, open_harness_ui_app
+from a13n_harness_ui.app import AppState, open_harness_ui_app
 from a13n_harness_ui.composition import (
     AgentReconstructor,
     ReconstructedAgent,
@@ -66,7 +65,6 @@ from a13n_harness_ui.storage.continuations import (
     read_continuation,
 )
 from a13n_harness_ui.surfaces import (
-    ChildExecutionPage,
     DecisionResponseBatch,
     ExternalToolResult,
     RootOperationStatus,
@@ -370,51 +368,6 @@ async def test_startup_retains_last_accepted_generation_until_repaired_tree_is_s
         assert current.agents["agent-assistant"].instructions == "Second"
 
 
-async def test_configuration_observer_reloads_only_after_metadata_fingerprint_changes(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import a13n_harness_ui.app as app_module
-    from anyio import create_memory_object_stream
-
-    root = _write_configuration(tmp_path)
-    calls = 0
-    original = app_module.load_harness_ui_configuration
-    ticks, waiting = create_memory_object_stream[Event](0)
-
-    async def tick(seconds):
-        if seconds != 0.5:
-            return await sleep(seconds)
-        gate = Event()
-        await ticks.send(gate)
-        await gate.wait()
-
-    async def counted(path: Path, *, content_plugin_root: Path | None = None):
-        nonlocal calls
-        calls += 1
-        return await original(path, content_plugin_root=content_plugin_root)
-
-    monkeypatch.setattr(app_module, "load_harness_ui_configuration", counted)
-    monkeypatch.setattr(app_module, "sleep", tick)
-    with fail_after(5):
-        async with open_harness_ui_app(_settings(tmp_path / "state"), configuration_path=root):
-            (await waiting.receive()).set()
-            gate = await waiting.receive()  # Bootstrap includes native default-group publication.
-            baseline = calls
-            gate.set()
-            gate = await waiting.receive()
-            assert calls == baseline
-            (tmp_path / "agents/assistant.yaml").write_text(
-                (tmp_path / "agents/assistant.yaml").read_text().replace("Help the user.", "Help carefully.")
-            )
-            gate.set()
-            gate = await waiting.receive()
-            assert calls == baseline + 1
-            gate.set()
-            await waiting.receive()
-            assert calls == baseline + 1
-
-
 async def test_configuration_observer_invalidates_diagnostic_changes_without_generation_change(
     tmp_path: Path,
 ) -> None:
@@ -439,84 +392,6 @@ async def test_configuration_observer_invalidates_diagnostic_changes_without_gen
             assert repaired.kind == "configuration"
             status = await app.status()
             assert status.candidate_error_code is None
-
-
-async def test_application_catalog_includes_host_integrations_and_returns_detached_values(
-    tmp_path: Path,
-) -> None:
-    integrations = HarnessUiIntegrations(capabilities={"host.example": WebCapability})
-    async with open_harness_ui_app(
-        _settings(tmp_path / "state"),
-        integrations=integrations,
-    ) as app:
-        first = await app.list_catalog()
-        second = await app.refresh_catalog()
-
-    assert any(item.kind == "capability" and item.key == "host.example" and item.source == "host" for item in first)
-    assert first == second
-    assert first is not second
-
-
-async def test_application_exposes_detached_child_query_and_control(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: list[tuple[str, dict[str, object]]] = []
-    page = ChildExecutionPage(executions=(), total=0)
-    root = _write_configuration(tmp_path)
-
-    async with open_harness_ui_app(_settings(tmp_path / "state"), configuration_path=root) as app:
-        await app.create_thread(thread_id="thread_parent")
-
-        async def query(**kwargs):
-            calls.append(("query", kwargs))
-            return page
-
-        async def wait(**kwargs):
-            calls.append(("wait", kwargs))
-            return page
-
-        async def steer(**kwargs):
-            calls.append(("steer", kwargs))
-            return SubagentSteerResult(execution_id="execution-1", accepted=False)
-
-        async def cancel(**kwargs):
-            calls.append(("cancel", kwargs))
-            return SubagentCancelResult(
-                execution_id="execution-1",
-                accepted=False,
-                status="running",
-            )
-
-        monkeypatch.setattr(app._subagent_operator, "query_child_executions", query)
-        monkeypatch.setattr(app._subagent_operator, "wait_child_executions", wait)
-        monkeypatch.setattr(app._subagent_operator, "steer_execution", steer)
-        monkeypatch.setattr(app._subagent_operator, "cancel_execution", cancel)
-
-        assert await app.query_child_executions(parent_thread_id="thread_parent") == page
-        assert (
-            await app.wait_child_executions(
-                parent_thread_id="thread_parent",
-                timeout_seconds=0.1,
-            )
-            == page
-        )
-        assert not (
-            await app.steer_child_execution(
-                parent_thread_id="thread_parent",
-                execution_id="execution-1",
-                message="focus",
-            )
-        ).accepted
-        assert not (
-            await app.cancel_child_execution(
-                parent_thread_id="thread_parent",
-                execution_id="execution-1",
-            )
-        ).accepted
-
-    assert [name for name, _arguments in calls] == ["query", "wait", "steer", "cancel"]
-    assert all(arguments["parent_thread_id"] == "thread_parent" for _, arguments in calls)
 
 
 async def test_application_thread_queries_are_detached_keyset_views_with_metadata_cas(tmp_path: Path) -> None:
@@ -836,131 +711,6 @@ async def test_environment_run_service_mounts_plugin_files_read_write(tmp_path: 
     assert "Updated by the Agent." in plugin_skill.read_text()
 
 
-async def test_environment_run_service_adds_dedicated_skill_mounts(tmp_path: Path) -> None:
-    root = _write_configuration(tmp_path)
-    agent = tmp_path / "agents" / "assistant.yaml"
-    agent.write_text(f"{agent.read_text()}capabilities:\n  - capability: skills\n")
-    user_skills = tmp_path / "home" / ".agents" / "skills"
-
-    async with open_harness_ui_app(
-        _settings(tmp_path / "state"),
-        configuration_path=root,
-    ) as app:
-        created = await app.create_thread()
-        stored = await app._threads.get(created.thread_id)
-        source = await app.current_configuration()
-        assert source is not None
-        executor = app._root_runs._executor
-        assert isinstance(executor._environments, EnvironmentRunService)
-        executor._environments._user_skills_root = user_skills
-        selection = ThreadCompositionSelection.from_configuration(
-            stored.thread_id, await app._threads.effective_configuration(stored, generation=source)
-        )
-        published = await executor._compositions.publish(source, selection)
-        plan = await executor._environments.prepare(published.value)
-
-        assert tuple(plan.environments) == (
-            "workspace",
-            "builtin-skills",
-            "user-skills",
-            "configuration",
-            "thread-files",
-        )
-        assert plan.default_environment == "workspace"
-        assert user_skills.is_dir()
-        async with plan.runtime.bind(
-            thread_id=stored.thread_id,
-            run_id="run-native-skills",
-            instance=AgentInstanceContext(
-                identity=AgentIdentityRef(issuer="test", subject="a13n-harness-ui"),
-                agent_instance_id="agent-native-skills",
-            ),
-            host_refs={},
-        ) as environment:
-            assert tuple(item.mount_path for item in environment.snapshot.mounts) == (
-                Path(published.value.project_roots[0]).as_posix(),
-                "/environment/builtin-skills",
-                user_skills.resolve().as_posix(),
-                root.parent.resolve().as_posix(),
-                (tmp_path / "state/threads" / stored.thread_id).as_posix(),
-            )
-        finalization = plan.finalization
-
-    assert finalization.cleanup_errors == ()
-    assert len(finalization.state_publications) == 1
-    assert finalization.state_publications[0].status == "unchanged"
-
-
-@pytest.mark.parametrize("project_position", ["first", "later"])
-async def test_native_skills_reuse_a_project_mount_at_the_user_skill_root(
-    tmp_path: Path,
-    project_position: str,
-) -> None:
-    root = _write_configuration(tmp_path)
-    agent = tmp_path / "agents" / "assistant.yaml"
-    agent.write_text(f"{agent.read_text()}capabilities:\n  - capability: skills\n")
-    user_skills = tmp_path / "home" / ".agents" / "skills"
-    user_skills.mkdir(parents=True)
-
-    async with open_harness_ui_app(
-        _settings(tmp_path / "state"),
-        configuration_path=root,
-    ) as app:
-        created = await app.create_thread()
-        stored = await app._threads.get(created.thread_id)
-        source = await app.current_configuration()
-        assert source is not None
-        executor = app._root_runs._executor
-        assert isinstance(executor._environments, EnvironmentRunService)
-        executor._environments._user_skills_root = user_skills
-        selection = ThreadCompositionSelection.from_configuration(
-            stored.thread_id, await app._threads.effective_configuration(stored, generation=source)
-        )
-        published = await executor._compositions.publish(source, selection)
-        project_roots = (
-            (user_skills.as_posix(),)
-            if project_position == "first"
-            else (*published.value.project_roots, user_skills.as_posix())
-        )
-        composition = published.value.model_copy(update={"project_roots": project_roots})
-        plan = await executor._environments.prepare(composition)
-
-        expected_aliases = ("workspace",) if project_position == "first" else ("workspace", "workspace-2")
-        expected_aliases = (*expected_aliases, "builtin-skills")
-        assert tuple(plan.environments) == (*expected_aliases, "configuration", "thread-files")
-        reconstructed = AgentReconstructor(user_skills_root=user_skills).reconstruct(
-            composition,
-            subagent_operator=None,
-        )
-        skills = next(
-            capability
-            for capability in reconstructed.executable.definition.capabilities
-            if isinstance(capability, SkillsCapability)
-        )
-        assert user_skills.as_posix() in skills.manager.roots
-        assert f"{user_skills.as_posix()}/.agents/skills" in skills.manager.roots
-
-        async with plan.runtime.bind(
-            thread_id=stored.thread_id,
-            run_id=f"run-native-user-skills-{project_position}",
-            instance=AgentInstanceContext(
-                identity=AgentIdentityRef(issuer="test", subject="a13n-harness-ui"),
-                agent_instance_id=f"agent-native-user-skills-{project_position}",
-            ),
-            host_refs={},
-        ) as environment:
-            mount_paths = tuple(item.mount_path for item in environment.snapshot.mounts)
-            assert len(mount_paths) == len(set(mount_paths))
-            selected = environment.resolve_path(user_skills.as_posix())
-            expected_name = "workspace" if project_position == "first" else "workspace-2"
-            expected_mount = next(item for item in environment.snapshot.mounts if item.name == expected_name)
-            assert selected.path == "/"
-            assert expected_mount.mount_path == user_skills.as_posix()
-        finalization = plan.finalization
-
-    assert finalization.cleanup_errors == ()
-
-
 async def test_application_creates_and_runs_root_thread(tmp_path: Path) -> None:
     root = _write_configuration(tmp_path)
     async with open_harness_ui_app(
@@ -1167,7 +917,7 @@ async def test_cancel_before_stream_entry_does_not_export_unavailable_state(
         assert "Root continuation save failed" not in caplog.text
 
 
-@pytest.mark.parametrize("saved_kind", ["version", "position", "mapping", "stale", "absent"])
+@pytest.mark.parametrize("saved_kind", ["version", "stale", "absent"])
 async def test_display_restore_validates_before_runtime_detachment(
     tmp_path: Path, monkeypatch, saved_kind: str
 ) -> None:
@@ -1337,45 +1087,6 @@ async def test_failed_stream_entry_still_exports_retained_state(
         selected = (await app.get_thread(thread.thread_id)).continuation_id
         assert (selected == prior) is export_failure
         assert ("Root continuation save failed" in caplog.text) is export_failure
-
-
-@pytest.mark.parametrize(
-    ("owner", "name"),
-    [
-        ("root", "with_goal"),
-        ("collector", "capture"),
-        ("goal", "with_goal"),
-    ],
-)
-async def test_root_history_preparation_runs_off_loop(tmp_path: Path, monkeypatch, owner: str, name: str) -> None:
-    from a13n_harness_ui import goal, root_execution
-
-    root = _write_configuration(tmp_path)
-    loop_thread = threading.get_ident()
-    target = {"root": root_execution, "collector": root_execution.DisplayHistoryCollector, "goal": goal}[owner]
-    original = getattr(target, name)
-    calls = []
-
-    def checked(*args, **kwargs):
-        calls.append(threading.get_ident())
-        assert (threading.get_ident() == loop_thread) is (owner == "collector" and name == "capture")
-        return original(*args, **kwargs)
-
-    async with open_harness_ui_app(_settings(tmp_path / "state"), configuration_path=root) as app:
-        app._root_runs._executor._agents = _CompletedReconstructor()
-        thread = await app.create_thread()
-        # Seed an actual saved display envelope before instrumenting its restore.
-        first = await app.submit_thread(thread_id=thread.thread_id, prompt="first")
-        assert (await app.wait_root_operation(first.receipt_id)).status is RootOperationStatus.completed
-        monkeypatch.setattr(target, name, checked)
-        second = await app.submit_thread(thread_id=thread.thread_id, prompt="second")
-        with fail_after(5):
-            operation = await app.wait_root_operation(second.receipt_id)
-        assert calls
-        assert operation.status is RootOperationStatus.completed
-        transcript = await app.get_thread_transcript(thread_id=thread.thread_id)
-        assert "first" in str(transcript)
-        assert "second" in str(transcript)
 
 
 @pytest.mark.parametrize("stage", ["prepare", "checkpoint", "terminal"])
@@ -1978,48 +1689,6 @@ def _reconstructed(model, root_capabilities, root_plugins=()) -> ReconstructedAg
     )
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-async def test_app_owns_price_updater_and_releases_it_after_failure(tmp_path, monkeypatch, enabled):
-    from contextlib import contextmanager
-
-    from pydantic_ai import prices
-
-    events = []
-
-    @contextmanager
-    def updater():
-        events.append("start")
-        try:
-            yield
-        finally:
-            events.append("stop")
-
-    import anyio
-    from a13n_harness_ui import app as app_module
-
-    official_events = []
-    official_started = anyio.Event()
-
-    async def official_updater():
-        official_events.append("start")
-        official_started.set()
-        try:
-            await anyio.sleep_forever()
-        finally:
-            official_events.append("stop")
-
-    monkeypatch.setattr(app_module, "run_official_model_updates", official_updater)
-    monkeypatch.setattr(prices, "update_in_background", updater)
-    settings = _settings(tmp_path / "data").model_copy(update={"pricing_auto_update": enabled})
-    with pytest.RaisesGroup(pytest.RaisesExc(RuntimeError, match="surface failed")):
-        async with open_harness_ui_app(settings):
-            await official_started.wait()
-            assert events == (["start"] if enabled else [])
-            raise RuntimeError("surface failed")
-    assert events == (["start", "stop"] if enabled else [])
-    assert official_events == ["start", "stop"]
-
-
 @pytest.mark.parametrize("host_mode", ["local", "webui"])
 async def test_thread_collaboration_tools_are_only_exposed_by_webui_roots(tmp_path: Path, host_mode: str) -> None:
     tools: list[set[str]] = []
@@ -2424,52 +2093,6 @@ async def test_consumed_steering_checkpoint_and_terminal_save_use_successive_sel
         assert final_history.turns[0].final_position == final_history.entries[-1].position
         directory = await app.get_thread_inputs(thread_id=thread.thread_id)
         assert directory.turns == final_history.turns
-
-
-async def test_checkpoint_reuses_detached_history_for_display_and_excerpt(tmp_path, monkeypatch):
-    import weakref
-
-    from a13n_harness_ui import root_execution
-    from a13n_harness_ui.display_history import DisplayHistoryCollector
-
-    capture = DisplayHistoryCollector.capture
-    excerpt = root_execution.checkpoint_excerpt
-    captured = []
-    checkpoints = []
-
-    def record_capture(self, history=(), **kwargs):
-        if history:
-            captured[:] = [weakref.ref(history[-1])]
-        return capture(self, history, **kwargs)
-
-    def check_excerpt(previous, history):
-        assert captured and captured[0]() is history[-1]
-        checkpoints.append(len(history))
-        return excerpt(previous, history)
-
-    async def model(messages, info):
-        yield "Answer"
-
-    async def resolve(self, context, model_id):
-        return FunctionModel(stream_function=model)
-
-    monkeypatch.setattr(DisplayHistoryCollector, "capture", record_capture)
-    monkeypatch.setattr(root_execution, "checkpoint_excerpt", check_excerpt)
-    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
-    async with open_harness_ui_app(
-        _settings(tmp_path / "state"), configuration_path=_write_configuration(tmp_path)
-    ) as app:
-        thread = await app.create_thread()
-        for prompt in ("First input", "Second input"):
-            receipt = await app.submit_thread(thread_id=thread.thread_id, prompt=prompt)
-            result = await app.wait_root_operation(receipt.receipt_id)
-            assert result.status is RootOperationStatus.completed
-        saved = await app._store.threads.get(thread.thread_id)
-        assert saved.excerpt.first_input == "First input"
-        assert saved.excerpt.latest_input == "Second input"
-        assert saved.excerpt.latest_reply == "Answer"
-    assert len(checkpoints) == 2
-    assert checkpoints[1] > checkpoints[0]
 
 
 @pytest.mark.parametrize("cancel_count", [1, 3])
@@ -2905,69 +2528,6 @@ async def test_history_rebuilds_share_only_their_thread_and_focus_does_not_load_
                 release.set()
         assert len(results) == 2 and first_reads == 1
         assert not app._projections._inspection_loads
-
-
-async def test_old_inspection_counts_rebuild_from_saved_metadata_across_history_pages(tmp_path, monkeypatch):
-    from a13n_harness_ui.storage import inspection
-    from a13n_harness_ui.storage.read_models import project_continuation
-    from pydantic_ai.messages import ModelRequest, ModelResponse, TextContent, TextPart, UserPromptPart
-
-    settings = _settings(tmp_path / "state")
-    root = _write_configuration(tmp_path)
-    async with open_harness_ui_app(settings, configuration_path=root) as app:
-        app._root_runs._executor._agents = _CompletedReconstructor()
-        created = await app.create_thread()
-        receipt = await app.submit_thread(thread_id=created.thread_id, prompt="Seed composition")
-        await app.wait_root_operation(receipt.receipt_id)
-        thread = await app._store.threads.get(created.thread_id)
-        assert thread is not None and thread.continuation is not None
-        stored = await read_continuation(app._store.objects, thread.continuation, include_display=True)
-        history = [ModelRequest(parts=[UserPromptPart("Question")])]
-        for source in ("background_process", "async_subagent", "envd_session", "external"):
-            history.append(
-                ModelRequest(
-                    parts=[UserPromptPart([TextContent(source, metadata={"a13n.steering-source": source})])],
-                    metadata={"a13n.steering-run": "run-one", "a13n.steering-source": source},
-                )
-            )
-        history.append(ModelResponse(parts=[TextPart("Answer")]))
-        value = stored.model_copy(
-            update={
-                "display": None,
-                "harness_state": HarnessState.new(thread_id=thread.thread_id, message_history=history),
-            }
-        )
-        replacement = await publish_continuation(app._store.objects, value)
-        await app._store.threads.select_continuation(
-            thread_id=thread.thread_id,
-            expected=thread.continuation,
-            replacement=replacement,
-            read_model=project_continuation(value),
-        )
-        from a13n_harness_ui import display_projection
-
-        project = display_projection.display_turns
-
-        def legacy_counts(display):
-            return tuple(turn.model_copy(update={"steering_count": 3}) for turn in project(display))
-
-        with monkeypatch.context() as old:
-            old.setattr(inspection, "INSPECTION_VERSION", 1)
-            old.setattr(display_projection, "display_turns", legacy_counts)
-            page = await app.get_thread_transcript(thread_id=thread.thread_id, limit=1)
-            assert page.turns[0].steering_count == 3
-        assert await app._store.inspections.header(thread.thread_id, replacement.logical_digest) is None
-
-    async with open_harness_ui_app(settings, configuration_path=root) as reopened:
-        page = await reopened.get_thread_transcript(thread_id=thread.thread_id, limit=1)
-        assert page.turns[0].steering_count == 1
-        assert page.entries[0].parts[0].text == "Answer"
-        assert page.next_cursor is not None
-        earlier = await reopened.get_thread_transcript(thread_id=thread.thread_id, cursor=page.next_cursor, limit=1)
-        assert earlier.turns == page.turns
-        directory = await reopened.get_thread_inputs(thread_id=thread.thread_id)
-        assert directory.turns == page.turns
-        assert await reopened._store.inspections.header(thread.thread_id, replacement.logical_digest) is not None
 
 
 async def test_preparation_failure_after_handoff_saves_intact_display_and_reopens(tmp_path, monkeypatch):

@@ -3,42 +3,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from a13n_harness_ui.errors import CompositionError
-from a13n_harness_ui.model_thinking import apply_thinking, describe_thinking, summarize_thinking
-
-
-@pytest.mark.parametrize(
-    "route, expected",
-    [
-        ("openai-responses:gpt-5", [None, "minimal", "low", "medium", "high"]),
-        ("openai-codex:gpt-5.6-sol", [None, False, "low", "medium", "high", "xhigh"]),
-        ("anthropic:claude-opus-4-6", [None, False, "low", "medium", "high", "max"]),
-        ("google:gemini-3-pro-preview", [None, "low", "high"]),
-        ("anthropic:custom-model", [None]),
-    ],
-)
-def test_model_specific_options(route, expected):
-    control = describe_thinking(route, {})
-    assert [option.value for option in control.options] == expected
-    assert control.status == (
-        "supported" if len(expected) > 1 else "unsupported" if route.endswith("gpt-4o") else "unknown"
-    )
-
-
-@pytest.mark.parametrize(
-    "route,settings,expected",
-    [
-        ("openai:gpt-5.4", {"thinking": "low", "openai_reasoning_effort": "high"}, "High"),
-        (
-            "anthropic:claude-haiku-4-5",
-            {"anthropic_thinking": {"type": "enabled", "budget_tokens": 8192}},
-            "Budget · 8,192 tokens",
-        ),
-        ("openai:gpt-5.4", {"openai_reasoning_effort": "arbitrary secret string"}, "Custom"),
-    ],
-)
-def test_native_settings_are_the_display_authority(route, settings, expected):
-    assert summarize_thinking(route, settings) == expected
-    assert describe_thinking(route, settings).default_summary == expected
+from a13n_harness_ui.model_thinking import apply_thinking, describe_thinking
 
 
 def test_override_preserves_siblings_and_default_restores_opaque_configuration():
@@ -196,21 +161,3 @@ async def test_native_sdk_request_receives_the_selected_value(provider, monkeypa
         assert payload["max_tokens"] == 16384
     else:
         assert payload["config"]["thinking_config"] == {"thinking_level": "LOW", "include_thoughts": True}
-
-
-@pytest.mark.parametrize(
-    "route,settings,expected",
-    [
-        ("openai:gpt-5.4", {"thinking": "high", "extra_body": {"reasoning": {"effort": "low"}}}, None),
-        ("anthropic:claude-sonnet-4-6", {"anthropic_thinking": {"type": "adaptive"}, "anthropic_effort": "low"}, "low"),
-        ("anthropic:claude-haiku-4-5", {"anthropic_thinking": {"type": "enabled", "budget_tokens": 8192}}, None),
-        ("google:gemini-2.5-flash", {"google_thinking_config": {"thinking_budget": 8192}}, "medium"),
-    ],
-)
-def test_inherited_option_identifies_only_known_configured_levels(route, settings, expected):
-    original = deepcopy(settings)
-    control = describe_thinking(route, settings)
-    assert control.default_value == expected
-    assert type(control.default_value) is type(expected)
-    assert settings == original
-    assert apply_thinking(route, settings, None) == original

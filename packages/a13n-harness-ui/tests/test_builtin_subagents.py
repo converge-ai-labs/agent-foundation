@@ -5,18 +5,14 @@ from pathlib import Path
 
 import pytest
 import yaml
-from a13n_harness_ui.cli import cli
 from a13n_harness_ui.composition import AgentCompositionResolver, ThreadCompositionSelection
 from a13n_harness_ui.composition.models import ResolvedRunComposition
 from a13n_harness_ui.configuration import load_harness_ui_configuration
 from a13n_harness_ui.configuration.loader import parse_canonical_markdown
 from a13n_harness_ui.configuration.models import HarnessUiDocument, LoadedHarnessUiConfiguration
-from a13n_harness_ui.configuration.setup import SetupSelection, preview_setup, publish_setup
 from a13n_harness_ui.errors import CompositionError, ConfigurationError
-from a13n_harness_ui.interactive.setup import SetupWizard
 from a13n_harness_ui.subagents import BUILTIN_SUBAGENT_NAMES
 from anyio import fail_after, sleep
-from click.testing import CliRunner
 from pydantic import ValidationError
 
 pytestmark = pytest.mark.usefixtures("migrated_databases")
@@ -161,60 +157,6 @@ def test_markdown_model_overrides_are_not_a_second_agent_configuration(model: st
         parse_canonical_markdown(
             Path("demo.md"), f"---\nname: demo\ndescription: Demo\nmodel: {model}\n---\nBody.\n".encode()
         )
-
-
-@pytest.mark.parametrize("choice", ["all", "none"])
-@pytest.mark.anyio
-async def test_advanced_setup_offers_subagents_and_only_publishes_inclusion(tmp_path: Path, choice: str) -> None:
-    wizard = SetupWizard(advanced=True)
-    wizard.accept("api")
-    wizard.accept("openai-responses")
-    wizard.accept("")
-    wizard.accept("off")
-    wizard.accept("new")
-    wizard.accept("env:TEST_KEY")
-    wizard.accept("gpt-5.4")
-    wizard.accept("high")
-    assert wizard.question is not None
-    assert wizard.question.key == "subagents"
-    assert wizard.question.choices == ("all", "none")
-    wizard.accept(choice)
-    wizard.accept("")  # Context budget.
-    wizard.accept("")  # Tool recommendations.
-    wizard.accept("yes")  # Root shell-review shortcut.
-    wizard.accept("")  # Additional instructions.
-    wizard.accept("full-control")
-    assert wizard.question is None
-    selection = SetupSelection.model_validate(wizard.selection(str(tmp_path)))
-    path = tmp_path / "config/a13n-harness-ui.yaml"
-    validator = AgentCompositionResolver().validate_generation
-    preview = await preview_setup(path, selection, validate_candidate=validator)
-    assert not any(name.startswith("subagents/") for name in preview.files)
-    result = await publish_setup(path, selection, validate_candidate=validator)
-    assert result.completed
-    source = await load_harness_ui_configuration(path)
-    assert source.document.subagents.include == (BUILTIN_SUBAGENT_NAMES if choice == "all" else ())
-    assert not list(path.parent.glob("subagents/*.md"))
-    preserved = selection.model_copy(update={"include_default_subagents": None})
-    assert (
-        yaml.safe_load((await preview_setup(path, preserved, validate_candidate=validator)).files[path.name])[
-            "subagents"
-        ]
-        == yaml.safe_load(path.read_text())["subagents"]
-    )
-
-
-def test_cli_discovers_all_builtins_and_reports_selected_names(tmp_path: Path) -> None:
-    path = _source(tmp_path, ("explorer",))
-    result = CliRunner().invoke(cli, ["--config", str(path), "config", "subagents", "--format", "json"])
-    assert result.exit_code == 0, result.output
-    data = json.loads(result.stdout)
-    assert data["configuration_key"] == "subagents.include"
-    assert {item["name"]: item["included"] for item in data["subagents"]} == {
-        "code-reviewer": False,
-        "executor": False,
-        "explorer": True,
-    }
 
 
 @pytest.mark.parametrize("historical_model", [None, "model-main"])

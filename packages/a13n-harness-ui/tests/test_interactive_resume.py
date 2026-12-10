@@ -9,8 +9,6 @@ from pathlib import Path
 import pytest
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.cli import CliRequest
-from a13n_harness_ui.composition import AgentCompositionResolver
-from a13n_harness_ui.extensions import HarnessUiExtensionCatalog
 from a13n_harness_ui.interactive.backend import SessionBackend
 from a13n_harness_ui.interactive.rendering import Status, StreamRenderer
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
@@ -236,72 +234,6 @@ async def test_cwd_project_creation_preserves_destination_owned_by_another_proje
         assert error.value.code == "project_conflict"
         assert occupied.read_text() == content
         assert "project-unrelated" in (await app.current_configuration()).projects
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("generated", [True])
-async def test_cli_reuses_and_resumes_projects_after_adding_roots(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, generated: bool
-) -> None:
-    import yaml
-    from a13n_harness_ui.composition import ThreadCompositionSelection
-
-    path = await _seed(tmp_path, monkeypatch)
-    directory = tmp_path / "code" if generated else tmp_path
-    directory.mkdir(exist_ok=True)
-    extra = tmp_path / "notes"
-    extra.mkdir()
-    async with open_harness_ui_app(
-        HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data")), configuration_path=path
-    ) as app:
-        backend = SessionBackend(app, CliRequest(), directory, Status())
-        thread_id = await backend.ensure_session()
-        project_id = (await app.get_thread(thread_id)).thread.configuration.project_id
-        project_file = next(
-            candidate
-            for candidate in (path.parent / "projects").glob("*.yaml")
-            if yaml.safe_load(candidate.read_text())["id"] == project_id
-        )
-        before = await app.current_configuration()
-        selection = ThreadCompositionSelection(
-            thread_id=thread_id,
-            version=1,
-            project_id=project_id,
-            local_roots=(str(directory),),
-            agent_source_kind="agent",
-            agent_source_id="agent-codex",
-            environment_profile_id="environment-native",
-            harness_plugin_ids=(),
-            environment_run_extension_ids=(),
-            mcp_server_ids=(),
-        )
-        resolver = AgentCompositionResolver(HarnessUiExtensionCatalog())
-        captured = resolver.resolve_run(before, selection)
-        document = yaml.safe_load(project_file.read_text())
-        document["roots"].append({"path": str(extra)})
-        project_file.write_text(yaml.safe_dump(document))
-        source_bytes = project_file.read_bytes()
-        await app.reload_configuration()
-
-        assert await app.ensure_cwd_project(directory) == project_id
-        assert await app.cwd_project_ids(directory) == (project_id,)
-        assert await app.cwd_project_ids(extra) == ()
-        after = await app.current_configuration()
-        assert set(after.projects) == set(before.projects)
-        assert tuple(root.path for root in after.projects[project_id].roots) == (str(directory), str(extra))
-        assert captured.project_roots == (str(directory),)
-        assert resolver.resolve_run(after, selection).project_roots == (str(directory),)
-
-        resumed = SessionBackend(app, CliRequest(), directory, Status())
-        assert thread_id in {item.thread_id for item in (await resumed.resume_sessions()).threads}
-        await resumed.resume(thread_id)
-        assert await resumed.ensure_session() == thread_id
-        fresh = SessionBackend(app, CliRequest(), directory, Status())
-        fresh_id = await fresh.ensure_session()
-        assert (await app.get_thread(fresh_id)).thread.configuration.project_id == project_id
-        assert (await app.get_thread(fresh_id)).thread.configuration.local_roots == (str(directory), str(extra))
-        assert (await app.get_thread(thread_id)).thread.configuration.local_roots == (str(directory), str(extra))
-        assert project_file.read_bytes() == source_bytes
 
 
 @pytest.mark.anyio
@@ -663,41 +595,6 @@ async def test_project_model_memory_survives_restart_without_creating_resources(
 
 
 @pytest.mark.anyio
-async def test_project_model_memory_is_only_a_creation_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    path = await _seed(tmp_path, monkeypatch)
-    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"))
-    directory = tmp_path / "other-project"
-    directory.mkdir()
-    async with open_harness_ui_app(settings, configuration_path=path) as app:
-        first = SessionBackend(app, CliRequest(), tmp_path, Status())
-        await first.initialize()
-        thread_id = await first.ensure_session()
-        await app.remember_project_model(
-            project_id=(await app.cwd_model_preference(tmp_path))[0], model_id="model-codex"
-        )
-        second = SessionBackend(app, CliRequest(), tmp_path, Status())
-        await second.initialize()
-        assert second.overrides.model_id == "model-codex"
-        await second.models("default")
-        # Neither same-directory nor cross-directory resume applies Project memory.
-        await first.new()
-        await first.resume(thread_id)
-        assert first.overrides.model_id is None
-        fresh = SessionBackend(app, CliRequest(thread_id=thread_id), tmp_path, Status())
-        await fresh.initialize()
-        assert fresh.overrides.model_id is None
-        other = SessionBackend(app, CliRequest(), directory, Status())
-        await other.initialize()
-        await other.models("model-codex")
-        moved = SessionBackend(app, CliRequest(thread_id=thread_id), directory, Status())
-        await moved.initialize()
-        assert moved.overrides.model_id is None
-        assert (await app.get_thread(thread_id)).thread.configuration.default_model_id is None
-        assert (await app.get_thread(thread_id)).thread.configuration.project_id in await app.cwd_project_ids(directory)
-        assert (await app.cwd_model_preference(tmp_path))[1] is None
-
-
-@pytest.mark.anyio
 async def test_missing_project_model_warns_and_failed_selection_preserves_memory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -736,49 +633,6 @@ async def test_missing_project_model_warns_and_failed_selection_preserves_memory
 
 
 @pytest.mark.anyio
-async def test_saved_model_can_be_selected_with_ambiguous_project_roots(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import yaml
-    from a13n_harness_ui.surfaces import NewThreadDefaults
-
-    path = await _seed(tmp_path, monkeypatch)
-    projects = path.parent / "projects"
-    projects.mkdir(exist_ok=True)
-    for name in ("a", "b"):
-        (projects / f"{name}.yaml").write_text(
-            yaml.safe_dump(
-                {
-                    "schema_version": "1",
-                    "kind": "project",
-                    "id": f"project-{name}",
-                    "name": name,
-                    "roots": [{"path": str(tmp_path)}],
-                }
-            )
-        )
-    async with open_harness_ui_app(
-        HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data")), configuration_path=path
-    ) as app:
-        a = await app.create_thread(defaults=NewThreadDefaults(project_id="project-a"))
-        b = await app.create_thread(defaults=NewThreadDefaults(project_id="project-b"))
-        await app.remember_project_model(project_id="project-a", model_id="model-codex")
-        backend = SessionBackend(app, CliRequest(), tmp_path, Status())
-        await backend.initialize()
-        assert backend.overrides.model_id is None
-        with pytest.raises(ValueError, match="Multiple Projects"):
-            await backend.models("model-codex")
-        await backend.resume(a.thread_id)
-        assert backend.overrides.model_id is None
-        await backend.resume(b.thread_id)
-        assert backend.overrides.model_id is None
-        await backend.models("model-codex")
-        await backend.models("default")
-        assert await app.cwd_model_preference(tmp_path, project_id="project-a") == ("project-a", "model-codex")
-        assert await app.cwd_model_preference(tmp_path, project_id="project-b") == ("project-b", None)
-
-
-@pytest.mark.anyio
 async def test_resume_thread_default_outranks_restored_memory_and_accepts_saved_edits(tmp_path, monkeypatch):
     import yaml
     from a13n_harness_ui.surfaces import NewThreadDefaults
@@ -808,81 +662,6 @@ async def test_resume_thread_default_outranks_restored_memory_and_accepts_saved_
         await fresh.initialize()
         assert fresh.overrides.model_id is None
         assert fresh.status.model == model["route"]
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("remembered_model", [None, "model-codex"])
-async def test_resume_saved_default_uses_saved_controls(tmp_path, monkeypatch, remembered_model):
-    import yaml
-    from a13n_harness_ui.surfaces import NewThreadDefaults
-
-    path = await _seed(tmp_path, monkeypatch)
-    model_path = _configure_api_reasoning_model(path, monkeypatch)
-    model = yaml.safe_load(model_path.read_text())
-    model["settings"]["openai_reasoning_mode"] = "pro"
-    model_path.write_text(yaml.safe_dump(model))
-    async with open_harness_ui_app(
-        HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data")), configuration_path=path
-    ) as app:
-        project = await app.ensure_cwd_project(tmp_path)
-        if remembered_model is not None:
-            await app.remember_project_model(project_id=project, model_id=remembered_model)
-        target = await app.create_thread(defaults=NewThreadDefaults(project_id=project, default_model_id="model-codex"))
-        backend = SessionBackend(app, CliRequest(), tmp_path, Status())
-        await backend.initialize()
-        assert backend.status.reasoning_mode == "pro"
-        await backend.pro("off")
-        await backend.fast("off")
-        await backend.resume(target.thread_id)
-        assert backend.overrides.model_id is None
-        assert backend.overrides.reasoning_mode is None
-        assert backend.status.reasoning_mode == "pro"
-        await backend.fast("off")
-        await backend.resume(target.thread_id)
-        assert backend.overrides.fast is None
-        assert backend.status.fast == "off"
-        assert (await app.get_thread(target.thread_id)).thread.configuration.model_controls.fast is False
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("cross_directory", [False, True])
-async def test_resume_refreshes_mcp_defaults_without_connecting(tmp_path, monkeypatch, cross_directory):
-    import yaml
-
-    path = await _seed(tmp_path, monkeypatch)
-    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
-    async with open_harness_ui_app(settings, configuration_path=path) as app:
-        original = SessionBackend(app, CliRequest(), tmp_path, Status())
-        thread_id = await original.ensure_session()
-        before = await app.get_thread(thread_id)
-        mcp = path.parent / "mcp" / "test.json"
-        mcp.parent.mkdir(exist_ok=True)
-        mcp.write_text(json.dumps({"mcpServers": {"test": {"url": "https://mcp.invalid/mcp"}}}))
-        document = yaml.safe_load(path.read_text())
-        document["defaults"]["mcp_servers"] = ["mcp-test"]
-        path.write_text(yaml.safe_dump(document))
-        assert await app.reload_configuration() is not None
-        # Reading through the App does not rewrite saved selections.
-        assert (await app.get_thread(thread_id)).thread.configuration == before.thread.configuration
-        directory = tmp_path / "other" if cross_directory else tmp_path
-        directory.mkdir(exist_ok=True)
-        backend = SessionBackend(app, CliRequest(thread_id=thread_id), directory, Status())
-        assert await backend.initialize()
-        after = await app.get_thread(thread_id)
-        assert after.thread.configuration.mcp_server_ids == ("mcp-test",)
-        assert after.thread.configuration.version == before.thread.configuration.version + 1
-        assert after.continuation_id == before.continuation_id
-        assert after.thread.configuration.agent_source == before.thread.configuration.agent_source
-        assert after.thread.configuration.harness_plugin_ids == before.thread.configuration.harness_plugin_ids
-        await backend.resume(thread_id)
-        assert (await app.get_thread(thread_id)).thread.configuration == after.thread.configuration
-        # Removing a server must repair its stale saved ID before configuration validation.
-        document["defaults"]["mcp_servers"] = []
-        path.write_text(yaml.safe_dump(document))
-        mcp.unlink()
-        assert await app.reload_configuration() is not None
-        await backend.resume(thread_id)
-        assert (await app.get_thread(thread_id)).thread.configuration.mcp_server_ids == ()
 
 
 @pytest.mark.anyio

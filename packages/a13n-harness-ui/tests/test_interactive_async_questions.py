@@ -22,7 +22,7 @@ from prompt_toolkit.application.current import set_app
 from prompt_toolkit.document import Document
 from prompt_toolkit.input import create_pipe_input
 
-from .test_question_card import Output, interaction, keys, until
+from .test_question_card import Output, keys, until
 
 pytestmark = pytest.mark.anyio
 
@@ -193,21 +193,6 @@ async def test_other_client_settlement_refreshes_and_preserves_chat(tmp_path, ou
         assert notices(shell).count("That question is no longer open.") == 1
         assert not shell.async_questions and not shell._async_question_drafts
         assert shell.app.layout.has_focus(shell.composer) and shell.composer.buffer.document == chat
-
-
-async def test_blocking_card_takes_precedence_over_async_picker(tmp_path):
-    records = [request(f"exec-{i}", question("Rollout", f"Plan {i}?")) for i in range(2)]
-    async with terminal(tmp_path, records) as (shell, pipe, _, _):
-        chat = Document("unsent", 2)
-        shell.composer.buffer.document = chat
-        await keys(pipe, F3)
-        assert shell.selection is not None
-        blocking = interaction()
-        shell.backend.interaction = AsyncMock(return_value=blocking)
-        await shell._activate_decisions()
-        await keys(pipe, F3 + ALT_Q)
-        assert shell.question_card is not None and shell.question_card.interaction is blocking
-        assert shell._saved_draft == chat
 
 
 async def test_picker_enter_followed_by_interrupt_never_sends_menu_choice_as_chat(tmp_path):

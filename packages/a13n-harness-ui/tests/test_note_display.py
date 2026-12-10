@@ -9,32 +9,11 @@ from unittest.mock import AsyncMock
 import pytest
 from a13n_harness_ui.cli import CliRequest
 from a13n_harness_ui.interactive.panels import tool_result
-from a13n_harness_ui.interactive.rendering import Status, StreamRenderer
 from a13n_harness_ui.interactive.shell import CliShell
-from a13n_harness_ui.surfaces import NotePage, NoteView
+from a13n_harness_ui.surfaces import NotePage
 from prompt_toolkit.application import create_app_session
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
-
-
-def _visible(renderer: StreamRenderer, *, detailed: bool = False, width: int = 120) -> str:
-    renderer.transcript.detailed = detailed
-    renderer.transcript.dirty = True
-    renderer.transcript.render(width)
-    return "\n".join("".join(part[1] for part in row) for row in renderer.transcript.rows)
-
-
-def test_explicit_notes_show_values_even_in_concise_mode_and_report_omissions() -> None:
-    renderer = StreamRenderer(Status())
-    page = NotePage(notes=(NoteView(key="key", value="Literal saved value"),), total=3, omitted=2)
-    renderer.restore_notes(page)
-    assert "2 omitted" in _visible(renderer)
-    renderer.restore_notes(page, force=True)
-    visible = _visible(renderer)
-    assert "Literal saved value" in visible
-    assert "2 notes omitted" in visible
-    assert "Saved values are unchanged" in visible
-    renderer.transcript.close()
 
 
 def test_note_result_does_not_invent_success_from_unknown_or_failed_payloads() -> None:

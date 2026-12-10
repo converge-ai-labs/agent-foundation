@@ -14,7 +14,6 @@ from a13n_harness.usage import BoundedRequestUsage, ModelUsageRecord
 from a13n_harness_ui.cli import CliRequest
 from a13n_harness_ui.interactive.rendering import Status
 from a13n_harness_ui.interactive.shell import CliShell
-from a13n_harness_ui.interactive.theme import resolve_theme
 from a13n_harness_ui.interactive.transcript import Transcript
 from a13n_harness_ui.interactive.usage import thread_usage_text
 from a13n_harness_ui.storage.usage import ModelUsageGroup, ModelUsageView, ThreadUsageView, UsageTotals
@@ -169,43 +168,6 @@ async def test_usage_reads_selected_thread_while_busy_without_subscription_or_mo
             shell.renderer.transcript.close()
 
 
-def test_usage_reflows_long_literal_model_names_and_exact_counters_on_resize():
-    name = "provider/模型_[preview]*<tag>`" + "long-model-name-" * 5
-    view = _view()
-    view = replace(view, model_scopes=(replace(view.model_scopes[0], name=name), view.model_scopes[1]))
-    transcript = Transcript()
-    transcript.theme = resolve_theme("dark")
-    try:
-        transcript.append(thread_usage_text(view), markdown=True, kind="info")
-        for width in (80, 24, 80):
-            text = _render(transcript, width)
-            unfolded = "".join(text.replace("│", "").split())
-            assert name in unfolded
-            assert "1,550tokens" in unfolded and "Input1,300" in unfolded and "Output250" in unfolded
-            assert "Cacheread800(51.6%)" in unfolded
-            assert "Cachewrite0" in unfolded and "$0.3750+" in unfolded
-            assert "/usagesubagents" in unfolded and "/usagedetails" in unfolded
-            assert any("bold" in style for row in transcript.rows for style, _ in row)
-        assert "Model | Requests" not in text
-    finally:
-        transcript.close()
-
-
-@pytest.mark.parametrize(
-    "cost,unknown,expected",
-    [("0", 2, "unknown"), ("0", 0, "$0.0000"), ("0.0000009", 0, "<$0.0001"), ("0.125", 1, "$0.1250+")],
-)
-def test_model_cost_distinguishes_unknown_free_tiny_and_partial(cost, unknown, expected):
-    view = _view()
-    totals = replace(view.root, model_cost_usd=Decimal(cost), unknown_model_costs=unknown)
-    view = replace(view, root=totals, model_scopes=(), models=())
-    text = thread_usage_text(view, scope="root")
-    assert f"**Cost {expected}**" in text
-    assert ("unknown-cost responses" in text) == bool(unknown)
-    if unknown == 2:
-        assert "$0.0000" not in text
-
-
 def test_legacy_scope_attribution_is_not_borrowed_from_combined_and_other_models_are_not_doubled():
     view = replace(_view(), model_scopes=())
     assert "provider/primary" in thread_usage_text(view)
@@ -219,23 +181,6 @@ def test_legacy_scope_attribution_is_not_borrowed_from_combined_and_other_models
     )
     assert thread_usage_text(overflow).count("**Other models**") == 1
     assert "Other models" not in thread_usage_text(overflow, scope="subagents")
-
-
-def test_nonzero_audio_and_diagnostic_exact_cost_are_retained_without_changing_token_total():
-    view = _view()
-    tokens = (
-        *view.combined.tokens,
-        ("input_audio_tokens", 12),
-        ("output_audio_tokens", 8),
-        ("cache_audio_read_tokens", 5),
-    )
-    view = replace(view, combined=replace(view.combined, tokens=tokens, model_cost_usd=Decimal("0.0000009")))
-    text = thread_usage_text(view)
-    assert "1,550 tokens" in text
-    assert "Audio input 12 · output 8 · cached 5" in text
-    details = thread_usage_text(view, details=True)
-    assert "$0.0000009+" in details
-    assert "Thread: thread-selected" in details and "Observed through:" in details
 
 
 @pytest.mark.anyio

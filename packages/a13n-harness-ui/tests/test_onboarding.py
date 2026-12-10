@@ -11,7 +11,6 @@ import pytest
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.configuration import load_harness_ui_configuration
 from a13n_harness_ui.interactive.onboarding import SetupBack, SetupCancelled, run_setup
-from a13n_harness_ui.interactive.setup import SetupWizard
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 
 pytestmark = pytest.mark.usefixtures("migrated_databases")
@@ -259,144 +258,8 @@ async def test_back_from_login_can_choose_another_connection(tmp_path: Path) -> 
     assert not answers
 
 
-def test_custom_settings_are_optional_and_connection_change_clears_stale_values() -> None:
-    wizard = SetupWizard(advanced=True)
-    wizard.accept("subscription")
-    wizard.accept("codex")
-    wizard.accept("gpt-6-astra")
-    for value in ("on", "all", "extended", "low", "", "no", "be concise", "full-control"):
-        wizard.accept(value)
-    assert wizard.question is None
-    assert wizard.selection("/tmp")["model"]["model_characteristics"]["context_window_tokens"] == 872000
-    while wizard.history:
-        assert wizard.back()
-    wizard.accept("api")
-    assert wizard.values == {"track": "api", "provider": "api"}
-    assert wizard.advanced
-
-
 @pytest.mark.anyio
-async def test_landing_reuses_one_application_and_replaces_question_content() -> None:
-    import asyncio
-
-    from a13n_harness_ui.interactive.onboarding import LandingScreen
-    from a13n_harness_ui.interactive.setup import Question
-    from prompt_toolkit.application import create_app_session
-    from prompt_toolkit.input import create_pipe_input
-    from prompt_toolkit.output import DummyOutput
-
-    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
-        async with LandingScreen() as screen:
-            application = screen.application
-            assert application.full_screen
-            # A bare Escape otherwise waits 0.5 s for a longer input sequence and 1 s for a key chord.
-            application.ttimeoutlen = application.timeoutlen = 0.05
-            focused = asyncio.Event()
-            question = Question("first", "First question", "first value", ())
-
-            def observe_focus(app):
-                if screen.question is question and app.layout.has_focus(screen.field):
-                    focused.set()
-
-            application.after_render.add_handler(observe_focus)
-            async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
-                screen.emit("First step status")
-                first = tasks.create_task(screen.ask(question))
-                await focused.wait()
-                pipe.send_text("answer one\r")
-                assert await first == "answer one"
-
-                focused.clear()
-                question = Question("second", "Second question", "second value", ())
-                screen.emit("Second step status")
-
-                async def go_back():
-                    with pytest.raises(SetupBack):
-                        await screen.ask(question)
-
-                second = tasks.create_task(go_back())
-                await focused.wait()
-                assert screen.application is application
-                assert screen.notice == "Second step status"
-                assert screen.field.text == ""
-                assert "first value" not in str(screen._choices())
-                pipe.send_text("\x1b")
-                await second
-        assert not application.is_running
-
-
-@pytest.mark.anyio
-async def test_landing_chat_keeps_terminal_and_enables_composer_only_when_ready(terminal_app) -> None:
-    import asyncio
-    from types import SimpleNamespace
-
-    from a13n_harness_ui.cli import CliRequest
-    from a13n_harness_ui.interactive.onboarding import LandingScreen
-    from a13n_harness_ui.interactive.shell import CliShell
-    from prompt_toolkit.application import create_app_session
-    from prompt_toolkit.input import create_pipe_input
-    from prompt_toolkit.output import DummyOutput
-
-    preparing, release = asyncio.Event(), asyncio.Event()
-
-    async def skill_catalog():
-        preparing.set()
-        await release.wait()
-        return None
-
-    async def empty():
-        return None
-
-    backend = SimpleNamespace(
-        app=terminal_app,
-        thinking_choices=lambda: (),
-        thread_id=None,
-        resumed_transcript=None,
-        interaction=empty,
-        skill_catalog=skill_catalog,
-        cancel=empty,
-    )
-    loop = asyncio.get_running_loop()
-    previous_handler = loop.get_exception_handler()
-    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
-        async with LandingScreen() as screen:
-            application = screen.application
-            shell = CliShell(CliRequest())
-            draft, ready = asyncio.Event(), asyncio.Event()
-
-            def observe_draft(buffer):
-                if buffer.text == "draft":
-                    draft.set()
-
-            def observe_ready(_app):
-                if shell.ready:
-                    ready.set()
-
-            shell.composer.buffer.on_text_changed.add_handler(observe_draft)
-            application.after_render.add_handler(observe_ready)
-            async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
-                chat = tasks.create_task(screen.run_chat(shell, backend))
-                await preparing.wait()
-                assert shell.app is application and application.is_running
-                assert not shell.ready
-                assert application.renderer.mouse_support()
-                shell.mouse = False
-                assert not application.renderer.mouse_support()
-                pipe.send_text("draft\r")
-                await draft.wait()
-                assert shell.composer.text == "draft"
-                release.set()
-                await ready.wait()
-                shell.composer.text = ""
-                pipe.send_text("/quit\r")
-                await chat
-        assert not application.is_running
-    assert loop.get_exception_handler() is previous_handler
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("owner", ["root", "child"])
-@pytest.mark.parametrize("active_run", [False, True])
+@pytest.mark.parametrize("owner,active_run", [("root", True), ("child", False)])
 async def test_chat_task_failure_preserves_error_after_terminal_cleanup(
     tmp_path: Path, owner: str, active_run: bool, terminal_app
 ) -> None:

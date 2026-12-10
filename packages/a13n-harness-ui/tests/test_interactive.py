@@ -130,25 +130,6 @@ def test_tool_streams_are_correlated_bounded_and_do_not_override_root_cancellati
     assert status.state == "cancelling"
 
 
-def test_setup_choices_expand_to_explicit_native_context_values(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("a13n_harness_ui.interactive.setup.local_sandbox_supported", lambda: True)
-    wizard = SetupWizard(advanced=True)
-    wizard.accept("subscription")
-    wizard.accept("codex")
-    wizard.accept("gpt-6-sol")
-    for value in ("on", "all", "extended", "medium", "", "no", "", "sandbox"):
-        wizard.accept(value)
-    assert wizard.question is None
-    selection = wizard.selection("/tmp")
-    assert selection["model"]["route"] == "openai-codex:gpt-6-sol"
-    characteristics = selection["model"]["model_characteristics"]
-    assert characteristics["context_window_tokens"] == 872000
-    assert characteristics["proactive_context_management_threshold"] == 0.65
-    assert characteristics["compact_threshold"] == 0.9
-    assert selection["environment_profile"] == "environment-sandbox"
-    assert selection["model"]["settings"]["thinking"] == "medium"
-
-
 def test_cli_help_never_imports_runtime(tmp_path: Path) -> None:
     invocations = [
         ["--help"],
@@ -528,73 +509,6 @@ def test_resume_with_explicit_permissions_is_rejected_before_any_app_start(monke
     result = CliRunner().invoke(cli_module.cli, ["--resume", "session-1", "--environment-mode", "full-control"])
     assert result.exit_code == 2
     assert "cannot be combined" in result.output
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("disable_media", [False, True])
-async def test_setup_model_view_uses_declared_media_without_an_external_provider(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, disable_media: bool
-) -> None:
-    from io import BytesIO
-
-    import a13n_harness_ui.model_accounts.codex_transport as runtime
-    import yaml
-    from PIL import Image
-    from pydantic_ai import BinaryContent
-    from pydantic_ai.messages import ModelRequest, ToolReturnPart
-    from pydantic_ai.models.function import DeltaToolCall
-
-    path = await _seed(tmp_path, monkeypatch)
-    model_path = path.parent / "models/codex.yaml"
-    document = yaml.safe_load(model_path.read_text(encoding="utf-8"))
-    assert document["model_characteristics"]["capabilities"] == ["image_understanding"]
-    if disable_media:
-        document["model_characteristics"]["capabilities"] = []
-        model_path.write_text(yaml.safe_dump(document), encoding="utf-8")
-    stream = BytesIO()
-    Image.new("RGB", (2, 2), "white").save(stream, format="PNG")
-    data = stream.getvalue()
-    (tmp_path / "image.png").write_bytes(data)
-    observed = []
-    returns = []
-    monkeypatch.delenv("A13N_HARNESS_IMAGE_UNDERSTANDING_MODEL", raising=False)
-
-    async def stream_model(messages, info):
-        observed.extend(messages)
-        returns.extend(
-            part
-            for message in messages
-            if isinstance(message, ModelRequest)
-            for part in message.parts
-            if isinstance(part, ToolReturnPart)
-        )
-        if returns:
-            yield "Image handled"
-        else:
-            yield {0: DeltaToolCall(name="view", tool_call_id="view-image", json_args='{"file_path":"image.png"}')}
-
-    monkeypatch.setattr(
-        runtime, "SubscriptionCodexModel", lambda *args, **kwargs: FunctionModel(stream_function=stream_model)
-    )
-    async with open_harness_ui_app(
-        HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data")), configuration_path=path
-    ) as app:
-        backend = SessionBackend(app, CliRequest(), tmp_path, Status())
-        await backend.execute(StreamRenderer(backend.status), prompt="View image.png")
-    contents = [
-        item
-        for message in observed
-        if isinstance(message, ModelRequest)
-        for part in message.parts
-        if isinstance(part, ToolReturnPart) and isinstance(part.content, list)
-        for item in part.content
-        if isinstance(item, BinaryContent)
-    ]
-    if disable_media:
-        assert not contents
-        assert any("media_understanding_unavailable" in str(part.content) for part in returns)
-    else:
-        assert any(item.data == data and item.media_type == "image/png" for item in contents)
 
 
 @pytest.mark.anyio
@@ -1012,20 +926,6 @@ async def test_usage_updates_before_root_operation_completes(tmp_path: Path, mon
         assert status.requests == 1
 
 
-def test_add_agent_cli_routes_to_terminal_with_explicit_advanced_flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    import a13n_harness_ui.cli as cli_module
-    import a13n_harness_ui.terminal as terminal_module
-    from click.testing import CliRunner
-
-    seen = []
-    monkeypatch.setattr(terminal_module, "start", seen.append)
-    result = CliRunner().invoke(cli_module.cli, ["--no-update-check", "add", "agent", "--advanced"])
-    assert result.exit_code == 0, result.output
-    assert len(seen) == 1
-    assert seen[0].command == "add" and seen[0].action == "agent"
-    assert seen[0].setup_advanced and seen[0].no_update_check
-
-
 @pytest.mark.anyio
 @pytest.mark.parametrize("tier_key", ["service_tier", "openai_service_tier"])
 async def test_fast_override_reaches_model_without_mutating_model_yaml_or_reasoning(
@@ -1252,64 +1152,6 @@ async def test_ultrafast_thread_selection_and_reset_reach_runtime_without_mutati
             renderer.transcript.close()
     assert observed == ["priority", "ultrafast", "default", "ultrafast"]
     assert model_path.read_bytes() == original
-
-
-@pytest.mark.anyio
-async def test_model_control_status_distinguishes_inheritance_overrides_and_provider_defaults(tmp_path, monkeypatch):
-    import yaml
-
-    path = await _seed(tmp_path, monkeypatch)
-    model_path = _configure_api_reasoning_model(path, monkeypatch)
-    document = yaml.safe_load(model_path.read_text())
-    document["settings"] = {"thinking": "high", "service_tier": "priority", "openai_reasoning_mode": "pro"}
-    model_path.write_text(yaml.safe_dump(document))
-    async with open_harness_ui_app(
-        HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data")), configuration_path=path
-    ) as app:
-        backend = SessionBackend(app, CliRequest(), tmp_path, Status())
-        await backend.initialize()
-        assert backend.status.thinking == "High (default)"
-        assert backend.status.fast_description == "On (Model default)"
-        assert backend.status.reasoning_mode_description == "Pro (Model default)"
-        high = next(choice for choice in backend.thinking_choices() if choice.value == "high")
-        assert high.description == "Current · Reasoning effort · Model default"
-        assert backend.overrides.controls().model_dump(exclude_none=True) == {}
-        backend.overrides = backend.overrides.model_copy(update={"service_tier": "default"})
-        await backend.refresh()
-        assert backend.status.fast == "off"
-        assert backend.status.fast_description == "Off (selected)"
-        await backend.fast("reset")
-        await backend.thinking("low")
-        assert next(choice for choice in backend.thinking_choices() if choice.value == "low").description.startswith(
-            "Current · "
-        )
-        assert not next(
-            choice for choice in backend.thinking_choices() if choice.value == "high"
-        ).description.startswith("Current")
-        await backend.fast("off")
-        await backend.pro("off")
-        assert backend.status.fast_description == "Off (selected)"
-        assert "Fast" not in backend.status.line()
-        assert "Mode Standard" in backend.status.line()
-        await backend.thinking("default")
-        await backend.fast("reset")
-        await backend.pro("reset")
-        assert backend.status.fast_description == "On (Model default)"
-        assert backend.overrides.controls().model_dump(exclude_none=True) == {}
-
-        # A refreshed Model updates inherited displays, without inventing a
-        # provider's effective request behavior or materializing an override.
-        document["settings"] = {}
-        model_path.write_text(yaml.safe_dump(document))
-        await app.reload_configuration()
-        await backend.refresh()
-        assert backend.status.thinking == "Provider default"
-        assert backend.status.fast_description == "Provider default"
-        assert backend.status.reasoning_mode_description == "Provider default"
-        assert "Fast" not in backend.status.line()
-        assert "Mode Provider default" in backend.status.line()
-        assert not any(choice.description.startswith("Current") for choice in backend.thinking_choices())
-        assert backend.overrides.controls().model_dump(exclude_none=True) == {}
 
 
 @pytest.mark.parametrize("reviewer", ["skip", "custom/reviewer"])

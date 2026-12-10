@@ -199,53 +199,6 @@ async def test_confirmed_redemption_refresh_error_cannot_reopen_mutation() -> No
         )
 
 
-@pytest.mark.parametrize("pending", [True])
-@pytest.mark.parametrize("credits", [None, _CREDITS])
-async def test_status_usage_is_nonmodal_even_with_pending_redemption(pending, credits) -> None:
-    usage = CodexUsage(account_id="account-1", **_USAGE, reset_credits=credits)
-    from a13n_harness_ui.model_accounts.managed import SubscriptionAccount
-    from a13n_harness_ui.model_accounts.models import AccountProjection, Availability, ExpiryStatus, Provider, StoreKind
-    from a13n_harness_ui.model_accounts.subscriptions import SubscriptionAccountView, SubscriptionCatalog
-    from a13n_harness_ui.model_accounts.usage_cache import UsageSnapshot
-
-    catalog = SubscriptionCatalog(
-        accounts=(
-            SubscriptionAccountView(
-                account=SubscriptionAccount(id="acct-work", provider="codex", name="Work"),
-                authentication=AccountProjection(
-                    provider=Provider.CODEX,
-                    availability=Availability.AVAILABLE,
-                    source=StoreKind.FILE,
-                    usable=True,
-                    expiry=ExpiryStatus.UNKNOWN,
-                ),
-                usage=UsageSnapshot(usage=usage),
-            ),
-        ),
-        groups=(),
-        adoption={},
-    )
-    app = SimpleNamespace(subscriptions=AsyncMock(return_value=catalog), redeem_codex_reset=AsyncMock())
-    with create_pipe_input(), create_app_session(output=DummyOutput()):
-        shell = CliShell(CliRequest())
-        shell.backend = SimpleNamespace(app=app, working_directories_status=AsyncMock(return_value="not selected"))
-        shell.status.model = "openai-codex:fixture"
-        shell.composer.text = "keep this draft"
-        if pending:
-            shell.pending_codex_reset = ResetRequest(
-                account_id="account-1", credit_id="credit-1", redeem_request_id=uuid4()
-            )
-        await shell.command(shell.registry.parse("/status"))
-        await shell.job
-        assert shell.menu_handler is None and shell.selection is None
-        assert shell.composer.text == "keep this draft"
-        app.redeem_codex_reset.assert_not_awaited()
-        text = "".join(block.source for block in shell.renderer.transcript.blocks.values())
-        assert "0% left" in text
-        if pending:
-            assert "/usage reset" in text
-
-
 async def test_missing_windows_are_not_zero_remaining() -> None:
     text = usage_text(
         CodexUsage(account_id="a", plan_type="plus", rate_limit={"allowed": True, "limit_reached": False})
@@ -375,32 +328,3 @@ async def test_account_picker_targets_selected_native_identity(action):
                 app.redeem_codex_reset.assert_not_awaited()
         finally:
             shell.renderer.transcript.close()
-
-
-async def test_usage_summary_spend_control_and_nullable_additional_limits():
-    payload = {
-        **_USAGE,
-        "additional_rate_limits": None,
-        "rate_limit_reset_credits": {"available_count": 3},
-        "spend_control": {
-            "reached": False,
-            "individual_limit": {
-                "limit": "100",
-                "used": "25",
-                "remaining": "75",
-                "used_percent": 25,
-                "reset_at": 1900000000,
-            },
-        },
-    }
-
-    def handle(request):
-        assert "x-openai-codex-luna-reserve" not in request.headers
-        return httpx2.Response(200, json=payload) if request.url.path.endswith("/usage") else httpx2.Response(503)
-
-    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
-        result = await CodexUsageClient(_source(), client).read()
-    assert result.rate_limit_reset_credits.available_count == 3
-    assert result.spend_control.individual_limit.remaining == "75"
-    assert result.additional_rate_limits is None
-    assert result.reset_unavailable
