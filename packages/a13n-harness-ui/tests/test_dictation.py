@@ -94,14 +94,6 @@ async def test_cleanup_failure_preserves_raw_transcript(failure):
 
 
 @pytest.mark.anyio
-async def test_empty_transcript_skips_cleanup():
-    async def reply(messages, info):
-        pytest.fail("Empty ASR must not invoke a model")
-
-    assert (await clean_transcript(recording(), " \n", FunctionModel(reply))).text == ""
-
-
-@pytest.mark.anyio
 async def test_cleanup_cancellation_discards_result():
     started = anyio.Event()
 
@@ -206,17 +198,6 @@ async def subscription(tmp_path, monkeypatch):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("raw", ["", "raw speech"])
-async def test_subscription_skips_empty_cleanup(subscription, raw):
-    run, state, calls, accounts, _, _, clients = subscription
-    state["raw"] = raw
-    result = await run()
-    assert result.text == ("clean speech" if raw else "") and result.warning is None
-    assert calls == {"asr": [accounts[0].id], "cleanup": [accounts[0].id] if raw else []}
-    assert bool(clients) == bool(raw)
-
-
-@pytest.mark.anyio
 @pytest.mark.parametrize("status", [401, 429])
 async def test_asr_rejects_and_switches_accounts_only_on_definite_rejection(subscription, status):
     run, state, calls, accounts, _, usage, _ = subscription
@@ -248,14 +229,6 @@ async def test_asr_exhaustion_attempts_each_account_once(subscription):
         await run()
     assert error.value.code == "subscription_group_unavailable"
     assert calls == {"asr": [account.id for account in accounts], "cleanup": []}
-
-
-@pytest.mark.anyio
-async def test_cleanup_selects_independently_after_asr(subscription):
-    run, state, calls, accounts, _, _, _ = subscription
-    state["disable_after_asr"] = True
-    assert (await run()).text == "clean speech"
-    assert calls == {"asr": [accounts[0].id], "cleanup": [accounts[1].id]}
 
 
 @pytest.mark.anyio

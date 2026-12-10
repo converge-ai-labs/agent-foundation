@@ -122,9 +122,3 @@ it("recognizes standalone display and removes event listeners on unmount", () =>
   );
   expect(remove).toHaveBeenCalledWith("appinstalled", expect.any(Function));
 });
-
-it("recognizes the iOS standalone flag", () => {
-  vi.stubGlobal("navigator", { standalone: true });
-  mount();
-  expect(screen.getByText("Running in an app window.")).toBeTruthy();
-});

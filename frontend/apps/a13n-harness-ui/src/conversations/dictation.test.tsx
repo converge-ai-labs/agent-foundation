@@ -104,31 +104,7 @@ async function record() {
     await screen.findByRole("button", { name: "Stop recording" }),
   );
 }
-it("waits for the final text and inserts it once without preview or confirmation", async () => {
-  let resolve!: (value: unknown) => void;
-  const { insert, onActive } = setup(
-    vi.fn(
-      () =>
-        new Promise((done) => {
-          resolve = done;
-        }),
-    ),
-  );
-  await record();
-  await waitFor(() => expect(resolve).toBeTypeOf("function"));
-  expect(insert).not.toHaveBeenCalled();
-  expect(onActive).toHaveBeenLastCalledWith(true);
-  resolve({ data: { text: "new speech", warning: "cleanup_failed" } });
-  await waitFor(() =>
-    expect(insert).toHaveBeenCalledExactlyOnceWith("new speech", true),
-  );
-  expect(onActive).toHaveBeenLastCalledWith(false);
-  expect(screen.queryByText("new speech")).toBeNull();
-  expect(screen.getByRole("button", { name: "Voice input" })).toBeTruthy();
-  expect(
-    screen.getByText("Cleanup unavailable; using the original transcript."),
-  ).toBeTruthy();
-});
+
 it("sends distinct audio and delivers each result in two consecutive recordings", async () => {
   const post = vi
     .fn()

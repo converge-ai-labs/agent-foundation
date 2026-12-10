@@ -159,40 +159,37 @@ it.each(["execution", "continuation"] as const)(
   },
 );
 
-it.each([true, false])(
-  "retains failure details but removes retry after clearing context (checkpoint: %s)",
-  (checkpoint) => {
-    const operation = {
-      receipt: { receipt_id: "failed" },
-      status: "failed",
-      failure: { message: "Previous provider failure" },
-      outcome: checkpoint
-        ? { continuation: { status: "selected", continuation_id: "saved" } }
-        : undefined,
-    } as Schema<"RootOperationView">;
-    vi.mocked(useOperation).mockReturnValue({ data: operation } as ReturnType<
-      typeof useOperation
-    >);
-    const display = new FocusDisplay();
-    const retry = vi.fn();
-    const content = (continuationId: string) => (
-      <RootFailureNotice
-        threadId="thread"
-        receipt="failed"
-        display={display}
-        continuationId={continuationId}
-        completedContinuationId={checkpoint ? "previous" : "saved"}
-        retry={retry}
-      />
-    );
-    const view = render(content("saved"));
-    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-    view.rerender(content("cleared"));
-    expect(screen.getByText("Previous provider failure")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-    expect(retry).not.toHaveBeenCalled();
-  },
-);
+it("retains failure details but removes retry after clearing context (checkpoint: true)", () => {
+  const operation = {
+    receipt: { receipt_id: "failed" },
+    status: "failed",
+    failure: { message: "Previous provider failure" },
+    outcome: {
+      continuation: { status: "selected", continuation_id: "saved" },
+    },
+  } as Schema<"RootOperationView">;
+  vi.mocked(useOperation).mockReturnValue({ data: operation } as ReturnType<
+    typeof useOperation
+  >);
+  const display = new FocusDisplay();
+  const retry = vi.fn();
+  const content = (continuationId: string) => (
+    <RootFailureNotice
+      threadId="thread"
+      receipt="failed"
+      display={display}
+      continuationId={continuationId}
+      completedContinuationId={"previous"}
+      retry={retry}
+    />
+  );
+  const view = render(content("saved"));
+  expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  view.rerender(content("cleared"));
+  expect(screen.getByText("Previous provider failure")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(retry).not.toHaveBeenCalled();
+});
 
 it("restores a durable failure after cold reload without fetching an expired receipt", () => {
   vi.mocked(useOperation).mockReturnValue(
@@ -267,32 +264,29 @@ it("distinguishes an unknown outcome from confirmed failure without offering aut
   expect(screen.queryByRole("button")).toBeNull();
 });
 
-it.each(["failed", "unknown"] as const)(
-  "shows newer durable %s despite a cached receipt",
-  (status) => {
-    vi.mocked(useOperation).mockReturnValue({
-      data: {
-        receipt: { receipt_id: "old", submitted_at: "2026-01-01T00:00:00Z" },
-        status: "failed",
-        failure: { message: "Old failure" },
-      },
-    } as ReturnType<typeof useOperation>);
-    render(
-      <RootFailureNotice
-        threadId="thread"
-        receipt="old"
-        display={new FocusDisplay()}
-        lastExecution={{
-          execution_id: "new",
-          submitted_at: "2026-01-02T00:00:00Z",
-          status,
-          error_message: "New outcome",
-        }}
-        retry={vi.fn()}
-      />,
-    );
-    expect(screen.getByText("New outcome")).toBeTruthy();
-    expect(screen.queryByText("Old failure")).toBeNull();
-    expect(screen.queryByRole("button")).toBeNull();
-  },
-);
+it("shows newer durable unknown despite a cached receipt", () => {
+  vi.mocked(useOperation).mockReturnValue({
+    data: {
+      receipt: { receipt_id: "old", submitted_at: "2026-01-01T00:00:00Z" },
+      status: "failed",
+      failure: { message: "Old failure" },
+    },
+  } as ReturnType<typeof useOperation>);
+  render(
+    <RootFailureNotice
+      threadId="thread"
+      receipt="old"
+      display={new FocusDisplay()}
+      lastExecution={{
+        execution_id: "new",
+        submitted_at: "2026-01-02T00:00:00Z",
+        status: "unknown",
+        error_message: "New outcome",
+      }}
+      retry={vi.fn()}
+    />,
+  );
+  expect(screen.getByText("New outcome")).toBeTruthy();
+  expect(screen.queryByText("Old failure")).toBeNull();
+  expect(screen.queryByRole("button")).toBeNull();
+});

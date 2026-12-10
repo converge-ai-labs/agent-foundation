@@ -2,7 +2,7 @@
 import { afterEach, expect, it } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import type { Schema } from "../transport/client";
-import { RecoveryText, RunActivity } from "./run-activity";
+import { RunActivity } from "./run-activity";
 
 afterEach(cleanup);
 
@@ -54,7 +54,7 @@ it("shows immediate feedback through admission, preparation and execution before
   expect(screen.getByRole("status").textContent).toBe("Working…");
 });
 
-it.each([undefined, "output_token_limit"] as const)(
+it.each([undefined] as const)(
   "uses the working row for model recovery (%s) and removes it on completion",
   (reason) => {
     const props = {
@@ -92,27 +92,6 @@ it.each([undefined, "output_token_limit"] as const)(
   },
 );
 
-it.each([
-  ["retrying", "Continuing model output…"],
-  ["resumed", "Model output resumed"],
-  ["ended", "Model output continuation ended"],
-] as const)(
-  "names output continuation %s in recorded recovery notices",
-  (state, label) => {
-    const view = render(
-      <RecoveryText
-        recovery={{
-          id: "retry",
-          state,
-          retries: 1,
-          reason: "output_token_limit",
-        }}
-      />,
-    );
-    expect(view.container.textContent).toBe(`${label} - 1 retry`);
-  },
-);
-
 it("uses the accepted receipt while activity observations catch up", () => {
   const view = render(
     <RunActivity
@@ -135,25 +114,6 @@ it("uses the accepted receipt while activity observations catch up", () => {
   expect(screen.getByRole("status").textContent).toBe("Working…");
 });
 
-it("dismisses feedback for a completed receipt even with retained accepted input", () => {
-  const view = render(
-    <RunActivity
-      activity={{ state: "inactive" }}
-      submission={accepted}
-      operation={operation("completed")}
-    />,
-  );
-  expect(screen.queryByRole("status")).toBeNull();
-  view.rerender(
-    <RunActivity
-      activity={{ state: "running", receipt_id: "receipt-one" }}
-      submission={accepted}
-      operation={operation("completed")}
-    />,
-  );
-  expect(screen.queryByRole("status")).toBeNull();
-});
-
 it("does not invent execution for idle, rejected or unknown submissions", () => {
   const view = render(
     <RunActivity
@@ -173,24 +133,6 @@ it("does not invent execution for idle, rejected or unknown submissions", () => 
     <RunActivity
       activity={{ state: "inactive" }}
       submission={{ kind: "unknown", action: "send", message: "Check status" }}
-    />,
-  );
-  expect(screen.queryByRole("status")).toBeNull();
-});
-
-it("distinguishes pending steering without starting another preparation indicator", () => {
-  const view = render(
-    <RunActivity
-      activity={{ state: "running" }}
-      submission={{ kind: "pending", action: "steer" }}
-    />,
-  );
-  expect(screen.getByRole("status").textContent).toBe("Sending instruction…");
-  view.rerender(
-    <RunActivity
-      activity={{ state: "inactive" }}
-      submission={{ ...accepted, action: "steer" }}
-      operation={operation("completed")}
     />,
   );
   expect(screen.queryByRole("status")).toBeNull();

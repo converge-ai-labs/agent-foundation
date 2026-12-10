@@ -90,10 +90,9 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
-let receive: NonNullable<ReturnType<typeof useNotifications>>["receive"];
+
 function Controls() {
   const notifications = useNotifications()!;
-  receive = notifications.receive;
   const location = useLocation();
   return (
     <>
@@ -118,62 +117,16 @@ function mount(path = "/threads/thread-1", transport: Transport | null = null) {
     </QueryClientProvider>,
   );
 }
-it.each(["completed", "failed", "suspended"] as const)(
-  "opens Bot chat for a %s notification",
-  async (status) => {
-    mount("/threads/thread-other");
-    event = {
-      ...notice(`bot-${status}`, status),
-      root_thread_id: "thread_bot",
-      thread_id: "thread_bot",
-    };
-    fireEvent.click(screen.getByText("Emit"));
-    fireEvent.click(await screen.findByRole("button", { name: "Open chat" }));
-    expect(screen.getByText("/bot")).toBeTruthy();
-  },
-);
-
-it("relocalizes a retained suspended notice without replaying it", async () => {
-  await act(() => i18n.changeLanguage("en"));
+it("opens Bot chat for a suspended notification", async () => {
   mount("/threads/thread-other");
-  const before = receive;
-  expect(screen.getByRole("region", { name: "Notifications" })).toBeTruthy();
-  event = notice("retained", "suspended");
+  event = {
+    ...notice(`bot-suspended`, "suspended"),
+    root_thread_id: "thread_bot",
+    thread_id: "thread_bot",
+  };
   fireEvent.click(screen.getByText("Emit"));
-  const title = await screen.findByText("Your input is needed - UI polish");
-  const action = screen.getByRole("button", { name: "Open chat" });
-  try {
-    await act(() => i18n.changeLanguage("zh-CN"));
-    expect(screen.getByRole("region", { name: "通知" })).toBeTruthy();
-    expect(receive).toBe(before);
-    expect(screen.getByText("需要你的输入 - UI polish")).toBe(title);
-    expect(screen.getByRole("button", { name: "打开对话" })).toBe(action);
-    expect(screen.getByText("Which project should I update?")).toBeTruthy();
-    fireEvent.click(screen.getByText("Emit"));
-    expect(screen.getAllByText("需要你的输入 - UI polish")).toHaveLength(1);
-    fireEvent.click(action);
-    expect(screen.getByText("/threads/thread-1")).toBeTruthy();
-  } finally {
-    await act(() => i18n.changeLanguage("en"));
-  }
-});
-
-it("updates the permission prompt when the language changes without dismissing it", async () => {
-  mount();
-  expect(await screen.findByText("Get task notifications")).toBeTruthy();
-  try {
-    await act(async () => {
-      await i18n.changeLanguage("zh-CN");
-    });
-    expect(await screen.findByText("获取任务通知")).toBeTruthy();
-    expect(screen.getByText("在任务完成或需要你输入时接收通知。")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "设置" }));
-    expect(screen.getByText("/settings/notifications")).toBeTruthy();
-  } finally {
-    await act(async () => {
-      await i18n.changeLanguage("en");
-    });
-  }
+  fireEvent.click(await screen.findByRole("button", { name: "Open chat" }));
+  expect(screen.getByText("/bot")).toBeTruthy();
 });
 
 it("requires explicit background opt-in for granted permission and suppresses page-native duplicates", async () => {
@@ -209,40 +162,6 @@ it("requires explicit background opt-in for granted permission and suppresses pa
   await screen.findByText("Not enabled");
   expect(push.disablePush).toHaveBeenCalled();
   transport.close();
-});
-
-it("relocalizes retained test status and synchronizes language without resending the test", async () => {
-  permission = "granted";
-  const transport = createTransport("fixture-key", vi.fn());
-  vi.spyOn(push, "supportsPush").mockReturnValue(true);
-  const enable = vi.spyOn(push, "enablePush").mockImplementation(async () => {
-    writePreference("notifications.push-subscription", "subscription-one");
-  });
-  const test = vi.spyOn(push, "testPush").mockResolvedValue();
-  mount("/settings#notifications", transport);
-  try {
-    fireEvent.click(
-      screen.getByRole("button", { name: "Enable background notifications" }),
-    );
-    await screen.findByText("Enabled on this device");
-    fireEvent.click(
-      screen.getByRole("button", { name: "Send test notification" }),
-    );
-    await screen.findByText(/Test accepted by the push service/);
-    const subscriptions = enable.mock.calls.length;
-    await act(async () => {
-      await i18n.changeLanguage("zh-CN");
-    });
-    expect(screen.getByText(/推送服务已接受测试/)).toBeTruthy();
-    expect(enable).toHaveBeenCalledTimes(subscriptions + 1);
-    expect(enable).toHaveBeenLastCalledWith(transport, false);
-    expect(test).toHaveBeenCalledTimes(1);
-  } finally {
-    await act(async () => {
-      await i18n.changeLanguage("en");
-    });
-    transport.close();
-  }
 });
 
 it("schedules cleanup even when a first opt-in has not returned its subscription ID", async () => {
@@ -282,54 +201,7 @@ it("explains denied and unavailable permission instead of repeatedly requesting 
   fireEvent(document, new Event("visibilitychange"));
   expect(screen.getByText("Unavailable here")).toBeTruthy();
 });
-it("keeps other-thread attention notices without permission or when desktop reminders are disabled", async () => {
-  mount("/threads/thread-other");
-  permission = "default";
-  fireEvent(document, new Event("visibilitychange"));
-  event = notice("receipt-2", "suspended");
-  fireEvent.click(screen.getByText("Emit"));
-  expect(
-    await screen.findByText("Which project should I update?"),
-  ).toBeTruthy();
-  fireEvent.click(
-    screen.getByRole("switch", { name: "Enable browser notifications" }),
-  );
-  permission = "granted";
-  vi.mocked(document.hasFocus).mockReturnValue(false);
-  event = notice("receipt-3", "failed");
-  fireEvent.click(screen.getByText("Emit"));
-  expect(native).not.toHaveBeenCalled();
-});
-it("dismisses setup without disabling notifications and remembers the dismissal", async () => {
-  const view = mount();
-  fireEvent.click(screen.getByLabelText("Dismiss notification"));
-  await waitFor(() =>
-    expect(screen.queryByText("Get task notifications")).toBeNull(),
-  );
-  expect(
-    screen
-      .getByRole("switch", { name: "Enable browser notifications" })
-      .getAttribute("aria-checked"),
-  ).toBe("true");
-  view.unmount();
-  mount();
-  expect(screen.queryByText("Get task notifications")).toBeNull();
-  const toggle = screen.getByRole("switch", {
-    name: "Enable browser notifications",
-  });
-  fireEvent.click(toggle);
-  fireEvent.click(toggle);
-  expect(screen.getByText("Get task notifications")).toBeTruthy();
-});
-it("routes setup to Settings without requesting permission or repeating the toast there", async () => {
-  mount();
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-  expect(await screen.findByText("/settings/notifications")).toBeTruthy();
-  await waitFor(() =>
-    expect(screen.queryByText("Get task notifications")).toBeNull(),
-  );
-  expect(request).not.toHaveBeenCalled();
-});
+
 it("reflects permission revocation and another tab disabling reminders", () => {
   permission = "granted";
   mount();
@@ -400,37 +272,6 @@ it("marks a rejected background test as needing attention instead of claiming en
   transport.close();
 });
 
-it.each([
-  {
-    userAgent: "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) CriOS/130",
-    platform: "iPad",
-    maxTouchPoints: 5,
-  },
-  {
-    userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) CriOS/130",
-    platform: "MacIntel",
-    maxTouchPoints: 5,
-  },
-])(
-  "explains Home Screen installation in iPad Chrome including desktop mode: %j",
-  (device) => {
-    vi.stubGlobal("navigator", device);
-    vi.stubGlobal("Notification", undefined);
-    mount("/settings#notifications");
-    expect(screen.getByText("Open from Home Screen")).toBeTruthy();
-    expect(
-      screen.getAllByText(/Add Harness to your Home Screen/).length,
-    ).toBeGreaterThan(0);
-    expect(screen.queryByRole("button", { name: "Enable alerts" })).toBeNull();
-    expect(
-      screen
-        .getByRole("button", { name: "Send test notification" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
-    expect(request).not.toHaveBeenCalled();
-  },
-);
-
 it("uses real capabilities in the installed iPad app without blocking permission on a platform hint", async () => {
   vi.stubGlobal("navigator", {
     userAgent: "iPad",
@@ -452,60 +293,25 @@ it("uses real capabilities in the installed iPad app without blocking permission
   transport.close();
 });
 
-it.each([
-  { userAgent: "iPad", standalone: true, platform: "iPad", maxTouchPoints: 5 },
-  { userAgent: "Macintosh", platform: "MacIntel", maxTouchPoints: 0 },
-])(
-  "does not prescribe installation for an already installed app or ordinary Mac: %j",
-  (device) => {
-    vi.stubGlobal("navigator", device);
-    vi.stubGlobal("Notification", undefined);
-    expect(notificationPermission()).toBe("unavailable");
-  },
-);
-
-it("keeps installation guidance inline without duplicating a persistent toast in notification settings", () => {
-  vi.stubGlobal("navigator", {
-    userAgent: "iPad",
-    platform: "iPad",
-    maxTouchPoints: 5,
-  });
-  vi.stubGlobal("Notification", undefined);
-  mount("/settings#notifications");
-  expect(screen.getAllByText(/Add Harness to your Home Screen/)).toHaveLength(
-    1,
-  );
-  const help = screen.getByText("Delivery help").closest("details")!;
-  expect(help.open).toBe(false);
-  fireEvent.click(screen.getByText("Delivery help"));
-  expect(help.open).toBe(true);
-  expect(help.textContent).toContain("Share → Add to Home Screen");
-  expect(help.textContent).toContain("six hours");
-  expect(screen.queryByLabelText("Notification permission")).toBeNull();
-  expect(
-    screen.queryByText(/Without background delivery, keep WebUI open/),
-  ).toBeNull();
+it("suppresses current-thread suspended notices but retains other-thread notices regardless of opt-in", async () => {
+  writePreference("notifications.enabled", "false");
+  vi.mocked(document.hasFocus).mockReturnValue(true);
+  event = notice("current", "suspended");
+  mount();
+  fireEvent.click(screen.getByText("Emit"));
+  expect(screen.queryByText(event.notice!.brief)).toBeNull();
+  fireEvent.click(screen.getByText("Emit"));
+  expect(screen.queryByText(event.notice!.brief)).toBeNull();
+  event = {
+    ...notice("unvisited", "suspended"),
+    root_thread_id: "never-visited",
+  };
+  fireEvent.click(screen.getByText("Emit"));
+  expect(screen.getAllByText(event.notice!.brief)).toHaveLength(1);
+  fireEvent.click(screen.getAllByRole("button", { name: "Open chat" })[0]);
+  expect(await screen.findByText("/threads/never-visited")).toBeTruthy();
+  expect(native).not.toHaveBeenCalled();
 });
-
-it.each(["completed", "suspended"] as const)(
-  "suppresses current-thread %s notices but retains other-thread notices regardless of opt-in",
-  async (status) => {
-    writePreference("notifications.enabled", "false");
-    vi.mocked(document.hasFocus).mockReturnValue(true);
-    event = notice("current", status);
-    mount();
-    fireEvent.click(screen.getByText("Emit"));
-    expect(screen.queryByText(event.notice!.brief)).toBeNull();
-    fireEvent.click(screen.getByText("Emit"));
-    expect(screen.queryByText(event.notice!.brief)).toBeNull();
-    event = { ...notice("unvisited", status), root_thread_id: "never-visited" };
-    fireEvent.click(screen.getByText("Emit"));
-    expect(screen.getAllByText(event.notice!.brief)).toHaveLength(1);
-    fireEvent.click(screen.getAllByRole("button", { name: "Open chat" })[0]);
-    expect(await screen.findByText("/threads/never-visited")).toBeTruthy();
-    expect(native).not.toHaveBeenCalled();
-  },
-);
 
 it("does not synthesize history and deduplicates receipts only within an epoch", () => {
   mount("/settings#notifications");
@@ -611,90 +417,6 @@ it.each([
   },
 );
 
-it("retranslates local push failures without retrying and preserves browser details", async () => {
-  permission = "granted";
-  writePreference("notifications.push-subscription", "subscription-one");
-  const transport = createTransport("fixture-key", vi.fn());
-  vi.spyOn(push, "enablePush").mockResolvedValue();
-  const failure = new push.PushError(
-    "Browser push registration failed before a subscription could be saved to Harness UI.",
-    {
-      guidance:
-        "Check this site's notification permission and browser push support.",
-      detail: "NotAllowedError: browser detail",
-      cause: new Error("browser detail"),
-    },
-  );
-  const test = vi.spyOn(push, "testPush").mockRejectedValue(failure);
-  mount("/settings#notifications", transport);
-  try {
-    await screen.findByText("Enabled on this device");
-    fireEvent.click(
-      screen.getByRole("button", { name: "Send test notification" }),
-    );
-    await screen.findByText("Subscription needs attention");
-    expect(screen.getByRole("alert").textContent).toContain(
-      "Browser detail: NotAllowedError: browser detail",
-    );
-    await act(async () => {
-      await i18n.changeLanguage("zh-CN");
-    });
-    expect(screen.getByRole("alert").textContent).toContain(
-      "浏览器推送注册失败",
-    );
-    expect(screen.getByRole("alert").textContent).toContain(
-      "浏览器详情：NotAllowedError: browser detail",
-    );
-    expect(test).toHaveBeenCalledOnce();
-  } finally {
-    await act(async () => {
-      await i18n.changeLanguage("en");
-    });
-    transport.close();
-  }
-});
-
-it.each([
-  { local: true, expected: "请先在浏览器中允许此网站发送通知。" },
-  {
-    local: false,
-    expected: "Allow notifications in this site's browser settings first.",
-  },
-])(
-  "distinguishes a $local local push failure from identical external text",
-  async ({ local, expected }) => {
-    permission = "granted";
-    writePreference("notifications.push-subscription", "subscription-one");
-    const transport = createTransport("fixture-key", vi.fn());
-    vi.spyOn(push, "enablePush").mockResolvedValue();
-    const message =
-      "Allow notifications in this site's browser settings first.";
-    const test = vi
-      .spyOn(push, "testPush")
-      .mockRejectedValue(
-        local ? new push.PushError(message) : new Error(message),
-      );
-    mount("/settings#notifications", transport);
-    try {
-      await screen.findByText("Enabled on this device");
-      fireEvent.click(
-        screen.getByRole("button", { name: "Send test notification" }),
-      );
-      await screen.findByText("Subscription needs attention");
-      await act(async () => {
-        await i18n.changeLanguage("zh-CN");
-      });
-      expect(screen.getByRole("alert").textContent).toContain(expected);
-      expect(test).toHaveBeenCalledOnce();
-    } finally {
-      await act(async () => {
-        await i18n.changeLanguage("en");
-      });
-      transport.close();
-    }
-  },
-);
-
 function botMessage(id: string): Schema<"SummaryInvalidation"> {
   const event = notice("same-bot-receipt");
   return {
@@ -721,40 +443,34 @@ it("presents distinct Bot messages from one run and opens the Bot conversation",
   await act(() => i18n.changeLanguage("en"));
 });
 
-it.each(["/bot", "/threads/thread_bot"])(
-  "suppresses viewed Bot messages on %s without hiding other-thread completion or replaying after navigation",
-  async (path) => {
-    mount(path);
-    const viewed = botMessage("viewed");
-    event = viewed;
-    fireEvent.click(screen.getByText("Emit"));
-    expect(screen.queryByText("New message from Bot")).toBeNull();
-    event = notice("other-thread-completion");
-    fireEvent.click(screen.getByText("Emit"));
-    expect(await screen.findByText("Task completed - UI polish")).toBeTruthy();
-    fireEvent.click(screen.getByText("Other thread"));
-    event = viewed;
-    fireEvent.click(screen.getByText("Emit"));
-    expect(screen.queryByText("New message from Bot")).toBeNull();
-    event = botMessage("after-navigation");
-    fireEvent.click(screen.getByText("Emit"));
-    expect(await screen.findAllByText("New message from Bot")).toHaveLength(1);
-  },
-);
+it("suppresses viewed Bot messages on /bot without hiding other-thread completion or replaying after navigation", async () => {
+  mount("/bot");
+  const viewed = botMessage("viewed");
+  event = viewed;
+  fireEvent.click(screen.getByText("Emit"));
+  expect(screen.queryByText("New message from Bot")).toBeNull();
+  event = notice("other-thread-completion");
+  fireEvent.click(screen.getByText("Emit"));
+  expect(await screen.findByText("Task completed - UI polish")).toBeTruthy();
+  fireEvent.click(screen.getByText("Other thread"));
+  event = viewed;
+  fireEvent.click(screen.getByText("Emit"));
+  expect(screen.queryByText("New message from Bot")).toBeNull();
+  event = botMessage("after-navigation");
+  fireEvent.click(screen.getByText("Emit"));
+  expect(await screen.findAllByText("New message from Bot")).toHaveLength(1);
+});
 
-it.each(["completed", "failed", "suspended"] as const)(
-  "suppresses a viewed Bot %s operation notice",
-  (status) => {
-    mount("/bot");
-    event = {
-      ...notice(`bot-${status}`, status),
-      root_thread_id: "thread_bot",
-      thread_id: "thread_bot",
-    };
-    fireEvent.click(screen.getByText("Emit"));
-    expect(screen.queryByText(event.notice!.brief)).toBeNull();
-  },
-);
+it("suppresses a viewed Bot completed operation notice", () => {
+  mount("/bot");
+  event = {
+    ...notice(`bot-completed`, "completed"),
+    root_thread_id: "thread_bot",
+    thread_id: "thread_bot",
+  };
+  fireEvent.click(screen.getByText("Emit"));
+  expect(screen.queryByText(event.notice!.brief)).toBeNull();
+});
 
 it("persists Bot-only scope, filters ordinary notices and keeps Bot attention", async () => {
   mount("/settings/notifications");

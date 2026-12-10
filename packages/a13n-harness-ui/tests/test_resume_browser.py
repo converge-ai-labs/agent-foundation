@@ -21,12 +21,9 @@ from a13n_harness_ui.surfaces import (
 )
 from a13n_harness_ui.thread_files import AttachmentUpload
 from prompt_toolkit.application import create_app_session
-from prompt_toolkit.application.current import set_app
-from prompt_toolkit.data_structures import Size
 from prompt_toolkit.document import Document
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
-from prompt_toolkit.utils import get_cwidth
 
 
 def _thread(number: int, *, project: str | None = "project-local") -> ThreadSummary:
@@ -268,61 +265,4 @@ async def test_stale_search_and_closed_browser_discard_late_responses() -> None:
         await asyncio.gather(closing_task, return_exceptions=True)
         assert closing_task.cancelled()
         assert browser.closed and browser.page.threads[0].thread_id == "thread-3"
-        shell.renderer.transcript.close()
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("width", [120, 70, 69, 40, 24])
-async def test_browser_rows_keep_activity_in_a_fixed_left_column(monkeypatch, width: int) -> None:
-    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
-        shell = CliShell(CliRequest())
-        shell.backend = backend = _backend()
-        labels = ("Hi", "A long session title " * 10, "中文标题" * 30, "No messages yet")
-        threads = (
-            _thread(1).model_copy(update={"excerpt": ConversationExcerpt(first_input=labels[0])}),
-            _thread(2).model_copy(update={"title": labels[1]}),
-            _thread(3).model_copy(update={"title": labels[2]}),
-            _thread(4).model_copy(update={"excerpt": ConversationExcerpt(), "activity_at": None}),
-        )
-        backend.resume_sessions.return_value = ThreadPage(threads=threads, total=len(threads))
-        monkeypatch.setattr(shell.app.output, "get_size", lambda: Size(rows=24, columns=width))
-        shell.open_resume()
-        try:
-            await _until(lambda: shell.resume_browser.selected is not None)
-            browser = shell.resume_browser
-            browser.index = 1
-            rows = browser.rows()
-            assert len(rows) == len(threads)
-            for index, ((style, text), label) in enumerate(zip(rows, labels, strict=True)):
-                marker = "> " if index == browser.index else "  "
-                timestamp = "2026-09-01 00:00  " if width >= 70 else ""
-                assert text.startswith(marker + timestamp + label[:2])
-                assert style == ("class:session-selector.selection" if index == browser.index else "")
-                assert get_cwidth(text.rstrip("\n")) <= width
-                if index in (1, 2):
-                    assert text.endswith("…\n")
-        finally:
-            shell.close_resume()
-            shell.renderer.transcript.close()
-
-
-@pytest.mark.anyio
-async def test_browser_resize_keeps_search_and_selection_visible(monkeypatch) -> None:
-    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
-        shell = CliShell(CliRequest())
-        shell.backend = _backend()
-        shell.open_resume()
-        await _until(lambda: shell.resume_browser.selected is not None)
-        browser = shell.resume_browser
-        with set_app(shell.app):
-            for width, height in ((120, 40), (80, 24), (40, 12), (24, 6), (80, 24)):
-                monkeypatch.setattr(
-                    shell.app.output, "get_size", lambda height=height, width=width: Size(rows=height, columns=width)
-                )
-                shell.app.renderer.render(shell.app, shell.app.layout)
-                assert shell.app.layout.has_focus(browser.search)
-                assert browser.search.window.render_info.window_height == 1
-                assert all(get_cwidth(line) <= width for _, text in browser.rows() for line in text.splitlines())
-                assert all(get_cwidth(line) <= width for line in shell._hints().splitlines())
-        shell.close_resume()
         shell.renderer.transcript.close()

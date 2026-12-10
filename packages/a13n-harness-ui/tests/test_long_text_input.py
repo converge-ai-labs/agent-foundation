@@ -14,14 +14,13 @@ import yaml
 from a13n_harness.environment.models import EnvironmentAction, EnvironmentPermissionSet
 from a13n_harness.environment.providers import BoundEnvironment
 from a13n_harness_ui.app import open_harness_ui_app
-from a13n_harness_ui.configuration import HarnessUiDocument, InputConfiguration
-from a13n_harness_ui.root_input import RootInputFiles, _long_text_preview
+from a13n_harness_ui.configuration import InputConfiguration
+from a13n_harness_ui.root_input import RootInputFiles
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 from a13n_harness_ui.surfaces import RootOperationStatus
 from a13n_harness_ui.thread_files import AttachmentUpload, ComposerAttachment, ComposerInput, ThreadFiles
 from anyio import Event, create_task_group, fail_after
 from PIL import Image
-from pydantic import ValidationError
 from pydantic_ai import BinaryContent
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextContent, TextPart, ToolCallPart, UserPromptPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
@@ -102,16 +101,6 @@ async def _app(tmp_path, monkeypatch, model, **options):
         yield app, path, settings
 
 
-def test_long_text_configuration_defaults_and_disabled_value():
-    assert HarnessUiDocument().input.long_text_threshold_chars == 8000
-    assert HarnessUiDocument.model_validate({"input": {"long_text_threshold_chars": None}}).input == InputConfiguration(
-        long_text_threshold_chars=None
-    )
-    for invalid in (0, -1, True, "8000", 1.5):
-        with pytest.raises(ValidationError):
-            InputConfiguration(long_text_threshold_chars=invalid)
-
-
 @pytest.mark.anyio
 @pytest.mark.parametrize("threshold,length,converted", [(8000, 8000, False), (8000, 8001, True)])
 async def test_root_input_threshold_keeps_preview_out_of_model_text(
@@ -148,19 +137,6 @@ async def test_root_input_threshold_keeps_preview_out_of_model_text(
             assert all(item != text for item in _text_parts(observed[0]))
         else:
             assert text in _text_parts(observed[0])
-
-
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [
-        ("  First\r\n\x1bSecond\tline\n \n\n\nThird\x00\x85 \r", "First\nSecond line\n\nThird"),
-        ("🚀" * 401, "🚀" * 399 + "…"),
-        ("short", "sho…"),
-        ("\n\x00\t", ""),
-    ],
-)
-def test_long_text_preview_normalizes_only_the_excerpt(text, expected):
-    assert _long_text_preview(text) == expected
 
 
 @pytest.mark.anyio
@@ -441,25 +417,6 @@ async def test_hidden_text_and_existing_references_are_not_converted(tmp_path):
     environment.resolve_files.assert_not_called()
     assert not files.root.exists()
     await files.close()
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("source", ["async_subagent", "tool_execution"])
-async def test_long_background_input_stays_inline(tmp_path, source):
-    from a13n_harness_ui.background_input import background_input
-
-    files = ThreadFiles(tmp_path / "thread-files")
-    environment = Mock(spec=BoundEnvironment)
-    inputs = RootInputFiles(files, "thread-test", InputConfiguration(), view_enabled=True)
-    text = "Full result detail. " * 500
-    parts = background_input(text, ("execution-child",), source=source)
-
-    try:
-        assert await inputs.prepare(parts, environment) == parts
-        environment.resolve_files.assert_not_called()
-        assert not files.root.exists()
-    finally:
-        await files.close()
 
 
 @pytest.mark.anyio

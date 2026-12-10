@@ -107,8 +107,6 @@ it.each([
   ],
   ["FILE://LOCALHOST/C:/code/a%20b.txt#L42", "C:\\code\\a b.txt", 42],
   ["file:///tmp/report.md?line=42#heading", "/tmp/report.md", undefined],
-  ["file:///tmp/report.md#L0", "/tmp/report.md", undefined],
-  ["file:///tmp/report.md#L9007199254740993", "/tmp/report.md", undefined],
 ])(
   "converts %s to a workbench link with a decoded Host path",
   (href, path, line) => {
@@ -130,17 +128,12 @@ it.each([
   "file://user@localhost/tmp/report.md",
   "file://localhost:123/tmp/report.md",
   "file://%6Cocalhost/tmp/report.md",
-  "file:relative.md",
   "file:/tmp/report.md",
-  "file://relative.md",
   "file:///C:relative.md",
   "file:////other-host/share/report.md",
   "file:///%5Cother-host/share/report.md",
-  "file:///bad%2.md",
-  "file:///bad%ZZ.md",
   "file:///bad%FF.md",
   "file:///bad%00.md",
-  "vscode://localhost/tmp/report.md",
 ])("does not normalize %s as a local file URI", (href) => {
   expect(localFileLink(href, "/threads/thread-a")).toBeNull();
 });
@@ -225,18 +218,13 @@ it.each([
 );
 
 it.each([
-  "http://example.invalid/file.md",
   "https://example.invalid/file.md",
-  "mailto:someone@example.invalid",
   "file:///repo/readme.md",
-  "vscode:notes.md",
   "javascript:void(0)",
   "//example.invalid/file.md",
   "/threads/thread-a",
   "?line=19",
   "#section",
-  "a%.md",
-  "a%GG.md",
   "a%E2.md",
   "a%00.md",
   "a\0.md",

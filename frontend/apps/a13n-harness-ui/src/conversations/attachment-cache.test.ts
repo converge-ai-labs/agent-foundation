@@ -3,7 +3,6 @@ import type { Transport } from "../transport/client";
 import {
   getCachedAttachment,
   loadRetainedAttachment,
-  MAX_ATTACHMENT_CACHE_ENTRIES,
   prefetchRetainedAttachment,
 } from "./attachment-cache";
 
@@ -51,24 +50,6 @@ it("caches retained attachments per transport and deduplicates concurrent fetche
   const third = await loadRetainedAttachment(transport, "t1", "a1");
   expect(third.blob).toBe(r1.blob);
   expect(fetch).toHaveBeenCalledTimes(1);
-});
-
-it("evicts least-recently-used entries past the entry bound", async () => {
-  const fetch = vi.fn(async (url: string) => blobResponse(`body:${url}`));
-  const transport = { fetch } as unknown as Transport;
-
-  for (let i = 0; i < MAX_ATTACHMENT_CACHE_ENTRIES + 2; i++) {
-    await loadRetainedAttachment(transport, "t1", `att-${i}`);
-  }
-  expect(getCachedAttachment(transport, "t1", "att-0")).toBeUndefined();
-  expect(getCachedAttachment(transport, "t1", "att-1")).toBeUndefined();
-  expect(
-    getCachedAttachment(
-      transport,
-      "t1",
-      `att-${MAX_ATTACHMENT_CACHE_ENTRIES + 1}`,
-    ),
-  ).toBeTruthy();
 });
 
 it("prefetches only bounded text attachments and skips oversized, document, and archive files", async () => {

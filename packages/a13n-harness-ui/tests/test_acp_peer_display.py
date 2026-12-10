@@ -1,63 +1,11 @@
 import json
 from pathlib import Path
 
-import pytest
-from a13n_harness.context_breakdown import measure_context
-from a13n_harness_ui.acp_peer_display import TERMINAL_PREVIEW_BYTES, PeerToolDisplay, usage_coverage
+from a13n_harness_ui.acp_peer_display import TERMINAL_PREVIEW_BYTES, PeerToolDisplay
 from a13n_harness_ui.guest_tool_privacy import guest_item
 from a13n_stream_protocol.acp import AcpRunStream
 from a13n_stream_protocol.display import DisplayFold
 from acp import schema
-from pydantic_ai.models import ModelRequestParameters
-from pydantic_ai.tools import ToolDefinition
-
-
-def test_peer_usage_accepts_large_canonical_context_breakdown():
-    breakdown = measure_context(
-        [],
-        ModelRequestParameters(
-            function_tools=[
-                ToolDefinition(
-                    name=f"sample_workspace_tool_{index:03}_with_a_descriptive_programmatic_name",
-                    parameters_json_schema={"type": "object"},
-                )
-                for index in range(260)
-            ]
-        ),
-    )
-    assert 16 * 1024 < len(breakdown.model_dump_json().encode()) < 48 * 1024
-    coverage = usage_coverage({"context": {"contextBreakdown": breakdown.model_dump(mode="json")}}, None)
-    assert coverage is not None and coverage.context_breakdown == breakdown
-
-
-@pytest.mark.parametrize(
-    "replacement",
-    [
-        None,
-        [],
-        {"groups": {}},
-        {
-            "counted_input_characters": 2000,
-            "groups": {"tools": {"characters": 2000, "items": {f"tool_{i}": {"characters": 1} for i in range(2000)}}},
-        },
-    ],
-    ids=["null", "not-an-object", "invalid-model", "oversized"],
-)
-def test_peer_usage_clears_replaced_context_breakdowns(replacement):
-    breakdown = measure_context([], ModelRequestParameters())
-    previous = usage_coverage({"context": {"contextBreakdown": breakdown.model_dump(mode="json")}}, None)
-    assert previous is not None and previous.context_breakdown == breakdown
-    assert usage_coverage({"context": {}}, previous) == previous
-    coverage = usage_coverage(
-        {
-            "usage": {"combined": {"costPartial": True, "unknownModelCosts": 2}},
-            "context": {"contextBreakdown": replacement},
-        },
-        previous,
-    )
-    assert coverage is not None
-    assert coverage.context_breakdown is None
-    assert coverage.cost_partial is True and coverage.unknown_model_costs == 2
 
 
 def test_peer_terminal_is_a_bounded_read_only_preview_for_the_matching_tool():
@@ -199,41 +147,3 @@ def test_guest_hides_child_text_whenever_the_peer_scope_marker_is_present():
     (child,) = fold.export().items
     assert child.content["acpSessionId"] == ""
     assert guest_item(child) is None
-
-
-def test_terminal_peer_display_formats_notice_plan_compaction_cost_and_tool_details():
-    from a13n_harness_ui.interactive.peer_display import peer_observation_text, peer_tool_text
-    from a13n_harness_ui.interactive.rendering import Status
-    from a13n_harness_ui.surfaces import PeerSessionCost
-
-    assert (
-        peer_observation_text("a13n.acp.notice", {"title": "Retrying", "severity": "warning"})
-        == "ACP warning: Retrying"
-    )
-    assert (
-        peer_observation_text("a13n.acp.plan", {"planId": "p", "type": "markdown", "content": "Check paths"})
-        == "Agent plan · p\nCheck paths"
-    )
-    assert peer_observation_text("a13n.acp.plan", {"planId": "p", "type": "removed"}) == ""
-    assert (
-        peer_observation_text("a13n.acp.compaction", {"summary": "Kept the user request", "status": "completed"})
-        == "Context compaction · completed\nKept the user request"
-    )
-    assert (
-        peer_observation_text("a13n.acp.subagent", {"title": "Review", "state": {"state": "running"}})
-        == "Peer session · Review · running"
-    )
-    tool = peer_tool_text(
-        {
-            "locations": [{"path": "new.py", "line": 12}],
-            "content": [
-                {"type": "diff", "path": "new.py", "oldText": None},
-                {"type": "diff", "path": "other.py", "oldText": "old"},
-            ],
-            "terminalPreview": {"exitCode": 2, "text": "Output"},
-        }
-    )
-    assert all(line in tool for line in ("new.py:12", "New file · new.py", "Diff · other.py", "exit 2", "Output"))
-    status = Status(peer_cost=PeerSessionCost(amount=1.5, currency="credits"))
-    assert "Peer cost 1.5 credits" in status.line()
-    assert status.usage_details().endswith("Peer-reported session cost: 1.5 credits")

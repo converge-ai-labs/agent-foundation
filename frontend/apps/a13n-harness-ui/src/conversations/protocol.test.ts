@@ -1,10 +1,6 @@
-import {
-  appHookTimeout,
-  sharedOrStartApp,
-  waitForState,
-} from "../../tests/app-fixture";
+import { protocolApp } from "../../tests/protocol-app";
+import { appHookTimeout, waitForState } from "../../tests/app-fixture";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import * as Y from "yjs";
 import {
   createTransport,
   result,
@@ -16,11 +12,11 @@ import { ThreadDraft, values } from "./draft";
 import { submitDraft } from "./submit-draft";
 import { FocusDisplay, watchThread } from "./stream";
 
-let app: Awaited<ReturnType<typeof sharedOrStartApp>>;
+let app: ReturnType<typeof protocolApp>;
 let transport: Transport;
 let settlement: Awaited<ReturnType<typeof observeSettlement>>;
 beforeAll(async () => {
-  app = await sharedOrStartApp();
+  app = protocolApp();
   vi.stubGlobal("window", { location: { origin: app.origin } });
   transport = createTransport("test-only-key", () => {
     throw new Error("Unexpected authentication failure");
@@ -38,7 +34,7 @@ afterAll(async () => {
   try {
     settlement?.close();
     transport?.close();
-    await app?.close();
+    app?.close();
   } finally {
     vi.unstubAllGlobals();
   }

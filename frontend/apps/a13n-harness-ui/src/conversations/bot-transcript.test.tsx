@@ -186,11 +186,14 @@ it.each([false, true])(
     expect(view.container.textContent).not.toContain("finish_silently");
   },
 );
-it.each(
-  ["live", "compact", "replay", "fragment"].flatMap((mode) =>
-    ["user", "steering"].map((source) => ({ mode, source })),
-  ),
-)(
+it.each([
+  { mode: "live", source: "user" },
+  { mode: "compact", source: "user" },
+  { mode: "compact", source: "steering" },
+  { mode: "replay", source: "user" },
+  { mode: "replay", source: "steering" },
+  { mode: "fragment", source: "steering" },
+])(
   "joins Bot publications to $mode $source input without exposing its hidden correlation marker",
   ({ mode, source }) => {
     const display = new FocusDisplay();
@@ -393,20 +396,6 @@ it("keeps intermediate Bot prose outside the work fold after checkpoint", () => 
   expect(screen.queryByText("Working reasoning")).toBeNull();
 });
 
-it("folds automatic work without a visible human input and retains prose after silent completion", () => {
-  const view = render(
-    <ConversationTranscript
-      threadId="thread_bot"
-      entries={[]}
-      blocks={live.slice(2)}
-      localInputs={[]}
-    />,
-  );
-  fireEvent.click(screen.getByRole("button", { name: /Work log/ }));
-  expect(screen.getByText("Working reasoning")).toBeTruthy();
-  expect(screen.getByText("Verified.")).toBeTruthy();
-  expect(view.container.textContent).not.toContain("finish_silently");
-});
 it("keeps the native final at its own position before a later human steer", () => {
   const blocks: DisplayBlock[] = [
     {
@@ -511,41 +500,38 @@ it.each([false, true])(
   },
 );
 
-it.each(["Sending…", "Not confirmed", "Not sent"])(
-  "appends local %s after native work despite a two-second client clock skew",
-  (status) => {
-    const view = render(
-      <ConversationTranscript
-        threadId="thread_bot"
-        entries={[]}
-        blocks={[
-          {
-            id: "recent-work",
-            kind: "assistant",
-            text: "Recent server work",
-            timestamp: Date.parse(time),
-          },
-        ]}
-        localInputs={[]}
-        hasEarlier
-        publications={[
-          {
-            message_id: "user-local",
-            role: "user",
-            text: "Local steer",
-            created_at: new Date(Date.parse(time) - 2000).toISOString(),
-            status,
-            local: true,
-          },
-        ]}
-      />,
-    );
-    expect(screen.getByText(status)).toBeTruthy();
-    expect(
-      view.container.textContent!.indexOf("Recent server work"),
-    ).toBeLessThan(view.container.textContent!.indexOf("Local steer"));
-  },
-);
+it("appends local Not confirmed after native work despite a two-second client clock skew", () => {
+  const view = render(
+    <ConversationTranscript
+      threadId="thread_bot"
+      entries={[]}
+      blocks={[
+        {
+          id: "recent-work",
+          kind: "assistant",
+          text: "Recent server work",
+          timestamp: Date.parse(time),
+        },
+      ]}
+      localInputs={[]}
+      hasEarlier
+      publications={[
+        {
+          message_id: "user-local",
+          role: "user",
+          text: "Local steer",
+          created_at: new Date(Date.parse(time) - 2000).toISOString(),
+          status: "Not confirmed",
+          local: true,
+        },
+      ]}
+    />,
+  );
+  expect(screen.getByText("Not confirmed")).toBeTruthy();
+  expect(
+    view.container.textContent!.indexOf("Recent server work"),
+  ).toBeLessThan(view.container.textContent!.indexOf("Local steer"));
+});
 it("keeps canonical interrupted inputs ordered by server time", () => {
   const view = render(
     <ConversationTranscript

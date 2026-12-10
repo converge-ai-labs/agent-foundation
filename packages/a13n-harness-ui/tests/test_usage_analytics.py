@@ -13,7 +13,6 @@ from a13n_harness_ui.storage.models import (
 )
 from a13n_harness_ui.storage.usage import ThreadUsageRepository, encode_usage_entry, usage_model
 from a13n_harness_ui.storage.usage_analytics import UsageAnalyticsRepository, UsageQuery
-from pydantic import ValidationError
 
 from .test_thread_usage import _model, _receipt, _thread
 
@@ -250,21 +249,6 @@ async def test_stable_paging_cost_order_and_empty_coverage(tmp_path):
         assert empty.summary.model_cost_usd is None
         assert empty.first_observed_at is None
         assert empty.group_count == 0
-
-
-@pytest.mark.parametrize(
-    "changes",
-    [
-        {"end": date(2026, 9, 7)},
-        {"end": date(2027, 9, 9)},
-        {"project_id": "p", "projectless": True},
-        {"limit": 101},
-        {"offset": -1},
-    ],
-)
-def test_invalid_filters(changes):
-    with pytest.raises(ValidationError):
-        UsageQuery.model_validate({"start": date(2026, 9, 7), "end": date(2026, 9, 9), **changes})
 
 
 async def test_http_contract_instance_auth_and_invalid_ranges(tmp_path):

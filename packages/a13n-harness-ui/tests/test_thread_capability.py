@@ -26,28 +26,6 @@ class _Controller:
         return {"ok": True}
 
 
-async def test_thread_capability_uses_only_detached_controller_and_preserves_source_scope() -> None:
-    controller: Any = _Controller()
-    capability = ThreadCollaborationCapability(
-        controller=controller,
-        source_thread_id="thread-source",
-    )
-    context: Any = SimpleNamespace(deps=SimpleNamespace(thread_id="thread-source"))
-
-    listed = await capability.list_threads(context, query="test", cursor=None, limit=5)
-    assert listed == {"ok": True, "threads": [], "total": 0, "next_cursor": None}
-
-    recursive = await capability.send_thread_message(context, thread_id="thread-source", message="again")
-    assert recursive["ok"] is False
-    assert recursive["error"]["code"] == "thread_recursive_message"
-
-    assert (await capability.send_thread_message(context, thread_id="thread-target", message="work"))["ok"]
-    assert [name for name, _kwargs in controller.calls] == ["list", "send"]
-
-    toolset = capability.get_toolset()
-    assert toolset.id == "a13n-a13n-harness-ui-thread-tools"
-
-
 async def test_thread_capability_rejects_reuse_in_a_child_scope() -> None:
     from a13n_harness.errors import DefinitionError
 

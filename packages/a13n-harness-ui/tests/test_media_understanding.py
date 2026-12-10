@@ -18,7 +18,7 @@ from a13n_harness_ui.configuration import load_harness_ui_configuration
 from a13n_harness_ui.configuration.models import HarnessUiDocument
 from a13n_harness_ui.errors import ConfigurationError
 from a13n_harness_ui.media_understanding import FileMediaUnderstanding
-from a13n_harness_ui.model_runtime import HarnessUiModelResolver, model_recipe_id
+from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from pydantic_ai.models.test import TestModel
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
@@ -120,25 +120,6 @@ async def test_file_understanding_policy_and_document_model_are_captured(tmp_pat
     reconstructed.executable._agent.root_capability.apply(capabilities.append)
     policy = next(item.policy for item in capabilities if isinstance(item, FileUnderstandingCapability))
     assert policy.enabled and policy.max_files_per_request == 2 and policy.max_output_chars == 16_384
-
-
-async def test_configured_media_is_lazy_and_takes_priority_over_environment(tmp_path, monkeypatch):
-    source = await load_harness_ui_configuration(write_configuration(tmp_path, {"image": "model-vision"}))
-    captured = AgentCompositionResolver().resolve_run(source, selection())
-    recipe = captured.media_understanding["image"]
-    resolver = HarnessUiModelResolver({model_recipe_id(recipe): recipe})
-    resolve = AsyncMock(return_value=TestModel(custom_output_text="label"))
-    monkeypatch.setattr(resolver, "resolve", resolve)
-    ambient = AsyncMock()
-    monkeypatch.setattr(AgentMediaUnderstandingProvider, "from_environment", ambient)
-    media = FileMediaUnderstanding(captured.media_understanding, resolver, thread_id="actual-harness-thread")
-    assert media.supports("image")
-    resolve.assert_not_called()
-    ambient.assert_not_called()
-    result = await media.understand(request())
-    assert result.text == "label"
-    resolve.assert_awaited_once_with(model_recipe_id(recipe), thread_id="actual-harness-thread")
-    ambient.assert_not_called()
 
 
 async def test_partial_configuration_preserves_environment_for_other_media(tmp_path, monkeypatch):

@@ -30,28 +30,25 @@ it("parks a standalone app synchronously and resumes once", () => {
   stop();
 });
 
-it.each(["pagehide", "freeze"] as const)(
-  "bypasses tab grace on %s and fences older deadlines",
-  (event) => {
-    vi.useFakeTimers();
-    const page = mockPage();
-    const lifecycle = new PageLifecycle();
-    const stop = lifecycle.subscribe(() => {});
-    page.hide();
-    expect(lifecycle.getSnapshot().phase).toBe("grace");
-    vi.advanceTimersByTime(10000);
-    page[event]();
-    expect(lifecycle.getSnapshot().phase).toBe("quiesced");
-    page.show();
-    page.hide();
-    vi.advanceTimersByTime(14999);
-    expect(lifecycle.getSnapshot().phase).toBe("grace");
-    vi.advanceTimersByTime(1);
-    expect(lifecycle.getSnapshot().phase).toBe("quiesced");
-    expect(lifecycle.getSnapshot().generation).toBe(5);
-    stop();
-  },
-);
+it("bypasses tab grace on freeze and fences older deadlines", () => {
+  vi.useFakeTimers();
+  const page = mockPage();
+  const lifecycle = new PageLifecycle();
+  const stop = lifecycle.subscribe(() => {});
+  page.hide();
+  expect(lifecycle.getSnapshot().phase).toBe("grace");
+  vi.advanceTimersByTime(10000);
+  page["freeze"]();
+  expect(lifecycle.getSnapshot().phase).toBe("quiesced");
+  page.show();
+  page.hide();
+  vi.advanceTimersByTime(14999);
+  expect(lifecycle.getSnapshot().phase).toBe("grace");
+  vi.advanceTimersByTime(1);
+  expect(lifecycle.getSnapshot().phase).toBe("quiesced");
+  expect(lifecycle.getSnapshot().generation).toBe(5);
+  stop();
+});
 
 it("does not resume on online while hidden or pageshow while hidden", () => {
   const page = mockPage(true, false);

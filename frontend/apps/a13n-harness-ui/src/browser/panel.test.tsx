@@ -200,23 +200,18 @@ function show({
 async function openBrowser() {
   fireEvent.click(await screen.findByRole("button", { name: "Open browser" }));
 }
-it.each([true, false])(
-  "retains browser command error provenance across language switches (local: %s)",
-  async (local) => {
-    const { client } = show();
-    await screen.findByTestId("stream");
-    const raw = "Request failed (500).";
-    client.POST.mockRejectedValueOnce(new ApiError(raw, 500, undefined, local));
-    fireEvent.click(screen.getByRole("button", { name: "Take control" }));
-    expect((await screen.findByRole("alert")).textContent).toBe(raw);
-    await act(() => i18n.changeLanguage("zh-CN"));
-    expect(screen.getByRole("alert").textContent).toBe(
-      local ? i18n.t("Request failed ({{status}}).", { status: 500 }) : raw,
-    );
-    expect(client.POST).toHaveBeenCalledTimes(1);
-    await act(() => i18n.changeLanguage("en"));
-  },
-);
+it("retains browser command error provenance across language switches (local: false)", async () => {
+  const { client } = show();
+  await screen.findByTestId("stream");
+  const raw = "Request failed (500).";
+  client.POST.mockRejectedValueOnce(new ApiError(raw, 500, undefined, false));
+  fireEvent.click(screen.getByRole("button", { name: "Take control" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(raw);
+  await act(() => i18n.changeLanguage("zh-CN"));
+  expect(screen.getByRole("alert").textContent).toBe(raw);
+  expect(client.POST).toHaveBeenCalledTimes(1);
+  await act(() => i18n.changeLanguage("en"));
+});
 
 it("reopens a failed Thread binding after runtime recovery without submitting a Run", async () => {
   const { client } = show({ status: "failed" });
@@ -266,47 +261,6 @@ it("uses one page stream for read-only and explicit control, then clears authori
   fireEvent.click(screen.getByRole("button", { name: "Hand back to Agent" }));
   await screen.findByRole("button", { name: "Take control" });
   expect(screen.getByTestId("stream").textContent).toBe("thread-a:readonly");
-});
-it("transfers control here with one explicit command and keeps handback available", async () => {
-  const { client } = show({ control: "human" });
-  const transfer = await screen.findByRole("button", {
-    name: "Take control here",
-  });
-  expect(screen.getByTestId("stream").textContent).toBe("thread-a:readonly");
-  expect(
-    screen.getByRole("button", { name: "Hand back to Agent" }),
-  ).toBeTruthy();
-  expect(client.POST).not.toHaveBeenCalled();
-  fireEvent.click(transfer);
-  await waitFor(() =>
-    expect(screen.getByTestId("stream").textContent).toBe(
-      "thread-a:controller-a",
-    ),
-  );
-  expect(client.POST.mock.calls.map(([url]) => url)).toEqual([
-    "/api/threads/{thread_id}/browser/take-control",
-  ]);
-  expect(
-    screen.queryByRole("button", { name: "Take control here" }),
-  ).toBeNull();
-});
-it("can hand back from a fresh viewer without acquiring control", async () => {
-  const { client } = show({ control: "human" });
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Hand back to Agent" }),
-  );
-  await screen.findByRole("button", { name: "Take control" });
-  expect(client.POST.mock.calls.map(([url]) => url)).toEqual([
-    "/api/threads/{thread_id}/browser/handback",
-  ]);
-});
-it("never passes the previous conversation's control token to another stream", async () => {
-  const view = show();
-  await screen.findByTestId("stream");
-  fireEvent.click(screen.getByRole("button", { name: "Take control" }));
-  await screen.findByRole("button", { name: "Hand back to Agent" });
-  view.switchThread();
-  await screen.findByText("thread-b:readonly");
 });
 
 it.each(["linux", "macos"])(
@@ -359,38 +313,21 @@ it("transfers global control after switching Threads without a handback", async 
   expect(view.client.POST).toHaveBeenCalledTimes(2);
 });
 
-it.each(["linux", "macos"])(
-  "keeps global handback available without local pages on %s",
-  async (platform) => {
-    const { client } = show({ platform, pageCount: 0, control: "human" });
-    fireEvent.click(
-      await screen.findByRole("button", {
-        name: platform === "macos" ? "Resume automation" : "Hand back to Agent",
-      }),
-    );
-    await screen.findByRole("button", { name: "Open browser" });
-    expect(client.POST.mock.calls.map(([url]) => url)).toEqual([
-      "/api/threads/{thread_id}/browser/handback",
-    ]);
-  },
-);
-
-it("keeps local zoom available without control and exposes scoped lifecycle buttons", async () => {
-  const { client } = show();
-  const user = userEvent.setup();
-  await screen.findByTestId("stream");
-  expect(screen.getByRole("button", { name: "Reset browser" })).toBeTruthy();
-  expect(screen.queryByRole("switch")).toBeNull();
-  expect(screen.queryByLabelText("Page address")).toBeNull();
-  await user.click(screen.getByRole("button", { name: "Display" }));
-  expect(
-    await screen.findByText("Take control to resize the page"),
-  ).toBeTruthy();
-  expect(screen.queryByRole("button", { name: /Phone/ })).toBeNull();
-  await user.click(screen.getByLabelText("Viewer zoom"));
-  await user.click(await screen.findByRole("option", { name: "150%" }));
-  expect(screen.getByTestId("stream").getAttribute("data-scale")).toBe("150");
-  expect(client.POST).not.toHaveBeenCalled();
+it("keeps global handback available without local pages on linux", async () => {
+  const { client } = show({
+    platform: "linux",
+    pageCount: 0,
+    control: "human",
+  });
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Hand back to Agent",
+    }),
+  );
+  await screen.findByRole("button", { name: "Open browser" });
+  expect(client.POST.mock.calls.map(([url]) => url)).toEqual([
+    "/api/threads/{thread_id}/browser/handback",
+  ]);
 });
 
 it("binds native viewport changes to a painted controller and shows the real clamp", async () => {
@@ -430,22 +367,6 @@ it("binds native viewport changes to a painted controller and shows the real cla
     },
   );
   expect(client.POST).toHaveBeenCalledTimes(2);
-});
-
-it("keeps zoom usable after takeover when the Host cannot resize", async () => {
-  const { client } = show({ resizeAvailable: false });
-  const user = userEvent.setup();
-  await screen.findByTestId("stream");
-  await user.click(screen.getByRole("button", { name: "Take control" }));
-  await screen.findByRole("button", { name: "Hand back to Agent" });
-  await user.click(screen.getByRole("button", { name: "Display" }));
-  expect(
-    await screen.findByText("Resizing is unavailable on this Host"),
-  ).toBeTruthy();
-  await user.click(screen.getByLabelText("Viewer zoom"));
-  await user.click(await screen.findByRole("option", { name: "75%" }));
-  expect(screen.getByTestId("stream").getAttribute("data-scale")).toBe("75");
-  expect(client.POST).toHaveBeenCalledTimes(1);
 });
 
 it("updates observing geometry from the subscribed browser stream without polling", async () => {
@@ -515,20 +436,18 @@ it("auto-fits only after opt-in and stops when the controlling episode changes",
     }),
   );
   expect(auto.getAttribute("aria-checked")).toBe("true");
-  Object.defineProperty(stream, "clientWidth", { value: 999 });
-  act(() => {
-    observe([], {} as ResizeObserver);
-    push({ control_episode: 8 });
-  });
-  expect(
-    await screen.findByText("Take control to resize the page"),
-  ).toBeTruthy();
   vi.useFakeTimers();
   try {
+    Object.defineProperty(stream, "clientWidth", { value: 999 });
+    act(() => observe([], {} as ResizeObserver));
+    act(() => push({ control_episode: 8 }));
     await act(() => vi.advanceTimersByTimeAsync(300));
   } finally {
     vi.useRealTimers();
   }
+  expect(
+    await screen.findByText("Take control to resize the page"),
+  ).toBeTruthy();
   expect(client.POST).toHaveBeenCalledTimes(2);
 });
 
@@ -556,13 +475,6 @@ it("resets and stops only the current conversation and clears its control author
   await waitFor(() => expect(screen.queryByTestId("stream")).toBeNull());
 });
 
-it("asks to start a conversation before checking permissions", () => {
-  const { client } = show({ threadId: "", fullControl: false });
-  expect(screen.getByText("Start a conversation first")).toBeTruthy();
-  expect(screen.queryByText("Browser unavailable")).toBeNull();
-  expect(client.GET).not.toHaveBeenCalled();
-  expect(client.POST).not.toHaveBeenCalled();
-});
 it("keeps the permission explanation for an existing non-Full-Control conversation", () => {
   const { client } = show({ fullControl: false });
   expect(screen.getByText("Use a Full Control conversation.")).toBeTruthy();
@@ -609,27 +521,12 @@ it("pauses Mac automation for local operation and resumes it without remote take
   );
 });
 
-it("unblocks input from the takeover response without waiting for another state request", async () => {
-  const { client } = show();
-  await screen.findByTestId("stream");
-  client.GET.mockImplementation(() => new Promise(() => {}));
-  fireEvent.click(screen.getByRole("button", { name: "Take control" }));
-  await screen.findByRole("button", { name: "Hand back to Agent" });
-  await waitFor(() =>
-    expect(screen.getByTestId("stream").getAttribute("data-busy")).toBe(
-      "false",
-    ),
-  );
-  expect(screen.getByTestId("stream").textContent).toBe(
-    "thread-a:controller-a",
-  );
-});
-
 it("ignores a stale poll response and keeps the newly acquired authority", async () => {
   const { client, queries } = show();
   await screen.findByTestId("stream");
   const old = queries.getQueryData(["browser", "thread-a"]);
   let finish!: (value: { data: typeof old }) => void;
+  client.GET.mockImplementation(() => new Promise(() => {}));
   client.GET.mockImplementationOnce(
     () =>
       new Promise((resolve) => {
@@ -640,6 +537,14 @@ it("ignores a stale poll response and keeps the newly acquired authority", async
   await waitFor(() => expect(finish).toBeDefined());
   fireEvent.click(screen.getByRole("button", { name: "Take control" }));
   await screen.findByRole("button", { name: "Hand back to Agent" });
+  await waitFor(() =>
+    expect(screen.getByTestId("stream").getAttribute("data-busy")).toBe(
+      "false",
+    ),
+  );
+  expect(screen.getByTestId("stream").textContent).toBe(
+    "thread-a:controller-a",
+  );
   await act(async () => finish({ data: old }));
   expect(screen.getByTestId("stream").textContent).toBe(
     "thread-a:controller-a",

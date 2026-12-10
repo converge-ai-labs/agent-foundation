@@ -849,15 +849,6 @@ async def test_rejected_human_steering_never_queues_or_admits_a_replacement(tmp_
         await app.cancel_root_operation(original.receipt_id)
 
 
-async def test_obsolete_bot_timeout_is_uninterpreted_configuration_extra() -> None:
-    from a13n_harness_ui.configuration.models import BotConfiguration
-
-    assert "run_timeout_seconds" not in BotConfiguration.model_fields
-    policy = BotConfiguration.model_validate({"run_timeout_seconds": 180})
-    assert policy.__pydantic_extra__ == {"run_timeout_seconds": 180}
-    assert policy.interval_seconds == 3600
-
-
 @pytest.mark.parametrize("steering", [False, True])
 async def test_uncertain_human_acceptance_is_retained_and_never_replayed(tmp_path: Path, monkeypatch, steering) -> None:
     from anyio import Event

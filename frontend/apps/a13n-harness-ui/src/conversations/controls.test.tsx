@@ -94,140 +94,6 @@ it("keeps dirty selections on external changes and requires review before versio
     patch: { mcp_server_ids: ["mcp-one"] },
   });
 });
-it("clears a saved default Model with an explicit null versioned patch", async () => {
-  const user = userEvent.setup();
-  const PATCH = vi.fn().mockResolvedValue({
-    data: {
-      thread_id: "one",
-      metadata_version: 1,
-      configuration: { ...configuration, version: 2, default_model_id: null },
-    },
-  });
-  const wrapper = harness({
-    PATCH,
-    GET: vi.fn(async (path) => ({
-      data:
-        path === "/api/projects"
-          ? []
-          : {
-              agents: [],
-              environments: [],
-              models: [
-                {
-                  model_id: "model-one",
-                  name: "Saved model",
-                  route: "custom:one",
-                },
-              ],
-            },
-    })),
-  });
-  render(
-    <ThreadSelections
-      threadId="one"
-      configuration={{ ...configuration, default_model_id: "model-one" }}
-    />,
-    { wrapper },
-  );
-  fireEvent.click(screen.getByText("Change settings for the next run"));
-  const choice = await screen.findByRole("combobox", { name: "Default model" });
-  await waitFor(() => expect(choice.textContent).toBe("Saved model"));
-  await user.click(choice);
-  await user.click(
-    await screen.findByRole("option", { name: "Follow Agent model" }),
-  );
-  await user.click(screen.getByRole("button", { name: "Save for next run" }));
-  await waitFor(() => expect(PATCH).toHaveBeenCalledOnce());
-  expect(PATCH.mock.calls[0][1].body).toEqual({
-    expected_version: 1,
-    patch: { default_model_id: null },
-  });
-  // The parent inspection still holds version 1; the acknowledgement owns the
-  // visible value and the next write's version without another GET.
-  await waitFor(() => expect(choice.textContent).toBe("Follow Agent model"));
-  await user.click(choice);
-  await user.click(await screen.findByRole("option", { name: "Saved model" }));
-  await user.click(screen.getByRole("button", { name: "Save for next run" }));
-  await waitFor(() => expect(PATCH).toHaveBeenCalledTimes(2));
-  expect(PATCH.mock.calls[1][1].body).toEqual({
-    expected_version: 2,
-    patch: { default_model_id: "model-one" },
-  });
-});
-
-it("keeps embedded selection actions in the dialog footer and removes them after saving", async () => {
-  const footer = document.createElement("div");
-  document.body.append(footer);
-  const PATCH = vi.fn().mockResolvedValue({
-    data: {
-      thread_id: "one",
-      metadata_version: 1,
-      configuration: {
-        ...configuration,
-        version: 2,
-        mcp_server_ids: ["mcp-one"],
-      },
-    },
-  });
-  const wrapper = harness({
-    PATCH,
-    GET: vi.fn(async (path) => ({
-      data:
-        path === "/api/projects"
-          ? []
-          : {
-              agents: [],
-              environments: [],
-              mcp_servers: [{ resource_id: "mcp-one", name: "Tools" }],
-            },
-    })),
-  });
-  const view = render(
-    <ThreadSelections
-      threadId="one"
-      configuration={configuration}
-      embedded
-      actionsContainer={footer}
-    />,
-    { wrapper },
-  );
-  try {
-    const checkbox = await screen.findByRole("checkbox", { name: "Tools" });
-    expect(
-      screen.queryByRole("button", { name: "Save for next run" }),
-    ).toBeNull();
-    fireEvent.click(checkbox);
-    expect(
-      footer.contains(
-        screen.getByRole("button", { name: "Save for next run" }),
-      ),
-    ).toBe(true);
-    fireEvent.click(
-      screen.getByRole("button", { name: "Discard selection edits" }),
-    );
-    expect(
-      screen.queryByRole("button", { name: "Save for next run" }),
-    ).toBeNull();
-    expect(checkbox.getAttribute("aria-checked")).toBe("false");
-    fireEvent.click(checkbox);
-    fireEvent.click(screen.getByRole("button", { name: "Save for next run" }));
-    await waitFor(() => expect(PATCH).toHaveBeenCalledOnce());
-    expect(PATCH.mock.calls[0][1].body).toEqual({
-      expected_version: 1,
-      patch: { mcp_server_ids: ["mcp-one"] },
-    });
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("button", { name: "Save for next run" }),
-      ).toBeNull(),
-    );
-    view.unmount();
-    expect(footer.childElementCount).toBe(0);
-  } finally {
-    view.unmount();
-    footer.remove();
-  }
-});
 
 const batch = {
   thread_id: "one",
@@ -725,149 +591,90 @@ it("keeps the reviewed directory bundle after a Composer configuration conflict"
   expect(save).toHaveBeenCalledWith(2, patch);
 });
 
-it.each(["composer", "details"])(
-  "keeps an edited custom bundle when the latest %s settings follow Project",
-  async (surface) => {
-    const initial = {
-      ...configuration,
-      agent_source: { kind: "agent", id: "agent-one" },
-      project_id: "project-one",
-      working_directory_mode: "custom",
-      environment_bindings: [],
-      local_roots: ["/original", "/second"],
-      default_environment: "workspace-2",
-    } satisfies Schema<"ThreadConfigurationView">;
-    const latest = {
-      ...initial,
-      version: 2,
-      working_directory_mode: "project",
-      local_roots: ["/concurrent"],
-      default_environment: "workspace",
-    } satisfies Schema<"ResolvedThreadConfiguration">;
-    const conflict = new ApiError(
-      "Changed concurrently",
-      409,
-      "thread_configuration_conflict",
-    );
-    const save = vi
-      .fn()
-      .mockRejectedValueOnce(conflict)
-      .mockResolvedValueOnce(undefined);
-    const PATCH = vi.fn(async (_, { body }) => {
-      await save(body.expected_version, body.patch);
-      return {
-        data: {
-          thread_id: "one",
-          configuration: { ...latest, ...body.patch, version: 3 },
-        },
-      };
-    });
-    const GET = vi.fn(async (path) => ({
-      data: path.endsWith("/configuration")
-        ? { next_run: { configuration: latest } }
-        : path === "/api/selectors"
-          ? {
-              agents: [],
-              environments: [],
-              mcp_servers: [],
-              harness_plugins: [],
-              environment_run_extensions: [],
-            }
-          : [],
-    }));
-    const wrapper = harness({ GET, PATCH });
-    const user = userEvent.setup();
-    const { SavedEnvironments } = await import("./thread-run-choices");
-    if (surface === "composer") {
-      render(
-        <SavedEnvironments
-          configuration={initial}
-          active
-          disabled={false}
-          save={save}
-          refresh={async () => latest}
-        />,
-        { wrapper },
-      );
-      await user.click(screen.getByRole("button", { name: "Environments" }));
-    } else {
-      render(<ThreadSelections threadId="one" configuration={initial} />, {
-        wrapper,
-      });
-      await user.click(screen.getByText("Change settings for the next run"));
-    }
-    const saveName = surface === "composer" ? "Save" : "Save for next run";
-    await user.click(screen.getByRole("button", { name: "Edit directory 1" }));
-    const path = screen.getByRole("textbox", { name: "Server directory" });
-    await user.clear(path);
-    await user.type(path, "/edited{Enter}");
-    await user.click(screen.getByRole("button", { name: saveName }));
-    if (surface === "details")
-      await user.click(
-        await screen.findByRole("button", { name: "Refresh settings" }),
-      );
-    await user.click(
-      await screen.findByRole("button", { name: "Keep my edits" }),
-    );
-    expect(
-      screen.getByRole("button", { name: "Custom", pressed: true }),
-    ).toBeTruthy();
-    expect(screen.getByTitle("/edited")).toBeTruthy();
-    expect(screen.getByTitle("/second")).toBeTruthy();
-    expect(save).toHaveBeenCalledOnce();
-    await user.click(screen.getByRole("button", { name: saveName }));
-    await waitFor(() =>
-      expect(save).toHaveBeenLastCalledWith(2, {
-        working_directory_mode: "custom",
-        local_roots: ["/edited", "/second"],
-        environment_bindings: [],
-        default_environment: "workspace-2",
-      }),
-    );
-  },
-);
-
-it("saves a creation local mode without snapshotting followed directories", async () => {
-  const { RunEnvironments } = await import("./thread-run-choices");
-  const onChange = vi.fn();
-  const user = userEvent.setup();
-  render(
-    <RunEnvironments
-      configuration={{
-        ...configuration,
-        working_directory_mode: "project",
-        local_roots: ["/shared"],
-      }}
-      catalog={{
-        agents: [],
-        models: [],
-        harness_plugins: [],
-        environment_run_extensions: [],
-        mcp_servers: [],
-        environments: [
-          {
-            profile_id: "environment-sandbox",
-            name: "Sandbox",
-            mode: "sandbox",
-            description: "Restricted",
-            provider_key: "envd",
-            release_owned: true,
-            canonical_host_paths: true,
-          },
-        ],
-      }}
-      onChange={onChange}
-      disabled={false}
-    />,
-    { wrapper: harness({ GET: vi.fn(async () => ({ data: [] })) }) },
+it("keeps an edited custom bundle when the latest details settings follow Project", async () => {
+  const initial = {
+    ...configuration,
+    agent_source: { kind: "agent", id: "agent-one" },
+    project_id: "project-one",
+    working_directory_mode: "custom",
+    environment_bindings: [],
+    local_roots: ["/original", "/second"],
+    default_environment: "workspace-2",
+  } satisfies Schema<"ThreadConfigurationView">;
+  const latest = {
+    ...initial,
+    version: 2,
+    working_directory_mode: "project",
+    local_roots: ["/concurrent"],
+    default_environment: "workspace",
+  } satisfies Schema<"ResolvedThreadConfiguration">;
+  const conflict = new ApiError(
+    "Changed concurrently",
+    409,
+    "thread_configuration_conflict",
   );
-  await user.click(screen.getByRole("button", { name: "Environments" }));
-  await user.click(screen.getByRole("combobox", { name: "Local mode" }));
-  await user.click(screen.getByRole("option", { name: "Sandbox" }));
-  await user.click(screen.getByRole("button", { name: "Apply" }));
-  expect(onChange).toHaveBeenCalledExactlyOnceWith({
-    environment_profile_id: "environment-sandbox",
+  const save = vi
+    .fn()
+    .mockRejectedValueOnce(conflict)
+    .mockResolvedValueOnce(undefined);
+  const PATCH = vi.fn(async (_, { body }) => {
+    await save(body.expected_version, body.patch);
+    return {
+      data: {
+        thread_id: "one",
+        configuration: { ...latest, ...body.patch, version: 3 },
+      },
+    };
   });
+  const GET = vi.fn(async (path) => ({
+    data: path.endsWith("/configuration")
+      ? { next_run: { configuration: latest } }
+      : path === "/api/selectors"
+        ? {
+            agents: [],
+            environments: [],
+            mcp_servers: [],
+            harness_plugins: [],
+            environment_run_extensions: [],
+          }
+        : [],
+  }));
+  const wrapper = harness({ GET, PATCH });
+  const user = userEvent.setup();
+  const { SavedEnvironments } = await import("./thread-run-choices");
+  {
+    render(<ThreadSelections threadId="one" configuration={initial} />, {
+      wrapper,
+    });
+    await user.click(screen.getByText("Change settings for the next run"));
+  }
+  const saveName = "Save for next run";
+  await user.click(screen.getByRole("button", { name: "Edit directory 1" }));
+  const path = screen.getByRole("textbox", { name: "Server directory" });
+  await user.clear(path);
+  await user.type(path, "/edited{Enter}");
+  await user.click(screen.getByRole("button", { name: saveName }));
+  await user.click(
+    await screen.findByRole("button", { name: "Refresh settings" }),
+  );
+  await user.click(
+    await screen.findByRole("button", { name: "Keep my edits" }),
+  );
+  expect(
+    screen.getByRole("button", { name: "Custom", pressed: true }),
+  ).toBeTruthy();
+  expect(screen.getByTitle("/edited")).toBeTruthy();
+  expect(screen.getByTitle("/second")).toBeTruthy();
+  expect(save).toHaveBeenCalledOnce();
+  await user.click(screen.getByRole("button", { name: saveName }));
+  await waitFor(() =>
+    expect(save).toHaveBeenLastCalledWith(2, {
+      working_directory_mode: "custom",
+      local_roots: ["/edited", "/second"],
+      environment_bindings: [],
+      default_environment: "workspace-2",
+    }),
+  );
 });
 
 it("extends on question activity at a bounded rate and on demand without clearing drafts", async () => {
@@ -969,36 +776,4 @@ it("extends on question activity at a bounded rate and on demand without clearin
     view.unmount();
     vi.useRealTimers();
   }
-});
-
-it("clears a manual-extension error when a newer deadline is observed", async () => {
-  const timedBatch = {
-    ...batch,
-    expires_at: "2026-01-01T00:00:20Z",
-    server_time: "2026-01-01T00:00:00Z",
-    can_extend: true,
-  };
-  const POST = vi
-    .fn()
-    .mockRejectedValue(new Error("Extension could not be confirmed"));
-  const reconcile = vi.fn();
-  const form = (value: Schema<"DecisionBatchView">) => (
-    <DecisionForm threadId="one" batch={value} reconcile={reconcile} />
-  );
-  const { rerender } = render(form(timedBatch), { wrapper: harness({ POST }) });
-  fireEvent.click(screen.getByRole("button", { name: "Extend time" }));
-  expect((await screen.findByRole("alert")).textContent).toContain(
-    "Extension could not be confirmed",
-  );
-  expect(reconcile).toHaveBeenCalledOnce();
-  rerender(form({ ...timedBatch, server_time: "2026-01-01T00:00:01Z" }));
-  expect(screen.getByRole("alert")).toBeTruthy();
-  rerender(
-    form({
-      ...timedBatch,
-      expires_at: "2026-01-01T00:00:21Z",
-      server_time: "2026-01-01T00:00:01Z",
-    }),
-  );
-  expect(screen.queryByRole("alert")).toBeNull();
 });

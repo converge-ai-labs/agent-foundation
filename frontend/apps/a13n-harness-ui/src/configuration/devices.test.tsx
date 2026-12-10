@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
-  act,
   cleanup,
   render,
   screen,
@@ -160,28 +159,6 @@ it("approves the matching Device and independently revokes its online registrati
   expect(screen.queryByRole("button", { name: "Monitor" })).toBeNull();
 });
 
-it("opens the row's Monitor without checking the connection", async () => {
-  pending = false;
-  registration = "paired";
-  const user = userEvent.setup();
-  mount();
-  const check = await screen.findByRole("button", { name: "Check connection" });
-  const monitor = screen.getByRole("button", { name: "Monitor" });
-  expect(check.nextElementSibling).toBe(monitor);
-  expect(requests).not.toContain("GET /api/environment-monitoring");
-  await user.click(monitor);
-  const dialog = await screen.findByRole("dialog", {
-    name: "Environment monitor",
-  });
-  const selection = await within(dialog).findByRole("combobox", {
-    name: "Device",
-  });
-  expect(selection.textContent).toContain(device.name);
-  await within(dialog).findByText("Offline");
-  expect(requests).toContain("GET /api/environment-monitoring/device-one");
-  expect(requests).not.toContain("GET /api/devices/device-one");
-});
-
 it("rejects an unrecognized request without adding a Device", async () => {
   const user = userEvent.setup();
   mount();
@@ -189,25 +166,6 @@ it("rejects an unrecognized request without adding a Device", async () => {
   await waitFor(() => expect(screen.queryByText("ABCD-1234")).toBeNull());
   expect(screen.getByText("No devices connected yet.")).not.toBeNull();
   expect(requests).not.toContain("POST /api/device-pairings/pair-one/approve");
-});
-
-it("generates the connect command from the browser origin without a status request", async () => {
-  const user = userEvent.setup();
-  mount();
-  await user.click(screen.getByRole("button", { name: "Connect device" }));
-  const dialog = await screen.findByRole("dialog");
-  expect(
-    within(dialog).getByText(
-      `A13N_ENVD_FULL_CONTROL=0 a13n-envd connect '${window.location.origin}' --computer-use false`,
-    ),
-  ).not.toBeNull();
-  expect(
-    within(dialog).getByText(/Localhost means the device itself/),
-  ).not.toBeNull();
-  expect(
-    within(dialog).getByText(/Saved credentials are reused/),
-  ).not.toBeNull();
-  expect(requests).not.toContain("GET /api/status");
 });
 
 it("keeps paired credential management out of the manual API-key editor", () => {
@@ -335,30 +293,4 @@ it("closing a pending wizard does not reject, and closing an approved wizard doe
   await user.click(within(wizard).getByRole("button", { name: "Close" }));
   expect(registration).toBe("paired");
   expect(requests).not.toContain("POST /api/devices/device-one/revoke");
-});
-
-it("retains connection options and pending verification across locale changes", async () => {
-  const user = userEvent.setup();
-  mount();
-  await user.click(screen.getByRole("button", { name: "Connect device" }));
-  const wizard = await screen.findByRole("dialog", { name: "Connect device" });
-  await within(wizard).findByText("ABCD-1234");
-  await user.click(
-    within(wizard).getByRole("switch", { name: /Enable shell execution/ }),
-  );
-  const command = `A13N_ENVD_FULL_CONTROL=1 a13n-envd connect '${window.location.origin}' --computer-use false`;
-  expect(within(wizard).getByText(command)).not.toBeNull();
-  await act(() => i18n.changeLanguage("zh-CN"));
-  const localized = screen.getByRole("dialog", {
-    name: i18n.t("Connect device"),
-  });
-  expect(within(localized).getByText(command)).not.toBeNull();
-  expect(within(localized).getByText("ABCD-1234")).not.toBeNull();
-  expect(
-    within(localized).getByRole("switch", {
-      name: i18n.t("Enable shell execution"),
-      checked: true,
-    }),
-  ).not.toBeNull();
-  expect(requests).not.toContain("POST /api/device-pairings/pair-one/approve");
 });

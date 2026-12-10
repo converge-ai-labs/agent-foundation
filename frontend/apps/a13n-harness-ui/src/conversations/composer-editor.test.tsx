@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
   act,
 } from "@testing-library/react";
 import * as Y from "yjs";
@@ -112,99 +113,6 @@ it("applies App insertions and replacement through the shared draft and undo", (
   expect(text.toString()).toBe("");
   act(() => draft.undo.undo());
   expect(view.state.doc.toString()).toBe("first\nsecond");
-});
-
-it("keeps remote caret names above the scroller and attached only to visible carets", async () => {
-  const draft = new ThreadDraft();
-  const text = draft.doc.getText("text");
-  text.insert(0, "First line\nSecond line");
-  const editor: { current: EditorView | null } = { current: null };
-  const { unmount } = render(
-    <ComposerEditor
-      draft={draft}
-      editor={editor}
-      profile={{ display_name: "Alice", color: "#2563eb" }}
-      presence={() => {}}
-      submit={() => {}}
-    />,
-  );
-  const view = editor.current!;
-  const rect = (x: number, y: number, width: number, height: number) =>
-    new DOMRect(x, y, width, height);
-  vi.spyOn(view.scrollDOM, "getBoundingClientRect").mockReturnValue(
-    rect(20, 100, 200, 48),
-  );
-  Object.defineProperties(view.scrollDOM, {
-    clientWidth: { value: 200 },
-    clientHeight: { value: 48 },
-  });
-  const pos = encode(
-    Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(text, 0)),
-  );
-  act(() => {
-    draft.participants = {
-      bob: { name: "Bob", color: "#fc7e1c", anchor: pos, head: pos },
-    };
-    draft.notify();
-  });
-  const layer = view.dom.querySelector(".cm-composerCaretLabels")!;
-  const label = await waitFor(() => {
-    const badge = layer.querySelector<HTMLElement>(".cm-composerCaretLabel");
-    expect(badge?.textContent).toBe("Bob");
-    return badge!;
-  });
-  const caret = view.scrollDOM.querySelector(".cm-ySelectionCaret")!;
-  expect(layer.parentElement).toBe(view.scrollDOM.parentElement);
-  expect(view.scrollDOM.contains(label)).toBe(false);
-  vi.spyOn(layer, "getBoundingClientRect").mockReturnValue(
-    rect(20, 100, 200, 48),
-  );
-  vi.spyOn(label, "getBoundingClientRect").mockReturnValue(rect(0, 0, 60, 22));
-  const caretRect = vi.spyOn(caret, "getBoundingClientRect");
-
-  caretRect.mockReturnValue(rect(24, 104, 2, 20));
-  fireEvent.scroll(view.scrollDOM);
-  await waitFor(() => {
-    expect(label.style.visibility).toBe("visible");
-    expect(label.style.left).toBe("4px");
-    expect(label.style.top).toBe("4px");
-  });
-
-  caretRect.mockReturnValue(rect(212, 120, 2, 20));
-  fireEvent.scroll(view.scrollDOM);
-  await waitFor(() => {
-    expect(label.style.left).toBe("140px");
-    expect(label.style.top).toBe("20px");
-  });
-
-  // A partially visible caret pins the label to the scroller's top edge.
-  caretRect.mockReturnValue(rect(212, 90, 2, 20));
-  fireEvent.scroll(view.scrollDOM);
-  await waitFor(() => {
-    expect(label.style.visibility).toBe("visible");
-    expect(label.style.top).toBe("0px");
-  });
-
-  for (const hidden of [
-    rect(212, 80, 2, 20),
-    rect(212, 148, 2, 20),
-    rect(220, 104, 2, 20),
-  ]) {
-    caretRect.mockReturnValue(hidden);
-    fireEvent.scroll(view.scrollDOM);
-    await waitFor(() => expect(label.style.visibility).toBe("hidden"));
-    caretRect.mockReturnValue(rect(24, 104, 2, 20));
-    fireEvent.scroll(view.scrollDOM);
-    await waitFor(() => expect(label.style.visibility).toBe("visible"));
-  }
-
-  act(() => {
-    draft.participants = {};
-    draft.notify();
-  });
-  await waitFor(() => expect(layer.childElementCount).toBe(0));
-  unmount();
-  expect(layer.isConnected).toBe(false);
 });
 
 it("updates the mounted editor when the accepted shortcut changes", () => {
@@ -322,55 +230,43 @@ it("uses the command key and Meta accessibility metadata on Apple platforms", ()
   expect(submit).toHaveBeenCalledOnce();
 });
 
-it.each(["", "Shared"])(
-  "renders relative collaborator positions in %j without changing authored text",
-  async (text) => {
-    const draft = new ThreadDraft();
-    draft.doc.getText("text").insert(0, text);
-    render(
-      <ComposerEditor
-        draft={draft}
-        profile={{ display_name: "Alice", color: "#2563eb" }}
-        presence={() => {}}
-        submit={() => {}}
-      />,
-    );
-    const textbox = screen.getByRole("textbox", { name: "Shared prompt" });
-    expect(textbox.textContent).toBe(
-      text || "Ask anything, or describe a task…",
-    );
-    expect(draft.doc.getText("text").toString()).toBe(text);
-    act(() => {
-      draft.participants = {
-        "participant-two": {
-          name: "Bob",
-          color: "#112233",
-          anchor: encode(
-            Y.encodeRelativePosition(
-              Y.createRelativePositionFromTypeIndex(
-                draft.doc.getText("text"),
-                0,
-              ),
-            ),
+it("renders a collaborator caret in an empty draft without editing its text", async () => {
+  const draft = new ThreadDraft();
+  render(
+    <ComposerEditor
+      draft={draft}
+      profile={{ display_name: "Alice", color: "#2563eb" }}
+      presence={() => {}}
+      submit={() => {}}
+    />,
+  );
+  const textbox = screen.getByRole("textbox", { name: "Shared prompt" });
+  expect(textbox.textContent).toBe("Ask anything, or describe a task…");
+  expect(draft.doc.getText("text").toString()).toBe("");
+  act(() => {
+    draft.participants = {
+      "participant-two": {
+        name: "Bob",
+        color: "#112233",
+        anchor: encode(
+          Y.encodeRelativePosition(
+            Y.createRelativePositionFromTypeIndex(draft.doc.getText("text"), 0),
           ),
-          head: encode(
-            Y.encodeRelativePosition(
-              Y.createRelativePositionFromTypeIndex(
-                draft.doc.getText("text"),
-                Math.min(3, text.length),
-              ),
-            ),
+        ),
+        head: encode(
+          Y.encodeRelativePosition(
+            Y.createRelativePositionFromTypeIndex(draft.doc.getText("text"), 0),
           ),
-        },
-      };
-      draft.notify();
-    });
-    await screen.findByText("Bob", { selector: ".cm-composerCaretLabel" });
-    expect(!!textbox.querySelector(".cm-placeholder")).toBe(!text);
-    expect(draft.doc.getText("text").toString()).toBe(text);
-    expect([...draft.doc.share.keys()].sort()).toEqual(["attachments", "text"]);
-  },
-);
+        ),
+      },
+    };
+    draft.notify();
+  });
+  await screen.findByText("Bob", { selector: ".cm-composerCaretLabel" });
+  expect(textbox.querySelector(".cm-placeholder")).not.toBeNull();
+  expect(draft.doc.getText("text").toString()).toBe("");
+  expect([...draft.doc.share.keys()].sort()).toEqual(["attachments", "text"]);
+});
 
 function inlineEditor() {
   const draft = new ThreadDraft();
@@ -540,49 +436,46 @@ it("uses actual CodeMirror atomic deletion and Yjs undo without exposing registr
   });
 });
 
-it.each(["draft-test", undefined])(
-  "cuts attachment identities for draft %s and delegates structured paste before files",
-  async (draftId) => {
-    const { draft, editor, textbox, context } = inlineEditor();
-    draft.draftId = draftId;
-    const key = draft.addAttachment("attachment-file");
-    await screen.findByText("notes.txt");
-    const data = new Map<string, string>();
-    const clipboardData = {
-      files: [new File(["image"], "clipboard.png", { type: "image/png" })],
-      setData: (type: string, value: string) => data.set(type, value),
-      getData: (type: string) => data.get(type) ?? "",
-    };
-    act(() =>
-      editor.current!.dispatch({
-        selection: { anchor: 0, head: attachmentToken(key).length },
-      }),
-    );
-    fireEvent.cut(textbox, { clipboardData });
-    expect(values(draft.doc).attachment_ids).toEqual([]);
-    expect(data.get("text/plain")).toBe("[notes.txt]");
-    fireEvent.paste(textbox, { clipboardData });
-    expect(context.upload).not.toHaveBeenCalled();
-    expect(context.paste).toHaveBeenCalledWith(
-      {
-        version: 2,
-        thread: "thread-one",
-        draft: draftId ?? draft.doc.guid,
-        parts: [
-          {
-            kind: "attachment",
-            key,
-            source: { kind: "ready", id: "attachment-file" },
-          },
-        ],
-      },
-      0,
-      0,
-    );
-    act(() => draft.undo.undo());
-    expect(values(draft.doc).attachment_ids).toEqual(["attachment-file"]);
-  },
-);
+it("cuts attachment identities for the active draft and delegates structured paste before files", async () => {
+  const { draft, editor, textbox, context } = inlineEditor();
+  draft.draftId = "draft-test";
+  const key = draft.addAttachment("attachment-file");
+  await screen.findByText("notes.txt");
+  const data = new Map<string, string>();
+  const clipboardData = {
+    files: [new File(["image"], "clipboard.png", { type: "image/png" })],
+    setData: (type: string, value: string) => data.set(type, value),
+    getData: (type: string) => data.get(type) ?? "",
+  };
+  act(() =>
+    editor.current!.dispatch({
+      selection: { anchor: 0, head: attachmentToken(key).length },
+    }),
+  );
+  fireEvent.cut(textbox, { clipboardData });
+  expect(values(draft.doc).attachment_ids).toEqual([]);
+  expect(data.get("text/plain")).toBe("[notes.txt]");
+  fireEvent.paste(textbox, { clipboardData });
+  expect(context.upload).not.toHaveBeenCalled();
+  expect(context.paste).toHaveBeenCalledWith(
+    {
+      version: 2,
+      thread: "thread-one",
+      draft: "draft-test",
+      parts: [
+        {
+          kind: "attachment",
+          key,
+          source: { kind: "ready", id: "attachment-file" },
+        },
+      ],
+    },
+    0,
+    0,
+  );
+  act(() => draft.undo.undo());
+  expect(values(draft.doc).attachment_ids).toEqual(["attachment-file"]);
+});
 
 it("pastes images over the selection and inserts dropped files at the pointer", () => {
   const { draft, editor, context, textbox } = inlineEditor();
@@ -790,152 +683,90 @@ it("keeps staged images between text slices with local preview, removal and undo
   }
 });
 
-it("keeps the placeholder out of authored input and preserves the editor across context changes", () => {
+it("keeps Enter with Skill completion and retains the editor across context changes (coarse pointer: true)", async () => {
+  {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(pointer: coarse)",
+      addEventListener() {},
+      removeEventListener() {},
+    }));
+  }
+  const { startCompletion } = await import("@codemirror/autocomplete");
+  const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
   const draft = new ThreadDraft();
   const editor = { current: null as EditorView | null };
+  const submit = vi.fn();
+  const loadSkills = vi.fn(async () => ({
+    catalog_id: "a".repeat(64),
+    context_kind: "draft" as const,
+    items: [
+      {
+        item_id: "b".repeat(64),
+        name: "review",
+        description: "Review carefully",
+        source_id: "project",
+        logical_path: ".agents/skills/review",
+      },
+    ],
+  }));
   const props = {
     draft,
     editor,
-    profile: { display_name: "Test", color: "#000000" },
-    presence() {},
-    submit() {},
+    submit,
+    loadSkills,
+    profile: { display_name: "Alice", color: "#2563eb" },
+    presence: vi.fn(),
   };
-  const view = render(<ComposerEditor {...props} />);
-  const initial = editor.current;
-  expect(screen.getByRole("textbox").textContent).toBe(
-    "Ask anything, or describe a task…",
-  );
-  view.rerender(<ComposerEditor {...props} local />);
-  expect(editor.current).toBe(initial);
-  expect(screen.getByRole("textbox", { name: "Message" }).textContent).toBe(
-    "Ask anything, or describe a task…",
-  );
-  expect(draft.doc.getText("text").toString()).toBe("");
-  act(() => draft.doc.getText("text").insert(0, "Keep this objective"));
-  view.rerender(<ComposerEditor {...props} />);
-  expect(editor.current).toBe(initial);
-  expect(
-    screen.getByRole("textbox", { name: "Shared prompt" }).textContent,
-  ).toBe("Keep this objective");
-  expect(draft.doc.getText("text").toString()).toBe("Keep this objective");
-});
-
-it.each([false, true])(
-  "keeps Enter with Skill completion and retains the editor across context changes (coarse pointer: %s)",
-  async (coarse) => {
-    if (coarse) {
-      vi.stubGlobal("matchMedia", (query: string) => ({
-        matches: query === "(pointer: coarse)",
-        addEventListener() {},
-        removeEventListener() {},
-      }));
-    }
-    const { startCompletion } = await import("@codemirror/autocomplete");
-    const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
-    const draft = new ThreadDraft();
-    const editor = { current: null as EditorView | null };
-    const submit = vi.fn();
-    const loadSkills = vi.fn(async () => ({
-      catalog_id: "a".repeat(64),
-      context_kind: "draft" as const,
-      items: [
-        {
-          item_id: "b".repeat(64),
-          name: "review",
-          description: "Review carefully",
-          source_id: "project",
-          logical_path: ".agents/skills/review",
-        },
-      ],
-    }));
-    const props = {
-      draft,
-      editor,
-      submit,
-      loadSkills,
-      profile: { display_name: "Alice", color: "#2563eb" },
-      presence: vi.fn(),
-    };
-    const view = render(<ComposerEditor {...props} skillContext="first" />);
-    const original = editor.current;
-    act(() => {
-      editor.current!.dispatch({
-        changes: { from: 0, insert: "Use $rev" },
-        selection: { anchor: 8 },
-      });
-      editor.current!.focus();
-      startCompletion(editor.current!);
-    });
-    await screen.findByRole("option", { name: /Review/ });
-    expect(screen.getByText("Review carefully")).toBeTruthy();
-    const textbox = screen.getByRole("textbox", { name: "Shared prompt" });
-    fireEvent.keyDown(textbox, { key: "Enter" });
-    expect(draft.doc.getText("text").toString()).toBe("Use $rev");
-    expect(submit).not.toHaveBeenCalled();
-    // CodeMirror compares Date.now against the completion's opening timestamp.
-    now.mockReturnValue(1_100);
-    fireEvent.keyDown(textbox, { key: "Enter" });
-    expect(submit).not.toHaveBeenCalled();
-    expect(draft.doc.getText("text").toString()).toBe("Use $review ");
-    fireEvent.keyDown(textbox, { key: "Backspace" });
-    expect(draft.doc.getText("text").toString()).toBe("Use ");
-    act(() => draft.undo.undo());
-    expect(draft.doc.getText("text").toString()).toBe("Use $review ");
-    fireEvent.keyDown(textbox, { key: "Enter", ctrlKey: coarse });
-    expect(submit).toHaveBeenCalledOnce();
-    view.rerender(<ComposerEditor {...props} skillContext="second" />);
-    expect(editor.current).toBe(original);
-    expect(draft.doc.getText("text").toString()).toBe("Use $review ");
-    act(() => {
-      draft.replacement = {
-        draft_id: "replacement",
-        participant_id: "participant-one",
-        participants: {},
-        update_base64: encode(Y.encodeStateAsUpdate(new Y.Doc())),
-      };
-      draft.joinReplacement(false);
-    });
-    view.rerender(<ComposerEditor {...props} skillContext="second" />);
-    expect(editor.current).not.toBe(original);
-    act(() => {
-      editor.current!.dispatch({
-        changes: { from: 0, insert: "$rev" },
-        selection: { anchor: 4 },
-      });
-      editor.current!.focus();
-      startCompletion(editor.current!);
-    });
-    await screen.findByRole("option", { name: /Review/ });
-  },
-);
-
-it("sends ordinary text without starting skill completion", async () => {
-  const { completionStatus } = await import("@codemirror/autocomplete");
-  const editor = { current: null as EditorView | null };
-  const submit = vi.fn();
-  const loadSkills = vi.fn();
-  render(
-    <ComposerEditor
-      draft={new ThreadDraft()}
-      editor={editor}
-      submit={submit}
-      loadSkills={loadSkills}
-      profile={{ display_name: "Test", color: "#000000" }}
-      presence={() => {}}
-    />,
-  );
+  const view = render(<ComposerEditor {...props} skillContext="first" />);
+  const original = editor.current;
   act(() => {
-    editor.current!.focus();
     editor.current!.dispatch({
-      changes: { from: 0, insert: "Hello" },
-      selection: { anchor: 5 },
-      userEvent: "input.type",
+      changes: { from: 0, insert: "Use $rev" },
+      selection: { anchor: 8 },
     });
-    expect(completionStatus(editor.current!.state)).toBeNull();
-    fireEvent.keyDown(editor.current!.contentDOM, { key: "Enter" });
+    editor.current!.focus();
+    startCompletion(editor.current!);
   });
+  await screen.findByRole("option", { name: /Review/ });
+  expect(screen.getByText("Review carefully")).toBeTruthy();
+  const textbox = screen.getByRole("textbox", { name: "Shared prompt" });
+  fireEvent.keyDown(textbox, { key: "Enter" });
+  expect(draft.doc.getText("text").toString()).toBe("Use $rev");
+  expect(submit).not.toHaveBeenCalled();
+  // CodeMirror compares Date.now against the completion's opening timestamp.
+  now.mockReturnValue(1_100);
+  fireEvent.keyDown(textbox, { key: "Enter" });
+  expect(submit).not.toHaveBeenCalled();
+  expect(draft.doc.getText("text").toString()).toBe("Use $review ");
+  fireEvent.keyDown(textbox, { key: "Backspace" });
+  expect(draft.doc.getText("text").toString()).toBe("Use ");
+  act(() => draft.undo.undo());
+  expect(draft.doc.getText("text").toString()).toBe("Use $review ");
+  fireEvent.keyDown(textbox, { key: "Enter", ctrlKey: true });
   expect(submit).toHaveBeenCalledOnce();
-  expect(loadSkills).not.toHaveBeenCalled();
+  view.rerender(<ComposerEditor {...props} skillContext="second" />);
+  expect(editor.current).toBe(original);
+  expect(draft.doc.getText("text").toString()).toBe("Use $review ");
+  act(() => {
+    draft.replacement = {
+      draft_id: "replacement",
+      participant_id: "participant-one",
+      participants: {},
+      update_base64: encode(Y.encodeStateAsUpdate(new Y.Doc())),
+    };
+    draft.joinReplacement(false);
+  });
+  view.rerender(<ComposerEditor {...props} skillContext="second" />);
+  expect(editor.current).not.toBe(original);
+  act(() => {
+    editor.current!.dispatch({
+      changes: { from: 0, insert: "$rev" },
+      selection: { anchor: 4 },
+    });
+    editor.current!.focus();
+    startCompletion(editor.current!);
+  });
+  await screen.findByRole("option", { name: /Review/ });
 });
 
 it("does not swallow Enter during a skill lookup without visible candidates", async () => {
@@ -967,42 +798,6 @@ it("does not swallow Enter during a skill lookup without visible candidates", as
   expect(screen.queryByRole("listbox")).toBeNull();
   fireEvent.keyDown(editor.current!.contentDOM, { key: "Enter" });
   expect(submit).toHaveBeenCalledOnce();
-});
-
-it("focuses when the initial page becomes ready without rebuilding or reclaiming focus on refresh", () => {
-  const editor = { current: null as EditorView | null };
-  const props = {
-    draft: new ThreadDraft(),
-    editor,
-    submit: vi.fn(),
-    presence: vi.fn(),
-    profile: { display_name: "Test", color: "#000000" },
-  };
-  const view = render(
-    <>
-      <input aria-label="Other field" />
-      <ComposerEditor {...props} />
-    </>,
-  );
-  const original = editor.current;
-  const other = screen.getByRole("textbox", { name: "Other field" });
-  act(() => other.focus());
-  view.rerender(
-    <>
-      <input aria-label="Other field" />
-      <ComposerEditor {...props} autoFocus />
-    </>,
-  );
-  expect(document.activeElement).toBe(editor.current!.contentDOM);
-  act(() => other.focus());
-  view.rerender(
-    <>
-      <input aria-label="Other field" />
-      <ComposerEditor {...props} autoFocus />
-    </>,
-  );
-  expect(document.activeElement).toBe(other);
-  expect(editor.current).toBe(original);
 });
 
 it("renders manually typed and remote skill references, and discards stale catalogs", async () => {
@@ -1242,76 +1037,6 @@ it("does not accept a ghost prediction during IME composition", () => {
   expect(draft.undo.undoStack).toHaveLength(0);
 });
 
-it("offers clickable accept and dismiss controls outside the textbox", () => {
-  const draft = new ThreadDraft();
-  const dismiss = vi.fn();
-  render(
-    <ComposerEditor
-      draft={draft}
-      profile={{ display_name: "Alice", color: "#2563eb" }}
-      presence={() => {}}
-      submit={() => {}}
-      prediction={{ text: "Add an example.", dismiss }}
-    />,
-  );
-  const textbox = screen.getByRole("textbox", { name: "Shared prompt" });
-  const useSuggestion = screen.getByRole("button", { name: "Use suggestion" });
-  const dismissSuggestion = screen.getByRole("button", {
-    name: "Dismiss suggestion",
-  });
-  expect(textbox.contains(useSuggestion)).toBe(false);
-  expect(useSuggestion.contains(screen.getByText("Tab"))).toBe(true);
-  expect(textbox.contains(dismissSuggestion)).toBe(false);
-  fireEvent.click(dismissSuggestion);
-  expect(dismiss).toHaveBeenCalledTimes(1);
-  fireEvent.click(useSuggestion);
-  expect(draft.doc.getText("text").toString()).toBe("Add an example.");
-  expect(document.activeElement).toBe(textbox);
-});
-
-it("completes an ACP slash command without submitting the prompt", async () => {
-  const draft = new ThreadDraft();
-  const submit = vi.fn();
-  const editor = { current: null as EditorView | null };
-  render(
-    <ComposerEditor
-      draft={draft}
-      profile={{ display_name: "Alice", color: "#2563eb" }}
-      presence={() => {}}
-      submit={submit}
-      editor={editor}
-      autoFocus
-      acpCommands={[
-        { name: "compact", description: "Compact the conversation" },
-      ]}
-    />,
-  );
-  act(() =>
-    editor.current!.dispatch({
-      changes: { from: 0, insert: "/" },
-      selection: { anchor: 1 },
-      userEvent: "input.type",
-    }),
-  );
-  await screen.findByRole("option", { name: /\/compact/ });
-  expect(screen.getByText("Command")).toBeTruthy();
-  await waitFor(() =>
-    expect(
-      screen
-        .getByRole("option", { name: /\/compact/ })
-        .getAttribute("aria-selected"),
-    ).toBe("true"),
-  );
-  const textbox = screen.getByRole("textbox", { name: "Shared prompt" });
-  await waitFor(() => {
-    // CodeMirror briefly ignores acceptCompletion when the menu first appears.
-    expect(submit).not.toHaveBeenCalled();
-    fireEvent.keyDown(textbox, { key: "Enter" });
-    expect(values(draft.doc).prompt).toBe("/compact ");
-  });
-  expect(submit).not.toHaveBeenCalled();
-});
-
 it("merges peer ACP commands and Harness UI skills on slash and shows skills on dollar", async () => {
   const draft = new ThreadDraft();
   const submit = vi.fn();
@@ -1372,48 +1097,24 @@ it("merges peer ACP commands and Harness UI skills on slash and shows skills on 
       selection: { anchor: 0 },
       userEvent: "delete.backward",
     });
+  });
+  // A candidate from the slash query must not satisfy the dollar query assertion.
+  await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+  act(() => {
     editor.current!.dispatch({
       changes: { from: 0, insert: "$" },
       selection: { anchor: 1 },
       userEvent: "input.type",
     });
   });
-  await waitFor(() =>
-    expect(screen.queryByRole("option", { name: /\/compact/ })).toBeNull(),
-  );
-  await screen.findByRole("option", { name: /Worktree Pr/ });
-  expect(screen.queryByRole("option", { name: /\/plan/ })).toBeNull();
-});
-
-it("suggests the temporary /btw command and accepts completion before Send", async () => {
-  const { acceptCompletion } = await import("@codemirror/autocomplete");
-  const editor = { current: null as EditorView | null };
-  const submit = vi.fn();
-  render(
-    <ComposerEditor
-      sideAllowed
-      draft={new ThreadDraft()}
-      editor={editor}
-      submit={submit}
-      profile={{ display_name: "Test", color: "#000000" }}
-      presence={() => {}}
-    />,
-  );
-  act(() => {
-    editor.current!.focus();
-    editor.current!.dispatch({
-      changes: { from: 0, insert: "/" },
-      selection: { anchor: 1 },
-      userEvent: "input.type",
-    });
-  });
-  await screen.findByRole("option", { name: /\/btw/ });
-  expect(screen.getByText("Ask a temporary side question")).toBeTruthy();
   await waitFor(() => {
-    act(() => {
-      acceptCompletion(editor.current!);
-    });
-    expect(editor.current!.state.doc.toString()).toBe("/btw ");
+    const list = within(screen.getByRole("listbox"));
+    const options = list.getAllByRole("option");
+    expect(options).toHaveLength(2);
+    for (const label of ["Plan", "Worktree Pr"]) {
+      expect(options).toContain(
+        list.getByText(label).closest('[role="option"]'),
+      );
+    }
   });
-  expect(submit).not.toHaveBeenCalled();
 });

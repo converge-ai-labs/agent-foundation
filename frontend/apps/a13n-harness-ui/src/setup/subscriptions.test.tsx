@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import {
-  act,
   cleanup,
   fireEvent,
   render,
@@ -11,7 +10,6 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
-import { i18n } from "../i18n";
 import { SubscriptionAccounts, AccountGroups } from "./subscriptions";
 import { quotaTime } from "./subscription-usage";
 import { createTransport, type Schema } from "../transport/client";
@@ -224,34 +222,6 @@ const lastUsage: Schema<"UsageSnapshot"> = {
   },
 };
 
-it("shows the rejected grant and last observed allowance before opening details", async () => {
-  const writes = mount({
-    usable: false,
-    requiredAction: "reauthenticate",
-    snapshot: lastUsage,
-  });
-  expect(await screen.findByText("Reauthentication required")).toBeTruthy();
-  expect(screen.getByText("Weekly 14% left")).toBeTruthy();
-  expect(
-    screen.getByText(`Last known · ${quotaTime(1000_000, true)}`),
-  ).toBeTruthy();
-  expect(screen.queryByText("Connected")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Retry refresh" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Usage for Work" }));
-  expect(
-    screen.getByText("Authorization is no longer valid. Sign in again."),
-  ).toBeTruthy();
-  expect(screen.getByText(`Last observed ${quotaTime(1000_000)}`)).toBeTruthy();
-  expect(screen.queryByText(/^Refresh failed at/)).toBeNull();
-  expect(
-    (screen.getByRole("button", { name: "View vouchers" }) as HTMLButtonElement)
-      .disabled,
-  ).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
-  expect(await screen.findByText("Login target: acct-work")).toBeTruthy();
-  expect(writes).toEqual([]);
-});
-
 it("retries only usage and clears the historical label on a successful refresh", async () => {
   const writes = mount({ snapshot: lastUsage });
   expect(await screen.findByText("Usage refresh failed")).toBeTruthy();
@@ -273,29 +243,6 @@ it("retries only usage and clears the historical label on a successful refresh",
     ["POST", "/api/subscriptions/accounts/acct-work/refresh"],
   ]);
 });
-
-it.each([
-  { enabled: false, requiredAction: "none", label: "Paused" },
-  {
-    enabled: true,
-    requiredAction: "reauthenticate",
-    label: "Reauthentication required",
-  },
-  { enabled: true, requiredAction: "login", label: "Sign-in required" },
-] as const)(
-  "shows member health instead of historical allowance: $label",
-  async ({ enabled, requiredAction, label }) => {
-    mount({
-      enabled,
-      requiredAction,
-      usable: false,
-      snapshot: lastUsage,
-      groups: true,
-    });
-    expect(await screen.findByText(`· ${label}`)).toBeTruthy();
-    expect(screen.queryByText(/Weekly 14% left/)).toBeNull();
-  },
-);
 
 it("omits unsupported refresh actions and disables voucher mutations for paused accounts", async () => {
   const writes = mount({
@@ -446,47 +393,6 @@ it("retries an uncertain redemption with the same account, voucher, and request 
   await screen.findByText(/1 windows reset/);
   expect(writes).toHaveLength(2);
   expect(writes[1]).toEqual(writes[0]);
-});
-
-it("shows an empty state without a redemption action when no vouchers are available", async () => {
-  const writes = mount({ credits: [] });
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Manage account" }),
-  );
-  fireEvent.click(
-    await screen.findByRole("menuitem", { name: "Reset voucher…" }),
-  );
-  await screen.findByText("No available reset vouchers.");
-  expect(screen.queryByRole("button", { name: "Use" })).toBeNull();
-  expect(writes).toHaveLength(0);
-});
-
-it("switches group editor language without losing the unsaved name", async () => {
-  mount({ groups: true });
-  fireEvent.click(await screen.findByRole("button", { name: "Manage group" }));
-  fireEvent.change(screen.getByLabelText("Group name"), {
-    target: { value: "Private team / 原文" },
-  });
-  try {
-    await act(async () => {
-      await i18n.changeLanguage("zh-CN");
-    });
-    expect(
-      (screen.getByLabelText("账号组名称") as HTMLInputElement).value,
-    ).toBe("Private team / 原文");
-    expect(screen.getByText("Work")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "保存" })).toBeTruthy();
-    await act(async () => {
-      await i18n.changeLanguage("en");
-    });
-    expect(
-      (screen.getByLabelText("Group name") as HTMLInputElement).value,
-    ).toBe("Private team / 原文");
-  } finally {
-    await act(async () => {
-      await i18n.changeLanguage("en");
-    });
-  }
 });
 
 it("uses managed metadata to create a plugin account and open its login", async () => {

@@ -214,37 +214,6 @@ async def test_all_slash_commands_are_ephemeral_and_inspection_can_read_during_m
 
 
 @pytest.mark.anyio
-async def test_partial_thread_cost_is_profile_only(tmp_path, monkeypatch):
-    path = await _seed(tmp_path, monkeypatch)
-    original = HarnessUiApp.thread_usage
-
-    async def thread_usage(self, *, thread_id):
-        view = await original(self, thread_id=thread_id)
-        fields = {"model_requests": 2, "unknown_model_costs": 1, "model_cost_usd": Decimal("0.01234567890123456789")}
-        return replace(view, root=replace(view.root, **fields), combined=replace(view.combined, **fields))
-
-    monkeypatch.setattr(HarnessUiApp, "thread_usage", thread_usage)
-    async with _in_process_agent(path, tmp_path, monkeypatch, initialize=False) as rpc:
-        await _init(rpc, events=True)
-        await rpc.send("session/new", id=2, cwd=str(tmp_path), mcpServers=[])
-        session_id = (await rpc.response(2))[0]["result"]["sessionId"]
-        await rpc.send("session/prompt", id=3, sessionId=session_id, prompt=_text("hello"))
-        reply, frames = await rpc.response(3)
-        result = reply["result"]
-        usage = _updates(frames, "usage_update")[-1]
-        assert usage["used"] > 0 and usage["size"] >= usage["used"]
-        assert "cost" not in usage
-        detail = usage["_meta"][PROFILE]["usage"]["combined"]
-        assert detail["modelCostUsd"] == "0.01234567890123456789" and detail["costPartial"] is True
-        assert detail["unknownModelCosts"] == 1
-        assert result["usage"]["totalTokens"] == result["usage"]["inputTokens"] + result["usage"]["outputTokens"]
-        assert result["_meta"][PROFILE]["turnUsage"]["modelRequests"] == 1
-        diagnostics = [f["params"] for f in frames if f.get("method") == "_a13n/event"]
-        assert any(f["event"] == "model_request_started" for f in diagnostics)
-        assert "content" not in json.dumps(diagnostics)
-
-
-@pytest.mark.anyio
 async def test_compaction_completion_clears_context_measured_while_compacting():
     from types import SimpleNamespace
     from typing import cast

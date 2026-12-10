@@ -161,12 +161,6 @@ def test_consumers_retain_runtime_and_build_inputs_without_repeating_dependency_
             ("tests/fixtures/input.json", False),
         ):
             path = Path("packages") / package / relative
-            if (
-                workflow_name == "ci-a13n-harness-ui.yml"
-                and package == "a13n-harness"
-                and relative == "tests/conftest.py"
-            ):
-                selected = True  # The explicit native lifecycle tests use the Harness fixtures.
             for event in ("pull_request", "push"):
                 if "paths" in workflow[True][event]:
                     assert any(path.full_match(pattern) for pattern in workflow[True][event]["paths"]) == selected
@@ -174,7 +168,13 @@ def test_consumers_retain_runtime_and_build_inputs_without_repeating_dependency_
                 classifier = next(step for step in workflow["jobs"]["changes"]["steps"] if step.get("id") == "filter")
                 filters = _cached_yaml_load(classifier["with"]["filters"])
                 assert (
-                    any(path.full_match(pattern) for patterns in filters.values() for pattern in patterns) == selected
+                    any(
+                        path.full_match(pattern)
+                        for patterns in filters.values()
+                        for pattern in patterns
+                        if isinstance(pattern, str)
+                    )
+                    == selected
                 )
     for event in ("pull_request", "push"):
         if "paths" not in workflow[True][event]:
@@ -189,6 +189,7 @@ def test_consumers_retain_runtime_and_build_inputs_without_repeating_dependency_
 @pytest.mark.parametrize(
     "workflow_name",
     [
+        "ci-a13n-console.yml",
         "ci-a13n-envd.yml",
         "ci-a13n-harness.yml",
         "ci-a13n-harness-ui.yml",
@@ -208,8 +209,14 @@ def test_routing_tests_do_not_select_product_ci_but_workflow_edits_do(workflow_n
     ]
     for job in workflow["jobs"].values():
         for step in job.get("steps", []):
-            if step.get("uses", "").startswith("dorny/paths-filter@") and step.get("id") != "frontend-image":
-                selections.extend(_cached_yaml_load(step["with"]["filters"]).values())
+            if step.get("uses", "").startswith("dorny/paths-filter@") and step.get("id") not in {
+                "frontend-image",
+                "assets",
+            }:
+                selections.extend(
+                    [pattern for pattern in rules if isinstance(pattern, str)]
+                    for rules in _cached_yaml_load(step["with"]["filters"]).values()
+                )
     for patterns in selections:
         for test in (
             "test_ci_inputs.py",
@@ -256,6 +263,7 @@ def test_tooling_suites_keep_one_ci_owner_and_release_manifest_inputs() -> None:
         ):
             assert any(path.relative_to(ROOT).full_match(pattern) for pattern in automation[True][event]["paths"])
     for workflow_name in (
+        "ci-a13n-console.yml",
         "ci-a13n-envd.yml",
         "ci-a13n-harness.yml",
         "ci-a13n-harness-ui.yml",
@@ -333,21 +341,21 @@ def test_automation_selects_its_test_inputs() -> None:
 
 
 _HYGIENE_CASES = [
-    ("pull_request", "docs/something.md", "complete", False),
-    ("pull_request", ".github/workflows/ci.yml", "complete", True),
-    ("pull_request", ".github/scripts/pr-change-rules.cjs", "complete", True),
-    ("pull_request", "uv.lock", "complete", True),
-    ("pull_request", "uv.lock", "renamed-lock", True),
-    ("pull_request", "examples/plugins/pyproject.toml", "complete", True),
-    ("pull_request", "packages/a13n-harness/a13n_harness/tools/new.py", "complete", True),
-    ("pull_request", "packages/a13n-service/tests/test_new.py", "complete", True),
-    ("pull_request", "docs/something.md", "head-only", True),
-    ("pull_request", "docs/something.md", "shallow", True),
-    ("pull_request", "docs/something.md", "wrong-parent", True),
-    ("pull_request", "docs/something.md", "missing-base", True),
-    ("push", "docs/something.md", "complete", True),
-    ("schedule", "docs/something.md", "complete", True),
-    ("workflow_dispatch", "docs/something.md", "complete", True),
+    ("pull_request", "docs/something.md", "complete", False, False),
+    ("pull_request", ".github/workflows/ci.yml", "complete", True, True),
+    ("pull_request", ".github/scripts/pr-change-rules.cjs", "complete", True, True),
+    ("pull_request", "uv.lock", "complete", True, True),
+    ("pull_request", "uv.lock", "renamed-lock", True, True),
+    ("pull_request", "examples/plugins/pyproject.toml", "complete", True, True),
+    ("pull_request", "packages/a13n-harness/a13n_harness/tools/new.py", "complete", True, False),
+    ("pull_request", "packages/a13n-service/tests/test_new.py", "complete", False, False),
+    ("pull_request", "docs/something.md", "head-only", True, True),
+    ("pull_request", "docs/something.md", "shallow", True, True),
+    ("pull_request", "docs/something.md", "wrong-parent", True, True),
+    ("pull_request", "docs/something.md", "missing-base", True, True),
+    ("push", "docs/something.md", "complete", True, True),
+    ("schedule", "docs/something.md", "complete", True, True),
+    ("workflow_dispatch", "docs/something.md", "complete", True, True),
 ]
 
 
@@ -359,7 +367,7 @@ def hygiene_repos(tmp_path_factory: pytest.TempPathFactory) -> dict[tuple[str, s
     subprocess.run(["git", "init", "--quiet", "--bare", str(bare)], check=True)
 
     distinct_keys: list[tuple[str, str]] = []
-    for _event, path, history, _full in _HYGIENE_CASES:
+    for _event, path, history, _full, _routing in _HYGIENE_CASES:
         key = (path, "complete" if history in {"wrong-parent", "missing-base"} else history)
         if key not in distinct_keys:
             distinct_keys.append(key)
@@ -600,7 +608,15 @@ def _ci_shell_results(
 
         if name == "test_windows_ui_gate_requires_all_full_suite_shards":
             return subprocess.run(
-                ["bash", "-e", "-c", windows_gate_run], env={"WINDOWS_RESULT": params["result"]}, check=False
+                ["bash", "-e", "-c", windows_gate_run],
+                env={
+                    "CHANGES_RESULT": "success",
+                    "TESTS_SELECTED": "true",
+                    "TESTS_RESULT": params["result"],
+                    "BUILD_SELECTED": "false",
+                    "BUILD_RESULT": "skipped",
+                },
+                check=False,
             )
 
         raise AssertionError(f"Unexpected task: {name}")
@@ -626,7 +642,7 @@ def _ci_shell_results(
         return {nodeid: future.result() for nodeid, future in futures.items()}
 
 
-@pytest.mark.parametrize(("event", "path", "history", "full"), _HYGIENE_CASES)
+@pytest.mark.parametrize(("event", "path", "history", "full", "routing"), _HYGIENE_CASES)
 def test_repository_hygiene_full_gate_selection(
     request: pytest.FixtureRequest,
     _ci_shell_results: dict[str, object],
@@ -634,10 +650,11 @@ def test_repository_hygiene_full_gate_selection(
     path: str,
     history: str,
     full: bool,
+    routing: bool,
 ) -> None:
     workflow = _cached_yaml_load((WORKFLOWS / "ci.yml").read_text())
     assert workflow[True]["schedule"]
-    assert _ci_shell_results[request.node.nodeid] == f"full={str(full).lower()}\n"
+    assert _ci_shell_results[request.node.nodeid] == f"routing={str(routing).lower()}\nfull={str(full).lower()}\n"
 
 
 def test_repository_hygiene_keeps_failure_reports_in_both_tiers() -> None:
@@ -648,7 +665,7 @@ def test_repository_hygiene_keeps_failure_reports_in_both_tiers() -> None:
         ("make lint-hygiene", "Test failure propagation", "steps.validation.outputs.full == 'false'"),
     ):
         assert next(step for step in steps.values() if step.get("run") == lint)["if"] == gate
-        assert steps[test]["if"] == gate
+        assert steps[test]["if"] == gate.replace(".full", ".routing")
         assert "--junitxml=test-results/workflows.xml" in steps[test]["run"]
     assert steps["Run repository hygiene checks"]["env"]["LINT_BASE"] == "${{ github.event.pull_request.base.sha }}"
     assert "test_failure_report_contains_fixture_phase_and_captured_output" in steps["Test failure propagation"]["run"]
@@ -1266,7 +1283,7 @@ def test_service_e2e_report_requires_success(
         ("ci-a13n-service-e2e.yml", "scenarios"),
         ("ci-a13n-stream-protocol.yml", "protocol"),
         ("ci-a13n-harness-ui.yml", "tests"),
-        ("ci-a13n-harness-ui.yml", "frontend"),
+        ("ci-a13n-console.yml", "frontend"),
         ("ci-a13n-harness-ui.yml", "distribution"),
         ("ci-a13n-harness-ui.yml", "windows"),
     ],
@@ -1287,7 +1304,7 @@ def test_component_jobs_retain_scoped_failure_reports(workflow_name: str, job: s
 
 
 def test_ui_frontend_retains_junit_reports_for_console_and_shared_packages() -> None:
-    jobs = _cached_yaml_load((WORKFLOWS / "ci-a13n-harness-ui.yml").read_text())["jobs"]
+    jobs = _cached_yaml_load((WORKFLOWS / "ci-a13n-console.yml").read_text())["jobs"]
     steps = {step["name"]: step for step in jobs["frontend"]["steps"]}
     upload = steps["Retain frontend test reports"]
     upload_paths = upload["with"]["path"].splitlines()
@@ -1401,11 +1418,9 @@ def test_windows_ui_gate_requires_all_full_suite_shards(
     assert "--shard ${{ matrix.shard }} 2" in full["run"]
     assert "packages/a13n-harness-ui/tests" in full["run"]
     assert "--workers 4" in full["run"]
-    native = next(step for step in windows["steps"] if step["name"] == "Test native command lifecycle")
-    assert native["if"] == "matrix.shard == 1"
     gate = workflow["jobs"]["windows-result"]
     assert gate["name"] == "UI (Windows)" and "always()" in gate["if"]
-    assert gate["needs"] == ["changes", "windows"]
+    assert gate["needs"] == ["changes", "windows", "windows-webui-build"]
     completed = _ci_shell_results[request.node.nodeid]
     assert isinstance(completed, subprocess.CompletedProcess)
     assert (completed.returncode == 0) == (result == "success")

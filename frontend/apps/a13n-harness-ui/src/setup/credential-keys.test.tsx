@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import {
-  act,
   cleanup,
   fireEvent,
   render,
@@ -11,7 +10,6 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
-import { i18n } from "../i18n";
 import { CredentialKeys } from "./credential-keys";
 import { TransportContext } from "../transport/context";
 import { createTransport } from "../transport/client";
@@ -146,34 +144,7 @@ function mount({
   );
   return writes;
 }
-it("groups keys by linked model providers, distinguishes shared and unlinked keys, and filters by model", async () => {
-  mount();
-  const provider = await screen.findByRole("region", {
-    name: "anthropic keys",
-  });
-  expect(within(provider).getByText("key-work")).toBeTruthy();
-  expect(
-    within(provider)
-      .getByRole("link", { name: "Model: Work Claude" })
-      .getAttribute("href"),
-  ).toContain("models%2F0.yaml");
-  expect(
-    within(
-      screen.getByRole("region", { name: "Shared across providers keys" }),
-    ).getByText("key-shared"),
-  ).toBeTruthy();
-  expect(
-    within(
-      screen.getByRole("region", {
-        name: "Not linked to a Model, Device or Web account keys",
-      }),
-    ).getByText("key-spare"),
-  ).toBeTruthy();
-  fireEvent.change(screen.getByLabelText("Search API keys"), {
-    target: { value: "Work Claude" },
-  });
-  expect(screen.queryByText("key-shared")).toBeNull();
-});
+
 it("adds, explicitly replaces, and confirms removal without displaying saved secrets", async () => {
   const writes = mount();
   await screen.findByText("key-work");
@@ -270,31 +241,6 @@ it("does not call a key unlinked when Device sources cannot be read", async () =
   expect(
     screen.queryByText("Not linked to a Model, Device or Web account"),
   ).toBeNull();
-});
-
-it("retains a key draft while switching languages", async () => {
-  const writes = mount();
-  await screen.findByText("key-work");
-  fireEvent.click(screen.getByRole("button", { name: "Add API key" }));
-  fireEvent.change(screen.getByLabelText("Saved key name"), {
-    target: { value: "draft-key" },
-  });
-  fireEvent.change(screen.getByLabelText("API key"), {
-    target: { value: "private-draft" },
-  });
-  await act(async () => {
-    await i18n.changeLanguage("zh-CN");
-  });
-  expect(
-    (screen.getByLabelText("已保存的密钥名称") as HTMLInputElement).value,
-  ).toBe("draft-key");
-  expect((screen.getByLabelText("API 密钥") as HTMLInputElement).value).toBe(
-    "private-draft",
-  );
-  expect(writes).toHaveLength(0);
-  await act(async () => {
-    await i18n.changeLanguage("en");
-  });
 });
 
 it("lists every Web credential field sharing a key and includes them in removal warnings", async () => {

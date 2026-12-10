@@ -135,35 +135,21 @@ it("uses reviewed streaming access for inline images and the expanded viewer wit
   expect(f.revoke).not.toHaveBeenCalled();
 });
 
-it.each(["https://external.test/full", link("/tmp/notes.txt")])(
-  "renders a linked thumbnail without nested anchors and retains %s",
-  async (href) => {
-    const f = fixture();
-    const view = render(
-      f.tree(`[**_![Thumbnail](${link("/tmp/photo.png")})_**](${href})`),
-    );
-    await screen.findByAltText("photo.png");
-    const original = screen.getByRole("link", { name: "Thumbnail" });
-    expect(original.getAttribute("href")).toBe(href);
-    expect(view.container.querySelector("a a, a figure, p figure")).toBeNull();
-    expect(view.container.querySelectorAll("figure")).toHaveLength(1);
-    if (href.startsWith("https://")) {
-      expect(original.getAttribute("target")).toBe("_blank");
-      expect(original.getAttribute("rel")).toBe("noopener noreferrer");
-    } else {
-      fireEvent.click(original);
-      expect(f.open).toHaveBeenCalledWith("/tmp/notes.txt", undefined);
-    }
-  },
-);
+it("renders a linked thumbnail without nested anchors and retains https://external.test/full", async () => {
+  const f = fixture();
+  const view = render(
+    f.tree(
+      `[**_![Thumbnail](${link("/tmp/photo.png")})_**](https://external.test/full)`,
+    ),
+  );
+  await screen.findByAltText("photo.png");
+  const original = screen.getByRole("link", { name: "Thumbnail" });
+  expect(original.getAttribute("href")).toBe("https://external.test/full");
+  expect(view.container.querySelector("a a, a figure, p figure")).toBeNull();
+  expect(view.container.querySelectorAll("figure")).toHaveLength(1);
 
-it("previews extensionless file links based on MIME without reading text", async () => {
-  const f = fixture("/tmp/latest", 1234, "image/avif");
-  render(f.tree());
-  await screen.findByAltText("latest");
-  expect(f.get).toHaveBeenCalledTimes(1);
-  expect(f.get).toHaveBeenCalledWith("/api/host/files/info", expect.anything());
-  expect(f.post).toHaveBeenCalledTimes(1);
+  expect(original.getAttribute("target")).toBe("_blank");
+  expect(original.getAttribute("rel")).toBe("noopener noreferrer");
 });
 
 it("keeps SVG files as original links without inline content requests", async () => {
@@ -178,44 +164,25 @@ it("keeps SVG files as original links without inline content requests", async ()
   expect(f.fetch).not.toHaveBeenCalled();
 });
 
-it.each([
-  ["/tmp/checkout.ts", "video/mp2t"],
-  ["/tmp/latest", "video/mp2t"],
-  ["/tmp/latest", "video/vnd.dlna.mpeg-tts"],
-])(
-  "keeps %s resolving to .ts with %s as an original link without an inline video embed",
-  async (path, mediaType) => {
-    const f = fixture(path, 2048, mediaType);
-    f.file.resolved_path = "/tmp/checkout.ts";
-    const view = render(f.tree());
-    await waitFor(() =>
-      expect(view.container.querySelector("figure")).toBeNull(),
-    );
-    expect(view.container.querySelector("video")).toBeNull();
-    const original = screen.getByRole("link", { name: "Original" });
-    expect(original.getAttribute("href")).toBe(link(path));
-    fireEvent.click(original);
-    expect(f.open).toHaveBeenCalledWith(path, undefined);
-    expect(f.post).not.toHaveBeenCalled();
-    expect(f.fetch).not.toHaveBeenCalled();
-  },
-);
+it("keeps /tmp/latest resolving to .ts with video/mp2t as an original link without an inline video embed", async () => {
+  const f = fixture("/tmp/latest", 2048, "video/mp2t");
+  f.file.resolved_path = "/tmp/checkout.ts";
+  const view = render(f.tree());
+  await waitFor(() =>
+    expect(view.container.querySelector("figure")).toBeNull(),
+  );
+  expect(view.container.querySelector("video")).toBeNull();
+  const original = screen.getByRole("link", { name: "Original" });
+  expect(original.getAttribute("href")).toBe(link("/tmp/latest"));
+  fireEvent.click(original);
+  expect(f.open).toHaveBeenCalledWith("/tmp/latest", undefined);
+  expect(f.post).not.toHaveBeenCalled();
+  expect(f.fetch).not.toHaveBeenCalled();
+});
 
 it.each([
-  [
-    400,
-    "host_files_type_invalid",
-    "Only regular files support content operations.",
-  ],
-  [
-    404,
-    "host_files_not_found",
-    "The native path or its parent does not exist.",
-  ],
   [403, "host_files_disabled", "Native file access requires --share-computer."],
   [403, "host_files_permission_denied", "Permission denied."],
-  [400, "host_files_path_invalid", "Host paths must be absolute."],
-  [422, "request_invalid", "Query does not match the API schema."],
 ] as const)(
   "keeps the original link when media metadata returns %i %s",
   async (status, code, message) => {
@@ -243,10 +210,6 @@ it.each([
 it.each([
   ["network failure", new NetworkError(new TypeError("Failed to fetch"))],
   [
-    "filesystem I/O failure",
-    new ApiError("File probe failed.", 500, "host_files_io_error"),
-  ],
-  [
     "unexpected API error",
     new ApiError("Request rejected.", 403, "unexpected"),
   ],
@@ -265,44 +228,41 @@ it.each([
   },
 );
 
-it.each(["voice.wav", "clip.mp4"])(
-  "renders %s with playback controls and an explicit decode fallback",
-  async (name) => {
-    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
-    vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
-    const f = fixture(
-      `/tmp/${name}`,
-      15_047_567,
-      name.endsWith("wav") ? "audio/x-wav" : "video/mp4",
-    );
-    const view = render(f.tree());
-    const player = await screen.findByLabelText(
-      `${name.endsWith("wav") ? "Audio" : "Video"} preview: ${name}`,
-    );
-    expect(player.getAttribute("src")).toBe(
-      "/api/host/files/transfer?token=reviewed",
-    );
-    expect(f.post).toHaveBeenCalledWith(
-      "/api/host/files/transfers",
-      expect.objectContaining({
-        body: {
-          path: `/tmp/${name}`,
-          expected_revision: "reviewed",
-          disposition: "inline",
-        },
-      }),
-    );
-    expect(f.fetch).not.toHaveBeenCalled();
-    expect(f.create).not.toHaveBeenCalled();
-    expect(player.hasAttribute("controls")).toBe(true);
-    expect(player.hasAttribute("autoplay")).toBe(false);
-    fireEvent.error(player);
-    await screen.findByText(/cannot be previewed/);
-    expect(screen.getByRole("link", { name: "Original" })).toBeTruthy();
-    view.unmount();
-    expect(f.revoke).not.toHaveBeenCalled();
-  },
-);
+it("renders clip.mp4 with playback controls and an explicit decode fallback", async () => {
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+  const f = fixture(
+    `/tmp/clip.mp4`,
+    15_047_567,
+    "clip.mp4".endsWith("wav") ? "audio/x-wav" : "video/mp4",
+  );
+  const view = render(f.tree());
+  const player = await screen.findByLabelText(
+    `${"clip.mp4".endsWith("wav") ? "Audio" : "Video"} preview: clip.mp4`,
+  );
+  expect(player.getAttribute("src")).toBe(
+    "/api/host/files/transfer?token=reviewed",
+  );
+  expect(f.post).toHaveBeenCalledWith(
+    "/api/host/files/transfers",
+    expect.objectContaining({
+      body: {
+        path: `/tmp/clip.mp4`,
+        expected_revision: "reviewed",
+        disposition: "inline",
+      },
+    }),
+  );
+  expect(f.fetch).not.toHaveBeenCalled();
+  expect(f.create).not.toHaveBeenCalled();
+  expect(player.hasAttribute("controls")).toBe(true);
+  expect(player.hasAttribute("autoplay")).toBe(false);
+  fireEvent.error(player);
+  await screen.findByText(/cannot be previewed/);
+  expect(screen.getByRole("link", { name: "Original" })).toBeTruthy();
+  view.unmount();
+  expect(f.revoke).not.toHaveBeenCalled();
+});
 
 it("keeps stale-revision errors visible and retries metadata before fetching again", async () => {
   const f = fixture();

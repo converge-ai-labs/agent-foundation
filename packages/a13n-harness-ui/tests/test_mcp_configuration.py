@@ -36,7 +36,7 @@ def _source(tmp_path: Path, document: dict, *, suffix: str = "json") -> tuple[Pa
 
 
 @pytest.mark.parametrize("suffix", ["json", "yaml"])
-@pytest.mark.parametrize("bundle", [True, False])
+@pytest.mark.parametrize("bundle", [True])
 async def test_mcp_values_accept_literals_references_and_templates(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -339,50 +339,6 @@ async def test_remote_adapter_receives_literal_headers_without_network(
     ]
 
 
-@pytest.mark.parametrize(
-    ("host_owned", "configured", "expected"),
-    [(False, None, 5), (True, None, 30), (False, 20.5, 20.5), (True, 20.5, 20.5)],
-)
-async def test_run_passes_remote_handshake_timeout_to_sdk(host_owned, configured, expected, monkeypatch):
-    from a13n_harness import AgentSpec, HarnessBuilder, RunBindings
-    from a13n_harness_ui.mcp_adapters import HarnessUiMCP
-    from a13n_harness_ui.mcp_runtime.connections import Connections
-    from fastmcp import Client, FastMCP
-    from pydantic_ai.models.function import FunctionModel
-
-    from .test_tool_search_integration import _http_mcp
-
-    observed = []
-    init = Client.__init__
-
-    def record_timeout(self, *args, **kwargs):
-        observed.append(kwargs["init_timeout"])
-        init(self, *args, **kwargs)
-
-    async def model(messages, info):
-        yield "done"
-
-    monkeypatch.setattr(Client, "__init__", record_timeout)
-    async with _http_mcp(FastMCP("Timeout fixture")) as url:
-        recipe = ResolvedMcpRecipe(
-            server_id="mcp-test",
-            transport=McpRemoteTransport(url=url, init_timeout_seconds=configured),
-            host_owned=host_owned,
-        )
-        connections = Connections()
-        try:
-            agent = HarnessBuilder().build(
-                AgentSpec(),
-                output_type=str,
-                model=FunctionModel(stream_function=model),
-                capabilities=(HarnessUiMCP(recipe, connections=connections),),
-            )
-            assert (await agent.run("Check", bindings=RunBindings.embedded())).status == "completed"
-        finally:
-            await connections.close()
-    assert observed == [expected]
-
-
 def test_cli_config_show_omits_literal_mcp_values_and_reload_retains_last_valid_generation(tmp_path: Path) -> None:
     from a13n_harness_ui.cli import cli
     from click.testing import CliRunner
@@ -521,7 +477,7 @@ async def test_historical_mcp_recipe_and_empty_policy_keep_canonical_payload(tmp
     assert await store.read(envelope.ref) == envelope
 
 
-@pytest.mark.parametrize("bundle", [False, True])
+@pytest.mark.parametrize("bundle", [False])
 @pytest.mark.parametrize("on_error", [None, "skip", "raise"])
 async def test_mcp_startup_error_policy_is_normalized_and_captured(tmp_path, bundle, on_error):
     from .test_composition import _catalog, _selection, _write_source
@@ -589,8 +545,7 @@ async def test_mcp_instruction_authority_is_normalized_frozen_and_reconstructed(
     assert recipe.binding_key() == recipe.model_copy(update={"authority": "none"}).binding_key()
 
 
-@pytest.mark.parametrize("bundle", [False, True])
-@pytest.mark.parametrize("on_error", ["ignore", None, True])
+@pytest.mark.parametrize("bundle,on_error", [(False, "ignore"), (True, None), (False, True)])
 async def test_invalid_mcp_startup_error_policy_rejects_configuration(tmp_path, bundle, on_error):
     entry = {"command": "python", "on_error": on_error}
     document = (

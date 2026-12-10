@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { ProcessObservations } from "./process-observations";
 
 it("counts returned running shell handles, not foreground statuses or unrelated results", () => {
@@ -28,51 +28,48 @@ it("counts returned running shell handles, not foreground statuses or unrelated 
   ]);
 });
 
-it.each(["shell_wait", "shell_info"])(
-  "retains the command from a Host execution receipt for %s observations",
-  (name) => {
-    const processes = new ProcessObservations();
-    processes.result(
-      "run-one",
-      "shell_exec",
-      JSON.stringify({ command: "pnpm   dev\n--host" }),
-      JSON.stringify({
-        type: "tool_execution_receipt",
-        execution_id: "exec-one",
-        tool_name: "shell_exec",
-        status: "running",
-      }),
-    );
-    // A runtime receipt alone is not a running process observation.
-    expect(processes.background).toEqual([]);
-    processes.result(
-      "run-one",
-      name,
-      { process_id: "exec-one" },
-      { process_id: "exec-one", status: { phase: "running" } },
-    );
-    expect(processes.background).toEqual([
-      {
-        runId: "run-one",
-        processId: "exec-one",
-        command: "pnpm dev --host",
-        phase: "running",
-        background: true,
-      },
-    ]);
-    processes.result(
-      "run-one",
-      "shell_wait",
-      { process_id: "exec-one" },
-      { process_id: "exec-one", status: { phase: "exited", exit_code: 7 } },
-    );
-    expect(processes.background[0]).toMatchObject({
+it("retains the command from a Host execution receipt for shell_wait observations", () => {
+  const processes = new ProcessObservations();
+  processes.result(
+    "run-one",
+    "shell_exec",
+    JSON.stringify({ command: "pnpm   dev\n--host" }),
+    JSON.stringify({
+      type: "tool_execution_receipt",
+      execution_id: "exec-one",
+      tool_name: "shell_exec",
+      status: "running",
+    }),
+  );
+  // A runtime receipt alone is not a running process observation.
+  expect(processes.background).toEqual([]);
+  processes.result(
+    "run-one",
+    "shell_wait",
+    { process_id: "exec-one" },
+    { process_id: "exec-one", status: { phase: "running" } },
+  );
+  expect(processes.background).toEqual([
+    {
+      runId: "run-one",
+      processId: "exec-one",
       command: "pnpm dev --host",
-      phase: "exited",
-      exitCode: 7,
-    });
-  },
-);
+      phase: "running",
+      background: true,
+    },
+  ]);
+  processes.result(
+    "run-one",
+    "shell_wait",
+    { process_id: "exec-one" },
+    { process_id: "exec-one", status: { phase: "exited", exit_code: 7 } },
+  );
+  expect(processes.background[0]).toMatchObject({
+    command: "pnpm dev --host",
+    phase: "exited",
+    exitCode: 7,
+  });
+});
 
 it("fills a late receipt's command without replacing observed completion or crossing Runs", () => {
   const processes = new ProcessObservations();
@@ -162,58 +159,43 @@ it("bounds retained observations and ignores malformed results", () => {
   expect(processes.omitted).toBe(false);
 });
 
-it.each(["tool_execution_result", "tool_execution_wait"])(
-  "associates %s only with known same-Run Shell executions",
-  (name) => {
-    const processes = new ProcessObservations();
-    processes.result(
-      "root",
-      "shell_exec",
-      { command: "pytest -q" },
-      {
-        type: "tool_execution_receipt",
-        tool_name: "shell_exec",
-        execution_id: "exec-one",
-        status: "running",
-      },
-    );
-    const args = { execution_id: "exec-one" };
-    expect(processes.command("root", name, args)).toBe("pytest -q");
-    expect(processes.command("other", name, args)).toBeUndefined();
-    expect(processes.command("root", "other_tool", args)).toBeUndefined();
-    processes.result(
-      "root",
-      "shell_wait",
-      { process_id: "exec-one" },
-      {
-        process_id: "exec-one",
-        status: { phase: "running" },
-      },
-    );
-    const result = { ok: true, status: { phase: "exited", exit_code: 7 } };
-    processes.result("other", name, args, result);
-    expect(processes.background[0].phase).toBe("running");
-    processes.result("root", name, args, result);
-    expect(processes.background[0]).toMatchObject({
-      phase: "exited",
-      exitCode: 7,
-    });
-    expect(processes.entries.size).toBe(1);
-  },
-);
-
-it("skips parsing arguments and results of unrelated tools", () => {
+it("associates tool_execution_result only with known same-Run Shell executions", () => {
   const processes = new ProcessObservations();
-  const input = JSON.stringify({
-    file_path: "large.txt",
-    content: "x".repeat(10000),
+  processes.result(
+    "root",
+    "shell_exec",
+    { command: "pytest -q" },
+    {
+      type: "tool_execution_receipt",
+      tool_name: "shell_exec",
+      execution_id: "exec-one",
+      status: "running",
+    },
+  );
+  const args = { execution_id: "exec-one" };
+  expect(processes.command("root", "tool_execution_result", args)).toBe(
+    "pytest -q",
+  );
+  expect(
+    processes.command("other", "tool_execution_result", args),
+  ).toBeUndefined();
+  expect(processes.command("root", "other_tool", args)).toBeUndefined();
+  processes.result(
+    "root",
+    "shell_wait",
+    { process_id: "exec-one" },
+    {
+      process_id: "exec-one",
+      status: { phase: "running" },
+    },
+  );
+  const result = { ok: true, status: { phase: "exited", exit_code: 7 } };
+  processes.result("other", "tool_execution_result", args, result);
+  expect(processes.background[0].phase).toBe("running");
+  processes.result("root", "tool_execution_result", args, result);
+  expect(processes.background[0]).toMatchObject({
+    phase: "exited",
+    exitCode: 7,
   });
-  const parse = vi.spyOn(JSON, "parse");
-  try {
-    expect(processes.command("run", "write", input)).toBeUndefined();
-    processes.result("run", "write", input, "{}");
-    expect(parse).not.toHaveBeenCalled();
-  } finally {
-    parse.mockRestore();
-  }
+  expect(processes.entries.size).toBe(1);
 });

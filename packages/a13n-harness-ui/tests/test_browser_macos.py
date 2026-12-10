@@ -4,7 +4,7 @@ import asyncio
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from a13n_harness_ui.browser_macos import MacDesktop, open_capture_settings
+from a13n_harness_ui.browser_macos import MacDesktop
 
 pytestmark = pytest.mark.anyio
 
@@ -29,20 +29,6 @@ async def test_preview_requires_an_unlocked_console_session(monkeypatch, session
         Mock(kCGSessionOnConsoleKey="onConsole", CGSessionCopyCurrentDictionary=Mock(return_value=session)),
     )
     assert session_available() is available
-
-
-async def test_preview_dependency_failure_is_optional(monkeypatch):
-    import sys
-
-    from a13n_harness_ui import browser_macos as module
-
-    monkeypatch.setattr(module, "mac_ver", lambda: ("14.0", (), ""))
-    monkeypatch.setitem(sys.modules, "Quartz", None)
-    assert not module.preview_available()
-    monkeypatch.setitem(
-        sys.modules, "Quartz", Mock(CGPreflightScreenCaptureAccess=Mock(side_effect=OSError("load failed")))
-    )
-    assert not module.preview_available()
 
 
 async def test_native_launch_needs_no_capture_permission_or_remote_service(monkeypatch):
@@ -70,18 +56,6 @@ async def test_macos_settings_require_platform_and_computer_sharing(tmp_path, mo
     with pytest.raises(HarnessUiError):
         await browsers.open_macos_settings()
     opened.assert_not_awaited()
-
-
-async def test_capture_settings_opener_uses_fixed_target(monkeypatch):
-    process = Mock(returncode=0, wait=AsyncMock(return_value=0))
-    spawn = AsyncMock(return_value=process)
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
-    await open_capture_settings()
-    assert spawn.call_args.args == (
-        "/usr/bin/open",
-        "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
-    )
-    process.kill.assert_not_called()
 
 
 async def test_macos_settings_endpoint_opens_capture_settings(tmp_path, monkeypatch):

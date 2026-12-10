@@ -23,13 +23,12 @@ from prompt_toolkit.document import Document
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
-# Child processes publish complete records before the parent can observe the marker.
+# Signal readiness only after closing the record, without racing a Windows rename handle.
 _PUBLISH_MARKER = """
 def publish_marker(destination, text):
     destination = Path(destination)
-    pending = destination.with_name(destination.name + '.tmp')
-    pending.write_text(text, encoding='utf-8')
-    pending.replace(destination)
+    destination.write_text(text, encoding='utf-8')
+    destination.with_suffix('.ready').mkdir()
 """
 
 
@@ -206,21 +205,20 @@ async def test_editor_cancellation_reaps_process_and_removes_file(tmp_path, monk
         tmp_path,
         monkeypatch,
         f"""
-import time
-publish_marker({str(ready)!r}, str(path))
+import os, time
+publish_marker({str(ready)!r}, str(os.getpid()) + '\\n' + str(path))
 time.sleep(60)
 """,
     )
     task = asyncio.create_task(edit_prompt("draft", InlineAttachments()))
     try:
-        async with asyncio.timeout(5):
-            while not ready.exists():
-                await asyncio.sleep(0.01)
-        path = Path(ready.read_text(encoding="utf-8"))
+        pid, path = (await _until_editor_marker(ready)).splitlines()
+        assert _is_live(int(pid)) and Path(path).is_file()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        assert not path.exists()
+        assert not _is_live(int(pid))
+        assert not Path(path).exists()
     finally:
         if not task.done():
             task.cancel()
@@ -265,13 +263,11 @@ async def test_bom_and_unchanged_folded_draft(tmp_path, monkeypatch) -> None:
             shell.renderer.transcript.close()
 
 
-async def _until_file(path: Path) -> str:
+async def _until_editor_marker(path: Path) -> str:
     async with asyncio.timeout(8):
-        while True:
-            try:
-                return path.read_text(encoding="utf-8")
-            except (FileNotFoundError, PermissionError):
-                await asyncio.sleep(0.01)
+        while not path.with_suffix(".ready").is_dir():
+            await asyncio.sleep(0.01)
+    return path.read_text(encoding="utf-8")
 
 
 def _is_live(pid: int) -> bool:
@@ -295,7 +291,7 @@ time.sleep(60)
     task = asyncio.create_task(edit_prompt("draft", InlineAttachments()))
     pid = None
     try:
-        pid = int(await _until_file(ready))
+        pid = int(await _until_editor_marker(ready))
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -336,10 +332,10 @@ time.sleep(60)
     task = asyncio.create_task(edit_prompt("draft", InlineAttachments()))
     pid = None
     try:
-        value = (await _until_file(ready)).splitlines()
+        value = (await _until_editor_marker(ready)).splitlines()
         pid, prompt = int(value[0]), Path(value[1])
         task.cancel()
-        await _until_file(terminated)
+        await _until_editor_marker(terminated)
         assert prompt.exists()
         task.cancel()
         await asyncio.sleep(0)
@@ -401,7 +397,7 @@ async def test_repeated_cancellation_during_process_acquisition(tmp_path, monkey
     task = asyncio.create_task(edit_prompt("draft", InlineAttachments()))
     pid = None
     try:
-        value = (await _until_file(ready)).splitlines()
+        value = (await _until_editor_marker(ready)).splitlines()
         pid, prompt = int(value[0]), Path(value[1])
         for _ in range(3):
             task.cancel()
@@ -461,7 +457,7 @@ async def test_shell_repeated_cancellation_waits_for_editor_cleanup(
                 while not shell.ready or not shell.app.is_running:
                     await asyncio.sleep(0.01)
             pipe.send_text("\x07")
-            value = (await _until_file(ready)).splitlines()
+            value = (await _until_editor_marker(ready)).splitlines()
             pid, prompt = int(value[0]), Path(value[1])
             if shutdown == "cancel":
                 session.cancel()
@@ -520,7 +516,7 @@ time.sleep(60)
                 while not shell.app.is_running:
                     await asyncio.sleep(0.01)
             pipe.send_text("\x07")
-            value = (await _until_file(ready)).splitlines()
+            value = (await _until_editor_marker(ready)).splitlines()
             pid, prompt = int(value[0]), Path(value[1])
             assert _is_live(pid) and prompt.exists()
             if shutdown == "cancel":

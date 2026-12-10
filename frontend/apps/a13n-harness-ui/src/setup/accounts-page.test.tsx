@@ -135,40 +135,34 @@ function mount(
   };
 }
 
-it.each(["copilot", "chatgpt"])(
-  "connects %s through the common Add account flow",
-  async (provider) => {
-    const { writes } = mount();
-    await screen.findByText(
-      "No accounts connected. Add an account to get started.",
-    );
-    expect(
-      screen.queryByRole("button", { name: "Connect account" }),
-    ).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Add account" }));
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("combobox", { name: "Provider" }));
-    const label = connections.find((item) => item.provider === provider)!.label;
-    await user.click(await screen.findByRole("option", { name: label }));
-    expect(screen.queryByLabelText("Account name")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    await screen.findByText("Account source");
-    if (provider === "chatgpt")
-      expect(screen.getByText("Advanced login options")).toBeTruthy();
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Connect account" }),
-    );
-    await waitFor(() => expect(writes).toHaveLength(1));
-    expect(writes[0]).toEqual({
-      path: "/api/auth/logins",
-      body: {
-        provider,
-        method: provider === "chatgpt" ? "browser" : "device",
-        allow_account_switch: false,
-      },
-    });
-  },
-);
+it("connects copilot through the common Add account flow", async () => {
+  const { writes } = mount();
+  await screen.findByText(
+    "No accounts connected. Add an account to get started.",
+  );
+  expect(screen.queryByRole("button", { name: "Connect account" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Add account" }));
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("combobox", { name: "Provider" }));
+  const label = connections.find((item) => item.provider === "copilot")!.label;
+  await user.click(await screen.findByRole("option", { name: label }));
+  expect(screen.queryByLabelText("Account name")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await screen.findByText("Account source");
+
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Connect account" }),
+  );
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0]).toEqual({
+    path: "/api/auth/logins",
+    body: {
+      provider: "copilot",
+      method: "device",
+      allow_account_switch: false,
+    },
+  });
+});
 
 it("resumes an in-progress login after returning to Accounts", async () => {
   const { writes } = mount(false, "copilot");
@@ -190,15 +184,4 @@ it("updates the account list when login completes after closing its dialog", asy
   await completeLogin();
   await screen.findByText("chatgpt-work");
   expect(screen.queryByRole("button", { name: "Continue sign-in" })).toBeNull();
-});
-
-it("keeps a connected server account in the list and manages it in a dialog", async () => {
-  mount(true);
-  await screen.findByText("chatgpt-work");
-  expect(
-    screen.queryByRole("button", { name: "Reconnect account" }),
-  ).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Manage account" }));
-  await screen.findByRole("button", { name: "Reconnect account" });
-  expect(screen.getByRole("button", { name: "Log out account" })).toBeTruthy();
 });

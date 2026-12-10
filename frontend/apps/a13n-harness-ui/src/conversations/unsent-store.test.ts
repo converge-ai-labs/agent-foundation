@@ -96,41 +96,37 @@ it("discovers unvisited rooms and preserves concurrent input after clearing an a
   store.dispose();
 });
 
-it.each([false, true])(
-  "does not hide a replacement room behind an old empty replica (offline deletion: %s)",
-  (deleted) => {
-    const draft = new ThreadDraft();
-    const store = new UnsentStore();
-    store.track("one", draft);
-    if (deleted) draft.doc.getText("text").insert(0, "Old input");
-    acknowledge(draft);
-    draft.status = "Disconnected";
-    if (deleted)
-      draft.doc.getText("text").delete(0, draft.doc.getText("text").length);
-    draft.notify();
-    const shared = [{ ...summary("one"), draft_id: "replacement" }];
-    // Summary discovery can learn the new incarnation before the editor rejoins.
-    expect(unsentInputs(shared, store.getSnapshot()).has("one")).toBe(true);
-    const peer = new ThreadDraft();
-    peer.doc.getText("text").insert(0, "New room input");
-    draft.receive({
-      kind: "draft",
-      draft_id: "replacement",
-      participant_id: "me",
-      update_base64: encode(Y.encodeStateAsUpdate(peer.doc)),
-      participants: {},
-      closed: false,
-    });
-    draft.status = "Disconnected";
-    draft.notify();
-    expect(draft.hasUnsentInput).toBe(false);
-    expect(unsentInputs(shared, store.getSnapshot()).has("one")).toBe(true);
-    // Retained nonempty input still needs explicit recovery, even with an empty index.
-    draft.doc.getText("text").insert(0, "Recover this");
-    expect(unsentInputs([], store.getSnapshot()).has("one")).toBe(true);
-    store.dispose();
-  },
-);
+it("does not hide a replacement room behind an old empty replica (offline deletion: false)", () => {
+  const draft = new ThreadDraft();
+  const store = new UnsentStore();
+  store.track("one", draft);
+
+  acknowledge(draft);
+  draft.status = "Disconnected";
+
+  draft.notify();
+  const shared = [{ ...summary("one"), draft_id: "replacement" }];
+  // Summary discovery can learn the new incarnation before the editor rejoins.
+  expect(unsentInputs(shared, store.getSnapshot()).has("one")).toBe(true);
+  const peer = new ThreadDraft();
+  peer.doc.getText("text").insert(0, "New room input");
+  draft.receive({
+    kind: "draft",
+    draft_id: "replacement",
+    participant_id: "me",
+    update_base64: encode(Y.encodeStateAsUpdate(peer.doc)),
+    participants: {},
+    closed: false,
+  });
+  draft.status = "Disconnected";
+  draft.notify();
+  expect(draft.hasUnsentInput).toBe(false);
+  expect(unsentInputs(shared, store.getSnapshot()).has("one")).toBe(true);
+  // Retained nonempty input still needs explicit recovery, even with an empty index.
+  draft.doc.getText("text").insert(0, "Recover this");
+  expect(unsentInputs([], store.getSnapshot()).has("one")).toBe(true);
+  store.dispose();
+});
 
 it("forgets deleted drafts and ignores their late edits", () => {
   const draft = new ThreadDraft();

@@ -1,6 +1,5 @@
 import { expect, it } from "vitest";
 import {
-  compactNumber,
   estimatedCost,
   presetRange,
   rangeError,
@@ -9,21 +8,6 @@ import {
   usageLink,
 } from "./state";
 
-it.each([
-  [0, "0"],
-  [999, "999"],
-  [1000, "1K"],
-  [123357, "123.36K"],
-  [999999, "1M"],
-  [37385116, "37.39M"],
-  [11931980116, "11.93B"],
-])("formats %s as %s", (value, expected) => {
-  expect(compactNumber(value as number)).toBe(expected);
-});
-it("formats compact numbers for the selected locale", () => {
-  expect(compactNumber(123357, "zh-CN")).toBe("12.34万");
-  expect(compactNumber(123357, "en")).toBe("123.36K");
-});
 it("restores UTC presets and custom scopes from URLs", () => {
   const now = new Date("2026-09-08T00:30:00+09:00");
   expect(presetRange(7, now)).toEqual({

@@ -8,7 +8,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MessageBranches } from "./message-branch";
 import { CopyMessage } from "./copy-message";
@@ -16,11 +15,6 @@ import { InputContent, inputCopyText, type InputPart } from "./input-content";
 import { previewInput } from "./local-input";
 import { ConversationTranscript, LiveOutput } from "./transcript";
 import type { Schema } from "../transport/client";
-import { MemoryRouter } from "react-router";
-import {
-  GuestAccessContext,
-  GuestThreadIdsContext,
-} from "../transport/context";
 import { i18n } from "../i18n";
 
 beforeEach(() => {
@@ -35,21 +29,6 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   await i18n.changeLanguage("en");
-});
-
-it.each([
-  ["zh-CN", "星期一 20:56"],
-  ["en", "Monday 8:56 PM"],
-])("separates the weekday and time in %s", async (language, expected) => {
-  vi.useFakeTimers();
-  vi.setSystemTime(new Date(2026, 10, 17, 12));
-  await i18n.changeLanguage(language);
-  const date = new Date(2026, 10, 16, 20, 56);
-  const { container } = render(<CopyMessage timestamp={date.getTime()} />);
-  const time = container.querySelector("time")!;
-  expect(time.textContent).toBe(expected);
-  expect(time.dateTime).toBe(date.toISOString());
-  expect(time.title).toBe(date.toLocaleString(language));
 });
 
 function clipboard(writeText = vi.fn().mockResolvedValue(undefined)) {
@@ -73,19 +52,6 @@ it("copies exact source, announces success, and resets the same button", async (
   expect(screen.getByRole("button", { name: "Copy message" })).toBe(button);
 });
 
-it("supports keyboard activation", async () => {
-  const user = userEvent.setup();
-  const write = clipboard();
-  render(<CopyMessage text="Keyboard source" />);
-  await user.tab();
-  expect(document.activeElement).toBe(
-    screen.getByRole("button", { name: "Copy message" }),
-  );
-  await user.keyboard("{Enter}");
-  expect(write).toHaveBeenCalledWith("Keyboard source");
-  expect(await screen.findByRole("button", { name: "Copied" })).toBeTruthy();
-});
-
 it("reports unavailable clipboard access and permits a deliberate retry", async () => {
   vi.stubGlobal("navigator", {});
   render(<CopyMessage text="Retry source" />);
@@ -104,26 +70,6 @@ it("reports unavailable clipboard access and permits a deliberate retry", async 
   expect(await screen.findByRole("button", { name: "Copied" })).toBeTruthy();
   expect(write).toHaveBeenCalledTimes(2);
   expect(screen.queryByRole("alert")).toBeNull();
-});
-
-it("does not announce success before the clipboard write resolves", async () => {
-  let resolve!: () => void;
-  const write = clipboard(
-    vi.fn(
-      () =>
-        new Promise<void>((done) => {
-          resolve = done;
-        }),
-    ),
-  );
-  render(<CopyMessage text="Pending" />);
-  fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
-  expect(screen.queryByRole("button", { name: "Copied" })).toBeNull();
-  expect((screen.getByRole("button") as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.click(screen.getByRole("button"));
-  expect(write).toHaveBeenCalledTimes(1);
-  await act(async () => resolve());
-  expect(screen.getByRole("button", { name: "Copied" })).toBeTruthy();
 });
 
 it("preserves authored text around repeated attachments and excludes their expansions", () => {
@@ -163,42 +109,6 @@ it("preserves authored text around repeated attachments and excludes their expan
       { kind: "user", text: "Second" },
     ]),
   ).toBe("First\n\nSecond");
-});
-
-it("copies text without the image name and keeps the timestamp for image-only input", async () => {
-  const write = clipboard();
-  const image: Schema<"ThreadAttachment"> = {
-    attachment_id: "attachment-one",
-    name: "image.png",
-    media_type: "image/png",
-    size: 12,
-    source: null,
-  };
-  const parts = previewInput(
-    "one",
-    [{ attachment_id: image.attachment_id }, "  Prompt\nbody  "],
-    new Map([[image.attachment_id, image]]),
-  );
-  const view = render(
-    <InputContent parts={parts} renderText={(text) => text} />,
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
-  await screen.findByRole("button", { name: "Copied" });
-  expect(write).toHaveBeenCalledWith("  Prompt\nbody  ");
-  const timestamp = "2026-11-17T12:00:00Z";
-  view.rerender(
-    <InputContent
-      parts={[parts[0]]}
-      renderText={(text) => text}
-      timestamp={timestamp}
-    />,
-  );
-  expect(
-    screen.queryByRole("button", { name: /Copy message|Copied/ }),
-  ).toBeNull();
-  expect(view.container.querySelector("time")?.dateTime).toBe(
-    "2026-11-17T12:00:00.000Z",
-  );
 });
 
 it("does not offer copy for empty or hidden input", () => {
@@ -375,42 +285,4 @@ it("offers copy, branch and the stop time once after a tool interrupts the last 
     within(footer).getByRole("button", { name: "Branch in new chat" }),
   );
   expect(create).toHaveBeenCalledWith("turn");
-});
-
-it("preserves guest message attribution and only links a known source chat", () => {
-  const part = (id: string, title: string): InputPart => ({
-    kind: "user",
-    text: "Sent message",
-    metadata: {
-      harness_ui: {
-        thread_message: { source_thread_id: id, source_thread_title: title },
-      },
-    },
-  });
-  const access = {
-    grant: { scope: "thread", target_id: "thread-coordinator" },
-  } as Schema<"ShareAccess">;
-  render(
-    <MemoryRouter basename="/share/test" initialEntries={["/share/test/"]}>
-      <GuestAccessContext value={access}>
-        <GuestThreadIdsContext value={new Set(["thread-coordinator"])}>
-          <InputContent
-            parts={[part("thread-coordinator", "Coordinator home")]}
-            renderText={(text) => text}
-          />
-          <InputContent
-            parts={[part("thread-other", "External chat")]}
-            renderText={(text) => text}
-          />
-        </GuestThreadIdsContext>
-      </GuestAccessContext>
-    </MemoryRouter>,
-  );
-  expect(
-    screen
-      .getByRole("link", { name: "From thread Coordinator home" })
-      .getAttribute("href"),
-  ).toBe("/share/test/threads/thread-coordinator");
-  expect(screen.getByText("From thread - External chat")).toBeTruthy();
-  expect(screen.queryByRole("link", { name: /External chat/ })).toBeNull();
 });

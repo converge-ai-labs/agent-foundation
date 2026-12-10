@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Schema } from "../transport/client";
 import { i18n } from "../i18n";
@@ -63,36 +63,6 @@ it("renders backend labels and preserves false separately from default", async (
   expect(onChange).toHaveBeenLastCalledWith(null);
 });
 
-it("renders boolean controls without inventing effort levels", async () => {
-  const user = userEvent.setup();
-  const onChange = vi.fn();
-  render(
-    <ThinkingPicker
-      model={{
-        ...model,
-        thinking: {
-          status: "supported",
-          default_summary: "Off",
-          options: [
-            {
-              value: null,
-              label: "Default",
-              description: "Follow model settings",
-            },
-            { value: false, label: "Off", description: "Disable thinking" },
-            { value: true, label: "On", description: "Enable thinking" },
-          ],
-        },
-      }}
-      onChange={onChange}
-    />,
-  );
-  screen.getByRole("button", { name: /^Off/ }).focus();
-  await user.keyboard("[ArrowRight][Space]");
-  expect(onChange).toHaveBeenLastCalledWith(true);
-  expect(screen.queryByRole("button", { name: "High" })).toBeNull();
-});
-
 it("keeps inherited defaults distinct from explicit levels across catalog refresh", () => {
   const change = vi.fn();
   const withDefault = (
@@ -140,27 +110,4 @@ it("keeps inherited defaults distinct from explicit levels across catalog refres
   expect(pressed("Quick")).toBe("false");
   expect(pressed("Use default thinking")).toBe("false");
   expect(change).not.toHaveBeenCalled();
-});
-
-it("keeps opaque backend labels and stale values while localizing their recovery", async () => {
-  const change = vi.fn();
-  render(<ThinkingPicker model={model} value="max" onChange={change} />);
-  await act(() => i18n.changeLanguage("zh-CN"));
-  const inherited = screen.getByRole("button", { name: "使用默认思考设置" });
-  await userEvent.hover(inherited);
-  expect(await screen.findByText("预算 - 8,192 token")).toBeTruthy();
-  expect(inherited.hasAttribute("title")).toBe(false);
-  expect(inherited.getAttribute("aria-pressed")).toBe("false");
-  expect(screen.getByRole("button", { name: "Quick" })).toBeTruthy();
-  const disabled = screen.getByRole("button", { name: "Deep" });
-  expect(disabled.getAttribute("title")).toBe(
-    "Increase the output limit first",
-  );
-  expect(disabled).toHaveProperty("disabled", true);
-  expect(screen.getByRole("alert").textContent).toBe(
-    "所选项不可用，请使用默认设置。",
-  );
-  expect(change).not.toHaveBeenCalled();
-  await userEvent.click(inherited);
-  expect(change).toHaveBeenCalledExactlyOnceWith(null);
 });

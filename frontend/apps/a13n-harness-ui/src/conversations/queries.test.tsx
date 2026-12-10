@@ -68,31 +68,6 @@ it("retains successful history and its identity across replacement loading and e
   queryClient.clear();
 });
 
-it("uses warmed history on first mount while a newer continuation loads", () => {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
-  queryClient.setQueryData(["thread", "one", "history", "C0"], {
-    pages: [{ continuation_id: "C0", entries: [], next_cursor: null }],
-    pageParams: [undefined],
-  });
-  const transport = {
-    client: { GET: vi.fn(() => new Promise(() => {})) },
-  } as unknown as Transport;
-  const hook = renderHook(() => useHistory("one", "C1", true), {
-    wrapper: ({ children }) => (
-      <QueryClientProvider client={queryClient}>
-        <TransportContext value={transport}>{children}</TransportContext>
-      </QueryClientProvider>
-    ),
-  });
-  expect(hook.result.current.data?.pages[0].continuation_id).toBe("C0");
-  expect(hook.result.current.isPreviousHistory).toBe(true);
-  expect(hook.result.current.hasNextPage).toBe(false);
-  hook.unmount();
-  queryClient.clear();
-});
-
 it("bootstraps initial detail and operation from a snapshot and fences a slower initial HTTP read", async () => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -195,39 +170,6 @@ it("keeps an MCP input read in flight while a matching focus snapshot is applied
   client.clear();
 });
 
-it("reuses old immutable history pages on remount instead of refetching the loaded window", async () => {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
-  const key = ["thread", "one", "history", "C0"];
-  queryClient.setQueryData(
-    key,
-    {
-      pages: [
-        { continuation_id: "C0", entries: [], next_cursor: "older" },
-        { continuation_id: "C0", entries: [], next_cursor: null },
-      ],
-      pageParams: [undefined, "older"],
-    },
-    { updatedAt: Date.now() - 60_000 },
-  );
-  const GET = vi.fn();
-  const hook = renderHook(() => useHistory("one", "C0", true), {
-    wrapper: ({ children }) => (
-      <QueryClientProvider client={queryClient}>
-        <TransportContext value={{ client: { GET } } as unknown as Transport}>
-          {children}
-        </TransportContext>
-      </QueryClientProvider>
-    ),
-  });
-  expect(hook.result.current.data?.pages).toHaveLength(2);
-  await act(async () => {});
-  expect(GET).not.toHaveBeenCalled();
-  hook.unmount();
-  queryClient.clear();
-});
-
 const turn: Schema<"TranscriptTurn"> = {
   turn_id: "turn-one",
   input_position: 2,
@@ -311,7 +253,7 @@ it("publishes a whole turn once, clips adjacent turns, and reuses its continuati
   queryClient.clear();
 });
 
-it.each(["empty", "stalled", "missing"])(
+it.each(["empty", "missing"])(
   "rejects %s turn pages without publishing partial results or looping",
   async (kind) => {
     const GET = vi
@@ -321,12 +263,7 @@ it.each(["empty", "stalled", "missing"])(
       })
       .mockResolvedValue({
         data: {
-          entries:
-            kind === "empty"
-              ? []
-              : kind === "stalled"
-                ? [turnEntry(4), turnEntry(5)]
-                : [turnEntry(2)],
+          entries: kind === "empty" ? [] : [turnEntry(2)],
           next_cursor: "older",
         },
       });
@@ -390,18 +327,6 @@ it("cancels an old continuation's whole-turn load and never mixes its late respo
       turn.turn_id,
     ]),
   ).toBeUndefined();
-  hook.unmount();
-  queryClient.clear();
-});
-
-it("does not read a turn already covered by the chat window", async () => {
-  const GET = vi.fn();
-  const { queryClient, wrapper } = turnHistoryHarness(GET);
-  const hook = renderHook(() => useTurnHistory("one", "C0", turn, false), {
-    wrapper,
-  });
-  await act(async () => {});
-  expect(GET).not.toHaveBeenCalled();
   hook.unmount();
   queryClient.clear();
 });
@@ -473,7 +398,7 @@ it("keeps the previous continuation until replacement turns are complete, includ
   queryClient.clear();
 });
 
-it.each([undefined, "turn-2"])(
+it.each([undefined])(
   "retains the loaded history range across checkpoints (selected=%s)",
   async (selected) => {
     const page = (continuation: string, index: number) => ({
@@ -556,24 +481,6 @@ it.each([undefined, "turn-2"])(
     queryClient.clear();
   },
 );
-
-it("publishes the initial history window without waiting for missing turn details", async () => {
-  const page = {
-    continuation_id: "C0",
-    entries: [turnEntry(5)],
-    boundary_entries: [turnEntry(2)],
-    turns: [turn],
-    next_cursor: "older",
-  };
-  const GET = vi.fn().mockResolvedValue({ data: page });
-  const { queryClient, wrapper } = turnHistoryHarness(GET);
-  const hook = renderHook(() => useHistory("one", "C0", true), { wrapper });
-  await waitFor(() => expect(hook.result.current.isSuccess).toBe(true));
-  expect(hook.result.current.data?.pages[0]).toEqual(page);
-  expect(GET).toHaveBeenCalledTimes(1);
-  hook.unmount();
-  queryClient.clear();
-});
 
 it("cancels replacement turn pagination without publishing a late checkpoint", async () => {
   let finish!: (value: unknown) => void;

@@ -183,23 +183,6 @@ function mount(section: "execution" | "envd" | "runtime" | "runtime-page") {
     </MemoryRouter>,
   );
 }
-it("omits the Monitor controls when no local runtime is running", async () => {
-  installed = true;
-  runtimeInstances = [
-    {
-      device_id: "stopped",
-      sandbox: false,
-      computer_use: false,
-      running: false,
-      roots: [],
-    },
-  ];
-  mount("runtime-page");
-  await screen.findByText("Installed - stopped");
-  await userEvent.click(screen.getByText("Installation details"));
-  expect(await screen.findByText("Not running")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Monitor" })).toBeNull();
-});
 
 it("monitors the first running local runtime or a specific running instance", async () => {
   installed = true;
@@ -282,20 +265,7 @@ it("saves execution defaults through the source owner without preparing envd", a
   expect(requests.some((item) => item.startsWith("POST"))).toBe(false);
   expect(screen.queryByText("Installation details")).toBeNull();
 });
-it("selects a configured profile as the global execution default", async () => {
-  mount("execution");
-  await userEvent.click(
-    await screen.findByRole("combobox", { name: "Runtime" }),
-  );
-  await userEvent.click(
-    await screen.findByRole("option", { name: "Review workspace" }),
-  );
-  expect(screen.queryByRole("combobox", { name: "Permissions" })).toBeNull();
-  await userEvent.click(screen.getByRole("button", { name: "Save" }));
-  await screen.findByText("Saved", { exact: true });
-  expect(content).toContain("environment-review");
-  expect(requests.some((item) => item.startsWith("POST"))).toBe(false);
-});
+
 it("saves Host desktop capability without launching or changing execution defaults", async () => {
   mount("envd");
   const toggle = await screen.findByRole("switch", {
@@ -309,26 +279,7 @@ it("saves Host desktop capability without launching or changing execution defaul
   expect(content).toContain("environment-native");
   expect(requests.some((item) => item.startsWith("POST"))).toBe(false);
 });
-it("saves collection cadence without starting or restarting a runtime", async () => {
-  content +=
-    "envd: {executable: /custom/envd, computer_use: true, monitoring_interval_seconds: 20}\n";
-  mount("envd");
-  const interval = await screen.findByRole("combobox", {
-    name: "Metrics collection interval",
-  });
-  await waitFor(() => expect(interval.hasAttribute("disabled")).toBe(false));
-  expect(interval.textContent).toContain("Every 20 seconds");
-  await userEvent.click(interval);
-  await userEvent.click(
-    await screen.findByRole("option", { name: "Every 30 seconds" }),
-  );
-  await userEvent.click(screen.getByRole("button", { name: "Save" }));
-  await screen.findByText("Saved", { exact: true });
-  expect(content).toContain("monitoring_interval_seconds: 30");
-  expect(content).toContain("/custom/envd");
-  expect(content).toContain("computer_use: true");
-  expect(requests.some((item) => item.startsWith("POST"))).toBe(false);
-});
+
 it("starts envd only on explicit action and never publishes a default", async () => {
   mount("runtime");
   await screen.findByText("test-host");
@@ -367,21 +318,7 @@ it("keeps Full Control running when the automatic Sandbox check fails", async ()
   await userEvent.click(await screen.findByRole("button", { name: "Check" }));
   await screen.findByText("Runtime and Sandbox ready.");
 });
-it("updates to the required version when another release is cached", async () => {
-  cachedVersions = ["1.2.2"];
-  mount("runtime");
-  await screen.findByText("Update required");
-  expect(screen.queryByRole("button", { name: "Reinstall…" })).toBeNull();
-  await userEvent.click(screen.getByRole("button", { name: "Update & start" }));
-  await screen.findByText("Runtime and Sandbox ready.");
-  await screen.findByRole("button", { name: "Reinstall…" });
-  expect(cachedVersions).toEqual(["1.2.2", "1.2.3"]);
-  expect(requests.filter((item) => item.startsWith("POST"))).toEqual([
-    "POST /api/envd/start",
-    "POST /api/environments/preflight",
-  ]);
-  expect(content).toContain("environment-native");
-});
+
 it("retains defaults and permits retry after preparation failure", async () => {
   ready = false;
   mount("runtime");

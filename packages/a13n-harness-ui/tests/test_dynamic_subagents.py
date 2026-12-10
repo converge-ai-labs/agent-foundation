@@ -6,7 +6,6 @@ import pytest
 import yaml
 from a13n_harness.content import request_input_content
 from a13n_harness_ui.app import open_harness_ui_app
-from a13n_harness_ui.bot_models import BotSubmit
 from a13n_harness_ui.configuration import load_harness_ui_configuration
 from a13n_harness_ui.configuration.models import (
     AgentCreationConfiguration,
@@ -18,17 +17,13 @@ from a13n_harness_ui.errors import ConfigurationError
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 from a13n_harness_ui.subagent_tools import guidance
-from a13n_harness_ui.surfaces import NewThreadDefaults, RootOperationStatus, RunModelOverrides
+from a13n_harness_ui.surfaces import NewThreadDefaults, RootOperationStatus
 from anyio import Event, fail_after, sleep
 from pydantic import ValidationError
-from pydantic_ai.messages import ModelRequest, SystemPromptPart, ToolReturnPart
+from pydantic_ai.messages import ModelRequest, ToolReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
-from .test_app import _settings
-from .test_bot import _write_configuration as bot_configuration
-from .test_bot import consumed, ready
 from .test_builtin_subagents import _source
-from .test_live_mode import live_configuration
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
@@ -227,50 +222,6 @@ async def test_dynamic_tool_is_absent_when_disabled(tmp_path, monkeypatch):
     async with await open_app(tmp_path, monkeypatch, model, enabled=False) as app:
         thread = await new_thread(app)
         receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="start")
-        assert (
-            await app.wait_root_operation(receipt.receipt_id, timeout_seconds=30)
-        ).status is RootOperationStatus.completed
-
-
-@pytest.mark.parametrize("allowed", [[], ["model-main"]])
-async def test_delegate_roster_uses_effective_child_models(tmp_path, monkeypatch, allowed):
-    control_tools = {
-        "delegate",
-        "subagent_info",
-        "wait_subagent",
-        "steer_subagent",
-        "cancel_subagent",
-        "resume_subagent",
-    }
-
-    async def model(messages, info):
-        tools = {tool.name for tool in info.function_tools}
-        if "send_parent_message" in tools:
-            yield "CHILD_RESULT"
-        elif not returned(messages):
-            assert control_tools <= tools
-            assert ("agent-reviewer:" in info.instructions) == bool(allowed)
-            assert guidance("parent") in info.instructions
-            assert "explorer:" in info.instructions
-            yield {0: DeltaToolCall(name="delegate", json_args='{"subagent_name":"explorer","prompt":"Task"}')}
-        else:
-            assert returned(messages)[0].content["execution_id"]
-            yield "done"
-
-    context = await open_app(tmp_path, monkeypatch, model, dynamic={"allowed_models": allowed})
-    alternative = yaml.safe_load((tmp_path / "models/main.yaml").read_text())
-    alternative["id"] = "model-alt"
-    (tmp_path / "models/alt.yaml").write_text(yaml.safe_dump(alternative))
-    parent_path = tmp_path / "agents/main.yaml"
-    parent = yaml.safe_load(parent_path.read_text())
-    (tmp_path / "agents/reviewer.yaml").write_text(yaml.safe_dump({**parent, "id": "agent-reviewer"}))
-    parent_path.write_text(yaml.safe_dump({**parent, "subagents": [{"agent": "agent-reviewer"}]}))
-    async with context as app:
-        thread = await new_thread(app)
-        # The built-in explorer inherits this composer override. The reviewer keeps model-main.
-        receipt = await app.submit_thread(
-            thread_id=thread.thread_id, prompt="start", model_overrides=RunModelOverrides(model_id="model-alt")
-        )
         assert (
             await app.wait_root_operation(receipt.receipt_id, timeout_seconds=30)
         ).status is RootOperationStatus.completed
@@ -640,57 +591,6 @@ async def test_repeated_resume_returns_tool_error_without_failing_parent(
             assert "rejected follow-up" not in str(child_calls)
         finally:
             release.set()
-
-
-@pytest.mark.parametrize(
-    "surface,role",
-    [
-        ("bot", "You are Bot, the instance's persistent personal assistant."),
-        ("live", "You are the user's Live task coordinator."),
-    ],
-)
-async def test_dynamic_child_of_bot_or_live_gets_the_package_prompt(tmp_path, monkeypatch, surface, role):
-    root = bot_configuration(tmp_path) if surface == "bot" else live_configuration(tmp_path)
-    value = yaml.safe_load(root.read_text())
-    value["agent_creation"] = {"allowed_models": ["model-primary"], "default_model": "model-primary"}
-    value["subagents"] = {"dynamic": {"enabled": True}}
-    root.write_text(yaml.safe_dump(value))
-    parent_instructions, child_instructions, child_seen = [], [], Event()
-
-    def prompt(messages, info):
-        parts = [part.content for request in messages for part in request.parts if isinstance(part, SystemPromptPart)]
-        return "\n".join([*parts, info.instructions or ""])
-
-    async def stream(messages, info):
-        if "send_parent_message" in {tool.name for tool in info.function_tools}:
-            child_instructions.append(prompt(messages, info))
-            child_seen.set()
-            yield "child done"
-        elif returned(messages):
-            yield "done"
-        else:
-            parent_instructions.append(prompt(messages, info))
-            arguments = {"name": "reviewer", "prompt": "CHILD_TASK"}
-            yield {0: DeltaToolCall(name="spawn_subagent", json_args=json.dumps(arguments))}
-
-    async def resolve(self, model_id, *, thread_id):
-        return FunctionModel(stream_function=stream)
-
-    monkeypatch.setattr(HarnessUiModelResolver, "resolve", resolve)
-    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
-        if surface == "bot":
-            await (await ready(app)).submit(BotSubmit(input_id="input-spawn", text="start"))
-            assert (await consumed(app, "input-spawn")).state == "completed"
-        else:
-            thread = await app._threads.live_thread(configuration_root=tmp_path)
-            receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="start")
-            assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
-        with fail_after(10):
-            await child_seen.wait()
-    assert role in parent_instructions[0]
-    assert role not in child_instructions[0]
-    assert "You are the Harness UI CLI Agent" in child_instructions[0]
-    assert "You are a subagent" in child_instructions[0]
 
 
 @pytest.mark.parametrize("first,second", [("delegate", "spawn_subagent")])

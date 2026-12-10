@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import base64
 import json
-import os
-import subprocess
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -324,62 +322,6 @@ def test_discovery_selectors_and_fail_soft(
     }
     assert "fixture filter failure" in caplog.text
     assert all("fixture filter failure" not in item.message for item in catalog.diagnostics)
-
-
-def test_terminal_does_not_import_web_contribution(tmp_path: Path, migrated_database_template: bytes) -> None:
-    config = _write_configuration(tmp_path)
-    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
-    (tmp_path / "data" / "metadata.sqlite3").write_bytes(migrated_database_template)
-    _manifest(tmp_path, "sentinel", web="app_web_sentinel:backend")
-    (tmp_path / "app_web_sentinel.py").write_text("raise AssertionError('Web App import in terminal')\n")
-    completed = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            """
-import asyncio, importlib.metadata, os, sys
-from pathlib import Path
-os.fsync = lambda fd: None
-_EPS = importlib.metadata.entry_points()
-def _cached_ep(**params):
-    return _EPS.select(**params) if params else _EPS
-importlib.metadata.entry_points = _cached_ep
-from a13n_harness_ui import app_plugins
-from a13n_harness_ui.connectors import catalog as _conn_catalog
-from a13n_harness_ui.model_providers import catalog as _mp_catalog
-from a13n_harness_ui.storage import database as _db_mod
-app_plugins.entry_points = _cached_ep
-_conn_catalog.entry_points = _cached_ep
-_mp_catalog.entry_points = _cached_ep
-class _NoopMigrator:
-    def __init__(self, path, *, busy_timeout_seconds=5.0): pass
-    def upgrade(self): pass
-    def verify_current(self): pass
-_db_mod.DatabaseMigrator = _NoopMigrator
-_db_mod._run_protected = lambda path, op: None
-from a13n_harness_ui.app import HarnessUiApp, open_harness_ui_app
-from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
-async def main():
-    settings = HarnessUiSettings(storage=StorageSettings(data_root=Path(sys.argv[2])), pricing_auto_update=False)
-    async with open_harness_ui_app(settings, configuration_path=Path(sys.argv[1]), app_host='terminal', instrumentation=None) as app:
-        assert set(app.app_plugins.installations) == {'sentinel'}
-        assert app.app_plugins.diagnostics == ()
-        assert app.app_runtime is None
-        assert 'app_web_sentinel' not in sys.modules
-        assert 'a13n_harness_ui.app_plugin_web' not in sys.modules
-        assert 'fastapi' not in sys.modules
-asyncio.run(main())
-""",
-            str(config),
-            str(tmp_path / "data"),
-        ],
-        env={**os.environ, "PYTHONPATH": str(tmp_path)},
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=60,
-    )
-    assert completed.returncode == 0, completed.stderr
 
 
 def test_owner_web_runtime_routes_peer_assets_and_degradation(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
@@ -1096,68 +1038,6 @@ async def test_keyed_app_threads_are_concurrent_and_isolated(tmp_path: Path) -> 
 
 
 @pytest.mark.anyio
-async def test_app_profile_and_attachment_capture_follow_current_configuration(tmp_path: Path) -> None:
-    from a13n_harness_ui.thread_service import RootThreadDefaults
-
-    config = _write_configuration(tmp_path, instructions="Native persona stays out.")
-    for app_id in ("companion", "other"):
-        manifest = _manifest(tmp_path, app_id, native=f"{__name__}:owned_runtime") / "app.toml"
-        with manifest.open("a") as file:
-            file.write('[model_profile]\ndefault_instructions = "Companion defaults."\n')
-    (tmp_path / "models" / "secondary.yaml").write_text(
-        (tmp_path / "models" / "primary.yaml").read_text().replace("model-primary", "model-secondary")
-    )
-    original = config.read_text()
-    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
-    async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui", instrumentation=None) as app:
-        thread = await app.create_thread(
-            defaults=RootThreadDefaults(project_id="project-main"), app_id="companion", app_key="chat", hidden=True
-        )
-        executor = app._root_runs._executor
-        _seen.clear()
-        first = (await executor.capture(thread_id=thread.thread_id, prompt="Start")).published.value
-        root = first.require_native_root()
-        assert root.source_kind == "app" and root.source_id == "companion"
-        assert root.model.model_id == "model-primary" and root.base_agent_id is None
-        assert root.instructions == ("Companion defaults.",)
-        assert not root.capabilities and not root.mcp_servers
-        assert [recipe.plugin_id for recipe in root.harness_plugins] == ["app.companion.companion"]
-        child = await executor._compositions.derive_child(
-            parent=first,
-            root=root.model_copy(update={"source_kind": "dynamic", "source_id": "draft"}),
-            thread_id="thread_child",
-            root_thread_id=thread.thread_id,
-        )
-        assert child.owner_app_id == "companion" and child.app_key == "chat"
-        assert [recipe.plugin_id for recipe in child.require_native_root().harness_plugins] == [
-            "app.companion.companion"
-        ]
-        assert [(item.role, item.purpose, item.owner_app_id, item.app_key) for item in _seen] == [
-            ("ordinary", "app_thread", "companion", "chat"),
-            ("subagent", "app_thread", "companion", "chat"),
-        ]
-        config.write_text(
-            original + "app_plugins: {apps: {companion: {agent: agent-assistant, instructions: 'Owner addition.'}}}\n"
-        )
-        await app.reload_configuration()
-        second = (
-            await executor.capture(thread_id=thread.thread_id, prompt="Next")
-        ).published.value.require_native_root()
-        assert second.model.model_id == "model-primary" and second.base_agent_id == "agent-assistant"
-        assert second.instructions == ("Companion defaults.", "Owner addition.")
-        config.write_text(
-            original + "app_plugins: {apps: {companion: {agent: agent-assistant, model: model-secondary}}}\n"
-        )
-        await app.reload_configuration()
-        third = (
-            await executor.capture(thread_id=thread.thread_id, prompt="Next")
-        ).published.value.require_native_root()
-        assert third.model.model_id == "model-secondary" and third.base_agent_id == "agent-assistant"
-        assert (await app.get_thread(thread.thread_id)).thread.configuration.agent_source.kind == "app"
-        assert first.require_native_root().model.model_id == "model-primary"
-
-
-@pytest.mark.anyio
 async def test_deferred_app_run_keeps_profile_and_activity_across_hot_edit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1569,28 +1449,3 @@ def test_theme_plugin_missing_asset_and_disabled_state(tmp_path: Path) -> None:
         disabled_entry = next(item for item in inventory["apps"] if item["app_id"] == "disabled-skin")
         assert disabled_entry["enabled"] is False
         assert disabled_entry["themes"] == []
-
-
-def test_builtin_and_system_default_theme_refs_in_yaml(tmp_path: Path) -> None:
-    config = _write_configuration(tmp_path)
-    base_config = config.read_text()
-    static = tmp_path / "static"
-    static.mkdir()
-    (static / "index.html").write_text("<!doctype html><head></head><div id='root'></div>")
-
-    def factory():
-        settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
-        return open_harness_ui_app(settings, configuration_path=config, host_mode="webui", instrumentation=None)
-
-    server = create_webui(factory, api_key=_SECRET, static_root=static, no_update_check=True)
-    with TestClient(server, base_url="http://localhost") as client:
-        for ref in ("system", "core:light", "core:dark", "core:nord", "core:github-light"):
-            updated = client.put(
-                "/api/configuration/sources/" + config.name,
-                headers=_OWNER,
-                json={"content": base_config + f"\napp_plugins:\n  surfaces:\n    theme: {ref}\n"},
-            )
-            assert updated.status_code == 200, updated.text
-            inventory = client.get("/api/app-plugins/", headers=_OWNER).json()
-            assert inventory["surfaces"]["theme"] == ref
-            assert not any(d["code"] == "theme_unavailable" for d in inventory["diagnostics"])

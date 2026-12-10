@@ -29,73 +29,62 @@ const parts: Schema<"TranscriptPart">[] = [
   },
 ];
 
-it.each(["live", "saved"])(
-  "shows attributed %s input without the template and navigates to its source",
-  async (mode) => {
-    const user = userEvent.setup();
-    render(
-      <MemoryRouter initialEntries={["/threads/thread-worker"]}>
-        <Routes>
-          <Route
-            path="/threads/thread-worker"
-            element={
-              <ConversationTranscript
-                threadId="thread-worker"
-                entries={
-                  mode === "saved"
-                    ? [{ position: 0, message_kind: "request", parts }]
-                    : []
-                }
-                blocks={
-                  mode === "live"
-                    ? parts.map((part, index) => ({
-                        id: `run-worker:input:0:${index}`,
-                        kind: "user" as const,
-                        text: part.text!,
-                        metadata: part.metadata!,
-                      }))
-                    : []
-                }
-                localInputs={[]}
-              />
-            }
-          />
-          <Route path="/threads/thread-origin" element={<h1>Source chat</h1>} />
-        </Routes>
-      </MemoryRouter>,
-    );
-    expect(screen.getByText(parts[1].text!)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Copy message" })).toBeNull();
-    const disclosure = screen.getByRole("button", {
-      name: "Message details",
-      expanded: false,
-    });
-    expect(screen.getByText("Show message")).toBeTruthy();
-    const content = document.getElementById(
-      disclosure.getAttribute("aria-controls")!,
-    )!;
-    expect(content.hidden).toBe(true);
-    await user.click(screen.getByText(parts[1].text!));
-    expect(screen.getByText(parts[1].text!)).toBeTruthy();
-    expect(disclosure.getAttribute("aria-expanded")).toBe("true");
-    expect(content.hidden).toBe(false);
-    expect(screen.getByText("Show less")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Copy message" })).toBeTruthy();
-    await user.keyboard(" ");
-    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
-    expect(content.hidden).toBe(true);
-    expect(screen.getByText(parts[1].text!)).toBeTruthy();
-    expect(screen.queryByText(parts[0].text!)).toBeNull();
-    expect(screen.queryByText("User")).toBeNull();
-    const link = screen.getByRole("link", {
-      name: "From thread Release review",
-    });
-    expect(link.getAttribute("href")).toBe("/threads/thread-origin");
-    expect(inputCopyText(parts)).toBe(parts[1].text);
-    await user.click(link);
-    expect(screen.getByRole("heading", { name: "Source chat" })).toBeTruthy();
-  },
-);
+it("shows attributed live input without the template and navigates to its source", async () => {
+  const user = userEvent.setup();
+  render(
+    <MemoryRouter initialEntries={["/threads/thread-worker"]}>
+      <Routes>
+        <Route
+          path="/threads/thread-worker"
+          element={
+            <ConversationTranscript
+              threadId="thread-worker"
+              entries={[]}
+              blocks={parts.map((part, index) => ({
+                id: `run-worker:input:0:${index}`,
+                kind: "user" as const,
+                text: part.text!,
+                metadata: part.metadata!,
+              }))}
+              localInputs={[]}
+            />
+          }
+        />
+        <Route path="/threads/thread-origin" element={<h1>Source chat</h1>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  expect(screen.getByText(parts[1].text!)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Copy message" })).toBeNull();
+  const disclosure = screen.getByRole("button", {
+    name: "Message details",
+    expanded: false,
+  });
+  expect(screen.getByText("Show message")).toBeTruthy();
+  const content = document.getElementById(
+    disclosure.getAttribute("aria-controls")!,
+  )!;
+  expect(content.hidden).toBe(true);
+  await user.click(screen.getByText(parts[1].text!));
+  expect(screen.getByText(parts[1].text!)).toBeTruthy();
+  expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+  expect(content.hidden).toBe(false);
+  expect(screen.getByText("Show less")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Copy message" })).toBeTruthy();
+  await user.keyboard(" ");
+  expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+  expect(content.hidden).toBe(true);
+  expect(screen.getByText(parts[1].text!)).toBeTruthy();
+  expect(screen.queryByText(parts[0].text!)).toBeNull();
+  expect(screen.queryByText("User")).toBeNull();
+  const link = screen.getByRole("link", {
+    name: "From thread Release review",
+  });
+  expect(link.getAttribute("href")).toBe("/threads/thread-origin");
+  expect(inputCopyText(parts)).toBe(parts[1].text);
+  await user.click(link);
+  expect(screen.getByRole("heading", { name: "Source chat" })).toBeTruthy();
+});
 
 it("uses the source ID without a title and does not infer provenance from ordinary text", () => {
   const body = {

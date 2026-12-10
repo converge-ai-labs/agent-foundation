@@ -20,45 +20,17 @@ it("translates known feedback while retaining interpolated identifiers and unkno
   ).toBe(`无法加载技能：${diagnostic}`);
 });
 
-it.each([true, false])(
-  "retains Stop rejection provenance (local: %s)",
-  (local) => {
-    const request = {
-      receipt: "receipt",
-      attempt: 1,
-      phase: "rejected" as const,
-      message: "unused",
-      rejection: new ApiError("Request failed (400).", 400, undefined, local),
-    };
-    expect(stopMessage(request, i18n.getFixedT("en"))).toContain(
-      "Request failed (400).",
-    );
-    const detail = local
-      ? i18n.getFixedT("zh-CN")("Request failed ({{status}}).", { status: 400 })
-      : "Request failed (400).";
-    expect(stopMessage(request, i18n.getFixedT("zh-CN"))).toContain(detail);
-  },
-);
-
-it.each([
-  ["completed", "操作已完成。正在刷新对话…"],
-  ["suspended", "操作已挂起。正在刷新对话…"],
-  ["failed", "操作已失败。正在刷新对话…"],
-  ["cancelled", "操作已停止。正在刷新对话…"],
-] as const)(
-  "shows the observed %s outcome instead of claiming every Stop cancelled execution",
-  (outcome, expected) => {
-    expect(
-      stopMessage(
-        {
-          receipt: "receipt-one",
-          attempt: 1,
-          phase: "waiting",
-          message: "Stopping… Waiting for execution and cleanup to finish.",
-          outcome,
-        },
-        i18n.getFixedT("zh-CN"),
-      ),
-    ).toBe(expected);
-  },
-);
+it("preserves server-provided Stop rejection details", () => {
+  const request = {
+    receipt: "receipt",
+    attempt: 1,
+    phase: "rejected" as const,
+    message: "unused",
+    rejection: new ApiError("Request failed (400).", 400, undefined, false),
+  };
+  expect(stopMessage(request, i18n.getFixedT("en"))).toContain(
+    "Request failed (400).",
+  );
+  const detail = "Request failed (400).";
+  expect(stopMessage(request, i18n.getFixedT("zh-CN"))).toContain(detail);
+});

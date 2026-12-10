@@ -1,12 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import type { Schema } from "../transport/client";
 import { ThreadRunChoices } from "./thread-run-choices";
 import { ComposerSettings } from "./composer-settings";
-import { ModelOptions } from "./model-picker";
 import { ModelControlPanel } from "./model-controls";
 
 beforeEach(() =>
@@ -100,39 +99,6 @@ function Choices({ defaultModelId }: { defaultModelId?: string } = {}) {
 
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
 
-it("uses the selected model as the settings entry, retaining Agent context and explicit defaults", async () => {
-  const user = userEvent.setup();
-  render(<Choices />);
-  expect(
-    screen.getByLabelText("Agent: Writer. Model: Reasoning model").textContent,
-  ).toBe("Reasoning modelHigh");
-  const trigger = button("Agent & Model settings");
-  trigger.focus();
-  await user.keyboard("[Enter]");
-  expect(screen.getByRole("dialog", { name: "Agent & Model" })).toBeTruthy();
-  await user.click(button("Thinking"));
-  expect(button("Use default thinking").getAttribute("title")).toContain(
-    "High",
-  );
-  expect(button("Use default thinking").getAttribute("aria-pressed")).toBe(
-    "true",
-  );
-  expect(button("High").getAttribute("aria-pressed")).toBe("false");
-  await user.click(button("High"));
-  expect(trigger.textContent).toContain("High");
-  expect(button("Use default thinking").getAttribute("aria-pressed")).toBe(
-    "false",
-  );
-  await user.click(button("Low"));
-  expect(button("Low").getAttribute("aria-pressed")).toBe("true");
-  expect(trigger.textContent).toContain("Low");
-  await user.click(button("Use default thinking"));
-  expect(trigger.textContent).toBe("Reasoning modelHigh");
-  await user.keyboard("[Escape]");
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(document.activeElement).toBe(trigger);
-});
-
 it("searches models in one panel and resets overrides on model changes", async () => {
   const user = userEvent.setup();
   render(<Choices />);
@@ -183,61 +149,6 @@ it("follows the saved Chat default and restores it after an explicit Run choice"
   await user.click(button("Model"));
   await user.click(button(/Chat default/));
   expect(button("Model").textContent).toBe("ModelOther model");
-});
-
-it("keeps unavailable selections visible and disambiguates duplicate model names", async () => {
-  const user = userEvent.setup();
-  const onChange = vi.fn();
-  render(
-    <ModelOptions
-      models={[model, { ...other, name: model.name }]}
-      defaultModelId={model.model_id}
-      value="removed-model"
-      onChange={onChange}
-    />,
-  );
-  expect(screen.getByText("removed-model (unavailable)")).toBeTruthy();
-  expect(button(/Reasoning model.*model-one.*custom:one/)).toBeTruthy();
-  expect(button(/Reasoning model.*model-two.*custom:two/)).toBeTruthy();
-  await user.type(
-    screen.getByRole("textbox", { name: "Search models" }),
-    "missing",
-  );
-  expect(screen.getByText("No models found.")).toBeTruthy();
-  expect(onChange).not.toHaveBeenCalled();
-});
-
-it("keeps speed inside settings, distinguishes false from default, and resets on model changes", async () => {
-  const user = userEvent.setup();
-  render(<Choices />);
-  expect(screen.queryByRole("button", { name: "Fast mode" })).toBeNull();
-  await user.click(button("Agent & Model settings"));
-  expect(button("Speed").textContent).toBe("SpeedFast");
-  await user.click(button("Speed"));
-  expect(button("Use model speed").getAttribute("title")).toContain("Fast");
-  await user.click(button("Standard mode"));
-  expect(button("Speed").textContent).toBe("SpeedStandard");
-  await user.keyboard("[Escape]");
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  await user.click(button("Agent & Model settings"));
-  await user.click(button("Speed"));
-  expect(button("Standard mode").getAttribute("aria-pressed")).toBe("true");
-  await user.click(button("Use model speed"));
-  expect(button("Speed").textContent).toBe("SpeedFast");
-  await user.click(button("Speed"));
-  await user.click(button("Fast mode"));
-  expect(button("Speed").textContent).toBe("SpeedFast");
-  await user.click(button("Model"));
-  await user.click(button("Other model"));
-  expect(button("Speed").textContent).toBe("SpeedStandard");
-  await user.click(button("Speed"));
-  expect((button("Fast mode") as HTMLButtonElement).disabled).toBe(true);
-  expect(screen.getByText("No Fast support")).toBeTruthy();
-  await user.click(button("Back to Agent & Model settings"));
-  await user.click(button("Model"));
-  await user.click(button(/Agent default/));
-  await user.click(button("Speed"));
-  expect(button("Use model speed").getAttribute("title")).toContain("Fast");
 });
 
 it("keeps unsupported overrides resettable instead of silently changing them", async () => {

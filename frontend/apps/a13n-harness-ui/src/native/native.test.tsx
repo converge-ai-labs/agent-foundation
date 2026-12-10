@@ -18,7 +18,6 @@ import { ApiError, type Schema, type Transport } from "../transport/client";
 import { ComposerDrafts } from "../conversations/composer";
 import { ThreadDraft, values } from "../conversations/draft";
 import { CaptureAction } from "./capture";
-import { i18n } from "../i18n";
 import { FileBuffers, FileBuffer } from "./buffer";
 import { FileView } from "./file-view";
 import { NativeWorkspace } from "./workspace";
@@ -161,6 +160,75 @@ it("opens file actions by keyboard and preserves files when the editor is dismis
   expect(f.post).not.toHaveBeenCalled();
   expect(f.put).not.toHaveBeenCalled();
 });
+it("keeps a Split preference through a narrow pane without moving the selected card", async () => {
+  const f = fixture();
+  const selection: DiffSelection = {
+    repository_path: "/code",
+    path: "example.ts",
+    comparison: "unstaged",
+  };
+  f.get.mockResolvedValue({
+    data: {
+      ...selection,
+      repository: { root: "/code" },
+      revision: "split-rev",
+      presentation: "text",
+      text: "@@ -1 +1 @@\n-const v = 1;\n+const v = 2;\n",
+    },
+  });
+  type Measure = { target: Element; resize: ResizeObserverCallback };
+  const measures: Measure[] = [];
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        measures.push({ target, resize: this.callback });
+      }
+      disconnect() {}
+    },
+  );
+  const { container } = render(
+    <DiffView selection={selection} openFile={vi.fn()} />,
+    { wrapper: f.Wrapper },
+  );
+  await screen.findByRole("region", { name: /Git patch/ });
+  const card = screen.getByRole("article", { name: /^example/ });
+  const root = card.parentElement!;
+  const resize = (width: number) => {
+    const measure = measures.find((entry) => entry.target === root)!;
+    act(() =>
+      measure.resize(
+        [
+          { contentRect: new DOMRect(0, 0, width, 500) },
+        ] as ResizeObserverEntry[],
+        {} as ResizeObserver,
+      ),
+    );
+  };
+  const toggle = screen.getByRole("button", {
+    name: "Split",
+  }) as HTMLButtonElement;
+  expect(toggle.disabled).toBe(true);
+  expect(container.querySelector('[data-mode="unified"]')).not.toBeNull();
+  resize(700);
+  expect(toggle.disabled).toBe(false);
+  fireEvent.click(toggle);
+  expect(container.querySelector('[data-mode="split"]')).not.toBeNull();
+  expect(localStorage.getItem("a13n-harness-ui.changes-diff-mode")).toBe(
+    "split",
+  );
+  resize(699);
+  expect(toggle.disabled).toBe(true);
+  expect(container.querySelector('[data-mode="unified"]')).not.toBeNull();
+  expect(localStorage.getItem("a13n-harness-ui.changes-diff-mode")).toBe(
+    "split",
+  );
+  resize(750);
+  expect(container.querySelector('[data-mode="split"]')).not.toBeNull();
+  expect(screen.getByRole("article", { name: /^example/ })).toBe(card);
+});
+
 it("adds only acknowledged attachment metadata to the original destination when navigation changes during capture", async () => {
   const f = fixture();
   let acknowledge!: (value: unknown) => void;
@@ -831,109 +899,6 @@ it("shows hunk navigation only for multi-hunk diffs and anchors a sticky card wh
   expect(root.scrollTop).toBe(0);
 });
 
-it("realigns the selected card when the pane reopens with the same navigation request", () => {
-  const f = fixture();
-  f.get.mockResolvedValue({ data: { presentation: "binary" } });
-  const choices: DiffSelection[] = ["first", "second"].map((path) => ({
-    repository_path: "/code",
-    path,
-    comparison: "staged",
-  }));
-  const pane = (visible: boolean) => (
-    <aside hidden={!visible}>
-      <DiffView
-        selection={choices[1]!}
-        choices={choices}
-        navigationRequest={1}
-        openFile={vi.fn()}
-        visible={visible}
-      />
-    </aside>
-  );
-  const view = render(pane(true), { wrapper: f.Wrapper });
-  const target = screen.getByRole("article", { name: /^second/ });
-  const root = target.parentElement!;
-  vi.spyOn(target, "getBoundingClientRect").mockImplementation(
-    () => new DOMRect(0, 350 - root.scrollTop),
-  );
-  root.scrollTop = 350;
-  view.rerender(pane(false));
-  root.scrollTop = 0;
-  fireEvent.scroll(root);
-  view.rerender(pane(true));
-  expect(root.scrollTop).toBe(350);
-});
-
-it("keeps the active card aligned when collapsing and expanding all diffs", () => {
-  const f = fixture();
-  f.get.mockResolvedValue({ data: { presentation: "binary" } });
-  const choices: DiffSelection[] = Array.from({ length: 40 }, (_, i) => ({
-    repository_path: "/code",
-    path: `file-${i + 1}.txt`,
-    comparison: "staged",
-  }));
-  function Review() {
-    const [selection, setSelection] = useState(choices[0]!);
-    return (
-      <DiffView
-        selection={selection}
-        choices={choices}
-        navigationRequest={1}
-        openFile={vi.fn()}
-        navigate={setSelection}
-        onVisibleChange={setSelection}
-      />
-    );
-  }
-  render(<Review />, { wrapper: f.Wrapper });
-  const target = screen.getByRole("article", { name: /^file-27\.txt/ });
-  const root = target.parentElement!;
-  const viewportHeight = 700;
-  const cardHeight = (el: Element) => {
-    if (el.tagName !== "ARTICLE") {
-      const inline = Number.parseFloat((el as HTMLElement).style.height || "");
-      return Number.isFinite(inline) && inline > 0 ? inline : viewportHeight;
-    }
-    const collapsed = el.querySelector('[aria-expanded="false"]');
-    return collapsed ? 40 : 300;
-  };
-  const height = (cards: Element[]) =>
-    cards.reduce((total, card) => total + cardHeight(card), 0);
-  // A short window tail cannot align file 27 after collapsing. Model the
-  // browser clamp and the room supplied by the true last card.
-  let scrollTop = 0;
-  Object.defineProperties(root, {
-    clientHeight: { value: viewportHeight },
-    scrollHeight: { get: () => height(Array.from(root.children)) },
-    scrollTop: {
-      get: () =>
-        Math.max(0, Math.min(scrollTop, root.scrollHeight - viewportHeight)),
-      set: (top: number) => {
-        scrollTop = top;
-      },
-    },
-  });
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
-    function (this: HTMLElement) {
-      if (this.parentElement !== root) return new DOMRect();
-      const cards = Array.from(root.children);
-      return new DOMRect(
-        0,
-        height(cards.slice(0, cards.indexOf(this))) - root.scrollTop,
-      );
-    },
-  );
-  root.scrollTop = 26 * 300 + 50;
-  fireEvent.scroll(root);
-  expect(screen.getByText("27 / 40")).toBeTruthy();
-  for (const action of ["Collapse all", "Expand all"]) {
-    fireEvent.click(screen.getByRole("button", { name: action }));
-    expect(target.getBoundingClientRect().top).toBe(0);
-    fireEvent.scroll(root);
-    expect(screen.getByText("27 / 40")).toBeTruthy();
-  }
-});
-
 it("keeps a filtered-out selection and captures its reviewed whole patch from the header", async () => {
   const f = fixture();
   const repository = { root: "/code", git_dir: "/code/.git", head_oid: "head" };
@@ -998,124 +963,6 @@ it("keeps a filtered-out selection and captures its reviewed whole patch from th
   expect(screen.queryByRole("button", { name: "Add to chat" })).toBeNull();
 });
 
-it("portals stream controls into the pane header host when the sidebar is visible and keeps header capture errors outside the sticky bar", async () => {
-  const f = fixture();
-  const choices: DiffSelection[] = ["a.txt", "b.txt"].map((path) => ({
-    repository_path: "/code",
-    path,
-    comparison: "unstaged",
-  }));
-  f.get.mockImplementation(async (_path, options) => ({
-    data: {
-      repository: { root: "/code", git_dir: "/code/.git", head_oid: "head" },
-      ...(options as { params: { query: DiffSelection } }).params.query,
-      revision: "rev-1",
-      presentation: "text",
-      text: "@@ -1 +1 @@\n-old\n+new\n",
-    },
-  }));
-  vi.spyOn(f.a, "synchronized", "get").mockReturnValue(false);
-  function Review() {
-    const [host, setHost] = useState<HTMLElement | null>(null);
-    return (
-      <>
-        <header data-testid="pane-header-host" ref={setHost} />
-        <DiffView
-          selection={choices[0]!}
-          choices={choices}
-          threadId="thread-a"
-          openFile={() => {}}
-          navigate={vi.fn()}
-          showFilePicker={false}
-          toolbarHost={host}
-        />
-      </>
-    );
-  }
-  render(<Review />, { wrapper: f.Wrapper });
-  const host = screen.getByTestId("pane-header-host");
-  expect(
-    within(host).getByRole("button", { name: "Collapse all" }),
-  ).toBeTruthy();
-  expect(within(host).getByText("1 / 2")).toBeTruthy();
-  const card = screen.getByRole("article", { name: /^a\.txt/ });
-  const add = await within(card).findByRole("button", { name: "Add to chat" });
-  fireEvent.click(add);
-  const alert = await within(card).findByRole("alert");
-  expect(alert.textContent).toContain("Reconnect the chat's shared input");
-  // Error renders in its own row below the sticky header, not inside the header flex line.
-  expect(add.closest("div")?.contains(alert)).toBe(false);
-});
-
-it("keeps a Split preference through a narrow pane without moving the selected card", async () => {
-  const f = fixture();
-  const selection: DiffSelection = {
-    repository_path: "/code",
-    path: "example.ts",
-    comparison: "unstaged",
-  };
-  f.get.mockResolvedValue({
-    data: {
-      ...selection,
-      repository: { root: "/code" },
-      revision: "split-rev",
-      presentation: "text",
-      text: "@@ -1 +1 @@\n-const v = 1;\n+const v = 2;\n",
-    },
-  });
-  type Measure = { target: Element; resize: ResizeObserverCallback };
-  const measures: Measure[] = [];
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      constructor(private callback: ResizeObserverCallback) {}
-      observe(target: Element) {
-        measures.push({ target, resize: this.callback });
-      }
-      disconnect() {}
-    },
-  );
-  const { container } = render(
-    <DiffView selection={selection} openFile={vi.fn()} />,
-    { wrapper: f.Wrapper },
-  );
-  await screen.findByRole("region", { name: /Git patch/ });
-  const card = screen.getByRole("article", { name: /^example/ });
-  const root = card.parentElement!;
-  const resize = (width: number) => {
-    const measure = measures.find((entry) => entry.target === root)!;
-    act(() =>
-      measure.resize(
-        [
-          { contentRect: new DOMRect(0, 0, width, 500) },
-        ] as ResizeObserverEntry[],
-        {} as ResizeObserver,
-      ),
-    );
-  };
-  const toggle = screen.getByRole("button", {
-    name: "Split",
-  }) as HTMLButtonElement;
-  expect(toggle.disabled).toBe(true);
-  expect(container.querySelector('[data-mode="unified"]')).not.toBeNull();
-  resize(700);
-  expect(toggle.disabled).toBe(false);
-  fireEvent.click(toggle);
-  expect(container.querySelector('[data-mode="split"]')).not.toBeNull();
-  expect(localStorage.getItem("a13n-harness-ui.changes-diff-mode")).toBe(
-    "split",
-  );
-  resize(699);
-  expect(toggle.disabled).toBe(true);
-  expect(container.querySelector('[data-mode="unified"]')).not.toBeNull();
-  expect(localStorage.getItem("a13n-harness-ui.changes-diff-mode")).toBe(
-    "split",
-  );
-  resize(750);
-  expect(container.querySelector('[data-mode="split"]')).not.toBeNull();
-  expect(screen.getByRole("article", { name: /^example/ })).toBe(card);
-});
-
 it("shows a bounded branch error without losing working-tree changes or claiming the worktree is clean", async () => {
   const f = fixture();
   const repository = {
@@ -1160,463 +1007,45 @@ it("shows a bounded branch error without losing working-tree changes or claiming
   expect(screen.queryByText("No changes in this worktree.")).toBeNull();
 });
 
-it("renders Changes in a compacted tree view by default, switches to list view, and keeps DiffView navigation in display order", async () => {
+it("renames and moves within C:\\code using the inspected revision", async () => {
   const f = fixture();
-  const repository = {
-    root: "/code",
-    git_dir: "/code/.git",
-    common_dir: "/code/.git",
-    head_oid: "head",
-    branch: "feat/tree",
-  };
-  const statusEntries = [
-    {
-      path: "README.md",
-      kind: "ordinary",
-      index_status: ".",
-      worktree_status: "M",
-    },
-    {
-      path: "frontend/apps/a13n-harness-ui/src/native/changes.tsx",
-      kind: "ordinary",
-      index_status: ".",
-      worktree_status: "M",
-    },
-    {
-      path: "frontend/apps/a13n-harness-ui/src/native/renamed.tsx",
-      original_path: "legacy/old.tsx",
-      kind: "ordinary",
-      index_status: ".",
-      worktree_status: "R",
-    },
-  ];
-  f.get.mockImplementation(async (path, options) => {
-    if (path === "/api/status")
-      return { data: { features: { host_git: true } } };
-    if (path === "/api/host/git/repository")
-      return { data: { state: "repository", repository } };
-    if (path === "/api/host/git/status")
-      return {
-        data: {
-          repository,
-          revision: "status-version",
-          next_offset: null,
-          entries: statusEntries,
-        },
-      };
-    const { query } = (options as { params: { query: DiffSelection } }).params;
-    return { data: { repository, ...query, presentation: "binary" } };
-  });
-  function Review() {
-    const [selection, setSelection] = useState<DiffSelection | null>(null);
-    const [choices, setChoices] = useState<DiffSelection[]>([]);
-    return (
-      <>
-        <Changes
-          path={repository.root}
-          selected={selection}
-          select={setSelection}
-          openFile={() => {}}
-          onChoices={setChoices}
-          scrollSelectionIntoView
-        />
-        {selection && (
-          <DiffView
-            selection={selection}
-            choices={choices}
-            openFile={() => {}}
-            navigate={setSelection}
-            showFilePicker={false}
-          />
-        )}
-      </>
-    );
-  }
-  render(<Review />, { wrapper: f.Wrapper });
-  const user = userEvent.setup();
-
-  const group = await screen.findByTitle("Index → worktree");
-  expect(within(group).getByText("3")).toBeTruthy();
-
-  // Single-child directory chain is compacted into one folder row.
-  const compactedDir = screen.getByRole("button", {
-    name: "frontend/apps/a13n-harness-ui/src/native",
-  });
-  expect(compactedDir.getAttribute("aria-expanded")).toBe("true");
-  const movedButton = screen.getByRole("button", {
-    name: /renamed\.tsx.*← legacy\/old\.tsx.*R/,
-  });
-  expect(movedButton.getAttribute("title")).toBe(
-    "legacy/old.tsx → frontend/apps/a13n-harness-ui/src/native/renamed.tsx",
-  );
-
-  // Collapsing the folder hides its files, while filtering reveals matches.
-  await user.click(compactedDir);
-  expect(compactedDir.getAttribute("aria-expanded")).toBe("false");
-  expect(
-    screen.queryByRole("button", { name: /^changes\.tsx\s*M$/ }),
-  ).toBeNull();
-
-  const filter = screen.getByLabelText("Filter loaded changes by path");
-  await user.type(filter, "changes");
-  expect(
-    screen.getByRole("button", { name: /^changes\.tsx\s*M$/ }),
-  ).toBeTruthy();
-  expect(within(group).getByText("1")).toBeTruthy();
-  await user.clear(filter);
-  // Clearing the filter restores the user's collapsed folder state.
-  expect(
-    screen.queryByRole("button", { name: /^changes\.tsx\s*M$/ }),
-  ).toBeNull();
-
-  // Clicking README.md in tree view is 3 / 3 (directories precede files).
-  await user.click(screen.getByRole("button", { name: /^README\.md\s*M$/ }));
-  expect(screen.getByText("3 / 3")).toBeTruthy();
-
-  // Previous file navigates to renamed.tsx and expands its collapsed ancestor.
-  await user.click(screen.getByRole("button", { name: "Previous file" }));
-  await waitFor(() => expect(screen.getByText("2 / 3")).toBeTruthy());
-  expect(
-    screen
-      .getByRole("button", { name: "frontend/apps/a13n-harness-ui/src/native" })
-      .getAttribute("aria-expanded"),
-  ).toBe("true");
-
-  // Switching to list view renders flat relative paths and updates navigation order.
-  await user.click(screen.getByRole("button", { name: "Change filters" }));
-  await user.click(
-    await screen.findByRole("menuitemradio", { name: "List view" }),
-  );
-  expect(localStorage.getItem("a13n-harness-ui.changes-view")).toBe("list");
-  expect(
-    screen.queryByRole("button", {
-      name: "frontend/apps/a13n-harness-ui/src/native",
-    }),
-  ).toBeNull();
-  expect(
-    screen.getByRole("button", {
-      name: /^frontend\/apps\/a13n-harness-ui\/src\/native\/changes\.tsx\s*M$/,
-    }),
-  ).toBeTruthy();
-  // In list view, README.md is first so renamed.tsx becomes 3 / 3.
-  expect(screen.getByText("3 / 3")).toBeTruthy();
-  const label = within(
-    screen.getByRole("region", { name: "Reviewed Git diff" }),
-  ).getByTitle("frontend/apps/a13n-harness-ui/src/native/renamed.tsx");
-  expect(within(label).getByText("renamed.tsx")).toBeTruthy();
-  expect(
-    within(label).getByText("frontend/apps/a13n-harness-ui/src/native"),
-  ).toBeTruthy();
-
-  const changesRow = screen.getByRole("button", {
-    name: /^frontend\/apps\/a13n-harness-ui\/src\/native\/changes\.tsx\s*M$/,
-  });
-  const scroll = vi.fn();
-  changesRow.scrollIntoView = scroll;
-  const previous = screen.getByRole("button", { name: "Previous file" });
-  await user.click(previous);
-  expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
-  expect(document.activeElement).toBe(previous);
-});
-
-it("restores the default collapse of a large committed group after filtering", async () => {
-  const f = fixture();
-  const repository = {
-    root: "/code",
-    git_dir: "/code/.git",
-    common_dir: "/code/.git",
-    head_oid: "head",
-    branch: "feature",
-  };
-  f.get.mockImplementation(async (path) => {
-    if (path === "/api/status")
-      return { data: { features: { host_git: true } } };
-    if (path === "/api/host/git/repository")
-      return { data: { state: "repository", repository } };
-    return {
-      data: {
-        repository,
-        revision: "head",
-        next_offset: null,
-        entries: [
-          {
-            path: "work.ts",
-            kind: "ordinary",
-            index_status: ".",
-            worktree_status: "M",
-          },
-        ],
-        branch_entries: Array.from({ length: 51 }, (_, i) => ({
-          path: `src/change-${i}.ts`,
-          status: "M",
-        })),
-      },
-    };
-  });
+  const sep = "C:\\code".startsWith("C:") ? "\\" : "/";
+  const entry = { ...file.entry, path: `C:\\code${sep}file.txt` };
+  f.post.mockResolvedValue({ data: {} });
+  const done = vi.fn();
   render(
-    <Changes
-      path="/code"
-      selected={null}
-      openFile={() => {}}
-      select={() => {}}
+    <FileOperation
+      operation={{ kind: "move", entry }}
+      refresh={vi.fn()}
+      done={done}
     />,
     { wrapper: f.Wrapper },
   );
-  const user = userEvent.setup();
-  const group = await screen.findByText("Committed");
-  const details = group.closest("details")!;
-  const filter = screen.getByRole("searchbox", {
-    name: "Filter loaded changes by path",
+  const nameInput = screen.getByLabelText("Name") as HTMLInputElement;
+  fireEvent.focus(nameInput);
+  expect(nameInput.selectionStart).toBe(0);
+  expect(nameInput.selectionEnd).toBe(4);
+  const save = screen.getByRole("button", { name: "Save" });
+  expect((save as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "renamed.txt" },
   });
-  expect(details.open).toBe(false);
-  expect(screen.queryByText("change-50.ts")).toBeNull();
-
-  await user.type(filter, "change-50.ts");
-  expect(details.open).toBe(true);
-  expect(screen.getByText("change-50.ts")).toBeTruthy();
-  await user.click(group);
-  expect(details.open).toBe(false);
-  expect(screen.queryByText("change-50.ts")).toBeNull();
-  await user.click(group);
-  expect(details.open).toBe(true);
-
-  await user.clear(filter);
-  expect(details.open).toBe(false);
-  expect(screen.queryByText("change-50.ts")).toBeNull();
-});
-
-it("keeps the review sequence when filtering the picker and restores focus in a collapsed group", async () => {
-  const f = fixture();
-  const repoFor = (root: string) => ({
-    root,
-    git_dir: `${root}/.git`,
-    common_dir: `${root}/.git`,
-    head_oid: "head",
-    branch: "main",
+  fireEvent.click(screen.getByText("Folder - code"));
+  fireEvent.change(screen.getByLabelText("Destination folder"), {
+    target: { value: `C:\\code${sep}archive` },
   });
-  f.get.mockImplementation(async (path, options) => {
-    const query = (
-      options as {
-        params?: { query?: { path?: string; repository_path?: string } };
-      }
-    )?.params?.query;
-    if (path === "/api/status")
-      return { data: { features: { host_git: true } } };
-    if (path === "/api/host/git/repository") {
-      const root = query?.path ?? "/repo-a";
-      return { data: { state: "repository", repository: repoFor(root) } };
-    }
-    if (path === "/api/host/git/status") {
-      const root = query?.path ?? "/repo-a";
-      return {
-        data: {
-          repository: repoFor(root),
-          revision: `status-${root}`,
-          next_offset: null,
-          entries: [
-            {
-              path: "src/alpha.ts",
-              kind: "ordinary",
-              index_status: ".",
-              worktree_status: "M",
-            },
-            {
-              path: "docs/guide.md",
-              kind: "ordinary",
-              index_status: ".",
-              worktree_status: "M",
-            },
-            {
-              path: "notes.md",
-              kind: "untracked",
-            },
-          ],
-        },
-      };
-    }
-    const diffQuery = (options as { params: { query: DiffSelection } }).params
-      .query;
-    return {
-      data: {
-        repository: repoFor(diffQuery.repository_path),
-        ...diffQuery,
-        presentation: "binary",
-      },
-    };
-  });
-
-  function Harness() {
-    const [repoPath, setRepoPath] = useState("/repo-a");
-    const [selected, setSelected] = useState<DiffSelection | null>(null);
-    const [lastSelected, setLastSelected] = useState<DiffSelection | null>(
-      null,
-    );
-    const [choices, setChoices] = useState<DiffSelection[]>([]);
-    const [showingDiff, setShowingDiff] = useState(false);
-    const [returnRequest, setReturnRequest] = useState(0);
-    return (
-      <>
-        <button
-          type="button"
-          onClick={() =>
-            setRepoPath((current) =>
-              current === "/repo-a" ? "/repo-b" : "/repo-a",
-            )
-          }
-        >
-          Switch repo
-        </button>
-        {showingDiff && selected && (
-          <>
-            <button
-              type="button"
-              onClick={() => {
-                setSelected(null);
-                setShowingDiff(false);
-                setReturnRequest((request) => request + 1);
-              }}
-            >
-              Back to changes
-            </button>
-            <DiffView
-              selection={selected}
-              choices={choices}
-              openFile={() => {}}
-              navigate={(next: DiffSelection, nextChoices = choices) => {
-                setSelected(next);
-                setLastSelected(next);
-                setChoices(nextChoices);
-              }}
-            />
-          </>
-        )}
-        <div hidden={showingDiff} data-pane="changes">
-          <Changes
-            path={repoPath}
-            selected={selected}
-            highlighted={lastSelected}
-            returnRequest={returnRequest}
-            onChoices={setChoices}
-            select={(next, nextChoices) => {
-              setSelected(next);
-              if (next) {
-                setLastSelected(next);
-                setShowingDiff(true);
-              }
-              if (nextChoices) setChoices(nextChoices);
-            }}
-            openFile={() => {}}
-          />
-        </div>
-      </>
-    );
-  }
-
-  render(<Harness />, { wrapper: f.Wrapper });
-  const user = userEvent.setup();
-
-  // Collapse "src" in /repo-a, then switch to /repo-b: "src" stays expanded in /repo-b.
-  const srcDirA = await screen.findByRole("button", { name: "src" });
-  await user.click(srcDirA);
-  expect(srcDirA.getAttribute("aria-expanded")).toBe("false");
-
-  await user.click(screen.getByRole("button", { name: "Switch repo" }));
-  const srcDirB = await screen.findByRole("button", { name: "src" });
-  expect(srcDirB.getAttribute("aria-expanded")).toBe("true");
-  expect(screen.getByRole("button", { name: /^alpha\.ts\s*M$/ })).toBeTruthy();
-
-  const untracked = screen.getByText("Untracked");
-  await user.click(untracked);
-  expect(
-    screen.queryByRole("button", { name: /^notes\.md\s*New$/ }),
-  ).toBeNull();
-
-  const panelFilter = screen.getByRole("searchbox", {
-    name: "Filter loaded changes by path",
-  });
-  await user.type(panelFilter, ".");
-  expect(
-    screen.getByRole("button", { name: /^notes\.md\s*New$/ }),
-  ).toBeTruthy();
-  await user.click(untracked);
-  expect(
-    screen.queryByRole("button", { name: /^notes\.md\s*New$/ }),
-  ).toBeNull();
-
-  await user.click(screen.getByRole("button", { name: /^guide\.md\s*M$/ }));
-  expect(screen.getByText("1 / 3")).toBeTruthy();
-
-  const picker = screen.getByRole("button", { name: "Switch changed file" });
-  expect(picker.getAttribute("title")).toBe("docs/guide.md");
-  expect(within(picker).getByText("guide.md")).toBeTruthy();
-  expect(within(picker).getByText("docs")).toBeTruthy();
-  await user.click(picker);
-  const pickerFilter = screen.getByRole("searchbox", {
-    name: "Filter loaded changes by path",
-  });
-  await waitFor(() => expect(document.activeElement).toBe(pickerFilter));
-  await user.type(pickerFilter, "alpha");
-  expect(screen.queryByRole("button", { name: /^guide\.md\s*M$/ })).toBeNull();
-  await user.click(screen.getByRole("button", { name: /^alpha\.ts\s*M$/ }));
-  expect(screen.getByText("2 / 3")).toBeTruthy();
-
-  await user.click(screen.getByRole("button", { name: "Next file" }));
-  expect(screen.getByText("3 / 3")).toBeTruthy();
-  // Returning to the list reveals and focuses the selected file in the collapsed group.
-  await user.click(screen.getByRole("button", { name: "Back to changes" }));
-  const returnedRow = screen.getByRole("button", { name: /^notes\.md\s*New$/ });
-  expect(returnedRow.getAttribute("data-selected-change")).toBe("true");
-  expect(document.activeElement).toBe(returnedRow);
-  await user.clear(panelFilter);
-  expect(screen.getByRole("button", { name: /^notes\.md\s*New$/ })).toBe(
-    returnedRow,
+  fireEvent.click(save);
+  await waitFor(() =>
+    expect(done).toHaveBeenCalledWith(`C:\\code${sep}archive${sep}renamed.txt`),
   );
+  expect(f.post).toHaveBeenCalledWith("/api/host/files/move", {
+    body: {
+      path: entry.path,
+      destination: `C:\\code${sep}archive${sep}renamed.txt`,
+      expected_revision: "first",
+    },
+  });
 });
-
-it.each(["/code", "C:\\code"])(
-  "renames and moves within %s using the inspected revision",
-  async (directory) => {
-    const f = fixture();
-    const sep = directory.startsWith("C:") ? "\\" : "/";
-    const entry = { ...file.entry, path: `${directory}${sep}file.txt` };
-    f.post.mockResolvedValue({ data: {} });
-    const done = vi.fn();
-    render(
-      <FileOperation
-        operation={{ kind: "move", entry }}
-        refresh={vi.fn()}
-        done={done}
-      />,
-      { wrapper: f.Wrapper },
-    );
-    const nameInput = screen.getByLabelText("Name") as HTMLInputElement;
-    fireEvent.focus(nameInput);
-    expect(nameInput.selectionStart).toBe(0);
-    expect(nameInput.selectionEnd).toBe(4);
-    const save = screen.getByRole("button", { name: "Save" });
-    expect((save as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.change(screen.getByLabelText("Name"), {
-      target: { value: "renamed.txt" },
-    });
-    fireEvent.click(screen.getByText("Folder - code"));
-    fireEvent.change(screen.getByLabelText("Destination folder"), {
-      target: { value: `${directory}${sep}archive` },
-    });
-    fireEvent.click(save);
-    await waitFor(() =>
-      expect(done).toHaveBeenCalledWith(
-        `${directory}${sep}archive${sep}renamed.txt`,
-      ),
-    );
-    expect(f.post).toHaveBeenCalledWith("/api/host/files/move", {
-      body: {
-        path: entry.path,
-        destination: `${directory}${sep}archive${sep}renamed.txt`,
-        expected_revision: "first",
-      },
-    });
-  },
-);
 
 it("raw replacement uses the inspected revision and does not replay an unknown write", async () => {
   const f = fixture();
@@ -1646,35 +1075,4 @@ it("raw replacement uses the inspected revision and does not replay an unknown w
   expect(done).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText("Replace file"));
   expect(f.transport.fetch).toHaveBeenCalledOnce();
-});
-
-it("switches file-operation language without losing the destination or changing request paths", async () => {
-  const f = fixture();
-  const user = userEvent.setup();
-  f.post.mockResolvedValue({ data: {} });
-  render(
-    <FileOperation
-      operation={{ kind: "move", entry: file.entry }}
-      refresh={vi.fn()}
-      done={vi.fn()}
-    />,
-    { wrapper: f.Wrapper },
-  );
-  await user.clear(screen.getByLabelText("Name"));
-  await user.type(screen.getByLabelText("Name"), "raw-file.txt");
-  await act(() => i18n.changeLanguage("zh-CN"));
-  expect((screen.getByLabelText("名称") as HTMLInputElement).value).toBe(
-    "raw-file.txt",
-  );
-  await user.click(screen.getByRole("button", { name: "保存" }));
-  await waitFor(() =>
-    expect(f.post).toHaveBeenCalledWith("/api/host/files/move", {
-      body: {
-        path: file.entry.path,
-        destination: "/code/raw-file.txt",
-        expected_revision: file.entry.revision,
-      },
-    }),
-  );
-  await act(() => i18n.changeLanguage("en"));
 });

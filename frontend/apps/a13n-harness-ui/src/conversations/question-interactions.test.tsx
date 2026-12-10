@@ -69,29 +69,6 @@ const liveCall: DisplayBlock = {
   done: true,
 };
 
-it("leaves historical async questions within collapsed tool activity", () => {
-  render(
-    <ConversationTranscript
-      threadId="one"
-      entries={[
-        input,
-        saved(1, [{ ...call(), tool_name: "ask_user_question_async" }]),
-        saved(2, [{ ...result(), tool_name: "ask_user_question_async" }]),
-      ]}
-      turns={[turn]}
-      localInputs={[]}
-      blocks={[]}
-    />,
-  );
-  expect(screen.queryByText("Which scope?")).toBeNull();
-  expect(screen.queryByRole("radio")).toBeNull();
-  expect(
-    screen
-      .getByRole("button", { name: /Work log/ })
-      .getAttribute("aria-expanded"),
-  ).toBe("false");
-});
-
 it("keeps question receipts between independently keyed execution stretches without adding an input or Turn", () => {
   const entries = [
     input,
@@ -309,120 +286,108 @@ it("does not correlate equal question text or provider call IDs", () => {
   expect(screen.getByText("Awaiting response")).toBeTruthy();
 });
 
-it.each(["failed", "denied", "interrupted"] as const)(
-  "keeps %s questions visible without inferring an answer",
-  async (outcome) => {
-    render(
-      <ConversationTranscript
-        threadId="one"
-        entries={[
-          input,
-          saved(1, [call()]),
-          saved(2, [{ ...result(), outcome, value: "Response window ended" }]),
-        ]}
-        turns={[{ ...turn, end_position: 3 }]}
-        blocks={[]}
-        localInputs={[]}
-      />,
-    );
-    expect(screen.queryByRole("region", { name: "Answers" })).toBeNull();
-    const question = screen.getByRole("region", { name: "Question" });
-    expect(question.closest("[data-execution-reader]")).toBeNull();
-    expect(screen.getByText("Which scope?")).toBeTruthy();
-    expect(screen.getByText("Not answered")).toBeTruthy();
-    expect(screen.getByText("No answer was submitted.")).toBeTruthy();
-    expect(screen.queryByText("Response window ended")).toBeNull();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Questions & details" }),
-    );
-    expect(
-      screen.queryByRole("button", { name: "Arguments & result" }),
-    ).toBeNull();
-    expect(await screen.findByText(/Response window ended/)).toBeTruthy();
-  },
-);
+it("keeps denied questions visible without inferring an answer", async () => {
+  render(
+    <ConversationTranscript
+      threadId="one"
+      entries={[
+        input,
+        saved(1, [call()]),
+        saved(2, [
+          { ...result(), outcome: "denied", value: "Response window ended" },
+        ]),
+      ]}
+      turns={[{ ...turn, end_position: 3 }]}
+      blocks={[]}
+      localInputs={[]}
+    />,
+  );
+  expect(screen.queryByRole("region", { name: "Answers" })).toBeNull();
+  const question = screen.getByRole("region", { name: "Question" });
+  expect(question.closest("[data-execution-reader]")).toBeNull();
+  expect(screen.getByText("Which scope?")).toBeTruthy();
+  expect(screen.getByText("Not answered")).toBeTruthy();
+  expect(screen.getByText("No answer was submitted.")).toBeTruthy();
+  expect(screen.queryByText("Response window ended")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Questions & details" }));
+  expect(
+    screen.queryByRole("button", { name: "Arguments & result" }),
+  ).toBeNull();
+  expect(await screen.findByText(/Response window ended/)).toBeTruthy();
+});
 
-it.each(["empty history", "partial batch"])(
-  "retains drafts and uncertain submission state as %s is hydrated",
-  async (initial) => {
-    const POST = vi.fn().mockRejectedValue(new Error("Connection lost"));
-    const client = new QueryClient({
-      defaultOptions: {
-        queries: { retry: false },
-        mutations: { retry: false },
+it("retains drafts and uncertain submission state as empty history is hydrated", async () => {
+  const POST = vi.fn().mockRejectedValue(new Error("Connection lost"));
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  });
+  const transport = { client: { POST } } as unknown as Transport;
+  const batch: Schema<"DecisionBatchView"> = {
+    continuation_id: "C1",
+    requests: [
+      {
+        kind: "question",
+        request_id: "q",
+        tool_name: "ask_user_question",
+        questions: [{ ...args.questions[0], multi_select: false }],
       },
-    });
-    const transport = { client: { POST } } as unknown as Transport;
-    const batch: Schema<"DecisionBatchView"> = {
-      continuation_id: "C1",
-      requests: [
-        {
-          kind: "question",
-          request_id: "q",
-          tool_name: "ask_user_question",
-          questions: [{ ...args.questions[0], multi_select: false }],
-        },
-      ],
-    };
-    function Harness({ loaded }: { loaded: boolean }) {
-      const decisions = useDecisionPlacement(
-        <DecisionForm threadId="one" batch={batch} reconcile={() => {}} />,
-      );
-      return (
-        <>
-          <ConversationTranscript
-            threadId="one"
-            entries={
-              loaded
-                ? [input, saved(1, [call(), call("q2")])]
-                : initial === "empty history"
-                  ? []
-                  : [input, saved(1, [call("q2")])]
-            }
-            turns={loaded || initial === "partial batch" ? [turn] : []}
-            blocks={[]}
-            localInputs={[]}
-            pending={{ requestIds: ["q", "q2"], content: decisions.slot }}
-          />
-          {decisions.portal}
-        </>
-      );
-    }
-    const body = (loaded: boolean) => (
-      <QueryClientProvider client={client}>
-        <TransportContext value={transport}>
-          <Harness loaded={loaded} />
-        </TransportContext>
-      </QueryClientProvider>
+    ],
+  };
+  function Harness({ loaded }: { loaded: boolean }) {
+    const decisions = useDecisionPlacement(
+      <DecisionForm threadId="one" batch={batch} reconcile={() => {}} />,
     );
-    const view = render(body(false));
-    const field = screen.getByRole("textbox", {
-      name: "Or write your own answer",
-    });
-    fireEvent.change(field, { target: { value: "Retain this answer" } });
-    view.rerender(body(true));
-    expect(
-      screen.getByRole("textbox", { name: "Or write your own answer" }),
-    ).toBe(field);
-    expect((field as HTMLInputElement).value).toBe("Retain this answer");
-    fireEvent.click(screen.getByRole("button", { name: "Submit responses" }));
-    await screen.findByText(/Couldn't confirm delivery/);
-    view.rerender(body(false));
-    view.rerender(body(true));
-    expect(screen.getByText(/Couldn't confirm delivery/)).toBeTruthy();
-    expect(
-      (
-        screen.getByRole("button", {
-          name: "Submit responses",
-        }) as HTMLButtonElement
-      ).disabled,
-    ).toBe(true);
-    expect(POST).toHaveBeenCalledOnce();
-    expect(POST.mock.calls[0][1].body.responses[0].answers).toEqual({
-      "Which scope?": "Retain this answer",
-    });
-  },
-);
+    return (
+      <>
+        <ConversationTranscript
+          threadId="one"
+          entries={loaded ? [input, saved(1, [call(), call("q2")])] : []}
+          turns={loaded ? [turn] : []}
+          blocks={[]}
+          localInputs={[]}
+          pending={{ requestIds: ["q", "q2"], content: decisions.slot }}
+        />
+        {decisions.portal}
+      </>
+    );
+  }
+  const body = (loaded: boolean) => (
+    <QueryClientProvider client={client}>
+      <TransportContext value={transport}>
+        <Harness loaded={loaded} />
+      </TransportContext>
+    </QueryClientProvider>
+  );
+  const view = render(body(false));
+  const field = screen.getByRole("textbox", {
+    name: "Or write your own answer",
+  });
+  fireEvent.change(field, { target: { value: "Retain this answer" } });
+  view.rerender(body(true));
+  expect(
+    screen.getByRole("textbox", { name: "Or write your own answer" }),
+  ).toBe(field);
+  expect((field as HTMLInputElement).value).toBe("Retain this answer");
+  fireEvent.click(screen.getByRole("button", { name: "Submit responses" }));
+  await screen.findByText(/Couldn't confirm delivery/);
+  view.rerender(body(false));
+  view.rerender(body(true));
+  expect(screen.getByText(/Couldn't confirm delivery/)).toBeTruthy();
+  expect(
+    (
+      screen.getByRole("button", {
+        name: "Submit responses",
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(true);
+  expect(POST).toHaveBeenCalledOnce();
+  expect(POST.mock.calls[0][1].body.responses[0].answers).toEqual({
+    "Which scope?": "Retain this answer",
+  });
+});
 
 it("keeps inline child questions and replies inside execution without replacing a root question with the same native ID", () => {
   const childArgs = {

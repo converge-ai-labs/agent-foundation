@@ -4,7 +4,6 @@ import asyncio
 import json
 import os
 import shlex
-import socket
 import sys
 
 import pytest
@@ -17,7 +16,7 @@ from a13n_harness_ui.surfaces import RootOperationStatus
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from .test_app import _settings, _write_configuration
-from .test_device_runtime import TOKEN, daemon, device_path, requires_envd, resource
+from .test_device_runtime import TOKEN, device_path, ephemeral_http_daemon, requires_envd, resource
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
@@ -147,12 +146,6 @@ async def test_external_shell_survives_app_restart_without_new_run_or_command(
     )
     agent = tmp_path / "agents/assistant.yaml"
     agent.write_text(agent.read_text() + "capabilities:\n  - capability: dynamic_environment\n")
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        endpoint = f"http://127.0.0.1:{sock.getsockname()[1]}"
-    recipe = resource("http", endpoint)
-    (tmp_path / "devices").mkdir()
-    (tmp_path / "devices/build.yaml").write_text(recipe.model_dump_json())
     opened, attached = [], []
     original_open, original_attach = EIPDeviceConnection.open_session, EIPDeviceConnection.attach_session
 
@@ -171,7 +164,10 @@ async def test_external_shell_survives_app_restart_without_new_run_or_command(
     resumed = asyncio.Event()
     stage = 0
 
-    async with daemon(tmp_path, "http", endpoint=endpoint, full_control=True) as root:
+    async with ephemeral_http_daemon(tmp_path, full_control=True) as (root, endpoint):
+        recipe = resource("http", endpoint)
+        (tmp_path / "devices").mkdir()
+        (tmp_path / "devices/build.yaml").write_text(recipe.model_dump_json())
         script = (
             "import pathlib,time,os; p=pathlib.Path('.'); "
             "f=open('admissions','a'); f.write(str(os.getpid())+'\\n'); f.close(); "
@@ -344,12 +340,6 @@ async def test_binding_owner_excludes_other_apps_but_shares_local_borrowers(tmp_
 
     monkeypatch.setenv("DEVICE_TOKEN", TOKEN)
     path = _write_configuration(tmp_path)
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        endpoint = f"http://127.0.0.1:{sock.getsockname()[1]}"
-    recipe = resource("http", endpoint)
-    (tmp_path / "devices").mkdir()
-    (tmp_path / "devices/build.yaml").write_text(recipe.model_dump_json())
     opened, attached = [], []
     original_open, original_attach = EIPDeviceConnection.open_session, EIPDeviceConnection.attach_session
 
@@ -366,7 +356,10 @@ async def test_binding_owner_excludes_other_apps_but_shares_local_borrowers(tmp_
     monkeypatch.setattr(EIPDeviceConnection, "open_session", open_session)
     monkeypatch.setattr(EIPDeviceConnection, "attach_session", attach_session)
     settings = _settings(tmp_path / "data")
-    async with daemon(tmp_path, "http", endpoint=endpoint) as root:
+    async with ephemeral_http_daemon(tmp_path) as (root, endpoint):
+        recipe = resource("http", endpoint)
+        (tmp_path / "devices").mkdir()
+        (tmp_path / "devices/build.yaml").write_text(recipe.model_dump_json())
         async with open_harness_ui_app(settings, configuration_path=path) as owner:
             thread = await owner.create_thread()
             binding = ResolvedEnvironmentBinding(
@@ -456,12 +449,6 @@ async def test_external_shell_survives_hard_app_death_and_lost_start_response(tm
     path.write_text(path.read_text() + "tools:\n  execution: {mode: auto, foreground_wait_seconds: 0}\n")
     agent = tmp_path / "agents/assistant.yaml"
     agent.write_text(agent.read_text() + "capabilities:\n  - capability: dynamic_environment\n")
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        endpoint = f"http://127.0.0.1:{sock.getsockname()[1]}"
-    recipe = resource("http", endpoint)
-    (tmp_path / "devices").mkdir()
-    (tmp_path / "devices/build.yaml").write_text(recipe.model_dump_json())
     ready, log = tmp_path / "ready.json", tmp_path / "worker.log"
     settings = _settings(tmp_path / "data")
     resumed = asyncio.Event()
@@ -475,7 +462,10 @@ async def test_external_shell_survives_hard_app_death_and_lost_start_response(tm
         return FunctionModel(stream_function=model)
 
     monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
-    async with daemon(tmp_path, "http", endpoint=endpoint, full_control=True) as root:
+    async with ephemeral_http_daemon(tmp_path, full_control=True) as (root, endpoint):
+        recipe = resource("http", endpoint)
+        (tmp_path / "devices").mkdir()
+        (tmp_path / "devices/build.yaml").write_text(recipe.model_dump_json())
         script = (
             "import pathlib,time,os; p=pathlib.Path('.'); "
             "f=open('admissions','a'); f.write(str(os.getpid())+'\\n'); f.close(); "

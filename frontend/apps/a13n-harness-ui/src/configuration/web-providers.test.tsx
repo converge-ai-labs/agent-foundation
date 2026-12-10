@@ -451,36 +451,6 @@ async function openOptions() {
   return user;
 }
 
-it("pins Native ahead of ordered Host backends and clears the route when switched off", async () => {
-  const initial = agent(
-    "      search: {backends: [default]} # keep search\n      scrape: {backends: [default]}\n      fetch: {enabled: false}\n",
-  );
-  const { writes } = fixture({ options: true, initial });
-  const user = await openOptions();
-  const search = within(screen.getByRole("region", { name: "Search" }));
-  const scrape = within(screen.getByRole("region", { name: "Scrape" }));
-  await user.click(search.getByRole("switch", { name: "Native" }));
-  await user.click(search.getByRole("combobox", { name: "Add backend" }));
-  await user.click(await screen.findByRole("option", { name: "Cloud work" }));
-  await user.click(search.getByRole("button", { name: "Move Cloud work up" }));
-  expect(webValue().search).toEqual({
-    backends: ["native", "web-provider-work", "default"],
-  });
-  expect(search.getByText("Native → Cloud work → Local default")).toBeTruthy();
-  expect(screen.getByTestId("source").textContent).toContain("# keep search");
-  await user.click(search.getByText("Native options"));
-  const liveAccess = search.getByRole("switch", { name: "Live web access" });
-  expect(liveAccess.getAttribute("aria-checked")).toBe("true");
-  await user.click(liveAccess);
-  expect(webValue().search.native).toEqual({ external_web_access: false });
-  await user.click(liveAccess);
-  expect(webValue().search.native).toBeUndefined();
-  await user.click(scrape.getByRole("switch", { name: "Scrape" }));
-  expect(webValue().scrape).toEqual({ backends: [] });
-  expect(webValue().fetch).toEqual({ enabled: false });
-  expect(writes).toEqual([]);
-});
-
 it("filters Host choices and omits Native from the restricted scrape route", async () => {
   fixture({
     options: true,

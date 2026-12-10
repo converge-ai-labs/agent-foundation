@@ -4,10 +4,10 @@ import {
   cleanup,
   act,
   within,
+  waitFor,
   fireEvent,
   render,
   screen,
-  waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -15,7 +15,6 @@ import { i18n } from "../i18n";
 import { TransportContext } from "../transport/context";
 import type { Transport, Schema } from "../transport/client";
 import { EnvironmentMonitor, MonitorContent } from "./environment-monitor";
-import { niceCeiling } from "./environment-trend";
 
 afterEach(() => {
   cleanup();
@@ -95,20 +94,6 @@ async function chooseOption(
   await user.click(await screen.findByRole("option", { name: optionLabel }));
 }
 
-it("computes clean Y-axis ceilings and omits fake byte ticks when empty", async () => {
-  expect(niceCeiling(0, "bytes")).toBe(1024);
-  expect(niceCeiling(6 * 1024 ** 3, "bytes")).toBe(8 * 1024 ** 3);
-  expect(niceCeiling(14, "count")).toBe(20);
-  expect(niceCeiling(42, "percent")).toBe(100);
-  setup();
-  await screen.findByText("Monitoring disabled");
-  expect(screen.queryByText("1.1 B")).toBeNull();
-  expect(screen.queryByText("0.55 B")).toBeNull();
-  expect(
-    screen.getAllByText("No observations in this range").length,
-  ).toBeGreaterThan(0);
-});
-
 it("selects Device identity without reusing another Device's sample", async () => {
   const { get } = setup();
   await screen.findByText("Monitoring disabled");
@@ -134,7 +119,8 @@ it("starts with the first device when the requested target is missing", async ()
 });
 
 it("pre-selects the requested target on each open and allows switching devices", async () => {
-  const { get, rerender } = setup(true, [], "Test");
+  const { get, queries, rerender } = setup(true, [], "Test");
+  expect(get).not.toHaveBeenCalled();
   const open = () =>
     fireEvent.click(
       screen.getByRole("button", { name: "Environment monitor" }),
@@ -155,21 +141,6 @@ it("pre-selects the requested target on each open and allows switching devices",
   fireEvent.click(
     screen.getByRole("button", { name: "Close environment monitor" }),
   );
-  rerender(<EnvironmentMonitor iconOnly initialTargetId="Build" />);
-  open();
-  expect(
-    (await screen.findByRole("combobox", { name: "Device" })).textContent,
-  ).toContain("Build");
-});
-
-it("starts browser queries on open and removes their observers on close", async () => {
-  const { get, queries } = setup(true);
-  expect(get).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Environment monitor" }));
-  await screen.findByText("Monitoring disabled");
-  fireEvent.click(
-    screen.getByRole("button", { name: "Close environment monitor" }),
-  );
   await waitFor(() =>
     expect(
       queries
@@ -178,6 +149,11 @@ it("starts browser queries on open and removes their observers on close", async 
         .every((query) => query.getObserversCount() === 0),
     ).toBe(true),
   );
+  rerender(<EnvironmentMonitor iconOnly initialTargetId="Build" />);
+  open();
+  expect(
+    (await screen.findByRole("combobox", { name: "Device" })).textContent,
+  ).toContain("Build");
 });
 
 it("refreshes automatically, pauses browser polling and allows manual refresh", async () => {

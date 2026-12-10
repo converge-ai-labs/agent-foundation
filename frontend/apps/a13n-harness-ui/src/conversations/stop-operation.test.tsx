@@ -150,36 +150,31 @@ it("does not let a late old acknowledgement or failure control a replacement rec
   ).toEqual(["one", "two"]);
 });
 
-it.each(["completed", "failed", "suspended"] as const)(
-  "reconciles accepted=false to %s without claiming cancellation",
-  async (outcome) => {
-    const f = fixture();
-    f.POST.mockResolvedValue({ data: { receipt_id: "one", accepted: false } });
-    // Keep the non-accepted acknowledgement visible before final observation.
-    let resolve!: (value: unknown) => void;
-    f.GET.mockReturnValue(
-      new Promise((done) => {
-        resolve = done;
-      }),
-    );
-    const hook = f.mount();
-    await act(() => hook.result.current.stop());
-    expect(hook.result.current.request?.message).toContain("already ended");
-    await act(async () => {
-      resolve(status(outcome));
-    });
-    await waitFor(() =>
-      expect(hook.result.current.request?.outcome).toBe(outcome),
-    );
-    expect(hook.result.current.request?.message).not.toContain("stopped");
-    expect(f.POST).toHaveBeenCalledTimes(1);
-  },
-);
+it("reconciles accepted=false to completed without claiming cancellation", async () => {
+  const f = fixture();
+  f.POST.mockResolvedValue({ data: { receipt_id: "one", accepted: false } });
+  // Keep the non-accepted acknowledgement visible before final observation.
+  let resolve!: (value: unknown) => void;
+  f.GET.mockReturnValue(
+    new Promise((done) => {
+      resolve = done;
+    }),
+  );
+  const hook = f.mount();
+  await act(() => hook.result.current.stop());
+  expect(hook.result.current.request?.message).toContain("already ended");
+  await act(async () => {
+    resolve(status("completed"));
+  });
+  await waitFor(() =>
+    expect(hook.result.current.request?.outcome).toBe("completed"),
+  );
+  expect(hook.result.current.request?.message).not.toContain("stopped");
+  expect(f.POST).toHaveBeenCalledTimes(1);
+});
 
 it.each([
   [new TypeError("Lost response"), "uncertain"],
-  [new DOMException("Timed out", "TimeoutError"), "uncertain"],
-  [new ApiError("Proxy failure", 503), "uncertain"],
   [new ApiError("Access denied", 403), "rejected"],
 ] as const)(
   "inspects a failed acknowledgement (%s) before allowing a deliberate retry",

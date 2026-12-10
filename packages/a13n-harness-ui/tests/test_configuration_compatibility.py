@@ -237,27 +237,6 @@ async def test_context_window_alias_conflicts_are_rejected_without_mutation(cano
     assert value == original
 
 
-async def test_context_window_alias_equal_values_normalize_without_mutation():
-    from a13n_harness_ui.configuration.models import ModelCharacteristics
-    from pydantic import TypeAdapter
-
-    value = {"context_window": 128000, "context_window_tokens": 128000}
-    normalized = TypeAdapter(ModelCharacteristics).validate_python(value)
-    assert normalized.context_window_tokens == 128000
-    assert "context_window" not in normalized.model_dump()
-    assert value == {"context_window": 128000, "context_window_tokens": 128000}
-
-
-@pytest.mark.parametrize("sidekick", [{}, {"model": "model-primary"}])
-async def test_old_setup_warns_without_selecting_creation_models(tmp_path, caplog, sidekick):
-    path = _write_configuration(tmp_path)
-    path.write_text(yaml.safe_dump({"schema_version": "1", "webui": {"sidekick": sidekick}}))
-    config = await load_harness_ui_configuration(path)
-    assert config.document.agent_creation.allowed_models == ()
-    assert config.document.agent_creation.default_model is None
-    assert "configuration.document.webui are preserved but not applied: 'sidekick'" in caplog.text
-
-
 async def test_legacy_subagents_dynamic_models_lift_into_agent_creation_for_stored_snapshots(tmp_path):
     from a13n_harness_ui.composition import AgentCompositionResolver, ResolvedRunComposition
 

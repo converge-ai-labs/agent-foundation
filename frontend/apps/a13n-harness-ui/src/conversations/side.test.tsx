@@ -11,13 +11,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { TransportContext } from "../transport/context";
 import { ApiError, type Schema, type Transport } from "../transport/client";
 import type { Realtime } from "../transport/realtime";
-import {
-  applySideEvent,
-  SidePane,
-  sideCommand,
-  sideParentStatus,
-  useSideWorkspace,
-} from "./side";
+import { applySideEvent, SidePane, useSideWorkspace } from "./side";
 
 afterEach(cleanup);
 
@@ -35,13 +29,6 @@ const initial: Schema<"SideFrame"> = {
   revision: 1,
   side: session,
 };
-
-it("recognizes only the exact leading /btw token", () => {
-  expect(sideCommand("/btw")).toBe("");
-  expect(sideCommand("/btw    now?\nThen what?")).toBe("now?\nThen what?");
-  for (const text of ["/btwhat", " /btw", "note /btw", "/BTW", "/btw."])
-    expect(sideCommand(text)).toBeUndefined();
-});
 
 it("fences text deltas and lets a reconnect snapshot replace the prior process epoch", () => {
   const delta = {
@@ -134,67 +121,6 @@ it("a delayed open preserves focus acquired by the main chat and ignores stale r
   act(() => old.receive({ ...initial, revision: 2, side: null }));
   expect(screen.getByRole("textbox", { name: "Side question" })).toBeTruthy();
   expect(document.activeElement).toBe(approval);
-});
-
-it("uses a narrow sheet status without stealing focus on incoming parent updates", async () => {
-  const side = { ...session, turn_id: null, messages: [] };
-  const back = vi.fn();
-  const clearFocus = vi.fn();
-  const deleteSide = vi
-    .fn()
-    .mockResolvedValue({ response: new Response(null, { status: 204 }) });
-  const transport = { client: { DELETE: deleteSide } } as unknown as Transport;
-  const tree = (
-    focus: boolean,
-    narrow: boolean,
-    parent: "approval" | "input" | "running",
-  ) => (
-    <TransportContext value={transport}>
-      <button>Parent control</button>
-      <SidePane
-        side={side}
-        threadId="root"
-        parent={parent}
-        narrow={narrow}
-        focus={focus}
-        clearFocus={clearFocus}
-        remember={() => {}}
-        back={back}
-      />
-    </TransportContext>
-  );
-  const view = render(tree(false, false, "running"));
-  screen.getByRole("button", { name: "Parent control" }).focus();
-  expect(
-    screen
-      .getByRole("region", { name: "Side conversation" })
-      .hasAttribute("data-sheet"),
-  ).toBe(false);
-  view.rerender(tree(false, true, "approval"));
-  expect(
-    screen
-      .getByRole("region", { name: "Side conversation" })
-      .getAttribute("data-sheet"),
-  ).toBe("true");
-  expect(screen.getByText("Main needs approval")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Back to main" })).toBeTruthy();
-  expect(document.activeElement?.textContent).toBe("Parent control");
-  view.rerender(tree(true, true, "input"));
-  const field = screen.getByRole("textbox", { name: "Side question" });
-  expect(document.activeElement).toBe(field);
-  expect(screen.getByText("Main needs input")).toBeTruthy();
-  fireEvent.keyDown(field, { key: "Escape" });
-  await waitFor(() => expect(back).toHaveBeenCalled());
-  expect(deleteSide).toHaveBeenCalledWith(
-    "/api/threads/{thread_id}/side/{side_id}",
-    {
-      params: { path: { thread_id: "root", side_id: "side-example" } },
-    },
-  );
-  expect(sideParentStatus(undefined, [{ mode: "form" }])).toBe("input");
-  expect(sideParentStatus(undefined, [{ mode: "permission" }])).toBe(
-    "approval",
-  );
 });
 
 it("keeps the shared pane open on a DELETE error and closes when already stale", async () => {

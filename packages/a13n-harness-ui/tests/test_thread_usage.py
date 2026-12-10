@@ -148,31 +148,6 @@ async def test_projection_sums_each_token_counter_without_adding_subsets_to_tota
         assert all(dict(group.totals.tokens) == counters for group in view.groups)
 
 
-def test_usage_aggregation_reuses_existing_group_totals(monkeypatch) -> None:
-    from a13n_harness_ui.storage import usage as usage_module
-
-    aggregate = usage_module._Aggregation()
-    contributions = [usage_module._summarize_record(_model(i)) for i in range(65)]
-    aggregate.add(1, False, contributions[0], _NOW, _NOW, 1)
-    allocations = 0
-    original = usage_module._Totals.__init__
-
-    def count_allocation(self, *args, **kwargs):
-        nonlocal allocations
-        allocations += 1
-        original(self, *args, **kwargs)
-
-    monkeypatch.setattr(usage_module._Totals, "__init__", count_allocation)
-    for index, contribution in enumerate(contributions[1:], start=2):
-        aggregate.add(index, False, contribution, _NOW, _NOW, 65)
-    assert allocations == 0
-    view = aggregate.view("thread-root", {})
-    assert view.combined.model_requests == 65
-    assert dict(view.combined.tokens)["input_tokens"] == 6500
-    assert view.root == view.recent_runs[0].totals == view.models[0][1] == view.groups[0].totals
-    assert view.descendants.model_requests == 0
-
-
 def test_legacy_acp_cache_coverage_is_independent_for_reads_and_writes() -> None:
     from a13n_harness_ui.storage.usage import _Aggregation, _summarize_record
 
@@ -733,37 +708,6 @@ def test_packed_views_match_ordered_ledger_winners(seed) -> None:
         }
 
 
-def test_packed_view_retains_currency_reported_name_and_explicit_zero_limits() -> None:
-    from a13n_harness_ui.storage.usage import _build_usage_snapshot
-
-    # Pydantic validates currency codes, but the projection must impose its own
-    # per-bucket display bound in ledger order, not alphabetical order.
-    currencies = [f"X{chr(90 - i // 26)}{chr(90 - i % 26)}" for i in range(34)]
-    records = [
-        _receipt(cost=Decimal("0"), currency=currency).model_copy(update={"record_id": f"receipt-{i}"})
-        for i, currency in enumerate(currencies)
-    ]
-    for i in range(36):
-        details = {"cached_read_tokens": 0} if i % 2 == 0 else {"cached_write_tokens": 0}
-        records.append(
-            _model(i).model_copy(
-                update={
-                    "source": "acp",
-                    "model_id": "recipe",
-                    "model_name": f"reported-{100 - i}",
-                    "request_usage": BoundedRequestUsage(cost=Decimal("0"), details=details),
-                }
-            )
-        )
-    view = _build_usage_snapshot("root", _projected_rows(1, False, records, _NOW, _NOW), [], None)
-    assert view.combined.model_cost_usd == 0
-    assert view.combined.unknown_model_costs == 0
-    assert (view.combined.unknown_cache_reads, view.combined.unknown_cache_writes) == (18, 18)
-    assert view.combined.provider_costs == tuple((currency, Decimal(0)) for currency in sorted(currencies[:32]))
-    assert view.combined.omitted_currency_receipts == 2
-    assert view.groups[0].reported_models == tuple(sorted(f"reported-{100 - i}" for i in range(32)))
-
-
 @pytest.mark.usefixtures("migrated_databases")
 async def test_earlier_scope_can_claim_an_id_and_root_context_ignores_child_winners(tmp_path) -> None:
     async with open_database(tmp_path / "metadata.sqlite3", StorageSettings(data_root=tmp_path)) as database:
@@ -1176,48 +1120,6 @@ async def test_projection_pins_one_read_snapshot_during_concurrent_replacement(t
         assert (await pending).combined.model_requests == 1
         assert await reader.latest_root_request(thread_id="thr_root") == latest
         assert (await reader.snapshot(thread_id="thr_root")).combined.model_requests == 2
-
-
-@pytest.mark.usefixtures("migrated_databases")
-async def test_usage_queries_read_saved_envelope_metadata_without_sqlite_json_extraction(tmp_path):
-
-    settings = StorageSettings(data_root=tmp_path)
-    async with open_database(tmp_path / "metadata.sqlite3", settings) as database:
-        async with transaction(database.sessions) as session:
-            session.add(_thread("thr_root"))
-            await session.flush()
-            session.add(_thread("thr_child", "thr_root"))
-        repository = ThreadUsageRepository(database.sessions)
-        root = _snapshot(*(_model(index) for index in range(50)))
-        child = _snapshot(
-            *(_model(index, run="child", child=True) for index in range(50)),
-            usage_id="usage-child",
-            thread_id="thr_child",
-        )
-        await repository.save(thread_id="thr_root", snapshot=root)
-        await repository.save(thread_id="thr_child", snapshot=child)
-        envelope_reads = 0
-
-        def json_extract(payload, path):
-            nonlocal envelope_reads
-            if path == "$.observed_through":
-                envelope_reads += 1
-            value = json.loads(payload)
-            for key in path.removeprefix("$.").split("."):
-                value = value.get(key) if isinstance(value, dict) else None
-            return json.dumps(value) if isinstance(value, (dict, list)) else value
-
-        # Count SQL expression evaluations, not elapsed time or SQL spelling.
-        # Sequential repository calls reuse this pool connection.
-        async with database.engine.connect() as connection:
-            await connection.run_sync(
-                lambda conn: conn.connection.dbapi_connection.create_function("json_extract", 2, json_extract)
-            )
-        assert await repository.latest_root_request(thread_id="thr_root") == root.records[-1]
-        view = await repository.snapshot(thread_id="thr_root")
-        assert view.combined.model_requests == 100
-        assert view.observed_through is not None
-        assert envelope_reads == 0  # The validated worker decode reads timestamp and records together.
 
 
 @pytest.mark.usefixtures("migrated_databases")

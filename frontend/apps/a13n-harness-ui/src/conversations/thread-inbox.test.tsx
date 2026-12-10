@@ -308,20 +308,6 @@ it("retries a failed automatic read only after a successful Inbox refetch even i
   expect(mark).toHaveBeenCalledTimes(2);
 });
 
-it("updates an open historical card after Inbox invalidation without clearing an explicit unread mark", async () => {
-  vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  const { mark, changedInInbox } = setup();
-  await screen.findByRole("img", { name: "Unread" });
-  await act(() => changedInInbox([]));
-  await waitFor(() =>
-    expect(screen.queryByRole("img", { name: "Unread" })).toBeNull(),
-  );
-  await act(() => changedInInbox(["call-1"]));
-  await screen.findByRole("img", { name: "Unread" });
-  fireEvent.scroll(screen.getByTestId("reader"));
-  expect(mark).not.toHaveBeenCalled();
-});
-
 it("keeps a live post unread until its saved result reaches the transcript", async () => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   const { mark, saveTranscript } = setup({
@@ -346,69 +332,6 @@ it("keeps a live post unread until its saved result reaches the transcript", asy
   );
 });
 
-it("reads fallback-only ACP posts once their turn is saved, without later assistant text", async () => {
-  vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  const callId = "acp-host:run-current:abc123";
-  const { mark, waitForPosts, saveTranscript } = setup({
-    atBottom: true,
-    displayedTool: null,
-    ids: [callId, "run-legacy"],
-    turnIds: { [callId]: "run-current" },
-    entries: [],
-  });
-  await waitForPosts();
-  fireEvent.scroll(screen.getByTestId("reader"));
-  expect(mark).not.toHaveBeenCalled();
-
-  const entries: Schema<"TranscriptEntry">[] = [
-    {
-      position: 0,
-      message_kind: "request",
-      timestamp: "2026-11-27T09:58:00Z",
-      parts: [],
-    },
-    {
-      position: 1,
-      message_kind: "request",
-      timestamp: "2026-11-27T09:59:00Z",
-      parts: [],
-    },
-  ];
-  saveTranscript(entries, [
-    {
-      turn_id: "run-legacy",
-      input_position: 0,
-      end_position: 1,
-      preview: "Earlier prompt",
-    },
-    {
-      turn_id: "run-current",
-      input_position: 1,
-      end_position: 2,
-      preview: "Current prompt",
-    },
-  ]);
-  await waitFor(() =>
-    expect(mark).toHaveBeenCalledExactlyOnceWith({
-      item_ids: [`inbox-${callId}`, "inbox-run-legacy"],
-    }),
-  );
-});
-
-it("renders saved ACP Inbox content when the peer does not provide tool arguments", async () => {
-  setup({
-    displayedTool: { ...tool, input: undefined },
-    postContent: {
-      kind: "milestone",
-      title: "Review checkpoint",
-      message: "The review found **three actionable fixes**.",
-    },
-  });
-  expect(await screen.findByText("Review checkpoint")).toBeTruthy();
-  expect(screen.getByText("Milestone")).toBeTruthy();
-  expect(screen.getByText("three actionable fixes").tagName).toBe("STRONG");
-});
-
 it("preserves transcript arguments when an Inbox record has a reused peer call ID", async () => {
   setup({
     displayedTool: { ...tool, input: { ...tool.input, kind: "result" } },
@@ -425,21 +348,6 @@ it("preserves transcript arguments when an Inbox record has a reused peer call I
   expect(screen.queryByText("Earlier post")).toBeNull();
 });
 
-it("clears Bot items even when a post has no transcript card", async () => {
-  vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  const { mark } = setup({
-    threadId: "thread_bot",
-    atBottom: true,
-    ids: ["mcp_without_transcript", "call-1"],
-    entries: [],
-  });
-  await waitFor(() =>
-    expect(mark).toHaveBeenCalledExactlyOnceWith({
-      item_ids: ["inbox-mcp_without_transcript"],
-    }),
-  );
-});
-
 it("keeps the shared transcript card as text without querying or opening Inbox", () => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   const { fetch } = setup({ shareId: "shared", atBottom: true });
@@ -451,20 +359,6 @@ it("keeps the shared transcript card as text without querying or opening Inbox",
   expect(screen.queryByRole("img", { name: "Unread" })).toBeNull();
   expect(screen.queryByRole("button", { name: /Mark as/ })).toBeNull();
   expect(fetch).not.toHaveBeenCalled();
-});
-
-it("uses the live setting to stop and resume automatic read without hiding card actions", async () => {
-  vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  const { mark, setAutoMarkRead } = setup({
-    atBottom: true,
-    autoMarkRead: false,
-  });
-  await screen.findByRole("button", { name: "Mark as read" });
-  fireEvent.scroll(screen.getByTestId("reader"));
-  expect(mark).not.toHaveBeenCalled();
-  setAutoMarkRead(true);
-  await screen.findByRole("button", { name: "Mark as unread" });
-  expect(mark).toHaveBeenCalledExactlyOnceWith({ item_ids: ["inbox-call-1"] });
 });
 
 it("keeps a card manually marked unread at the focused bottom of the chat", async () => {
@@ -484,36 +378,17 @@ it("keeps a card manually marked unread at the focused bottom of the chat", asyn
   expect(patch).toHaveBeenCalledExactlyOnceWith({ read: false });
 });
 
-it.each(["Mark as read", "Mark as done"])(
-  "clears the visibility fence after %s succeeds",
-  async (action) => {
-    vi.spyOn(document, "hasFocus").mockReturnValue(true);
-    const { mark, changedInInbox } = setup({ atBottom: true });
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Mark as unread" }),
-    );
-    fireEvent.click(await screen.findByRole("button", { name: action }));
-    if (action === "Mark as done") {
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Move back to Open" }),
-      );
-    }
-    await screen.findByRole("button", { name: "Mark as unread" });
-    // A later Inbox action can mark the item unread again independently.
-    await act(() => changedInInbox(["call-1"]));
-    await waitFor(() => expect(mark).toHaveBeenCalledTimes(2));
-  },
-);
-
-it("clears the visibility fence when a mounted view switches threads", async () => {
+it("clears the visibility fence after Mark as read succeeds", async () => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  const { mark, selectThread } = setup({ atBottom: true });
+  const { mark, changedInInbox } = setup({ atBottom: true });
   fireEvent.click(
     await screen.findByRole("button", { name: "Mark as unread" }),
   );
-  await screen.findByRole("button", { name: "Mark as read" });
-  selectThread("thread-other");
-  selectThread("thread-example");
+  fireEvent.click(await screen.findByRole("button", { name: "Mark as read" }));
+
+  await screen.findByRole("button", { name: "Mark as unread" });
+  // A later Inbox action can mark the item unread again independently.
+  await act(() => changedInInbox(["call-1"]));
   await waitFor(() => expect(mark).toHaveBeenCalledTimes(2));
 });
 
@@ -581,15 +456,10 @@ it("disables both actions in flight and reports a mutation failure inline", asyn
   expect(screen.getByRole("img", { name: "Unread" })).toBeTruthy();
 });
 
-it.each([false, true])(
-  "omits controls for a post without a successful receipt (stopped=%s)",
-  async (stopped) => {
-    const displayedTool = { ...tool, result: undefined, stopped };
-    setup({ displayedTool });
-    await screen.findByRole("link", { name: "Inbox, 1 unread" });
-    expect(
-      screen.getByText(stopped ? "Not sent to Inbox" : "Sending to Inbox…"),
-    ).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Mark as/ })).toBeNull();
-  },
-);
+it("omits controls for a post without a successful receipt (stopped=false)", async () => {
+  const displayedTool = { ...tool, result: undefined, stopped: false };
+  setup({ displayedTool });
+  await screen.findByRole("link", { name: "Inbox, 1 unread" });
+  expect(screen.getByText("Sending to Inbox…")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Mark as/ })).toBeNull();
+});

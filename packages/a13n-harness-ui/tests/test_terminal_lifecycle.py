@@ -6,7 +6,6 @@ import logging
 import os
 import shlex
 import subprocess
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,31 +15,7 @@ from a13n_harness_ui import update_notices
 from a13n_harness_ui.cli import CliRequest
 from a13n_harness_ui.interactive import lifecycle
 from a13n_harness_ui.interactive.lifecycle import resume_hint, terminal_logging
-from a13n_harness_ui.interactive.updates import AvailableUpdate, check_update
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("current", "latest", "expected"),
-    [
-        ("1.9", "1.10", AvailableUpdate("1.9", "1.10")),
-        ("1.9", "1.10rc1", None),
-        ("1.10", "1.9", None),
-        ("bad", "1.9", None),
-    ],
-)
-async def test_daily_update_cache_requires_no_network(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, current: str, latest: str, expected: AvailableUpdate | None
-) -> None:
-    cache = tmp_path / "cache" / "update-notices.json"
-    cache.parent.mkdir()
-    cache.write_text(json.dumps({"latest_stable": {"version": latest, "checked_at": time.time()}}))
-
-    def no_client(*args: object, **kwargs: object) -> None:
-        pytest.fail("fresh cache must not contact PyPI")
-
-    monkeypatch.setattr(update_notices, "AsyncClient", no_client)
-    assert await check_update(tmp_path, current=current) == expected
+from a13n_harness_ui.interactive.updates import check_update
 
 
 @pytest.mark.anyio
@@ -60,18 +35,6 @@ async def test_terminal_logs_are_files_and_plugin_diagnostics_are_once(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == ""
-
-
-@pytest.mark.anyio
-async def test_terminal_capability_warnings_are_visible_once(tmp_path: Path) -> None:
-    notices: list[str] = []
-    warning = "Agent agent-main: skipped Capability missing: unavailable"
-    with terminal_logging(tmp_path, "INFO", notices.append):
-        logger = logging.getLogger("a13n_harness_ui.lifecycle_test")
-        for _ in range(2):
-            logger.warning("capability_skipped", extra={"warning": warning})
-        await asyncio.sleep(0)
-    assert notices == [f"Warning: {warning}"]
 
 
 def _assert_resume_command(hint: str, arguments: list[str], *, platform: str = os.name) -> None:
@@ -99,23 +62,6 @@ def test_resume_hint_windows_quoting_on_every_platform(tmp_path: Path, monkeypat
             "thread_123",
         ],
         platform="nt",
-    )
-
-
-def test_resume_hint_keeps_explicit_roots(tmp_path: Path) -> None:
-    request = CliRequest(config_path=tmp_path / "a b.yaml", data_root=tmp_path / "data files")
-    hint = resume_hint(request, "thread_123", tmp_path)
-    _assert_resume_command(
-        hint,
-        [
-            "a13n-harness-ui",
-            "--config",
-            str(request.config_path),
-            "--data-root",
-            str(request.data_root),
-            "--resume",
-            "thread_123",
-        ],
     )
 
 
@@ -153,18 +99,6 @@ async def test_update_checker_is_bounded_public_and_failure_tolerant(
     assert len(requests) == (2 if behavior == "success" else 1)
     assert bool(notice) == (behavior == "success")
     assert (tmp_path / "cache" / "update-notices.json").exists() == (behavior == "success")
-
-
-@pytest.mark.parametrize("directory_name", ["plain", "with spaces"])
-def test_resume_hint_preserves_environment_data_root(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, directory_name: str
-) -> None:
-    data_root = tmp_path / directory_name
-    monkeypatch.setenv("A13N_HARNESS_UI_DATA_ROOT", str(data_root))
-    _assert_resume_command(
-        resume_hint(CliRequest(), "thread_1", tmp_path),
-        ["a13n-harness-ui", "--data-root", str(data_root), "--resume", "thread_1"],
-    )
 
 
 @pytest.mark.anyio

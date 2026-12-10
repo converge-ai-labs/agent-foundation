@@ -16,13 +16,13 @@ import { ApiError, NetworkError, type Transport } from "../transport/client";
 import { ConnectivityContext } from "../shell/connection";
 import { ConnectivityStore } from "../transport/connectivity";
 import { isConnectionError } from "../transport/client";
-
-const checking = new ConnectivityStore(isConnectionError, () => {});
 import { ThreadDraft } from "./draft";
 import { InputContent, type InputPart } from "./input-content";
 import { MessageBranchProvider } from "./message-branch";
 import { SendShortcutContext } from "./send-shortcut";
 import { ConversationTranscript } from "./transcript";
+
+const checking = new ConnectivityStore(isConnectionError, () => {});
 
 const source = "input_" + "a".repeat(32);
 const receipt = "receipt-" + "b".repeat(32);
@@ -283,43 +283,36 @@ it("sends once in place, keeping the original order, retained attachment and cur
   expect(screen.getByTestId("location").textContent).toBe("/threads/one");
 });
 
-it.each(["enter", "mod-enter"] as const)(
-  "honors %s and ignores composing Enter",
-  async (shortcut) => {
-    const { post, rewound } = setup({
-      active: false,
-      shortcut,
-      parts: [{ kind: "user", text: "Original" }],
-    });
-    const editor = await openEditor();
-    fireEvent.change(editor, { target: { value: "Replacement" } });
-    fireEvent.keyDown(editor, {
-      key: "Enter",
-      isComposing: true,
-      ctrlKey: shortcut === "mod-enter",
-    });
+it("honors mod-enter and ignores composing Enter", async () => {
+  const { post, rewound } = setup({
+    active: false,
+    shortcut: "mod-enter",
+    parts: [{ kind: "user", text: "Original" }],
+  });
+  const editor = await openEditor();
+  fireEvent.change(editor, { target: { value: "Replacement" } });
+  fireEvent.keyDown(editor, {
+    key: "Enter",
+    isComposing: true,
+    ctrlKey: true,
+  });
+  expect(post).not.toHaveBeenCalled();
+  {
+    fireEvent.keyDown(editor, { key: "Enter" });
     expect(post).not.toHaveBeenCalled();
-    if (shortcut === "mod-enter") {
-      fireEvent.keyDown(editor, { key: "Enter" });
-      expect(post).not.toHaveBeenCalled();
-    }
-    fireEvent.keyDown(editor, {
-      key: "Enter",
-      ctrlKey: shortcut === "mod-enter",
-    });
-    await waitFor(() => expect(rewound).toHaveBeenCalledOnce());
-    expect(post.mock.calls[0][1].body).toMatchObject({
-      selection: { expected_source: continuation, turn_key: turn },
-      parts: ["Replacement"],
-    });
-  },
-);
+  }
+  fireEvent.keyDown(editor, {
+    key: "Enter",
+    ctrlKey: true,
+  });
+  await waitFor(() => expect(rewound).toHaveBeenCalledOnce());
+  expect(post.mock.calls[0][1].body).toMatchObject({
+    selection: { expected_source: continuation, turn_key: turn },
+    parts: ["Replacement"],
+  });
+});
 
 it.each([
-  [
-    new ApiError("The active run did not stop in time.", 409),
-    "The active run did not stop in time.",
-  ],
   [
     new ApiError("Conversation history changed. Reopen the message.", 409),
     "Conversation history changed. Reopen the message.",

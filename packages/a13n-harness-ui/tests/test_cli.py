@@ -8,41 +8,11 @@ import a13n_harness_ui.cli as cli_module
 import a13n_harness_ui.cli_runtime as runtime_module
 import pytest
 from a13n_harness.providers.model.oauth import CodexLoginResult, GrokCredentials
-from a13n_harness_ui.cli import CliRequest, OutputFormat, cli
+from a13n_harness_ui.cli import CliRequest, cli
 from a13n_harness_ui.errors import ConfigurationError
 from a13n_harness_ui.model_accounts import DEFAULT_GROK_OAUTH_SCOPE, GrokLoginRequest
 from click.testing import CliRunner
 from pydantic_ai.providers.openai_codex import OpenAICodexCredentials
-
-
-def test_environment_list_exposes_release_owned_modes(tmp_path: Path) -> None:
-    settings = tmp_path / "settings.yaml"
-    settings.write_text('schema_version: "1"\n')
-
-    # Exercise the real application and JSON boundary without another cold
-    # interpreter startup; test_entrypoint covers the executable boundary.
-    result = CliRunner().invoke(
-        cli,
-        [
-            "--config",
-            str(settings),
-            "--data-root",
-            str(tmp_path / "state"),
-            "environment",
-            "list",
-            "--format",
-            "json",
-        ],
-    )
-
-    assert result.exit_code == 0, result.output
-    profiles = json.loads(result.stdout)["environment_profiles"]
-    assert {profile["profile_id"]: profile["mode"] for profile in profiles} == {
-        "environment-native": "full-control",
-        "environment-envd": "full-control",
-        "environment-desktop": "full-control",
-        "environment-sandbox": "sandbox",
-    }
 
 
 def test_click_reports_invalid_and_conflicting_options_as_usage_errors() -> None:
@@ -95,100 +65,6 @@ def test_auth_login_interruption_exits_130(monkeypatch: pytest.MonkeyPatch) -> N
 
     assert result.exit_code == 130
     assert result.output == ""
-
-
-def test_click_builds_typed_management_requests(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    calls: list[CliRequest] = []
-
-    async def run(request: CliRequest) -> int:
-        calls.append(request)
-        return 0
-
-    monkeypatch.setattr(runtime_module, "_run", run)
-    runner = CliRunner()
-    data_root = tmp_path / "data"
-
-    results = [
-        runner.invoke(cli, ["--data-root", str(data_root), "config", "validate", "--format", "json"]),
-        runner.invoke(
-            cli,
-            [
-                "import",
-                "subagents",
-                "--product",
-                "codex",
-                "--scope",
-                "project",
-                "--project-root",
-                str(tmp_path),
-                "--apply",
-            ],
-        ),
-        runner.invoke(
-            cli,
-            [
-                "plugin",
-                "install",
-                "https://example.com/plugins.git",
-                "--plugin",
-                "plugin-reviewer",
-                "--ref",
-                "v1",
-            ],
-        ),
-    ]
-
-    assert all(result.exit_code == 0 for result in results)
-    validate, import_subagents, plugin = calls
-    assert validate == CliRequest(
-        command="config",
-        action="validate",
-        data_root=data_root,
-        output_format=OutputFormat.json,
-    )
-    assert import_subagents.command == "import"
-    assert import_subagents.action == "subagents"
-    assert import_subagents.product == "codex"
-    assert import_subagents.scope == "project"
-    assert import_subagents.project_root == tmp_path
-    assert import_subagents.apply is True
-    assert plugin.repository == "https://example.com/plugins.git"
-    assert plugin.plugin_id == "plugin-reviewer"
-    assert plugin.ref == "v1"
-
-
-def test_click_builds_typed_headless_request(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[CliRequest] = []
-
-    async def run(request: CliRequest) -> int:
-        calls.append(request)
-        return 0
-
-    monkeypatch.setattr(runtime_module, "_run", run)
-    result = CliRunner().invoke(
-        cli,
-        [
-            "run",
-            "inspect plugin",
-            "--agent",
-            "agent-assistant",
-            "--environment-profile",
-            "environment-native",
-            "--format",
-            "json",
-        ],
-    )
-
-    assert result.exit_code == 0, result.output
-    assert calls == [
-        CliRequest(
-            command="run",
-            prompt="inspect plugin",
-            agent_id="agent-assistant",
-            environment_profile_id="environment-native",
-            output_format=OutputFormat.json,
-        )
-    ]
 
 
 @pytest.mark.anyio

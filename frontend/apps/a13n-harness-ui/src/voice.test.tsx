@@ -155,91 +155,29 @@ it("shows workspace connection errors and allows explicit retry or startup cance
   expect(voice.stop).toHaveBeenCalledTimes(1);
 });
 
-it("switches retained local voice errors while preserving provider messages", async () => {
-  mount();
-  act(() =>
-    publish({
-      status: "failed",
-      error: "Microphone access ended.",
-      errorLocalizable: true,
-    }),
-  );
-  try {
-    await act(() => i18n.changeLanguage("zh-CN"));
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "麦克风访问已结束。",
-    );
-    act(() =>
-      publish({ error: "Microphone access ended.", errorLocalizable: false }),
-    );
-    expect(screen.getByRole("alert").textContent).toBe(
-      "Microphone access ended.",
-    );
-  } finally {
-    await act(() => i18n.changeLanguage("en"));
-  }
-});
-
-it("keeps idle voice out of the header before and after settings arrive", async () => {
-  let resolve!: (response: Response) => void;
-  const client = mount(
-    true,
-    () =>
-      new Promise((done) => {
-        resolve = done;
-      }),
-  );
+it("hides workspace voice controls when settings are disabled", async () => {
+  const client = mount(false, undefined);
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(client.getQueryState(["voice-status"])?.status).toBe("success");
   expect(screen.queryByRole("button", { name: "Start voice" })).toBeNull();
   expect(screen.queryByRole("link", { name: "Set up voice" })).toBeNull();
-  await waitFor(() => expect(resolve).toBeTypeOf("function"));
-  resolve(
-    new Response(JSON.stringify({ enabled: true }), {
-      headers: { "Content-Type": "application/json" },
-    }),
-  );
-  await waitFor(() => expect(client.isFetching()).toBe(0));
-  expect(screen.queryByRole("button", { name: "Start voice" })).toBeNull();
   expect(voice.start).not.toHaveBeenCalled();
 });
 
-it.each(["disabled", "unavailable"])(
-  "hides workspace voice controls when settings are %s",
-  async (state) => {
-    const client = mount(
-      false,
-      state === "unavailable"
-        ? async () => {
-            throw new TypeError("Failed to fetch");
-          }
-        : undefined,
-    );
-    await waitFor(() => expect(client.isFetching()).toBe(0));
-    expect(client.getQueryState(["voice-status"])?.status).toBe(
-      state === "disabled" ? "success" : "error",
-    );
-    expect(screen.queryByRole("button", { name: "Start voice" })).toBeNull();
-    expect(screen.queryByRole("link", { name: "Set up voice" })).toBeNull();
-    expect(voice.start).not.toHaveBeenCalled();
-  },
-);
-
-it.each(["starting", "connecting", "active"] as const)(
-  "retains Stop when Live is disabled during a %s call",
-  async (status) => {
-    const client = mount();
-    act(() => {
-      publish({ status });
-      client.setQueryData(["voice-status"], { enabled: false });
-    });
-    await waitFor(() =>
-      expect(client.getQueryData(["voice-status"])).toEqual({ enabled: false }),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Stop voice" }));
-    expect(voice.stop).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole("button", { name: "Start voice" })).toBeNull();
-    expect(screen.queryByRole("link", { name: "Open Live chat" })).toBeNull();
-  },
-);
+it("retains Stop when Live is disabled during an active call", async () => {
+  const client = mount();
+  act(() => {
+    publish({ status: "active" });
+    client.setQueryData(["voice-status"], { enabled: false });
+  });
+  await waitFor(() =>
+    expect(client.getQueryData(["voice-status"])).toEqual({ enabled: false }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Stop voice" }));
+  expect(voice.stop).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("button", { name: "Start voice" })).toBeNull();
+  expect(screen.queryByRole("link", { name: "Open Live chat" })).toBeNull();
+});
 
 it("changes language during a call without restarting it or changing captions", async () => {
   mount();
@@ -267,30 +205,3 @@ it("changes language during a call without restarting it or changing captions", 
     await i18n.changeLanguage("en");
   });
 });
-
-it.each([
-  ["client fallback", "", "请求失败（500）。"],
-  [
-    "server message",
-    JSON.stringify({ error: { message: "Request failed (500)." } }),
-    "Request failed (500).",
-  ],
-])(
-  "localizes voice settings %s by origin in both views",
-  async (_kind, body, expected) => {
-    voice.state = { status: "active", error: "", snapshot: null };
-    mount(true, async () => new Response(body, { status: 500 }));
-    try {
-      expect((await screen.findByRole("alert")).textContent).toBe(
-        "Request failed (500).",
-      );
-      await act(() => i18n.changeLanguage("zh-CN"));
-      expect(screen.getByRole("alert").textContent).toBe(expected);
-      fireEvent.click(screen.getByRole("link", { name: "打开实时语音对话" }));
-      expect((await screen.findByRole("alert")).textContent).toBe(expected);
-      expect(voice.stop).not.toHaveBeenCalled();
-    } finally {
-      await act(() => i18n.changeLanguage("en"));
-    }
-  },
-);

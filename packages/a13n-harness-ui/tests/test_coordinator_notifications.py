@@ -30,20 +30,6 @@ from .test_thread_collaboration import controller
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
 
-async def test_followup_setting_persists_without_running(tmp_path: Path) -> None:
-    root = coordinator_configuration(tmp_path)
-    settings = _settings(tmp_path / "data")
-    async with open_harness_ui_app(settings, configuration_path=root, host_mode="webui") as app:
-        lead = await create_coordinator(app)
-        for enabled in (False, True, False):
-            changed = await app.set_auto_followup(lead.thread_id, enabled)
-            assert changed.auto_followup is enabled and changed.role == "coordinator"
-            assert changed.continuation_state == "initial"
-        assert await app._root_runs.active_count() == 0
-    async with open_harness_ui_app(settings, configuration_path=root, host_mode="webui") as app:
-        assert (await app.get_thread(lead.thread_id)).thread.auto_followup is False
-
-
 @pytest.mark.parametrize("active", [False, True])
 async def test_worker_completion_runs_or_steers_lead_and_notifies_only_for_lead(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, active: bool

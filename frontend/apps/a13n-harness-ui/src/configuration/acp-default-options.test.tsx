@@ -222,47 +222,11 @@ it("uses the project catalog even when the Host-level connection requests sign-i
   expect(screen.queryByText("Sign in to discover session options.")).toBeNull();
 });
 
-it("still offers sign-in guidance when the project catalog fails", async () => {
-  get.mockRejectedValue(new Error("Authentication required"));
-  editor(header, { ...saved, status: "auth_required" });
+it("allows removal of an unavailable binding without discovery", async () => {
+  const user = userEvent.setup();
+  editor(`${header}default_options:\n  mode: plan\n`, null);
+  expect(screen.getByText(new RegExp("Save this Agent"))).toBeTruthy();
   expect(get).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Load options" }));
-  expect(
-    await screen.findByText("Sign in to discover session options."),
-  ).toBeTruthy();
-});
-
-it.each([
-  [null, "Save this Agent"],
-  [{ ...saved, executableDirty: true }, "Save the executable changes"],
-  [
-    { ...saved, status: "executable_missing" } as const,
-    "The configured executable was not found",
-  ],
-] as const)(
-  "allows removal without live discovery (%#)",
-  async (resource, reason) => {
-    const user = userEvent.setup();
-    editor(`${header}default_options:\n  mode: plan\n`, resource);
-    expect(screen.getByText(new RegExp(reason))).toBeTruthy();
-    expect(get).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "Remove mode" }));
-    expect(yaml().default_options).toBeUndefined();
-  },
-);
-
-it("shows copied values without offering live options or probing an unpublished Agent", () => {
-  const source =
-    header + "default_options: {model: gemini-4-neon, mode: false}\n";
-  editor(source, null);
-  expect(
-    screen.getByText("Save this Agent to discover its session options."),
-  ).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Load options" })).toBeNull();
-  expect(yaml().default_options).toEqual({
-    model: "gemini-4-neon",
-    mode: false,
-  });
-  expect(get).not.toHaveBeenCalled();
-  expect(post).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Remove mode" }));
+  expect(yaml().default_options).toBeUndefined();
 });

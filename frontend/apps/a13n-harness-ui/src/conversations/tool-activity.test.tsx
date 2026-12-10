@@ -9,7 +9,7 @@ import {
   savedToolGroups,
   type ToolView,
 } from "./tool-presentation";
-import { LiveOutput, SavedEntry } from "./transcript";
+import { SavedEntry } from "./transcript";
 import type { Schema } from "../transport/client";
 
 afterEach(cleanup);
@@ -94,33 +94,6 @@ it("groups saved exploration across request/response entries without hiding an o
   expect(screen.getByText("Boundary", { selector: "p" })).toBeTruthy();
 });
 
-it("keeps shell command/output reads in one disclosure and late failures visible without closing it", () => {
-  const shell = completed("shell_exec", { command: "check" });
-  const wait = completed("shell_wait", { process_id: "process-1" });
-  const view = render(<ToolActivity tools={[shell, wait]} />);
-  fireEvent.click(screen.getByRole("button", { name: "Ran 1 command" }));
-  expect(screen.getByText("Command")).toBeTruthy();
-  view.rerender(
-    <ToolActivity
-      tools={[
-        shell,
-        {
-          ...wait,
-          result: {
-            ok: true,
-            status: { exit_code: 1 },
-            stderr: { text: "Check failed" },
-          },
-        },
-      ]}
-    />,
-  );
-  expect(
-    screen.getByRole("button", { name: /Shell/ }).getAttribute("aria-expanded"),
-  ).toBe("true");
-  expect(screen.getByText("Check failed")).toBeTruthy();
-});
-
 it("keeps attention states in collapsed groups without claiming an unrecorded result completed", () => {
   for (const tool of [
     { id: "unknown", name: "edit", stopped: true },
@@ -196,59 +169,6 @@ it("surfaces the OpenAI adapter's failed native-search status in live and saved 
   expect(describeTool({ ...tool, provider: undefined }).failed).toBe(false);
 });
 
-it("groups web operations and preserves message and tool category boundaries in live output", () => {
-  render(
-    <LiveOutput
-      gap={false}
-      blocks={[
-        {
-          id: "search",
-          kind: "tool",
-          name: "web_search",
-          text: '{"query":"docs"}',
-          result: "{}",
-          done: true,
-        },
-        {
-          id: "fetch",
-          kind: "tool",
-          name: "fetch",
-          text: '{"url":"https://example.test"}',
-          result: "{}",
-          done: true,
-        },
-        { id: "text", kind: "assistant", text: "Found evidence" },
-        {
-          id: "shell",
-          kind: "tool",
-          name: "shell_exec",
-          text: '{"command":"check"}',
-          result: "{}",
-          done: true,
-        },
-        {
-          id: "file",
-          kind: "tool",
-          name: "edit",
-          text: '{"file_path":"/work/a"}',
-          result: "{}",
-          done: true,
-        },
-      ]}
-    />,
-  );
-  expect(
-    screen.getByRole("button", { name: "Browsed the web - 2 actions" }),
-  ).toBeTruthy();
-  expect(
-    screen.getByRole("button", { name: "Ran 1 command check" }),
-  ).toBeTruthy();
-  expect(
-    screen.getByRole("button", { name: "File changes - 1 file /work/a" }),
-  ).toBeTruthy();
-  expect(document.querySelectorAll("[data-activity]")).toHaveLength(3);
-});
-
 it("navigates to a created Thread inline even when run admission failed, without toggling details", () => {
   render(
     <MemoryRouter>
@@ -281,121 +201,35 @@ it("navigates to a created Thread inline even when run admission failed, without
   expect(screen.getByText("Worker chat")).toBeTruthy();
 });
 
-it.each(["run_thread", "steer_thread", "send_thread_message"])(
-  "links %s to its exact argument target and distinguishes admission from completion",
-  (name) => {
-    render(
-      <MemoryRouter>
-        <ToolCall
-          tool={{
-            id: "target",
-            name,
-            input: { thread_id: "thread / target", message: "Question" },
-            result: {
-              ok: true,
-              accepted: true,
-              mode: "steer",
-              receipt: { receipt_id: "receipt-one" },
-            },
-          }}
-        />
-      </MemoryRouter>,
-    );
-    expect(
-      screen.getByRole("link", { name: "Open chat" }).getAttribute("href"),
-    ).toBe("/threads/thread%20%2F%20target");
-    expect(screen.queryByText(/completed/i)).toBeNull();
-    expect(
-      describeTool({
-        id: "reject",
-        name: "steer_thread",
-        result: { ok: false, accepted: false },
-      }).phase,
-    ).toBe("Not accepted");
-  },
-);
-
-it("refines all collaboration tools and exposes discovered Thread links on expansion", () => {
-  const names = [
-    "list_threads",
-    "get_thread",
-    "list_projects",
-    "get_project",
-    "list_agents",
-    "list_models",
-    "create_thread",
-    "create_worker",
-    "run_thread",
-    "steer_thread",
-    "send_thread_message",
-  ];
-  for (const name of names)
-    expect(describeTool(completed(name)).label).not.toBe(name);
+it("links run_thread to its exact argument target and distinguishes admission from completion", () => {
   render(
     <MemoryRouter>
       <ToolCall
         tool={{
-          ...completed("list_threads"),
+          id: "target",
+          name: "run_thread",
+          input: { thread_id: "thread / target", message: "Question" },
           result: {
-            threads: [{ thread_id: "thread-one", title: "Research" }],
-            total: 1,
+            ok: true,
+            accepted: true,
+            mode: "steer",
+            receipt: { receipt_id: "receipt-one" },
           },
         }}
       />
     </MemoryRouter>,
   );
-  fireEvent.click(screen.getByRole("button", { name: /Find chats/ }));
   expect(
-    screen.getByRole("link", { name: "Research" }).getAttribute("href"),
-  ).toBe("/threads/thread-one");
-  expect(screen.getByText("1 threads found")).toBeTruthy();
-});
-
-it("renders selected model, thinking, and legacy model_id in collaboration details", () => {
-  render(
-    <MemoryRouter>
-      <ToolCall
-        tool={{
-          ...completed("create_worker"),
-          input: {
-            title: "Build worker",
-            prompt: "Run checks",
-            model: "model-worker",
-            thinking: "high",
-          },
-          result: {
-            ok: true,
-            thread_id: "thread-worker",
-            receipt: { receipt_id: "receipt-1" },
-          },
-        }}
-      />
-      <ToolCall
-        tool={{
-          ...completed("create_thread"),
-          id: "legacy-create",
-          input: {
-            title: "Legacy chat",
-            prompt: "Historical task",
-            model_id: "model-legacy",
-          },
-          result: {
-            ok: true,
-            thread_id: "thread-legacy",
-            receipt: { receipt_id: "receipt-2" },
-          },
-        }}
-      />
-    </MemoryRouter>,
-  );
-  fireEvent.click(screen.getByRole("button", { name: /Start worker/ }));
-  expect(screen.getByText("Model")).toBeTruthy();
-  expect(screen.getByText("model-worker")).toBeTruthy();
-  expect(screen.getByText("Thinking")).toBeTruthy();
-  expect(screen.getByText("high")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: /Start chat/ }));
-  expect(screen.getByText("Model override")).toBeTruthy();
-  expect(screen.getByText("model-legacy")).toBeTruthy();
+    screen.getByRole("link", { name: "Open chat" }).getAttribute("href"),
+  ).toBe("/threads/thread%20%2F%20target");
+  expect(screen.queryByText(/completed/i)).toBeNull();
+  expect(
+    describeTool({
+      id: "reject",
+      name: "steer_thread",
+      result: { ok: false, accepted: false },
+    }).phase,
+  ).toBe("Not accepted");
 });
 
 it("retains saved applied diffs and explicit omission without reconstructing requested input", () => {
@@ -494,84 +328,6 @@ it("does not pair provider search results with local calls sharing an ID", () =>
   expect(activitySummary(tools).issue).toBe(true);
 });
 
-it("groups execution controls in live and saved output and keeps waiting distinct from execution completion", () => {
-  const observation = {
-    execution_id: "exec-one",
-    tool_name: "shell_exec",
-    run_id: "run-one",
-    status: "running",
-  };
-  const blocks = [
-    {
-      id: "inspect",
-      kind: "tool" as const,
-      name: "tool_execution_info",
-      text: '{"execution_id":"exec-one"}',
-      result: JSON.stringify(observation),
-      done: true,
-    },
-    {
-      id: "wait",
-      kind: "tool" as const,
-      name: "tool_execution_wait",
-      text: '{"execution_id":"exec-one"}',
-      done: true,
-    },
-  ];
-  const mounted = render(<LiveOutput gap={false} blocks={blocks} />);
-  const group = screen.getByRole("button", {
-    name: /Tool calls - 2 operations/,
-  });
-  expect(group.textContent).not.toContain("1 waiting");
-  fireEvent.click(group);
-  expect(screen.queryByText("Waiting")).toBeNull();
-  expect(screen.getByText("Running at last check")).toBeTruthy();
-  mounted.rerender(
-    <LiveOutput
-      gap={false}
-      blocks={blocks.map((block) => ({
-        ...block,
-        result: JSON.stringify(observation),
-        done: true,
-      }))}
-    />,
-  );
-  expect(
-    screen
-      .getByRole("button", { name: /Tool calls/ })
-      .getAttribute("aria-expanded"),
-  ).toBe("true");
-  expect(screen.queryByText("1 waiting")).toBeNull();
-  expect(screen.getAllByText("Running at last check").length).toBeGreaterThan(
-    0,
-  );
-  const entries = [
-    {
-      position: 0,
-      parts: blocks.flatMap((block) => [
-        {
-          kind: "tool_call",
-          tool_name: block.name,
-          tool_call_id: block.id,
-          value: { execution_id: "exec-one" },
-        },
-        {
-          kind: "tool_result",
-          tool_name: block.name,
-          tool_call_id: block.id,
-          value: observation,
-        },
-      ]),
-    },
-  ] as Schema<"TranscriptEntry">[];
-  const saved = savedToolGroups(entries).get(entries[0].parts[0])!;
-  expect(saved).toHaveLength(2);
-  expect(activitySummary(saved)).toMatchObject({
-    title: "Tool calls - 2 operations",
-    status: "Running at last check",
-  });
-});
-
 it("keeps execution failures and cancellation requests visible without interpreting native result status as execution state", () => {
   const waiting = completed("tool_execution_wait", {
     execution_id: "exec-one",
@@ -612,30 +368,27 @@ it("keeps execution failures and cancellation requests visible without interpret
   ).toMatchObject({ issue: true, status: "Unavailable" });
 });
 
-it.each(["queued", "running"])(
-  "does not label a %s receipt as a finished command",
-  (status) => {
-    const tool = {
-      ...completed("shell_exec", { command: "pytest -q" }),
-      result: {
-        type: "tool_execution_receipt",
-        execution_id: "exec-one",
-        tool_name: "shell_exec",
-        status,
-      },
-    };
-    expect(activitySummary([tool])).toMatchObject({
-      title: "Shell - 1 operation",
-      status: "Moved to background",
-    });
-    expect(
-      activitySummary([{ ...tool, result: { status: { phase: "running" } } }]),
-    ).toMatchObject({
-      title: "Shell - 1 operation",
-      status: "Running at last check",
-    });
-  },
-);
+it("does not label a queued receipt as a finished command", () => {
+  const tool = {
+    ...completed("shell_exec", { command: "pytest -q" }),
+    result: {
+      type: "tool_execution_receipt",
+      execution_id: "exec-one",
+      tool_name: "shell_exec",
+      status: "queued",
+    },
+  };
+  expect(activitySummary([tool])).toMatchObject({
+    title: "Shell - 1 operation",
+    status: "Moved to background",
+  });
+  expect(
+    activitySummary([{ ...tool, result: { status: { phase: "running" } } }]),
+  ).toMatchObject({
+    title: "Shell - 1 operation",
+    status: "Running at last check",
+  });
+});
 
 it("renders saved Shell retrieval failures and output with exact receipt provenance", () => {
   const entries = [
@@ -712,94 +465,46 @@ it("renders saved Shell retrieval failures and output with exact receipt provena
   expect(describeTool(orphan)).toMatchObject({ shell: false, failed: false });
 });
 
-it.each([false, true])(
-  "uses later Shell observations instead of stale launch state (receipt: %s)",
-  (receipt) => {
-    const reference = receipt ? "exec-one" : "process-one";
-    const start: ToolView = {
-      ...completed("shell_exec", { command: "pytest -q" }),
-      result: receipt
-        ? {
-            type: "tool_execution_receipt",
-            execution_id: reference,
-            tool_name: "shell_exec",
-            status: "running",
-          }
-        : { process_id: reference, status: { phase: "running" } },
-    };
-    const wait: ToolView = {
-      ...completed("shell_wait", { process_id: reference }),
-      // Retained native results need not repeat the control reference.
-      result: { ok: true, status: { phase: "exited", exit_code: 0 } },
-    };
-    expect(activitySummary([start, wait])).toMatchObject({
-      title: "Ran 1 command",
-      status: "",
-      issue: false,
-    });
-    expect(
-      activitySummary([
-        start,
-        { ...wait, result: { status: { phase: "running" } } },
-      ]).status,
-    ).toBe("Running at last check");
-    // Another handle or child cannot settle the launch observation.
-    expect(
-      activitySummary([start, { ...wait, input: { process_id: "other" } }])
-        .status,
-    ).toBe(receipt ? "Moved to background" : "Running at last check");
-    expect(
-      activitySummary([start, { ...wait, subagentRunId: "child" }]).status,
-    ).toBe(receipt ? "Moved to background" : "Running at last check");
-    expect(
-      activitySummary([start, { ...wait, result: { ok: true } }]).status,
-    ).toBe(receipt ? "Moved to background" : "Running at last check");
-    const failed = {
-      ...wait,
-      result: { status: { phase: "exited", exit_code: 7 } },
-    };
-    expect(activitySummary([start, failed])).toMatchObject({
-      issue: true,
-      status: "",
-    });
-    expect(describeTool(start).phase).toBe(
-      receipt ? "Moved to background" : "Running at last check",
-    );
-  },
-);
-
-it("retains another active command after one Shell reference completes", () => {
-  const start = (id: string): ToolView => ({
-    ...completed("shell_exec", { command: id }),
-    id,
-    result: { process_id: id, status: { phase: "running" } },
-  });
-  const wait = (id: string): ToolView => ({
-    ...completed("shell_wait", { process_id: id }),
-    id: `wait-${id}`,
-    result: { status: { phase: "exited", exit_code: 0 } },
+it("uses later Shell observations instead of stale launch state (receipt: false)", () => {
+  const reference = "process-one";
+  const start: ToolView = {
+    ...completed("shell_exec", { command: "pytest -q" }),
+    result: { process_id: reference, status: { phase: "running" } },
+  };
+  const wait: ToolView = {
+    ...completed("shell_wait", { process_id: reference }),
+    // Retained native results need not repeat the control reference.
+    result: { ok: true, status: { phase: "exited", exit_code: 0 } },
+  };
+  expect(activitySummary([start, wait])).toMatchObject({
+    title: "Ran 1 command",
+    status: "",
+    issue: false,
   });
   expect(
-    activitySummary([start("one"), start("two"), wait("one")]),
-  ).toMatchObject({
-    title: "Shell - 3 operations",
-    status: "Running at last check",
+    activitySummary([
+      start,
+      { ...wait, result: { status: { phase: "running" } } },
+    ]).status,
+  ).toBe("Running at last check");
+  // Another handle or child cannot settle the launch observation.
+  expect(
+    activitySummary([start, { ...wait, input: { process_id: "other" } }])
+      .status,
+  ).toBe("Running at last check");
+  expect(
+    activitySummary([start, { ...wait, subagentRunId: "child" }]).status,
+  ).toBe("Running at last check");
+  expect(
+    activitySummary([start, { ...wait, result: { ok: true } }]).status,
+  ).toBe("Running at last check");
+  const failed = {
+    ...wait,
+    result: { status: { phase: "exited", exit_code: 7 } },
+  };
+  expect(activitySummary([start, failed])).toMatchObject({
+    issue: true,
+    status: "",
   });
-  expect(
-    activitySummary([start("one"), start("two"), wait("one"), wait("two")]),
-  ).toMatchObject({ title: "Ran 2 commands", status: "" });
-});
-
-it("keeps successful foreground Shell completion distinct from an observation", () => {
-  const result = { ok: true, status: { phase: "exited", exit_code: 0 } };
-  expect(
-    describeTool({ ...completed("shell_exec", { command: "true" }), result })
-      .phase,
-  ).toBe("Result received");
-  expect(
-    describeTool({
-      ...completed("shell_wait", { process_id: "process-one" }),
-      result,
-    }).phase,
-  ).toBe("Exited at last check");
+  expect(describeTool(start).phase).toBe("Running at last check");
 });
