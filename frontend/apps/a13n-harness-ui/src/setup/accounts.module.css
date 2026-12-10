@@ -43,6 +43,83 @@
   padding-inline-start: 12px;
   border-inline-start: 2px solid var(--a13n-warning);
 }
+.googleSettings,
+.googleFormGroup {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.googleSummary,
+.googleSectionTitle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-width: 0;
+}
+.googleSummary {
+  font-size: var(--a13n-text-body);
+  color: var(--a13n-secondary);
+}
+.googleSummary strong,
+.googleSectionTitle h3 {
+  font-weight: 500;
+  color: var(--a13n-text);
+}
+.googleSectionTitle h3 {
+  margin: 0;
+  font-size: calc(var(--a13n-text-body) * 16 / 14);
+}
+.googleSummaryMeta {
+  display: block;
+  font-size: calc(var(--a13n-text-body) * 12 / 14);
+}
+.googleNote {
+  margin: 0;
+  color: var(--a13n-secondary);
+  font-size: calc(var(--a13n-text-body) * 13 / 14);
+  line-height: 1.5;
+}
+.googleNote a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.googleForm {
+  display: grid;
+}
+.googleForm .googleFormGroup + .googleFormGroup {
+  border-top: 1px solid var(--a13n-border-soft);
+  padding-block-start: 16px;
+}
+.googleHeaderRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+}
+.googleHeaderRow :where(label, input) {
+  min-width: 0;
+}
+.googleHeaderRow[data-leading] .googleRemoveHeader {
+  margin-block-start: 24px;
+}
+.googleRemoveHeader {
+  color: var(--a13n-secondary);
+}
+.googleAddHeader {
+  justify-self: start;
+}
+.googleReset {
+  margin-inline-end: auto;
+}
+@media (max-width: 360px) {
+  .googleHeaderRow {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .googleHeaderRow > :first-child {
+    grid-column: 1 / -1;
+  }
+}
 .advanced {
   composes: details from "../shell/workbench.module.css";
   font-size: var(--a13n-text-body);

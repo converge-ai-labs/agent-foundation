@@ -99,7 +99,12 @@ class SubscriptionUsage:
         return fresh
 
     async def inspect(self, account: SubscriptionAccount) -> tuple[AccountProjection, UsageSnapshot]:
-        projection = await self.accounts.store(account).inspect()
+        store = self.accounts.store(account)
+        if isinstance(store, PluginAccountStore):
+            registration = self.model_providers.get(account.provider) if self.model_providers is not None else None
+            projection = await store.inspect(registration.plugin if registration is not None else None)
+        else:
+            projection = await store.inspect()
         snapshot = await self.read(account, projection=projection)
         provider = account.provider
         adoption = (

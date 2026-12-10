@@ -24,6 +24,7 @@ import {
   ordinaryConfigurationSchema,
 } from "./provider-connection";
 import { ProviderAuthorization } from "./provider-authorization";
+import { ProviderHeaders } from "./provider-headers";
 import { useProviderDraft } from "./provider-draft";
 
 /** Identity, connection and optional advanced settings share one staged draft. */
@@ -41,7 +42,10 @@ export function ProviderForm({
   const { t } = useTranslation();
   const draft = useProviderDraft({ resource, definitions, close });
   const { original, type, definition, save } = draft;
-  const credentialLabel = t(draft.credentialField.label);
+  const google = definition?.oauth_scheme === "google-ai-plan";
+  const credentialLabel = google
+    ? t("Client ID and secret")
+    : t(draft.credentialField.label);
   const keyLink = providerKeyLink(definition);
   const configuration = definition && (
     <SchemaFields
@@ -61,7 +65,7 @@ export function ProviderForm({
     >
       {draft.section.mode !== "forbidden" && (
         <SchemaFields
-          secret
+          secret={!google}
           autoFocus
           labelAction={keyLink && <ProviderKeyLink {...keyLink} />}
           schema={draft.section.schema}
@@ -80,6 +84,16 @@ export function ProviderForm({
       }}
     >
       <ProviderName value={draft.name} onChange={draft.setName} />
+      {google && credential && (
+        <FormSection
+          title={t("Google OAuth client")}
+          description={t(
+            "Use a Google-approved OAuth client. Clearing it restores the deployment default.",
+          )}
+        >
+          {credential}
+        </FormSection>
+      )}
       {!definition?.oauth_scheme && credential && (
         <ProviderGroup title="Credentials">{credential}</ProviderGroup>
       )}
@@ -87,24 +101,40 @@ export function ProviderForm({
         <ProviderAuthorization
           provider={original.value}
           configurationDirty={
-            JSON.stringify(draft.configuration) !==
-              JSON.stringify(original.value.config) ||
+            (!google &&
+              JSON.stringify(draft.configuration) !==
+                JSON.stringify(original.value.config)) ||
             Object.keys(draft.section.credential).length > 0 ||
             draft.section.removing
           }
         />
       )}
-      {definition?.oauth_scheme && (
-        <FormSection title={t("Configuration")}>
-          <DisclosureSection
-            title={t("Advanced settings")}
-            open={draft.advancedOpen}
-            onOpenChange={draft.setAdvancedOpen}
-          >
-            {configuration}
-            {credential}
-          </DisclosureSection>
-        </FormSection>
+      {google ? (
+        <DisclosureSection
+          title={t("Request headers")}
+          open={draft.advancedOpen}
+          onOpenChange={draft.setAdvancedOpen}
+        >
+          {configuration}
+          <ProviderHeaders
+            rows={draft.headers}
+            onChange={draft.setHeaders}
+            namePlaceholder="X-Custom-Header"
+          />
+        </DisclosureSection>
+      ) : (
+        definition?.oauth_scheme && (
+          <FormSection title={t("Configuration")}>
+            <DisclosureSection
+              title={t("Advanced settings")}
+              open={draft.advancedOpen}
+              onOpenChange={draft.setAdvancedOpen}
+            >
+              {configuration}
+              {credential}
+            </DisclosureSection>
+          </FormSection>
+        )
       )}
       {definition && !definition.oauth_scheme && (
         <FormSection title={t("Configuration")}>

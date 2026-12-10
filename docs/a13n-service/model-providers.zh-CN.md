@@ -96,3 +96,13 @@ export A13N_PROVIDERS__CHATGPT_CLIENT_ID="issued-public-client"
 从机密 client 或 HTTPS 托管回调升级时，清除旧凭据，配置公共 client 回环流程，再重新授权。不支持 client secret 或旧托管回调路由。已有公共 client token 仍可读取；升级后重新开始待完成登录。修改 client ID 后不会复用另一 client 的账号提示。
 
 官方 provider 负责到期刷新和 401 刷新。Service 保存完整的替换凭据，并拒绝断开或替换授权后的过期保存。多个 Worker 仍可能竞争使用同一个 refresh token：并发使用订阅时关注刷新失败，必要时重新授权。本地断开后，活动 provider 可能仍持有缓存 token。推理、刷新和发现使用 Service 的模型传输限制；授权码交换使用官方固定端点客户端。[模型认证](../a13n-harness/model-authentication.md)介绍共享集成机制。
+
+## Google AI Plan 订阅 provider
+
+Google 的 [Ultra 试点](https://aistudio.google.com/docs/google-ai-plan-in-other-apps)面向[七款列名应用](https://blog.google/innovation-and-ai/technology/developers-tools/google-ai-ultra-eligible-coding-agents/)，截至 2027 年 1 月 9 日。Agent Foundation 未列入名单。部署及其工作区使用方式尚未获得 Google 批准时，请使用 Gemini API 密钥。Google 的常见问题明确排除未列名应用、非官方插件和代理。详见[试点资格、额度和参考实现](../a13n-harness/model-authentication.md#google-ai-plan-subscription)。
+
+自有应用获批后，创建 `google_ai_plan` 模型 provider。在 **Google OAuth 客户端**中输入自有应用的注册信息，也可将两项同时留空以使用部署默认值。Service 加密保存 provider 凭据，并优先于 `providers.google_ai_plan_client_id` 和 `providers.google_ai_plan_client_secret`（或 `A13N_GOOGLE_AI_PLAN_CLIENT_ID` 和 `A13N_GOOGLE_AI_PLAN_CLIENT_SECRET`）。保存后用符合资格的个人 Ultra 账号登录，粘贴完整的回环 URL。替换或清除客户端会断开当前授权。Google 要求每七天重新连接；刷新返回 `invalid_grant` 或 `invalid_dpop_proof` 时也需重新登录。
+
+在**请求头**中填写 **User-Agent**（`config.user_agent`）或额外请求头（`extra_headers`）。未设置时，User-Agent 依次使用 `A13N_GOOGLE_AI_PLAN_USER_AGENT` 和 `agent-foundation/<version>`。Service 按 provider 加密保存额外请求头的值。这些设置仅用于 `google.interactions` 推理，模型默认值和单次请求无法覆盖。
+
+获准应用和模型共用一个独立于 Antigravity 的月额度池。适用 [Google 非付费服务条款](https://aistudio.google.com/docs/terms#unpaid-services)：Google 可能记录提示词、代码上下文、工具调用和响应，并用于改进产品和模型。请勿通过这一路径发送机密或受法规约束的代码。Google Search grounding 需要另行配置 API 密钥。Service 不会自动改用付费推理。

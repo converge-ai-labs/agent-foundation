@@ -323,6 +323,16 @@ from a13n_harness_ui.model_catalog import ModelCatalog, ModelCatalogSnapshot
 from a13n_harness_ui.model_presets import API_PROVIDERS
 from a13n_harness_ui.model_providers import AccountContext, ModelProviderPlugin
 from a13n_harness_ui.model_providers.credentials import PluginAccountStore, PluginCredentialSource
+from a13n_harness_ui.model_providers.google_ai_plan import (
+    SCHEME as GOOGLE_AI_PLAN,
+)
+from a13n_harness_ui.model_providers.google_ai_plan import (
+    GoogleAIPlanClient,
+    GoogleAIPlanClientStatus,
+    GoogleAIPlanInferenceStatus,
+    GoogleAIPlanInferenceUpdate,
+    GoogleAIPlanPlugin,
+)
 from a13n_harness_ui.model_providers.transport import provider_http_client
 from a13n_harness_ui.model_runtime import (
     ChatGPTSubscriptionSource,
@@ -694,7 +704,7 @@ class HarnessUiApp:
         self._copilot_account = copilot_account
         self._copilot_login = copilot_login
         self.subscription_accounts = SubscriptionAccounts(store.layout.root)
-        self.subscription_usage = SubscriptionUsage(self.subscription_accounts)
+        self.subscription_usage = SubscriptionUsage(self.subscription_accounts, model_providers=catalog.model_providers)
         self._codex_account = codex_account
         from a13n_harness_ui.model_accounts.chatgpt import ChatGPTAccountStore
 
@@ -4666,10 +4676,35 @@ class HarnessUiApp:
         except ValueError:
             raise AppStateError("The Model Provider is unavailable.", code="model_provider_unavailable") from None
 
+    def _google_ai_plan(self) -> GoogleAIPlanPlugin:
+        registration = self._catalog.model_providers.get(GOOGLE_AI_PLAN)
+        if registration is None or not isinstance(registration.plugin, GoogleAIPlanPlugin):
+            raise AppStateError("The Google AI Plan provider is unavailable.", code="model_provider_unavailable")
+        return registration.plugin
+
+    async def google_ai_plan_client_status(self) -> GoogleAIPlanClientStatus:
+        async with self._operation():
+            return await self._google_ai_plan().client_status()
+
+    async def update_google_ai_plan_client(self, registration: GoogleAIPlanClient | None) -> GoogleAIPlanClientStatus:
+        async with self._operation():
+            return await self._google_ai_plan().update_client(registration)
+
+    async def google_ai_plan_inference_status(self) -> GoogleAIPlanInferenceStatus:
+        async with self._operation():
+            return await self._google_ai_plan().inference_status()
+
+    async def update_google_ai_plan_inference(
+        self, changes: GoogleAIPlanInferenceUpdate | None
+    ) -> GoogleAIPlanInferenceStatus:
+        async with self._operation():
+            return await self._google_ai_plan().update_inference(changes)
+
     async def _inspect_plugin_account(self, provider: str) -> AccountProjection:
+        registration = self._catalog.model_providers.get(provider)
         return await PluginAccountStore(
-            self._store.layout.root / "oauth", provider=provider, account_id=f"acct-{provider}-default"
-        ).inspect()
+            self.subscription_accounts.root, provider=provider, account_id=f"acct-{provider}-default"
+        ).inspect(registration.plugin if registration is not None else None)
 
     async def inspect_model_account(self, provider: Provider | str) -> AccountProjection:
         async with self._operation():
@@ -5314,6 +5349,9 @@ async def open_harness_ui_app(
                 host_plugin_factories=selected_integrations.harness_plugin_factories,
                 host_run_extension_factories=(selected_integrations.environment_run_extension_factories),
             )
+            google_ai_plan = catalog.model_providers.get(GOOGLE_AI_PLAN)
+            if google_ai_plan is not None and isinstance(google_ai_plan.plugin, GoogleAIPlanPlugin):
+                google_ai_plan.plugin.bind_store(subscription_accounts.root)
             resolver = AgentCompositionResolver(catalog, host_mode=host_mode)
             configurations = CompositionAcceptanceService(store, resolver)
             mcp_oauth = McpOAuth(

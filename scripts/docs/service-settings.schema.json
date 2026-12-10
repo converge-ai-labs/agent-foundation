@@ -2301,6 +2301,19 @@
           "title": "Forward Mcp Context Headers",
           "type": "boolean"
         },
+        "direct_tool_grants": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object"
+          },
+          "title": "Direct Tool Grants",
+          "type": "object"
+        },
         "http_origins": {
           "default": [],
           "items": {
@@ -2393,6 +2406,39 @@
           "default": "http://127.0.0.1:1456/auth/callback",
           "maxLength": 2048,
           "title": "Chatgpt Redirect Uri",
+          "type": "string"
+        },
+        "google_ai_plan_client_id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Google Ai Plan Client Id"
+        },
+        "google_ai_plan_client_secret": {
+          "anyOf": [
+            {
+              "format": "password",
+              "type": "string",
+              "writeOnly": true
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Google Ai Plan Client Secret"
+        },
+        "google_ai_plan_redirect_uri": {
+          "default": "http://127.0.0.1:1457/oauth2callback",
+          "title": "Google Ai Plan Redirect Uri",
           "type": "string"
         }
       },

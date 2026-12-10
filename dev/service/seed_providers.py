@@ -86,6 +86,8 @@ def _credential(described: Json) -> Json | None:
     if described["credential_schema"] is None or described["authentication"]["mode"] == "forbidden":
         return None
     match described["type"]:
+        case "google_ai_plan":
+            return {"client_id": "fictional-google-ai-plan-client", "client_secret": FICTIONAL_KEY}
         case "google_vertex":
             return {
                 "type": "service_account",

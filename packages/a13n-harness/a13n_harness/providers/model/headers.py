@@ -7,7 +7,7 @@ from typing import Annotated
 
 from pydantic import AfterValidator, BeforeValidator, Field, StringConstraints
 
-HeaderValue = Annotated[str, StringConstraints(pattern=r"^[\x20-\x7e]*$", max_length=2048)]
+HeaderValue = Annotated[str, StringConstraints(pattern=r"^(?:[!-~](?:[ -~]*[!-~])?)?$", max_length=2048)]
 
 _TRANSPORT_HEADERS = frozenset(
     {
@@ -15,7 +15,7 @@ _TRANSPORT_HEADERS = frozenset(
         "content-length",
         "cookie",
         "host",
-        "proxy-authorization",
+        "keep-alive",
         "set-cookie",
         "te",
         "trailer",
@@ -28,7 +28,7 @@ _TRANSPORT_HEADERS = frozenset(
 
 def _validate_name(name: str) -> str:
     name = name.lower()
-    if name in _TRANSPORT_HEADERS:
+    if name in _TRANSPORT_HEADERS or name.startswith("proxy-"):
         raise ValueError("the header is managed by the HTTP transport")
     return name
 
@@ -56,7 +56,7 @@ ExtraHeaders = Annotated[dict[HeaderName, HeaderValue], Field(max_length=32), Be
 
 
 def validate_header_names(names: Iterable[str], *, reserved: Iterable[str]) -> None:
-    names = set(names)
+    names = {_validate_name(name) for name in names}
     if len(names) > 32:
         raise ValueError("a Provider accepts at most 32 extra headers")
     if names & set(reserved):
