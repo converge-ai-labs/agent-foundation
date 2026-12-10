@@ -10,7 +10,7 @@ from typing import Any, cast
 from uuid import uuid4
 
 import pytest
-from a13n_harness import AbstractHarnessPlugin
+from a13n_harness import AbstractHarnessPlugin, ModelRecoveryPolicy
 from a13n_harness.capabilities import (
     CompactionCapability,
     FileContextCapability,
@@ -68,7 +68,7 @@ from a13n_service.resources.revisions import resolve_head
 from a13n_service.resources.skills.routes import router as skills_router
 from a13n_service.resources.uploads.routes import router as uploads_router
 from a13n_service.runs.agent import ResolvedAgent, ResolvedSubagent, build, resolve
-from a13n_service.settings import Settings
+from a13n_service.settings import Settings, Worker
 from a13n_service.tenancy.authorize import (
     BUILT_IN_ROLES,
     ExecutionAuthority,
@@ -444,6 +444,44 @@ def test_build_composes_the_definition_without_io() -> None:
     (subagent,) = composed.subagents
     assert (subagent.name, subagent.description, subagent.agent.definition_id) == ("helper", "Helps", HELPER_REVISION)
     assert composed.model is None and composed.agent.model == subagent.agent.agent.model == MODEL
+
+
+@pytest.mark.parametrize(
+    ("worker", "expected"),
+    [
+        (
+            Worker(),
+            ModelRecoveryPolicy(enabled=True, max_attempts=8, backoff_initial_seconds=2, backoff_max_seconds=60),
+        ),
+        (
+            Worker(
+                model_recovery_max_attempts=4,
+                model_recovery_backoff_initial_seconds=3,
+                model_recovery_backoff_max_seconds=0,
+            ),
+            ModelRecoveryPolicy(enabled=True, max_attempts=4, backoff_initial_seconds=3, backoff_max_seconds=0),
+        ),
+    ],
+)
+def test_build_applies_worker_model_recovery_to_root_and_inline_subagent(
+    worker: Worker, expected: ModelRecoveryPolicy
+) -> None:
+    child = resolved(HELPER, HELPER_REVISION, config())
+    selected = config(
+        subagents={"mode": "inline", "named": {"helper": {"agent_id": HELPER, "revision_id": HELPER_REVISION}}}
+    )
+    root = resolved(
+        new_object_id("ap"),
+        new_object_id("apr"),
+        selected,
+        subagents={"helper": ResolvedSubagent(selected.subagents.named["helper"], child.revision_id, "Helps", child)},
+    )
+    composed = build(root, capabilities=lambda _: [], plugins=PLUGINS, instrumentation=None, worker=worker).definition
+
+    (subagent,) = composed.subagents
+    assert composed.model_recovery == subagent.agent.model_recovery == expected
+    if not expected.backoff_initial_seconds or not expected.backoff_max_seconds:
+        assert composed.model_recovery.delay(1) == 0
 
 
 @pytest.mark.parametrize("enabled", [False, True])

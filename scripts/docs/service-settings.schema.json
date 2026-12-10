@@ -2950,6 +2950,27 @@
           "title": "Max Attempts",
           "type": "integer"
         },
+        "model_recovery_max_attempts": {
+          "default": 8,
+          "maximum": 20,
+          "minimum": 1,
+          "title": "Model Recovery Max Attempts",
+          "type": "integer"
+        },
+        "model_recovery_backoff_initial_seconds": {
+          "default": 2.0,
+          "maximum": 300,
+          "minimum": 0,
+          "title": "Model Recovery Backoff Initial Seconds",
+          "type": "number"
+        },
+        "model_recovery_backoff_max_seconds": {
+          "default": 60.0,
+          "maximum": 600,
+          "minimum": 0,
+          "title": "Model Recovery Backoff Max Seconds",
+          "type": "number"
+        },
         "lease_seconds": {
           "default": 30,
           "maximum": 300,

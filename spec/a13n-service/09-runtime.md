@@ -326,6 +326,20 @@ Each claimed attempt runs as its own task. One supervisor task renews the leases
 
 A separate bounded scanner runs every `worker.scan_seconds` for [recoverable native Shells](05-runs.md#native-shell-recovery), independently of Attempt slots and the originating Run's terminal state. It claims relinquished or expired supervision under the Thread execution context, restores the original native resource and retains ordinary owner heartbeats and routing. Control-side owner-loss reconciliation skips these native executions; other expired invocations become `lost`.
 
+### Model attempt recovery
+
+The worker enables [Harness model attempt recovery](../a13n-harness/06-execution-context-and-lifecycle.md#model-attempt-recovery) for the primary agent and its inline subagents. Named async and dynamic subagent runs use the executing worker's policy when it builds their definitions. The policy controls recovery within a run attempt; `worker.max_attempts` separately bounds worker attempts.
+
+| Setting                                         | Default                                                                 | Range |
+| ----------------------------------------------- | ----------------------------------------------------------------------- | ----- |
+| `worker.model_recovery_max_attempts`            | 8 (initial attempt plus up to 7 retries per consecutive failure streak) | 1–20  |
+| `worker.model_recovery_backoff_initial_seconds` | 2.0                                                                     | 0–300 |
+| `worker.model_recovery_backoff_max_seconds`     | 60.0                                                                    | 0–600 |
+
+Both backoff settings are in seconds. The initial value must be at most the maximum when both are positive. Either value set to zero removes the wait between attempts. The defaults give a first retry delay of 1–2 seconds and 91–182 seconds of pure backoff across seven consecutive retries.
+
+Set these fields in the TOML `[worker]` section or override them individually through `A13N_WORKER__MODEL_RECOVERY_*`.
+
 ### Worker claim wakeups
 
 The periodic claim scan is the mechanism; a Redis marker only makes it run sooner. PostgreSQL remains the ownership authority, and nothing is claimed by notification.
