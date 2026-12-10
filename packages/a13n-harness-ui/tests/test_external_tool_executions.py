@@ -428,6 +428,8 @@ async def test_acp_external_answer_delivery(tmp_path, monkeypatch):
                 else:
                     result = await app.wait_root_operation(receipt.receipt_id)
                     assert result.status is expected, result.failure
+                    # Cancellation or a native reply can settle without opening the peer's gate.
+                    gate.touch()
 
                 if mode in {"queued_stop", "idle_unoffered"}:
                     assert await state(record.execution_id) == ("pending", False)
