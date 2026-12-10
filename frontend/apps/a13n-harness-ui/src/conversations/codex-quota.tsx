@@ -57,9 +57,9 @@ export function codexLimitsForModel(
   const providerModel = codexProviderModelName(modelRoute);
   if (providerModel) {
     const specific = (usage.additional_rate_limits ?? []).find(
-      (item) => item.metered_feature === providerModel && item.rate_limit,
+      (item) => item.metered_feature === providerModel,
     );
-    if (specific?.rate_limit) return specific.rate_limit;
+    if (specific) return specific.rate_limit;
   }
   return usage.rate_limit;
 }

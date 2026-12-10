@@ -206,6 +206,78 @@ it("prefers model-specific additional rate limits when metered_feature matches t
   ).toBe(88);
 });
 
+it("preserves explicit null model-specific rate limits instead of falling back to an exhausted generic bucket", async () => {
+  const baseUsage = SINGLE_CATALOG.accounts[0].usage
+    .usage as Schema<"CodexUsage">;
+  const catalogWithNullModelLimit: Schema<"SubscriptionCatalog"> = {
+    ...SINGLE_CATALOG,
+    accounts: [
+      {
+        ...SINGLE_CATALOG.accounts[0],
+        usage: {
+          ...SINGLE_CATALOG.accounts[0].usage,
+          usage: {
+            ...baseUsage,
+            rate_limit: {
+              allowed: false,
+              limit_reached: true,
+              primary_window: {
+                used_percent: 100,
+                limit_window_seconds: 18_000,
+                reset_at: 1_796_900_000,
+              },
+              secondary_window: null,
+            },
+            additional_rate_limits: [
+              {
+                limit_name: "GPT-5.4 Mini",
+                metered_feature: "gpt-5.4-mini",
+                rate_limit: null,
+              },
+            ],
+          },
+        },
+      },
+    ],
+  };
+
+  const usage = catalogWithNullModelLimit.accounts[0].usage
+    .usage as Schema<"CodexUsage">;
+  expect(codexLimitsForModel(usage, "openai-codex:gpt-5.4-mini")).toBeNull();
+
+  const resolved = resolveCodexQuota(
+    catalogWithNullModelLimit,
+    "codex-default",
+    "model-gpt-5-4-mini",
+    "openai-codex:gpt-5.4-mini",
+  );
+  expect(resolved?.kind).toBe("single");
+  if (resolved?.kind === "single") {
+    expect(resolved.limits).toBeNull();
+    expect(resolved.windows).toEqual([]);
+    expect(resolved.exhausted).toBe(false);
+    expect(resolved.low).toBe(false);
+  }
+
+  get.mockResolvedValueOnce({ data: catalogWithNullModelLimit });
+  wrap(
+    <CodexHarness
+      groupId="codex-default"
+      modelId="model-gpt-5-4-mini"
+      modelRoute="openai-codex:gpt-5.4-mini"
+    />,
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "Agent & Model settings" }),
+  );
+  await screen.findByText("Unavailable");
+  expect(screen.queryByTestId("codex-alert")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Quota" }));
+  expect(await screen.findByText("Work Plus")).toBeTruthy();
+  expect(screen.getByText("Usage windows unavailable")).toBeTruthy();
+  expect(screen.queryByText("Included allowance unavailable")).toBeNull();
+});
+
 it("renders dual rings for a single-account Codex group, refreshes via /refresh, and surfaces low quota", async () => {
   get.mockResolvedValueOnce({ data: SINGLE_CATALOG });
   post.mockResolvedValueOnce({
