@@ -112,4 +112,23 @@ Traces nest `harness.prepare`, `harness.skills.resolve`, native Agent/Model/tool
 - **Logfire:** Set `LOGFIRE_TOKEN`, `LOGFIRE_SERVICE_NAME=agent-worker`, `A13N_HARNESS_TRACE_LEVEL=verbose`, and `A13N_HARNESS_METRICS=standard`, then call `logfire.configure()` **before** constructing `HarnessBuilder()`.
 - **Langfuse (traces via OTLP v4; keep `A13N_HARNESS_METRICS=off`):** Set `OTEL_EXPORTER_OTLP_ENDPOINT="$LANGFUSE_BASE_URL/api/public/otel"` and `OTEL_EXPORTER_OTLP_HEADERS="Authorization=Basic <base64(pk:sk)>,x-langfuse-ingestion-version=4"` (or run `make langfuse-up` locally at `http://127.0.0.1:3000`). When using `LangfuseSpanProcessor` in Python, include `"a13n-harness"` in `should_export_span`.
 
+### Limit OTLP trace request size
+
+When your application owns the OpenTelemetry provider, use the Harness exporter to send byte-bounded OTLP/HTTP traces:
+
+```python
+from a13n_harness import HarnessBuilder, HarnessInstrumentation
+from a13n_harness.otlp import create_otlp_span_exporter
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+provider = TracerProvider(shutdown_on_exit=False)
+provider.add_span_processor(BatchSpanProcessor(create_otlp_span_exporter()))
+builder = HarnessBuilder(instrumentation=HarnessInstrumentation(tracer_provider=provider))
+```
+
+Configure the endpoint and credentials with the standard `OTEL_EXPORTER_OTLP_*` variables. At application shutdown, call `provider.shutdown()` to drain queued spans. Use one trace export path for the provider; automatic OpenTelemetry and native Logfire setups manage their own exporters.
+
+The Harness exporter defaults to gzip and limits each request to 16 MiB of uncompressed protobuf. Set `A13N_OTLP_TRACES_MAX_REQUEST_BYTES` to a positive byte count that fits your collector or proxy, or pass `max_request_bytes` to the factory to override it. A span that cannot fit on its own is dropped and logged by size. Set `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION` or `OTEL_EXPORTER_OTLP_COMPRESSION` to override gzip.
+
 For Service-managed telemetry, see [Service logs, metrics and traces](../a13n-service/configuration.md#logs-metrics-and-traces).

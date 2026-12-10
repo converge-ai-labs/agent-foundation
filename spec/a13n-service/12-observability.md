@@ -136,7 +136,9 @@ Environment hook failures count by callback phase and result (`timeout`, `error`
 
 ## Traces
 
-Executing roles export Harness spans over OTLP/HTTP to the configured trace backend in background batches, with the resource attributes `service.name = a13n-service` and the package version, so a slow or failing backend never delays execution; each export call and the final flush are bounded by 10 seconds. `telemetry.trace_content` decides whether prompts, outputs and tool payloads leave the deployment.
+Executing roles export Harness spans to the configured trace backend in background batches over OTLP/HTTP, with the resource attributes `service.name = a13n-service` and the package version. `telemetry.trace_content` controls whether prompts, outputs and tool payloads leave the deployment.
+
+The Service uses the [Harness Host exporter](../a13n-harness/19-observation-model.md#host-environment-convention): it splits batches to at most 16 MiB of uncompressed protobuf per request, tunable through `A13N_OTLP_TRACES_MAX_REQUEST_BYTES`, and uses gzip by default. The standard trace-specific and common OTLP compression and timeout variables apply. The SDK defaults to a 10-second timeout per exported chunk. Separately, the Service waits up to 10 seconds for SDK shutdown to drain the queue.
 
 Every exported span of an attempt, its inline child runs included, carries the attempt's correlation as Harness observation metadata:
 

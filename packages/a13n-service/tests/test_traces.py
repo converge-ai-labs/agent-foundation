@@ -8,14 +8,17 @@ import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from gzip import decompress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from types import SimpleNamespace
+from unittest.mock import patch
 from urllib.parse import urljoin
 
 import httpx2
 import pytest
 from a13n_harness import HarnessInstrumentation, HarnessTraceContent
+from a13n_harness.otlp import OTLP_TRACES_MAX_REQUEST_BYTES_ENV
 from a13n_service.infra import cursors
 from a13n_service.infra.db import transaction
 from a13n_service.infra.errors import ServiceError
@@ -37,10 +40,12 @@ from a13n_service.runs.trace_routes import router as traces_router
 from a13n_service.settings import Telemetry
 from a13n_service.tenancy.authorize import BUILT_IN_ROLES, Grant, Principal
 from a13n_service.tenancy.tables import WorkspaceRow
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import ValidationError
+from requests import Session
 
 from .conftest import domain_http
 from .mcp_support import call as mcp_call
@@ -366,18 +371,41 @@ async def test_tracing_exports_to_the_configured_backend(
     path: str,
     authorization: str,
     ingestion_version: str | None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async with open_instrumentation(
-        configure(backend), metered=False, content=HarnessTraceContent.NONE
-    ) as instrumentation:
-        assert instrumentation is not None and instrumentation.trace_content is HarnessTraceContent.NONE
-        with instrumentation.get_tracer("test").start_as_current_span("probe"):
-            pass
-    # Exit flushes the queued span.
-    assert [(request.url.path, request.headers.get("authorization")) for request in backend.requests] == [
-        (path, authorization)
-    ]
-    assert backend.requests[0].headers.get("x-langfuse-ingestion-version") == ingestion_version
+    budget = 1600
+    monkeypatch.setenv(OTLP_TRACES_MAX_REQUEST_BYTES_ENV, str(budget))
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_TRACES_COMPRESSION", raising=False)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_COMPRESSION", raising=False)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TIMEOUT", "8.0")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", "5.5")
+    with patch.object(Session, "post", autospec=True, side_effect=Session.post) as post:
+        async with open_instrumentation(
+            configure(backend), metered=False, content=HarnessTraceContent.NONE
+        ) as instrumentation:
+            assert instrumentation is not None and instrumentation.trace_content is HarnessTraceContent.NONE
+            tracer = instrumentation.get_tracer("test")
+            for index in range(3):
+                with tracer.start_as_current_span(f"probe-{index}", attributes={"test.payload": "x" * 800}):
+                    pass
+        assert post.call_count == 3
+        assert all(0 < call.kwargs["timeout"] <= 5.5 for call in post.call_args_list)
+
+    # Exit flushes all queued spans through the configured route and auth.
+    assert len(backend.requests) == 3
+    names = []
+    for request in backend.requests:
+        assert request.url.path == path
+        assert request.headers["authorization"] == authorization
+        assert request.headers.get("x-langfuse-ingestion-version") == ingestion_version
+        assert request.headers["content-encoding"] == "gzip"
+        decoded = decompress(request.content)
+        assert len(decoded) <= budget
+        message = ExportTraceServiceRequest.FromString(decoded)
+        names.extend(
+            span.name for resource in message.resource_spans for scope in resource.scope_spans for span in scope.spans
+        )
+    assert names == ["probe-0", "probe-1", "probe-2"]
 
     async with open_instrumentation(None, metered=False, content=HarnessTraceContent.STANDARD) as disabled:
         assert disabled is None

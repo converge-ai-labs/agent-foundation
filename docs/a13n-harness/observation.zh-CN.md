@@ -112,4 +112,23 @@ if __name__ == "__main__":
 - **Logfire：** 设置 `LOGFIRE_TOKEN`、`LOGFIRE_SERVICE_NAME=agent-worker`、`A13N_HARNESS_TRACE_LEVEL=verbose` 与 `A13N_HARNESS_METRICS=standard`，并在构造 `HarnessBuilder()` **之前**调用 `logfire.configure()`。
 - **Langfuse（通过 OTLP v4 导出追踪；保持 `A13N_HARNESS_METRICS=off`）：** 设置 `OTEL_EXPORTER_OTLP_ENDPOINT="$LANGFUSE_BASE_URL/api/public/otel"` 与 `OTEL_EXPORTER_OTLP_HEADERS="Authorization=Basic <base64(pk:sk)>,x-langfuse-ingestion-version=4"`（本地调试可执行 `make langfuse-up` 启动 `http://127.0.0.1:3000`）。若在 Python 中直接挂载 `LangfuseSpanProcessor`，请在 `should_export_span` 中显式保留 `"a13n-harness"` 作用域。
 
+### 限制 OTLP 追踪请求大小
+
+如果应用自行管理 OpenTelemetry provider，可以使用 Harness exporter 通过 OTLP/HTTP 导出链路追踪，并限制每个请求的大小：
+
+```python
+from a13n_harness import HarnessBuilder, HarnessInstrumentation
+from a13n_harness.otlp import create_otlp_span_exporter
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+provider = TracerProvider(shutdown_on_exit=False)
+provider.add_span_processor(BatchSpanProcessor(create_otlp_span_exporter()))
+builder = HarnessBuilder(instrumentation=HarnessInstrumentation(tracer_provider=provider))
+```
+
+通过标准的 `OTEL_EXPORTER_OTLP_*` 环境变量配置端点和凭据。应用退出时调用 `provider.shutdown()`，导出队列中剩余的 span。为同一个 provider 选择一套追踪导出方式；OpenTelemetry 自动配置和 Logfire 原生配置各自管理 exporter。
+
+Harness exporter 默认使用 gzip，每个请求的未压缩 protobuf 上限为 16 MiB。根据采集器或代理的限制，将 `A13N_OTLP_TRACES_MAX_REQUEST_BYTES` 设为合适的正整数字节数，也可通过工厂函数的 `max_request_bytes` 参数覆盖此值。单个 span 超过上限时，exporter 会丢弃该 span，并记录其大小。可通过 `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION` 或 `OTEL_EXPORTER_OTLP_COMPRESSION` 修改压缩方式。
+
 Service 平台级遥测配置请参阅 [Service 日志、指标与追踪](../a13n-service/configuration.md#logs-metrics-and-traces)。

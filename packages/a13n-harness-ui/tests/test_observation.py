@@ -111,7 +111,7 @@ async def test_automatic_provider_is_app_local_and_flushes_on_close(tmp_path, mo
     monkeypatch.setenv("A13N_HARNESS_TRACE_LEVEL", "verbose")
     monkeypatch.setenv("OTEL_TRACES_EXPORTER", "otlp")
     monkeypatch.setenv("OTEL_SERVICE_NAME", "ui-test")
-    monkeypatch.setattr("a13n_harness_ui.observation.OTLPSpanExporter", lambda: exporter)
+    monkeypatch.setattr("a13n_harness_ui.observation.create_otlp_span_exporter", lambda: exporter)
     async with open_observation() as observation:
         assert observation.instrumentation is not None
         provider = observation.instrumentation.tracer_provider
@@ -138,7 +138,13 @@ async def test_explicit_none_is_inert_even_when_environment_enables_traces(monke
 async def test_environment_reuses_external_provider_without_adding_exporters(monkeypatch, telemetry):
     provider, exporter = telemetry
     monkeypatch.setenv("A13N_HARNESS_TRACE_LEVEL", "verbose")
+    monkeypatch.setenv("OTEL_TRACES_EXPORTER", "otlp")
     monkeypatch.setattr(trace, "get_tracer_provider", lambda: provider)
+
+    def unexpected_exporter():
+        pytest.fail("App automatic export replaced the Host's provider")
+
+    monkeypatch.setattr("a13n_harness_ui.observation.create_otlp_span_exporter", unexpected_exporter)
     async with open_observation() as observation:
         assert observation.instrumentation.tracer_provider is provider
     with provider.get_tracer("external").start_as_current_span("still-open"):
@@ -206,7 +212,7 @@ async def test_default_and_off_do_not_construct_an_exporter(monkeypatch, selecti
     def unexpected_exporter():
         pytest.fail("disabled tracing constructed an exporter")
 
-    monkeypatch.setattr("a13n_harness_ui.observation.OTLPSpanExporter", unexpected_exporter)
+    monkeypatch.setattr("a13n_harness_ui.observation.create_otlp_span_exporter", unexpected_exporter)
     async with open_observation() as observation:
         assert observation.instrumentation is None
 
@@ -300,7 +306,7 @@ async def test_full_app_automatic_otlp_path_exports_without_global_registration(
     monkeypatch.setattr(trace, "get_tracer_provider", lambda: proxy)
     monkeypatch.setenv("A13N_HARNESS_TRACE_LEVEL", "verbose")
     monkeypatch.setenv("OTEL_TRACES_EXPORTER", "otlp")
-    monkeypatch.setattr("a13n_harness_ui.observation.OTLPSpanExporter", lambda: exporter)
+    monkeypatch.setattr("a13n_harness_ui.observation.create_otlp_span_exporter", lambda: exporter)
     await install_model(monkeypatch)
     settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
     async with open_harness_ui_app(settings, configuration_path=configuration(tmp_path)) as app:
@@ -320,7 +326,7 @@ async def test_exporter_shutdown_failure_does_not_replace_application_failure(mo
     monkeypatch.setattr(trace, "get_tracer_provider", ProxyTracerProvider)
     monkeypatch.setenv("A13N_HARNESS_TRACE_LEVEL", "verbose")
     monkeypatch.setenv("OTEL_TRACES_EXPORTER", "otlp")
-    monkeypatch.setattr("a13n_harness_ui.observation.OTLPSpanExporter", lambda: exporter)
+    monkeypatch.setattr("a13n_harness_ui.observation.create_otlp_span_exporter", lambda: exporter)
 
     def fail_shutdown():
         raise RuntimeError("private exporter error")
@@ -630,7 +636,7 @@ async def test_skill_summary_ignores_child_thread_and_unrelated_events(telemetry
 async def test_automatic_provider_uses_explicit_local_deployment_resource(monkeypatch):
     exporter = InMemorySpanExporter()
     monkeypatch.setattr(trace, "get_tracer_provider", lambda: ProxyTracerProvider())
-    monkeypatch.setattr("a13n_harness_ui.observation.OTLPSpanExporter", lambda: exporter)
+    monkeypatch.setattr("a13n_harness_ui.observation.create_otlp_span_exporter", lambda: exporter)
     monkeypatch.setenv("A13N_HARNESS_TRACE_LEVEL", "verbose")
     monkeypatch.setenv("OTEL_TRACES_EXPORTER", "otlp")
     monkeypatch.setenv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment.name=local")
