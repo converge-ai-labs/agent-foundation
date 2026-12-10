@@ -1,0 +1,110 @@
+name: Console CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths: &inputs
+      - '.github/workflows/ci-a13n-console.yml'
+      - 'frontend/*'
+      - 'frontend/apps/a13n-console/**'
+      - 'frontend/packages/**'
+      - 'proto/a13n-service/**'
+  push:
+    branches: [main]
+    paths: *inputs
+  schedule:
+    - cron: "23 19 * * *"
+  workflow_dispatch:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.run_id) || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Console and shared frontend (${{ matrix.phase }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - phase: checks
+          - phase: tests
+            shard: 1/3
+          - phase: tests
+            shard: 2/3
+          - phase: tests
+            shard: 3/3
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: frontend/package.json
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install frontend workspace
+        run: pnpm --dir frontend install --frozen-lockfile
+
+      - name: Check frontend workspace
+        if: matrix.phase == 'checks'
+        run: |
+          pnpm --dir frontend exec prettier --check package.json pnpm-workspace.yaml tsconfig.base.json apps/a13n-console packages apps/a13n-docs apps/a13n-site
+          pnpm --dir frontend --filter a13n-console run generate:check
+          pnpm --dir frontend --filter '!a13n-harness-ui-webui' --filter '!a13n-docs' --filter '!a13n-site' -r run check
+
+      - name: Test shared frontend
+        if: matrix.phase == 'tests' && matrix.shard == '3/3'
+        run: >-
+          pnpm --dir frontend --filter '!a13n-console' --filter '!a13n-harness-ui-webui' --filter '!a13n-docs' --filter '!a13n-site' -r run test
+          --reporter=default --reporter=junit --outputFile=test-results/vitest.xml
+
+      - name: Test Console
+        if: matrix.phase == 'tests'
+        run: >-
+          pnpm --dir frontend --filter a13n-console run test --shard=${{ matrix.shard }}
+          --reporter=default --reporter=junit --outputFile=test-results/vitest.xml
+
+      - name: Retain frontend test reports
+        if: always() && matrix.phase == 'tests'
+        uses: actions/upload-artifact@v4
+        with:
+          name: console-shared-${{ strategy.job-index }}-${{ github.run_attempt }}
+          # Avoid walking pnpm's node_modules links and uploading each shared report repeatedly.
+          path: |
+            frontend/apps/*/test-results/*.xml
+            frontend/packages/*/test-results/*.xml
+          retention-days: 7
+
+      - name: Build frontend workspace
+        if: matrix.phase == 'checks'
+        run: pnpm --dir frontend --filter '!a13n-harness-ui-webui' --filter '!a13n-docs' --filter '!a13n-site' -r run build
+
+  console:
+    name: Console checks
+    needs: frontend
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every Console and shared frontend check
+        env:
+          RESULT: ${{ needs.frontend.result }}
+        run: test "$RESULT" = success
