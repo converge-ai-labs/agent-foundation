@@ -33,6 +33,21 @@ def forbidden() -> HarnessUiError:
     return HarnessUiError("This action is not included in the sharing link.", code="share_forbidden")
 
 
+def guest_thread_summary(thread: ThreadSummary) -> ThreadSummary:
+    return thread.model_copy(
+        update={
+            "configuration": thread.configuration.model_copy(
+                update={
+                    "working_directories_available": False,
+                    "local_roots": (),
+                    "environment_bindings": (),
+                    "default_environment": None,
+                }
+            ),
+        }
+    )
+
+
 def guest_transcript(page: TranscriptPage) -> TranscriptPage:
     calls = {
         (part.tool_name, part.tool_call_id): private_tool_name(part.tool_name)
@@ -235,7 +250,7 @@ class Sharing:
         model_display = await self._model_display(thread_id, thread, detail.model_display) if include_display else None
         return detail.model_copy(
             update={
-                "thread": thread,
+                "thread": guest_thread_summary(thread),
                 "available_actions": actions,
                 "model_display": model_display,
                 "peer_reported_session_cost": None,
@@ -314,6 +329,7 @@ class Sharing:
         grant = await self.active(share_id, prompt=True)
         if grant.scope != "project":
             raise forbidden()
-        return await self._app.create_thread(
+        thread = await self._app.create_thread(
             defaults=NewThreadDefaults(project_id=grant.target_id), thread_id=thread_id, title=title
         )
+        return guest_thread_summary(thread)

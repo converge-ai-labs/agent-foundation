@@ -115,6 +115,7 @@ function page(
           ),
       )
       .map((id) => ({
+        ...metadataRows[id],
         thread: thread(id, project),
         project_name: project ?? "No project",
       })),
@@ -152,6 +153,9 @@ let pageAborted: boolean;
 let recentTitle: string;
 let recentThreads: ReturnType<typeof thread>[];
 let queryClient: QueryClient;
+let statusPage: (later: boolean) => unknown;
+let metadataRows: Record<string, Partial<Schema<"ThreadActivityView">>>;
+let readAcks: Schema<"ThreadReadReceipt">[][];
 beforeEach(async () => {
   await i18n.changeLanguage("en");
   localStorage.clear();
@@ -159,6 +163,14 @@ beforeEach(async () => {
   unsentThreads = [];
   inboxUnread = 0;
   activity = [];
+  metadataRows = {};
+  readAcks = [];
+  statusPage = () => ({
+    rows: [],
+    pending_rows: [],
+    active_rows: [],
+    total: 0,
+  });
   activeThreads = [];
   starredThreads = [];
   pinnedThreads = [];
@@ -222,6 +234,7 @@ beforeEach(async () => {
         if (failResultRead)
           return json({ error: { message: "Unavailable" } }, 503);
         const body = await request.json();
+        readAcks.push(body.threads);
         return json({
           threads: body.threads.map((receipt: Schema<"ThreadReadReceipt">) => ({
             ...thread(receipt.thread_id),
@@ -395,6 +408,7 @@ beforeEach(async () => {
               : [];
           return json({
             rows: rows.map((item) => ({
+              ...metadataRows[item.thread_id],
               thread: withWorkerCount(item),
               project_name:
                 projects.find(
@@ -413,6 +427,8 @@ beforeEach(async () => {
           });
         }
         activity.push(url);
+        if (url.searchParams.get("include_pending") === "true")
+          return json(statusPage(url.searchParams.has("cursor")));
         if (
           url.searchParams.get("limit") === "30" &&
           url.searchParams.get("include_active") === "true" &&
@@ -437,6 +453,7 @@ beforeEach(async () => {
           );
           return json({
             rows: rows.slice(offset, offset + 1).map((item) => ({
+              ...metadataRows[item.thread_id],
               thread: withWorkerCount(item),
               project_name: projects.find(
                 (p) => p.project_id === item.configuration.project_id,
@@ -475,7 +492,11 @@ beforeEach(async () => {
                   url.searchParams.get("coordinator_thread_id"),
               )
               .slice(offset, offset + 5)
-              .map((item) => ({ thread: item, project_name: "One" })),
+              .map((item) => ({
+                ...metadataRows[item.thread_id],
+                thread: item,
+                project_name: "One",
+              })),
             active_rows: workerThreads
               .filter(
                 (item) =>
@@ -596,10 +617,14 @@ function mount(
   results: ResultTracker | null = null,
   draft?: ThreadDraft,
   disconnected = false,
+  guest = false,
 ) {
+  const transport = testTransport();
   return render(
     <QueryClientProvider client={queryClient}>
-      <TransportContext value={testTransport()}>
+      <TransportContext
+        value={guest ? { ...transport, shareId: "shared" } : transport}
+      >
         <MemoryRouter initialEntries={[path]}>
           <ResultsContext value={results}>
             <UnsentProvider>
@@ -2679,9 +2704,7 @@ it("switches between project groups and recent chats, retains pages, and changes
   await user.click(
     screen.getByRole("button", { name: "Conversation display" }),
   );
-  await user.click(
-    await screen.findByRole("menuitemradio", { name: "Conversations" }),
-  );
+  await user.click(await screen.findByRole("menuitemradio", { name: "None" }));
   const recent = await screen.findByRole("region", {
     name: "Recent chats",
   });
@@ -2714,7 +2737,7 @@ it("switches between project groups and recent chats, retains pages, and changes
     screen.getByRole("button", { name: "Conversation display" }),
   );
   await user.click(
-    await screen.findByRole("menuitemradio", { name: "Projects" }),
+    await screen.findByRole("menuitemradio", { name: "Project" }),
   );
   expect(screen.getByText("Recent 5")).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Add project" }));
@@ -2725,9 +2748,7 @@ it("switches between project groups and recent chats, retains pages, and changes
   await user.click(
     screen.getByRole("button", { name: "Conversation display" }),
   );
-  await user.click(
-    await screen.findByRole("menuitemradio", { name: "Conversations" }),
-  );
+  await user.click(await screen.findByRole("menuitemradio", { name: "None" }));
   expect(screen.getByRole("link", { name: /Older chat/ })).toBeTruthy();
   view.unmount();
   mount();
@@ -3054,9 +3075,7 @@ it("keeps pinned chats ordered newest-pinned first across Projects and Recent vi
   await user.click(
     screen.getByRole("button", { name: "Conversation display" }),
   );
-  await user.click(
-    await screen.findByRole("menuitemradio", { name: "Conversations" }),
-  );
+  await user.click(await screen.findByRole("menuitemradio", { name: "None" }));
   const recent = await screen.findByRole("region", { name: "Recent chats" });
   expect(
     pinned.compareDocumentPosition(recent) & Node.DOCUMENT_POSITION_FOLLOWING,
@@ -3235,7 +3254,7 @@ it("preserves sidebar rows and focus, aggregating only currently visible failed 
     screen.getByRole("button", { name: "Conversation display" }),
   );
   await userEvent.click(
-    await screen.findByRole("menuitemradio", { name: "Conversations" }),
+    await screen.findByRole("menuitemradio", { name: "None" }),
   );
   await screen.findByRole("region", { name: "Recent chats" });
   await waitFor(() =>
@@ -3246,7 +3265,7 @@ it("preserves sidebar rows and focus, aggregating only currently visible failed 
     screen.getByRole("button", { name: "Conversation display" }),
   );
   await userEvent.click(
-    await screen.findByRole("menuitemradio", { name: "Projects" }),
+    await screen.findByRole("menuitemradio", { name: "Project" }),
   );
   await waitFor(() => expect(detail?.textContent).toContain("/api/projects"));
   await waitFor(() =>
@@ -3377,4 +3396,242 @@ it("retains only intersecting owner anchors with their original timestamp until 
   rerender({ ids: ["one", "four"] });
   await waitFor(() => expect(result.current.error).toBeTruthy());
   expect(result.current.data).toEqual([]);
+});
+
+it("groups status across Projects, keeps workers nested, and acknowledges only unread attention rows", async () => {
+  localStorage.setItem("a13n-harness-ui.navigation-view", "status");
+  const before = "2026-10-30T01:00:00Z";
+  const after = "2026-10-30T02:00:00Z";
+  const coordinator = {
+    ...thread("Waiting owner"),
+    role: "coordinator" as const,
+    unarchived_worker_count: 1,
+  };
+  workerThreads = [
+    {
+      ...thread("Waiting worker"),
+      role: "worker",
+      coordinator_thread_id: coordinator.thread_id,
+    },
+  ];
+  pinnedThreads = [{ ...thread("Pinned elsewhere"), pinned: true }];
+  statusPage = (later) => ({
+    rows: [{ thread: thread(later ? "Older completed" : "First completed") }],
+    next_cursor: later ? null : "status-next",
+    total: 8,
+    active_rows: later
+      ? []
+      : [
+          {
+            thread: {
+              ...thread("Running elsewhere", "project-two"),
+              root_activity: { state: "running" },
+            },
+          },
+          {
+            thread: {
+              ...thread("Active owner"),
+              role: "coordinator",
+              unarchived_worker_count: 2,
+            },
+            active_worker_count: 2,
+          },
+        ],
+    pending_rows: later
+      ? []
+      : [
+          {
+            thread: {
+              ...thread("Unread newest"),
+              unread: true,
+              touched_at: after,
+              read_state_version: 4,
+            },
+          },
+          {
+            thread: {
+              ...thread("Failed middle"),
+              last_execution: { status: "failed" },
+              touched_at: after,
+            },
+          },
+          {
+            thread: { ...coordinator, touched_at: before },
+            waiting_worker: true,
+          },
+          {
+            thread: {
+              ...thread("Decision newer"),
+              touched_at: after,
+              unread: true,
+              read_state_version: 2,
+            },
+            pending_decision: { count: 1 },
+          },
+        ],
+  });
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
+  mount("/", false, new ResultTracker(testTransport()));
+  const attention = within(
+    await screen.findByRole("region", { name: "Needs attention" }),
+  );
+  await attention.findByText("Decision newer");
+  expect(
+    attention
+      .getAllByRole("link")
+      .map((link) => link.querySelector("strong")?.textContent),
+  ).toEqual([
+    "Decision newer",
+    "Waiting owner",
+    "Failed middle",
+    "Unread newest",
+  ]);
+  expect(attention.getByText("Decision newer").getAttribute("title")).toBe(
+    "Decision newer · One",
+  );
+  expect(
+    attention
+      .getByRole("link", { name: /^Unread newest/ })
+      .getAttribute("aria-keyshortcuts"),
+  ).toBeNull();
+  expect(activity.at(-1)?.searchParams.get("independent_only")).toBe("true");
+  await user.click(attention.getByRole("button", { name: /expand workers/i }));
+  await attention.findByText("Waiting worker");
+  const running = within(screen.getByRole("region", { name: "In progress" }));
+  expect(running.getByText("Running elsewhere")).toBeTruthy();
+  expect(running.getByLabelText("2 workers active")).toBeTruthy();
+  await user.click(
+    running.getByRole("button", { name: "Actions for Active owner" }),
+  );
+  expect(
+    screen
+      .getByRole("menuitem", { name: "Archive chat" })
+      .getAttribute("aria-disabled"),
+  ).toBe("true");
+  await user.keyboard("{Escape}");
+  await user.click(running.getByRole("button", { name: "In progress" }));
+  expect(running.queryByRole("link")).toBeNull();
+  expect(
+    within(screen.getByRole("region", { name: "Pinned" })).getByText(
+      "Pinned elsewhere",
+    ),
+  ).toBeTruthy();
+  const completed = within(screen.getByRole("region", { name: "Completed" }));
+  await user.click(
+    completed.getByRole("button", { name: "Show more completed chats" }),
+  );
+  await completed.findByText("Older completed");
+  await user.click(attention.getByRole("button", { name: "Mark all read" }));
+  await waitFor(() =>
+    expect(attention.queryByText("Unread newest")).toBeNull(),
+  );
+  expect(
+    readAcks[0].map((item) => [item.thread_id, item.read_state_version]),
+  ).toEqual([
+    ["Decision newer", 2],
+    ["Unread newest", 4],
+  ]);
+  expect(attention.getByText("Decision newer")).toBeTruthy();
+  expect(attention.getByText("Failed middle")).toBeTruthy();
+});
+
+it("shows persistent opt-in metadata on Project, pinned, and expanded worker rows", async () => {
+  const longBranch = "feature/a-branch-name-that-needs-room";
+  const workerBranch = "worker-branch";
+  const owner = {
+    ...thread("Pinned lead"),
+    role: "coordinator" as const,
+    pinned: true,
+    unarchived_worker_count: 1,
+  };
+  pinnedThreads = [
+    { ...owner, touched_at: new Date(Date.now() - 125_000).toISOString() },
+  ];
+  workerThreads = [
+    {
+      ...thread("Nested worker"),
+      role: "worker",
+      coordinator_thread_id: owner.thread_id,
+    },
+  ];
+  metadataRows = {
+    [owner.thread_id]: {
+      git_branch: longBranch,
+      default_device_remote: true,
+      default_device_name: "Build Device",
+      additional_device_count: 1,
+    },
+    [workerThreads[0].thread_id]: { git_branch: workerBranch },
+  };
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
+  const view = mount();
+  const pinned = within(await screen.findByRole("region", { name: "Pinned" }));
+  expect(pinned.getByText("Pinned lead").getAttribute("title")).toBe(
+    "Pinned lead · One",
+  );
+  expect(pinned.queryByText(longBranch)).toBeNull();
+  await user.click(
+    screen.getByRole("button", { name: "Conversation display" }),
+  );
+  for (const name of ["Branch", "Project", "Host", "Updated time"]) {
+    const item = screen.getByRole("menuitemcheckbox", { name });
+    expect(item.getAttribute("aria-checked")).toBe("false");
+    await user.click(item);
+    expect(
+      screen
+        .getByRole("menuitemcheckbox", { name })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+  }
+  await user.keyboard("{Escape}");
+  expect(pinned.getByTitle(longBranch).getAttribute("data-field")).toBe(
+    "branch",
+  );
+  expect(pinned.getByText("Build Device +1")).toBeTruthy();
+  expect(pinned.getByText("2m").getAttribute("title")).toBeTruthy();
+  expect(pinned.getByText("Pinned lead").getAttribute("title")).toBe(
+    "Pinned lead",
+  );
+  await user.click(pinned.getByRole("button", { name: /expand workers/i }));
+  expect((await pinned.findByText(workerBranch)).getAttribute("title")).toBe(
+    workerBranch,
+  );
+  await user.click(screen.getByRole("button", { name: "One" }));
+  const group = within(screen.getByRole("region", { name: "One" }));
+  expect(
+    (await group.findAllByText("One")).some(
+      (item) => item.getAttribute("data-field") === "project",
+    ),
+  ).toBe(true);
+  view.unmount();
+  mount();
+  expect(await screen.findByText(longBranch)).toBeTruthy();
+  expect(localStorage.getItem("a13n-harness-ui.navigation-metadata")).toBe(
+    "branch,project,host,updated",
+  );
+});
+
+it("never enables Branch or Host controls or row metadata for guest views", async () => {
+  localStorage.setItem("a13n-harness-ui.navigation-metadata", "branch,host");
+  pinnedThreads = [{ ...thread("Pinned sample"), pinned: true }];
+  metadataRows = {
+    "Pinned sample": {
+      git_branch: "private-branch",
+      default_device_remote: true,
+      default_device_name: "Private device",
+    },
+  };
+  const user = userEvent.setup({ pointerEventsCheck: 0 });
+  mount("/", false, null, undefined, false, true);
+  await screen.findByText("Pinned sample");
+  await user.click(
+    screen.getByRole("button", { name: "Conversation display" }),
+  );
+  expect(
+    screen
+      .getAllByRole("menuitemcheckbox")
+      .map((item) => item.textContent?.trim()),
+  ).toEqual(["Project", "Updated time"]);
+  expect(screen.queryByText("private-branch")).toBeNull();
+  expect(screen.queryByText("Private device")).toBeNull();
 });

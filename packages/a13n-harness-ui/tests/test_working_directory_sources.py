@@ -55,7 +55,8 @@ async def test_worker_follows_owner_through_project_custom_and_archive(tmp_path)
         )
         shared = await client.get(prefix + "/threads", headers=guest)
         assert shared.status_code == 200
-        assert shared.json()["threads"][0]["configuration"]["local_roots"] == [str(project_path)]
+        assert shared.json()["threads"][0]["configuration"]["local_roots"] == []
+        assert (await app.get_thread(worker.thread_id)).thread.configuration.local_roots == (str(project_path),)
         await app.update_thread_configuration(
             thread_id=lead.thread_id, mutation=mutation(1, local_roots=(str(custom),))
         )

@@ -269,6 +269,12 @@ class ThreadReadModel(StoredContract):
     goal: GoalView | None = None
 
 
+class GitBranchSnapshot(StoredContract):
+    branch: str | None
+    # Explicit links are independent of the effective primary local root.
+    primary_root: str | None = None
+
+
 class Thread(StoredContract):
     memory_scope: str | None = None
     app_id: str | None = None
@@ -294,6 +300,7 @@ class Thread(StoredContract):
     completion: ThreadCompletion | None = None
     last_execution: ThreadExecution | None = None
     read_model: ThreadReadModel | None = None
+    git_branch_snapshot: GitBranchSnapshot | None = None
 
     @property
     def pinned(self) -> bool:

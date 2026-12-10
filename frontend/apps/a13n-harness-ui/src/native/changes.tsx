@@ -77,6 +77,7 @@ export function useGitStatus(
   path: string,
   includeIgnored: boolean,
   refetchOnMount: boolean | "always" = "always",
+  threadId?: string,
 ) {
   const { client } = useTransport();
   const feature = useStatus().data?.features?.host_git;
@@ -94,7 +95,7 @@ export function useGitStatus(
   });
   const root = discovery.data?.repository?.root;
   const status = useInfiniteQuery({
-    queryKey: ["native", "git-status", root, includeIgnored],
+    queryKey: ["native", "git-status", root, includeIgnored, threadId],
     initialPageParam: { offset: 0 } as Page,
     queryFn: ({ pageParam, signal }) =>
       result(
@@ -103,6 +104,7 @@ export function useGitStatus(
             query: {
               path: root!,
               include_ignored: includeIgnored,
+              thread_id: threadId,
               ...pageParam,
             },
           },
@@ -275,6 +277,7 @@ function scrollSelectedRow(row: HTMLButtonElement | null) {
 
 export const Changes = memo(function Changes({
   path,
+  threadId,
   openFile,
   selected,
   highlighted,
@@ -285,6 +288,7 @@ export const Changes = memo(function Changes({
   scrollSelectionIntoView = variant === "picker",
 }: {
   path: string;
+  threadId?: string;
   openFile: (path: string) => void;
   selected: DiffSelection | null;
   highlighted?: DiffSelection | null;
@@ -345,6 +349,7 @@ export const Changes = memo(function Changes({
     path,
     ignored,
     variant === "picker" ? false : "always",
+    threadId,
   );
   const firstPage = status.data?.pages[0];
   const repository = firstPage?.repository ?? discovery.data?.repository;

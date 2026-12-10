@@ -43,6 +43,7 @@ from .contracts import (
     EnvironmentBindingHead,
     EnvironmentBindingKey,
     ExecutionStatus,
+    GitBranchSnapshot,
     MarkdownSubagentSource,
     ResourceIndexEntry,
     SafeFailure,
@@ -533,6 +534,43 @@ class ThreadRepository:
             row = (await session.execute(self._app_thread_query(app_id, app_key))).one_or_none()
             return None if row is None else _thread_value(row[0], _configuration_value(row[1]))
 
+    async def save_git_branch_snapshot(
+        self, thread: Thread, links: list[WorktreeLink], snapshot: GitBranchSnapshot | None
+    ) -> bool:
+        if snapshot == thread.git_branch_snapshot:
+            return False
+        # Do not overwrite a newer observation or change navigation time or metadata versions.
+        thread_id = thread.thread_id
+        before = thread.git_branch_snapshot.model_dump_json() if thread.git_branch_snapshot is not None else None
+        after = snapshot.model_dump_json() if snapshot is not None else None
+        configuration_version_matches = (
+            select(ThreadConfigurationRecord.thread_id)
+            .where(
+                ThreadConfigurationRecord.thread_id == thread_id,
+                ThreadConfigurationRecord.version == thread.configuration.version,
+            )
+            .exists()
+        )
+        async with transaction(self._sessions) as session:
+            current_links = await session.execute(
+                select(ThreadLinkRecord.target, ThreadLinkRecord.created_at)
+                .where(ThreadLinkRecord.thread_id == thread_id, ThreadLinkRecord.kind == "worktree")
+                .order_by(ThreadLinkRecord.created_at, ThreadLinkRecord.target)
+            )
+            if [tuple(row) for row in current_links] != [(link.path, link.created_at) for link in links]:
+                return False
+            result = await session.execute(
+                update(ThreadRecord)
+                .where(
+                    ThreadRecord.thread_id == thread_id,
+                    configuration_version_matches,
+                    ThreadRecord.git_branch_snapshot.is_not_distinct_from(before),
+                )
+                .values(git_branch_snapshot=after)
+                .returning(ThreadRecord.thread_id)
+            )
+            return result.scalar_one_or_none() is not None
+
     async def links(self, thread_id: str) -> tuple[ThreadLink, ...]:
         async with short_session(self._sessions) as session:
             rows = await session.scalars(
@@ -569,7 +607,12 @@ class ThreadRepository:
                 )
                 .returning(ThreadLinkRecord.target)
             )
-            return result.scalar_one_or_none() is not None
+            removed = result.scalar_one_or_none() is not None
+            if removed and kind == "worktree":
+                await session.execute(
+                    update(ThreadRecord).where(ThreadRecord.thread_id == thread_id).values(git_branch_snapshot=None)
+                )
+            return removed
 
     async def fork(
         self,
@@ -769,22 +812,25 @@ class ThreadRepository:
             )
             return {row.worker_thread_id: row.coordinator_thread_id for row in rows}
 
-    async def active_worker_owners(self, active_thread_ids: Iterable[str]) -> set[str]:
-        """Return Coordinator Thread IDs that own at least one unarchived active worker."""
-        ids = tuple(set(active_thread_ids))
+    async def unarchived_worker_owners(self, worker_thread_ids: Iterable[str]) -> set[str]:
+        """Return Coordinator IDs that own any of the given unarchived workers."""
+        return set(await self.unarchived_worker_counts(worker_thread_ids))
+
+    async def unarchived_worker_counts(self, worker_thread_ids: Iterable[str]) -> dict[str, int]:
+        ids = tuple(set(worker_thread_ids))
         if not ids:
-            return set()
+            return {}
         async with short_session(self._sessions) as session:
-            rows = await session.scalars(
-                select(CoordinatorWorkerRecord.coordinator_thread_id)
+            rows = await session.execute(
+                select(CoordinatorWorkerRecord.coordinator_thread_id, func.count())
                 .join(ThreadRecord, ThreadRecord.thread_id == CoordinatorWorkerRecord.worker_thread_id)
                 .where(
                     CoordinatorWorkerRecord.worker_thread_id.in_(ids),
                     ThreadRecord.archived.is_(False),
                 )
-                .distinct()
+                .group_by(CoordinatorWorkerRecord.coordinator_thread_id)
             )
-            return set(rows)
+            return {owner: count for owner, count in rows}
 
     async def active_workers_for_pinned(self, active_thread_ids: Iterable[str]) -> tuple[Thread, ...]:
         """Return unarchived active workers whose owning Coordinator is pinned and unarchived."""
@@ -1288,6 +1334,8 @@ class ThreadRepository:
         sort: Literal["updated", "activity", "touched", "pinned"] = "updated",
         thread_ids: tuple[str, ...] | None = None,
         exclude_thread_ids: tuple[str, ...] = (),
+        pending_only: bool | None = None,
+        waiting_ids: tuple[str, ...] = (),
         include_hidden: bool = False,
         exclude_app_threads: bool = False,
         app_id: str | None = None,
@@ -1398,6 +1446,25 @@ class ThreadRepository:
                 partition.append(ThreadRecord.starred.is_(starred))
             if exclude_thread_ids:
                 partition.append(ThreadRecord.thread_id.not_in(exclude_thread_ids))
+            if pending_only is not None:
+                # In the normal sidebar scope this subquery uses ix_thread_unread.
+                unread_ids = select(ThreadRecord.thread_id).where(ThreadRecord.unread == True)  # noqa: E712
+                if not (include_archived or archived_only or include_hidden):
+                    unread_ids = unread_ids.where(
+                        ThreadRecord.memory_scope.is_(None),
+                        ThreadRecord.parent_thread_id.is_(None),
+                        ThreadRecord.archived.is_(False),
+                        ThreadRecord.hidden.is_(False),
+                    )
+                attention = or_(
+                    ThreadRecord.thread_id.in_(waiting_ids),
+                    ThreadRecord.thread_id.in_(unread_ids),
+                    func.coalesce(func.json_extract(ThreadRecord.last_execution_json, "$.status"), "").in_(
+                        # An attempt without local activity or a terminal outcome projects as unknown.
+                        ("failed", "unknown", "preparing", "running")
+                    ),
+                )
+                partition.append(attention if pending_only else ~attention)
             ordered_scope = [root_memory_scope, root_parent_scope] if (ordered_roots or pinned_roots) else scope
             count_scope = [root_memory_scope, root_parent_scope] if pinned_roots else scope
             statement = statement.where(*ordered_scope, *predicates, *partition)
@@ -1472,6 +1539,14 @@ class ThreadRepository:
                 parent_thread_id=record.parent_thread_id,
                 coordinator_thread_id=worker.coordinator_thread_id if worker is not None else None,
             )
+            previous = _configuration_value(configuration)
+            if (
+                previous.directory_values() != replacement.directory_values()
+                or previous.project_id != replacement.project_id
+                or previous.environment_profile_id != replacement.environment_profile_id
+                or previous.working_directory_mode != replacement.working_directory_mode
+            ):
+                record.git_branch_snapshot = None
             _assign_configuration(configuration, replacement)
             record.updated_at = now
             await session.flush()
@@ -2411,6 +2486,9 @@ def _thread_value(record: ThreadRecord, configuration: ThreadConfiguration) -> T
         app_key=record.app_key,
         hidden=record.hidden,
         read_model=_read_model(record),
+        git_branch_snapshot=(
+            GitBranchSnapshot.model_validate_json(record.git_branch_snapshot) if record.git_branch_snapshot else None
+        ),
         completion=completion,
         last_execution=(
             ThreadExecution.model_validate_json(record.last_execution_json)

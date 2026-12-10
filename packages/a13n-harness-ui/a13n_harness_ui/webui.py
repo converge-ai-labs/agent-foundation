@@ -220,7 +220,7 @@ from a13n_harness_ui.share_models import (
     ShareUpdate,
 )
 from a13n_harness_ui.shared_drafts import DraftCapture, DraftCommand, DraftFrame, DraftSummary
-from a13n_harness_ui.sharing import GuestToolEvents, forbidden, guest_transcript
+from a13n_harness_ui.sharing import GuestToolEvents, forbidden, guest_thread_summary, guest_transcript
 from a13n_harness_ui.side import SideCancel, SideDelta, SideEvent, SideFrame, SideQuestion, SideTurn
 from a13n_harness_ui.storage.shares import unavailable
 from a13n_harness_ui.storage.usage import ThreadUsageView
@@ -1877,9 +1877,15 @@ def create_webui(
         offset: Annotated[int, Query(ge=0, le=10000)] = 0,
         limit: Annotated[int, Query(ge=1, le=500)] = 200,
         expected_revision: Revision | None = None,
+        thread_id: Annotated[str | None, Query(max_length=80)] = None,
     ) -> GitStatus:
         return await app().host_git_status(
-            path, include_ignored=include_ignored, offset=offset, limit=limit, expected_revision=expected_revision
+            path,
+            include_ignored=include_ignored,
+            offset=offset,
+            limit=limit,
+            expected_revision=expected_revision,
+            thread_id=thread_id,
         )
 
     @server.get("/api/host/git/diff", response_model=GitDiff)
@@ -2639,6 +2645,7 @@ def create_webui(
         archived_only: bool = False,
         include_active: bool = False,
         include_starred: bool = False,
+        include_pending: bool = False,
         pinned: bool | None = None,
         coordinator_thread_id: Annotated[str | None, Query(max_length=80)] = None,
         independent_only: bool = False,
@@ -2653,6 +2660,7 @@ def create_webui(
             archived_only=archived_only,
             include_active=include_active,
             include_starred=include_starred,
+            include_pending=include_pending,
             pinned=pinned,
             coordinator_thread_id=coordinator_thread_id,
             independent_only=independent_only,
@@ -3250,7 +3258,7 @@ def create_webui(
                 raise unavailable()
             if grant.scope == "project":
                 await app().sharing.thread(share_id, coordinator_thread_id)
-            return await app().list_threads(
+            page = await app().list_threads(
                 project_id=grant.target_id if grant.scope == "project" else None,
                 exclude_app_threads=True,
                 coordinator_thread_id=coordinator_thread_id,
@@ -3260,17 +3268,19 @@ def create_webui(
                 limit=limit,
                 sort="touched",
             )
-        if grant.scope == "thread":
+        elif grant.scope == "thread":
             detail = await app().sharing.thread(share_id, grant.target_id)
             return ThreadPage(threads=(detail.thread,), total=1)
-        return await app().list_threads(
-            project_id=grant.target_id,
-            query=query,
-            independent_only=independent_only,
-            cursor=cursor,
-            limit=limit,
-            exclude_app_threads=True,
-        )
+        else:
+            page = await app().list_threads(
+                project_id=grant.target_id,
+                query=query,
+                independent_only=independent_only,
+                cursor=cursor,
+                limit=limit,
+                exclude_app_threads=True,
+            )
+        return page.model_copy(update={"threads": tuple(guest_thread_summary(thread) for thread in page.threads)})
 
     @guest.post(
         "/threads",

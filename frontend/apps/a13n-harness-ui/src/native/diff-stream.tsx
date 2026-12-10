@@ -591,6 +591,7 @@ export function DiffView({
                     >
                       <Changes
                         variant="picker"
+                        threadId={threadId}
                         path={selection.repository_path}
                         selected={selection}
                         select={(next) => {

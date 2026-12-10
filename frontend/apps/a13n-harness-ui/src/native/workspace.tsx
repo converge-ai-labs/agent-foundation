@@ -2488,6 +2488,7 @@ export function NativeWorkspace({
                       >
                         <Changes
                           path={root}
+                          threadId={threadId}
                           selected={selected}
                           highlighted={lastSelected}
                           returnRequest={changesReturnRequest}

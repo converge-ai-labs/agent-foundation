@@ -23,7 +23,7 @@ from a13n_harness_ui.composition import (
     ThreadCompositionSelection,
 )
 from a13n_harness_ui.configuration import LoadedHarnessUiConfiguration
-from a13n_harness_ui.environment_bindings import EnvironmentSelectionPatch
+from a13n_harness_ui.environment_bindings import EnvironmentSelectionPatch, default_local_root
 from a13n_harness_ui.environment_profiles import built_in_environment_profile
 from a13n_harness_ui.environment_runtime import EnvironmentRunService
 from a13n_harness_ui.errors import AppStateError, ThreadError
@@ -167,6 +167,7 @@ class TerminalProjectionService:
         archived_only: bool = False,
         include_active: bool = False,
         include_starred: bool = False,
+        include_pending: bool = False,
         pinned: bool | None = None,
         coordinator_thread_id: str | None = None,
         independent_only: bool = False,
@@ -180,7 +181,15 @@ class TerminalProjectionService:
         if project_scope == "unavailable":
             recency = await self._store.threads.project_recency(include_archived=include_archived or archived_only)
             unavailable = tuple(sorted(set(recency) - source.projects.keys()))
-        active_ids = await self._root_runs.active_thread_ids() if include_active else ()
+        active_ids = await self._root_runs.active_thread_ids() if include_active or include_pending else ()
+        waiting_ids: tuple[str, ...] = ()
+        partition_active_ids = active_ids
+        if include_pending and pinned is not True:
+            waiting_roots = set(await self._store.threads.waiting_root_ids())
+            waiting_owners = await self._store.threads.unarchived_worker_owners(waiting_roots.difference(active_ids))
+            waiting_ids = tuple(waiting_roots | waiting_owners)
+            active_owners = await self._store.threads.unarchived_worker_owners(active_ids)
+            partition_active_ids = (*active_ids, *active_owners.difference(waiting_ids))
         list_records = partial(
             self._threads.list_thread_records,
             query=query,
@@ -193,21 +202,30 @@ class TerminalProjectionService:
             archived_only=archived_only,
             pinned=pinned,
             sort="pinned" if pinned is True else "touched",
-            active_thread_ids=active_ids,
+            active_thread_ids=partition_active_ids,
+            waiting_ids=waiting_ids,
         )
 
-        async def partition(*, active: bool | None, starred: bool | None = None) -> list[Thread]:
+        async def partition(
+            *, active: bool | None, starred: bool | None = None, pending: bool | None = None
+        ) -> list[Thread]:
             threads: list[Thread] = []
             partition_cursor = None
             while True:
                 page = await list_records(
-                    active_only=active, starred=starred, cursor=partition_cursor, limit=100, count="none"
+                    active_only=active,
+                    pending_only=pending,
+                    starred=starred,
+                    cursor=partition_cursor,
+                    limit=100,
+                    count="none",
                 )
                 threads.extend(page.threads)
                 partition_cursor = page.next_cursor
                 if partition_cursor is None:
                     return threads
 
+        pending_threads: list[Thread] = []
         if pinned is True:
             global_pinned_nav = (
                 cursor is None
@@ -231,24 +249,34 @@ class TerminalProjectionService:
                 count="filtered",
             )
         else:
-            inactive = False if include_active else None
-            active_threads = await partition(active=True) if cursor is None and active_ids else []
+            inactive = False if include_active or include_pending else None
+            not_pending = False if include_pending else None
+            active_threads = await partition(active=True) if cursor is None and partition_active_ids else []
+            pending_threads = (
+                await partition(active=inactive, pending=True) if cursor is None and include_pending else []
+            )
             starred_threads = (
-                await partition(active=inactive, starred=True) if cursor is None and include_starred else []
+                await partition(active=inactive, starred=True, pending=not_pending)
+                if cursor is None and include_starred
+                else []
             )
             page = await list_records(
                 starred=False if include_starred else None,
                 active_only=inactive,
+                pending_only=not_pending,
                 cursor=cursor,
                 limit=limit,
                 count="unpartitioned",
             )
-        rows = await self._activity_rows((*active_threads, *starred_threads, *page.threads), source)
-        recent_offset = len(active_threads) + len(starred_threads)
+        rows = await self._activity_rows((*active_threads, *pending_threads, *starred_threads, *page.threads), source)
+        pending_offset = len(active_threads)
+        starred_offset = pending_offset + len(pending_threads)
+        recent_offset = starred_offset + len(starred_threads)
         return ThreadActivityPage(
             project_id=project_id,
-            active_rows=rows[: len(active_threads)],
-            starred_rows=rows[len(active_threads) : recent_offset],
+            active_rows=rows[:pending_offset],
+            pending_rows=rows[pending_offset:starred_offset],
+            starred_rows=rows[starred_offset:recent_offset],
             rows=rows[recent_offset:],
             total=page.total,
             next_cursor=page.next_cursor,
@@ -269,14 +297,16 @@ class TerminalProjectionService:
         latest = await self._root_runs.latest_summaries(thread_ids)
         counts, running = await self._store.child_executions.status_counts_for_roots(thread_ids)
         active_child_ids = await self._children.active_execution_ids()
-        active_worker_owners = (
-            await self._store.threads.active_worker_owners(await self._root_runs.active_thread_ids())
-            if any(
-                thread.role == "coordinator" and not thread.archived and (thread.unarchived_worker_count or 0) > 0
-                for thread in threads
-            )
-            else set()
-        )
+        active_worker_counts: dict[str, int] = {}
+        waiting_worker_owners: set[str] = set()
+        if any(
+            thread.role == "coordinator" and not thread.archived and (thread.unarchived_worker_count or 0) > 0
+            for thread in threads
+        ):
+            active_ids = set(await self._root_runs.active_thread_ids())
+            active_worker_counts = await self._store.threads.unarchived_worker_counts(active_ids)
+            waiting_ids = set(await self._store.threads.waiting_root_ids()).difference(active_ids)
+            waiting_worker_owners = await self._store.threads.unarchived_worker_owners(waiting_ids)
 
         rows: list[ThreadActivityView] = []
         for thread, record in zip(threads, records, strict=True):
@@ -302,6 +332,27 @@ class TerminalProjectionService:
                 if custom_profile is not None
                 else thread.configuration.environment_profile_id
             )
+            configuration = thread.configuration
+            branch_snapshot = record.git_branch_snapshot
+            if (
+                branch_snapshot is not None
+                and branch_snapshot.primary_root is not None
+                and (
+                    not configuration.working_directories_available
+                    or branch_snapshot.primary_root
+                    != default_local_root(configuration.local_roots, configuration.default_environment)
+                )
+            ):
+                branch_snapshot = None
+            bindings = configuration.environment_bindings
+            default_alias = configuration.default_environment
+            if default_alias is None and not configuration.local_roots and bindings:
+                default_alias = bindings[0].alias
+            default_binding = next((binding for binding in bindings if binding.alias == default_alias), None)
+            device = source.devices.get(default_binding.device_id) if default_binding is not None else None
+            additional_device_ids = {binding.device_id for binding in bindings}
+            if default_binding is not None:
+                additional_device_ids.discard(default_binding.device_id)
             status_counts = counts.get(thread.thread_id, {})
             running_ids = running.get(thread.thread_id, ())
             active = sum(1 for execution_id in running_ids if execution_id in active_child_ids)
@@ -320,7 +371,7 @@ class TerminalProjectionService:
             if thread.root_activity.state is RootActivityState.inactive:
                 if decision is not None:
                     actions.append("respond")
-                if not thread.archived and thread.thread_id not in active_worker_owners:
+                if not thread.archived and thread.thread_id not in active_worker_counts:
                     actions.append("archive")
             else:
                 actions.extend(thread.root_activity.available_actions)
@@ -332,6 +383,13 @@ class TerminalProjectionService:
                     else thread.configuration.project_id or "No project",
                     agent_name=agent.name if agent is not None else thread.configuration.agent_source.id,
                     environment_name=environment_name,
+                    git_branch=branch_snapshot.branch if branch_snapshot is not None else None,
+                    git_detached=branch_snapshot is not None and branch_snapshot.branch is None,
+                    default_device_name=device.name if device is not None else None,
+                    default_device_remote=default_binding is not None,
+                    additional_device_count=len(additional_device_ids),
+                    active_worker_count=active_worker_counts.get(thread.thread_id, 0),
+                    waiting_worker=thread.thread_id in waiting_worker_owners,
                     pending_decision=decision,
                     latest_operation=operation,
                     children=child_counts,

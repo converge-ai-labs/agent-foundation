@@ -38,7 +38,8 @@
     block-size: 22px;
   }
 }
-.navigationViewMenu [data-slot="menu-radio-item"] {
+.navigationViewMenu
+  :is([data-slot="menu-radio-item"], [data-slot="menu-checkbox-item"]) {
   font-size: var(--harness-nav-font);
 }
 .navigationHeading > span {
@@ -281,6 +282,59 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
+.statusGroup {
+  margin-block-end: 8px;
+}
+.statusToggle {
+  flex: 1;
+  min-width: 0;
+  min-height: 30px;
+  padding-inline: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--harness-nav-font);
+  font-weight: 500;
+  color: var(--a13n-secondary);
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.statusToggle > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: start;
+}
+.statusCount {
+  flex-shrink: 0;
+  font-size: var(--a13n-text-xs);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--a13n-tertiary);
+}
+.statusIndicator {
+  display: grid;
+  place-items: center;
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+}
+.statusIndicator > svg {
+  width: 12px;
+  height: 12px;
+  transition: transform 120ms ease;
+}
+.statusGroup .statusRead {
+  margin-inline-start: auto;
+  color: var(--a13n-secondary);
+  flex-shrink: 0;
+}
+.statusGroup .statusRead:hover {
+  color: var(--a13n-text);
+}
 .threadRow {
   position: relative;
   display: flex;
@@ -366,7 +420,8 @@
       translate: 0 -50%;
       inset-inline-end: 0;
     }
-    &:is(:hover, :focus-within, :has([data-popup-open])) .threadLink {
+    &:not([data-metadata]):is(:hover, :focus-within, :has([data-popup-open]))
+      .threadLink {
       padding-inline-end: 32px;
     }
     &:has(
@@ -375,7 +430,7 @@
         .threadStatus,
         .draftMarker,
         .resultDot
-      ):is(:hover, :focus-within, :has([data-popup-open]))
+      ):not([data-metadata]):is(:hover, :focus-within, :has([data-popup-open]))
       .threadLink {
       padding-inline-end: 8px;
     }
@@ -448,6 +503,63 @@
 }
 .threadLabel {
   flex: 1;
+}
+.threadRow[data-metadata],
+.threadRow[data-metadata] .threadLink {
+  align-items: flex-start;
+}
+.threadRow[data-metadata]
+  :is(.threadStatus, .coordinatorActivity, .draftMarker, .resultDot) {
+  margin-block-start: 1px;
+}
+.threadRow[data-metadata] .resultDot {
+  min-height: 18px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .threadRow[data-metadata] .threadActions {
+    top: 15px;
+  }
+  .threadRow[data-metadata]:not(
+      :has(
+        .threadStar,
+        .coordinatorActivity,
+        .threadStatus,
+        .draftMarker,
+        .resultDot
+      )
+    )
+    .threadLink {
+    padding-inline-end: 32px;
+  }
+}
+.threadMetadata {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: max-content;
+  max-width: 100%;
+  min-width: 0;
+  white-space: nowrap;
+  font-size: var(--a13n-text-xs);
+  line-height: 15px;
+  color: var(--a13n-secondary);
+}
+.threadMetadata > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.metadataSep {
+  flex-shrink: 0;
+  color: var(--a13n-tertiary);
+}
+.threadMetadata > :is([data-field="branch"], [data-field="project"]) {
+  flex: 1 1 0;
+  max-width: max-content;
+}
+.threadMetadata > [data-field="updated"] {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
 }
 .threadLink strong {
   display: block;

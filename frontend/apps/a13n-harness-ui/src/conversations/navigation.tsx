@@ -21,6 +21,10 @@ import {
   MenuTrigger,
   MenuPopup,
   MenuItem,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuSeparator,
+  MenuCheckboxItem,
   MenuRadioGroup,
   MenuRadioItem,
   Tooltip,
@@ -69,7 +73,14 @@ import { RenameProject } from "../configuration/rename-project";
 import { newConversationPath } from "./new-conversation";
 import { ThreadRow } from "./thread-row";
 import styles from "./conversation.module.css";
-import { readPreference, writePreference } from "../shell/preferences";
+import { writePreference } from "../shell/preferences";
+import {
+  NavigationDisplay,
+  metadataFields,
+  readGrouping,
+  readMetadata,
+  type MetadataField,
+} from "./navigation-display";
 import {
   shortcutAttributes,
   useWorkbenchShortcut,
@@ -156,13 +167,27 @@ export function ConversationNavigation({
   const selectedOwnerIsPinned = Boolean(
     selectedOwner?.pinned && !selectedOwner.archived,
   );
-  const [view, setView] = useState<"projects" | "recent">(() =>
-    readPreference("navigation-view", "projects") === "recent"
-      ? "recent"
-      : "projects",
-  );
+  const [view, setView] = useState(readGrouping);
+  const [metadata, setMetadata] = useState(readMetadata);
+  const [now, setNow] = useState(Date.now);
+  const updated = metadata.includes("updated");
+  useEffect(() => {
+    if (!updated || !active) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
+  }, [active, updated]);
+  const changeMetadata = (field: MetadataField, checked: boolean) => {
+    const next = checked
+      ? [...metadata, field]
+      : metadata.filter((item) => item !== field);
+    if (field === "updated" && checked) setNow(Date.now());
+    setMetadata(next);
+    writePreference("navigation-metadata", next.join(","));
+  };
   const changeView = (value: unknown) => {
-    const next = value === "recent" ? "recent" : "projects";
+    if (value !== "projects" && value !== "status" && value !== "recent")
+      return;
+    const next = value;
     order.cancel();
     drag.cancel();
     setView(next);
@@ -295,6 +320,30 @@ export function ConversationNavigation({
   );
   const chatOrder = useChatOrder();
   const transport = useTransport();
+  const guest = Boolean(transport.shareId);
+  const visibleFields = guest
+    ? metadataFields.filter(
+        (field) => field === "project" || field === "updated",
+      )
+    : metadataFields;
+  const display = useMemo(
+    () => ({
+      groupBy: view,
+      metadata: guest
+        ? metadata.filter((field) => field === "project" || field === "updated")
+        : metadata,
+      projects: projectNames,
+      projectsLoaded: projects.data !== undefined,
+      now,
+    }),
+    [view, metadata, guest, projectNames, projects.data, now],
+  );
+  const metadataLabels = {
+    branch: t("Branch"),
+    project: t("Project"),
+    host: t("Host"),
+    updated: t("Updated time"),
+  };
   const queries = useQueryClient();
   const transfer = useMutation({
     mutationFn: ({
@@ -412,237 +461,278 @@ export function ConversationNavigation({
     // Opening a different Thread reveals its group, but refreshes do not undo a manual collapse.
   }, [selectedId, activeGroup, setExpanded]);
   return (
-    <NavigationDragContext.Provider
-      value={{
-        begin: (event, source) => {
-          if (!transfer.isPending) drag.begin(event, source);
-        },
-        moving:
-          drag.source?.id ??
-          (transfer.isPending
-            ? transfer.variables?.thread.thread_id
-            : undefined),
-        moveThread,
-      }}
-    >
-      <div className={styles.navigation} data-sidebar-read-scope tabIndex={-1}>
-        <nav aria-label={t("Chat shortcuts")} className={styles.shortcuts}>
-          <NavLink
-            to="/new"
-            end
-            className={styles.newConversationLink}
-            {...shortcutAttributes(t("New"), newChatShortcut)}
-          >
-            <Plus size={18} aria-hidden="true" />
-            <span>{t("New")}</span>
-          </NavLink>
-          <ChatSearch
-            onOpen={() => {
-              order.cancel();
-              drag.cancel();
-            }}
-          />
-          <InboxNavigation />
-          <BotNavigation />
-          <AppSidebarItems />
-        </nav>
-        <SidebarReadNotice
-          active={active}
-          message={t(
-            "Some sidebar items couldn't be refreshed. Existing items are kept.",
-          )}
-          {...refreshFailures}
-        />
-        {!showPinnedSection && (
-          <SidebarListNotice
-            active={active}
-            list={pinnedList}
-            initialMessage={t("Couldn't load pinned chats.")}
-          />
-        )}
-        {showPinnedSection && (
-          <NavigationDragContext.Provider value={null}>
-            <section aria-label={t("Pinned")} className={styles.pinnedSection}>
-              <div className={styles.navigationHeading}>
-                <span>{t("Pinned")}</span>
-              </div>
-              <div className={`${styles.pinnedList} a13n-scrollbar`}>
-                {pinnedRows.map((row) => {
-                  const projectId = row.thread.configuration.project_id;
-                  const projectName =
-                    projectId == null
-                      ? t("Without a project")
-                      : (projectNames.get(projectId) ??
-                        t("Unavailable projects"));
-                  return row.thread.role === "coordinator" ? (
-                    <CoordinatorEntry
-                      key={row.thread.thread_id}
-                      row={row}
-                      activeWorkerCount={
-                        pinnedObservations.activeWorkerCounts.get(
-                          row.thread.thread_id,
-                        ) ?? 0
-                      }
-                      hasObservedWorker={pinnedObservations.ownersWithObservedWorkers.has(
-                        row.thread.thread_id,
-                      )}
-                      enabled={active}
-                      disclosed={pinnedDisclosed.has(row.thread.thread_id)}
-                      onDisclosureChange={setPinnedDisclosedGroup}
-                      selected={selected}
-                      selectedUpdatedAt={selectedDetail.dataUpdatedAt}
-                      pinnedSection
-                      projectName={projectName}
-                    />
-                  ) : (
-                    <ThreadRow
-                      key={row.thread.thread_id}
-                      row={row}
-                      pinnedSection
-                      projectName={projectName}
-                    />
-                  );
-                })}
-                <SidebarListNotice
-                  active={active}
-                  list={pinnedList}
-                  initialMessage={t("Couldn't load pinned chats.")}
-                />
-                {pinnedList.hasNextPage && (
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    className={styles.showMore}
-                    loading={pinnedList.isFetchingNextPage}
-                    disabled={pinnedList.isFetching}
-                    onClick={() =>
-                      void pinnedList.fetchNextPage({ cancelRefetch: false })
-                    }
-                    aria-label={t("Show more pinned chats")}
-                  >
-                    {t("Show more")}
-                  </Button>
-                )}
-              </div>
-            </section>
-          </NavigationDragContext.Provider>
-        )}
-        <div className={styles.navigationHeading}>
-          <span>{view === "recent" ? t("Recent") : t("Projects")}</span>
-          <div className={styles.navigationHeadingActions}>
-            <Menu>
-              <MenuTrigger
-                render={<Button variant="ghost" size="icon-sm" />}
-                aria-label={t("Conversation display")}
-                title={t("Conversation display")}
-              >
-                <DotsThree />
-              </MenuTrigger>
-              <MenuPopup align="end" className={styles.navigationViewMenu}>
-                <MenuRadioGroup
-                  value={view}
-                  onValueChange={changeView}
-                  aria-label={t("Display as")}
-                >
-                  <MenuRadioItem value="projects" closeOnClick>
-                    {t("Projects")}
-                  </MenuRadioItem>
-                  <MenuRadioItem value="recent" closeOnClick>
-                    {t("Conversations")}
-                  </MenuRadioItem>
-                </MenuRadioGroup>
-              </MenuPopup>
-            </Menu>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={view === "recent" ? t("New chat") : t("Add project")}
-              title={view === "recent" ? t("New chat") : t("Add project")}
-              onClick={() =>
-                view === "recent"
-                  ? navigate(newConversationPath())
-                  : setAdding(true)
-              }
-            >
-              <Plus />
-            </Button>
-          </div>
-        </div>
-        <SidebarReadNotice
-          active={active && view === "projects"}
-          message={t("Couldn't load projects.")}
-          errors={
-            projects.data === undefined && !projects.isFetching
-              ? [projects.error]
-              : []
-          }
-          retry={() => projects.refetch({ cancelRefetch: false })}
-        />
+    <NavigationDisplay.Provider value={display}>
+      <NavigationDragContext.Provider
+        value={{
+          begin: (event, source) => {
+            if (!transfer.isPending) drag.begin(event, source);
+          },
+          moving:
+            drag.source?.id ??
+            (transfer.isPending
+              ? transfer.variables?.thread.thread_id
+              : undefined),
+          moveThread,
+        }}
+      >
         <div
-          className={`${styles.threadGroups} a13n-scrollbar`}
-          data-project-scroll
+          className={styles.navigation}
+          data-sidebar-read-scope
+          tabIndex={-1}
         >
-          {view === "projects" && projects.isPending && (
-            <p role="status">{t("Loading projects…")}</p>
+          <nav aria-label={t("Chat shortcuts")} className={styles.shortcuts}>
+            <NavLink
+              to="/new"
+              end
+              className={styles.newConversationLink}
+              {...shortcutAttributes(t("New"), newChatShortcut)}
+            >
+              <Plus size={18} aria-hidden="true" />
+              <span>{t("New")}</span>
+            </NavLink>
+            <ChatSearch
+              onOpen={() => {
+                order.cancel();
+                drag.cancel();
+              }}
+            />
+            <InboxNavigation />
+            <BotNavigation />
+            <AppSidebarItems />
+          </nav>
+          <SidebarReadNotice
+            active={active}
+            message={t(
+              "Some sidebar items couldn't be refreshed. Existing items are kept.",
+            )}
+            {...refreshFailures}
+          />
+          {!showPinnedSection && (
+            <SidebarListNotice
+              active={active}
+              list={pinnedList}
+              initialMessage={t("Couldn't load pinned chats.")}
+            />
           )}
-          <div hidden={view !== "projects"}>
-            {groups.map((group) => (
-              <ProjectGroup
-                key={group.id}
-                group={group}
-                expanded={
-                  expanded[group.id] ??
-                  (activeGroup === group.id ||
-                    (projects.data?.length === 0 &&
-                      group.id === "@projectless"))
-                }
-                toggle={(open) => setExpanded(group.id, open)}
-                enabled={active && view === "projects"}
-                selected={activeGroup === group.id ? selected : undefined}
-                selectedUpdatedAt={selectedDetail.dataUpdatedAt}
-                create={() =>
-                  navigate(newConversationPath(group.projectId ?? null))
-                }
-                order={order}
-                chatOrder={chatOrder}
-                drag={drag}
-                rename={() => setRenaming(group)}
-                pinnedIds={pinnedIds}
-                pinnedCount={pinnedByGroup.get(group.id) ?? 0}
-              />
-            ))}
-          </div>
-          {view === "recent" && (
+          {showPinnedSection && (
             <NavigationDragContext.Provider value={null}>
-              <RecentNavigation
-                enabled={active}
-                selected={selected}
-                selectedUpdatedAt={selectedDetail.dataUpdatedAt}
-                pinnedIds={pinnedIds}
-              />
+              <section
+                aria-label={t("Pinned")}
+                className={styles.pinnedSection}
+              >
+                <div className={styles.navigationHeading}>
+                  <span>{t("Pinned")}</span>
+                </div>
+                <div className={`${styles.pinnedList} a13n-scrollbar`}>
+                  {pinnedRows.map((row) => {
+                    const projectId = row.thread.configuration.project_id;
+                    const projectName =
+                      projectId == null
+                        ? t("Without a project")
+                        : (projectNames.get(projectId) ??
+                          t("Unavailable projects"));
+                    return row.thread.role === "coordinator" ? (
+                      <CoordinatorEntry
+                        key={row.thread.thread_id}
+                        row={row}
+                        activeWorkerCount={
+                          pinnedObservations.activeWorkerCounts.get(
+                            row.thread.thread_id,
+                          ) ?? 0
+                        }
+                        hasObservedWorker={pinnedObservations.ownersWithObservedWorkers.has(
+                          row.thread.thread_id,
+                        )}
+                        enabled={active}
+                        disclosed={pinnedDisclosed.has(row.thread.thread_id)}
+                        onDisclosureChange={setPinnedDisclosedGroup}
+                        selected={selected}
+                        selectedUpdatedAt={selectedDetail.dataUpdatedAt}
+                        pinnedSection
+                        projectName={projectName}
+                      />
+                    ) : (
+                      <ThreadRow
+                        key={row.thread.thread_id}
+                        row={row}
+                        pinnedSection
+                        projectName={projectName}
+                      />
+                    );
+                  })}
+                  <SidebarListNotice
+                    active={active}
+                    list={pinnedList}
+                    initialMessage={t("Couldn't load pinned chats.")}
+                  />
+                  {pinnedList.hasNextPage && (
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      className={styles.showMore}
+                      loading={pinnedList.isFetchingNextPage}
+                      disabled={pinnedList.isFetching}
+                      onClick={() =>
+                        void pinnedList.fetchNextPage({ cancelRefetch: false })
+                      }
+                      aria-label={t("Show more pinned chats")}
+                    >
+                      {t("Show more")}
+                    </Button>
+                  )}
+                </div>
+              </section>
             </NavigationDragContext.Provider>
           )}
+          <div className={styles.navigationHeading}>
+            <span>
+              {view === "projects"
+                ? t("Projects")
+                : view === "status"
+                  ? t("Status")
+                  : t("Recent")}
+            </span>
+            <div className={styles.navigationHeadingActions}>
+              <Menu>
+                <MenuTrigger
+                  render={<Button variant="ghost" size="icon-sm" />}
+                  aria-label={t("Conversation display")}
+                  title={t("Conversation display")}
+                >
+                  <DotsThree />
+                </MenuTrigger>
+                <MenuPopup align="end" className={styles.navigationViewMenu}>
+                  <MenuGroup>
+                    <MenuGroupLabel>{t("Group by")}</MenuGroupLabel>
+                    <MenuRadioGroup
+                      value={view}
+                      onValueChange={changeView}
+                      aria-label={t("Group by")}
+                    >
+                      <MenuRadioItem value="projects" closeOnClick>
+                        {t("Project")}
+                      </MenuRadioItem>
+                      <MenuRadioItem value="status" closeOnClick>
+                        {t("Status")}
+                      </MenuRadioItem>
+                      <MenuRadioItem value="recent" closeOnClick>
+                        {t("None")}
+                      </MenuRadioItem>
+                    </MenuRadioGroup>
+                  </MenuGroup>
+                  <MenuSeparator />
+                  <MenuGroup>
+                    <MenuGroupLabel>{t("Show")}</MenuGroupLabel>
+                    {visibleFields.map((field) => (
+                      <MenuCheckboxItem
+                        key={field}
+                        checked={metadata.includes(field)}
+                        closeOnClick={false}
+                        onCheckedChange={(checked) =>
+                          changeMetadata(field, checked)
+                        }
+                      >
+                        {metadataLabels[field]}
+                      </MenuCheckboxItem>
+                    ))}
+                  </MenuGroup>
+                </MenuPopup>
+              </Menu>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={
+                  view !== "projects" ? t("New chat") : t("Add project")
+                }
+                title={view !== "projects" ? t("New chat") : t("Add project")}
+                onClick={() =>
+                  view !== "projects"
+                    ? navigate(newConversationPath())
+                    : setAdding(true)
+                }
+              >
+                <Plus />
+              </Button>
+            </div>
+          </div>
+          <SidebarReadNotice
+            active={active && view === "projects"}
+            message={t("Couldn't load projects.")}
+            errors={
+              projects.data === undefined && !projects.isFetching
+                ? [projects.error]
+                : []
+            }
+            retry={() => projects.refetch({ cancelRefetch: false })}
+          />
+          <div
+            className={`${styles.threadGroups} a13n-scrollbar`}
+            data-project-scroll
+          >
+            {view === "projects" && projects.isPending && (
+              <p role="status">{t("Loading projects…")}</p>
+            )}
+            <div hidden={view !== "projects"}>
+              {groups.map((group) => (
+                <ProjectGroup
+                  key={group.id}
+                  group={group}
+                  expanded={
+                    expanded[group.id] ??
+                    (activeGroup === group.id ||
+                      (projects.data?.length === 0 &&
+                        group.id === "@projectless"))
+                  }
+                  toggle={(open) => setExpanded(group.id, open)}
+                  enabled={active && view === "projects"}
+                  selected={activeGroup === group.id ? selected : undefined}
+                  selectedUpdatedAt={selectedDetail.dataUpdatedAt}
+                  create={() =>
+                    navigate(newConversationPath(group.projectId ?? null))
+                  }
+                  order={order}
+                  chatOrder={chatOrder}
+                  drag={drag}
+                  rename={() => setRenaming(group)}
+                  pinnedIds={pinnedIds}
+                  pinnedCount={pinnedByGroup.get(group.id) ?? 0}
+                />
+              ))}
+            </div>
+            {view !== "projects" && (
+              <NavigationDragContext.Provider value={null}>
+                <RecentNavigation
+                  key={view}
+                  status={view === "status"}
+                  enabled={active}
+                  selected={selected}
+                  selectedUpdatedAt={selectedDetail.dataUpdatedAt}
+                  pinnedIds={pinnedIds}
+                />
+              </NavigationDragContext.Provider>
+            )}
+          </div>
+          <ErrorNotice error={transfer.error} inline />
+          <span className={styles.srOnly} role="status">
+            {order.announcement}
+          </span>
+          {adding && (
+            <NewProject
+              close={() => setAdding(false)}
+              created={(id) => setExpanded(id, true)}
+            />
+          )}
+          {drag.overlay}
+          {renaming?.projectId && (
+            <RenameProject
+              projectId={renaming.projectId}
+              name={renaming.name}
+              close={() => setRenaming(null)}
+            />
+          )}
         </div>
-        <ErrorNotice error={transfer.error} inline />
-        <span className={styles.srOnly} role="status">
-          {order.announcement}
-        </span>
-        {adding && (
-          <NewProject
-            close={() => setAdding(false)}
-            created={(id) => setExpanded(id, true)}
-          />
-        )}
-        {drag.overlay}
-        {renaming?.projectId && (
-          <RenameProject
-            projectId={renaming.projectId}
-            name={renaming.name}
-            close={() => setRenaming(null)}
-          />
-        )}
-      </div>
-    </NavigationDragContext.Provider>
+      </NavigationDragContext.Provider>
+    </NavigationDisplay.Provider>
   );
 }
 
