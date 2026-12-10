@@ -4,6 +4,7 @@ import {
   ArrowDownIcon,
   ArrowUpIcon,
   GlobeIcon,
+  PlusIcon,
   XIcon,
 } from "@phosphor-icons/react";
 import { useState } from "react";
@@ -123,12 +124,14 @@ function ThreadBrowser({
         />
       ) : (
         !binding.error && (
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-2.5">
             <div className="flex items-center justify-between gap-3">
               {items.length ? (
-                <h3 className="text-sm font-medium">{t("Browser bindings")}</h3>
+                <h3 className="text-[13px] font-medium text-foreground">
+                  {t("Browser bindings")}
+                </h3>
               ) : (
-                <p className="text-sm text-muted-foreground">
+                <p className="text-[13px] text-muted-foreground">
                   {t("No browser selected.")}
                 </p>
               )}
@@ -143,7 +146,7 @@ function ThreadBrowser({
               )}
             </div>
             {items.length > 0 && (
-              <ol className="flex flex-col gap-1">
+              <ol className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
                 {items.map((item, index) => (
                   <BindingRow
                     key={item.browser_id}
@@ -160,7 +163,24 @@ function ThreadBrowser({
         )
       )}
       {browser.data && (
-        <>
+        <section className="flex flex-col gap-3 border-t border-border pt-4">
+          {(items.length > 1 || editing) && (
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                <h3 className="truncate text-[13px] font-medium text-foreground">
+                  {browser.data.name}
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  {t(
+                    browser.data.source === "managed"
+                      ? "Managed browser"
+                      : "External CDP",
+                  )}
+                </p>
+              </div>
+              <StatePill state={browser.data.status} />
+            </div>
+          )}
           {editable && (
             <BrowserControl
               key={browser.data.id}
@@ -174,9 +194,9 @@ function ThreadBrowser({
             allowed={editable}
             showDelete={false}
           />
-        </>
+        </section>
       )}
-      <div>
+      <div className="border-t border-border pt-3">
         <Button
           variant="ghost"
           size="sm"
@@ -212,26 +232,38 @@ function BindingRow({
         type="button"
         aria-pressed={selected}
         onClick={onClick}
-        className="flex w-full cursor-pointer flex-col gap-1 rounded-md px-3 py-2 text-left hover:bg-accent aria-pressed:bg-accent focus-visible:outline-2"
+        className="flex w-full cursor-pointer items-start justify-between gap-2.5 px-3 py-2.5 text-left transition-colors hover:bg-accent/50 aria-pressed:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2"
       >
-        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="min-w-0 break-all text-sm font-medium">
-            {browser.data?.name ?? item.browser_id}
-          </span>
-          {isDefault && (
-            <span className="text-xs text-muted-foreground">
-              {t("Default")}
+        <span className="flex min-w-0 flex-1 flex-col gap-1">
+          <span className="flex flex-wrap items-center gap-1.5">
+            <span className="min-w-0 break-all text-sm font-medium text-foreground">
+              {browser.data?.name ?? item.browser_id}
             </span>
-          )}
-          {browser.data && <StatePill state={browser.data.status} />}
+            {isDefault && (
+              <span className="rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-medium leading-none text-muted-foreground">
+                {t("Default")}
+              </span>
+            )}
+          </span>
+          <span className="text-xs text-muted-foreground">
+            {t(
+              item.tab_access === "global"
+                ? "All browser tabs"
+                : "Thread-owned tabs",
+            )}
+            {" · "}
+            {t(
+              item.preparation === "run_start"
+                ? "When the run starts"
+                : "On first browser tool use",
+            )}
+          </span>
         </span>
-        <span className="text-xs text-muted-foreground">
-          {t(
-            item.tab_access === "global"
-              ? "All browser tabs"
-              : "Thread-owned tabs",
-          )}
-        </span>
+        {browser.data && (
+          <span className="shrink-0 pt-0.5">
+            <StatePill state={browser.data.status} />
+          </span>
+        )}
       </button>
     </li>
   );
@@ -325,7 +357,7 @@ function BindingForm({
       <p className="text-xs text-muted-foreground">
         {t("The first browser is the default. Changes apply to the next run.")}
       </p>
-      <ol className="flex flex-col gap-4">
+      <ol className="flex flex-col gap-2.5">
         {items.map((item, index) => {
           const choices = available.filter(
             (option) =>
@@ -340,37 +372,45 @@ function BindingForm({
           return (
             <li
               key={item.browser_id}
-              className="flex flex-col gap-2 border-b border-border pb-4"
+              className="flex flex-col gap-2 rounded-xl border border-border bg-card p-2.5"
             >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs text-muted-foreground">
-                  {index === 0 ? t("Default") : index + 1}
+              <div className="flex items-center justify-between gap-2 border-b border-border/70 pb-1.5">
+                <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                  <span className="tabular-nums">{index + 1}</span>
+                  {index === 0 && (
+                    <span className="rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-medium leading-none text-foreground">
+                      {t("Default")}
+                    </span>
+                  )}
                 </span>
-                <div className="flex gap-1">
+                <div className="flex items-center gap-0.5">
                   <Button
                     type="button"
                     size="icon-sm"
                     variant="ghost"
+                    className="h-6 w-6"
                     aria-label={t("Move browser up")}
                     disabled={index === 0}
                     onClick={() => move(index, index - 1)}
                   >
-                    <ArrowUpIcon size={14} />
+                    <ArrowUpIcon size={13} />
                   </Button>
                   <Button
                     type="button"
                     size="icon-sm"
                     variant="ghost"
+                    className="h-6 w-6"
                     aria-label={t("Move browser down")}
                     disabled={index === items.length - 1}
                     onClick={() => move(index, index + 1)}
                   >
-                    <ArrowDownIcon size={14} />
+                    <ArrowDownIcon size={13} />
                   </Button>
                   <Button
                     type="button"
                     size="icon-sm"
                     variant="ghost"
+                    className="h-6 w-6 hover:text-destructive"
                     aria-label={t("Remove browser")}
                     onClick={() =>
                       setItems((previous) =>
@@ -378,11 +418,12 @@ function BindingForm({
                       )
                     }
                   >
-                    <XIcon size={14} />
+                    <XIcon size={13} />
                   </Button>
                 </div>
               </div>
               <ChoiceField
+                data-field-layout="stacked"
                 label={t("Browser")}
                 value={item.browser_id}
                 onValueChange={(value) =>
@@ -394,6 +435,7 @@ function BindingForm({
                 }))}
               />
               <ChoiceField
+                data-field-layout="stacked"
                 label={t("Tab access")}
                 value={item.tab_access ?? "thread"}
                 onValueChange={(value) =>
@@ -407,6 +449,7 @@ function BindingForm({
                 ]}
               />
               <ChoiceField
+                data-field-layout="stacked"
                 label={t("Start browser")}
                 value={item.preparation ?? "first_use"}
                 onValueChange={(value) =>
@@ -424,7 +467,7 @@ function BindingForm({
           );
         })}
       </ol>
-      <div>
+      <div className="flex items-center justify-between gap-2">
         <Button
           type="button"
           size="sm"
@@ -434,8 +477,14 @@ function BindingForm({
             if (add) setItems((previous) => [...previous, newBinding(add.id)]);
           }}
         >
+          <PlusIcon size={14} aria-hidden="true" />
           {t("Add browser")}
         </Button>
+        {items.length > 0 && (
+          <span className="text-xs tabular-nums text-muted-foreground">
+            {items.length} / {BINDING_LIMIT}
+          </span>
+        )}
       </div>
       {missing && !options.isPending && !options.error && (
         <p role="status" className="text-xs text-muted-foreground">
@@ -449,16 +498,18 @@ function BindingForm({
           void options.refetch();
         }}
       />
-      <FormActions
-        pending={save.isPending || reload.isPending}
-        disabled={
-          !basis ||
-          (items.length > 0 &&
-            (missing || options.isPending || !!options.error))
-        }
-        onCancel={close}
-        label={t("Save selection")}
-      />
+      <div className="border-t border-border pt-3">
+        <FormActions
+          pending={save.isPending || reload.isPending}
+          disabled={
+            !basis ||
+            (items.length > 0 &&
+              (missing || options.isPending || !!options.error))
+          }
+          onCancel={close}
+          label={t("Save selection")}
+        />
+      </div>
     </form>
   );
 }
