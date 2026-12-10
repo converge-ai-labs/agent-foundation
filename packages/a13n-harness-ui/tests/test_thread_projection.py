@@ -18,7 +18,7 @@ from pydantic_ai.messages import RetryPromptPart, ToolReturnPart
 @pytest.mark.parametrize(
     ("outcome", "content"),
     [
-        ("success", "x" * (128 * 1024)),
+        pytest.param("success", "x" * (128 * 1024), id="success-large-text"),
         ("failed", "plain result"),
         ("denied", {"ok": False}),
         ("interrupted", None),
