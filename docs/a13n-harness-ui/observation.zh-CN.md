@@ -35,6 +35,8 @@ description: 将 Harness UI 的运行轨迹与性能指标通过 OpenTelemetry �
 
 没有现成 Host provider 时，App 会创建私有的 OTLP/HTTP tracer provider。自动配置支持 `OTEL_TRACES_EXPORTER=otlp` 或 `none`，协议为 `http/protobuf`。标准 OTel 资源、采样、批处理、TLS 和超时设置均适用。`OTEL_SDK_DISABLED=true` 会阻止自动 SDK 设置。指标需要单独配置 meter provider。
 
+App 自动配置的 exporter 默认使用 gzip，每个请求的未压缩 protobuf 上限为 16 MiB。如果采集器或代理的上限更低，请将 `A13N_OTLP_TRACES_MAX_REQUEST_BYTES` 设为更小的字节数。可通过 `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION` 或 `OTEL_EXPORTER_OTLP_COMPRESSION` 修改压缩方式。
+
 如果没有收到追踪，检查端点、凭据、追踪专用覆盖、采样设置和[本地诊断](automation-and-troubleshooting.md#logs-updates-and-exit)。成功回答说明模型执行正常；看到追踪才说明导出成功。已保存的对话独立于追踪和后端保留策略。
 
 ## Langfuse

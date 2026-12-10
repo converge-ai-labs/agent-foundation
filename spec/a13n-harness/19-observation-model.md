@@ -106,6 +106,10 @@ The Harness does not construct or register an SDK provider, processor, reader, e
 
 This convention preserves an inert environment default without separate development and production profiles. A Host that explicitly supplies a tracer provider directly enables complete structural instrumentation and receives the `standard` content default.
 
+A Host can explicitly call `a13n_harness.otlp.create_otlp_span_exporter()` for OTLP/HTTP protobuf tracing and attach it to its own span processor. Harness Run instrumentation continues to use only the OpenTelemetry API. The helper does not install providers or processors; the Host owns their lifecycle.
+
+The exporter limits each request to 16 MiB of uncompressed protobuf by default. The `max_request_bytes` argument overrides `A13N_OTLP_TRACES_MAX_REQUEST_BYTES`; both accept a positive integer number of bytes. The exporter splits larger processor batches and drops a span that cannot fit on its own, logging its size and continuing with the other spans. A delegate export failure stops the remaining requests in that processor batch. The helper defaults to gzip when neither `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION` nor `OTEL_EXPORTER_OTLP_COMPRESSION` is set. The SDK resolves explicit compression, transport timeouts, and other OTLP/HTTP settings.
+
 ### Single Owner
 
 The Harness rejects any competing instrumentation path:

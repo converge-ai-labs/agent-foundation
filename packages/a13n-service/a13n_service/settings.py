@@ -20,6 +20,7 @@ from a13n_harness.http import (
     forward_context_headers_default,
     outbound_tls_verify,
 )
+from a13n_harness.otlp import OTLP_TRACES_MAX_REQUEST_BYTES_ENV
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from a13n_harness.providers.environment.kubernetes.configuration import ClusterProfile
 from a13n_logging import LogFile, LogFormat
@@ -1121,6 +1122,7 @@ def load_settings(path: Path | None = None, *, extensions: Mapping[str, type[Sec
             "A13N_GOOGLE_AI_PLAN_CLIENT_SECRET",
             OUTBOUND_TLS_VERIFY_ENV,
             FORWARD_CONTEXT_HEADERS_ENV,
+            OTLP_TRACES_MAX_REQUEST_BYTES_ENV,
         }:
             continue
         parts = name.removeprefix("A13N_").lower().split("__")

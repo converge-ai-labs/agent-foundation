@@ -110,7 +110,9 @@ Configure `telemetry.log_level`, `log_format` (`json`), optional rotating `log_f
 | `langfuse`                | `trace_url`, `langfuse_public_key`, `langfuse_secret_key` |
 | `logfire`                 | `trace_url`, `logfire_write_token`, `logfire_read_token`  |
 
-Set `telemetry.trace_content` (`none`, `standard`, or `full`) to control prompt/tool payload export.
+Set `telemetry.trace_content` (`none`, `standard`, or `full`) to control prompt and tool payload export.
+
+Trace export uses gzip and limits each OTLP/HTTP request to 16 MiB of uncompressed protobuf. Set `A13N_OTLP_TRACES_MAX_REQUEST_BYTES` to a smaller byte count if your backend or proxy needs it. The standard `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION` and `OTEL_EXPORTER_OTLP_TRACES_TIMEOUT` variables override the trace compression and per-request timeout; their common `OTEL_EXPORTER_OTLP_*` counterparts serve as fallbacks.
 
 ## Environment monitoring
 

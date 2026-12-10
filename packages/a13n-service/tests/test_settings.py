@@ -16,6 +16,7 @@ def test_environment_overrides_the_file_and_unknown_keys_fail(
     config = tmp_path / "service.toml"
     config.write_text('[worker]\nslots = 2\n[telemetry]\nlog_format = "pretty"\n')
     assert load_settings(config).worker.slots == 2
+    monkeypatch.setenv("A13N_OTLP_TRACES_MAX_REQUEST_BYTES", "4194304")
     monkeypatch.setenv("A13N_WORKER__SLOTS", "1024")
     loaded = load_settings(config)
     assert (loaded.worker.slots, loaded.telemetry.log_format) == (1024, LogFormat.pretty)

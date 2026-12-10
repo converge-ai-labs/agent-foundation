@@ -35,6 +35,8 @@ The environment must be set **before** the CLI, WebUI, or embedded App starts. `
 
 When no Host provider exists, the App creates a private OTLP/HTTP tracer provider. Automatic setup supports `OTEL_TRACES_EXPORTER=otlp` or `none` and `http/protobuf`. Standard OTel resource, sampling, batching, TLS, and timeout settings apply. `OTEL_SDK_DISABLED=true` prevents automatic SDK setup. Metrics need a separately configured meter provider.
 
+The App's automatic exporter uses gzip and limits each request to 16 MiB of uncompressed protobuf. Set `A13N_OTLP_TRACES_MAX_REQUEST_BYTES` to a smaller byte count if your collector or proxy needs it. Override compression with `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION` or `OTEL_EXPORTER_OTLP_COMPRESSION`.
+
 If no trace arrives, check the endpoint, credentials, signal-specific overrides, sampling settings, and [local diagnostics](automation-and-troubleshooting.md#logs-updates-and-exit). A successful reply verifies model execution; seeing the trace verifies export. Saved conversations remain available independently of tracing and backend retention.
 
 ## Langfuse

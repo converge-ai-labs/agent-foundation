@@ -14,11 +14,11 @@ from typing import TYPE_CHECKING, Literal
 
 from a13n_harness import HarnessEvent, HarnessExtensionEvent, HarnessInstrumentation
 from a13n_harness.observation import SkillObservation, record_span_metadata
+from a13n_harness.otlp import create_otlp_span_exporter
 from a13n_logging import get_logger
 from anyio import CancelScope, get_cancelled_exc_class, move_on_after, to_thread
 from opentelemetry import trace
 from opentelemetry.context import Context
-from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.resources import OTELResourceDetector, Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
@@ -335,7 +335,7 @@ async def open_observation(
                 )
                 # Resource.create reads standard OTEL_RESOURCE_ATTRIBUTES and OTEL_SERVICE_NAME.
                 # Keep the SDK's resource/sampling/batching/exporter environment semantics.
-                owned.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
+                owned.add_span_processor(BatchSpanProcessor(create_otlp_span_exporter()))
                 selected = replace(selected, tracer_provider=owned)
         yield UiObservation(selected)
     finally:

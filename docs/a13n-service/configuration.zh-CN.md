@@ -110,7 +110,9 @@ http_origins = ["http://host.docker.internal:11434"]
 | `langfuse`                | `trace_url`、`langfuse_public_key`、`langfuse_secret_key` |
 | `logfire`                 | `trace_url`、`logfire_write_token`、`logfire_read_token`  |
 
-通过 `telemetry.trace_content`（`none`、`standard` 或 `full`）控制提示词与工具负载的导出级别。
+通过 `telemetry.trace_content`（`none`、`standard` 或 `full`）控制提示词与工具载荷的导出级别。
+
+追踪导出默认使用 gzip，每个 OTLP/HTTP 请求的未压缩 protobuf 上限为 16 MiB。如果后端或代理的上限更低，请将 `A13N_OTLP_TRACES_MAX_REQUEST_BYTES` 设为更小的字节数。使用标准变量 `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION` 和 `OTEL_EXPORTER_OTLP_TRACES_TIMEOUT` 修改压缩方式和单个请求的超时；未设置时，使用对应的通用 `OTEL_EXPORTER_OTLP_*` 变量。
 
 ## 环境监控
 

@@ -15,10 +15,10 @@ from typing import Protocol
 
 from a13n_harness import HarnessInstrumentation, HarnessObservationContext, HarnessTraceContent
 from a13n_harness.observation import redact_json
+from a13n_harness.otlp import create_otlp_span_exporter
 from a13n_logging import exception_details, get_logger
 from anyio import CancelScope, move_on_after, to_thread
 from opentelemetry import metrics
-from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.exporter.prometheus import PrometheusMetricReader
 from opentelemetry.metrics import CallbackOptions, Observation
 from opentelemetry.sdk.metrics import MeterProvider
@@ -30,7 +30,6 @@ from prometheus_client import start_http_server
 
 logger = get_logger(__name__)
 
-EXPORT_SECONDS = 10
 SHUTDOWN_SECONDS = 10
 
 _METADATA = "a13n.observation.metadata."
@@ -197,9 +196,7 @@ async def open_instrumentation(
         return
     provider = TracerProvider(resource=_resource(), shutdown_on_exit=False)
     provider.add_span_processor(
-        BatchSpanProcessor(
-            OTLPSpanExporter(endpoint=target.otlp_endpoint, headers=target.otlp_headers, timeout=EXPORT_SECONDS)
-        )
+        BatchSpanProcessor(create_otlp_span_exporter(endpoint=target.otlp_endpoint, headers=target.otlp_headers))
     )
     try:
         yield HarnessInstrumentation(tracer_provider=provider, meter_provider=meter_provider, trace_content=content)
