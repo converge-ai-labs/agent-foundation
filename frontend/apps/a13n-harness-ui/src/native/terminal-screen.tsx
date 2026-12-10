@@ -8,6 +8,7 @@ import { ComposerDrafts } from "../conversations/composer";
 import type { Schema } from "../transport/client";
 import { terminalFileLinks } from "./terminal-links";
 import { Input } from "a13n-ui";
+import { BUILTIN_THEMES, themeText } from "a13n-ui/themes";
 import { ReturnToChat } from "./capture";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -90,9 +91,12 @@ function cssToken(
   return undefined;
 }
 
-function resolveTerminalTheme(dark: boolean): ITheme {
+function resolveTerminalTheme(
+  dark: boolean,
+  host: HTMLElement | null = null,
+): ITheme {
   const base = dark ? darkTerminalTheme : lightTerminalTheme;
-  const computed = getComputedStyle(document.documentElement);
+  const computed = getComputedStyle(host ?? document.documentElement);
   const mode = dark ? "dark" : "light";
   const background =
     cssToken(
@@ -134,8 +138,8 @@ function resolveTerminalTheme(dark: boolean): ITheme {
   return theme;
 }
 
-function resolveSearchOptions() {
-  const computed = getComputedStyle(document.documentElement);
+function resolveSearchOptions(host: HTMLElement | null = null) {
+  const computed = getComputedStyle(host ?? document.documentElement);
   return {
     decorations: {
       matchOverviewRuler:
@@ -169,9 +173,18 @@ export default function TerminalScreen({
   threadId?: string;
   openFile?: (path: string, line?: number) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const language = i18n.resolvedLanguage ?? "en";
   const transport = useTransport();
-  const { appearance, terminalDark, store } = useAppearance();
+  const { appearance, terminalDark, terminalSkin, store } = useAppearance();
+  const terminalEntry = terminalSkin
+    ? BUILTIN_THEMES.find((item) => item.ref === terminalSkin)
+    : undefined;
+  const terminalThemeLabel = terminalEntry
+    ? themeText(terminalEntry.label, language)
+    : terminalDark
+      ? t("Dark")
+      : t("Light");
   const fontSize = useRef(appearance.sizes.terminal);
   fontSize.current = appearance.sizes.terminal;
   const isTerminalDark = useRef(terminalDark);
@@ -267,7 +280,7 @@ export default function TerminalScreen({
     );
 
     terminal.current = term;
-    term.options.theme = resolveTerminalTheme(isTerminalDark.current);
+    term.options.theme = resolveTerminalTheme(isTerminalDark.current, host);
     let animation = 0;
     const resize = () => {
       cancelAnimationFrame(animation);
@@ -375,9 +388,10 @@ export default function TerminalScreen({
       if (!terminal.current) return;
       terminal.current.options.theme = resolveTerminalTheme(
         isTerminalDark.current,
+        element.current,
       );
       const mono = cssToken(
-        getComputedStyle(document.documentElement),
+        getComputedStyle(element.current ?? document.documentElement),
         "--a13n-mono",
       );
       if (mono && terminal.current.options.fontFamily !== mono) {
@@ -392,7 +406,7 @@ export default function TerminalScreen({
       attributeFilter: ["class", "data-skin"],
     });
     return () => observer.disconnect();
-  }, [terminalDark]);
+  }, [terminalDark, terminalSkin]);
   useEffect(() => {
     if (terminal.current)
       terminal.current.options.fontSize = appearance.sizes.terminal;
@@ -474,7 +488,7 @@ export default function TerminalScreen({
     }
     search.current?.findNext(query, {
       incremental: true,
-      ...resolveSearchOptions(),
+      ...resolveSearchOptions(element.current),
     });
   }, [finding, query]);
   const addSelection = () => {
@@ -655,9 +669,9 @@ export default function TerminalScreen({
           </TerminalAction>
           <TerminalAction
             label={t("Terminal theme")}
-            description={terminalDark ? t("Dark") : t("Light")}
+            description={terminalThemeLabel}
             onClick={() =>
-              store.setTerminalTheme(terminalDark ? "light" : "dark")
+              store.setTerminalTheme(terminalDark ? "core:light" : "core:dark")
             }
           >
             {terminalDark ? <Moon /> : <Sun />}
@@ -710,6 +724,7 @@ export default function TerminalScreen({
       <div
         className={styles.viewport}
         data-terminal-theme={terminalDark ? "dark" : "light"}
+        data-terminal-skin={terminalSkin ?? undefined}
       >
         {finding && (
           <div
@@ -724,8 +739,14 @@ export default function TerminalScreen({
               if (event.key === "Enter") {
                 event.preventDefault();
                 event.shiftKey
-                  ? search.current?.findPrevious(query, resolveSearchOptions())
-                  : search.current?.findNext(query, resolveSearchOptions());
+                  ? search.current?.findPrevious(
+                      query,
+                      resolveSearchOptions(element.current),
+                    )
+                  : search.current?.findNext(
+                      query,
+                      resolveSearchOptions(element.current),
+                    );
               }
             }}
           >
@@ -747,7 +768,10 @@ export default function TerminalScreen({
               shortcut="Shift+Enter"
               disabled={!query}
               onClick={() =>
-                search.current?.findPrevious(query, resolveSearchOptions())
+                search.current?.findPrevious(
+                  query,
+                  resolveSearchOptions(element.current),
+                )
               }
             >
               <ArrowUp />
@@ -757,7 +781,10 @@ export default function TerminalScreen({
               shortcut="Enter"
               disabled={!query}
               onClick={() =>
-                search.current?.findNext(query, resolveSearchOptions())
+                search.current?.findNext(
+                  query,
+                  resolveSearchOptions(element.current),
+                )
               }
             >
               <ArrowDown />

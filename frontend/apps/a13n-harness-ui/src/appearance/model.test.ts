@@ -58,10 +58,25 @@ it("defaults all six regions independently and validates each field", () => {
   // Legacy light/dark/skin migration.
   expect(
     parseAppearance('{"version":1,"theme":"light","terminalTheme":"dark"}'),
-  ).toEqual({ ...defaults, theme: "default", terminalTheme: "dark" });
+  ).toEqual({ ...defaults, theme: "default", terminalTheme: "core:dark" });
+  expect(
+    parseAppearance('{"version":1,"theme":"dark","terminalTheme":"light"}'),
+  ).toEqual({ ...defaults, theme: "core:dark", terminalTheme: "core:light" });
   expect(
     parseAppearance('{"version":1,"theme":"dark","terminalTheme":"system"}'),
   ).toEqual({ ...defaults, theme: "core:dark", terminalTheme: "system" });
+  expect(
+    parseAppearance(
+      '{"version":1,"theme":"core:paper","terminalTheme":"core:dracula"}',
+    ),
+  ).toEqual({
+    ...defaults,
+    theme: "core:paper",
+    terminalTheme: "core:dracula",
+  });
+  expect(parseAppearance('{"version":1,"terminalTheme":"INVALID"}')).toEqual(
+    defaults,
+  );
   expect(parseAppearance('{"version":1,"skin":"skins:mocha"}')).toEqual({
     ...defaults,
     theme: "skins:mocha",

@@ -74,8 +74,8 @@
   --harness-terminal-light-fg: #27272a;
   --harness-terminal-light-cursor: #27272a;
   --harness-terminal-light-selection: #a1a1aa60;
-  --harness-terminal-light-border: var(--a13n-border);
-  --harness-terminal-light-prompt: var(--a13n-secondary);
+  --harness-terminal-light-border: #e4e4e7;
+  --harness-terminal-light-prompt: #71717a;
   --harness-terminal-dark-bg: #141416;
   --harness-terminal-dark-fg: #e4e4e7;
   --harness-terminal-dark-cursor: #e4e4e7;

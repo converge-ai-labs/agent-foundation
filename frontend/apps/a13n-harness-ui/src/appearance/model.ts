@@ -15,6 +15,7 @@ export const sizeRules = {
 } as const;
 export type SizeRegion = keyof typeof sizeRules;
 export type Theme = "light" | "dark" | "system";
+export type TerminalThemeSelection = "system" | ThemeRef;
 export type CompanionSelection = "current" | "default" | `${string}:${string}`;
 export type CompanionPosition = { x: number; y: number };
 export function isCompanionSelection(
@@ -37,7 +38,7 @@ export type Appearance = {
   theme: ThemeSelection;
   systemLightTheme: ThemeRef;
   systemDarkTheme: ThemeRef;
-  terminalTheme: Theme;
+  terminalTheme: TerminalThemeSelection;
   sizes: Record<SizeRegion, number>;
 };
 export const regions = Object.keys(sizeRules) as SizeRegion[];
@@ -69,6 +70,16 @@ export function validSize(region: SizeRegion, value: unknown): value is number {
 
 function isMode(value: unknown): value is Theme {
   return value === "light" || value === "dark" || value === "system";
+}
+
+export function normalizeTerminalTheme(
+  value: unknown,
+): TerminalThemeSelection | null {
+  if (value === "system") return "system";
+  if (value === "light") return "core:light";
+  if (value === "dark") return "core:dark";
+  if (isThemeRef(value)) return value;
+  return null;
 }
 
 export function parseAppearance(raw: string | null): Appearance {
@@ -118,7 +129,8 @@ export function parseAppearance(raw: string | null): Appearance {
     result.systemLightTheme = record.systemLightTheme;
   if (isThemeRef(record.systemDarkTheme))
     result.systemDarkTheme = record.systemDarkTheme;
-  if (isMode(record.terminalTheme)) result.terminalTheme = record.terminalTheme;
+  const terminalTheme = normalizeTerminalTheme(record.terminalTheme);
+  if (terminalTheme) result.terminalTheme = terminalTheme;
   if (record.sizes && typeof record.sizes === "object") {
     for (const region of regions) {
       const size = (record.sizes as Record<string, unknown>)[region];
