@@ -236,7 +236,6 @@
   tab-size: 4;
 }
 .sourceScroll {
-  --reader-surface: var(--a13n-surface);
   max-height: 16rem;
 }
 .content pre {

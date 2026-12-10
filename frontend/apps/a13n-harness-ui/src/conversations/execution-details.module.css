@@ -1,15 +1,77 @@
 .readerPanel {
   position: relative;
-  --reader-fade-inset: 0;
   --reader-fade-top: 22px;
   --reader-fade-bottom: 26px;
 }
-.readerPanel > [data-edge] {
-  display: none;
+.readerPanel:has(> [data-execution-reader]:focus-visible) {
+  outline: 2px solid var(--a13n-focus);
+  outline-offset: 2px;
 }
-.readerPanel:has(> [data-more-above]) > [data-edge="top"],
-.readerPanel:has(> [data-more-below]) > [data-edge="bottom"] {
-  display: block;
+.readerPanel > [data-execution-reader]:focus-visible {
+  outline: none;
+}
+.readerPanel
+  > [data-execution-reader]:is([data-more-above], [data-more-below]) {
+  mask-size:
+    100% 100%,
+    var(--reader-scrollbar, 0px) 100%;
+  mask-position:
+    0 0,
+    100% 0;
+  mask-repeat: no-repeat;
+  mask-composite: add;
+}
+:global([dir="rtl"])
+  .readerPanel
+  > [data-execution-reader]:is([data-more-above], [data-more-below]) {
+  mask-position:
+    0 0,
+    0 0;
+}
+.readerPanel > [data-execution-reader][data-more-above] {
+  mask-image:
+    linear-gradient(
+      to bottom,
+      transparent 0,
+      rgb(0 0 0 / 8%) calc(var(--reader-fade-top) * 0.2),
+      rgb(0 0 0 / 32%) calc(var(--reader-fade-top) * 0.4),
+      rgb(0 0 0 / 68%) calc(var(--reader-fade-top) * 0.65),
+      rgb(0 0 0 / 92%) calc(var(--reader-fade-top) * 0.85),
+      #000 var(--reader-fade-top)
+    ),
+    linear-gradient(#000, #000);
+}
+.readerPanel > [data-execution-reader][data-more-below] {
+  mask-image:
+    linear-gradient(
+      to top,
+      transparent 0,
+      rgb(0 0 0 / 8%) calc(var(--reader-fade-bottom) * 0.2),
+      rgb(0 0 0 / 32%) calc(var(--reader-fade-bottom) * 0.4),
+      rgb(0 0 0 / 68%) calc(var(--reader-fade-bottom) * 0.65),
+      rgb(0 0 0 / 92%) calc(var(--reader-fade-bottom) * 0.85),
+      #000 var(--reader-fade-bottom)
+    ),
+    linear-gradient(#000, #000);
+}
+.readerPanel > [data-execution-reader][data-more-above][data-more-below] {
+  mask-image:
+    linear-gradient(
+      to bottom,
+      transparent 0,
+      rgb(0 0 0 / 8%) calc(var(--reader-fade-top) * 0.2),
+      rgb(0 0 0 / 32%) calc(var(--reader-fade-top) * 0.4),
+      rgb(0 0 0 / 68%) calc(var(--reader-fade-top) * 0.65),
+      rgb(0 0 0 / 92%) calc(var(--reader-fade-top) * 0.85),
+      #000 var(--reader-fade-top),
+      #000 calc(100% - var(--reader-fade-bottom)),
+      rgb(0 0 0 / 92%) calc(100% - var(--reader-fade-bottom) * 0.85),
+      rgb(0 0 0 / 68%) calc(100% - var(--reader-fade-bottom) * 0.65),
+      rgb(0 0 0 / 32%) calc(100% - var(--reader-fade-bottom) * 0.4),
+      rgb(0 0 0 / 8%) calc(100% - var(--reader-fade-bottom) * 0.2),
+      transparent 100%
+    ),
+    linear-gradient(#000, #000);
 }
 .preview {
   display: grid;

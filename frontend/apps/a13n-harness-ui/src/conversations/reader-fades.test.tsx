@@ -1,15 +1,21 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
-import { createRef } from "react";
-import { ReaderFades } from "./reader-fades";
+import { useRef } from "react";
+import { useReaderScrollbar } from "./reader-fades";
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
 
-it("keeps both fade edges and accounts for an attached reader's scrollbar", () => {
+function Probe({ enabled = true }: { enabled?: boolean }) {
+  const reader = useRef<HTMLDivElement>(null);
+  useReaderScrollbar(reader, enabled);
+  return <div ref={reader} data-reader />;
+}
+
+it("exposes a reader's classic scrollbar width and cleans up on disable or unmount", () => {
   let notify = () => {};
   const disconnect = vi.fn();
   vi.stubGlobal(
@@ -19,27 +25,11 @@ it("keeps both fade edges and accounts for an attached reader's scrollbar", () =
       return { observe: vi.fn(), disconnect };
     }),
   );
-  const fixed = render(<ReaderFades />);
-  const fixedFades =
-    fixed.container.querySelectorAll<HTMLElement>("[data-edge]");
-  expect(Array.from(fixedFades, (fade) => fade.dataset.edge)).toEqual([
-    "top",
-    "bottom",
-  ]);
 
-  const reader = createRef<HTMLDivElement>();
-  const view = render(
-    <>
-      <ReaderFades reader={reader} />
-      <div ref={reader} />
-    </>,
-  );
-  const element = reader.current!;
-  const fades = view.container.querySelectorAll<HTMLElement>("[data-edge]");
-  expect(Array.from(fades, (fade) => fade.dataset.edge)).toEqual([
-    "top",
-    "bottom",
-  ]);
+  const view = render(<Probe />);
+  const element = view.container.querySelector<HTMLElement>("[data-reader]")!;
+  expect(element.style.getPropertyValue("--reader-scrollbar")).toBe("0px");
+
   Object.defineProperty(element, "offsetWidth", { value: 366 });
   const width = (client: number) => {
     Object.defineProperty(element, "clientWidth", {
@@ -50,12 +40,20 @@ it("keeps both fade edges and accounts for an attached reader's scrollbar", () =
   };
   // A classic scrollbar takes its width from the text column.
   width(360);
-  for (const fade of fades)
-    expect(fade.style.getPropertyValue("--reader-scrollbar")).toBe("6px");
+  expect(element.style.getPropertyValue("--reader-scrollbar")).toBe("6px");
   // An overlay scrollbar takes none.
   width(366);
-  for (const fade of fades)
-    expect(fade.style.getPropertyValue("--reader-scrollbar")).toBe("0px");
-  view.unmount();
+  expect(element.style.getPropertyValue("--reader-scrollbar")).toBe("0px");
+
+  view.rerender(<Probe enabled={false} />);
   expect(disconnect).toHaveBeenCalledTimes(1);
+  expect(element.style.getPropertyValue("--reader-scrollbar")).toBe("");
+
+  width(360);
+  view.rerender(<Probe enabled />);
+  expect(element.style.getPropertyValue("--reader-scrollbar")).toBe("6px");
+
+  view.unmount();
+  expect(disconnect).toHaveBeenCalledTimes(2);
+  expect(element.style.getPropertyValue("--reader-scrollbar")).toBe("");
 });
