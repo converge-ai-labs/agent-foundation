@@ -73,7 +73,7 @@ it("kills a stalled startup, then reports the startup and cleanup failure with d
     return true;
   });
   const started = expect(startApp()).rejects.toThrow(
-    /startup timed out[\s\S]*Cleanup failed:[\s\S]*SIGKILL[\s\S]*migration still running/,
+    /startup timed out waiting for A13N_WEBUI_TEST_READY after 45000ms[\s\S]*Cleanup failed:[\s\S]*SIGKILL[\s\S]*Python stderr:\nmigration still running/,
   );
   await vi.advanceTimersByTimeAsync(57000);
   expect(kill).toHaveBeenCalledWith("SIGKILL");

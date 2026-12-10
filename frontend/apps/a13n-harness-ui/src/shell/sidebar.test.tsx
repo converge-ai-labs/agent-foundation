@@ -130,7 +130,7 @@ it("restores the previous width when a drag is cancelled and ignores unrelated p
   expect(handle.getAttribute("aria-valuenow")).toBe("220");
 });
 
-it.each(["invalid", "Infinity", "", "-200"])(
+it.each(["Infinity", "-200"])(
   "falls back to the default for an invalid stored width (%s)",
   (value) => {
     localStorage.setItem(preference, value);

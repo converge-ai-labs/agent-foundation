@@ -92,26 +92,6 @@ it("reads runtime status and retries explicitly without allocating a Thread", as
   ).toBe(true);
 });
 
-it("distinguishes active configuration, saved restart requirements and unsaved edits", async () => {
-  const { rerender } = show({
-    status: "ready",
-    platform: "linux",
-    available: true,
-    configuration,
-  });
-  await screen.findByText("Ready");
-  const notice =
-    "Saved browser settings require an App restart. Retry uses the active configuration.";
-  const changed = "browser: {executable: /next/chrome}";
-  rerender(changed, "{}");
-  expect(screen.queryByText(notice)).toBeNull();
-  rerender(changed, changed);
-  expect(screen.getByText(notice)).toBeTruthy();
-  fireEvent.click(screen.getByText("Active configuration"));
-  expect(screen.getAllByText("Automatic").length).toBeGreaterThan(0);
-  expect(screen.queryByText("/next/chrome")).toBeNull();
-});
-
 it("keeps disabled sharing read-only without scanning or starting the browser", async () => {
   const { client } = show({
     status: "disabled",

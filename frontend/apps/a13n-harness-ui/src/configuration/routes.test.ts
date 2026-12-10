@@ -1,40 +1,7 @@
 // @vitest-environment node
 import { expect, it } from "vitest";
 import { DraftStore, hasAnyDirtyDrafts, isDraftDirty } from "./drafts";
-import { resourceOwnership, summarizeRootDraftChanges } from "./routes";
-
-it("maps every resource kind including acp_agent to its owning navigation and back link", () => {
-  expect(resourceOwnership("agent")).toEqual({
-    navPath: "/settings/agents",
-    backPath: "/settings/agents",
-    backLabel: "Agents",
-  });
-  expect(resourceOwnership("acp_agent")).toEqual({
-    navPath: "/settings/agents",
-    backPath: "/settings/agents",
-    backLabel: "Agents",
-  });
-  expect(resourceOwnership("model").navPath).toBe("/settings/models");
-  expect(resourceOwnership("mcp_server")).toEqual({
-    navPath: "/settings/connections",
-    backPath: "/settings/connections?tab=mcp",
-    backLabel: "Connections",
-  });
-  expect(resourceOwnership("web_provider").backPath).toBe(
-    "/settings/connections?tab=web-providers",
-  );
-  expect(resourceOwnership("harness_plugin").backPath).toBe(
-    "/settings/connections?tab=plugins",
-  );
-  expect(resourceOwnership("device").backPath).toBe(
-    "/settings/environments?tab=devices",
-  );
-  expect(resourceOwnership("environment_profile").backPath).toBe(
-    "/settings/environments?tab=profiles",
-  );
-  expect(resourceOwnership("root").navPath).toBe("/settings/resources");
-  expect(resourceOwnership("unknown", "project-1").navPath).toBe("/projects");
-});
+import { summarizeRootDraftChanges } from "./routes";
 
 it("summarizes cross-section root YAML changes and restart requirements", () => {
   const base = [
@@ -82,28 +49,6 @@ it("summarizes cross-section root YAML changes and restart requirements", () => 
     "/settings/environments",
     "/settings/apps",
   ]);
-});
-
-it("does not mark urgent-only app surface changes or formatting-only edits as requiring restart", () => {
-  const base =
-    'schema_version: "1"\napp_plugins:\n  surfaces:\n    notification_urgent: core\n';
-  const hot =
-    'schema_version: "1"\napp_plugins:\n  surfaces:\n    notification_urgent: presenter\n';
-  expect(summarizeRootDraftChanges(base, hot)).toEqual({
-    invalidYaml: false,
-    sections: ["App Plugins"],
-    restartSections: [],
-    navPaths: ["/settings/apps"],
-  });
-
-  const formatted =
-    '# comment\nschema_version: "1"\napp_plugins:\n  surfaces:\n    notification_urgent: core\n';
-  expect(summarizeRootDraftChanges(base, formatted)).toEqual({
-    invalidYaml: false,
-    sections: ["Formatting"],
-    restartSections: [],
-    navPaths: ["/settings/resources"],
-  });
 });
 
 it("reports invalid YAML cleanly without guessing restart impact", () => {

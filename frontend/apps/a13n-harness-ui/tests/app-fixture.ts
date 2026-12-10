@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -19,7 +18,7 @@ const workspacePython = fileURLToPath(
   ),
 );
 
-interface Address {
+export interface Address {
   origin: string;
   native_root: string;
   fixture_root: string;
@@ -40,7 +39,7 @@ async function within<T>(pending: Promise<T>, ms: number) {
   }
 }
 
-/** Each suite owns an isolated App; returned paths are synthetic test data. */
+/** Start the protocol project's isolated Python App. */
 export async function startApp(...args: string[]) {
   const python = process.env.A13N_WEBUI_TEST_PYTHON;
   const server = spawn(
@@ -132,7 +131,10 @@ export async function startApp(...args: string[]) {
       ]),
       startupTimeout,
     );
-    if (!address) throw new Error("Test App startup timed out");
+    if (!address)
+      throw new Error(
+        `Test App startup timed out waiting for ${readyPrefix.trim()} after ${startupTimeout}ms`,
+      );
     lifetime.signal.throwIfAborted();
     return {
       ...address,
@@ -159,44 +161,15 @@ export async function startApp(...args: string[]) {
     } catch (error) {
       cleanup = `\nCleanup failed: ${error}`;
     }
-    throw new Error(`${cause}${cleanup}\n${stderr}`, { cause });
+    throw new Error(
+      `Protocol App startup: ${cause}${cleanup}\nPython stderr:\n${stderr || "(empty)"}`,
+      { cause },
+    );
   } finally {
     if (onLine) lines.off("line", onLine);
     lines.close();
     server.stdout.resume();
   }
-}
-
-/** Reuse the protocol project's shared App when available, else start one. */
-export async function sharedOrStartApp(...args: string[]) {
-  const readyFile = process.env.A13N_WEBUI_PROTOCOL_READY_FILE;
-  if (
-    readyFile &&
-    (args.length === 0 || (args.length === 1 && args[0] === "--native"))
-  ) {
-    const deadline = Date.now() + startupTimeout;
-    while (!existsSync(readyFile)) {
-      if (Date.now() > deadline) {
-        throw new Error("Shared Test App startup timed out");
-      }
-      await new Promise((resolve) => setTimeout(resolve, 2));
-    }
-    const payload = JSON.parse(readFileSync(readyFile, "utf8")) as Partial<
-      Address & { error: string }
-    >;
-    if (payload.error) throw new Error(payload.error);
-    const lifetime = new AbortController();
-    return {
-      origin: payload.origin!,
-      native_root: payload.native_root!,
-      fixture_root: payload.fixture_root!,
-      signal: lifetime.signal,
-      close: async () => {
-        lifetime.abort();
-      },
-    };
-  }
-  return startApp(...args);
 }
 
 /** Observe already-received client state; never retry requests or submissions. */

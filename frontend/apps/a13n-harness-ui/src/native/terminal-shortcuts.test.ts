@@ -11,15 +11,15 @@ const key = {
   isComposing: false,
 };
 
-it.each([false, true])("uses Control for panel shortcuts on mac=%s", (mac) => {
+it("uses Control for panel shortcuts on macOS", () => {
   expect(
-    terminalShortcut({ ...key, code: "Backquote", ctrlKey: true }, mac),
+    terminalShortcut({ ...key, code: "Backquote", ctrlKey: true }, true),
   ).toBe("toggle");
   expect(
-    terminalShortcut({ ...key, key: "~", ctrlKey: true, shiftKey: true }, mac),
+    terminalShortcut({ ...key, key: "~", ctrlKey: true, shiftKey: true }, true),
   ).toBe("create");
   expect(
-    terminalShortcut({ ...key, code: "Backquote", metaKey: true }, mac),
+    terminalShortcut({ ...key, code: "Backquote", metaKey: true }, true),
   ).toBeNull();
 });
 

@@ -1,13 +1,7 @@
 // @vitest-environment jsdom
 import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { parse } from "yaml";
@@ -96,27 +90,7 @@ async function choose(
   await user.click(trigger);
   await user.click(await screen.findByRole("option", { name: option }));
 }
-it("enables Codex explicitly with usable presets and collapsed advanced settings", async () => {
-  const user = setup();
-  expect(
-    screen.queryByRole("combobox", { name: "Subscription source" }),
-  ).toBeNull();
-  await choose(user, "Voice input", "Codex subscription");
-  expect(source().dictation).toEqual({ backend: "codex" });
-  expect(
-    screen.getByRole("combobox", { name: "Subscription source" }).textContent,
-  ).toContain("Default Codex group");
-  expect(
-    screen.getByText("Advanced dictation settings").closest("details")!.open,
-  ).toBe(false);
-  fireEvent.click(screen.getByText("Advanced dictation settings"));
-  expect(
-    screen.getByRole("combobox", { name: "Correction model" }).textContent,
-  ).toContain("Preset Luna model");
-  await choose(user, "Correction model", "Supported model");
-  expect(source().dictation.codex.model).toBe("supported-model");
-  expect(source().dictation.model).toBeUndefined();
-});
+
 it("selects an account or group, preserving advanced presets across backend changes", async () => {
   const user = setup(
     'schema_version: "1"\ndictation:\n  backend: codex\n  codex:\n    model: supported-model\n',

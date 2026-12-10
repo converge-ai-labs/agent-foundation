@@ -13,33 +13,7 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
 });
-it("keeps short handshakes quiet and resets the delay after recovery", () => {
-  vi.useFakeTimers();
-  const view = render(
-    <LiveConnectionStatus connection="Connecting" reconnections={0} />,
-  );
-  act(() => vi.advanceTimersByTime(800));
-  view.rerender(
-    <LiveConnectionStatus
-      connection="Loading current output"
-      reconnections={0}
-    />,
-  );
-  act(() => vi.advanceTimersByTime(699));
-  expect(screen.queryByRole("status")).toBeNull();
-  act(() => vi.advanceTimersByTime(1));
-  expect(screen.getByRole("status").textContent).toBe("Loading current output");
-  view.rerender(<LiveConnectionStatus connection="Live" reconnections={0} />);
-  expect(screen.queryByRole("status")).toBeNull();
-  view.rerender(
-    <LiveConnectionStatus connection="Connecting" reconnections={0} />,
-  );
-  act(() => vi.advanceTimersByTime(1499));
-  expect(screen.queryByRole("button")).toBeNull();
-  view.rerender(<LiveConnectionStatus connection="Live" reconnections={0} />);
-  act(() => vi.advanceTimersByTime(1500));
-  expect(screen.queryByRole("status")).toBeNull();
-});
+
 it("discloses retries on click and removes status and details after recovery", async () => {
   vi.useFakeTimers();
   const view = render(

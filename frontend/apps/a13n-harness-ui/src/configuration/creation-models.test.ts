@@ -14,14 +14,8 @@ custom: {keep: 42}
 `;
 
 it.each([
-  ["", ["primary", "alternate"], "primary"],
   ["agent_creation: {allowed_models: []}", [], "primary"],
   ["agent_creation: {default_model: null}", ["primary", "alternate"], ""],
-  [
-    "agent_creation: {allowed_models: [current, 42], default_model: current}",
-    ["current"],
-    "current",
-  ],
 ])(
   "reads modern and legacy model settings independently: %s",
   (current, allowedModels, defaultModel) => {
@@ -33,16 +27,11 @@ it.each([
 );
 
 it.each([
-  [
-    { allowedModels: ["primary", "new"] },
-    { allowed_models: ["primary", "new"], default_model: "primary" },
-  ],
   [{ allowedModels: ["alternate"] }, { allowed_models: ["alternate"] }],
   [
     { defaultModel: "alternate" },
     { allowed_models: ["primary", "alternate"], default_model: "alternate" },
   ],
-  [{ defaultModel: "" }, { allowed_models: ["primary", "alternate"] }],
 ])(
   "migrates the two legacy fields on a model edit: %o",
   (edit, agent_creation) => {

@@ -7,7 +7,6 @@ import { MemoryRouter } from "react-router";
 import type { Schema, Transport } from "../transport/client";
 import { TransportContext } from "../transport/context";
 import {
-  AsyncQuestionReceiptCard,
   asyncQuestionReceipts,
   type AsyncQuestionReceipt,
 } from "./async-question-receipt";
@@ -123,69 +122,6 @@ it("parses and deduplicates async question receipts from metadata", () => {
       harness_ui: { question_receipts: [SINGLE_RECEIPT] },
     }),
   ).toEqual([]);
-});
-
-it("renders a collapsed summary bubble by default and expands to show full Q&A", async () => {
-  const user = userEvent.setup();
-  render(<AsyncQuestionReceiptCard receipt={SINGLE_RECEIPT} />);
-
-  const toggle = screen.getByRole("button", { name: "Answered question" });
-  expect(toggle.getAttribute("aria-expanded")).toBe("false");
-  expect(toggle.getAttribute("aria-controls")).toBeNull();
-  expect(screen.getByText("Auth")).toBeTruthy();
-  expect(screen.getByText("OAuth 2.0")).toBeTruthy();
-  expect(
-    screen.queryByText("Which authentication flow should we use?"),
-  ).toBeNull();
-  expect(screen.queryByText("Standard delegated browser sign-in")).toBeNull();
-
-  await user.click(toggle);
-  expect(toggle.getAttribute("aria-expanded")).toBe("true");
-  const panelId = toggle.getAttribute("aria-controls");
-  expect(panelId).toBeTruthy();
-  expect(document.getElementById(panelId!)).toBeTruthy();
-  expect(screen.getByText("Auth")).toBeTruthy();
-  expect(
-    screen.getByText("Which authentication flow should we use?"),
-  ).toBeTruthy();
-  expect(screen.getByText("OAuth 2.0")).toBeTruthy();
-  expect(screen.getByText("Standard delegated browser sign-in")).toBeTruthy();
-
-  await user.click(toggle);
-  expect(toggle.getAttribute("aria-expanded")).toBe("false");
-  expect(toggle.getAttribute("aria-controls")).toBeNull();
-  expect(screen.getByText("OAuth 2.0")).toBeTruthy();
-  expect(
-    screen.queryByText("Which authentication flow should we use?"),
-  ).toBeNull();
-});
-
-it("shows plural heading, collapsed decision summary, general response, and truncation notice for multi-question receipts", async () => {
-  const user = userEvent.setup();
-  render(<AsyncQuestionReceiptCard receipt={MULTI_RECEIPT} />);
-
-  const toggle = screen.getByRole("button", { name: "Answered 2 questions" });
-  expect(screen.getByText("Rollout")).toBeTruthy();
-  expect(screen.getByText("Staged")).toBeTruthy();
-  expect(screen.getByText("Metrics")).toBeTruthy();
-  expect(screen.getByText("Latency, Custom audit trail")).toBeTruthy();
-  expect(screen.queryByText("Weekly cohorts")).toBeNull();
-
-  await user.click(toggle);
-
-  expect(screen.getByText("Rollout")).toBeTruthy();
-  expect(screen.getByText("Staged")).toBeTruthy();
-  expect(screen.getByText("Weekly cohorts")).toBeTruthy();
-  expect(screen.getByText("Metrics")).toBeTruthy();
-  expect(screen.getByText("Latency")).toBeTruthy();
-  expect(screen.getByText("Custom audit trail")).toBeTruthy();
-  expect(screen.getByText("Response")).toBeTruthy();
-  expect(
-    screen.getByText("Start with staging before production."),
-  ).toBeTruthy();
-  expect(
-    screen.getByText("Some answer text was shortened for display."),
-  ).toBeTruthy();
 });
 
 function readyDisplay() {

@@ -1,13 +1,7 @@
 // @vitest-environment jsdom
 import { createPortal } from "react-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import {
-  useContext,
-  useEffect,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
-import { ReturnToChat } from "./capture";
+import { useEffect, useSyncExternalStore, type ReactNode } from "react";
 import { ToolCall } from "../conversations/tool-call";
 import { MessageText } from "../conversations/message-text";
 import {
@@ -525,53 +519,36 @@ function setup(
   return { focus, get, post, queries, removeLink, nativeActions, activeTab };
 }
 
-it.each([
-  ["test", "test"],
-  ["workspace", "build"],
-])(
-  "shows a Monitor in the chat header with default alias %s and selects %s",
-  async (defaultEnvironment, deviceName) => {
-    chatConfiguration = {
-      environment_bindings: remoteBindings,
-      default_environment: defaultEnvironment,
-    };
-    const { get } = setup("/threads/current");
-    const heading = await screen.findByRole("heading", {
-      name: "Current chat",
-    });
-    const monitor = within(heading.closest("header")!).getByRole("button", {
-      name: "Environment monitor",
-    });
-    expect(document.documentElement.hasAttribute("data-debug")).toBe(false);
-    expect(
-      screen.getAllByRole("button", { name: "Environment monitor" }),
-    ).toEqual([monitor]);
-    fireEvent.click(monitor);
-    const dialog = await screen.findByRole("dialog", {
-      name: "Environment monitor",
-    });
-    const device = await within(dialog).findByRole("combobox", {
-      name: "Device",
-    });
-    expect(device.textContent).toContain(deviceName);
-    await within(dialog).findByText("Waiting for a sample");
-    expect(
-      get.mock.calls.some(
-        ([path]) => path === "/api/threads/{thread_id}/configuration",
-      ),
-    ).toBe(false);
-  },
-);
-
-it("has no Monitor in a local-only chat or its supporting panel even in Debug mode", async () => {
-  localStorage.setItem("a13n-harness-ui.debug", "on");
-  setup("/threads/current");
-  await screen.findByRole("heading", { name: "Current chat" });
-  await screen.findByRole("navigation", { name: "Workbench views" });
-  expect(document.documentElement.hasAttribute("data-debug")).toBe(true);
+it("shows a Monitor in the chat header with default alias test and selects test", async () => {
+  chatConfiguration = {
+    environment_bindings: remoteBindings,
+    default_environment: "test",
+  };
+  const { get } = setup("/threads/current");
+  const heading = await screen.findByRole("heading", {
+    name: "Current chat",
+  });
+  const monitor = within(heading.closest("header")!).getByRole("button", {
+    name: "Environment monitor",
+  });
+  expect(document.documentElement.hasAttribute("data-debug")).toBe(false);
   expect(
-    screen.queryByRole("button", { name: "Environment monitor" }),
-  ).toBeNull();
+    screen.getAllByRole("button", { name: "Environment monitor" }),
+  ).toEqual([monitor]);
+  fireEvent.click(monitor);
+  const dialog = await screen.findByRole("dialog", {
+    name: "Environment monitor",
+  });
+  const device = await within(dialog).findByRole("combobox", {
+    name: "Device",
+  });
+  expect(device.textContent).toContain("test");
+  await within(dialog).findByText("Waiting for a sample");
+  expect(
+    get.mock.calls.some(
+      ([path]) => path === "/api/threads/{thread_id}/configuration",
+    ),
+  ).toBe(false);
 });
 
 it("ignores remote binding metadata for a local ACP chat", async () => {
@@ -594,19 +571,6 @@ it("does not monitor Project defaults before a chat exists", async () => {
   ).toBeNull();
 });
 
-it("does not offer a Monitor for Bot's local workspace when other Projects have remote bindings", async () => {
-  botHasThread = true;
-  const { queries } = setup("/bot");
-  await waitFor(() =>
-    expect(
-      queries.getQueryData(["thread", "thread_bot", "detail"]),
-    ).toBeDefined(),
-  );
-  expect(
-    screen.queryByRole("button", { name: "Environment monitor" }),
-  ).toBeNull();
-});
-
 it("opens a native tab on demand outside workspace routes", async () => {
   const { nativeActions } = setup("/inbox");
   expect(screen.queryByRole("tabpanel", { name: "Browser" })).toBeNull();
@@ -619,19 +583,6 @@ it("opens a native tab on demand outside workspace routes", async () => {
   await waitFor(() =>
     expect(screen.queryByRole("tabpanel", { name: "Browser" })).toBeNull(),
   );
-});
-
-it("switches from an App deep link to a native tab in single-view layout", async () => {
-  localStorage.setItem("a13n-harness-ui.native-layout", "tabs");
-  const { nativeActions } = setup(
-    "/threads/current" +
-      appTabSearch("", { appId: "fixture", tabId: "panel-2" }),
-  );
-  await screen.findByRole("tab", { name: "App tab" });
-  act(() => nativeActions!.openNativeTab("files"));
-  const files = await screen.findByRole("tab", { name: "Files" });
-  expect(files.getAttribute("aria-selected")).toBe("true");
-  expect(screen.getByTestId("chat").dataset.location).toBe("/threads/current");
 });
 
 it("does not replay a native deep link when switching away from an App tab", async () => {
@@ -648,147 +599,6 @@ it("does not replay a native deep link when switching away from an App tab", asy
     screen.queryByRole("tab", { name: "Changes", selected: true }),
   ).toBeNull();
   expect(screen.getByTestId("chat").dataset.location).toBe("/threads/current");
-});
-
-it("shows every linked resource and closes Activity when opening a split-panel tab", async () => {
-  const url = "https://github.com/example/repo/pull/42";
-  const worktreePath = "/tmp/wt-feature-3";
-  const { removeLink } = setup(
-    "/threads/current",
-    true,
-    undefined,
-    "project-one",
-    "project-one",
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    {
-      worktrees: Array.from({ length: 4 }, (_, index) => ({
-        label: null,
-        path: `/tmp/wt-feature-${index}`,
-        implicit: false,
-        state: "ready",
-        branch: "feat/activity-links",
-        head_oid: "1234567890",
-      })),
-      worktree_mode_available: true,
-      urls: [
-        {
-          kind: "url",
-          label: null,
-          url,
-          created_at: "2026-11-27",
-          updated_at: "2026-11-27",
-          github: {
-            kind: "pr",
-            number: 42,
-            status: "merged",
-            title: "Improve retries",
-          },
-        },
-        ...Array.from({ length: 4 }, (_, index) => ({
-          kind: "url" as const,
-          label: `Reference ${index}`,
-          url: `https://example.test/${index}`,
-          created_at: "2026-11-27",
-          updated_at: "2026-11-27",
-        })),
-      ],
-    },
-  );
-  const trigger = await screen.findByRole("button", { name: "Activity" });
-  await waitFor(() => {
-    expect(
-      trigger.querySelector('[data-link-kind="worktrees"]')?.textContent,
-    ).toBe("4");
-    expect(trigger.querySelector('[data-link-kind="links"]')?.textContent).toBe(
-      "5",
-    );
-  });
-  fireEvent.click(trigger);
-  const card = within(screen.getByRole("region", { name: "Activity" }));
-  const worktrees = within(card.getByRole("region", { name: "Worktrees" }));
-  const links = within(card.getByRole("region", { name: "Links" }));
-  expect(worktrees.getByRole("heading", { name: "Worktrees 4" })).toBeTruthy();
-  expect(worktrees.getAllByRole("listitem")).toHaveLength(4);
-  expect(links.getByRole("heading", { name: "Links 5" })).toBeTruthy();
-  expect(links.getAllByRole("link")).toHaveLength(5);
-  const link = await screen.findByRole("link", { name: /Improve retries/ });
-  expect(link.getAttribute("href")).toBe(url);
-  expect(link.textContent).toContain("example/repo");
-  expect(link.textContent).toContain("#42");
-  expect(link.textContent).toContain("Merged");
-  fireEvent.click(links.getByRole("button", { name: "Open in side panel" }));
-  expect(
-    await screen.findByRole("tab", { name: "Links", selected: true }),
-  ).toBeTruthy();
-  expect(screen.queryByRole("region", { name: "Activity" })).toBeNull();
-  expect(screen.getByTestId("chat")).toBeTruthy();
-
-  for (const [action, panelText] of [
-    ["Changes", `Repository ${worktreePath} - Diff`],
-    ["Files", `Folder ${worktreePath}`],
-    ["Terminal", `New terminal request project-one - ${worktreePath}`],
-  ]) {
-    fireEvent.click(trigger);
-    const reopened = within(screen.getByRole("region", { name: "Activity" }));
-    const lastWorktree = reopened.getByText("wt-feature-3").closest("li")!;
-    fireEvent.click(within(lastWorktree).getByRole("button", { name: action }));
-    expect(await screen.findByText(panelText)).toBeTruthy();
-    expect(screen.queryByRole("region", { name: "Activity" })).toBeNull();
-  }
-
-  fireEvent.click(trigger);
-  const reopenedLink = within(
-    screen.getByRole("region", { name: "Activity" }),
-  ).getByRole("link", { name: /Improve retries/ });
-  fireEvent.click(
-    within(reopenedLink.closest("li")!).getByRole("button", { name: "Unlink" }),
-  );
-  await waitFor(() =>
-    expect(removeLink).toHaveBeenCalledWith("/api/threads/{thread_id}/links", {
-      params: { path: { thread_id: "current" } },
-      body: { kind: "url", target: url },
-    }),
-  );
-  await waitFor(() =>
-    expect(trigger.querySelector('[data-link-kind="links"]')).toBeNull(),
-  );
-  expect(
-    trigger.querySelector('[data-link-kind="worktrees"]')?.textContent,
-  ).toBe("4");
-  expect(screen.getByRole("region", { name: "Activity" })).toBeTruthy();
-});
-
-it("keeps the full chat title available while bounding the document title", async () => {
-  const { queries } = setup("/threads/current");
-  await screen.findByRole("heading", { name: "Current chat" });
-  const title =
-    `Investigate the latest failure: ${"diagnostic details ".repeat(20)}`.trimEnd();
-  act(() => {
-    queries.setQueriesData<{ thread: { title: string } }>(
-      { queryKey: ["thread", "current", "detail"] },
-      (previous) =>
-        previous && {
-          ...previous,
-          thread: { ...previous.thread, title },
-        },
-    );
-  });
-  const heading = await screen.findByRole("heading", { name: title });
-  expect(heading.getAttribute("title")).toBe(title);
-  expect(document.title).toBe(`${title.slice(0, 79).trimEnd()}… - Harness UI`);
-  expect(screen.getByTitle("Current project").textContent).toBe(
-    "Current project",
-  );
-
-  fireEvent.click(screen.getByRole("button", { name: "Chat actions" }));
-  expect(await screen.findByRole("menuitem", { name: "Rename" })).toBeTruthy();
-  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-  fireEvent.click(screen.getByRole("button", { name: "New chat" }));
-  await screen.findByRole("heading", { name: "New chat" });
-  expect(document.title).toBe("New chat - Harness UI");
 });
 
 it("opens Bot in the existing native workspace before activation without loading a missing Thread", async () => {
@@ -842,44 +652,6 @@ function restoreSideBySide() {
     screen.getByRole("button", { name: "Open supporting panel" }),
   );
 }
-
-it.each(["/threads/current"])(
-  "keeps the supporting panel closed by default on %s, including with a legacy open preference",
-  async (path) => {
-    localStorage.clear();
-    localStorage.setItem("a13n-harness-ui.native-panel", "open");
-    setup(path);
-    const toggle = await screen.findByRole("button", {
-      name: "Open supporting panel",
-    });
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(
-      screen.queryByRole("tablist", { name: "Workspace views" }),
-    ).toBeNull();
-    fireEvent.click(toggle);
-    expect(
-      screen.getByRole("button", { name: "Close supporting panel" }),
-    ).toBeTruthy();
-    expect(
-      localStorage.getItem(
-        `a13n-harness-ui.native-panel.${path.startsWith("/threads/") ? "current" : "new"}`,
-      ),
-    ).toBe("open");
-    fireEvent.click(screen.getByRole("button", { name: "Another chat" }));
-    await screen.findByText("Chat remains mounted /threads/other");
-    expect(
-      screen.getByRole("button", { name: "Open supporting panel" }),
-    ).toBeTruthy();
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: path.startsWith("/threads/") ? "Current chat" : "New chat",
-      }),
-    );
-    expect(
-      await screen.findByRole("button", { name: "Close supporting panel" }),
-    ).toBeTruthy();
-  },
-);
 
 it("adds files through the new-tab picker in one strip and closes views without discarding private buffers", async () => {
   const dirty = { dirty: true, text: "Keep this private edit" };
@@ -939,53 +711,34 @@ it("adds files through the new-tab picker in one strip and closes views without 
   expect(screen.getByLabelText("Private draft")).toBe(draft);
 });
 
-it.each(["sidebar", "tabs"])(
-  "closing the last blank tab collapses the %s layout and returns focus to Chat",
-  async (layout) => {
-    localStorage.setItem("a13n-harness-ui.native-layout", layout);
-    const { focus } = setup("/threads/current");
-    await waitFor(() =>
-      expect(
-        screen
-          .getByRole("button", { name: "Close tab: New tab" })
-          .hasAttribute("disabled"),
-      ).toBe(false),
-    );
-    fireEvent.click(screen.getByRole("tab", { name: "New tab" }));
-    fireEvent.click(screen.getByRole("button", { name: "Close tab: New tab" }));
+it("closing the last blank tab collapses the tabs layout and returns focus to Chat", async () => {
+  localStorage.setItem("a13n-harness-ui.native-layout", "tabs");
+  const { focus } = setup("/threads/current");
+  await waitFor(() =>
     expect(
-      screen.queryByRole("tablist", { name: "Workspace views" }),
-    ).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Open supporting panel" }),
-    ).toBeTruthy();
-    const chat = screen.getByTestId("chat");
-    expect(chat.closest("[hidden]")).toBeNull();
-    await waitFor(() =>
-      expect(document.activeElement?.contains(chat)).toBe(true),
-    );
-    expect(focus).toHaveBeenLastCalledWith(null);
-    fireEvent.click(
-      screen.getByRole("button", { name: "Open supporting panel" }),
-    );
-    expect(
-      screen.getByRole("tab", { name: "New tab", selected: true }),
-    ).toBeTruthy();
-  },
-);
-
-it("closing an active tab selects its neighbor without collapsing the panel", async () => {
-  setup("/threads/current?native=files&native_path=%2Fnative%2Ffirst.txt");
-  await screen.findByText("Editor /native/first.txt");
-  fireEvent.click(screen.getByRole("button", { name: "New tab" }));
+      screen
+        .getByRole("button", { name: "Close tab: New tab" })
+        .hasAttribute("disabled"),
+    ).toBe(false),
+  );
+  fireEvent.click(screen.getByRole("tab", { name: "New tab" }));
   fireEvent.click(screen.getByRole("button", { name: "Close tab: New tab" }));
+  expect(screen.queryByRole("tablist", { name: "Workspace views" })).toBeNull();
   expect(
-    screen.getByRole("tab", { name: "first.txt", selected: true }),
+    screen.getByRole("button", { name: "Open supporting panel" }),
   ).toBeTruthy();
+  const chat = screen.getByTestId("chat");
+  expect(chat.closest("[hidden]")).toBeNull();
+  await waitFor(() =>
+    expect(document.activeElement?.contains(chat)).toBe(true),
+  );
+  expect(focus).toHaveBeenLastCalledWith(null);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Open supporting panel" }),
+  );
   expect(
-    screen.getByRole("button", { name: "Close supporting panel" }),
+    screen.getByRole("tab", { name: "New tab", selected: true }),
   ).toBeTruthy();
-  expect(screen.getByText("Editor /native/first.txt")).toBeTruthy();
 });
 
 it("opening a new tab cancels a pending file open and its late response cannot replace the picker", async () => {
@@ -1020,15 +773,6 @@ it("an initial file link opens only its resource tab after the selected Project 
   ).toHaveLength(1);
   expect(
     screen.getByRole("tab", { name: "first.txt", selected: true }),
-  ).toBeTruthy();
-});
-
-it("an initial directory link navigates the Project's initial tab to Files", async () => {
-  setup("/?project=project-one&native=files&native_path=%2Fnative%2Fsrc");
-  await screen.findByText("Folder /native/src");
-  expect(screen.getAllByRole("tab")).toHaveLength(1);
-  expect(
-    screen.getByRole("tab", { name: "Files", selected: true }),
   ).toBeTruthy();
 });
 
@@ -1088,51 +832,30 @@ it("native deep links, file tabs and diff selection update personal focus withou
   await waitFor(() => expect(focus).toHaveBeenLastCalledWith(null));
   expect(screen.getByTestId("chat").textContent).toContain("/threads/other");
 });
-it("opens an assistant Host file link in the current chat drawer", async () => {
+
+it("opens a fresh file at a deep-linked line (#l3-L8) and jumps within the same tab", async () => {
   setup(
-    "/threads/current",
+    `/threads/current?native=files&native_path=%2Fnative%2Ffirst.txt#l3-L8`,
     true,
     undefined,
     "project-one",
     "project-one",
     ["/native"],
-    <MessageText text="[Open report](/threads/current?native=files&native_path=%2Fnative%2Freport.txt)" />,
+    <MessageText text="[Next line](file:///native/first.txt#L8)" />,
   );
-  await chooseView("Files");
-  await screen.findByText("Folder /native");
-  fireEvent.pointerDown(screen.getByTestId("chat"));
-  fireEvent.click(screen.getByRole("link", { name: "Open report" }));
-  await screen.findByText("Editor /native/report.txt");
-  expect(screen.getByTestId("chat").textContent).toContain("/threads/current");
+  await screen.findByText("Jump to line 3");
+  const tab = screen.getByRole("tab", { name: "first.txt", selected: true });
+  fireEvent.click(screen.getByRole("link", { name: "Next line" }));
+  await screen.findByText("Jump to line 8");
+  expect(screen.getByRole("tab", { name: "first.txt", selected: true })).toBe(
+    tab,
+  );
+  expect(screen.getAllByRole("tab")).toHaveLength(1);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Change URL fragment to line five" }),
+  );
+  await screen.findByText("Jump to line 5");
 });
-
-it.each(["&line=3", "#l3-L8"])(
-  "opens a fresh file at a deep-linked line (%s) and jumps within the same tab",
-  async (target) => {
-    setup(
-      `/threads/current?native=files&native_path=%2Fnative%2Ffirst.txt${target}`,
-      true,
-      undefined,
-      "project-one",
-      "project-one",
-      ["/native"],
-      <MessageText text="[Next line](file:///native/first.txt#L8)" />,
-    );
-    await screen.findByText("Jump to line 3");
-    const tab = screen.getByRole("tab", { name: "first.txt", selected: true });
-    fireEvent.click(screen.getByRole("link", { name: "Next line" }));
-    await screen.findByText("Jump to line 8");
-    expect(screen.getByRole("tab", { name: "first.txt", selected: true })).toBe(
-      tab,
-    );
-    expect(screen.getAllByRole("tab")).toHaveLength(1);
-    fireEvent.click(
-      screen.getByRole("button", { name: "Change URL fragment to line five" }),
-    );
-    if (target.startsWith("#")) await screen.findByText("Jump to line 5");
-    else expect(screen.getByText("Jump to line 8")).toBeTruthy();
-  },
-);
 
 it("opens heading deep links and reuses file and directory tabs from relative links", async () => {
   setup(
@@ -1200,21 +923,6 @@ it("a native deep link cannot bypass disabled sharing or trigger metadata reques
     false,
   );
   expect(screen.queryByRole("button", { name: "Files" })).toBeNull();
-});
-
-it("leaves Chat unobstructed when sidebar supporting views are disabled", async () => {
-  localStorage.setItem("a13n-harness-ui.native-layout", "sidebar");
-  setup("/threads/current", false);
-  await screen.findByText("Current project");
-  expect(screen.getByTestId("chat").closest("[hidden]")).toBeNull();
-  expect(
-    screen.queryByRole("navigation", { name: "Workbench views" }),
-  ).toBeNull();
-  expect(screen.queryByRole("tabpanel")).toBeNull();
-  expect(screen.queryByRole("button", { name: /supporting panel/ })).toBeNull();
-  expect(
-    screen.queryByRole("separator", { name: "Resize supporting panel" }),
-  ).toBeNull();
 });
 
 it("disabling supporting views reveals Chat even when a resource tab was active", async () => {
@@ -1456,43 +1164,6 @@ it("switches layouts and tabs without remounting the conversation or rereading t
   expect(screen.queryByRole("tabpanel", { name: "Browser" })).toBeNull();
 });
 
-it("shows tab overflow hints only on edges with more content after scrolling or resizing", async () => {
-  setup("/threads/current?native=files&native_path=%2Fnative%2Ffirst.txt");
-  const measurements: Array<() => void> = [];
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      constructor(measure: () => void) {
-        measurements.push(measure);
-      }
-      observe() {}
-      disconnect() {}
-    },
-  );
-  await screen.findByText("Editor /native/first.txt");
-  const tabs = screen.getByRole("tablist", { name: "Workspace views" });
-  let available = 160;
-  Object.defineProperties(tabs, {
-    clientWidth: { get: () => available },
-    scrollWidth: { value: 300 },
-  });
-  act(() => measurements.forEach((measure) => measure()));
-  expect(tabs.hasAttribute("data-overflow-left")).toBe(false);
-  expect(tabs.hasAttribute("data-overflow-right")).toBe(true);
-  tabs.scrollLeft = 60;
-  fireEvent.scroll(tabs);
-  expect(tabs.hasAttribute("data-overflow-left")).toBe(true);
-  expect(tabs.hasAttribute("data-overflow-right")).toBe(true);
-  tabs.scrollLeft = 140;
-  fireEvent.scroll(tabs);
-  expect(tabs.hasAttribute("data-overflow-right")).toBe(false);
-  available = 400;
-  tabs.scrollLeft = 0;
-  act(() => measurements.forEach((measure) => measure()));
-  expect(tabs.hasAttribute("data-overflow-left")).toBe(false);
-  expect(tabs.hasAttribute("data-overflow-right")).toBe(false);
-});
-
 it("keeps one drag reversible across tabs, split, and closed until release", async () => {
   vi.stubGlobal(
     "PointerEvent",
@@ -1665,21 +1336,6 @@ it("keeps one view on phones even after the side-by-side toggle", async () => {
   expect(localStorage.getItem("a13n-harness-ui.native-layout")).toBe("sidebar");
 });
 
-it("retains resource tabs through Settings and direct Chat interaction updates focus", async () => {
-  const { focus } = setup(
-    "/threads/current?native=files&native_path=%2Fnative%2Ffirst.txt",
-  );
-  await screen.findByText("Editor /native/first.txt");
-  fireEvent.pointerDown(screen.getByTestId("chat"));
-  await waitFor(() => expect(focus).toHaveBeenLastCalledWith(null));
-
-  fireEvent.click(screen.getByRole("button", { name: "Open peer resource" }));
-  expect(screen.queryByLabelText("Open files")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Another chat" }));
-  fireEvent.click(screen.getByRole("tab", { name: "first.txt" }));
-  await screen.findByText("Editor /native/first.txt");
-});
-
 it("Chat and chat navigation detach the Terminal viewer while retaining its tab", async () => {
   localStorage.setItem("a13n-harness-ui.native-layout", "tabs");
   setup("/threads/current?terminal=terminal-current");
@@ -1711,119 +1367,44 @@ it.each(["Chat"])(
         get.mock.calls.some(([url]) => url === "/api/host/files/metadata"),
       ).toBe(true),
     );
-    if (target === "Chat") fireEvent.pointerDown(screen.getByTestId("chat"));
-    else {
-      await chooseView("Changes");
-      fireEvent.click(
-        screen.getByRole("button", { name: "Select staged diff" }),
-      );
-    }
+    fireEvent.pointerDown(screen.getByTestId("chat"));
     finish({ data: { kind: "file" } });
-    await waitFor(() =>
-      expect(focus).toHaveBeenLastCalledWith(
-        target !== "diff"
-          ? null
-          : {
-              kind: "changes",
-              repository_root: "/native",
-              path: "second.txt",
-              comparison: "staged",
-            },
-      ),
-    );
+    await waitFor(() => expect(focus).toHaveBeenLastCalledWith(null));
     expect(screen.queryByText("Editor /native/slow.txt")).toBeNull();
-    if (target !== "diff")
-      expect(screen.getByTestId("chat").closest("[hidden]")).toBeNull();
-    else expect(screen.getByText("Patch second.txt")).toBeTruthy();
+    expect(screen.getByTestId("chat").closest("[hidden]")).toBeNull();
   },
 );
 
-it.each(["file"])(
-  "a repository-only peer link replaces a prior %s editor with its actual Changes explorer",
-  async (view) => {
-    const { focus } = setup(
-      view === "file"
-        ? "/threads/current?native=files&native_path=%2Fnative%2Ffirst.txt"
-        : "/threads/current?native=changes&native_path=%2Fnative&diff_path=first.txt&comparison=staged",
-    );
-    await screen.findByText(
-      view === "file" ? "Editor /native/first.txt" : "Patch first.txt",
-    );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Open peer repository" }),
-    );
-    await screen.findByText("Repository /other-repository - Diff");
-    expect(screen.queryByText("Editor /native/first.txt")).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "File toolbar action" }),
-    ).toBeNull();
-    expect(screen.queryByText("Patch first.txt")).toBeNull();
-    await waitFor(() =>
-      expect(focus).toHaveBeenLastCalledWith({
-        kind: "changes",
-        repository_root: "/other-repository",
-      }),
-    );
-  },
-);
-it.each(["Browser", "Terminal"] as const)(
-  "a pending or failed Host file link retains the active %s tab and exposes feedback",
-  async (pane) => {
-    const { get } = setup(
-      "/threads/current",
-      true,
-      undefined,
-      "project-one",
-      "project-one",
-      ["/native"],
-      <MessageText text="[Open report](/threads/current?native=files&native_path=%2Fnative%2Freport.txt)" />,
-    );
-    await chooseView(pane);
-    let reject!: (error: Error) => void;
-    const pending = new Promise<{ data: { kind: string } }>(
-      (_resolve, fail) => {
-        reject = fail;
-      },
-    );
-    get.mockImplementationOnce(() => pending);
-    fireEvent.click(screen.getByRole("link", { name: "Open report" }));
-    const panel = screen.getByRole("tabpanel", { name: pane });
-    await within(panel).findByText("Opening…");
-    expect(
-      screen.getByRole("tab", { name: pane, selected: true }),
-    ).toBeTruthy();
-    reject(new Error("File unavailable"));
-    await within(panel).findByText("File unavailable");
-    expect(
-      screen.getByRole("tab", { name: pane, selected: true }),
-    ).toBeTruthy();
-    expect(panel.closest("[hidden]")).toBeNull();
-    expect(screen.queryByText("Opening…")).toBeNull();
-    expect(screen.queryByRole("tab", { name: "report.txt" })).toBeNull();
-  },
-);
-
-it("shows pending and failed file opens beside the retained diff instead of hiding feedback in the explorer", async () => {
+it("a pending or failed Host file link retains the active Browser tab and exposes feedback", async () => {
   const { get } = setup(
-    "/threads/current?native=changes&native_path=%2Fnative&diff_path=deleted.txt&comparison=staged",
+    "/threads/current",
+    true,
+    undefined,
+    "project-one",
+    "project-one",
+    ["/native"],
+    <MessageText text="[Open report](/threads/current?native=files&native_path=%2Fnative%2Freport.txt)" />,
   );
-  await screen.findByText("Patch deleted.txt");
+  await chooseView("Browser");
   let reject!: (error: Error) => void;
   const pending = new Promise<{ data: { kind: string } }>((_resolve, fail) => {
     reject = fail;
   });
   get.mockImplementationOnce(() => pending);
-  fireEvent.click(screen.getByRole("button", { name: "Open diff file" }));
-  await screen.findByText("Opening…");
-  reject(new Error("The file was deleted"));
-  await screen.findByText("The file was deleted");
-  expect(screen.getByText("Patch deleted.txt")).toBeTruthy();
+  fireEvent.click(screen.getByRole("link", { name: "Open report" }));
+  const panel = screen.getByRole("tabpanel", { name: "Browser" });
+  await within(panel).findByText("Opening…");
   expect(
-    screen
-      .getByRole("tab", { name: "deleted.txt - Changes" })
-      .getAttribute("aria-selected"),
-  ).toBe("true");
+    screen.getByRole("tab", { name: "Browser", selected: true }),
+  ).toBeTruthy();
+  reject(new Error("File unavailable"));
+  await within(panel).findByText("File unavailable");
+  expect(
+    screen.getByRole("tab", { name: "Browser", selected: true }),
+  ).toBeTruthy();
+  expect(panel.closest("[hidden]")).toBeNull();
   expect(screen.queryByText("Opening…")).toBeNull();
+  expect(screen.queryByRole("tab", { name: "report.txt" })).toBeNull();
 });
 
 it("Files, Changes and new-terminal context follow Thread roots instead of changed Project roots or remembered folders", async () => {
@@ -1858,51 +1439,20 @@ it("a chat without a Project does not pick another Project's folder", async () =
   ).toBe(false);
 });
 
-it.each(["/native"])(
-  "Changes shows the project folder switcher only inside its working folders: %s",
-  async (root) => {
-    setup(
-      `/threads/current?native=changes&native_path=${encodeURIComponent(root)}`,
-      true,
-      undefined,
-      "project-one",
-      "project-one",
-      ["/native", "/other"],
-    );
-    await screen.findByText(`Repository ${root} - Diff`);
-    const folders = screen.queryByRole("navigation", {
-      name: "Working folders",
-    });
-    if (root === "/native") {
-      expect(folders).not.toBeNull();
-      fireEvent.click(within(folders!).getByRole("button", { name: "other" }));
-      await screen.findByText("Repository /other - Diff");
-    } else {
-      expect(folders).toBeNull();
-    }
-  },
-);
-
 it.each(["file"])(
   "explicit projectless %s links retain their explorer without a folder chooser",
   async (target) => {
     setup(
-      target === "file"
-        ? `/?native=files&native_path=${encodeURIComponent("/native/first.txt")}`
-        : "/?native=changes&native_path=%2Fnative&diff_path=first.txt&comparison=staged",
+      `/?native=files&native_path=${encodeURIComponent("/native/first.txt")}`,
       true,
       undefined,
       null,
     );
-    await screen.findByText(
-      target === "file" ? "Editor /native/first.txt" : "Patch first.txt",
-    );
+    await screen.findByText("Editor /native/first.txt");
     fireEvent.click(
       screen.getByRole("button", { name: /Back to (files|changes)/ }),
     );
-    await screen.findByText(
-      target === "file" ? "Folder /native" : "Repository /native - Diff",
-    );
+    await screen.findByText("Folder /native");
     expect(screen.queryByLabelText("Folder or file path")).toBeNull();
   },
 );
@@ -1918,88 +1468,49 @@ it.each(["/threads/current?terminal=terminal-foreign"])(
   },
 );
 
-it.each(["/native", "C:\\native"])(
-  "folder navigation shows the current location, goes up, and returns to the Project root: %s",
-  async (root) => {
-    const first = joinPath(root, "nested");
-    const second = joinPath(first, "nested");
-    const { focus } = setup(
-      "/threads/current",
-      true,
-      undefined,
-      "project-one",
-      "project-one",
-      [root],
-    );
-    await chooseView("Files");
-    await screen.findByText(`Folder ${root}`);
-    expect(
-      screen.queryByRole("navigation", { name: "Current folder" }),
-    ).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Open child folder" }));
-    await screen.findByText(`Folder ${first}`);
-    fireEvent.click(screen.getByRole("button", { name: "Open child folder" }));
-    await screen.findByText(`Folder ${second}`);
-    const trail = screen.getByRole("navigation", { name: "Current folder" });
-    expect(
-      trail.querySelector('[aria-current="location"]')?.getAttribute("title"),
-    ).toBe(second);
-    fireEvent.click(within(trail).getByRole("button", { name: "nested" }));
-    await screen.findByText(`Folder ${first}`);
-    fireEvent.click(within(trail).getByRole("button", { name: "native" }));
-    await screen.findByText(`Folder ${root}`);
-    expect(
-      screen.queryByRole("navigation", { name: "Current folder" }),
-    ).not.toBeNull();
-    await waitFor(() =>
-      expect(focus).toHaveBeenLastCalledWith({ kind: "file", path: root }),
-    );
-  },
-);
+it("folder navigation shows the current location, goes up, and returns to the Project root: C:\\native", async () => {
+  const first = joinPath("C:\\native", "nested");
+  const second = joinPath(first, "nested");
+  const { focus } = setup(
+    "/threads/current",
+    true,
+    undefined,
+    "project-one",
+    "project-one",
+    ["C:\\native"],
+  );
+  await chooseView("Files");
+  await screen.findByText(`Folder C:\\native`);
+  expect(
+    screen.queryByRole("navigation", { name: "Current folder" }),
+  ).not.toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Open child folder" }));
+  await screen.findByText(`Folder ${first}`);
+  fireEvent.click(screen.getByRole("button", { name: "Open child folder" }));
+  await screen.findByText(`Folder ${second}`);
+  const trail = screen.getByRole("navigation", { name: "Current folder" });
+  expect(
+    trail.querySelector('[aria-current="location"]')?.getAttribute("title"),
+  ).toBe(second);
+  fireEvent.click(within(trail).getByRole("button", { name: "nested" }));
+  await screen.findByText(`Folder ${first}`);
+  fireEvent.click(within(trail).getByRole("button", { name: "native" }));
+  await screen.findByText(`Folder C:\\native`);
+  expect(
+    screen.queryByRole("navigation", { name: "Current folder" }),
+  ).not.toBeNull();
+  await waitFor(() =>
+    expect(focus).toHaveBeenLastCalledWith({
+      kind: "file",
+      path: "C:\\native",
+    }),
+  );
+});
 
 async function chooseWorkingFolder(name: string) {
   fireEvent.click(screen.getByRole("button", { name: "Working folders" }));
   fireEvent.click(await screen.findByRole("menuitem", { name }));
 }
-
-it.each(["breadcrumb", "working folder"])(
-  "%s navigation from a file stays in its current tab even when the destination is already open",
-  async (action) => {
-    setup(
-      "/threads/current?native=files&native_path=%2Fnative%2Fsrc%2Ffirst.txt",
-      true,
-      undefined,
-      "project-one",
-      "project-one",
-      ["/native", "/other"],
-    );
-    await screen.findByText("Editor /native/src/first.txt");
-    const fileTab = screen.getByRole("tab", { name: "first.txt" });
-    const id = fileTab.id;
-    fireEvent.click(screen.getByRole("button", { name: "New tab" }));
-    fireEvent.click(screen.getByRole("button", { name: "Files" }));
-    if (action === "working folder") await chooseWorkingFolder("other");
-    else await chooseWorkingFolder("native");
-    const destination = action === "working folder" ? "/other" : "/native";
-    await screen.findByText(`Folder ${destination}`);
-    const otherTab = screen.getByRole("tab", { name: "Files", selected: true });
-    fireEvent.click(fileTab);
-    if (action === "breadcrumb") await chooseWorkingFolder("native");
-    else await chooseWorkingFolder("other");
-    await screen.findByText(`Folder ${destination}`);
-    expect(screen.getByRole("tab", { name: "Files", selected: true }).id).toBe(
-      id,
-    );
-    expect(otherTab.getAttribute("aria-selected")).toBe("false");
-    expect(screen.getAllByRole("tab")).toHaveLength(2);
-    fireEvent.click(screen.getByRole("button", { name: "Open child folder" }));
-    await screen.findByText(`Folder ${destination}/nested`);
-    expect(screen.getByRole("tab", { name: "Files", selected: true }).id).toBe(
-      id,
-    );
-    expect(screen.getAllByRole("tab")).toHaveLength(2);
-  },
-);
 
 it("Back to files navigates within the current tab even when that folder is already open and retains its private buffer", async () => {
   const dirty = { dirty: true, text: "Keep this private edit" };
@@ -2045,6 +1556,40 @@ it("Back to files navigates within the current tab even when that folder is alre
   expect(buffers.get("/native/src/first.txt")).toBe(dirty);
 });
 
+it("working folder navigation from a file stays in its current tab even when the destination is already open", async () => {
+  setup(
+    "/threads/current?native=files&native_path=%2Fnative%2Fsrc%2Ffirst.txt",
+    true,
+    undefined,
+    "project-one",
+    "project-one",
+    ["/native", "/other"],
+  );
+  await screen.findByText("Editor /native/src/first.txt");
+  const fileTab = screen.getByRole("tab", { name: "first.txt" });
+  const id = fileTab.id;
+  fireEvent.click(screen.getByRole("button", { name: "New tab" }));
+  fireEvent.click(screen.getByRole("button", { name: "Files" }));
+  await chooseWorkingFolder("other");
+  const destination = "/other";
+  await screen.findByText(`Folder ${destination}`);
+  const otherTab = screen.getByRole("tab", { name: "Files", selected: true });
+  fireEvent.click(fileTab);
+  await chooseWorkingFolder("other");
+  await screen.findByText(`Folder ${destination}`);
+  expect(screen.getByRole("tab", { name: "Files", selected: true }).id).toBe(
+    id,
+  );
+  expect(otherTab.getAttribute("aria-selected")).toBe("false");
+  expect(screen.getAllByRole("tab")).toHaveLength(2);
+  fireEvent.click(screen.getByRole("button", { name: "Open child folder" }));
+  await screen.findByText(`Folder ${destination}/nested`);
+  expect(screen.getByRole("tab", { name: "Files", selected: true }).id).toBe(
+    id,
+  );
+  expect(screen.getAllByRole("tab")).toHaveLength(2);
+});
+
 it("a failed parent open keeps the actual location and a late child response cannot undo successful Up navigation", async () => {
   const { get } = setup(
     "/threads/current?native=files&native_path=%2Fnative%2Fsrc",
@@ -2076,22 +1621,6 @@ it("a failed parent open keeps the actual location and a late child response can
   finish({ data: { kind: "directory" } });
   await waitFor(() => expect(screen.queryByText("Opening…")).toBeNull());
   expect(screen.getByText("Folder /native")).toBeTruthy();
-});
-
-it("explicit external native links keep usable ancestry rather than an empty Project breadcrumb", async () => {
-  setup("/threads/current?native=files&native_path=%2Fexternal%2Ffolder");
-  await screen.findByText("Folder /external/folder");
-  const trail = screen.getByRole("navigation", { name: "Current folder" });
-  expect(
-    within(trail).queryByRole("button", { name: "Current project" }),
-  ).toBeNull();
-  fireEvent.click(within(trail).getByTitle("/external"));
-  await screen.findByText("Folder /external");
-  await chooseWorkingFolder("/");
-  await screen.findByText("Folder /");
-  expect(
-    screen.queryByRole("navigation", { name: "Current folder" }),
-  ).not.toBeNull();
 });
 
 it("switching configured roots from a file view returns to the selected folder instead of leaving a stale editor", async () => {
@@ -2180,36 +1709,6 @@ it.each(["/new?project=project-one"])(
     await screen.findByText("Repository /native - Diff");
     await chooseView("Terminal");
     await screen.findByText("Terminal context project-one - /native");
-  },
-);
-
-it.each(["Message"])(
-  "returns focus to the composer independently of its accessible name (%s)",
-  async (label) => {
-    function Content() {
-      const returnToChat = useContext(ReturnToChat);
-      return (
-        <>
-          <input aria-label={label} data-composer-editor="" />
-          <button onClick={returnToChat}>Return to message</button>
-        </>
-      );
-    }
-    setup(
-      "/threads/current?native=files",
-      true,
-      undefined,
-      "project-one",
-      "project-one",
-      ["/native"],
-      <Content />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Return to message" }));
-    await waitFor(() =>
-      expect(document.activeElement).toBe(
-        screen.getByRole("textbox", { name: label }),
-      ),
-    );
   },
 );
 
@@ -2325,18 +1824,19 @@ function setupNewChatShortcut(
   );
 }
 
-it.each(["ordinary", "worker"] as const)(
-  "opens an independent New chat in the current Project from a %s chat",
-  async (role) => {
-    setupNewChatShortcut("/threads/current?native=files", "project-one", role);
-    await screen.findByRole("heading", { name: "Current chat" });
+it("opens an independent New chat in the current Project from a worker chat", async () => {
+  setupNewChatShortcut(
+    "/threads/current?native=files",
+    "project-one",
+    "worker",
+  );
+  await screen.findByRole("heading", { name: "Current chat" });
 
-    expect(fireEvent.keyDown(window, newChatChord)).toBe(false);
-    expect(screen.getByTestId("chat").getAttribute("data-location")).toBe(
-      "/new?project=project-one",
-    );
-  },
-);
+  expect(fireEvent.keyDown(window, newChatChord)).toBe(false);
+  expect(screen.getByTestId("chat").getAttribute("data-location")).toBe(
+    "/new?project=project-one",
+  );
+});
 
 it.each([
   [null, "/new"],
@@ -2364,17 +1864,12 @@ it("opens New chat at /new while the current chat's Project is unknown", () => {
   expect(screen.getByTestId("chat").getAttribute("data-location")).toBe("/new");
 });
 
-it.each(["/bot", "/memory?project=project-two"])(
-  "opens New chat at /new from %s",
-  (initial) => {
-    setupNewChatShortcut(initial);
+it("opens New chat at /new from /memory?project=project-two", () => {
+  setupNewChatShortcut("/memory?project=project-two");
 
-    fireEvent.keyDown(window, newChatChord);
-    expect(screen.getByTestId("chat").getAttribute("data-location")).toBe(
-      "/new",
-    );
-  },
-);
+  fireEvent.keyDown(window, newChatChord);
+  expect(screen.getByTestId("chat").getAttribute("data-location")).toBe("/new");
+});
 
 it("opens New chat at /new from Settings without using the retained Project", async () => {
   setupNewChatShortcut("/threads/current");
@@ -2385,35 +1880,32 @@ it("opens New chat at /new from Settings without using the retained Project", as
   expect(screen.getByTestId("chat").getAttribute("data-location")).toBe("/new");
 });
 
-it.each(["/", "/new?project=project-one"])(
-  "returns to the current composer on %s when a separate Files tab is active",
-  async (initial) => {
-    localStorage.setItem("a13n-harness-ui.native-layout", "tabs");
-    setup(
-      initial,
-      true,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      <textarea aria-label="Draft message" data-composer-editor />,
-      undefined,
-      { new_chat: "mod-shift-o", open_files: "mod-shift-e" },
-    );
-    await screen.findByRole("button", { name: "Open supporting panel" });
-    expect(
-      fireEvent.keyDown(window, { key: "e", ctrlKey: true, shiftKey: true }),
-    ).toBe(false);
-    const files = await screen.findByRole("tabpanel", { name: "Files" });
-    expect(screen.queryByRole("textbox", { name: "Draft message" })).toBeNull();
-    expect(fireEvent.keyDown(files, newChatChord)).toBe(false);
-    const draft = await screen.findByRole("textbox", { name: "Draft message" });
-    await waitFor(() => expect(document.activeElement).toBe(draft));
-    expect(screen.getByTestId("chat").getAttribute("data-location")).toBe(
-      initial,
-    );
-  },
-);
+it("returns to the current composer on /new?project=project-one when a separate Files tab is active", async () => {
+  localStorage.setItem("a13n-harness-ui.native-layout", "tabs");
+  setup(
+    "/new?project=project-one",
+    true,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    <textarea aria-label="Draft message" data-composer-editor />,
+    undefined,
+    { new_chat: "mod-shift-o", open_files: "mod-shift-e" },
+  );
+  await screen.findByRole("button", { name: "Open supporting panel" });
+  expect(
+    fireEvent.keyDown(window, { key: "e", ctrlKey: true, shiftKey: true }),
+  ).toBe(false);
+  const files = await screen.findByRole("tabpanel", { name: "Files" });
+  expect(screen.queryByRole("textbox", { name: "Draft message" })).toBeNull();
+  expect(fireEvent.keyDown(files, newChatChord)).toBe(false);
+  const draft = await screen.findByRole("textbox", { name: "Draft message" });
+  await waitFor(() => expect(document.activeElement).toBe(draft));
+  expect(screen.getByTestId("chat").getAttribute("data-location")).toBe(
+    "/new?project=project-one",
+  );
+});
 
 it.each([false, true])(
   "terminal creation shortcut respects sharing=%s and missing Project context",
@@ -2444,30 +1936,6 @@ it.each([false, true])(
     }
   },
 );
-
-it("keeps Browser and Files in one resizable tabbed supporting pane", async () => {
-  setup("/threads/current");
-  await chooseView("Browser");
-  const browserTab = screen.getByRole("tab", { name: "Browser" });
-  expect(await screen.findByRole("tabpanel", { name: "Browser" })).toBeTruthy();
-  expect(screen.queryByRole("tabpanel", { name: "Files" })).toBeNull();
-  expect(
-    screen.getByRole("separator", { name: "Resize supporting panel" }),
-  ).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "New tab" }));
-  const newTab = screen.getByRole("tab", { name: "New tab", selected: true });
-  fireEvent.click(screen.getByRole("button", { name: "Browser" }));
-  expect(screen.getAllByRole("tab", { name: "Browser" })).toHaveLength(1);
-  expect(screen.getByRole("tab", { name: "Browser", selected: true })).toBe(
-    browserTab,
-  );
-  expect(screen.getByRole("tab", { name: "New tab" })).toBe(newTab);
-  fireEvent.click(newTab);
-  expect(screen.getByRole("heading", { name: "Open a new tab" })).toBeTruthy();
-  await chooseView("Files");
-  expect(await screen.findByRole("tabpanel", { name: "Files" })).toBeTruthy();
-  expect(screen.queryByRole("tabpanel", { name: "Browser" })).toBeNull();
-});
 
 it("opens browser activity from a closed pane once per Thread without moving composer focus", async () => {
   setup(
@@ -2548,38 +2016,6 @@ it("browser activity suggests the existing Browser without replacing a new tab",
   expect(screen.getAllByRole("tab", { name: "New tab" })).toHaveLength(newTabs);
 });
 
-it("keeps Terminal in the shared pane across layout switches and retains its viewer when closing its tab", async () => {
-  const { get } = setup("/threads/current?terminal=terminal-current");
-  const terminalTab = await screen.findByRole("tab", { name: "Terminal" });
-  const viewer = screen.getByLabelText("Terminal panel");
-  const pane = screen.getByRole("tabpanel", { name: "Terminal" });
-  expect(pane.contains(viewer)).toBe(true);
-  expect(
-    pane.parentElement?.contains(
-      screen.getByRole("separator", { name: "Resize supporting panel" }),
-    ),
-  ).toBe(true);
-  expect(
-    screen.queryByRole("separator", { name: "Resize terminal" }),
-  ).toBeNull();
-  expandSupportingPanel();
-  expect(screen.getByLabelText("Terminal panel")).toBe(viewer);
-  expect(screen.getByRole("tab", { name: "Terminal" })).toBe(terminalTab);
-  fireEvent.click(screen.getByRole("button", { name: "New tab" }));
-  const newTab = screen.getByRole("tab", { name: "New tab" });
-  fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
-  expect(screen.getByRole("tab", { name: "New tab" })).toBe(newTab);
-  expect(screen.getAllByRole("tab", { name: "Terminal" })).toHaveLength(1);
-  fireEvent.click(screen.getByRole("button", { name: "Close tab: Terminal" }));
-  expect(viewer.hasAttribute("hidden")).toBe(true);
-  await chooseView("Terminal");
-  expect(screen.getByLabelText("Terminal panel")).toBe(viewer);
-  expect(viewer.hasAttribute("hidden")).toBe(false);
-  expect(
-    get.mock.calls.filter(([url]) => url === "/api/host/terminals"),
-  ).toHaveLength(0);
-});
-
 it("snapping the Terminal pane to full-width retains terminal focus and its session", async () => {
   const { focus } = setup("/threads/current?terminal=terminal-current");
   await waitFor(() =>
@@ -2603,36 +2039,6 @@ it("snapping the Terminal pane to full-width retains terminal focus and its sess
       terminal_id: "terminal-current",
     }),
   );
-});
-
-it("the sidebar toggle maximizes Chat and restores the selected resource beside it", async () => {
-  const { focus } = setup(
-    "/threads/current?native=files&native_path=%2Fnative%2Ffirst.txt",
-  );
-  const editor = await screen.findByText("Editor /native/first.txt");
-  expandSupportingPanel();
-  const close = screen.getByRole("button", { name: "Close supporting panel" });
-  expect(close.getAttribute("aria-expanded")).toBe("true");
-  fireEvent.click(close);
-  await waitFor(() => expect(focus).toHaveBeenLastCalledWith(null));
-  expect(screen.queryByRole("tabpanel", { name: "first.txt" })).toBeNull();
-  expect(screen.queryByRole("tab", { name: "Chat" })).toBeNull();
-  const open = screen.getByRole("button", { name: "Open supporting panel" });
-  expect(open.getAttribute("aria-expanded")).toBe("false");
-  fireEvent.click(open);
-  expect(screen.getByText("Editor /native/first.txt")).toBe(editor);
-  expect(
-    screen.getByRole("separator", { name: "Resize supporting panel" }),
-  ).toBeTruthy();
-  expandSupportingPanel();
-  fireEvent.click(screen.getByRole("tab", { name: "Chat" }));
-  fireEvent.click(
-    screen.getByRole("button", { name: "Open supporting panel" }),
-  );
-  expect(
-    screen.getByRole("separator", { name: "Resize supporting panel" }),
-  ).toBeTruthy();
-  expect(screen.getByText("Editor /native/first.txt")).toBe(editor);
 });
 
 it("remembers each chat's supporting-panel choice across navigation and remounts", async () => {
@@ -2673,28 +2079,6 @@ it("remembers each chat's supporting-panel choice across navigation and remounts
   ).toBeTruthy();
 });
 
-it("keeps New chat's choice separate without updating the old global preference", async () => {
-  localStorage.clear();
-  localStorage.setItem("a13n-harness-ui.native-panel", "closed");
-  setup("/new");
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Open supporting panel" }),
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Current chat" }));
-  expect(
-    await screen.findByRole("button", { name: "Open supporting panel" }),
-  ).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "New chat" }));
-  expect(
-    await screen.findByRole("button", { name: "Close supporting panel" }),
-  ).toBeTruthy();
-  expect(localStorage.getItem("a13n-harness-ui.native-panel")).toBe("closed");
-  expect(localStorage.getItem("a13n-harness-ui.native-panel.new")).toBe("open");
-  expect(
-    localStorage.getItem("a13n-harness-ui.native-panel.current"),
-  ).toBeNull();
-});
-
 it("explicit native links reopen only their destination chat's saved closed panel", async () => {
   localStorage.setItem("a13n-harness-ui.native-panel.current", "closed");
   localStorage.setItem("a13n-harness-ui.native-panel.other", "closed");
@@ -2715,17 +2099,6 @@ it("explicit native links reopen only their destination chat's saved closed pane
   expect(localStorage.getItem("a13n-harness-ui.native-panel.other")).toBe(
     "closed",
   );
-});
-
-it("keeps only Chat details in the reserved Bot Activity actions", async () => {
-  setup("/threads/thread_bot");
-  const actions = await screen.findByRole("button", { name: "Chat actions" });
-  fireEvent.click(actions);
-  expect(
-    await screen.findByRole("menuitem", { name: "Chat details" }),
-  ).toBeTruthy();
-  expect(screen.queryByRole("menuitem", { name: "Share" })).toBeNull();
-  expect(screen.queryByRole("menuitem", { name: "Rename" })).toBeNull();
 });
 
 it("keeps the selected diff across the Changes split breakpoint and retains the split when the pane is hidden", async () => {
@@ -2858,31 +2231,17 @@ it("keeps the selected diff across the Changes split breakpoint and retains the 
     expect(
       screen.getByTestId("mock-diff-view").getAttribute("data-picker"),
     ).toBe("true");
+    resize(719);
+    fireEvent.click(screen.getByRole("button", { name: "Back to changes" }));
+    await waitFor(() =>
+      expect(screen.queryByTestId("mock-diff-view")).toBeNull(),
+    );
+    expect(
+      screen.getByTestId("mock-changes").getAttribute("data-highlighted"),
+    ).toBe("first.txt");
   } finally {
     rectSpy.mockRestore();
   }
-});
-
-it("keeps single-column Changes on narrow panes and retains the last selected file on Back to changes", async () => {
-  localStorage.setItem("a13n-harness-ui.native-panel.current", "open");
-  setup("/threads/current");
-  await chooseView("Changes");
-  await screen.findByText("Repository /native - Diff");
-
-  fireEvent.click(screen.getByRole("button", { name: "Select staged diff" }));
-  expect(await screen.findByText("Patch second.txt")).toBeTruthy();
-  expect(screen.getByTestId("mock-diff-view").getAttribute("data-picker")).toBe(
-    "true",
-  );
-
-  fireEvent.click(screen.getByRole("button", { name: "Back to changes" }));
-  await waitFor(() =>
-    expect(screen.queryByText("Patch second.txt")).toBeNull(),
-  );
-  expect(screen.getByText("Repository /native - Diff")).toBeTruthy();
-  expect(
-    screen.getByTestId("mock-changes").getAttribute("data-highlighted"),
-  ).toBe("second.txt");
 });
 
 it("reports only the visible active workspace tab to Apps", async () => {

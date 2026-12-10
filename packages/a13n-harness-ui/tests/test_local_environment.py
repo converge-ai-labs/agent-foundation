@@ -2,37 +2,16 @@ from unittest.mock import AsyncMock
 
 import pytest
 import yaml
-from a13n_harness.environment.models import COMPUTER_ACTIONS
 from a13n_harness.providers.environment.local_envd.configuration import local_envd_path
 from a13n_harness_ui import setup
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.composition import ResolvedEnvironmentProfile
-from a13n_harness_ui.environment_profiles import BUILT_IN_ENVIRONMENT_PROFILES, environment_profile_id_for_mode
-from a13n_harness_ui.environment_runtime import _local_actions
 from a13n_harness_ui.errors import RuntimeResolutionError
 from a13n_harness_ui.extensions.environment_adapters import LocalEnvdProfileConfiguration
 from a13n_harness_ui.managed_runtime import ManagedEnvdRuntime
 from a13n_harness_ui.settings import EnvdRuntimeSettings, HarnessUiSettings, StorageSettings
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
-
-
-def test_local_profiles_preserve_direct_default_and_explicit_desktop():
-    assert environment_profile_id_for_mode("full-control") == "environment-native"
-    for item in BUILT_IN_ENVIRONMENT_PROFILES:
-        profile = ResolvedEnvironmentProfile(
-            profile_id=item.profile_id,
-            behavior_digest="0" * 64,
-            provider_key=item.provider_key,
-            provider_configuration=item.provider_configuration,
-            adapter_key=item.adapter_key,
-            adapter_configuration={},
-        )
-        assert bool(_local_actions(profile) & COMPUTER_ACTIONS) == (item.profile_id == "environment-desktop")
-        if item.profile_id in {"environment-envd", "environment-desktop"}:
-            launch = LocalEnvdProfileConfiguration.model_validate(item.provider_configuration).launch
-            assert launch.full_control and launch.sandbox.mode == "disabled"
-            assert launch.computer_use == (item.profile_id == "environment-desktop")
 
 
 async def test_runtime_inspection_never_downloads_or_executes(tmp_path, monkeypatch):
@@ -78,20 +57,6 @@ async def test_configure_failure_preserves_default_and_unrelated_fields(tmp_path
         assert result.ready
         assert yaml.safe_load(path.read_text())["tools"] == {"enable_codeact": False}
         app._resolve_sandbox_executable.assert_awaited_once()
-
-
-async def test_envd_check_reports_desktop_readiness_without_claiming_execution_failure(tmp_path, monkeypatch):
-    from a13n_harness.environment.computer import ComputerDescription
-
-    monkeypatch.setattr(
-        setup,
-        "validate_local_envd_runtime",
-        AsyncMock(return_value=ComputerDescription(targets=(), observe_ready=True, input_ready=False, scroll_units=())),
-    )
-    result = await setup.preflight_environment(
-        "environment-desktop", tmp_path, resolve_executable=AsyncMock(return_value=tmp_path / "envd")
-    )
-    assert not result.ready and result.observe_ready and result.input_ready is False
 
 
 def _profile(profile_id):

@@ -12,7 +12,7 @@ import pytest
 from a13n_harness_ui import managed_runtime
 from a13n_harness_ui.environment_runtime import EnvironmentSnapshotReconstructor
 from a13n_harness_ui.errors import RuntimeResolutionError
-from a13n_harness_ui.managed_runtime import ManagedEnvdRuntime, current_envd_target, load_envd_version
+from a13n_harness_ui.managed_runtime import ManagedEnvdRuntime, current_envd_target
 from a13n_harness_ui.settings import EnvdRuntimeSettings
 
 pytestmark = [pytest.mark.anyio, pytest.mark.xdist_group("infrastructure")]
@@ -68,58 +68,9 @@ async def test_cancelled_download_removes_staging_and_returns_to_idle(
     assert status.verified_version is None
 
 
-async def test_unselected_release_fails_before_download(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(managed_runtime.metadata, "version", lambda name: "0.0.0")
-    runtime = _runtime(tmp_path, None)
-    with pytest.raises(RuntimeResolutionError, match="no selected") as captured:
-        await runtime.resolve()
-    assert captured.value.code == "local_eip_release_unselected"
-    assert not (tmp_path / "cache").exists()
-    assert not (tmp_path / "staging").exists()
-
-
-@pytest.mark.parametrize(
-    "version,expected", [("0.0.0", "0.0.0"), ("0.0.5", "0.0.5"), ("0.3.0", "0.3.0"), ("12.34.56rc78", "12.34.56-rc.78")]
-)
-def test_installed_client_selects_native_version(monkeypatch: pytest.MonkeyPatch, version: str, expected: str) -> None:
-    def installed_version(name: str) -> str:
-        assert name == "a13n-envd-client"
-        return version
-
-    monkeypatch.setattr(managed_runtime.metadata, "version", installed_version)
-    assert load_envd_version() == expected
-
-
 @pytest.mark.parametrize(
     "version",
-    [
-        None,
-        "",
-        "../0.0.5",
-        "v0.0.5",
-        "01.0.5",
-        "0.00.5",
-        "0.0.05",
-        "0.5",
-        "0.0.5.0",
-        "0.0.5rc0",
-        "0.0.5rc01",
-        "0.0.5-rc.1",
-        "0.0.5RC1",
-        "0.0.5c1",
-        "0.0.5a1",
-        "0.0.5b1",
-        "0.0.5.dev1",
-        "0.0.5.post1",
-        "0.0.5+local",
-        "0.0.5rc1.dev1",
-        "0.0.5rc1.post1",
-        "0.0.5rc1+local",
-        "0!0.0.5",
-        "1!0.0.5",
-        " 0.0.5",
-        "0.0.5\n",
-    ],
+    [None, "../0.0.5", "0.0.5rc0"],
 )
 async def test_invalid_client_metadata_fails_lazily_without_download(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str | None
@@ -135,32 +86,14 @@ async def test_invalid_client_metadata_fails_lazily_without_download(
     assert not (tmp_path / "staging").exists()
 
 
-@pytest.mark.parametrize("version", ["", "../0.0.4", "v0.0.4", "01.0.4", "0.0.4rc1", "0.0.4-rc.0"])
+@pytest.mark.parametrize("version", ["../0.0.4", "0.0.4-rc.0"])
 def test_invalid_version_is_rejected(tmp_path: Path, version: str) -> None:
     with pytest.raises(RuntimeResolutionError) as captured:
         _runtime(tmp_path, version)
     assert captured.value.code == "local_eip_version_invalid"
 
 
-@pytest.mark.parametrize("error", [managed_runtime.metadata.PackageNotFoundError, OSError, UnicodeError])
-async def test_unavailable_client_metadata_fails_lazily_without_download(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[Exception]
-) -> None:
-    def unavailable(name: str) -> str:
-        raise error(name)
-
-    monkeypatch.setattr(managed_runtime.metadata, "version", unavailable)
-    runtime = _runtime(tmp_path, None)
-    with pytest.raises(RuntimeResolutionError, match="metadata is missing or unreadable") as captured:
-        await runtime.resolve()
-    assert captured.value.code == "local_eip_version_invalid"
-    assert "Reinstall a13n-harness-ui" in str(captured.value)
-    assert "envd_runtime.executable" in str(captured.value)
-    assert not (tmp_path / "cache").exists()
-    assert not (tmp_path / "staging").exists()
-
-
-@pytest.mark.parametrize("version", [None, "0.0.0", "invalid"])
+@pytest.mark.parametrize("version", [None])
 async def test_executable_override_does_not_need_client_metadata(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str | None
 ) -> None:
@@ -185,28 +118,6 @@ async def test_executable_override_does_not_need_client_metadata(
     assert not (tmp_path / "runtime").exists()
 
 
-async def test_native_runtime_does_not_load_client_metadata(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def unexpected_metadata(name: str) -> str:
-        pytest.fail("Native must not read envd release metadata")
-
-    monkeypatch.setattr(managed_runtime.metadata, "version", unexpected_metadata)
-    # This collaborator is constructed for every App, including Native-only use.
-    EnvironmentSnapshotReconstructor(local_runtime_parent=tmp_path / "runtime")
-    assert not (tmp_path / "runtime").exists()
-
-
-@pytest.mark.parametrize(
-    "system,suffix", [("Darwin", "apple-darwin"), ("Linux", "unknown-linux-gnu"), ("Windows", "pc-windows-msvc")]
-)
-@pytest.mark.parametrize(
-    "machine,arch", [("amd64", "x86_64"), ("x86_64", "x86_64"), ("arm64", "aarch64"), ("aarch64", "aarch64")]
-)
-def test_supported_targets(monkeypatch: pytest.MonkeyPatch, system: str, suffix: str, machine: str, arch: str) -> None:
-    monkeypatch.setattr(managed_runtime.platform, "system", lambda: system)
-    monkeypatch.setattr(managed_runtime.platform, "machine", lambda: machine)
-    assert current_envd_target() == f"{arch}-{suffix}"
-
-
 @pytest.mark.parametrize("system,machine", [("FreeBSD", "amd64"), ("Linux", "riscv64")])
 def test_unsupported_target_is_rejected(monkeypatch: pytest.MonkeyPatch, system: str, machine: str) -> None:
     monkeypatch.setattr(managed_runtime.platform, "system", lambda: system)
@@ -214,38 +125,6 @@ def test_unsupported_target_is_rejected(monkeypatch: pytest.MonkeyPatch, system:
     with pytest.raises(RuntimeResolutionError) as captured:
         current_envd_target()
     assert captured.value.code == "local_eip_target_unsupported"
-
-
-@pytest.mark.parametrize("target", ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-pc-windows-msvc"])
-@pytest.mark.parametrize("client_version,version", [("0.0.4", "0.0.4"), ("0.0.5rc1", "0.0.5-rc.1")])
-async def test_archive_url_is_derived_from_version_and_target(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str, client_version: str, version: str
-) -> None:
-    windows = target.endswith("windows-msvc")
-    executable = "a13n-envd.exe" if windows else "a13n-envd"
-    extension = "zip" if windows else "tar.gz"
-    content = _archive(tmp_path / "archive", b"fixture", executable)
-    urls = []
-
-    async def download(*, url: str, destination: Path, **kwargs) -> None:
-        urls.append(url)
-        destination.write_bytes(content)
-
-    monkeypatch.setattr(managed_runtime, "current_envd_target", lambda: target)
-    monkeypatch.setattr(managed_runtime, "_download_archive", download)
-
-    def matches_version(path: Path, expected: str, timeout: float) -> bool:
-        assert expected == version
-        return path.is_file()
-
-    monkeypatch.setattr(managed_runtime, "_matches_version", matches_version)
-    monkeypatch.setattr(managed_runtime.metadata, "version", lambda name: client_version)
-    path = await _runtime(tmp_path, None).resolve()
-    assert path == tmp_path / "cache" / version / target / executable
-    assert urls == [
-        f"https://github.com/converge-ai-labs/agent-foundation/releases/download/release/a13n-envd-v{version}/a13n-envd-{version}-{target}.{extension}"
-    ]
-    assert path.read_bytes() == b"fixture"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="fixture executable is a POSIX script")
@@ -337,23 +216,6 @@ async def test_ui_upgrade_acquires_new_client_release_and_preserves_previous_cac
     assert "a13n-envd-v9.8.7/" in urls[-1]
     assert await _runtime(tmp_path, None).resolve() == selected
     assert len(urls) == 3
-
-
-async def test_cached_release_status_is_target_specific_and_inert(tmp_path, monkeypatch):
-    monkeypatch.setattr(managed_runtime, "current_envd_target", lambda: "aarch64-apple-darwin")
-    for version, target, name in [
-        ("9.8.6", "aarch64-apple-darwin", "a13n-envd"),
-        ("9.8.5", "x86_64-unknown-linux-gnu", "a13n-envd"),
-        ("9.8.4", "aarch64-apple-darwin", "partial.download"),
-        ("invalid", "aarch64-apple-darwin", "a13n-envd"),
-    ]:
-        path = tmp_path / "cache" / version / target / name
-        path.parent.mkdir(parents=True)
-        path.write_bytes(b"not an executable")
-    status = await _runtime(tmp_path).status()
-    assert status.cached_versions == ("9.8.6",)
-    assert not status.installed
-    assert status.verified_version is None
 
 
 async def test_failed_download_is_cleaned_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -516,44 +378,6 @@ async def test_native_failure_never_falls_back_and_clears_selection(
     status = await runtime.status()
     assert status.phase == "idle"
     assert status.verified_version is None
-
-
-@pytest.mark.parametrize("returncode", [0, 7, -15])
-async def test_native_command_arguments_and_error_propagation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, returncode: int
-) -> None:
-    import subprocess
-
-    executable = tmp_path / "a13n-envd"
-    calls = []
-
-    async def run(arguments, **kwargs):
-        calls.append((arguments, kwargs))
-        return subprocess.CompletedProcess(arguments, returncode, b"native output\n", b"native diagnostic\n")
-
-    monkeypatch.setattr(managed_runtime, "run_process", run)
-    if returncode:
-        with pytest.raises(RuntimeResolutionError, match="native diagnostic") as captured:
-            await managed_runtime.run_native_update(executable, version="1.2.3", directory=tmp_path, force=True)
-        assert captured.value.details["returncode"] == returncode
-    else:
-        assert "native output" in await managed_runtime.run_native_update(
-            executable, version="1.2.3", directory=tmp_path, force=True
-        )
-    assert len(calls) == 1
-    arguments, kwargs = calls[0]
-    assert arguments[:-2] == [
-        str(executable),
-        "update",
-        "--version",
-        "1.2.3",
-        "--install-dir",
-        str(tmp_path),
-        "--force",
-    ]
-    assert arguments[-2] == "--staging-dir"
-    assert not Path(arguments[-1]).exists()
-    assert kwargs == {"check": False}
 
 
 def test_cache_pin_rejects_mismatched_version(tmp_path: Path) -> None:

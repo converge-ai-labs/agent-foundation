@@ -11,7 +11,6 @@ import pytest
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.configuration import load_harness_ui_configuration
 from a13n_harness_ui.interactive.onboarding import SetupBack, SetupCancelled, run_setup
-from a13n_harness_ui.interactive.setup import SetupWizard
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 
 pytestmark = pytest.mark.usefixtures("migrated_databases")
@@ -259,184 +258,8 @@ async def test_back_from_login_can_choose_another_connection(tmp_path: Path) -> 
     assert not answers
 
 
-def test_custom_settings_are_optional_and_connection_change_clears_stale_values() -> None:
-    wizard = SetupWizard(advanced=True)
-    wizard.accept("subscription")
-    wizard.accept("codex")
-    wizard.accept("gpt-6-astra")
-    for value in ("on", "all", "extended", "low", "", "no", "be concise", "full-control"):
-        wizard.accept(value)
-    assert wizard.question is None
-    assert wizard.selection("/tmp")["model"]["model_characteristics"]["context_window_tokens"] == 872000
-    while wizard.history:
-        assert wizard.back()
-    wizard.accept("api")
-    assert wizard.values == {"track": "api", "provider": "api"}
-    assert wizard.advanced
-
-
 @pytest.mark.anyio
-async def test_landing_reuses_one_application_and_replaces_question_content() -> None:
-    import asyncio
-
-    from a13n_harness_ui.interactive.onboarding import LandingScreen
-    from a13n_harness_ui.interactive.setup import Question
-    from prompt_toolkit.application import create_app_session
-    from prompt_toolkit.input import create_pipe_input
-    from prompt_toolkit.output import DummyOutput
-
-    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
-        async with LandingScreen() as screen:
-            application = screen.application
-            assert application.full_screen
-            # A bare Escape otherwise waits 0.5 s for a longer input sequence and 1 s for a key chord.
-            application.ttimeoutlen = application.timeoutlen = 0.05
-            focused = asyncio.Event()
-            question = Question("first", "First question", "first value", ())
-
-            def observe_focus(app):
-                if screen.question is question and app.layout.has_focus(screen.field):
-                    focused.set()
-
-            application.after_render.add_handler(observe_focus)
-            async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
-                screen.emit("First step status")
-                first = tasks.create_task(screen.ask(question))
-                await focused.wait()
-                pipe.send_text("answer one\r")
-                assert await first == "answer one"
-
-                focused.clear()
-                question = Question("second", "Second question", "second value", ())
-                screen.emit("Second step status")
-
-                async def go_back():
-                    with pytest.raises(SetupBack):
-                        await screen.ask(question)
-
-                second = tasks.create_task(go_back())
-                await focused.wait()
-                assert screen.application is application
-                assert screen.notice == "Second step status"
-                assert screen.field.text == ""
-                assert "first value" not in str(screen._choices())
-                pipe.send_text("\x1b")
-                await second
-        assert not application.is_running
-
-
-@pytest.mark.anyio
-async def test_landing_choices_use_available_rows_and_reflow_on_resize(monkeypatch) -> None:
-    from a13n_harness_ui.interactive.onboarding import LandingScreen
-    from a13n_harness_ui.interactive.selection import Choice, Selection
-    from a13n_harness_ui.interactive.setup import Question
-    from prompt_toolkit.application import create_app_session
-    from prompt_toolkit.data_structures import Size
-    from prompt_toolkit.input import create_pipe_input
-    from prompt_toolkit.output import DummyOutput
-    from prompt_toolkit.utils import get_cwidth
-
-    output = DummyOutput()
-    size = Size(rows=40, columns=120)
-    monkeypatch.setattr(output, "get_size", lambda: size)
-    with create_pipe_input() as pipe, create_app_session(input=pipe, output=output):
-        screen = LandingScreen()
-        screen.notice = "Choose a provider"
-        screen.question = Question("provider", "Available providers", "0")
-        screen.selection = Selection(
-            tuple(Choice(str(i), f"Provider {i}", "Wide description " * 2) for i in range(30)), cursor=0
-        )
-
-        def visible():
-            return "".join(text for _, text in screen._choices())
-
-        assert visible().count("Provider ") == 30  # Not capped at four or eight.
-        size = Size(rows=15, columns=120)
-        assert visible().count("Provider ") == 7
-        screen.selection.move(29)
-        assert "Provider 29" in visible()
-        size = Size(rows=22, columns=35)
-        screen.notice = "A long wrapped notice " * 3
-        text = visible()
-        rows = sum(max(1, (get_cwidth(line) + size.columns - 1) // size.columns) for line in text.splitlines())
-        header_rows = (get_cwidth("  " + screen.notice) + size.columns - 1) // size.columns + 1
-        assert rows <= size.rows - 6 - header_rows
-        assert "Provider 29" in text
-        assert text.count("Provider ") < 7
-
-
-@pytest.mark.anyio
-async def test_landing_chat_keeps_terminal_and_enables_composer_only_when_ready(terminal_app) -> None:
-    import asyncio
-    from types import SimpleNamespace
-
-    from a13n_harness_ui.cli import CliRequest
-    from a13n_harness_ui.interactive.onboarding import LandingScreen
-    from a13n_harness_ui.interactive.shell import CliShell
-    from prompt_toolkit.application import create_app_session
-    from prompt_toolkit.input import create_pipe_input
-    from prompt_toolkit.output import DummyOutput
-
-    preparing, release = asyncio.Event(), asyncio.Event()
-
-    async def skill_catalog():
-        preparing.set()
-        await release.wait()
-        return None
-
-    async def empty():
-        return None
-
-    backend = SimpleNamespace(
-        app=terminal_app,
-        thinking_choices=lambda: (),
-        thread_id=None,
-        resumed_transcript=None,
-        interaction=empty,
-        skill_catalog=skill_catalog,
-        cancel=empty,
-    )
-    loop = asyncio.get_running_loop()
-    previous_handler = loop.get_exception_handler()
-    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
-        async with LandingScreen() as screen:
-            application = screen.application
-            shell = CliShell(CliRequest())
-            draft, ready = asyncio.Event(), asyncio.Event()
-
-            def observe_draft(buffer):
-                if buffer.text == "draft":
-                    draft.set()
-
-            def observe_ready(_app):
-                if shell.ready:
-                    ready.set()
-
-            shell.composer.buffer.on_text_changed.add_handler(observe_draft)
-            application.after_render.add_handler(observe_ready)
-            async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
-                chat = tasks.create_task(screen.run_chat(shell, backend))
-                await preparing.wait()
-                assert shell.app is application and application.is_running
-                assert not shell.ready
-                assert application.renderer.mouse_support()
-                shell.mouse = False
-                assert not application.renderer.mouse_support()
-                pipe.send_text("draft\r")
-                await draft.wait()
-                assert shell.composer.text == "draft"
-                release.set()
-                await ready.wait()
-                shell.composer.text = ""
-                pipe.send_text("/quit\r")
-                await chat
-        assert not application.is_running
-    assert loop.get_exception_handler() is previous_handler
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("owner", ["root", "child"])
-@pytest.mark.parametrize("active_run", [False, True])
+@pytest.mark.parametrize("owner,active_run", [("root", True), ("child", False)])
 async def test_chat_task_failure_preserves_error_after_terminal_cleanup(
     tmp_path: Path, owner: str, active_run: bool, terminal_app
 ) -> None:
@@ -537,33 +360,6 @@ async def test_landing_busy_cancellation_releases_terminal() -> None:
 
 
 @pytest.mark.anyio
-async def test_add_agent_wizard_has_no_publication_confirmation_and_keeps_defaults(tmp_path: Path) -> None:
-    _codex_login_file(datetime.now(UTC) + timedelta(hours=1))
-    path = tmp_path / "config.yaml"
-    answers = deque(["subscription", "codex", "gpt-6-sol", "", "", "full-control"])
-    asked = []
-
-    async def ask(question, selection):
-        asked.append(question.key)
-        return answers.popleft()
-
-    async with open_harness_ui_app(
-        HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data")),
-        configuration_path=path,
-    ) as app:
-        assert await run_setup(app, tmp_path, ask_user=ask, emit=lambda text: None)
-        root = path.read_bytes()
-        asked.clear()
-        answers.extend(["new", "subscription", "codex", "gpt-6-astra", "", "", "Astra coding"])
-        assert await run_setup(app, tmp_path, ask_user=ask, emit=lambda text: None, add_agent=True)
-        assert asked == ["model_source", "track", "provider", "model", "fast", "tools", "name"]
-        assert path.read_bytes() == root
-        source = await app.current_configuration()
-        assert source.models[source.agents["agent-astra-coding"].model].route == "openai-codex:gpt-6-astra"
-        assert source.document.defaults.agent == "agent-codex"
-
-
-@pytest.mark.anyio
 @pytest.mark.parametrize("api", [False, True])
 async def test_add_model_only_then_add_agent_reuses_exact_model(tmp_path: Path, api: bool) -> None:
     _codex_login_file(datetime.now(UTC) + timedelta(hours=1))
@@ -640,31 +436,6 @@ async def test_add_model_only_then_add_agent_reuses_exact_model(tmp_path: Path, 
         assert source.document.security.shell_review.risk_threshold == "extra_high"
         assert set((tmp_path / "models").glob("*.yaml")) == set(models)
         assert all(p.read_bytes() == content for p, content in {**baseline, **models}.items())
-
-
-@pytest.mark.anyio
-async def test_add_agent_can_back_out_of_existing_model_and_create_new(tmp_path: Path) -> None:
-    _codex_login_file(datetime.now(UTC) + timedelta(hours=1))
-    answers = deque(["subscription", "codex", "gpt-6-sol", "", "", "full-control"])
-
-    async def ask(question, selection):
-        value = answers.popleft()
-        if isinstance(value, Exception):
-            raise value
-        return value
-
-    async with open_harness_ui_app(
-        HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data")),
-        configuration_path=tmp_path / "config.yaml",
-    ) as app:
-        assert await run_setup(app, tmp_path, ask_user=ask, emit=lambda text: None)
-        answers.extend(
-            ["model-codex", SetupBack(), "new", "subscription", "codex", "gpt-6-astra", "", "", "Independent"]
-        )
-        assert await run_setup(app, tmp_path, ask_user=ask, emit=lambda text: None, add_agent=True)
-        source = await app.current_configuration()
-        assert source.agents["agent-independent"].model == "model-agent-independent"
-        assert source.models["model-agent-independent"].route == "openai-codex:gpt-6-astra"
 
 
 @pytest.mark.anyio

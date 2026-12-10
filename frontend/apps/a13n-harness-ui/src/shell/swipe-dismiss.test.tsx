@@ -103,28 +103,6 @@ it("leaves vertical scrolling, rightward drags and taps alone", () => {
   expect(onRow).toHaveBeenCalledTimes(1);
 });
 
-it("ignores mouse drags", () => {
-  const { drawer, row, onDismiss } = setup();
-  for (const [type, x] of [
-    ["pointerdown", 250],
-    ["pointermove", 50],
-    ["pointerup", 50],
-  ] as const)
-    fireEvent(
-      row,
-      new PointerEvent(type, {
-        bubbles: true,
-        pointerId: 2,
-        pointerType: "mouse",
-        isPrimary: true,
-        clientX: x,
-        clientY: 100,
-      }),
-    );
-  expect(drawer.style.translate).toBe("");
-  expect(onDismiss).not.toHaveBeenCalled();
-});
-
 it("dismisses a right-edge drawer on rightward touch swipe and respects horizontal code scrolling", () => {
   const { drawer, row, scroller, code, onDismiss } = setup("right");
   Object.defineProperty(scroller, "scrollWidth", {

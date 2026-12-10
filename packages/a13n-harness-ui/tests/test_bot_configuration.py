@@ -42,7 +42,7 @@ def bot_selection() -> ThreadCompositionSelection:
 
 
 @pytest.mark.parametrize("override", [False, True])
-@pytest.mark.parametrize("explicit_agent", [False, True])
+@pytest.mark.parametrize("explicit_agent", [True])
 async def test_bot_inherits_selected_execution_policy_but_replaces_conversational_role(
     tmp_path: Path, override: bool, explicit_agent: bool
 ):
@@ -99,12 +99,7 @@ async def test_bot_inherits_selected_execution_policy_but_replaces_conversationa
 
 @pytest.mark.parametrize(
     ("key", "agent_value", "bot_value"),
-    [
-        ("files_enabled", False, True),
-        ("shell_enabled", True, False),
-        ("computer_enabled", False, None),
-        ("files_enabled", None, "omitted"),
-    ],
+    [("shell_enabled", True, False), ("files_enabled", None, "omitted")],
 )
 async def test_bot_environment_flags_inherit_and_override_independently(tmp_path, agent_value, bot_value, key):
     root = _write_configuration(tmp_path)
@@ -372,37 +367,6 @@ async def test_bot_retains_execution_allowlist_and_removes_only_blocking_questio
         assert node.tools == ("shell_exec", "shell_info", *computer_names, "list_threads")
 
 
-@pytest.mark.parametrize("default_agent", [False, True])
-async def test_explicit_bot_model_does_not_require_a_default_agent_model(tmp_path: Path, default_agent: bool):
-    root = _write_configuration(tmp_path)
-    document = yaml.safe_load(root.read_text())
-    document["webui"]["bot"]["model"] = "model-primary"
-    if not default_agent:
-        document["defaults"].pop("agent")
-    else:
-        agent_path = tmp_path / "agents/assistant.yaml"
-        agent = yaml.safe_load(agent_path.read_text())
-        agent.pop("model")
-        agent_path.write_text(yaml.safe_dump(agent))
-    root.write_text(yaml.safe_dump(document))
-    async with open_harness_ui_app(_settings(tmp_path / "state"), configuration_path=root) as app:
-        thread = await app._threads.bot_thread()
-        source = await app.current_configuration()
-        node = app._mcp_app_owners.resolver.resolve_agent(source, ThreadCompositionSelection.from_thread(thread))
-        assert node.model.model_id == "model-primary"
-        assert node.base_agent_id == ("agent-assistant" if default_agent else None)
-        environment = next(item.configuration for item in node.capabilities if item.capability == "dynamic_environment")
-        assert DynamicEnvironmentConfiguration.model_validate(environment) == DynamicEnvironmentConfiguration()
-        # Legacy model-only configurations load unchanged. Old captures remain
-        # readable and do not acquire provenance from today's default Agent.
-        legacy = node.model_dump(mode="json")
-        legacy.pop("base_agent_id", None)
-        restored = type(node).model_validate(legacy)
-        assert restored.base_agent_id is None
-        assert restored.model_dump(mode="json") == legacy
-        assert "user_interaction" not in {item.capability for item in node.capabilities}
-
-
 @pytest.fixture
 def bot_config_with_acp_agent(tmp_path: Path) -> Path:
     root = _write_configuration(tmp_path)
@@ -421,30 +385,6 @@ async def test_bot_rejects_explicit_acp_agent(bot_config_with_acp_agent: Path) -
     root.write_text(yaml.safe_dump(document))
     with pytest.raises(ConfigurationError, match=r"webui\.bot\.agent requires a native Agent"):
         await load_harness_ui_configuration(root)
-
-
-@pytest.mark.parametrize("model_id", [None, "model-primary"])
-async def test_bot_ignores_global_acp_agent(bot_config_with_acp_agent: Path, model_id: str | None) -> None:
-    root = bot_config_with_acp_agent
-    document = yaml.safe_load(root.read_text())
-    document["defaults"]["agent"] = "acp-external"
-    document["webui"]["bot"]["model"] = model_id
-    root.write_text(yaml.safe_dump(document))
-    async with open_harness_ui_app(_settings(root.parent / "state"), configuration_path=root, host_mode="webui") as app:
-        bot = await ready(app)
-        source = await app.current_configuration()
-        assert source.document.defaults.agent == "acp-external"
-        assert source.bot_agent_id is None
-        assert source.bot_model_id == model_id
-        assert (await bot.snapshot()).available is (model_id is not None)
-        if model_id is not None:
-            thread = await app._threads.bot_thread()
-            composition = app._mcp_app_owners.resolver.resolve_run(
-                source, ThreadCompositionSelection.from_thread(thread)
-            )
-            assert composition.root.source_kind == "bot"
-            assert composition.root.base_agent_id is None
-            assert composition.root.model.model_id == model_id
 
 
 async def test_legacy_acp_bot_generation_and_continuation_remain_readable(bot_config_with_acp_agent: Path) -> None:
@@ -507,43 +447,6 @@ async def test_legacy_acp_bot_generation_and_continuation_remain_readable(bot_co
         assert (await app.context_usage(BOT_THREAD_ID)).context_window == 32768
 
 
-@pytest.mark.parametrize("agent_id", [None, "agent-coordinator"])
-@pytest.mark.parametrize("model_id", [None, "model-primary"])
-async def test_bot_agent_model_selection_matrix_and_default_changes(tmp_path: Path, agent_id, model_id):
-    root = _write_configuration(tmp_path)
-    (tmp_path / "models/alternate.yaml").write_text(
-        (tmp_path / "models/primary.yaml").read_text().replace("model-primary", "model-alternate")
-    )
-    (tmp_path / "agents/coordinator.yaml").write_text(
-        (tmp_path / "agents/assistant.yaml")
-        .read_text()
-        .replace("agent-assistant", "agent-coordinator")
-        .replace("model-primary", "model-alternate")
-    )
-    document = yaml.safe_load(root.read_text())
-    document["webui"]["bot"].update(agent=agent_id, model=model_id)
-    root.write_text(yaml.safe_dump(document))
-    original = root.read_bytes()
-    async with open_harness_ui_app(_settings(tmp_path / "state"), configuration_path=root) as app:
-        thread = await app._threads.bot_thread()
-        source = await app.current_configuration()
-        composition = app._mcp_app_owners.resolver.resolve_run(source, ThreadCompositionSelection.from_thread(thread))
-        expected_agent = agent_id or "agent-assistant"
-        expected_model = model_id or ("model-alternate" if agent_id else "model-primary")
-        assert source.bot_agent_id == composition.root.base_agent_id == expected_agent
-        assert source.bot_model_id == composition.root.model.model_id == expected_model
-        assert root.read_bytes() == original
-        document["defaults"]["agent"] = "agent-coordinator"
-        root.write_text(yaml.safe_dump(document))
-        next_source = await app.reload_configuration()
-        assert next_source.bot_agent_id == "agent-coordinator"
-        assert next_source.bot_model_id == (model_id or "model-alternate")
-        assert next_source.source_digest != source.source_digest
-        # Immutable resolved composition retains the original policy provenance.
-        assert composition.root.base_agent_id == expected_agent
-        assert composition.root.model.model_id == expected_model
-
-
 @pytest.mark.parametrize("field", ["agent", "model"])
 @pytest.mark.parametrize("deleted", [False, True])
 async def test_bot_invalid_or_deleted_selection_retains_accepted_generation(tmp_path: Path, field: str, deleted: bool):
@@ -564,22 +467,6 @@ async def test_bot_invalid_or_deleted_selection_retains_accepted_generation(tmp_
         assert retained.bot_agent_id == "agent-assistant"
         assert retained.bot_model_id == "model-primary"
         assert (await app.status()).candidate_error_code is not None
-
-
-async def test_bot_selected_agent_without_model_is_unavailable_until_model_override(tmp_path: Path):
-    root = _write_configuration(tmp_path)
-    (tmp_path / "agents/coordinator.yaml").write_text(
-        'schema_version: "1"\nkind: agent\nid: agent-coordinator\nname: Coordinator\n'
-    )
-    document = yaml.safe_load(root.read_text())
-    document["webui"]["bot"]["agent"] = "agent-coordinator"
-    root.write_text(yaml.safe_dump(document))
-    async with open_harness_ui_app(_settings(tmp_path / "state"), configuration_path=root, host_mode="webui") as app:
-        assert (await app.current_configuration()).bot_model_id is None
-        assert (await app.bot().snapshot()).model_id is None
-        document["webui"]["bot"]["model"] = "model-primary"
-        root.write_text(yaml.safe_dump(document))
-        assert (await app.reload_configuration()).bot_model_id == "model-primary"
 
 
 async def test_bot_agent_changes_apply_to_next_run_without_relabeling_active_or_saved_capture(

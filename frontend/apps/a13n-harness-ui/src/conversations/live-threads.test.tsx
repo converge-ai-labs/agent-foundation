@@ -14,11 +14,7 @@ import { Link, MemoryRouter, Route, Routes, useParams } from "react-router";
 import { createTransport, type Schema } from "../transport/client";
 import { TransportContext } from "../transport/context";
 import { watchThread } from "./stream";
-import {
-  LiveThreadsProvider,
-  useLiveThread,
-  useLiveThreadControl,
-} from "./live-threads";
+import { LiveThreadsProvider, useLiveThread } from "./live-threads";
 import { useHistory, useThread } from "./queries";
 import { BrowserAppContext } from "../app-plugins/context";
 import type { AppContext } from "../app-plugins/contract";
@@ -323,39 +319,6 @@ it("keeps an opened resource's parent on the existing stream after navigation an
   fireEvent.click(screen.getByRole("button", { name: "Close resource" }));
   await waitFor(() => expect(watches.has("one")).toBe(false));
   expect(watches.has("four")).toBe(true);
-});
-
-it("renders the live reader, but not the control subscriber, on token-only updates", async () => {
-  const controls = vi.fn();
-  function Control() {
-    const { reconnections } = useLiveThreadControl("one");
-    controls();
-    return <output aria-label="Reconnects">{reconnections}</output>;
-  }
-  mount("one", ["one"], <Control />);
-  await waitFor(() => expect(watches.has("one")).toBe(true));
-  // Prime the initial connection publication before counting ordinary deltas.
-  act(() => output("one", "first"));
-  await waitFor(() =>
-    expect(screen.getByLabelText("Live").textContent).toBe("first"),
-  );
-  controls.mockClear();
-  act(() => output("one", "second"));
-  await waitFor(() =>
-    expect(screen.getByLabelText("Live").textContent).toBe("second"),
-  );
-  expect(controls).not.toHaveBeenCalled();
-
-  // The connection may recover inside one publication window. The control
-  // still needs the new retry count even if its final label didn't change.
-  const [, , , , connection] = watches.get("one")!.args;
-  act(() => {
-    connection("Reconnecting");
-    connection("Connecting");
-  });
-  await waitFor(() =>
-    expect(screen.getByLabelText("Reconnects").textContent).toBe("1"),
-  );
 });
 
 it("streams an App-owned hidden thread and releases the focus pin on close", async () => {

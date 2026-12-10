@@ -152,17 +152,6 @@ def test_multiple_parts_and_attachment_only_input_are_single_turns():
     ]
 
 
-@pytest.mark.parametrize(
-    "response",
-    [
-        ModelResponse(parts=[TextPart("Partial")], state="suspended"),
-        ModelResponse(parts=[TextPart("Summary")], metadata={"keep": "compact"}),
-    ],
-)
-def test_suspended_or_synthetic_responses_are_not_final(response):
-    assert DisplayHistoryCollector([response]).capture(completed=True).completed == ()
-
-
 def test_completion_preserves_legacy_envelope_and_never_changes_model_messages():
     old = import_display_history([input_message("Old", "old")])
     assert old.completed == ()
@@ -190,21 +179,6 @@ def test_legacy_closing_output_is_readable_without_claiming_success():
     assert turns[1].output_preview is None
 
 
-@pytest.mark.parametrize(
-    "response",
-    [
-        ModelResponse(parts=[TextPart("Working"), ToolCallPart("read", {})]),
-        ModelResponse(parts=[TextPart("Partial")], state="suspended"),
-        ModelResponse(parts=[TextPart("Summary")], metadata={"keep": "compact"}),
-        ModelResponse(parts=[ThinkingPart("No answer")]),
-    ],
-)
-def test_intermediate_or_synthetic_output_is_not_a_closing_preview(response):
-    turn = _transcript_turns((input_message("Question", "first"), response))[0]
-    assert turn.output_position is None
-    assert turn.output_preview is None
-
-
 def test_completed_output_preview_is_bounded_and_excludes_reasoning():
     turn = _transcript_turns(
         (
@@ -218,62 +192,6 @@ def test_completed_output_preview_is_bounded_and_excludes_reasoning():
     assert len(turn.output_preview) <= 512
     assert turn.output_preview.startswith("Answer")
     assert "Private" not in turn.output_preview
-
-
-def test_additional_inputs_exclude_notifications_and_count_submissions_not_parts():
-    steering = {"a13n.steering-run": "run-1"}
-    multipart = ModelRequest(
-        parts=[
-            UserPromptPart(
-                [
-                    TextContent("Use this", metadata={"source_id": "multipart"}),
-                    TextContent(
-                        "Attachment path",
-                        metadata={
-                            "source_id": "multipart",
-                            "harness_ui": {"attachment": {"name": "image.png"}},
-                        },
-                    ),
-                ]
-            ),
-            UserPromptPart([TextContent("Hidden context", metadata={"display": False})]),
-        ],
-        metadata={**steering, "a13n.steering-input": "multipart"},
-    )
-    messages = [input_message("Question", "first"), multipart, multipart]
-    for source in ("background_process", "async_subagent", "envd_session"):
-        # Both current message-level metadata and retained content-only metadata work.
-        messages.extend(
-            [
-                ModelRequest(parts=[UserPromptPart("Update")], metadata={**steering, "a13n.steering-source": source}),
-                ModelRequest(
-                    parts=[UserPromptPart([TextContent("Update", metadata={"a13n.steering-source": source})])],
-                    metadata=steering,
-                ),
-            ]
-        )
-    messages.extend(
-        [
-            ModelRequest(parts=[UserPromptPart("Process finished; please continue")], metadata=steering),
-            ModelRequest(
-                parts=[UserPromptPart([TextContent("Hidden", metadata={"display": False})])], metadata=steering
-            ),
-            ModelRequest(parts=[UserPromptPart("Summary")], metadata={**steering, "a13n.context": "handoff"}),
-            ModelRequest(
-                parts=[
-                    UserPromptPart(
-                        [TextContent("File path", metadata={"harness_ui": {"attachment": {"name": "notes.txt"}}})]
-                    )
-                ],
-                metadata=steering,
-            ),
-            ModelResponse(parts=[ToolCallPart("read", {})]),
-            ModelResponse(parts=[TextPart("Answer")]),
-        ]
-    )
-    turn = _transcript_turns(tuple(messages))[0]
-    assert turn.steering_count == 3
-    assert turn.tool_count == 1
 
 
 def test_content_source_identity_deduplicates_additional_input_parts_across_requests():

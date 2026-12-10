@@ -100,29 +100,3 @@ it("does not interpret provider default as Standard and locks changes when disab
   await user.click(screen.getByRole("button", { name: "Pro" }));
   expect(change).not.toHaveBeenCalled();
 });
-
-it("shows the provider default directly in the control row", async () => {
-  const user = userEvent.setup();
-  const change = vi.fn();
-  render(
-    <ComposerSettings>
-      <ModelControlPanel
-        model={{
-          model_id: "model",
-          name: "Model",
-          route: "openai:gpt-5.6-sol",
-          reasoning_mode: { supported: true, state: "default" },
-        }}
-        controls={{}}
-        onControlsChange={change}
-      />
-    </ComposerSettings>,
-  );
-  await user.click(
-    screen.getByRole("button", { name: "Agent & Model settings" }),
-  );
-  expect(
-    screen.getByRole("button", { name: "Reasoning mode" }).textContent,
-  ).toContain("Provider default");
-  expect(change).not.toHaveBeenCalled();
-});

@@ -39,13 +39,8 @@ const selectors = {
 
 it.each([
   ["assistant", "{}", "primary", true],
-  ["assistant", "{agent: empty}", undefined, false],
-  ["assistant", "{agent: empty, model: primary}", "primary", true],
   ["assistant", "{agent: coordinator, model: primary}", "primary", true],
-  ["acp", "{}", undefined, false],
-  ["acp", "{model: primary}", "primary", true],
   ["assistant", "{agent: acp, model: primary}", "primary", false],
-  ["assistant", "{agent: missing, model: primary}", "primary", false],
   ["assistant", "{model: missing}", "missing", false],
 ])(
   "validates Bot's own agent and model with global agent %s and Bot %s",

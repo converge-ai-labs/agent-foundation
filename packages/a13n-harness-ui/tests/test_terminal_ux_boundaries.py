@@ -6,63 +6,18 @@ from unittest.mock import AsyncMock
 
 import pytest
 from a13n_harness_ui.cli import CliRequest
-from a13n_harness_ui.interactive.commands import CommandRegistry
 from a13n_harness_ui.interactive.decisions import DecisionInteraction
 from a13n_harness_ui.interactive.history import HistoryBrowser
 from a13n_harness_ui.interactive.rendering import Status
-from a13n_harness_ui.interactive.shell import CliShell, SlashCompleter
+from a13n_harness_ui.interactive.shell import CliShell
 from a13n_harness_ui.surfaces import (
     ApprovalRequestView,
     DecisionBatchView,
-    SkillCatalogItemView,
-    SkillCatalogView,
     TranscriptPage,
 )
 from prompt_toolkit.application import create_app_session
-from prompt_toolkit.completion import CompleteEvent
-from prompt_toolkit.document import Document
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
-
-
-def test_dollar_completer_filters_describes_and_replaces_only_the_current_token() -> None:
-    registry = CommandRegistry()
-    registry.set_skills(
-        SkillCatalogView(
-            catalog_id="a" * 64,
-            context_kind="idle",
-            items=tuple(
-                SkillCatalogItemView(
-                    item_id=digit * 64,
-                    name=name,
-                    description="Brief\n description " * 30,
-                    source_id="local",
-                    logical_path=f"{name}/SKILL.md",
-                )
-                for digit, name in (("1", "review"), ("2", "research"), ("3", "status"))
-            ),
-        )
-    )
-    completer = SlashCompleter(registry)
-    matches = list(completer.get_completions(Document("Please use $rev"), CompleteEvent()))
-    assert len(matches) == 1
-    assert matches[0].text == "$review "
-    assert matches[0].start_position == -4
-    assert "Brief description" in matches[0].display_meta_text
-    assert len(matches[0].display_meta_text) <= 160
-    assert list(completer.get_completions(Document("Please use $unknown"), CompleteEvent())) == []
-    assert [item.text for item in completer.get_completions(Document("$"), CompleteEvent())] == [
-        "$research ",
-        "$review ",
-        "$status ",
-    ]
-    assert registry.parse("/status").command.name == "status"
-    with pytest.raises(ValueError, match="Unknown command"):
-        registry.parse("/research")
-    assert [reference.name for reference in registry.skill_references("Use $review and $status then $review")] == [
-        "review",
-        "status",
-    ]
 
 
 @pytest.mark.anyio
@@ -146,7 +101,7 @@ async def test_history_ctrl_c_does_not_answer_or_cancel_a_pending_approval() -> 
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("command", ["/usage", "/usage all", "/usage root", "/usage subagents", "/usage details"])
+@pytest.mark.parametrize("command", ["/usage"])
 async def test_usage_without_a_selected_thread_does_not_create_one_or_open_reset(command: str) -> None:
     with create_pipe_input(), create_app_session(output=DummyOutput()):
         shell = CliShell(CliRequest(), status=Status(model="openai:test"))

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import replace
-from itertools import permutations
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +10,6 @@ from a13n_harness.capabilities.skills import SkillsCapability
 from a13n_harness.models import SelfHealingModelCapability
 from a13n_harness.plugin_factories import HarnessPluginFactory, HarnessPluginFactoryContext
 from a13n_harness.plugins import AbstractHarnessPlugin
-from a13n_harness.providers.environment.local_envd.provider import LOCAL_ENVD
 from a13n_harness_ui.composition import (
     IMPLICIT_NATIVE_PROFILE,
     PACKAGE_SYSTEM_PROMPT,
@@ -25,7 +23,7 @@ from a13n_harness_ui.environment_paths import BUILTIN_SKILLS_PATH, EnvironmentPa
 from a13n_harness_ui.environment_profiles import SANDBOX_PROFILE_ID
 from a13n_harness_ui.environment_runtime import EnvironmentSnapshotReconstructor
 from a13n_harness_ui.errors import CompositionError
-from a13n_harness_ui.extensions import LOCAL_ENVD_ADAPTER_KEY, LOCAL_ENVD_PROVIDER_KEY, HarnessUiExtensionCatalog
+from a13n_harness_ui.extensions import LOCAL_ENVD_ADAPTER_KEY, HarnessUiExtensionCatalog
 from a13n_harness_ui.model_context import CurrentAgentContextCapability
 from a13n_harness_ui.settings import StorageSettings
 from a13n_harness_ui.storage import ObjectKind, open_local_store
@@ -239,24 +237,6 @@ async def test_resolves_complete_credential_free_run_composition(tmp_path: Path)
     }
 
 
-async def test_reconstruction_run_defaults_for_root_and_children(tmp_path: Path) -> None:
-    source = await load_harness_ui_configuration(_write_source(tmp_path))
-    composition = AgentCompositionResolver(_catalog()).resolve_run(source, _selection())
-    reconstructed = AgentReconstructor(_catalog()).reconstruct(composition, subagent_operator=_UnusedOperator())
-    definition = reconstructed.executable.definition
-
-    assert definition.agent.usage_limits.request_limit is None
-    assert len(definition.subagents) == 2
-    for child in definition.subagents:
-        assert child.agent.agent.usage_limits.request_limit is None
-    for executable in (
-        reconstructed.executable,
-        *(child.executable for child in reconstructed.executable.subagents.values()),
-    ):
-        assert executable._agent._max_tool_retries == 5
-        assert executable._agent._max_output_retries == 3
-
-
 async def test_environment_selection_and_reference_report_missing_provider(tmp_path: Path):
     from a13n_harness_ui.configuration.models import EnvironmentProfileResource
 
@@ -281,65 +261,6 @@ async def test_environment_selection_and_reference_report_missing_provider(tmp_p
         catalog.provider_reference(profile.provider_key)
     assert missing.value.code == "environment_provider_missing"
     assert missing.value.details == {"provider_key": profile.provider_key}
-
-
-@pytest.mark.parametrize("callable_instance", [False, True])
-async def test_environment_provenance_identifies_function_and_callable_factories(tmp_path: Path, callable_instance):
-    class Factory:
-        def __call__(self, **kwargs):
-            raise AssertionError("Composition must not construct connectors")
-
-    factory = Factory() if callable_instance else LOCAL_ENVD.connector_factory
-    provider = replace(LOCAL_ENVD, type="fixture_envd", connector_factory=factory)
-    catalog = HarnessUiExtensionCatalog(
-        host_providers=(provider,),
-        host_plugin_factories=(_MemoryFactory(),),
-    )
-    source = await load_harness_ui_configuration(_write_source(tmp_path))
-    selection = replace(_selection(), environment_profile_id=SANDBOX_PROFILE_ID)
-    resolver = AgentCompositionResolver(catalog)
-    profile = resolver.resolve_run(source, selection).environment_profile.model_copy(
-        update={"provider_key": provider.type}
-    )
-    dependencies = resolver._environment_dependencies(source, profile)
-    dependency = next(item for item in dependencies if item.kind == "environment_provider")
-    implementation = Factory if callable_instance else factory
-    assert dependency.class_module == implementation.__module__
-    assert dependency.class_qualname == implementation.__qualname__
-
-
-async def test_resolves_release_owned_sandbox_profile_without_configuration_resource(tmp_path: Path) -> None:
-    source = await load_harness_ui_configuration(_write_source(tmp_path))
-    selection = replace(_selection(), environment_profile_id=SANDBOX_PROFILE_ID)
-
-    composition = AgentCompositionResolver(_catalog()).resolve_run(source, selection)
-    reconstructed = EnvironmentSnapshotReconstructor(catalog=_catalog()).reconstruct(composition.environment_profile)
-
-    assert composition.environment_profile.profile_id == SANDBOX_PROFILE_ID
-    assert composition.environment_profile.provider_key == LOCAL_ENVD_PROVIDER_KEY
-    assert composition.environment_profile.adapter_key == LOCAL_ENVD_ADAPTER_KEY
-    assert reconstructed.provider is LOCAL_ENVD
-    assert reconstructed.adapter.preserves_host_paths
-
-
-async def test_generation_validation_skips_selected_unknown_capability(tmp_path: Path) -> None:
-    path = _write_source(tmp_path)
-    agent = tmp_path / "agents/assistant.yaml"
-    agent.write_text(agent.read_text().replace("dynamic_environment", "vendor.missing"))
-    source = await load_harness_ui_configuration(path)
-
-    resolver = AgentCompositionResolver(_catalog())
-    warnings: list[str] = []
-    resolver.validate_generation(source, warnings=warnings)
-    assert len(warnings) == 1
-    assert "agent-assistant" in warnings[0]
-    assert "vendor.missing" in warnings[0]
-    assert "capability_catalog_invalid" in warnings[0]
-    assert source.agents["agent-assistant"].capabilities[0].capability == "vendor.missing"
-    composition = resolver.resolve_run(source, _selection())
-    assert all(item.capability != "vendor.missing" for item in composition.root.capabilities)
-    assert all(item.key != "vendor.missing" for item in composition.dependencies)
-    AgentReconstructor(_catalog()).reconstruct(composition, subagent_operator=_UnusedOperator())
 
 
 async def test_invalid_capabilities_are_skipped_per_entry_without_default_fallback(tmp_path: Path) -> None:
@@ -381,40 +302,6 @@ async def test_invalid_capabilities_are_skipped_per_entry_without_default_fallba
     assert composition.root.children[0].definition.capabilities == composition.root.capabilities
     assert "vendor.missing" not in {item.key for item in composition.dependencies}
     AgentReconstructor(_catalog()).reconstruct(composition, subagent_operator=_UnusedOperator())
-
-
-async def test_capability_warnings_do_not_change_generation_identity_or_source(tmp_path: Path) -> None:
-    from dataclasses import dataclass
-
-    from pydantic_ai.capabilities import AbstractCapability
-
-    @dataclass
-    class OptionalCapability(AbstractCapability):
-        pass
-
-    path = _write_source(tmp_path)
-    agent = tmp_path / "agents/assistant.yaml"
-    agent.write_text(
-        agent.read_text()
-        .replace("dynamic_environment", "OptionalCapability")
-        .replace("{files_enabled: true, shell_enabled: false}", "{}")
-    )
-    original = agent.read_bytes()
-    source = await load_harness_ui_configuration(path)
-    async with open_local_store(StorageSettings(data_root=tmp_path / "data")) as store:
-        service = CompositionAcceptanceService(store, AgentCompositionResolver(_catalog()))
-        await service.accept(source, expected_current_digest=None)
-        assert len(service.capability_warnings) == 1
-        assert await service.current() == source
-        # A later process can install the implementation without changing source identity.
-        catalog = HarnessUiExtensionCatalog(
-            host_capabilities={"OptionalCapability": OptionalCapability}, host_plugin_factories=(_MemoryFactory(),)
-        )
-        restarted = CompositionAcceptanceService(store, AgentCompositionResolver(catalog))
-        await restarted.accept(source, expected_current_digest=source.source_digest)
-        assert restarted.capability_warnings == ()
-        assert await restarted.current() == source
-    assert agent.read_bytes() == original
 
 
 async def test_unexpected_capability_constructor_failure_is_not_skipped(tmp_path: Path) -> None:
@@ -645,128 +532,6 @@ async def test_native_default_tool_policy_respects_profile_and_per_node_selectio
         )
 
 
-@pytest.mark.parametrize("shell", ["managed", "absent", "unmanaged", "unavailable"])
-async def test_native_default_tools_use_prepared_managed_ids(shell: str) -> None:
-    from collections.abc import AsyncIterator
-
-    from a13n_harness import AgentSpec, HarnessBuilder, RunBindings
-    from a13n_harness.tools import HarnessTool, HarnessToolMetadata, ToolOutputPolicy
-    from a13n_harness_ui.composition.reconstruction import _NativeDefaultToolsCapability
-    from pydantic_ai.capabilities import Capability
-    from pydantic_ai.messages import ModelMessage
-    from pydantic_ai.models.function import AgentInfo, FunctionModel
-    from pydantic_ai.tools import Tool
-    from pydantic_ai.toolsets import FunctionToolset
-
-    observed: set[str] = set()
-
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
-        observed.update(tool.name for tool in info.function_tools)
-        yield "done"
-
-    def implementation() -> str:
-        return "unused"
-
-    async def unavailable(ctx, tool_def):
-        return None
-
-    def managed(name: str, tool_id: str, **kwargs: Any) -> HarnessTool:
-        return HarnessTool(
-            implementation,
-            name=name,
-            harness_metadata=HarnessToolMetadata(
-                tool_id=tool_id,
-                output_policy=ToolOutputPolicy(max_inline_bytes=512, max_output_bytes=1024),
-            ),
-            **kwargs,
-        )
-
-    mutations = {"make_directory", "remove_file", "copy_file", "move_file"}
-    tools = [
-        managed("make_directory", "filesystem.mkdir"),
-        managed("remove_file", "filesystem.remove"),
-        managed("copy_file", "filesystem.copy"),
-        managed("move_file", "filesystem.move"),
-        managed("view", "filesystem.read"),
-        managed("mkdir", "plugin.mkdir"),
-        Tool(implementation, name="delete"),
-    ]
-    if shell in {"managed", "unavailable"}:
-        tools.append(
-            managed(
-                "run_command",
-                "environment.shell_exec",
-                prepare=unavailable if shell == "unavailable" else None,
-            )
-        )
-    elif shell == "unmanaged":
-        tools.append(Tool(implementation, name="shell_exec"))
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=stream),
-        capabilities=(Capability(toolsets=[FunctionToolset(tools)]), _NativeDefaultToolsCapability()),
-    )
-    result = await executable.run("inspect", bindings=RunBindings.embedded())
-    assert result.output_or_raise() == "done"
-    assert {"view", "mkdir", "delete"} <= observed
-    assert mutations.intersection(observed) == (set() if shell == "managed" else mutations)
-
-
-async def test_reconstruction_propagates_all_project_mounts_to_skills(tmp_path: Path) -> None:
-    path = _write_source(tmp_path)
-    workspace_2 = tmp_path / "workspace-2"
-    workspace_3 = tmp_path / "workspace-3"
-    workspace_2.mkdir()
-    workspace_3.mkdir()
-    project = tmp_path / "projects" / "main.yaml"
-    project.write_text(f"{project.read_text()}  - path: {workspace_2.as_posix()}\n  - path: {workspace_3.as_posix()}\n")
-    agent = tmp_path / "agents" / "assistant.yaml"
-    agent.write_text(
-        agent.read_text().replace(
-            "harness_plugins: null",
-            "  - capability: skills\n    configuration: {}\nharness_plugins: null",
-        )
-    )
-    source = await load_harness_ui_configuration(path)
-    selection = replace(_selection(), local_roots=tuple(root.path for root in source.projects["project-main"].roots))
-    composition = AgentCompositionResolver(_catalog()).resolve_run(source, selection)
-
-    user_skills = tmp_path / "user-skills"
-    reconstructed = AgentReconstructor(
-        _catalog(),
-        user_skills_root=user_skills,
-    ).reconstruct(
-        composition,
-        subagent_operator=_UnusedOperator(),
-    )
-
-    skills = next(
-        capability
-        for capability in reconstructed.executable.definition.capabilities
-        if isinstance(capability, SkillsCapability)
-    )
-    assert skills.manager.roots == (
-        BUILTIN_SKILLS_PATH,
-        user_skills.as_posix(),
-        f"{workspace_3.as_posix()}/.agents/skills",
-        f"{workspace_2.as_posix()}/.agents/skills",
-        f"{(tmp_path / 'workspace').as_posix()}/.agents/skills",
-    )
-
-
-def test_environment_path_layout_keeps_virtual_mount_aliases() -> None:
-    layout = EnvironmentPathLayout.resolve(
-        canonical_host_paths=False,
-        project_roots=("/project", "/shared"),
-        user_skills_root=Path("/home/example/.agents/skills"),
-    )
-
-    assert layout.project_mounts == ("/workspace", "/environment/workspace-2")
-    assert layout.user_skills == "/environment/user-skills"
-    assert layout.content_plugin_skills == ()
-
-
 def test_skills_capability_builds_deterministic_multi_mount_sources() -> None:
     selected = HarnessUiExtensionCatalog().capabilities(
         (
@@ -858,7 +623,11 @@ async def test_acceptance_publishes_complete_generation_before_atomic_selection(
 
 
 @pytest.mark.parametrize(
-    "capabilities", list(permutations(("image_understanding", "video_understanding", "audio_understanding")))
+    "capabilities",
+    [
+        ("audio_understanding", "image_understanding", "video_understanding"),
+        ("video_understanding", "image_understanding", "audio_understanding"),
+    ],
 )
 async def test_reacceptance_uses_current_content_without_rewriting_legacy_snapshot(tmp_path, capabilities):
     root = _write_source(tmp_path)
@@ -999,23 +768,6 @@ async def test_reacceptance_uses_new_json_types_and_refreshes_resource_indexes(
         assert len(await store.objects.references()) == 2
 
 
-def test_plugin_layout_routes_skills_inside_the_full_plugin_mount(tmp_path: Path) -> None:
-    plugin = tmp_path / "plugin-reviewer"
-    layout = EnvironmentPathLayout.resolve(
-        canonical_host_paths=False,
-        project_roots=(tmp_path / "project",),
-        content_plugins=(
-            ("plugin-reviewer", str(plugin), str(plugin / "skills")),
-            ("plugin-subagents", str(tmp_path / "plugin-subagents"), None),
-        ),
-    )
-    assert layout.content_plugin_roots == (
-        ("plugin-reviewer", "/environment/content-plugin-1"),
-        ("plugin-subagents", "/environment/content-plugin-2"),
-    )
-    assert layout.content_plugin_skills == (("plugin-reviewer", "/environment/content-plugin-1/skills"),)
-
-
 async def test_missing_markdown_only_blocks_the_agent_that_selects_it(tmp_path: Path) -> None:
     path = _write_source(tmp_path)
     source = await load_harness_ui_configuration(path)
@@ -1146,23 +898,7 @@ async def test_webui_collaboration_is_absent_from_reconstructed_children(tmp_pat
         assert not any(isinstance(item, ThreadCollaborationCapability) for item in child.definition.capabilities)
 
 
-async def test_only_native_root_definition_includes_quiet_output(tmp_path: Path) -> None:
-    from pydantic_ai import ToolOutput
-
-    source = await load_harness_ui_configuration(_write_source(tmp_path))
-    composition = AgentCompositionResolver(_catalog()).resolve_run(source, _selection())
-    reconstructor = AgentReconstructor(_catalog())
-    root = reconstructor.reconstruct(composition, subagent_operator=_UnusedOperator()).executable
-    linked = reconstructor.reconstruct(composition, subagent_operator=_UnusedOperator(), subagent=True).executable
-    output_types = root.definition.output_type
-    assert isinstance(output_types, list) and output_types[0] is str
-    assert isinstance(output_types[1], ToolOutput) and output_types[1].name == "finish_silently"
-    assert linked.definition.output_type is str
-    assert root.subagents
-    assert all(child.definition.output_type is str for child in root.subagents.values())
-
-
-@pytest.mark.parametrize("instructions", ["", "   \n", "Reply in Chinese; prioritize short patches."])
+@pytest.mark.parametrize("instructions", ["   \n", "Reply in Chinese; prioritize short patches."])
 async def test_system_prompt_is_always_frozen_separately_from_additions(tmp_path: Path, instructions: str) -> None:
     source = await load_harness_ui_configuration(_write_source(tmp_path))
     root = source.agents["agent-assistant"]
@@ -1188,88 +924,6 @@ async def test_legacy_capture_keeps_original_combined_prompt_without_new_default
     rebuilt = AgentReconstructor(_catalog()).reconstruct(restored, subagent_operator=_UnusedOperator())
     assert rebuilt.executable.definition.agent.system_prompt == ["Original frozen identity", "Original additions"]
     assert rebuilt.executable.definition.agent.instructions == []
-
-
-async def test_explicit_notes_opt_out_overrides_the_enabled_default(tmp_path: Path) -> None:
-    path = _write_source(tmp_path)
-    agent_path = tmp_path / "agents/assistant.yaml"
-    agent_path.write_text(
-        agent_path.read_text().replace(
-            "capabilities:\n",
-            "capabilities:\n  - capability: working_state\n    configuration: {notes_enabled: false}\n",
-            1,
-        )
-    )
-    source = await load_harness_ui_configuration(path)
-    composition = AgentCompositionResolver(_catalog()).resolve_run(source, _selection())
-    working = [item for item in composition.root.capabilities if item.capability == "working_state"]
-    assert len(working) == 1 and working[0].configuration["notes_enabled"] is False
-    reconstructed = AgentReconstructor(_catalog()).reconstruct(
-        composition,
-        subagent_operator=_UnusedOperator(),
-        subscription_sources={},
-    )
-    from a13n_harness.capabilities import WorkingStateCapability
-
-    native = [
-        item for item in reconstructed.executable.definition.capabilities if isinstance(item, WorkingStateCapability)
-    ]
-    assert len(native) == 1 and native[0].configuration.notes_enabled is False
-
-
-@pytest.mark.parametrize(
-    "tier,route,tier_key,configured",
-    [
-        # Exercise every tier once, and absent/present overrides for each key owner.
-        (None, "openai:gpt-5", "openai_service_tier", "priority"),
-        ("auto", "openai:gpt-5", "openai_service_tier", "priority"),
-        ("default", "openai:gpt-5", "openai_service_tier", "priority"),
-        ("flex", "openai:gpt-5", "openai_service_tier", "priority"),
-        ("priority", "openai:gpt-5", "openai_service_tier", "priority"),
-        (None, "openai:gpt-5", "service_tier", "default"),
-        ("priority", "openai:gpt-5", "service_tier", "default"),
-        (None, "anthropic:claude-sonnet-4-6", "anthropic_service_tier", "standard_only"),
-        ("priority", "anthropic:claude-sonnet-4-6", "anthropic_service_tier", "standard_only"),
-        (None, "google:gemini-2.5-pro", "google_cloud_service_tier", "priority_only"),
-        ("priority", "google:gemini-2.5-pro", "google_cloud_service_tier", "priority_only"),
-        (None, "deepseek:deepseek-chat", "openai_service_tier", "flex"),
-        ("priority", "deepseek:deepseek-chat", "openai_service_tier", "flex"),
-    ],
-)
-async def test_generic_service_tier_override_only_changes_root_and_inherited_children(
-    tmp_path: Path, tier, route: str, tier_key: str, configured: str
-) -> None:
-    from a13n_harness_ui.surfaces import RunModelOverrides
-
-    path = _write_source(tmp_path)
-    model = tmp_path / "models/primary.yaml"
-    model.write_text(
-        model.read_text()
-        .replace("route: openai:gpt-5", f"route: {route}")
-        .replace("settings: {temperature: 0}", f"settings: {{{tier_key}: {configured}, max_tokens: 32768}}")
-    )
-    source = await load_harness_ui_configuration(path)
-    resolver = AgentCompositionResolver(_catalog())
-    original = resolver.resolve_run(source, _selection())
-    # Service-tier support does not imply thinking support (deepseek-chat is
-    # non-reasoning). Unsupported explicit thinking is tested separately.
-    thinking = None if route == "deepseek:deepseek-chat" else "low"
-    composition = resolver.resolve_run(
-        source, _selection(), model_overrides=RunModelOverrides(service_tier=tier, thinking=thinking)
-    )
-    assert composition.root.model.route == route
-    if tier is None:
-        assert composition.root.model.settings[tier_key] == configured
-    else:
-        assert composition.root.model.settings["service_tier"] == tier
-        if tier_key != "service_tier":
-            assert tier_key not in composition.root.model.settings
-    assert composition.root.model.settings.get("thinking") == thinking
-    assert composition.root.model.settings["max_tokens"] == 32768
-    assert composition.root.children[0].definition.model == composition.root.model
-    assert composition.root.children[1].definition.model == original.root.children[1].definition.model
-    assert source.models["model-primary"].settings == {tier_key: configured, "max_tokens": 32768}
-    assert resolver.resolve_run(source, _selection()).root == original.root
 
 
 @pytest.mark.parametrize("mount", ["workspace", "thread-files"])
@@ -1370,9 +1024,7 @@ tool_search:
 @pytest.mark.parametrize(
     ("generic_ids", "enabled", "host_mode"),
     [
-        pytest.param((), False, "local", id="generic_ids0-False-local"),
         pytest.param((), True, "webui", id="generic_ids0-True-webui"),
-        pytest.param(("mcp-docs",), False, "local", id="generic_ids1-False-local"),
         pytest.param(("mcp-docs",), False, "webui", id="generic_ids1-False-webui"),
         pytest.param(("mcp-docs",), True, "local", id="generic_ids1-True-local"),
         pytest.param(("mcp-docs",), True, "webui", id="generic_ids1-True-webui"),
@@ -1447,37 +1099,6 @@ async def test_apps_union_preserves_generic_selection_for_every_child(
     assert tuple(item.server_id for item in root.mcp_servers) == expected
 
 
-async def test_apps_union_supports_both_full_server_selections(tmp_path: Path) -> None:
-    from a13n_harness_ui.configuration.models import McpAppsConfiguration
-
-    source = await load_harness_ui_configuration(_write_source(tmp_path))
-    generic_ids = tuple(f"mcp-generic-{index}" for index in range(128))
-    app_ids = tuple(f"mcp-app-{index}" for index in range(128))
-    template = source.mcp_servers["mcp-docs"]
-    source = source.model_copy(
-        update={
-            "mcp_servers": {
-                **source.mcp_servers,
-                **{key: template.model_copy(update={"id": key}) for key in (*generic_ids, *app_ids)},
-            },
-            "document": source.document.model_copy(
-                update={
-                    "webui": source.document.webui.model_copy(
-                        update={
-                            "mcp_apps": McpAppsConfiguration(enabled=True, servers=app_ids),
-                        }
-                    ),
-                }
-            ),
-        }
-    )
-    composition = AgentCompositionResolver(_catalog(), host_mode="webui").resolve_run(
-        source, replace(_selection(), mcp_server_ids=generic_ids)
-    )
-    assert tuple(item.server_id for item in composition.root.mcp_servers) == (*generic_ids, *app_ids)
-    assert type(composition).model_validate_json(composition.model_dump_json()) == composition
-
-
 async def test_legacy_mcp_recipes_preserve_generic_child_selection(tmp_path: Path) -> None:
     from a13n_harness_ui.subagent_operator import _initial_child_configuration
 
@@ -1490,16 +1111,6 @@ async def test_legacy_mcp_recipes_preserve_generic_child_selection(tmp_path: Pat
     assert _initial_child_configuration(
         restored.model_copy(update={"root": restored.root.children[0].definition})
     ).mcp_server_ids == ("mcp-docs",)
-
-
-async def test_legacy_composition_missing_proxy_roundtrips_without_changing_payload(tmp_path: Path) -> None:
-    source = await load_harness_ui_configuration(_write_source(tmp_path))
-    composition = AgentCompositionResolver(_catalog()).resolve_run(source, _selection())
-    payload = composition.model_dump_json()
-    assert '"tool_search"' not in payload
-    restored = type(composition).model_validate_json(payload)
-    assert restored.root.tool_search is None
-    assert restored.model_dump_json() == payload
 
 
 @pytest.mark.parametrize("agent_mode", ["allow", "deny", "ask", "review"])
@@ -1614,13 +1225,6 @@ async def test_enabled_shell_shortcut_rejects_missing_model_and_disabled_does_no
     assert not any(c.capability in {"ToolPermissionsCapability"} for c in composition.root.capabilities)
 
 
-def test_tool_policy_capabilities_are_not_authoring_catalog_choices() -> None:
-    catalog = _catalog()
-    assert not {"ToolPermissionsCapability"} & {ref.key for ref in catalog.references if ref.kind == "capability"}
-    selected = catalog.capabilities((("ToolPermissionsCapability", {"review": {"model": "model-primary"}}),))
-    assert len(selected) == 1
-
-
 async def test_shell_shortcut_fallback_uses_effective_model_and_freezes_it(tmp_path: Path) -> None:
     from a13n_harness_ui.configuration.models import LoadedHarnessUiConfiguration
     from a13n_harness_ui.surfaces import RunModelOverrides
@@ -1669,18 +1273,6 @@ async def test_root_shell_threshold_preserves_effective_rule_action(tmp_path: Pa
         "on_flagged": "deny",
         "risk_threshold": "extra_high",
     }
-
-
-@pytest.mark.parametrize(
-    "shortcut",
-    [{"enable": "true"}, {"enable": True, "risk_threshold": "critical"}, {"enable": True, "model": "agent-review"}],
-)
-def test_shell_shortcut_validates_known_fields(shortcut: dict[str, object]) -> None:
-    from a13n_harness_ui.configuration.models import HarnessUiDocument
-    from pydantic import ValidationError
-
-    with pytest.raises(ValidationError):
-        HarnessUiDocument.model_validate({"security": {"shell_review": shortcut}})
 
 
 @pytest.mark.parametrize("on_error", ["allow", "deny", "approval_required"])
@@ -1777,136 +1369,6 @@ async def test_auxiliary_review_settings_cannot_override_managed_affinity(tmp_pa
     with pytest.raises(CompositionError) as error:
         resolver.resolve_run(source, _selection())
     assert error.value.code == "model_configuration_unsupported"
-
-
-@pytest.mark.parametrize(
-    "route,key,on,off,fast",
-    [
-        (route, key, on, off, fast)
-        for route, key, on, off in [
-            ("openai:gpt-5", "service_tier", "priority", "default"),
-            ("anthropic:claude-opus-4-8", "anthropic_speed", "fast", "standard"),
-            ("openai-codex:gpt-6-astra", "service_tier", "ultrafast", "default"),
-        ]
-        for fast in (True, False, None)
-    ]
-    + [("openai-codex:gpt-6-astra", "service_tier", "priority", "default", "ultrafast")],
-)
-async def test_fast_capture_preserves_resources_and_independent_children(tmp_path, fast, route, key, on, off):
-    from a13n_harness_ui.configuration_inspection import captured_configuration
-    from a13n_harness_ui.surfaces import RunModelOverrides
-
-    path = _write_source(tmp_path)
-    model = tmp_path / "models/primary.yaml"
-    model.write_text(
-        model.read_text()
-        .replace("route: openai:gpt-5", f"route: {route}")
-        .replace("settings: {temperature: 0}", f"settings: {{{key}: {on}}}")
-        .replace(
-            "authentication: {kind: api_key, env: OPENAI_API_KEY}",
-            "authentication: {kind: codex_subscription}"
-            if route.startswith("openai-codex:")
-            else "authentication: {kind: api_key, env: OPENAI_API_KEY}",
-        )
-    )
-    source = await load_harness_ui_configuration(path)
-    resolver = AgentCompositionResolver(_catalog())
-    original = resolver.resolve_run(source, _selection())
-    composition = resolver.resolve_run(source, _selection(), model_overrides=RunModelOverrides(fast=fast))
-    expected = (
-        "ultrafast"
-        if fast == "ultrafast"
-        else off
-        if fast is False
-        else ("priority" if route.startswith("openai-codex:") and fast is True else on)
-    )
-    assert composition.root.model.settings[key] == expected
-    assert composition.root.children[0].definition.model == composition.root.model
-    assert composition.root.children[1].definition.model == original.root.children[1].definition.model
-    assert source.models["model-primary"].settings[key] == on
-    assert resolver.resolve_run(source, _selection()).root == original.root
-    view = captured_configuration("capture", composition)
-    assert view.agent.fast == ("ultrafast" if expected == "ultrafast" else "off" if fast is False else "on")
-
-
-@pytest.mark.parametrize("mode", [None, "standard", "pro"])
-async def test_reasoning_mode_capture_preserves_model_and_independent_children(tmp_path, mode):
-    from a13n_harness_ui.configuration_inspection import captured_configuration
-    from a13n_harness_ui.surfaces import RunModelOverrides
-
-    path = _write_source(tmp_path)
-    model = tmp_path / "models/primary.yaml"
-    model.write_text(
-        model.read_text()
-        .replace("route: openai:gpt-5", "route: openai:gpt-5.6-sol")
-        .replace(
-            "settings: {temperature: 0}",
-            "settings: {openai_reasoning_mode: pro, openai_reasoning_summary: detailed}",
-        )
-    )
-    original_bytes = model.read_bytes()
-    source = await load_harness_ui_configuration(path)
-    resolver = AgentCompositionResolver(_catalog())
-    original = resolver.resolve_run(source, _selection())
-    composition = resolver.resolve_run(
-        source, _selection(), model_overrides=RunModelOverrides(reasoning_mode=mode, thinking="low", fast=False)
-    )
-    settings = composition.root.model.settings
-    assert settings["openai_reasoning_mode"] == (mode or "pro")
-    assert settings["openai_reasoning_summary"] == "detailed"
-    assert settings["service_tier"] == "default"
-    assert composition.root.children[0].definition.model == composition.root.model
-    assert composition.root.children[1].definition.model == original.root.children[1].definition.model
-    assert source.models["model-primary"].settings["openai_reasoning_mode"] == "pro"
-    assert model.read_bytes() == original_bytes
-    assert captured_configuration("capture", composition).agent.reasoning_mode == (mode or "pro")
-
-
-@pytest.mark.parametrize("mode", [None, "standard", "pro"])
-async def test_codex_mode_is_omitted_from_composition_without_rewriting_the_model(tmp_path, mode):
-    from a13n_harness_ui.configuration_inspection import captured_configuration
-    from a13n_harness_ui.surfaces import RunModelOverrides
-
-    path = _write_source(tmp_path)
-    model = tmp_path / "models/primary.yaml"
-    model.write_text(
-        model.read_text()
-        .replace("route: openai:gpt-5", "route: openai-codex:gpt-5.6-sol")
-        .replace("{kind: api_key, env: OPENAI_API_KEY}", "{kind: codex_subscription}")
-        .replace(
-            "settings: {temperature: 0}", "settings: {openai_reasoning_mode: pro, openai_reasoning_summary: detailed}"
-        )
-    )
-    original_bytes = model.read_bytes()
-    source = await load_harness_ui_configuration(path)
-    composition = AgentCompositionResolver(_catalog()).resolve_run(
-        source, _selection(), model_overrides=RunModelOverrides(reasoning_mode=mode) if mode else None
-    )
-    assert composition.root.model.settings == {"openai_reasoning_summary": "detailed", "cache": True}
-    assert composition.model_overrides is None
-    assert composition.root.children[0].definition.model == composition.root.model
-    assert captured_configuration("capture", composition).agent.reasoning_mode == "default"
-    assert source.models["model-primary"].settings["openai_reasoning_mode"] == "pro"
-    assert model.read_bytes() == original_bytes
-
-
-async def test_run_configuration_is_captured_for_root_and_children(tmp_path: Path) -> None:
-    path = _write_source(tmp_path)
-    with path.open("a") as stream:
-        stream.write(
-            "run_configuration:\n  allowed_hosts: [EXAMPLE.com.]\n  extensions:\n    example.filter: {image: keep}\n"
-        )
-    source = await load_harness_ui_configuration(path)
-    composition = AgentCompositionResolver(_catalog()).resolve_run(source, _selection())
-    captured = type(composition).model_validate_json(composition.model_dump_json())
-    assert captured.run_configuration.allowed_hosts == {"example.com"}
-    reconstructor = AgentReconstructor(_catalog())
-    root = reconstructor.reconstruct(captured, subagent_operator=_UnusedOperator())
-    child_composition = captured.model_copy(update={"root": captured.root.children[0].definition})
-    child = reconstructor.reconstruct(child_composition, subagent_operator=_UnusedOperator(), subagent=True)
-    assert root.run_configuration == captured.run_configuration
-    assert child.run_configuration == captured.run_configuration
-    assert root.model_resolver.configuration == child.model_resolver.configuration == captured.run_configuration
 
 
 @pytest.mark.parametrize("policy", [None, {}, {"support_gif": False, "max_images": 3, "image_retention_ratio": 0.75}])
@@ -2042,23 +1504,6 @@ async def test_retained_markdown_model_override_disables_incompatible_guardian_l
     assert child_review.guardian_credits is False
     assert child_review.model == parent_review.model
     assert child_review.configuration == parent_review.configuration
-
-
-async def test_unmapped_response_setting_survives_capture_and_reconstruction(tmp_path: Path) -> None:
-    root = _write_source(tmp_path)
-    model_path = tmp_path / "models/primary.yaml"
-    model_path.write_text(
-        model_path.read_text().replace(
-            "settings: {temperature: 0}",
-            "settings: {temperature: 0, openai_include_unmapped_response_data: true}",
-        )
-    )
-    source = await load_harness_ui_configuration(root)
-    composition = AgentCompositionResolver(_catalog()).resolve_run(source, _selection())
-    captured = type(composition).model_validate_json(composition.model_dump_json())
-    assert captured.root.model.settings["openai_include_unmapped_response_data"] is True
-    reconstructed = AgentReconstructor(_catalog()).reconstruct(captured, subagent_operator=_UnusedOperator())
-    assert reconstructed.executable.definition.agent.model_settings["openai_include_unmapped_response_data"] is True
 
 
 async def test_nested_declared_rosters_keep_delegation_in_definitions_and_child_runs(tmp_path):

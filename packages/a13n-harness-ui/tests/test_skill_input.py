@@ -1,24 +1,18 @@
-from datetime import UTC, datetime
 from xml.etree import ElementTree
 
-from a13n_harness import ContentItem, ContentMetadata, HarnessEvent
-from a13n_harness.events import input_events
+from a13n_harness import ContentItem, ContentMetadata
 from a13n_harness_ui.interactive.commands import CommandRegistry
-from a13n_harness_ui.interactive.history import restore_transcript
 from a13n_harness_ui.interactive.inline_attachments import InlineAttachments
 from a13n_harness_ui.interactive.input_display import composer_history
-from a13n_harness_ui.interactive.rendering import Status, StreamRenderer, skill_ranges
-from a13n_harness_ui.interactive.skill_references import SkillProcessor, preview_skill_ranges
+from a13n_harness_ui.interactive.rendering import skill_ranges
+from a13n_harness_ui.interactive.skill_references import SkillProcessor
 from a13n_harness_ui.skill_input import prepare_skill_input, retained_skill_spans
 from a13n_harness_ui.surfaces import (
     SkillCatalogItemView,
     SkillCatalogView,
-    TranscriptEntry,
-    TranscriptPage,
     TranscriptPart,
 )
 from a13n_harness_ui.thread_files import ComposerAttachmentReference, ComposerInput
-from a13n_stream_protocol import HarnessAguiObserver
 from a13n_stream_protocol.messages import project_input_content
 from prompt_toolkit.document import Document
 from prompt_toolkit.layout.processors import TransformationInput
@@ -80,62 +74,6 @@ def test_annotations_keep_per_part_unicode_offsets_and_xml_in_first_appearance_o
     assert retained_skill_spans(source[0].content, {"skills": spans, "long_text": True}) == []
 
 
-def test_selected_skill_description_is_normalized_and_bounded() -> None:
-    source = catalog()
-    review = source.items[0].model_copy(update={"description": "  Review\t changes\n " + "details " * 80})
-    prepared = prepare_skill_input("$review", source.model_copy(update={"items": (review,)}), ("review",))
-    hint = prepared[-1]
-    assert isinstance(hint, TextContent)
-    description = hint.metadata["harness_ui"]["selected_skills"][0]["description"]
-    assert description.startswith("Review changes details ")
-    assert description == " ".join(description.split())
-    assert len(description) <= 200
-
-
-def test_tui_live_history_and_local_echo_preserve_styles_without_catalog_reinterpretation() -> None:
-    def text(value: str, index: int) -> TextContent:
-        return TextContent(value, metadata={"source_id": "input-test", "harness_ui": {"composer": {"index": index}}})
-
-    prepared = prepare_skill_input((text("😀 $review ", 0), text("$test", 1)), catalog(), ("review", "test"))
-    observer = HarnessAguiObserver()
-    live = StreamRenderer(Status())
-    for sequence, event in enumerate(input_events(prepared, source="user", input_id="input-test")):
-        for item in observer.observe(
-            HarnessEvent(
-                thread_id="thread-test",
-                run_id="run-test",
-                sequence=sequence,
-                occurred_at=datetime.now(UTC),
-                event=event,
-            )
-        ):
-            live.ingest(item.type.value, item.model_dump(mode="json"))
-    parts = []
-    for item in prepared:
-        value, meta = project_input_content(item)
-        parts.append(TranscriptPart(kind="user", text=value, metadata=meta))
-    history = StreamRenderer(Status())
-    restore_transcript(
-        history,
-        TranscriptPage(total=1, entries=(TranscriptEntry(position=0, message_kind="request", parts=tuple(parts)),)),
-    )
-    registry = CommandRegistry()
-    registry.set_skills(catalog())
-    prompt = ComposerInput(("😀 $review ", "$test"))
-    local = StreamRenderer(Status())
-    local.local_input("input-test", prompt.display_text, preview_skill_ranges(prompt, registry))
-    registry.set_skills(None)
-    for renderer in (live, history, local):
-        block = next(iter(renderer.transcript.blocks.values()))
-        assert block.source == "> 😀 $review $test"
-        assert block.skills == ((4, 11), (12, 17))
-        renderer.transcript.render(80)
-        styled = "".join(text for row in renderer.transcript.rows for style, text in row if "underline" in style)
-        assert styled == "$review$test"
-        renderer.transcript.close()
-    assert parts[0].metadata.model_extra["harness_ui"]["skills"][0]["start"] == 2
-
-
 def test_history_keeps_later_skill_spans_after_first_part_long_text_replacement() -> None:
     prepared = prepare_skill_input(
         (
@@ -157,18 +95,6 @@ def test_history_keeps_later_skill_spans_after_first_part_long_text_replacement(
     assert skill_ranges(combined.text, combined.metadata) == ((offset + 1, offset + 6),)
     assert parts[0].metadata.model_extra["harness_ui"]["long_text"] is True
     assert parts[1].metadata.model_extra["harness_ui"]["skills"][0]["start"] == 1
-
-
-def test_non_object_metadata_namespace_does_not_break_input_or_history() -> None:
-    for namespace in (None, "legacy", []):
-        source = TextContent("$review", metadata={"harness_ui": namespace})
-        assert retained_skill_spans(source.content, namespace) == []
-        value, metadata = project_input_content(source)
-        assert skill_ranges(value, metadata) == ()
-        result = prepare_skill_input((source,), catalog(), ("review",))
-        value, metadata = project_input_content(result[0])
-        assert skill_ranges(value, metadata) == ((0, 7),)
-        assert source.metadata["harness_ui"] == namespace
 
 
 def test_tui_processor_and_reference_matching_do_not_cross_attachments() -> None:

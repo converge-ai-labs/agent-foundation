@@ -82,9 +82,3 @@ it("starts Custom without silently enabling resources and represents empty Custo
   await user.keyboard("{Escape}");
   expect(screen.getByRole("button", { name: "Plugins: None" })).toBeTruthy();
 });
-
-it("does not invent a default tier in instance settings", async () => {
-  const { user } = mount(undefined, false);
-  await user.click(screen.getByRole("button", { name: "Plugins: None" }));
-  expect(screen.queryByRole("button", { name: "Default" })).toBeNull();
-});

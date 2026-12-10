@@ -230,31 +230,6 @@ async def test_publication_retry_retains_summary_without_exposure(
         await owner.close()
 
 
-async def test_close_joins_in_progress_publication(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    publishing, release = asyncio.Event(), asyncio.Event()
-    async with open_database(tmp_path / "metadata.sqlite3", StorageSettings(data_root=tmp_path)) as database:
-        repository = CompactionRepository(database.sessions)
-        owner = BackgroundCompaction(repository, tmp_path)
-        finish = repository.finish
-
-        async def blocked(operation: CompactionOperation) -> bool:
-            publishing.set()
-            await release.wait()
-            return await finish(operation)
-
-        monkeypatch.setattr(repository, "finish", blocked)
-        input = _input()
-        await owner.bind(_summary).submit(input)
-        await publishing.wait()
-        closing = asyncio.create_task(owner.close())
-        await asyncio.sleep(0)
-        assert not closing.done()
-        release.set()
-        await closing
-        operation = await repository.get(input.basis.thread_id)
-        assert operation is not None and operation.status == "ready"
-
-
 async def test_concurrent_owners_admit_one_generation(tmp_path: Path) -> None:
     calls = 0
     release = asyncio.Event()

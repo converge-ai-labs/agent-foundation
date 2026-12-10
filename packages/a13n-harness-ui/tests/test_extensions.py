@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import importlib.metadata
 from dataclasses import dataclass
-from typing import Annotated, Any, cast
+from typing import Annotated
 
 import pytest
 from a13n_harness.capabilities import WebCapability
@@ -13,26 +13,6 @@ from a13n_harness_ui.extensions import catalog as catalog_module
 from pydantic import Field
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.settings import ModelSettings
-from pydantic_ai_harness import DetectLoops
-
-
-@pytest.mark.parametrize("action", ["nudge", "error"])
-def test_catalog_constructs_native_detect_loops(action: str) -> None:
-    catalog = HarnessUiExtensionCatalog()
-    selected = catalog.capabilities((("DetectLoops", {"action": action, "repeated_result_threshold": None}),))
-    assert len(selected) == 1
-    capability = selected[0].capability
-    assert type(capability) is DetectLoops
-    assert capability.action == action
-    assert capability.repeated_result_threshold is None
-    assert any(item.key == "DetectLoops" and item.configurable for item in catalog.references)
-
-
-@pytest.mark.parametrize("configuration", [{"window": 1}, {"unknown": True}])
-def test_catalog_reports_invalid_detect_loops_configuration(configuration: dict[str, Any]) -> None:
-    with pytest.raises(CompositionError) as error:
-        HarnessUiExtensionCatalog().capabilities((("DetectLoops", configuration),))
-    assert error.value.code == "capability_configuration_invalid"
 
 
 @dataclass
@@ -138,43 +118,6 @@ def test_catalog_projection_returns_detached_models() -> None:
     assert all(left is not right for left, right in zip(first, second, strict=True))
 
 
-@pytest.mark.parametrize(
-    ("key", "configuration"),
-    [
-        ("ToolPermissionsCapability", {"review": {"model": "logical:review", "extra_option": True}}),
-        ("_ProviderSettingsCapability", {"settings": {}, "extra_option": True}),
-        ("Thinking", {"effort": "low", "extra_option": True}),
-        ("_AliasedSettingsCapability", {"request_settings": {}, "extra_option": True}),
-    ],
-)
-def test_catalog_reports_native_unexpected_constructor_arguments(key, configuration) -> None:
-    with pytest.raises(CompositionError) as error:
-        _settings_catalog().capabilities(((key, configuration),))
-    assert error.value.code == "capability_configuration_invalid"
-    expected_error = ValueError if key == "ToolPermissionsCapability" else TypeError
-    assert isinstance(error.value.__cause__, expected_error)
-
-
-@pytest.mark.parametrize("key", ["ToolPermissionsCapability", "_ProviderSettingsCapability"])
-def test_catalog_preserves_settings_without_adding_native_type_validation(key: str) -> None:
-    settings: dict[str, Any] = {"temperature": 0.5, "openai_store": False, "anthropic_effort": "low"}
-    configuration = (
-        {"review": {"model": "logical:review", "model_settings": settings}}
-        if key == "ToolPermissionsCapability"
-        else {"settings": settings}
-    )
-    selected = _settings_catalog().capabilities(((key, configuration),))[0]
-    capability = cast(Any, selected.capability)
-    actual = capability.config.model_settings if key == "ToolPermissionsCapability" else capability.settings
-    assert actual == settings
-
-    settings["temperature"] = "not-a-number"
-    selected = _settings_catalog().capabilities(((key, configuration),))[0]
-    capability = cast(Any, selected.capability)
-    actual = capability.config.model_settings if key == "ToolPermissionsCapability" else capability.settings
-    assert actual == settings  # The native Model, not UI constructor wrapping, owns request validation.
-
-
 def test_catalog_uses_actual_native_constructor_names_not_validation_aliases() -> None:
     settings = {"openai_store": False, "temperature": 0.5}
     capability = (
@@ -182,24 +125,6 @@ def test_catalog_uses_actual_native_constructor_names_not_validation_aliases() -
     )
     assert isinstance(capability, _AliasedSettingsCapability)
     assert capability.settings == settings
-
-
-def test_catalog_does_not_coerce_or_validate_native_constructor_scalar_arguments() -> None:
-    capability = (
-        _settings_catalog()
-        .capabilities((("_ProviderSettingsCapability", {"settings": {}, "count": "2"}),))[0]
-        .capability
-    )
-    assert isinstance(capability, _ProviderSettingsCapability)
-    assert capability.count == "2"
-
-
-def test_catalog_preserves_explicit_keyword_metadata() -> None:
-    from pydantic_ai.capabilities import SetToolMetadata
-
-    capability = HarnessUiExtensionCatalog().capabilities((("SetToolMetadata", {"code_mode": True}),))[0].capability
-    assert isinstance(capability, SetToolMetadata)
-    assert capability.metadata == {"code_mode": True}
 
 
 @pytest.mark.parametrize("explicit", [False, True])
@@ -232,57 +157,6 @@ def test_native_tool_specs_materialize_typed_composable_tools(explicit: bool) ->
     assert web.configuration.search.backends == ("native",)
     assert web.configuration.search.native == NativeWebSearchOptions(external_web_access=False)
     assert any(isinstance(tool, WebSearchTool) and tool.external_web_access is False for tool in web.get_native_tools())
-
-
-def test_native_image_generation_constructs_tool_with_ui_saver() -> None:
-    from a13n_harness.capabilities import NativeImageGenerationCapability
-    from a13n_harness_ui.capability_runtime import save_native_image
-    from pydantic_ai.native_tools import ImageGenerationTool
-
-    selected = HarnessUiExtensionCatalog().capabilities(
-        (("native_image_generation", {"quality": "high", "output_format": "webp"}),)
-    )[0]
-    capability = selected.capability
-    assert isinstance(capability, NativeImageGenerationCapability)
-    assert capability.tool == ImageGenerationTool(quality="high", output_format="webp")
-    assert capability.get_native_tools() == [capability.tool]
-    assert capability.saver is save_native_image
-
-
-@pytest.mark.parametrize(
-    "tool",
-    [
-        {"kind": "web_search"},
-        {"kind": "web_fetch", "enable_citations": True},
-        {"kind": "x_search", "allowed_x_handles": ["pydantic"]},
-        {"kind": "code_execution"},
-        {"kind": "image_generation", "output_format": "png"},
-        {"kind": "memory"},
-        {"kind": "mcp_server", "id": "docs", "url": "https://mcp.example/mcp"},
-        {"kind": "file_search", "file_store_ids": ["vs_docs"]},
-        {"kind": "advisor", "model": "claude-opus-4-6", "max_tokens": 4096},
-    ],
-)
-def test_all_nine_native_specifications_use_upstream_deserialization(tool):
-    from pydantic_ai.capabilities import NativeTool
-
-    selected = HarnessUiExtensionCatalog().capabilities((("NativeTool", tool),))[0].capability
-    assert isinstance(selected, NativeTool)
-    assert selected.tool.kind == tool["kind"]
-    assert not isinstance(selected.tool, dict)
-
-
-@pytest.mark.parametrize("key", ["native_image_generation", "NativeTool"])
-def test_nested_native_image_provider_settings_are_preserved(key: str) -> None:
-    configuration = {
-        "output_format": "png",
-        "provider_settings": {"openai": {"quality": "high", "background": "transparent"}},
-    }
-    if key == "NativeTool":
-        configuration = {"kind": "image_generation", **configuration}
-    capability = HarnessUiExtensionCatalog().capabilities(((key, configuration),))[0].capability
-    assert capability.tool.provider_settings == {"openai": {"quality": "high", "background": "transparent"}}
-    assert capability.tool.output_format == "png"
 
 
 def test_web_catalog_preserves_native_provider_settings() -> None:

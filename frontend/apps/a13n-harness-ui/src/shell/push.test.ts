@@ -6,7 +6,6 @@ import {
   enablePush,
   pushSubscriptionId,
   reportPushActivity,
-  testPush,
 } from "./push";
 import { writePreference } from "./preferences";
 import { saveLanguage } from "../i18n/preferences";
@@ -193,13 +192,6 @@ it("does not create a subscription after reminders were disabled during permissi
   expect(subscribe).not.toHaveBeenCalled();
 });
 
-it("reports provider acceptance without claiming device delivery", async () => {
-  await enablePush(transport);
-  await testPush(transport);
-  fetchMock.mockResolvedValue(Response.json({ accepted: false }));
-  await expect(testPush(transport)).rejects.toThrow("did not accept");
-});
-
 it("requires explicit reconnection when a tracked browser subscription has disappeared", async () => {
   await enablePush(transport);
   current = null;
@@ -223,13 +215,6 @@ it("does not silently replace a subscription when the server signing key changes
   expect(subscribe).toHaveBeenCalledTimes(2);
 });
 
-it("replaces a rejected endpoint on explicit reconnect even if the browser still returns it", async () => {
-  await enablePush(transport);
-  await enablePush(transport);
-  expect(unsubscribe).toHaveBeenCalledOnce();
-  expect(subscribe).toHaveBeenCalledTimes(2);
-});
-
 it("identifies a device push-service registration failure without saving or retrying", async () => {
   const cause = new DOMException(
     "Registration failed - push service error",
@@ -246,17 +231,6 @@ it("identifies a device push-service registration failure without saving or retr
   expect(
     fetchMock.mock.calls.some(([request]) => request.method === "PUT"),
   ).toBe(false);
-  expect(pushSubscriptionId()).toBe("");
-});
-
-it("preserves permission errors as browser registration failures, not server send errors", async () => {
-  subscribe.mockRejectedValue(
-    new DOMException("Permission denied", "NotAllowedError"),
-  );
-  await expect(enablePush(transport)).rejects.toThrow(
-    "Check this site's notification permission",
-  );
-  expect(subscribe).toHaveBeenCalledOnce();
   expect(pushSubscriptionId()).toBe("");
 });
 

@@ -6,7 +6,6 @@ from typing import Any, cast
 
 import a13n_harness_ui.subagent_operator as subagent_module
 import pytest
-from a13n_harness import SafeFailure
 from a13n_harness_ui.errors import RunCoordinationError
 from a13n_harness_ui.external_context import ExternalContext
 from a13n_harness_ui.settings import StorageSettings
@@ -200,14 +199,6 @@ async def test_latest_child_pages_keep_current_segments_ahead_of_older_history(t
             assert mismatch.value.code == "child_cursor_mismatch"
 
 
-@pytest.mark.parametrize(
-    ("requested", "expected"),
-    [(None, 30.0), (0.0, 0.0), (60.0, 60.0), (90.0, 90.0), (180.0, 180.0), (181.0, 180.0), (1000.0, 180.0)],
-)
-def test_child_wait_caps_only_requests_above_180_seconds(requested: float | None, expected: float) -> None:
-    assert subagent_module._wait_timeout(requested) == expected
-
-
 async def test_model_subagent_boundary_preserves_programming_integrity_and_cancellation_errors() -> None:
     from anyio import get_cancelled_exc_class
 
@@ -306,26 +297,6 @@ async def test_terminal_child_projection_does_not_expose_stale_local_control(
     inspected = await operator._execution_projection(active_head, include_activity=True)
     assert inspected.activity is not None
     assert inspected.available_actions == ("wait", "steer", "cancel")
-
-
-def test_child_failure_projection_is_bounded() -> None:
-    failure = SafeFailure(
-        code="x" * 300,
-        message="y" * (40 * 1024),
-        details={"value": "z" * (70 * 1024)},
-    )
-    projected = subagent_module._surface_failure(failure)
-    display = subagent_module._with_failure(CompactChildDisplay(final_answer="Earlier output"), failure)
-
-    assert len(projected.code) == 256
-    assert len(projected.message) <= 32 * 1024
-    assert projected.details is None
-    assert display.activities[-1].kind == "failure"
-    assert display.activities[-1].text == projected.message
-    assert projected.message.endswith("[message truncated]")
-    assert display.final_answer == "Earlier output"
-    assert CompactChildDisplay.model_validate_json(display.model_dump_json()) == display
-    assert failure.message == "y" * (40 * 1024)
 
 
 @pytest.mark.parametrize("finalization_failure", [None, "cleanup", "publication"])

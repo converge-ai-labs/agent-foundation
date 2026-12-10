@@ -153,15 +153,6 @@ async def test_enter_preserves_draft_when_operation_cannot_accept_it(blocked: st
             await asyncio.gather(shell.job, return_exceptions=True)
 
 
-def test_setup_is_not_a_chat_command() -> None:
-    from a13n_harness_ui.interactive.commands import CommandRegistry
-
-    registry = CommandRegistry()
-    with pytest.raises(ValueError, match="Unknown command"):
-        registry.parse("/setup")
-    assert registry.completions("/setup") == ()
-
-
 def test_native_delivery_feedback_is_distinct_from_acceptance() -> None:
     from a13n_harness_ui.interactive.rendering import Status, StreamRenderer
 

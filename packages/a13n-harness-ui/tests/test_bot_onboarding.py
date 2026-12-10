@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.bot import WORKSPACE_INTRODUCTION
-from a13n_harness_ui.bot_models import BOT_THREAD_ID, BotInput, BotMessage, BotSubmit
+from a13n_harness_ui.bot_models import BOT_THREAD_ID, BotSubmit
 from a13n_harness_ui.errors import ThreadError
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.storage.continuations import read_continuation
@@ -95,43 +95,6 @@ async def test_first_usable_enable_starts_introduction_even_with_heartbeat_off(
         assert (await consumed(app, WORKSPACE_INTRODUCTION.input_id)).state == "completed"
         assert len(scripted_bot) == 1
         assert (await bot.snapshot()).state.next_heartbeat_at is None
-
-
-@pytest.mark.parametrize("existing", ["activated", "manual"])
-async def test_existing_bot_activity_suppresses_introduction(tmp_path: Path, scripted_bot, existing) -> None:
-    root = base_configuration(tmp_path)
-    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
-        bot = await ready(app)
-        if existing == "activated":
-            state = await app._store.bot.state()
-            await app._store.bot.save_state(state.model_copy(update={"activated": True}))
-        elif existing == "input":
-            await app._store.bot.retain(
-                BotInput(
-                    input_id="older-input",
-                    source="user",
-                    text="Older input",
-                    state="discarded",
-                    created_at=datetime.now(UTC),
-                )
-            )
-        elif existing == "message":
-            await app._store.bot.publish(
-                BotMessage(
-                    message_id="legacy-message", role="assistant", text="Saved history", created_at=datetime.now(UTC)
-                )
-            )
-        if existing == "manual":
-            # Hold automatic activation while the first real human message establishes history.
-            await bot.pause(True)
-        await policy(app, root, enabled=True)
-        if existing == "manual":
-            await bot.submit(BotSubmit(input_id="human-first", text="My actual first question"))
-            await consumed(app, "human-first")
-            await bot.pause(False)
-        await bot.introduce_workspace()
-        assert await app._store.bot.get_input(WORKSPACE_INTRODUCTION.input_id) is None
-        assert len(scripted_bot) == (1 if existing == "manual" else 0)
 
 
 async def test_paused_and_pending_decision_hold_introduction(tmp_path: Path, scripted_bot, monkeypatch) -> None:

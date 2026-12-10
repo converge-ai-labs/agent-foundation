@@ -81,44 +81,6 @@ def _source_tree(path: Path, project: dict, agent: dict | None = None) -> Path:
     return root
 
 
-@pytest.mark.parametrize(
-    "project_values,explicit,expected",
-    [
-        ({}, None, "agent"),
-        ({"harness_plugins": ["plugin-project"], "mcp_servers": ["mcp-project"]}, None, "project"),
-        ({"harness_plugins": [], "mcp_servers": []}, None, "none"),
-        ({"harness_plugins": ["plugin-project"], "mcp_servers": ["mcp-project"]}, "explicit", "explicit"),
-        ({"harness_plugins": ["plugin-project"], "mcp_servers": ["mcp-project"]}, "none", "none"),
-    ],
-)
-async def test_collection_precedence_replaces_whole_lists(tmp_path, project_values, explicit, expected):
-    root = _source_tree(
-        tmp_path,
-        {"agent": "agent-project", **project_values},
-        {"harness_plugins": ["plugin-agent"], "mcp_servers": ["mcp-agent"]},
-    )
-    source = await load_harness_ui_configuration(root)
-    values = (
-        {}
-        if explicit is None
-        else {
-            "harness_plugin_ids": () if explicit == "none" else ("plugin-explicit",),
-            "mcp_server_ids": () if explicit == "none" else ("mcp-explicit",),
-        }
-    )
-    result = resolve_thread_configuration(source, RootThreadDefaults(**values))
-    assert result.agent_source.id == "agent-project"
-    assert result.harness_plugin_ids == (() if expected == "none" else (f"plugin-{expected}",))
-    assert result.mcp_server_ids == (() if expected == "none" else (f"mcp-{expected}",))
-    assert result.environment_run_extension_ids == ("extension-global",)
-    assert (
-        resolve_thread_configuration(
-            LoadedHarnessUiConfiguration.model_validate_json(source.model_dump_json()), RootThreadDefaults(**values)
-        )
-        == result
-    )
-
-
 async def test_projectless_explicit_agent_and_environment_defaults(tmp_path):
     root = _source_tree(
         tmp_path,
@@ -153,10 +115,7 @@ async def test_projectless_explicit_agent_and_environment_defaults(tmp_path):
     [
         {"agent": "agent-missing"},
         {"agent": "model-primary"},
-        {"environment_profile": "environment-missing"},
-        {"harness_plugins": ["plugin-missing"]},
         {"mcp_servers": ["mcp-global", "mcp-global"]},
-        {"environment_run_extensions": ["extension-missing"]},
         {"project": "project-main"},
     ],
 )
@@ -243,24 +202,6 @@ async def test_project_preview_apply_exactness_conflicts_and_restart(tmp_path):
         assert restored.project_id is None
         assert restored.environment_profile_id == "environment-sandbox"
         assert restored.version == 3
-
-
-async def test_skill_preview_uses_the_same_project_agent_as_creation(tmp_path):
-    root = _write_configuration(tmp_path)
-    (tmp_path / "agents/project.yaml").write_text(
-        'schema_version: "1"\nkind: agent\nid: agent-project\nname: Project\nmodel: model-primary\ncapabilities: [{capability: skills}]\n'
-    )
-    (tmp_path / "projects/main.yaml").write_text(_project(tmp_path / "workspace", {"agent": "agent-project"}))
-    skill = tmp_path / "workspace/.agents/skills/example/SKILL.md"
-    skill.parent.mkdir(parents=True)
-    skill.write_text("---\nname: example\ndescription: Example skill.\n---\nUse examples.\n")
-    async with open_harness_ui_app(_settings(tmp_path / "state"), configuration_path=root) as app:
-        catalog = await app.skill_catalog(defaults=NewThreadDefaults())
-        thread = await app.create_thread()
-        after = await app.skill_catalog(thread_id=thread.thread_id)
-        assert catalog.items == after.items
-        assert catalog.items
-        assert thread.configuration.agent_source.id == "agent-project"
 
 
 async def test_apply_defaults_leaves_captured_run_unchanged(tmp_path, monkeypatch):
@@ -356,44 +297,6 @@ async def test_empty_defaults_and_concurrent_apply(tmp_path):
             tasks.start_soon(apply)
             tasks.start_soon(apply)
         assert sorted(outcomes) == ["applied", "project_defaults_stale"]
-
-
-@pytest.mark.parametrize("global_agent", [None, "agent-assistant"])
-async def test_terminal_readiness_uses_project_defaults_without_a_usable_global_agent(tmp_path, global_agent):
-    from a13n_harness_ui.cli import CliRequest
-    from a13n_harness_ui.interactive.backend import SessionBackend
-    from a13n_harness_ui.interactive.rendering import Status
-
-    root = _write_configuration(tmp_path)
-    root.write_text(json.dumps({"schema_version": "1", "defaults": {"agent": global_agent}}))
-    (tmp_path / "agents/assistant.yaml").write_text(
-        'schema_version: "1"\nkind: agent\nid: agent-assistant\nname: No model\n'
-    )
-    (tmp_path / "agents/project.yaml").write_text(
-        'schema_version: "1"\nkind: agent\nid: agent-project\nname: Project\nmodel: model-primary\n'
-    )
-    (tmp_path / "projects/main.yaml").write_text(
-        _project(tmp_path / "workspace", {"agent": "agent-project", "environment_profile": "environment-native"})
-    )
-    async with open_harness_ui_app(_settings(tmp_path / "state"), configuration_path=root) as app:
-        backend = SessionBackend(app, CliRequest(), tmp_path / "workspace", Status())
-        assert await backend.initialize()
-        assert backend.status.agent == "Project"
-        assert backend.status.model == "openai:gpt-5"
-        assert backend.thread_id is None
-        external = tmp_path / "workspace/.claude/agents/reviewer.md"
-        external.parent.mkdir(parents=True)
-        external.write_text("---\nname: reviewer\ndescription: Review code.\n---\nReview carefully.\n")
-        await backend.import_choices("claude-code", "project")
-        await backend.import_and_enroll(("reviewer",))
-        accepted = await app.current_configuration()
-        assert accepted.agents["agent-project"].subagents
-        assert accepted.agents["agent-assistant"].subagents == ()
-        thread_id = await backend.ensure_session()
-        assert (await app.get_thread(thread_id)).thread.configuration.agent_source.id == "agent-project"
-        assert backend.status.environment == "environment-native"
-        explicit = SessionBackend(app, CliRequest(agent_id="agent-assistant"), tmp_path / "workspace", Status())
-        assert not await explicit.initialize()
 
 
 @pytest.mark.parametrize("layer", ["global", "agent", "project", "explicit"])

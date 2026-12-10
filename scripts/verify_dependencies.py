@@ -83,6 +83,7 @@ TEST_INPUTS: dict[str, tuple[str, ...]] = {
     "test_harness_ui_ci_workflow.py": (
         ".github/ui-test-durations.json",
         ".github/workflows/ci-a13n-harness-ui*.yml",
+        ".github/workflows/ci-a13n-console.yml",
         ".github/workflows/images.yml",
     ),
     "test_harness_ui_release_workflow.py": (

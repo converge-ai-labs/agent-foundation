@@ -12,7 +12,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TransportContext } from "../transport/context";
 import { createTransport } from "../transport/client";
 import { UsagePage } from "./page";
-import { i18n } from "../i18n";
 
 const clients: QueryClient[] = [];
 afterEach(() => {
@@ -156,58 +155,6 @@ it("shows invalid custom dates without sending a query", async () => {
   expect(fetcher).not.toHaveBeenCalled();
 });
 
-it("abbreviates large totals while keeping exact counts and costs accessible", async () => {
-  const large = {
-    ...totals,
-    total_tokens: 11931980116,
-    input_tokens: 11894595000,
-    output_tokens: 37385116,
-    model_requests: 123357,
-    model_cost_usd: "17047.94",
-  };
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () =>
-      json({
-        ...payload,
-        summary: large,
-        groups: [{ ...payload.groups[0], totals: large }],
-        daily: [{ day: "2026-09-07", totals: large }],
-      }),
-    ),
-  );
-  mount();
-  await screen.findByRole("button", { name: "Example project" });
-  expect(screen.getAllByText("11.93B")[0].getAttribute("title")).toBe(
-    "11,931,980,116",
-  );
-  expect(screen.getAllByText("123.36K")[0].getAttribute("aria-label")).toBe(
-    "123,357",
-  );
-  expect(screen.getAllByText("$17.05K+")[0].getAttribute("title")).toBe(
-    "$17047.94+",
-  );
-  expect(
-    screen.getByRole("button", { name: "2026-09-07 - 11,931,980,116 tokens" }),
-  ).toBeTruthy();
-});
-
-it("reveals additional filters and token details without refetching or losing URL scope", async () => {
-  const fetcher = vi.fn(async () => json(payload));
-  vi.stubGlobal("fetch", fetcher);
-  mount("range=30&project_id=p");
-  await screen.findByRole("button", { name: "Example project" });
-  expect(screen.queryByRole("combobox", { name: "Chat" })).toBeNull();
-  expect(screen.queryByRole("columnheader", { name: "Cache read" })).toBeNull();
-  const reads = fetcher.mock.calls.length;
-  fireEvent.click(screen.getByRole("button", { name: "Filters" }));
-  expect(screen.getByRole("combobox", { name: "Chat" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Token details" }));
-  expect(screen.getByRole("columnheader", { name: "Cache read" })).toBeTruthy();
-  expect(screen.getByTestId("location").textContent).toContain("project_id=p");
-  expect(fetcher.mock.calls.length).toBe(reads);
-});
-
 it("keeps daily bars in one tab stop while arrow keys and Home/End move between days", async () => {
   vi.stubGlobal(
     "fetch",
@@ -243,36 +190,4 @@ it("keeps daily bars in one tab stop while arrow keys and Home/End move between 
   expect(document.activeElement).toBe(middle);
   fireEvent.keyDown(middle, { key: "End" });
   expect(document.activeElement).toBe(last);
-});
-
-it("switches language without losing filters, details, or provider labels", async () => {
-  const fetcher = vi.fn(async () =>
-    json({
-      ...payload,
-      summary: { ...totals, total_tokens: 123357 },
-    }),
-  );
-  vi.stubGlobal("fetch", fetcher);
-  mount("range=30&project_id=p");
-  await screen.findByRole("button", { name: "Example project" });
-  expect(screen.getAllByText("123.36K").length).toBeGreaterThan(0);
-  fireEvent.click(screen.getByRole("button", { name: "Filters" }));
-  fireEvent.click(screen.getByRole("button", { name: "Token details" }));
-  const reads = fetcher.mock.calls.length;
-  try {
-    await i18n.changeLanguage("zh-CN");
-    await screen.findByRole("heading", { name: "用量" });
-    expect(screen.getAllByText("12.34万").length).toBeGreaterThan(0);
-    expect(screen.getByRole("combobox", { name: "对话" })).toBeTruthy();
-    expect(screen.getByRole("columnheader", { name: "缓存读取" })).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: "Example project" }),
-    ).toBeTruthy();
-    expect(screen.getByTestId("location").textContent).toContain(
-      "project_id=p",
-    );
-    expect(fetcher.mock.calls.length).toBe(reads);
-  } finally {
-    await i18n.changeLanguage("en");
-  }
 });

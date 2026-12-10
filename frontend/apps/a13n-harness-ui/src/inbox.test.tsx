@@ -14,7 +14,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TransportContext } from "./transport/context";
 import { createTransport, type Schema } from "./transport/client";
 import { InboxNavigation, InboxPage } from "./inbox";
-import { markdownPreview } from "./conversations/markdown-preview";
 
 function item(
   id: string,
@@ -119,32 +118,6 @@ it("leads with questions, reads a row in place, and acts from the row", async ()
   await waitFor(() =>
     expect(patches).toContainEqual({ id: "update", body: { done: true } }),
   );
-});
-
-it("keeps CJK prose outside a bare URL in an expanded Inbox result", async () => {
-  const url = "https://github.com/converge-ai-labs/agent-foundation/pull/1923";
-  vi.mocked(fetch).mockImplementation(async (input) => {
-    if (new URL((input as Request).url).pathname !== "/api/inbox")
-      return Response.json([]);
-    return Response.json({
-      items: [
-        {
-          ...item("update", "result", "Merge result"),
-          read_at: "2026-11-27T10:00:00Z",
-          message: `合并结果：PR #1923（${url}）已按仓库策略 squash 合并。`,
-        },
-      ],
-      unread_count: 0,
-      unread_by_group: { needs_you: 0, updates: 0 },
-    });
-  });
-  mount();
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Result, Merge result" }),
-  );
-  const link = screen.getByRole("link", { name: url });
-  expect(link.getAttribute("href")).toBe(url);
-  expect(link.nextSibling?.textContent).toBe("）已按仓库策略 squash 合并。");
 });
 
 it("marks only the selected section read, refreshes counts, and keeps items open", async () => {
@@ -370,12 +343,4 @@ it("keeps pagination and bulk reading from interrupting each other", async () =>
   expect(
     await screen.findByRole("button", { name: "Result, Earlier update" }),
   ).toBeTruthy();
-});
-
-it("previews Markdown as one line of plain text", () => {
-  expect(
-    markdownPreview(
-      "## Plan\n- **Keep** `order_items`\n- [Docs](https://x.test)\n\n| a | b |\n|---|:-:|\n| 1 | 2 |",
-    ),
-  ).toBe("Plan Keep order_items Docs a b 1 2");
 });

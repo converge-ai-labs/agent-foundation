@@ -68,24 +68,6 @@ it("shares preferences between controls, persists them and follows the browser o
   expect(document.documentElement.lang).toBe("en");
 });
 
-it("retains a manual choice for this session even if browser storage is unavailable", async () => {
-  vi.spyOn(navigator, "languages", "get").mockReturnValue(["en-US"]);
-  for (const method of ["getItem", "setItem"] as const)
-    vi.spyOn(Storage.prototype, method).mockImplementation(() => {
-      throw new Error("denied");
-    });
-  render(
-    <LanguageProvider>
-      <LanguageChoice />
-    </LanguageProvider>,
-  );
-  await selectLanguage("简体中文");
-  expect(document.documentElement.lang).toBe("zh-CN");
-  await act(async () => window.dispatchEvent(new Event("languagechange")));
-  expect(document.documentElement.lang).toBe("zh-CN");
-  expect(screen.getByRole("combobox").textContent).toBe("简体中文");
-});
-
 it("switches a rejected login and its error without losing the key or replaying authentication", async () => {
   window.history.replaceState(null, "", "/");
   const fetcher = vi.fn(

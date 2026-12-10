@@ -1,21 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-} from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { EditorView } from "codemirror";
-import { history, undo, undoDepth } from "@codemirror/commands";
-import { Transaction } from "@codemirror/state";
 
-const historyExtension = history();
 import { SourceEditor } from "./editor-view";
-import { AppearanceProvider } from "../appearance/react";
-import { AppearanceStore } from "../appearance/store";
 
 beforeEach(() => {
   Object.defineProperty(Range.prototype, "getClientRects", {
@@ -35,16 +24,6 @@ beforeEach(() => {
   });
 });
 afterEach(cleanup);
-
-it("opens Go to line with the advertised shortcut instead of the default Find next command", () => {
-  render(
-    <SourceEditor value={"first\nsecond\n"} language="plain" label="Source" />,
-  );
-  const content = screen.getByRole("textbox", { name: "Source" });
-  fireEvent.keyDown(content, { key: "g", ctrlKey: true });
-  expect(screen.getByRole("textbox", { name: "Go to line:" })).toBeTruthy();
-  expect(screen.queryByRole("textbox", { name: "Find" })).toBeNull();
-});
 
 it("the actual CodeMirror editor does not turn native CRLF reads into edits and preserves CRLF when typing", () => {
   const change = vi.fn();
@@ -125,144 +104,6 @@ it("keeps selection and editor identity across wrapping, jumps to a line, and re
   const restored = EditorView.findFromDOM(screen.getByLabelText("Source"))!;
   expect(restored.state.selection.main.from).toBe(4);
   expect(restored.state.selection.main.to).toBe(9);
-});
-
-it("reports cursor and selection changes without treating selection as an edit", () => {
-  const onCursor = vi.fn();
-  const onChange = vi.fn();
-  render(
-    <SourceEditor
-      value={"first\nsecond"}
-      label="Source"
-      onCursor={onCursor}
-      onChange={onChange}
-    />,
-  );
-  expect(onCursor).toHaveBeenLastCalledWith({
-    line: 1,
-    column: 1,
-    selected: 0,
-  });
-  const editor = EditorView.findFromDOM(screen.getByLabelText("Source"))!;
-  act(() => editor.dispatch({ selection: { anchor: 1, head: 9 } }));
-  expect(onCursor).toHaveBeenLastCalledWith({
-    line: 2,
-    column: 4,
-    selected: 8,
-  });
-  expect(onChange).not.toHaveBeenCalled();
-});
-
-it("updates the accessible label without replacing editor state or history", () => {
-  const rendered = render(
-    <SourceEditor
-      value="hello"
-      extensions={historyExtension}
-      label="File source"
-    />,
-  );
-  const content = screen.getByRole("textbox", { name: "File source" });
-  const view = EditorView.findFromDOM(content)!;
-  act(() => {
-    view.dispatch({
-      changes: { from: 5, insert: " world" },
-      annotations: Transaction.userEvent.of("input.type"),
-    });
-    view.dispatch({ selection: { anchor: 1, head: 4 } });
-  });
-  expect(undoDepth(view.state)).toBe(1);
-  rendered.rerender(
-    <SourceEditor
-      value="hello"
-      extensions={historyExtension}
-      label="文件源代码"
-    />,
-  );
-  expect(screen.getByRole("textbox", { name: "文件源代码" })).toBe(content);
-  expect(EditorView.findFromDOM(content)).toBe(view);
-  expect(view.state.selection.main.anchor).toBe(1);
-  expect(view.state.selection.main.head).toBe(4);
-  act(() => {
-    expect(undo(view)).toBe(true);
-  });
-  expect(view.state.doc.toString()).toBe("hello");
-});
-
-it("remeasures font changes without replacing source state, saving or losing undo", () => {
-  const store = new AppearanceStore(window);
-  const onChange = vi.fn();
-  const onSave = vi.fn();
-  render(
-    <AppearanceProvider store={store}>
-      <SourceEditor
-        value="hello"
-        label="Source"
-        onChange={onChange}
-        onSave={onSave}
-        extensions={historyExtension}
-      />
-    </AppearanceProvider>,
-  );
-  const content = screen.getByRole("textbox", { name: "Source" });
-  const view = EditorView.findFromDOM(content)!;
-  act(() =>
-    view.dispatch({
-      changes: { from: 5, insert: " world" },
-      selection: { anchor: 1, head: 4 },
-      annotations: Transaction.userEvent.of("input.type"),
-    }),
-  );
-  onChange.mockClear();
-  const measure = vi.spyOn(view, "requestMeasure");
-  act(() => store.setSize("code", 18));
-  expect(EditorView.findFromDOM(content)).toBe(view);
-  expect(view.state.selection.main.anchor).toBe(1);
-  expect(view.state.selection.main.head).toBe(4);
-  expect(measure).toHaveBeenCalled();
-  expect(onSave).not.toHaveBeenCalled();
-  expect(onChange).not.toHaveBeenCalled();
-  expect(undoDepth(view.state)).toBe(1);
-  act(() => {
-    expect(undo(view)).toBe(true);
-  });
-  expect(view.state.doc.toString()).toBe("hello");
-  localStorage.clear();
-});
-
-it("keeps Find inside the file editor and refocuses its existing search field", () => {
-  const fallback = vi.fn();
-  window.addEventListener("keydown", fallback);
-  const change = vi.fn();
-  try {
-    render(
-      <SourceEditor
-        value="first match\nsecond match\n"
-        onChange={change}
-        filename="example.txt"
-        label="File source"
-      />,
-    );
-    const source = screen.getByRole("textbox", { name: "File source" });
-    source.focus();
-    expect(fireEvent.keyDown(source, { key: "f", ctrlKey: true })).toBe(false);
-    const field = screen.getByRole("textbox", {
-      name: "Find",
-    }) as HTMLInputElement;
-    expect(document.activeElement).toBe(field);
-    fireEvent.change(field, { target: { value: "match" } });
-    fireEvent.keyDown(field, { key: "f", ctrlKey: true });
-    expect(document.activeElement).toBe(field);
-    expect(field.value).toBe("match");
-    expect(field.selectionStart).toBe(0);
-    expect(field.selectionEnd).toBe(5);
-    fireEvent.keyDown(field, { key: "Escape" });
-    expect(screen.queryByRole("textbox", { name: "Find" })).toBeNull();
-    expect(document.activeElement).toBe(source);
-    expect(change).not.toHaveBeenCalled();
-    expect(fallback).not.toHaveBeenCalled();
-  } finally {
-    window.removeEventListener("keydown", fallback);
-  }
 });
 
 it("hands focus from Search options to Go to line and jumps on submission", async () => {

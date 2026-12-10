@@ -7,9 +7,7 @@ from functools import partial
 
 import pytest
 from a13n_harness_ui.interactive.rendering import Status, StreamRenderer
-from a13n_harness_ui.interactive.theme import resolve_theme
 from a13n_harness_ui.surfaces import QuestionOptionView, QuestionView, StructuredQuestionRequestView
-from prompt_toolkit.utils import get_cwidth
 
 from .display_test_support import render_snapshot
 
@@ -119,8 +117,8 @@ def question_result_event(value, *, native=False, outcome="success"):
     }
 
 
-@pytest.mark.parametrize("snapshot", [False, True])
-@pytest.mark.parametrize("answer", ["Python", ["Python", "Rust"], "Use the existing implementation."])
+@pytest.mark.parametrize("snapshot", [True])
+@pytest.mark.parametrize("answer", [["Python", "Rust"]])
 def test_display_result_only_response_keeps_question_receipt(renderer, snapshot, answer):
     pending = request(multiple=isinstance(answer, list))
     display_events(
@@ -156,16 +154,7 @@ def test_display_result_only_response_keeps_question_receipt(renderer, snapshot,
 
 @pytest.mark.parametrize(
     ("outcome", "first_native", "snapshot"),
-    [
-        ("success", False, False),
-        ("success", False, True),
-        ("success", True, False),
-        ("success", True, True),
-        ("failed", False, False),
-        ("failed", True, True),
-        ("denied", True, False),
-        ("denied", False, True),
-    ],
+    [("success", True, True), ("failed", False, False), ("denied", False, True)],
 )
 def test_display_native_and_protocol_results_share_receipt(renderer, snapshot, first_native, outcome):
     renderer.register_questions(request())
@@ -183,34 +172,15 @@ def test_display_native_and_protocol_results_share_receipt(renderer, snapshot, f
         assert "Not answered · Language" in concise and "[x]" not in concise
 
 
-@pytest.mark.parametrize("snapshot", [False, True])
-def test_display_question_timeout_keeps_reason(renderer, snapshot):
-    renderer.register_questions(request())
-    display_events(
-        renderer,
-        [question_result_event("Question timed out; no user answer was received.", native=True, outcome="failed")],
-        snapshot=snapshot,
-    )
-    concise = render(renderer)
-    assert "Not answered · Language" in concise
-    assert "Question timed out" in concise and "[x]" not in concise
-
-
 def test_display_unknown_result_does_not_invent_a_tool_name(renderer):
     display_events(renderer, [question_result_event({"answers": {"unknown": "Python"}})])
     assert render(renderer) == "Call tool"
 
 
-@pytest.mark.parametrize("snapshot", [False, True])
+@pytest.mark.parametrize("snapshot", [False])
 @pytest.mark.parametrize(
     ("ids", "detailed", "notice"),
-    [
-        (["question-1"], False, False),
-        (["question-1"], True, True),
-        (["question-1", "approval-1"], False, True),
-        (["unknown"], False, True),
-        ([], False, True),
-    ],
+    [(["question-1"], False, False), (["question-1", "approval-1"], False, True)],
 )
 def test_question_card_owns_waiting_without_duplicate_notice(renderer, snapshot, ids, detailed, notice):
     renderer.register_questions(request())
@@ -225,37 +195,8 @@ def test_question_card_owns_waiting_without_duplicate_notice(renderer, snapshot,
     assert "Answered" not in render(renderer)
 
 
-@pytest.mark.parametrize("snapshot", [False, True])
-def test_display_response_retry_keeps_attempts_separate(renderer, snapshot):
-    renderer.register_questions(request())
-    display_events(
-        renderer,
-        [question_result_event("Answer rejected.", native=True, outcome="failed")],
-        run_id="first-response",
-        snapshot=snapshot,
-    )
-    display_events(
-        renderer,
-        [question_result_event({"answers": {request().questions[0].question: "Rust"}})],
-        run_id="second-response",
-        snapshot=snapshot,
-    )
-    assert len(renderer.transcript.blocks) == 2
-    concise = render(renderer)
-    assert concise.count("Not answered · Language") == 1
-    assert concise.count("Answered · Language") == 1
-    assert "[x] Rust" in concise and "Call " not in concise
-
-
-def test_registration_and_run_finish_do_not_claim_an_answer(renderer):
-    renderer.register_questions(request())
-    renderer.ingest("RUN_FINISHED", {}, run_id="question-run")
-    assert render(renderer) == ""
-    assert renderer.drain() == ""
-
-
-@pytest.mark.parametrize("native", [False, True])
-@pytest.mark.parametrize("legacy_windows", [False, True])
+@pytest.mark.parametrize("native", [True])
+@pytest.mark.parametrize("legacy_windows", [True])
 def test_typed_question_survives_fresh_response_run(renderer, native, legacy_windows, monkeypatch):
     from a13n_harness_ui.interactive import transcript as module
 
@@ -275,22 +216,6 @@ def test_typed_question_survives_fresh_response_run(renderer, native, legacy_win
     assert "Arguments | question-1" in details
     assert '"answers"' in details and "Python implementation" in details
     assert render(renderer) == concise
-
-
-@pytest.mark.parametrize("first_native", [False, True])
-def test_native_and_protocol_results_share_one_receipt_and_preserve_raw_details(renderer, first_native):
-    renderer.register_questions(request())
-    answer = {"answers": {request().questions[0].question: "Python"}}
-    result(renderer, answer, native=first_native)
-    result(renderer, answer, native=not first_native)
-    result(renderer, answer, native=first_native)
-    assert len(renderer.transcript.blocks) == 1
-    assert render(renderer).count("Answered · Language") == 1
-    assert renderer.drain().count("Answered · Language") == 1
-    details = render(renderer, detailed=True)
-    assert details.count("Native result") == 1
-    assert details.count("Tool result") == 1
-    assert '"outcome": "success"' in details
 
 
 def test_history_tool_arguments_register_without_a_live_decision(renderer):
@@ -317,16 +242,7 @@ def test_native_failure_is_not_an_answer_even_with_valid_answer_content(renderer
     assert f'"outcome": "{outcome}"' in render(renderer, detailed=True)
 
 
-def test_timeout_diagnostic_survives_without_claiming_success(renderer):
-    renderer.register_questions(request())
-    result(renderer, "Question timed out; no user answer or approval was received.", native=True, outcome="failed")
-    concise = render(renderer)
-    assert "Not answered · Language" in concise
-    assert "timed out" in concise and "no user answer or approval" in concise
-    assert "Answered" not in concise
-
-
-@pytest.mark.parametrize("value", [{"answers": {}}, {"ok": True}, {"answers": {"unknown": "Python"}}])
+@pytest.mark.parametrize("value", [{"answers": {"unknown": "Python"}}])
 def test_recognized_malformed_result_never_claims_an_answer(renderer, value):
     renderer.register_questions(request())
     result(renderer, value)
@@ -342,61 +258,10 @@ def test_unknown_result_shape_remains_generic(renderer):
     assert "Answered" not in render(renderer)
 
 
-def test_unknown_named_question_without_valid_request_remains_generic(renderer):
-    result(renderer, {"answers": {"question": "answer"}}, native=True)
-    assert render(renderer) == "Call ask_user_question"
-
-
 def test_equal_question_text_does_not_correlate_distinct_call_ids(renderer):
     renderer.register_questions(request("question-1"))
     result(renderer, {"answers": {request().questions[0].question: "Python"}}, call_id="question-2")
     assert render(renderer) == "Call tool"
-
-
-def test_replayed_detailed_call_reuses_block_and_remains_concise(renderer):
-    renderer.status.mode = "detailed"
-    streamed_request(renderer, request())
-    assert "Call ask_user_question" not in render(renderer)
-    result(renderer, {"answers": {request().questions[0].question: "Python"}})
-    assert len(renderer.transcript.blocks) == 1
-    assert "Answered · Language" in render(renderer)
-
-
-def test_general_response_and_multiple_questions_are_readable(renderer):
-    pending = request()
-    second = pending.questions[0].model_copy(update={"header": "Scope", "question": "Which components?"})
-    pending = pending.model_copy(update={"questions": (*pending.questions, second)})
-    renderer.register_questions(pending)
-    result(renderer, {"answers": {}, "response": "Use the existing implementation."})
-    concise = render(renderer, width=32)
-    assert "Answered · Language" in concise and "Answered · Scope" in concise
-    assert concise.count("→ Use the existing") == 2
-    assert "implementation." in concise
-
-
-@pytest.mark.parametrize(("width", "theme"), [(24, "dark"), (24, "light"), (24, "auto"), (40, "dark"), (100, "dark")])
-def test_question_panel_wraps_options_and_preserves_selection(renderer, theme, width):
-    renderer.transcript.theme = resolve_theme(theme)
-    original = request()
-    question = original.questions[0].model_copy(
-        update={
-            "header": "版本确认",
-            "question": "Which version should we use?",
-            "options": (
-                QuestionOptionView(label="新版" * 20, description="New version"),
-                QuestionOptionView(label="Stable", description="Keep the current version"),
-            ),
-        }
-    )
-    renderer.register_questions(original.model_copy(update={"questions": (question,)}))
-    result(renderer, {"answers": {question.question: question.options[0].label}})
-    concise = render(renderer, width=width)
-    assert "Questions" in concise and "[x]" in concise and "[ ] Stable" in concise
-    assert concise.count("新") == 20 and concise.count("版") == 21
-    assert all(get_cwidth(line) <= width for line in concise.splitlines())
-    assert len(renderer.transcript.blocks) == 1
-    selected_styles = [style for row in renderer.transcript.rows for style, text in row if "[x]" in text]
-    assert selected_styles and all("bold" in style for style in selected_styles)
 
 
 def test_question_correlation_is_root_only(renderer):

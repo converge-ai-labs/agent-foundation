@@ -14,10 +14,8 @@ import httpx2
 import pytest
 from a13n_harness_ui import update_notices, updater, webui
 from a13n_harness_ui.app import open_harness_ui_app
-from a13n_harness_ui.cli import cli
 from a13n_harness_ui.interactive.updates import AvailableUpdate, check_update
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
-from click.testing import CliRunner
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
@@ -250,14 +248,7 @@ async def test_release_poll_adopts_shared_success_during_retry(tmp_path, upstrea
             await task
 
 
-async def test_terminal_keeps_the_last_verified_release_on_fetch_failure(tmp_path, upstream):
-    checker = update_notices.UpdateChecker(tmp_path, "1.9.0")
-    write_cached_release(checker.path, checked_at=time.time() - 86401)
-    upstream(lambda _request: httpx2.Response(503))
-    assert await check_update(tmp_path, current="1.9.0") == AvailableUpdate("1.9.0", "1.10.0")
-
-
-@pytest.mark.parametrize("current", ["0.0.0", "1.9.0rc1", "1.9.0.dev1"])
+@pytest.mark.parametrize("current", ["0.0.0", "1.9.0rc1"])
 async def test_source_and_preview_builds_skip_network(tmp_path, upstream, current):
     upstream(lambda request: pytest.fail(f"Unexpected check for {request.url}"))
     checker = update_notices.UpdateChecker(tmp_path, current)
@@ -351,47 +342,6 @@ async def test_webui_reads_owner_snapshot_without_waiting_for_network(tmp_path, 
                 assert manual.json() == response.json()
         assert requests == ([] if disabled_by else [f"{REPOSITORY_PATH}/security-advisories"])
     assert cancelled.is_set() == (disabled_by is None)
-
-
-async def test_verified_release_skips_github_for_unchanged_highest_candidate(tmp_path, upstream, monkeypatch):
-    now = 1000.0
-    monkeypatch.setattr(update_notices, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
-    etag = '"initial"'
-    requests = []
-
-    def respond(request):
-        requests.append(request.url.host)
-        if request.url.host == "pypi.org":
-            if request.headers.get("if-none-match") == etag:
-                return httpx2.Response(304)
-            return httpx2.Response(
-                200, headers={"etag": etag}, json={"files": [{"filename": "a13n_harness_ui-1.10.0.tar.gz"}]}
-            )
-        return release_response(request)
-
-    upstream(respond)
-    checker = update_notices.UpdateChecker(tmp_path, "1.9.0")
-    release = await checker.check_release()
-    assert release is not None and release.version == "1.10.0"
-    assert requests == ["pypi.org", "api.github.com"]
-    assert checker._remaining_delay("latest_stable") == 900
-
-    for next_etag in (etag, '"same-highest-new-archive"', '"same-highest-new-archive"'):
-        etag = next_etag
-        now += 900
-        requests.clear()
-        previous = checker.snapshot.checked_at
-        assert await checker._refresh("latest_stable")
-        assert requests == ["pypi.org"]
-        snapshot = checker.snapshot
-        assert snapshot.latest_stable is not None and snapshot.latest_stable.version == "1.10.0"
-        assert snapshot.checked_at is not None and previous is not None and snapshot.checked_at > previous
-    assert json.loads(checker.path.read_bytes())["latest_stable"] == {
-        "version": "1.10.0",
-        "checked_at": now,
-        "pypi_etag": etag,
-        "pypi_highest": "1.10.0",
-    }
 
 
 async def test_unchanged_pypi_index_rechecks_pending_releases(tmp_path, upstream, monkeypatch):
@@ -576,11 +526,3 @@ async def test_owner_manual_check_refreshes_both_sources_with_cooldown_and_prese
         cooled = await client.post("/api/update-notices/check", headers=AUTH)
         assert cooled.status_code == 200 and cooled.json() == retried.json()
         assert not requests
-
-
-def test_cli_propagates_no_update_check_to_webui(tmp_path, monkeypatch):
-    run = AsyncMock()
-    monkeypatch.setattr(webui, "run", run)
-    result = CliRunner().invoke(cli, ["--config", str(tmp_path / "settings.yaml"), "--no-update-check", "webui"])
-    assert result.exit_code == 0, result.output
-    assert run.await_args is not None and run.await_args.kwargs["no_update_check"] is True

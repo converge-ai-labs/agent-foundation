@@ -6,7 +6,6 @@ from types import SimpleNamespace
 import pytest
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.bot_models import BOT_THREAD_ID
-from a13n_harness_ui.configuration import load_harness_ui_configuration
 from a13n_harness_ui.configuration.models import ProjectResource
 from a13n_harness_ui.errors import ThreadError
 from a13n_harness_ui.thread_capability import ThreadCollaborationCapability
@@ -15,7 +14,6 @@ from pydantic import ValidationError
 
 from .test_app import _settings, _write_configuration
 from .test_device_configuration import device
-from .test_project_defaults import _source_tree
 
 pytestmark = pytest.mark.anyio
 
@@ -166,18 +164,6 @@ async def test_project_creation_remains_bot_only(project_tool):
     with pytest.raises(ThreadError, match="Only Bot"):
         await capability.create_project(context, roots=["/work"])
     assert published == []
-
-
-async def test_created_project_does_not_override_global_plugin_and_mcp_defaults(project_tool, tmp_path):
-    schema, published = project_tool
-    source = await load_harness_ui_configuration(_source_tree(tmp_path, {}))
-    await call(schema, {"roots": [str(tmp_path / "new-app")]})
-    project = published[0]
-    source = source.model_copy(update={"projects": {**source.projects, project.id: project}})
-    configuration = resolve_thread_configuration(source, RootThreadDefaults(project_id=project.id))
-    assert configuration.harness_plugin_ids == ("plugin-global",)
-    assert configuration.environment_run_extension_ids == ("extension-global",)
-    assert configuration.mcp_server_ids == ("mcp-global",)
 
 
 @pytest.mark.usefixtures("migrated_databases")

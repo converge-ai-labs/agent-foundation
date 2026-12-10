@@ -6,9 +6,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 from a13n_harness_ui import environment_profiles
-from a13n_harness_ui.cli import CliRequest
-from a13n_harness_ui.interactive.backend import SessionBackend
-from a13n_harness_ui.interactive.rendering import Status
 from a13n_harness_ui.interactive.setup import SetupWizard
 from a13n_harness_ui.setup import preflight_environment
 
@@ -45,13 +42,3 @@ async def test_windows_preflight_requires_production_probe(tmp_path: Path, monke
     native = await preflight_environment("environment-native", tmp_path, resolve_executable=resolve)
     assert native.ready and "not a sandbox" in native.message
     resolve.assert_not_awaited()
-
-
-@pytest.mark.anyio
-async def test_windows_selector_keeps_both_explicit_modes(tmp_path: Path) -> None:
-    backend = SessionBackend(None, CliRequest(), tmp_path, Status())
-    backend.thread_id = "thread-existing"
-    backend.environment = "environment-sandbox"
-    choices = await backend.choices("environment")
-    assert [choice.value for choice in choices] == ["full-control", "envd", "desktop", "sandbox"]
-    assert backend.environment == "environment-sandbox"

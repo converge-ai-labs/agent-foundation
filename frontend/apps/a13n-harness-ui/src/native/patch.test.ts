@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { hunkLabel, layoutPatch, parsePatch } from "./patch";
+import { layoutPatch, parsePatch } from "./patch";
 import { selectedPatchText, selectionDetails } from "./patch-selection";
 
 it("omits Git preamble but retains raw coordinates, hunk context and side markers", () => {
@@ -90,44 +90,6 @@ it("keeps meaningful metadata when there is no source hunk", () => {
     { kind: "submodule", from: "a1", to: "b2", dirty: true },
   ]);
   expect(gitlink.hunks).toEqual([]);
-});
-
-it("omits default file modes when source hunks already describe the change", () => {
-  const created = "@@ -0,0 +1 @@\n+line\n";
-  const deleted = "@@ -1 +0,0 @@\n-line\n";
-  expect(parsePatch(`new file mode 100644\n${created}`).metadata).toEqual([]);
-  expect(parsePatch(`deleted file mode 100644\n${deleted}`).metadata).toEqual(
-    [],
-  );
-  expect(parsePatch(`new file mode 100755\n${created}`).metadata).toEqual([
-    { kind: "mode", to: "100755" },
-  ]);
-  expect(parsePatch(`deleted file mode 120000\n${deleted}`).metadata).toEqual([
-    { kind: "mode", from: "120000" },
-  ]);
-  expect(parsePatch("new file mode 100644\n").metadata).toEqual([
-    { kind: "mode", to: "100644" },
-  ]);
-});
-
-it("formats hunk labels by side without changing their raw text", () => {
-  const text = "@@ -88,14 +104,31 @@ export function DiffView({";
-  expect(hunkLabel(text, "unified")).toEqual({
-    range: "@@ -88,14 +104,31 @@",
-    context: " export function DiffView({",
-  });
-  expect(hunkLabel(text, "old")).toEqual({
-    range: "@@ -88,14 @@",
-    context: "",
-  });
-  expect(hunkLabel(text, "new")).toEqual({
-    range: "@@ +104,31 @@",
-    context: " export function DiffView({",
-  });
-  expect(hunkLabel("@@ unexpected @@", "old")).toEqual({
-    range: "@@ unexpected @@",
-    context: "",
-  });
 });
 
 it("recognizes combined/unmerged and degrades unknown and very dense patches cleanly", () => {

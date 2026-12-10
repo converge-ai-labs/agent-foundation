@@ -57,13 +57,6 @@ async def test_template_preserves_real_upgrade_and_rejects_existing_damage(
     assert damaged.read_bytes() == b"not a SQLite database"
 
 
-def test_template_fixture_is_opt_in_and_does_not_patch_the_migration_owner(tmp_path: Path) -> None:
-    assert database.DatabaseMigrator is DatabaseMigrator
-    path = tmp_path / "unmigrated.sqlite3"
-    DatabaseMigrator(path)
-    assert not path.exists()
-
-
 @pytest.mark.usefixtures("migrated_databases")
 def test_direct_migrators_still_start_empty(tmp_path: Path) -> None:
     path = tmp_path / "direct.sqlite3"

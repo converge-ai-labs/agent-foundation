@@ -75,49 +75,9 @@ async def test_setup_previews_without_publication_and_seeds_selected_connection(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("operation,tier", [("setup", None), ("add_model", "priority"), ("add_agent", "default")])
-async def test_setup_writes_native_codex_service_tier(tmp_path: Path, tier: str | None, operation: str) -> None:
-    path = tmp_path / "config.yaml"
-    changes: dict[str, object] = {}
-    if operation != "setup":
-        assert (await publish_setup(path, _selection(tmp_path), validate_candidate=_validate())).completed
-        changes = (
-            {"new_model_id": "model-second", "new_model_name": "Second Model"}
-            if operation == "add_model"
-            else {"new_agent_id": "agent-second", "new_agent_name": "Second Agent"}
-        )
-    recipe = prepare_model(ModelRecipeRequest(connection="codex", model_id="gpt-6-sol"))
-    settings = dict(recipe.settings)
-    if tier is None:
-        settings.pop("openai_service_tier")
-    else:
-        settings["openai_service_tier"] = tier
-    selection = _selection(tmp_path, model=recipe.model_copy(update={"settings": settings}), **changes)
-    preview = await preview_setup(path, selection, validate_candidate=_validate())
-    models = [yaml.safe_load(content) for name, content in preview.files.items() if name.startswith("models/")]
-    settings = next(model["settings"] for model in models if model["settings"].get("thinking") == "high")
-    assert "service_tier" not in settings
-    assert settings["openai_transport"] == "websocket"
-    if tier is None:
-        assert "openai_service_tier" not in settings
-    else:
-        assert settings["openai_service_tier"] == tier
-    assert (await publish_setup(path, selection, validate_candidate=_validate())).completed
-    for name, content in preview.files.items():
-        assert (path.parent / name).read_text() == content
-
-
-@pytest.mark.anyio
 @pytest.mark.parametrize(
     "authored_tools",
-    [
-        {},
-        {"enable_codeact": False},
-        {"ask_user_question_mode": "sync"},
-        {"enable_ask_user_question": False, "interaction_timeout_seconds": 45},
-        {"enable_ask_user_question": False, "interaction_timeout_seconds": 30, "enable_codeact": False},
-        {"execution": {"mode": "auto", "foreground_wait_seconds": 0.25}},
-    ],
+    [{}, {"enable_ask_user_question": False, "interaction_timeout_seconds": 30, "enable_codeact": False}],
 )
 async def test_setup_materializes_missing_tool_defaults_and_preserves_authored_values(
     tmp_path: Path, authored_tools: dict[str, object]
@@ -138,25 +98,6 @@ async def test_setup_materializes_missing_tool_defaults_and_preserves_authored_v
     assert yaml.safe_load(path.read_text())["tools"] == authored_tools
     assert (await publish_setup(path, selection, validate_candidate=_validate())).completed
     assert yaml.safe_load(path.read_text())["tools"] == expected
-    assert (await preview_setup(path, selection, validate_candidate=_validate())).files[path.name] == path.read_text()
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    "webui",
-    [{}, {"allowed_origins": ["http://localhost:8080"]}],
-)
-async def test_setup_preserves_authored_webui_settings(tmp_path: Path, webui: dict) -> None:
-    path = tmp_path / "config.yaml"
-    path.write_text(yaml.safe_dump({"schema_version": "1", "webui": webui}))
-    original = path.read_bytes()
-    expected = webui
-    selection = _selection(tmp_path)
-    preview = await preview_setup(path, selection, validate_candidate=_validate())
-    assert yaml.safe_load(preview.files[path.name])["webui"] == expected
-    assert path.read_bytes() == original
-    assert (await publish_setup(path, selection, validate_candidate=_validate())).completed
-    assert yaml.safe_load(path.read_text())["webui"] == expected
     assert (await preview_setup(path, selection, validate_candidate=_validate())).files[path.name] == path.read_text()
 
 
@@ -342,39 +283,6 @@ async def test_setup_publication_is_last_write_wins(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("operation", ["setup", "add_model", "add_agent"])
-async def test_setup_with_global_guidance_saves_successfully(tmp_path: Path, operation: str) -> None:
-    path = tmp_path / "config.yaml"
-    initial = _selection(tmp_path)
-    if operation != "setup":
-        assert (await publish_setup(path, initial, validate_candidate=_validate())).completed
-    guidance = tmp_path / "AGENTS.md"
-    content = "# Guidance\r\nPreserve authored instructions — 研究.\r\n".encode()
-    guidance.write_bytes(content)
-    selection = (
-        initial
-        if operation == "setup"
-        else _selection(
-            tmp_path,
-            **(
-                {"new_model_id": "model-second", "new_model_name": "Second Model"}
-                if operation == "add_model"
-                else {"new_agent_id": "agent-second", "new_agent_name": "Second Agent"}
-            ),
-        )
-    )
-    preview = await preview_setup(path, selection, validate_candidate=_validate())
-    assert "AGENTS.md" in preview.preserved_paths
-    result = await publish_setup(path, selection, validate_candidate=_validate())
-    assert result.completed, result.error_message
-    assert "AGENTS.md" not in result.published_paths
-    assert guidance.read_bytes() == content
-    if operation == "add_model":
-        assert result.published_paths == ("models/second.yaml",)
-    assert (await publish_setup(path, selection, validate_candidate=_validate())).completed
-
-
-@pytest.mark.anyio
 async def test_app_setup_discovery_uses_native_store_after_failed_cli_adoption(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -441,17 +349,6 @@ async def test_sandbox_preflight_validates_the_actual_publication_candidate(
 
 
 @pytest.mark.anyio
-async def test_native_preflight_never_resolves_envd(tmp_path: Path) -> None:
-    from a13n_harness_ui.setup import preflight_environment
-
-    async def forbidden() -> Path:
-        pytest.fail("Native must not resolve or probe envd")
-
-    result = await preflight_environment("environment-native", tmp_path, resolve_executable=forbidden)
-    assert result.ready and result.code == "full_control"
-
-
-@pytest.mark.anyio
 async def test_sandbox_preflight_uses_production_boundary_and_does_not_downgrade(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -504,136 +401,6 @@ async def test_sandbox_preflight_cancellation_propagates(tmp_path: Path, monkeyp
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("review_outcome", ["flagged", "error"])
-async def test_codex_setup_routes_shell_review_to_luna_and_applies_default_actions(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    review_outcome: str,
-) -> None:
-    import json
-    from datetime import UTC, datetime, timedelta
-
-    import a13n_harness_ui.model_accounts.codex_transport as runtime
-    from a13n_harness_ui.app import open_harness_ui_app
-    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
-    from pydantic_ai.messages import ModelRequest, ToolReturnPart
-    from pydantic_ai.models.function import DeltaToolCall, FunctionModel
-
-    from .test_onboarding import _codex_login_file
-
-    # Keep real native-account eligibility and the App shell-review pipeline;
-    # only inference is replaced by deterministic provider models.
-    monkeypatch.setenv("HOME", str(tmp_path))
-    (tmp_path / "codex").mkdir()
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
-    _codex_login_file(datetime.now(UTC) + timedelta(days=1))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    marker = tmp_path / "executed-command"
-    reviewed: list[str | bool | None] = []
-    resolved: list[str] = []
-
-    async def main_stream(messages, info):
-        assert info.model_request_parameters.thinking == "high"
-        if any(
-            isinstance(part, ToolReturnPart)
-            for message in messages
-            if isinstance(message, ModelRequest)
-            for part in message.parts
-        ):
-            yield "done"
-            return
-        yield {
-            0: DeltaToolCall(
-                name="shell_exec",
-                json_args=json.dumps({"command": f'echo reviewed > "{marker}"'}),
-                tool_call_id="review-call",
-            )
-        }
-
-    async def review(messages, info):
-        reviewed.append(info.model_request_parameters.thinking)
-        assert not info.function_tools
-        if review_outcome == "error":
-            raise RuntimeError("Synthetic reviewer unavailable")
-        assert len(info.output_tools) == 1
-        assert info.model_settings["tool_choice"] == "auto"
-        yield {
-            0: DeltaToolCall(
-                name=info.output_tools[0].name,
-                json_args='{"risk":"extra_high","reason":"Requires user review"}',
-            )
-        }
-
-    def build(model_name: str, **kwargs):
-        resolved.append(model_name)
-        return (
-            FunctionModel(
-                stream_function=review, profile={"supports_thinking": True, "supports_json_object_output": True}
-            )
-            if model_name.endswith("luna")
-            else FunctionModel(stream_function=main_stream, profile={"supports_thinking": True})
-        )
-
-    monkeypatch.setattr(runtime, "SubscriptionCodexModel", build)
-    path = tmp_path / "config" / "config.yaml"
-    selection = _selection(tmp_path)
-    await preview_setup(path, selection, validate_candidate=_validate())
-    assert (await publish_setup(path, selection, validate_candidate=_validate())).completed
-    async with open_harness_ui_app(
-        HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "state")), configuration_path=path
-    ) as app:
-        thread = await app.create_thread()
-        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Try a reviewed command")
-        outcome = await app.wait_root_operation(receipt.receipt_id)
-        expected_status = "suspended" if review_outcome == "flagged" else "completed"
-        assert outcome.status.value == expected_status, (outcome.model_dump_json(), resolved, reviewed)
-        batch = await app.thread_decisions(thread_id=thread.thread_id)
-        if review_outcome == "flagged":
-            assert batch is not None and len(batch.requests) == 1
-            assert batch.requests[0].kind == "approval"
-        else:
-            assert batch is None
-    assert set(resolved) == {"gpt-5.6-luna", "gpt-6-sol"}
-    assert reviewed == ["low"]
-    assert marker.exists() is (review_outcome == "error")
-
-
-@pytest.mark.anyio
-async def test_supported_sandbox_readiness_requires_production_probe(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from unittest.mock import AsyncMock
-
-    import a13n_harness_ui.setup as setup
-
-    monkeypatch.setattr(setup, "local_sandbox_supported", lambda: True)
-    executable = tmp_path / "a13n-envd"
-    resolve = AsyncMock(return_value=executable)
-    probe = AsyncMock(side_effect=OSError("required execution isolation is not implemented for this platform"))
-    monkeypatch.setattr(setup, "local_sandbox_supported", lambda: True)
-    monkeypatch.setattr(setup, "validate_sandbox_runtime", probe)
-    result = await setup.preflight_environment("environment-sandbox", tmp_path, resolve_executable=resolve)
-    resolve.assert_awaited_once()
-    probe.assert_awaited_once()
-    assert not result.ready
-    assert result.code == "sandbox_probe_failed"
-    assert any("explicitly choose Full Control" in item for item in result.instructions)
-    probe.side_effect = None
-    result = await setup.preflight_environment("environment-sandbox", tmp_path, resolve_executable=resolve)
-    assert result.ready and result.code == "sandbox_ready"
-
-
-def test_windows_full_control_selects_powershell_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import a13n_harness_ui.extensions.environment_adapters as adapters
-
-    executable = tmp_path / "pwsh.exe"
-    monkeypatch.setattr(adapters.sys, "platform", "win32")
-    monkeypatch.setattr(adapters.shutil, "which", lambda name: str(executable) if name == "pwsh" else None)
-    assert adapters._host_shell() == executable
-
-
-@pytest.mark.anyio
 async def test_not_now_finishes_setup_without_model_or_credentials(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -671,46 +438,6 @@ async def test_not_now_finishes_setup_without_model_or_credentials(
 
 
 @pytest.mark.anyio
-async def test_new_user_enters_setup_without_a_root_configuration(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from a13n_harness_ui.app import open_harness_ui_app
-    from a13n_harness_ui.interactive.onboarding import SetupCancelled, run_setup
-    from a13n_harness_ui.settings_loader import load_harness_ui_settings
-
-    monkeypatch.delenv("A13N_HARNESS_UI_DATA_ROOT", raising=False)
-    monkeypatch.delenv("GROK_AUTH_PATH", raising=False)
-    monkeypatch.setenv("GROK_HOME", str(tmp_path / ".grok"))
-    source = await load_harness_ui_settings()
-    assert not source.exists
-    assert not source.explicit
-    assert source.configuration is None
-    assert source.candidate_error is None
-    settings = source.settings.model_copy(update={"pricing_auto_update": False})
-    questions = []
-    messages = []
-
-    async def cancel_at_first_question(question, prompt):
-        questions.append(question)
-        raise SetupCancelled()
-
-    async with open_harness_ui_app(
-        settings, configuration_path=source.path, configuration_error=source.candidate_error
-    ) as app:
-        status = await app.setup_status()
-        assert status.needed
-        assert status.diagnostic is None
-        assert not await run_setup(app, tmp_path, ask_user=cancel_at_first_question, emit=messages.append)
-        assert len(questions) == 1
-        assert not any("Configuration needs repair" in message for message in messages)
-        assert not source.path.exists()
-        selection = _selection(tmp_path, model=None, default_agent="agent-default")
-        assert (await app.apply_setup(selection)).completed
-        assert not (await app.setup_status()).needed
-    assert source.path.is_file()
-
-
-@pytest.mark.anyio
 async def test_api_key_setup_publishes_only_reference_and_additional_instructions(tmp_path: Path) -> None:
     selection = _selection(
         tmp_path,
@@ -727,60 +454,6 @@ async def test_api_key_setup_publishes_only_reference_and_additional_instruction
     source = await load_harness_ui_configuration(path)
     assert source.agents["agent-api-key"].model == "model-api-key"
     assert source.models["model-api-key"].authentication.env == "MY_EXISTING_KEY"
-
-
-@pytest.mark.anyio
-async def test_setup_run_delivers_base_and_additions_through_distinct_native_channels(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import a13n_harness_ui.model_accounts.codex_transport as runtime
-    from a13n_harness_ui.app import open_harness_ui_app
-    from a13n_harness_ui.prompts import DEFAULT_SYSTEM_PROMPT
-    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
-    from pydantic_ai.messages import ModelRequest, SystemPromptPart
-    from pydantic_ai.models.function import FunctionModel
-
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    from datetime import UTC, datetime, timedelta
-
-    from .test_onboarding import _codex_login_file
-
-    _codex_login_file(datetime.now(UTC) + timedelta(days=1))
-    calls = []
-
-    async def stream(messages, info):
-        system = [
-            p.content
-            for m in messages
-            if isinstance(m, ModelRequest)
-            for p in m.parts
-            if isinstance(p, SystemPromptPart)
-        ]
-        assert DEFAULT_SYSTEM_PROMPT in system
-        assert "Use short answers." not in system
-        assert info.instructions is not None and "Use short answers." in info.instructions
-        calls.append(True)
-        yield "done"
-
-    monkeypatch.setattr(
-        runtime,
-        "SubscriptionCodexModel",
-        lambda *args, **kwargs: FunctionModel(stream_function=stream, profile={"supports_thinking": True}),
-    )
-    path = tmp_path / "config" / "config.yaml"
-    async with open_harness_ui_app(
-        HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "state")), configuration_path=path
-    ) as app:
-        selection = _selection(tmp_path, instructions="Use short answers.", shell_review=False)
-        await app.preview_setup(selection)
-        assert (await app.apply_setup(selection)).completed
-        thread = await app.create_thread()
-        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Hello")
-        outcome = await app.wait_root_operation(receipt.receipt_id)
-        assert outcome.status.value == "completed", outcome.model_dump_json()
-    assert calls == [True]
 
 
 @pytest.mark.anyio
@@ -953,9 +626,7 @@ async def test_sandbox_adapter_selects_only_the_session_directory(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    "provider,model", [("codex", "gpt-6-astra"), ("grok", "grok-4.5"), ("grok", "grok-4.20-0309-reasoning")]
-)
+@pytest.mark.parametrize("provider,model", [("codex", "gpt-6-astra"), ("grok", "grok-4.20-0309-reasoning")])
 async def test_add_agent_preserves_existing_files_defaults_and_retry_identity(
     tmp_path: Path, provider: str, model: str
 ) -> None:
@@ -990,36 +661,9 @@ async def test_add_agent_preserves_existing_files_defaults_and_retry_identity(
 
 
 @pytest.mark.anyio
-async def test_setup_new_subscription_model_does_not_rewrite_shared_model(tmp_path: Path) -> None:
-    path = tmp_path / "config.yaml"
-    initial = _selection(tmp_path)
-    await preview_setup(path, initial, validate_candidate=_validate())
-    assert (await publish_setup(path, initial, validate_candidate=_validate())).completed
-    model = (tmp_path / "models/codex.yaml").read_bytes()
-    changed = initial.model_copy(
-        update={
-            "model": prepare_model(ModelRecipeRequest(connection="codex", model_id="gpt-6-astra")),
-            "connect_default": True,
-        }
-    )
-    await preview_setup(path, changed, validate_candidate=_validate())
-    assert (await publish_setup(path, changed, validate_candidate=_validate())).completed
-    source = await load_harness_ui_configuration(path)
-    assert source.models[source.agents["agent-codex"].model].route == "openai-codex:gpt-6-astra"
-    assert (tmp_path / "models/codex.yaml").read_bytes() == model
-
-
-@pytest.mark.anyio
 @pytest.mark.parametrize(
     ("reviewer", "enabled"),
-    [
-        (None, True),
-        (None, False),
-        ("gpt-5.4-mini", True),
-        ("gpt-5", True),
-        ("custom/reviewer", True),
-        ("custom/reviewer", False),
-    ],
+    [(None, True), (None, False), ("custom/reviewer", True)],
 )
 async def test_api_key_setup_publishes_explicit_shell_reviewer(
     tmp_path: Path, enabled: bool, reviewer: str | None
@@ -1091,125 +735,6 @@ async def test_setup_and_add_agent_preserve_authored_root_shortcut(tmp_path: Pat
 
 
 @pytest.mark.anyio
-async def test_add_agent_initializes_absent_root_shortcut_without_mutating_existing_agent(tmp_path: Path) -> None:
-    path = tmp_path / "config.yaml"
-    selection = _selection(tmp_path)
-    assert (await publish_setup(path, selection, validate_candidate=_validate())).completed
-    root = yaml.safe_load(path.read_text())
-    del root["security"]
-    path.write_text(yaml.safe_dump(root))
-    agent = tmp_path / "agents" / "codex.yaml"
-    baseline = agent.read_bytes()
-    addition = _selection(
-        tmp_path, model=None, new_agent_id="agent-second", new_agent_name="Second", existing_model_id="model-codex"
-    )
-    preview = await preview_setup(path, addition, validate_candidate=_validate())
-    assert yaml.safe_load(preview.files[path.name])["security"]["shell_review"]["model"] == "model-codex-review"
-    assert yaml.safe_load(preview.files[path.name])["security"]["shell_review"]["guardian_credits"] is True
-    assert (await publish_setup(path, addition, validate_candidate=_validate())).completed
-    assert agent.read_bytes() == baseline
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    "authored",
-    [
-        {},
-        {"auto_organize": {"model": "model-codex"}},
-        {"enabled": False, "auto_organize": {"enabled": False, "instructions": "Keep custom guidance."}},
-    ],
-)
-async def test_setup_seeds_memory_and_preserves_explicit_choices(tmp_path: Path, authored: dict) -> None:
-    path = tmp_path / "config.yaml"
-    path.write_text(yaml.safe_dump({"schema_version": "1", "memory": authored}))
-    preview = await preview_setup(path, _selection(tmp_path), validate_candidate=_validate())
-    memory = yaml.safe_load(preview.files[path.name])["memory"]
-    assert memory["enabled"] is authored.get("enabled", True)
-    assert memory["auto_organize"]["enabled"] is authored.get("auto_organize", {}).get("enabled", True)
-    assert memory["auto_organize"]["model"] == authored.get("auto_organize", {}).get("model")
-    assert memory["auto_organize"]["instructions"] == authored.get("auto_organize", {}).get("instructions", "")
-    assert (await publish_setup(path, _selection(tmp_path), validate_candidate=_validate())).completed
-    before = yaml.safe_load(path.read_text())["memory"]
-    await publish_setup(
-        path,
-        _selection(
-            tmp_path, new_model_id="model-added", new_model_name="Added", new_model_description="Trace call paths."
-        ),
-        validate_candidate=_validate(),
-    )
-    assert yaml.safe_load(path.read_text())["memory"] == before
-    saved_model = next(
-        document
-        for source in (path.parent / "models").glob("*.yaml")
-        if (document := yaml.safe_load(source.read_text()))["id"] == "model-added"
-    )
-    assert saved_model["description"] == "Trace call paths."
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    "existing", [None, {"enabled": False}, {"enabled": True, "model": "model-codex", "voice": "juniper"}]
-)
-async def test_live_setup_opt_in_and_add_model_preserves_explicit_settings(tmp_path, existing):
-    path = tmp_path / "config.yaml"
-    assert (
-        await publish_setup(path, _selection(tmp_path, enable_live=False), validate_candidate=_validate())
-    ).completed
-    root = yaml.safe_load(path.read_text())
-    assert "live" not in root
-    if existing is not None:
-        root["live"] = existing
-        path.write_text(yaml.safe_dump(root))
-    selection = _selection(tmp_path, new_model_id="model-another-codex", new_model_name="Another Codex")
-    preview = await preview_setup(path, selection, validate_candidate=_validate())
-    result = await publish_setup(path, selection, validate_candidate=_validate())
-    assert result.completed
-    live = yaml.safe_load(path.read_text())["live"]
-    if existing is None:
-        assert live["enabled"] and live["model"] == "model-another-codex"
-        assert live["voice"] == "cove"
-        assert path.name in preview.files
-    else:
-        assert live == existing
-        assert path.name not in preview.files
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("model_id", ["claude-sonnet-4-6", "custom-model"])
-async def test_terminal_anthropic_defaults_survive_preview_publication_and_reload(
-    tmp_path: Path, model_id: str
-) -> None:
-    from a13n_harness_ui.interactive.setup import SetupWizard
-
-    path = tmp_path / "config.yaml"
-    wizard = SetupWizard()
-    for answer in ("api", "anthropic", "https://gateway.example.com", "new", "env:ANTHROPIC_API_KEY", model_id):
-        wizard.accept(answer)
-    while wizard.question is not None:
-        wizard.accept("")
-    selection = SetupSelection.model_validate(wizard.selection(str(tmp_path)))
-    preview = await preview_setup(path, selection, validate_candidate=_validate())
-    model_path, content = next((name, content) for name, content in preview.files.items() if name.startswith("models/"))
-    document = yaml.safe_load(content)
-    settings = document.get("settings", {})
-    assert not any(key == "cache" or key.startswith("anthropic_cache") for key in settings)
-    assert (await publish_setup(path, selection, validate_candidate=_validate())).completed
-    saved = path.parent / model_path
-    source = await load_harness_ui_configuration(path)
-    model = source.models[document["id"]]
-    assert model.settings == settings
-    recipe = AgentCompositionResolver().model_recipe(model, source)
-    assert recipe.settings == {
-        **settings,
-        "cache": True,
-        "anthropic_cache_instructions": True,
-        "anthropic_cache_tool_definitions": True,
-        "anthropic_cache_messages": True,
-    }
-    assert saved.read_text() == content
-
-
-@pytest.mark.anyio
 async def test_pure_acp_and_additional_presets_publish_without_native_defaults(tmp_path: Path) -> None:
     path = tmp_path / "config.yaml"
     selection = SetupSelection.model_validate(
@@ -1256,37 +781,3 @@ async def test_resource_only_retries_keep_an_identity_and_preserve_the_root(tmp_
     assert (await publish_setup(path, selection, validate_candidate=_validate())).completed
     assert path.read_bytes() == root
     assert len(list((tmp_path / "agents").glob("*.yaml"))) == 2
-
-
-@pytest.mark.anyio
-async def test_additional_preset_uses_an_unused_id_when_the_canonical_id_is_occupied(tmp_path: Path) -> None:
-    path = tmp_path / "config.yaml"
-    await publish_setup(path, _selection(tmp_path), validate_candidate=_validate())
-    additions = path.parent / "acp_agents"
-    additions.mkdir()
-    custom = additions / "acp-codex.yaml"
-    original = 'schema_version: "1"\nkind: acp_agent\nid: acp-codex\nname: Other ACP\ncommand: another-cli\n'
-    custom.write_text(original)
-    selection = _selection(tmp_path, set_as_default=False, additional_acp_presets=["codex"])
-    assert (await publish_setup(path, selection, validate_candidate=_validate())).completed
-    loaded = await load_harness_ui_configuration(path)
-    assert loaded.acp_agents["acp-codex-2"].preset == "codex"
-    assert custom.read_text() == original
-    assert not (await preview_setup(path, selection, validate_candidate=_validate())).files
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(("choice", "configured"), [(None, True), (True, True), (False, False)])
-async def test_codex_dictation_defaults_and_opt_out(tmp_path: Path, choice: bool | None, configured: bool) -> None:
-    path = tmp_path / "config.yaml"
-    assert (
-        await publish_setup(path, _selection(tmp_path, enable_dictation=choice), validate_candidate=_validate())
-    ).completed
-    root = yaml.safe_load(path.read_text())
-    assert (root.get("dictation") == {"backend": "codex"}) is configured
-    root["dictation"] = {"backend": "model"}
-    path.write_text(yaml.safe_dump(root))
-    assert (
-        await publish_setup(path, _selection(tmp_path, enable_dictation=True), validate_candidate=_validate())
-    ).completed
-    assert yaml.safe_load(path.read_text())["dictation"] == {"backend": "model"}

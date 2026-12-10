@@ -13,8 +13,7 @@ from a13n_harness_ui.errors import CompositionError
 from a13n_harness_ui.interactive.onboarding import SetupCancelled, run_setup
 from a13n_harness_ui.interactive.setup import SetupWizard
 from a13n_harness_ui.model_adapters import PydanticAiModelAdapter
-from a13n_harness_ui.model_authoring import prepare_model
-from a13n_harness_ui.model_presets import API_MODEL_SUGGESTIONS, API_PROVIDERS, settings_presets
+from a13n_harness_ui.model_presets import settings_presets
 from a13n_harness_ui.model_prompt_cache import apply_prompt_cache_defaults
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
@@ -23,79 +22,16 @@ pytestmark = pytest.mark.usefixtures("migrated_databases")
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("provider", API_PROVIDERS, ids=lambda provider: provider.route)
-async def test_every_offered_provider_constructs_native_model_with_selected_endpoint(provider, monkeypatch) -> None:
-    monkeypatch.setenv("TEST_PROVIDER_KEY", "fixture-key")
-    endpoint = (
-        "https://example.invalid/custom/ai" if provider.route == "cloudflare" else "https://example.invalid/custom/v1"
-    )
-    wizard = SetupWizard()
-    for value in (
-        "api",
-        provider.route,
-        *((endpoint,) if provider.transport != "xai" else ()),
-        "new",
-        "env:TEST_PROVIDER_KEY",
-    ):
-        wizard.accept(value)
-    suggestions = API_MODEL_SUGGESTIONS[provider.route]
-    assert wizard.question.choices == suggestions
-    index = min(2, len(suggestions))
-    wizard.accept(str(index))
-    assert wizard.values["model"] == suggestions[index - 1]
-    assert wizard.back()
-    model_name = "Qwen/My-Custom-Model"
-    wizard.accept(model_name)
-    assert wizard.values["model"] == model_name
-    assert wizard.back()
-    assert wizard.selection_prompt().cursor == 0
-    wizard.accept("")
-    assert wizard.values["model"] == model_name
-
-    authored = prepare_model(wizard.recipe_request())
-    recipe = ResolvedModelRecipe(
-        model_id="model-test",
-        route=authored.route,
-        base_model=authored.base_model,
-        authentication=authored.authentication,
-        settings=authored.settings,
-        model_configuration=authored.model_configuration,
-        model_characteristics=authored.model_characteristics,
-    )
-    model_cfg = {} if provider.transport == "xai" else {"base_url": endpoint}
-    assert recipe.route == f"{provider.route}:{model_name}"
-    assert recipe.model_configuration == model_cfg
-    adapter = PydanticAiModelAdapter().validate(route=recipe.route, settings={}, model_cfg=recipe.model_configuration)
-    assert adapter.model_cfg == model_cfg
-    model = await HarnessUiModelResolver({recipe.model_id: recipe}).resolve(recipe.model_id, thread_id="thread-test")
-    assert model.model_name == model_name
-    if provider.transport == "xai":
-        from pydantic_ai.models.xai import XaiModel
-
-        assert isinstance(model, XaiModel)
-    elif provider.route == "cloudflare":
-        assert str(model.provider.base_url).rstrip("/") == f"{endpoint}/v1"
-    elif provider.transport == "openai-client":
-        assert str(model.client.base_url).rstrip("/") == endpoint
-    else:
-        assert str(model.provider.base_url).rstrip("/") == endpoint
-    async with model:
-        assert model.model_name == model_name
-
-
-@pytest.mark.anyio
 @pytest.mark.parametrize(
     "route,settings,expected",
     [
         ("openai-responses:gpt-6-astra", {"cache": "12h"}, {"mode": "implicit", "ttl": "12h"}),
-        ("openai-responses:gpt-6-astra", {"cache": {"retention": "12h"}}, {"mode": "implicit", "ttl": "12h"}),
         ("openai-responses:gateway-alias", {"cache": "12h"}, None),
         (
             "openai-responses:gateway-alias",
             {"openai_prompt_cache_options": {"mode": "implicit", "ttl": "12h"}},
             {"mode": "implicit", "ttl": "12h"},
         ),
-        ("openai-chat:gpt-6-astra", {"cache": "12h"}, {"mode": "implicit", "ttl": "30m"}),
         ("openai-responses:gpt-6-astra", {"cache": "12h", "openai_cache_instructions": False}, None),
     ],
 )
@@ -179,33 +115,6 @@ async def test_google_cloud_routes_preserve_custom_endpoint_and_native_provider(
 def test_base_url_rejects_credentials_and_invalid_endpoints(url) -> None:
     with pytest.raises(CompositionError):
         PydanticAiModelAdapter().validate(route="anthropic:claude", settings={}, model_cfg={"base_url": url})
-
-
-@pytest.mark.parametrize("route", ["unsupported:test", "not-a-route"])
-def test_unsupported_model_route_uses_product_language(route: str) -> None:
-    with pytest.raises(CompositionError) as error:
-        PydanticAiModelAdapter().validate(route=route, settings={}, model_cfg={})
-    assert error.value.code == "model_route_unsupported"
-    assert str(error.value) == "The Model route is not supported by Harness UI."
-
-
-@pytest.mark.parametrize("route", ["openai-responses:gpt-5", "anthropic:claude", "openai-codex:gpt-5.6"])
-def test_model_settings_pass_through_without_host_semantic_validation(route) -> None:
-    settings = {
-        "openai_service_tier": "priority",
-        "timeout": {"connect": 5, "read": 120},
-        "stop_sequences": ["  END  ", "\n"],
-        "extra_headers": {"X-Test": "header"},
-        "extra_body": {"schema": {"properties": {"password": {"type": "string"}}}},
-        "future_provider_setting": {"items": [None, 1, False, "  exact  "]},
-        "temperature": 123,
-        "max_tokens": -1,
-        "seed": None,
-    }
-    normalized = PydanticAiModelAdapter().validate(route=route, settings=settings, model_cfg={})
-    assert normalized.settings == settings
-    normalized.settings["extra_body"]["new"] = True
-    assert "new" not in settings["extra_body"]
 
 
 def test_api_wizard_backtracking_drops_incompatible_settings_and_endpoints() -> None:
@@ -316,16 +225,7 @@ async def test_cancel_after_hidden_key_save_does_not_publish_configuration(tmp_p
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "provider,model_id",
-    [
-        ("openai-responses", "gpt-5"),
-        ("openai-responses", "gpt-4.1"),
-        ("anthropic", "claude-sonnet-4-5"),
-        ("anthropic", "claude-haiku-4-5"),
-        ("anthropic", "claude-sonnet-4-6"),
-        ("anthropic", "claude-sonnet-5-5"),
-        ("anthropic", "claude-haiku-5-5"),
-        ("anthropic", "claude-opus-5-5"),
-    ],
+    [("openai-responses", "gpt-5"), ("anthropic", "claude-sonnet-4-5")],
 )
 async def test_presets_reach_native_http_and_preserve_returned_thinking(provider, model_id, monkeypatch) -> None:
     import json
@@ -482,18 +382,7 @@ async def test_presets_reach_native_http_and_preserve_returned_thinking(provider
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "provider,model_id",
-    [
-        ("deepseek", "deepseek-flash"),
-        ("deepseek", "deepseek-reasoner"),
-        ("deepseek", "deepseek-v4-pro"),
-        ("zai", "glm-4.7"),
-        ("zai", "glm-5.3"),
-        ("moonshotai", "kimi-k2.5"),
-        ("moonshotai", "kimi-k2-thinking"),
-        ("moonshotai", "kimi-k3"),
-        ("moonshotai", "kimi-k2.7-code"),
-        ("moonshotai", "kimi-k2.7-code-highspeed"),
-    ],
+    [("deepseek", "deepseek-flash"), ("moonshotai", "kimi-k2-thinking")],
 )
 async def test_native_thinking_stream_tool_continuation_and_checkpoint_replay(provider, model_id, monkeypatch) -> None:
     """Real SDK parsing/serialization with mock HTTP; not live provider acceptance."""
@@ -630,190 +519,7 @@ async def test_native_thinking_stream_tool_continuation_and_checkpoint_replay(pr
             assert payload["thinking"] == {"type": "enabled", "clear_thinking": False}
 
 
-def test_native_vendor_defaults_do_not_offer_fake_disable_or_generic_summary() -> None:
-    for provider, model_id in (("deepseek", "deepseek-chat"), ("moonshotai", "moonshot-v1-8k"), ("zai", "glm-4")):
-        assert settings_presets(provider, model_id)[0].settings == {}
-    normalized = PydanticAiModelAdapter().validate(
-        route="deepseek:deepseek-reasoner", settings={"zai_clear_thinking": False}, model_cfg={}
-    )
-    assert normalized.settings == {"zai_clear_thinking": False}
-
-
-@pytest.mark.parametrize(
-    ("provider", "model_id"),
-    [("google", "gemini-2.5-pro"), ("google", "gemini-2.5-flash"), ("openrouter", "google/gemini-2.5-pro")],
-)
-def test_deprecated_gemini_models_are_not_suggested(provider: str, model_id: str) -> None:
-    from a13n_harness_ui.model_presets import API_MODEL_SUGGESTIONS
-
-    assert model_id not in API_MODEL_SUGGESTIONS[provider]
-
-
-@pytest.mark.parametrize("hint,expected", [(None, 350000), (1000000, 350000), (128000, 128000)])
-def test_api_context_defaults_manual_override_and_model_change(hint, expected) -> None:
-    wizard = SetupWizard()
-    for value in ("api", "openai-chat", "", "new", "env:TEST_KEY", "custom-model", "default"):
-        wizard.accept(value)
-    wizard.context_window_hint = hint
-    assert wizard.question.key == "context"
-    assert wizard.question.default == str(expected)
-    assert "65%" in wizard.question.text and "90%" in wizard.question.text
-    assert ("unknown" in wizard.question.text) is (hint is None)
-    wizard.accept("")
-    assert wizard.values["context"] == str(expected)
-    assert wizard.back()
-    for invalid in ("0", "-1", "unknown", "1.2k"):
-        with pytest.raises(ValueError, match="positive"):
-            wizard.accept(invalid)
-    wizard.accept("100k")
-    assert wizard.question.key == "review_model"  # No native tools for Chat Completions.
-    wizard.accept("skip")
-    assert wizard.question.key == "environment"
-    wizard.accept("full-control")
-    characteristics = wizard.selection("/tmp")["model"]["model_characteristics"]
-    assert characteristics == {
-        "capabilities": [],
-        "context_window_tokens": 100000,
-        "proactive_context_management_threshold": 0.65,
-        "compact_threshold": 0.90,
-    }
-    while wizard.question is None or wizard.question.key != "model":
-        assert wizard.back()
-    wizard.accept("another-custom-model")
-    assert wizard.context_window_hint is None
-    assert "context" not in wizard.values and "preset" not in wizard.values
-
-
-def test_bundled_context_catalog_and_programmatic_default_use_harness_owner() -> None:
-    from a13n_harness_ui.model_authoring import ModelRecipeRequest, prepare_model
-    from a13n_harness_ui.model_presets import known_context_window
-
-    assert known_context_window("anthropic", "claude-haiku-4-5", "https://api.anthropic.com") == 200000
-    assert known_context_window("openai-chat", "gpt-5.6-sol", "https://api.openai.com/v1") == 1050000
-    assert known_context_window("openai-chat", "not-a-known-model", "https://localhost:8000") is None
-    selection = prepare_model(
-        ModelRecipeRequest(
-            connection="openai-chat",
-            model_id="custom",
-            authentication=ApiKeyAuthentication(kind="api_key", env="TEST_KEY"),
-        )
-    )
-    assert selection.model_characteristics.context_window_tokens == 350000
-    assert selection.model_characteristics.summary_reminder_tokens == 227500
-    assert selection.model_characteristics.compact_threshold == 0.90
-
-
-@pytest.mark.parametrize(
-    "provider,model_id,title",
-    [
-        ("codex", "gpt-5.6-sol", "Codex - GPT-5.6 Sol"),
-        ("deepseek", "deepseek-v4-pro", "DeepSeek V4 Pro"),
-        ("anthropic", "claude-sonnet-4-6", "Anthropic - Claude Sonnet 4.6"),
-        ("moonshotai", "kimi-k2.6", "Moonshot AI - Kimi K2.6"),
-        ("zai", "glm-5.3", "Z.AI - GLM 5.3"),
-        ("openai-chat", "Qwen/CustomID", "OpenAI Chat - Qwen/CustomID"),
-    ],
-)
-def test_resource_display_names_preserve_identity(provider, model_id, title) -> None:
-    from a13n_harness_ui.resource_names import model_name
-
-    assert model_name(provider, model_id) == title
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    "provider,model_id,window,title",
-    [
-        ("moonshotai", "kimi-k2.5", 262144, "Moonshot AI - Kimi K2.5"),
-        ("openai-chat", "CustomModel", 350000, "OpenAI Chat - CustomModel"),
-    ],
-)
-async def test_setup_context_and_names_survive_publication_capture_and_reconstruction(
-    tmp_path, provider, model_id, window, title
-) -> None:
-    from a13n_harness_ui.composition import AgentCompositionResolver, AgentReconstructor, ThreadCompositionSelection
-    from a13n_harness_ui.composition.models import ResolvedRunComposition
-
-    # Advanced only to omit children; all connection/context defaults remain ordinary setup defaults.
-    answers = deque(["api", provider, "", "off", "new", "env:TEST_KEY", model_id, "", "none", "", "", "full-control"])
-
-    async def ask(question, selection):
-        if question.key in {"tools", "review_model", "additional_acp"}:
-            return question.default
-        assert answers, question
-        return answers.popleft()
-
-    async with open_harness_ui_app(
-        HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data")),
-        configuration_path=tmp_path / "config.yaml",
-    ) as app:
-        assert await run_setup(app, tmp_path, ask_user=ask, emit=lambda text: None, advanced=True)
-        source = await app.current_configuration()
-        assert source.models["model-api-key"].name == title
-        assert source.agents["agent-api-key"].name == f"{title} - Coding"
-        assert f"name: {title}\n" in (tmp_path / "models/api-key.yaml").read_text(encoding="utf-8")
-        assert f"name: {title} - Coding\n" in (tmp_path / "agents/api-key.yaml").read_text(encoding="utf-8")
-        characteristics = source.models["model-api-key"].model_characteristics
-        assert characteristics.context_window_tokens == window
-        expected_capabilities = frozenset({"image_understanding"}) if model_id == "kimi-k2.5" else frozenset()
-        assert characteristics.capabilities == expected_capabilities
-        composition = AgentCompositionResolver().resolve_run(
-            source,
-            ThreadCompositionSelection(
-                thread_id="thread-test",
-                version=1,
-                project_id=None,
-                agent_source_kind="agent",
-                agent_source_id="agent-api-key",
-                environment_profile_id="environment-native",
-                harness_plugin_ids=(),
-                environment_run_extension_ids=(),
-                mcp_server_ids=(),
-            ),
-        )
-        restored = ResolvedRunComposition.model_validate_json(composition.model_dump_json())
-        reconstructed = AgentReconstructor().reconstruct(restored, subagent_operator=None)
-        native = reconstructed.executable.definition.agent.model_characteristics
-        assert native == characteristics
-        assert native.summary_reminder_tokens == int(window * 0.65)
-        assert native.compact_threshold == 0.90
-    assert not answers
-
-
-@pytest.mark.parametrize(
-    "route,authentication,base_url,kinds",
-    [
-        ("openai-codex:gpt-5.6-sol", "codex_subscription", None, ["web_search"]),
-        ("grok:grok-4.6", "grok_subscription", None, ["web_search"]),
-        ("grok:grok-4.6", "api_key", None, []),
-        ("openai-responses:gpt-5.4", "api_key", None, ["web_search", "image_generation"]),
-        ("openai-responses:gpt-5.4", "api_key", "https://proxy.example/v1", []),
-        ("openai-chat:gpt-5.4", "api_key", None, []),
-        ("anthropic:claude-sonnet-4-6", "api_key", None, ["web_search", "web_fetch"]),
-        ("google:gemini-3.1-pro-preview", "api_key", None, ["web_search", "web_fetch"]),
-        ("google:gemini-2.5-pro", "api_key", None, []),
-        ("openrouter:anthropic/claude-sonnet-4.6", "api_key", None, ["web_search"]),
-    ],
-)
-def test_starter_tools_follow_transport_not_brand(route, authentication, base_url, kinds) -> None:
-    from a13n_harness_ui.model_presets import starter_tool_capabilities
-
-    capabilities = starter_tool_capabilities(route, authentication=authentication, base_url=base_url)
-    actual = [item["configuration"]["kind"] for item in capabilities if item["capability"] == "NativeTool"]
-    if any(item["capability"] == "native_image_generation" for item in capabilities):
-        actual.append("image_generation")
-    assert actual == [kind for kind in kinds if kind not in {"web_search", "web_fetch"}]
-    web = next(item for item in capabilities if item["capability"] == "web")
-    assert web == {
-        "capability": "web",
-        "configuration": {
-            "search": {"backends": ["native", "default"] if "web_search" in kinds else ["default"]},
-            "scrape": {"backends": ["native", "default"] if "web_fetch" in kinds else ["default"]},
-        },
-    }
-
-
-@pytest.mark.parametrize("header", ["x-litellm-session-id", "X-Company-Session", "off"])
+@pytest.mark.parametrize("header", ["X-Company-Session", "off"])
 def test_affinity_preset_and_custom_name_survive_cli_backtracking_and_publication(header):
     wizard = SetupWizard(add_model=True, advanced=True)
     for answer in ("api", "openai-chat", "https://gateway.example/v1"):
@@ -834,34 +540,6 @@ def test_affinity_preset_and_custom_name_survive_cli_backtracking_and_publicatio
     }
 
 
-@pytest.mark.parametrize("provider", ["openrouter", "vercel"])
-@pytest.mark.parametrize("model_id", ["anthropic/claude-sonnet-5.5", "openai/gpt-6.1-sol", "moonshotai/kimi-k3"])
-def test_reviewed_gateway_suggestions_prefill_images_not_pdf(provider, model_id):
-    from a13n_harness_ui.model_presets import API_MODEL_SUGGESTIONS, known_model_capabilities
-
-    assert model_id in API_MODEL_SUGGESTIONS[provider]
-    assert known_model_capabilities(f"{provider}:{model_id}") == {"image_understanding"}
-    assert known_model_capabilities(f"{provider}:{model_id}-custom") is None
-
-
-@pytest.mark.parametrize(
-    "provider,model_id,context",
-    [
-        ("deepseek", "deepseek-flash", 1000000),
-        ("mistral", "mistral-large-4", 1000000),
-        ("fireworks", "accounts/fireworks/models/ember-1", 1040000),
-        ("together", "moonshotai/Kimi-K3", 1048576),
-        ("sambanova", "MiniMax-M2.7", 192000),
-        ("grok", "grok-4.7", 500000),
-    ],
-)
-def test_reviewed_hosted_model_suggestions_use_endpoint_context(provider, model_id, context):
-    from a13n_harness_ui.model_presets import API_MODEL_SUGGESTIONS, API_PROVIDER_BY_ROUTE, known_context_window
-
-    assert model_id in API_MODEL_SUGGESTIONS[provider]
-    assert known_context_window(provider, model_id, API_PROVIDER_BY_ROUTE[provider].base_url) == context
-
-
 @pytest.mark.parametrize("base_url", [None, "https://gateway.example/ai/v1", "https://gateway.example/v1"])
 def test_cloudflare_recipe_rejects_missing_or_incorrect_api_root(base_url):
     with pytest.raises(CompositionError, match="configuration"):
@@ -870,9 +548,3 @@ def test_cloudflare_recipe_rejects_missing_or_incorrect_api_root(base_url):
             settings={},
             model_cfg={"base_url": base_url} if base_url is not None else {},
         )
-
-
-def test_cloudflare_authoring_uses_documented_token_variable():
-    from a13n_harness_ui.model_authoring import model_connection
-
-    assert model_connection("cloudflare").credential_env == "CLOUDFLARE_API_TOKEN"

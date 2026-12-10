@@ -133,6 +133,14 @@ if (
     cancelAnimationFrame: caf,
   };
 
+  // CodeMirror measures text in an animation frame; jsdom has no Range layout.
+  if (!Range.prototype.getClientRects) {
+    Object.defineProperties(Range.prototype, {
+      getClientRects: { configurable: true, value: () => [] },
+      getBoundingClientRect: { configurable: true, value: () => new DOMRect() },
+    });
+  }
+
   const saved: SavedDescriptor[] = [
     [
       Element.prototype,
@@ -272,14 +280,6 @@ if (
         addEventListener() {},
         removeEventListener() {},
       }),
-    });
-  }
-
-  // CodeMirror measures text in an animation frame; jsdom has no Range layout.
-  if (!Range.prototype.getClientRects) {
-    Object.defineProperties(Range.prototype, {
-      getClientRects: { configurable: true, value: () => [] },
-      getBoundingClientRect: { configurable: true, value: () => new DOMRect() },
     });
   }
 

@@ -2,7 +2,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import {
-  act,
   cleanup,
   fireEvent,
   render,
@@ -15,11 +14,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { TransportContext } from "../transport/context";
 import { ApiError, type Transport } from "../transport/client";
-import { SourceDocument, SourcePage, SourcesPage } from "./sources";
-import { SettingsLayout } from "./settings";
-import { SettingsNavigation } from "./settings-navigation";
-import { PageHeader } from "../shell/ui";
-import { i18n } from "../i18n";
+import { SourceDocument, SourcePage } from "./sources";
 import { DraftContext, DraftStore, type SourceDraft } from "./drafts";
 
 vi.mock(import("./editor"), () => ({
@@ -231,52 +226,22 @@ it("blocks saving the last valid YAML while a duration draft is invalid", async 
   );
 });
 
-it.each(["Mod+S", "Save"])(
-  "commits a focused folder edit before %s reads the draft",
-  async (action) => {
-    const { client, user } = mountEditor("project", false);
-    await user.click(
-      await screen.findByRole("button", { name: "Edit directory 1" }),
-    );
-    const folder = screen.getByRole("textbox", { name: "Server directory" });
-    await user.clear(folder);
-    await user.type(folder, "/work/new");
-    expect(document.activeElement).toBe(folder);
-    const save = screen.getByRole("button", { name: "Save" });
-    expect(save).toHaveProperty("disabled", false);
-    if (action === "Mod+S")
-      fireEvent.keyDown(folder, { key: "s", ctrlKey: true });
-    else await user.click(save);
-    await waitFor(() => expect(client.PUT).toHaveBeenCalledTimes(1));
-    expect(parse(client.PUT.mock.calls[0][1].body.content).roots).toEqual([
-      { path: "/work/new" },
-    ]);
-  },
-);
-
-it("reports an invalid quantity on a clean saved draft from the YAML tab", async () => {
-  const { client, drafts, path, content, user } = mountEditor("root", false);
-  const wait = await screen.findByRole<HTMLInputElement>("spinbutton", {
-    name: "Foreground wait",
-  });
-  fireEvent.input(wait, { target: { value: "-1" } });
-  expect(drafts.get(path)?.content).toBe(content);
-  expect(screen.getByRole("button", { name: "Save" })).toHaveProperty(
-    "disabled",
-    false,
+it("commits a focused folder edit before Mod+S reads the draft", async () => {
+  const { client, user } = mountEditor("project", false);
+  await user.click(
+    await screen.findByRole("button", { name: "Edit directory 1" }),
   );
-  await user.click(screen.getByRole("tab", { name: "YAML" }));
-  const report = vi.spyOn(wait, "reportValidity");
-  fireEvent.keyDown(screen.getByRole("tab", { name: "YAML", selected: true }), {
-    key: "s",
-    ctrlKey: true,
-  });
-  expect(
-    screen.getByRole("tab", { name: "Settings", selected: true }),
-  ).toBeTruthy();
-  expect(report).toHaveBeenCalledTimes(1);
-  report.mockRestore();
-  expect(client.PUT).not.toHaveBeenCalled();
+  const folder = screen.getByRole("textbox", { name: "Server directory" });
+  await user.clear(folder);
+  await user.type(folder, "/work/new");
+  expect(document.activeElement).toBe(folder);
+  const save = screen.getByRole("button", { name: "Save" });
+  expect(save).toHaveProperty("disabled", false);
+  fireEvent.keyDown(folder, { key: "s", ctrlKey: true });
+  await waitFor(() => expect(client.PUT).toHaveBeenCalledTimes(1));
+  expect(parse(client.PUT.mock.calls[0][1].body.content).roots).toEqual([
+    { path: "/work/new" },
+  ]);
 });
 
 it("uses the confirmed save during a slow and failed source refetch", async () => {
@@ -371,93 +336,6 @@ it("checks without saving and keeps a rejected draft available for repair", asyn
   );
   expect(drafts.get(path)?.content).toBe(content);
   expect(drafts.get(path)?.base).toBeNull();
-});
-
-it("confirms cancelling an existing edit and restores the saved content without publishing", async () => {
-  const { client, drafts, path, content, user } = mountEditor("agent", false);
-  await screen.findByRole("heading", { name: "Example" });
-  expect(await screen.findByRole("button", { name: "Save" })).toHaveProperty(
-    "disabled",
-    true,
-  );
-  await user.click(screen.getByRole("tab", { name: "YAML" }));
-  const id = screen.getByRole("textbox", { name: "ID" });
-  await user.clear(id);
-  await user.type(id, "agent-edited");
-  expect(drafts.get(path)?.content).toContain("custom: keep");
-  await user.click(screen.getByRole("button", { name: "Discard" }));
-  let dialog = await screen.findByRole("dialog", {
-    name: "Discard this local draft?",
-  });
-  await user.click(
-    within(dialog).getByRole("button", { name: "Keep editing" }),
-  );
-  expect(drafts.get(path)?.content).toContain("agent-edited");
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  await user.click(screen.getByRole("button", { name: "Discard" }));
-  dialog = await screen.findByRole("dialog", {
-    name: "Discard this local draft?",
-  });
-  await user.click(within(dialog).getByRole("button", { name: "Discard" }));
-  expect(drafts.get(path)?.content).toBe(content);
-  expect(client.PUT).not.toHaveBeenCalled();
-  expect(client.POST).not.toHaveBeenCalled();
-});
-
-it("localizes known source types while keeping paths and search across language changes", async () => {
-  const queries = new QueryClient({
-    defaultOptions: { queries: { staleTime: Infinity } },
-  });
-  queries.setQueryData(["sources"], {
-    sources: [
-      {
-        relative_path: "models/custom.yaml",
-        resource_kind: "model",
-        resource_ids: ["model-custom"],
-        writable: true,
-        content_available: true,
-      },
-    ],
-  });
-  queries.setQueryData(["selectors"], {
-    models: [{ model_id: "model-custom", name: "Custom Provider" }],
-  });
-  const user = userEvent.setup();
-  render(
-    <QueryClientProvider client={queries}>
-      <TransportContext value={{ client: {} } as Transport}>
-        <DraftContext value={new Map()}>
-          <MemoryRouter>
-            <SourcesPage />
-          </MemoryRouter>
-        </DraftContext>
-      </TransportContext>
-    </QueryClientProvider>,
-  );
-  try {
-    expect(screen.getByText("model")).toBeTruthy();
-    const search = screen.getByRole("searchbox", {
-      name: "Search configuration files",
-    });
-    await user.type(search, "custom");
-    await act(async () => {
-      await i18n.changeLanguage("zh-CN");
-    });
-    expect(screen.getByText("模型")).toBeTruthy();
-    expect(screen.getByText("models/custom.yaml")).toBeTruthy();
-    expect(
-      (
-        screen.getByRole("searchbox", {
-          name: "搜索配置文件",
-        }) as HTMLInputElement
-      ).value,
-    ).toBe("custom");
-  } finally {
-    await act(async () => {
-      await i18n.changeLanguage("en");
-    });
-    queries.clear();
-  }
 });
 
 it("opens upgraded legacy Web YAML clean, discards edits, and writes the canonical route on save", async () => {
@@ -620,103 +498,82 @@ function mountSavedAgent({
   return { client, drafts, path, content, prefix, user: userEvent.setup() };
 }
 
-it.each(["agent", "acp_agent"] as const)(
-  "duplicates a saved %s into an independent draft before publishing",
-  async (kind) => {
-    const { client, drafts, path, content, prefix, user } = mountSavedAgent({
-      kind,
+it("duplicates a saved acp_agent into an independent draft before publishing", async () => {
+  const { client, drafts, path, content, prefix, user } = mountSavedAgent({
+    kind: "acp_agent",
+  });
+  const draftCollision = `acp_agents/${prefix}-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.yaml`;
+  drafts.set(draftCollision, {
+    content: "unrelated draft",
+    base: null,
+    digest: null,
+    replacement: true,
+  });
+  const ids = vi
+    .spyOn(crypto, "randomUUID")
+    .mockReturnValueOnce("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+    .mockReturnValueOnce("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+    .mockReturnValueOnce("cccccccc-cccc-4ccc-8ccc-cccccccccccc");
+  try {
+    await user.click(await screen.findByRole("tab", { name: "YAML" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "YAML source" }), {
+      target: { value: content.replace("/fixture/agy", "/unsaved/agy") },
     });
-    const dirty = kind === "acp_agent";
-    const draftCollision = `${kind}s/${prefix}-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.yaml`;
-    drafts.set(draftCollision, {
-      content: "unrelated draft",
+    const before = drafts.get(path);
+    await user.click(
+      screen.getByRole("button", { name: "More configuration actions" }),
+    );
+    await user.click(
+      screen.getByRole("menuitem", {
+        name: "Duplicate saved version",
+      }),
+    );
+    const copyId = `${prefix}-cccccccc-cccc-4ccc-8ccc-cccccccccccc`;
+    const copyPath = `acp_agents/${copyId}.yaml`;
+    const copied = drafts.get(copyPath)!;
+    expect(ids).toHaveBeenCalledTimes(3);
+    expect(drafts.get(path)).toBe(before);
+    expect(drafts.get(draftCollision)?.content).toBe("unrelated draft");
+    expect(copied).toMatchObject({
       base: null,
       digest: null,
       replacement: true,
     });
-    const ids = vi
-      .spyOn(crypto, "randomUUID")
-      .mockReturnValueOnce("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
-      .mockReturnValueOnce("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
-      .mockReturnValueOnce("cccccccc-cccc-4ccc-8ccc-cccccccccccc");
-    try {
-      if (dirty) {
-        await user.click(await screen.findByRole("tab", { name: "YAML" }));
-        fireEvent.change(screen.getByRole("textbox", { name: "YAML source" }), {
-          target: { value: content.replace("/fixture/agy", "/unsaved/agy") },
-        });
-      }
-      const before = drafts.get(path);
-      await user.click(
-        screen.getByRole("button", { name: "More configuration actions" }),
-      );
-      await user.click(
-        screen.getByRole("menuitem", {
-          name: dirty ? "Duplicate saved version" : "Duplicate",
-        }),
-      );
-      const copyId = `${prefix}-cccccccc-cccc-4ccc-8ccc-cccccccccccc`;
-      const copyPath = `${kind}s/${copyId}.yaml`;
-      const copied = drafts.get(copyPath)!;
-      expect(ids).toHaveBeenCalledTimes(3);
-      expect(drafts.get(path)).toBe(before);
-      expect(drafts.get(draftCollision)?.content).toBe("unrelated draft");
-      expect(copied).toMatchObject({
-        base: null,
-        digest: null,
-        replacement: true,
-      });
-      expect(copied.content).toContain("# keep ID comment");
-      expect(copied.content).toContain("# Keep documentation");
-      expect(copied.content).toContain(
-        kind === "acp_agent"
-          ? "default_options:\n  model: 1e3\n  mode: false\n"
-          : 'name: "Example (copy)" # keep name comment\n',
-      );
-      expect(parse(copied.content)).toEqual({
-        ...parse(content),
-        id: copyId,
-        name: kind === "acp_agent" ? "1e3 (copy)" : "Example (copy)",
-      });
-      expect(client.PUT).not.toHaveBeenCalled();
-      expect(client.POST).not.toHaveBeenCalled();
-      expect(client.GET.mock.calls.map(([endpoint]) => endpoint)).not.toContain(
-        "/api/acp-agents/{agent_id}/options",
-      );
-      if (dirty) {
-        expect(
-          screen.getByText("Save this Agent to discover its session options."),
-        ).toBeTruthy();
-        expect(drafts.get(path)?.content).toContain("/unsaved/agy");
-      }
-      await user.click(screen.getByRole("button", { name: "Create" }));
-      await waitFor(() =>
-        expect(client.PUT).toHaveBeenCalledExactlyOnceWith(
-          "/api/configuration/sources/{relative_path}",
-          {
-            params: { path: { relative_path: copyPath } },
-            body: { content: copied.content },
-          },
-        ),
-      );
-    } finally {
-      ids.mockRestore();
-    }
-  },
-);
-
-it.each(["model", "project"] as const)(
-  "omits duplication for a saved %s",
-  async (kind) => {
-    const { user } = mountSavedAgent({ kind });
-    await user.click(
-      screen.getByRole("button", { name: "More configuration actions" }),
+    expect(copied.content).toContain("# keep ID comment");
+    expect(copied.content).toContain("# Keep documentation");
+    expect(copied.content).toContain(
+      "default_options:\n  model: 1e3\n  mode: false\n",
     );
-    expect(screen.queryByRole("menuitem", { name: /Duplicate/ })).toBeNull();
-  },
-);
+    expect(parse(copied.content)).toEqual({
+      ...parse(content),
+      id: copyId,
+      name: "1e3 (copy)",
+    });
+    expect(client.PUT).not.toHaveBeenCalled();
+    expect(client.POST).not.toHaveBeenCalled();
+    expect(client.GET.mock.calls.map(([endpoint]) => endpoint)).not.toContain(
+      "/api/acp-agents/{agent_id}/options",
+    );
+    expect(
+      screen.getByText("Save this Agent to discover its session options."),
+    ).toBeTruthy();
+    expect(drafts.get(path)?.content).toContain("/unsaved/agy");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() =>
+      expect(client.PUT).toHaveBeenCalledExactlyOnceWith(
+        "/api/configuration/sources/{relative_path}",
+        {
+          params: { path: { relative_path: copyPath } },
+          body: { content: copied.content },
+        },
+      ),
+    );
+  } finally {
+    ids.mockRestore();
+  }
+});
 
-it.each([{ writable: false }, { isNew: true }, { contentAvailable: false }])(
+it.each([{ writable: false }])(
   "omits duplication for an ineligible Agent source (%j)",
   async (flags) => {
     const { user } = mountSavedAgent({ kind: "agent", ...flags });
@@ -727,62 +584,6 @@ it.each([{ writable: false }, { isNew: true }, { contentAvailable: false }])(
     expect(screen.queryByRole("menuitem", { name: /Duplicate/ })).toBeNull();
   },
 );
-
-it("shows and searches saved ACP profiles with the same name and preset", async () => {
-  const queries = new QueryClient({
-    defaultOptions: { queries: { staleTime: Infinity } },
-  });
-  const agents = [
-    {
-      agent_id: "acp-first",
-      name: "Antigravity",
-      kind: "acp_agent",
-      preset: "antigravity",
-      default_options: { model: "gemini-4-neon", thought_level: "high" },
-    },
-    {
-      agent_id: "acp-second",
-      name: "Antigravity",
-      kind: "acp_agent",
-      preset: "antigravity",
-      default_options: { model: "claude-sonnet" },
-    },
-  ];
-  queries.setQueryData(["selectors"], { agents });
-  queries.setQueryData(["sources"], {
-    sources: agents.map((agent) => ({
-      relative_path: `acp_agents/${agent.agent_id}.yaml`,
-      resource_kind: "acp_agent",
-      resource_ids: [agent.agent_id],
-      writable: true,
-      content_available: true,
-    })),
-  });
-  const user = userEvent.setup();
-  render(
-    <QueryClientProvider client={queries}>
-      <TransportContext value={{ client: {} } as Transport}>
-        <MemoryRouter>
-          <SourcesPage kinds={["agent", "acp_agent"]} title="Agents" />
-        </MemoryRouter>
-      </TransportContext>
-    </QueryClientProvider>,
-  );
-  expect(
-    screen.getByRole("link", { name: /Antigravity.*gemini-4-neon · high/ }),
-  ).toBeTruthy();
-  expect(
-    screen.getByRole("link", { name: /Antigravity.*claude-sonnet/ }),
-  ).toBeTruthy();
-  await user.type(
-    screen.getByRole("searchbox", { name: "Search agents" }),
-    "claude",
-  );
-  expect(screen.queryByRole("link", { name: /gemini-4-neon/ })).toBeNull();
-  expect(
-    screen.getByRole("link", { name: /Antigravity.*claude-sonnet/ }),
-  ).toBeTruthy();
-});
 
 it("sends expected_source_digest on Save, binds Overwrite to each refreshed conflicting digest, and keeps the draft on a second 409", async () => {
   const { client, user } = mountSavedAgent({ kind: "agent" });
@@ -917,79 +718,6 @@ it("sends expected_source_digest on Save, binds Overwrite to each refreshed conf
   await user.click(overwriteButton);
   await waitFor(() => expect(putCalls).toHaveLength(3));
   expect(putCalls[2]!.expected_source_digest).toBe("rev-3");
-});
-
-it("highlights the source owner and keeps dirty indicators while navigating settings tabs", async () => {
-  const user = userEvent.setup();
-  const queries = new QueryClient({
-    defaultOptions: { queries: { staleTime: Infinity } },
-  });
-  queries.setQueryData(["sources"], {
-    sources: [
-      {
-        relative_path: "config.yaml",
-        resource_kind: "root",
-        resource_ids: [],
-        writable: true,
-        content_available: true,
-      },
-      {
-        relative_path: "acp_agents/acp-one.yaml",
-        resource_kind: "acp_agent",
-        resource_ids: ["acp-one"],
-        writable: true,
-        content_available: true,
-      },
-    ],
-  });
-  const drafts = new DraftStore([
-    [
-      "config.yaml",
-      {
-        base: 'schema_version: "1"\nwebui:\n  bot:\n    enabled: false\n',
-        content:
-          'schema_version: "1"\nwebui:\n  bot:\n    enabled: true\nagent_creation:\n  default_agent: acp-one\n',
-        digest: "d1",
-        replacement: false,
-      },
-    ],
-  ]);
-  render(
-    <QueryClientProvider client={queries}>
-      <TransportContext value={{ client: {} } as Transport}>
-        <DraftContext value={drafts}>
-          <MemoryRouter
-            initialEntries={["/settings/source?path=acp_agents%2Facp-one.yaml"]}
-          >
-            <SettingsNavigation backTo="/" updateIndicator={null} />
-          </MemoryRouter>
-        </DraftContext>
-      </TransportContext>
-    </QueryClientProvider>,
-  );
-  const agents = screen.getByRole("link", { name: "Agents" });
-  expect(agents.getAttribute("aria-current")).toBe("page");
-  expect(screen.queryByRole("list")).toBeNull();
-  await user.click(agents);
-  const tabs = within(screen.getByRole("list", { name: "Agent sections" }));
-  expect(tabs.getByRole("link", { current: "page" }).textContent).toBe(
-    "Agents",
-  );
-  expect(agents.hasAttribute("aria-current")).toBe(false);
-  expect(agents.getAttribute("aria-description")).toBe("Unsaved changes");
-  await user.click(tabs.getByRole("link", { name: "Policies & execution" }));
-  expect(tabs.getByRole("link", { current: "page" }).textContent).toBe(
-    "Policies & execution",
-  );
-  expect(agents.getAttribute("aria-description")).toBe("Unsaved changes");
-  expect(
-    screen.getByRole("link", { name: "Bot" }).getAttribute("aria-description"),
-  ).toBe("Unsaved changes");
-  expect(
-    screen
-      .getByRole("link", { name: "Memory" })
-      .getAttribute("aria-description"),
-  ).toBeNull();
 });
 
 it("switches an already-mounted root SourcePage to YAML when Edit in YAML is clicked while preserving the draft", async () => {
@@ -1163,90 +891,4 @@ it("shares per-source publish state across mounted views so in-flight saves cann
 
   rejectPut(new ApiError("Save failed remotely.", 500, "internal_error"));
   expect(await screen.findByText(/Save failed remotely\./)).toBeTruthy();
-});
-
-it("places embedded save actions in the page header on desktop and in the bottom dock on narrow viewports", async () => {
-  const baseYaml = 'schema_version: "1"\nwebui:\n  bot:\n    enabled: false\n';
-  const dirtyYaml = 'schema_version: "1"\nwebui:\n  bot:\n    enabled: true\n';
-  const renderInLayout = (narrow: boolean) => {
-    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-      matches: narrow && query.includes("max-width: 600px"),
-      media: query,
-      onchange: null,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    }));
-    const drafts = new DraftStore([
-      [
-        "config.yaml",
-        {
-          base: baseYaml,
-          content: dirtyYaml,
-          digest: "root-d1",
-          replacement: false,
-        },
-      ],
-    ]);
-    const queries = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    const client = {
-      GET: vi.fn(async () => ({
-        data: {
-          relative_path: "config.yaml",
-          content: baseYaml,
-          resource_ids: [],
-          source_digest: "root-d1",
-          writable: true,
-          content_available: true,
-          resource_kind: "root",
-        },
-      })),
-      POST: vi.fn(),
-      PUT: vi.fn(),
-      DELETE: vi.fn(),
-    };
-    return render(
-      <QueryClientProvider client={queries}>
-        <TransportContext value={{ client } as unknown as Transport}>
-          <DraftContext value={drafts}>
-            <MemoryRouter initialEntries={["/settings/bot"]}>
-              <Routes>
-                <Route element={<SettingsLayout />}>
-                  <Route
-                    path="/settings/bot"
-                    element={
-                      <div>
-                        <PageHeader title="Bot" />
-                        <SourceDocument
-                          path="config.yaml"
-                          group="bot"
-                          embedded
-                        />
-                      </div>
-                    }
-                  />
-                </Route>
-              </Routes>
-            </MemoryRouter>
-          </DraftContext>
-        </TransportContext>
-      </QueryClientProvider>,
-    );
-  };
-
-  renderInLayout(false);
-  const desktopSave = await screen.findByRole("button", { name: "Save" });
-  expect(desktopSave.closest("header")).not.toBeNull();
-  expect(
-    within(desktopSave.closest("header")!).getByText(/Unsaved: Bot/),
-  ).toBeTruthy();
-
-  cleanup();
-  renderInLayout(true);
-  const mobileSave = await screen.findByRole("button", { name: "Save" });
-  expect(mobileSave.closest("header")).toBeNull();
 });

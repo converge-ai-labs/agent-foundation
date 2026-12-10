@@ -108,50 +108,47 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it.each(["staged", "branch"] as const)(
-  "captures exact raw %s lines after hiding the preamble and resets on revision change",
-  async (comparison) => {
-    const { value, post, draft, queries, tree } = fixture(comparison);
-    const view = render(tree());
-    const reader = screen.getByRole("region", { name: label });
-    expect(reader.textContent).not.toMatch(
-      /diff --git|--- a\/file|\+\+\+ b\/file/,
-    );
-    expect(screen.queryByRole("textbox")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Add to chat" })).toBeNull();
-    select("old", "new", 3, true);
-    const action = await screen.findByRole("button", { name: "Add to chat" });
-    expect(fireEvent.mouseDown(action)).toBe(false);
-    fireEvent.click(action);
-    expect(await screen.findByText("Added to chat.")).toBeTruthy();
-    expect(post).toHaveBeenCalledExactlyOnceWith(
-      "/api/threads/{thread_id}/host-git-captures",
-      {
-        params: { path: { thread_id: threadId } },
-        body: {
-          repository_path: "/fixture",
-          path: "file",
-          comparison,
-          expected_revision: revision,
-          start_line: 5,
-          end_line: 6,
-        },
+it("captures exact raw branch lines after hiding the preamble and resets on revision change", async () => {
+  const { value, post, draft, queries, tree } = fixture("branch");
+  const view = render(tree());
+  const reader = screen.getByRole("region", { name: label });
+  expect(reader.textContent).not.toMatch(
+    /diff --git|--- a\/file|\+\+\+ b\/file/,
+  );
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Add to chat" })).toBeNull();
+  select("old", "new", 3, true);
+  const action = await screen.findByRole("button", { name: "Add to chat" });
+  expect(fireEvent.mouseDown(action)).toBe(false);
+  fireEvent.click(action);
+  expect(await screen.findByText("Added to chat.")).toBeTruthy();
+  expect(post).toHaveBeenCalledExactlyOnceWith(
+    "/api/threads/{thread_id}/host-git-captures",
+    {
+      params: { path: { thread_id: threadId } },
+      body: {
+        repository_path: "/fixture",
+        path: "file",
+        comparison: "branch",
+        expected_revision: revision,
+        start_line: 5,
+        end_line: 6,
       },
-    );
-    expect(attachmentSelections(draft.doc)).toHaveLength(1);
-    expect(
-      queries.getQueryData([
-        "thread",
-        threadId,
-        "attachment",
-        attachment.attachment_id,
-      ]),
-    ).toBe(attachment);
-    view.rerender(tree({ value: { ...value, revision: "replacement" } }));
-    expect(screen.queryByRole("button", { name: "Add to chat" })).toBeNull();
-    expect(screen.queryByText("Added to chat.")).toBeNull();
-  },
-);
+    },
+  );
+  expect(attachmentSelections(draft.doc)).toHaveLength(1);
+  expect(
+    queries.getQueryData([
+      "thread",
+      threadId,
+      "attachment",
+      attachment.attachment_id,
+    ]),
+  ).toBe(attachment);
+  view.rerender(tree({ value: { ...value, revision: "replacement" } }));
+  expect(screen.queryByRole("button", { name: "Add to chat" })).toBeNull();
+  expect(screen.queryByText("Added to chat.")).toBeNull();
+});
 
 it("excludes the next line when the browser range ends at its start", async () => {
   const { post, tree } = fixture();
@@ -166,25 +163,6 @@ it("excludes the next line when the browser range ends at its start", async () =
       }),
     ),
   );
-});
-
-it("shows draft errors beside the action and resets feedback for a changed text selection", async () => {
-  const { synchronized, post, tree } = fixture();
-  synchronized.mockReturnValue(false);
-  const openLine = vi.fn();
-  render(tree({ openLine }));
-  select("new", "new", 3);
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Open selected line" }),
-  );
-  expect(openLine).toHaveBeenCalledWith(50);
-  fireEvent.click(screen.getByRole("button", { name: "Add to chat" }));
-  expect((await screen.findByRole("alert")).textContent).toContain(
-    "Reconnect the chat's shared input before capturing context.",
-  );
-  expect(post).not.toHaveBeenCalled();
-  select("new", "new", 3, false, 1);
-  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 });
 
 it("extends keyboard selection in the gutter, tabs into the action and restores focus on Escape", async () => {

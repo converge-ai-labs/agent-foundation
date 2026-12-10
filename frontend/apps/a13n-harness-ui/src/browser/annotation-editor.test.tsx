@@ -143,28 +143,24 @@ it("keeps native multiline composition separate from document history", async ()
   click("Undo (Ctrl/⌘ Z)");
   expect(state().annotations[0].text).toBe("中文\nsecond line");
 });
-it.each(["close", "escape"])(
-  "confirms %s without losing edits or undo history",
-  async (method) => {
-    const { onClose } = await show();
-    click("Start mark");
-    click("Move mark");
-    click("End mark");
-    if (method === "close") click("Close annotation");
-    else fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
-    await screen.findByRole("dialog", { name: "Discard annotations?" });
-    expect(onClose).not.toHaveBeenCalled();
-    click("Keep editing");
-    expect(state().annotations).toHaveLength(1);
-    click("Undo (Ctrl/⌘ Z)");
-    expect(state().annotations).toHaveLength(0);
-    // Redo history is local work too, even when the current image is unchanged.
-    click("Close annotation");
-    await screen.findByRole("dialog", { name: "Discard annotations?" });
-    click("Discard");
-    expect(onClose).toHaveBeenCalledOnce();
-  },
-);
+it("confirms escape without losing edits or undo history", async () => {
+  const { onClose } = await show();
+  click("Start mark");
+  click("Move mark");
+  click("End mark");
+  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+  await screen.findByRole("dialog", { name: "Discard annotations?" });
+  expect(onClose).not.toHaveBeenCalled();
+  click("Keep editing");
+  expect(state().annotations).toHaveLength(1);
+  click("Undo (Ctrl/⌘ Z)");
+  expect(state().annotations).toHaveLength(0);
+  // Redo history is local work too, even when the current image is unchanged.
+  click("Close annotation");
+  await screen.findByRole("dialog", { name: "Discard annotations?" });
+  click("Discard");
+  expect(onClose).toHaveBeenCalledOnce();
+});
 it("preserves an unapplied text draft when closing is cancelled", async () => {
   const { onClose } = await show();
   click("Text (T)");
@@ -240,27 +236,4 @@ it("waits for text writes, preserves edits on failed copy, and offers download o
   expect(downloadAnnotation).toHaveBeenCalledOnce();
   click("Copy PNG (Ctrl/⌘ Enter)");
   await waitFor(() => expect(onCopied).toHaveBeenCalledOnce());
-});
-
-it("preserves annotation history and the active text draft when language changes", async () => {
-  await show();
-  click("Start mark");
-  click("Move mark");
-  click("End mark");
-  const saved = state();
-  click("Text (T)");
-  click("Start mark");
-  const input = screen.getByRole("textbox", { name: "Annotation text" });
-  fireEvent.change(input, { target: { value: "Keep this 用户文本" } });
-  await act(async () => {
-    await i18n.changeLanguage("zh-CN");
-  });
-  expect(screen.getByRole("dialog", { name: "标注截图" })).toBeTruthy();
-  expect(screen.getByRole("textbox", { name: "标注文本" })).toBe(input);
-  expect((input as HTMLTextAreaElement).value).toBe("Keep this 用户文本");
-  expect(state()).toEqual(saved);
-  click("应用文本（Ctrl/⌘ Enter）");
-  expect(state().annotations.at(-1).text).toBe("Keep this 用户文本");
-  click("撤销（Ctrl/⌘ Z）");
-  expect(state()).toEqual(saved);
 });

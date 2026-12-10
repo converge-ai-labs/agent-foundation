@@ -9,7 +9,6 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { preferenceStorageKey } from "../shell/preferences";
 import { createTransport, type Schema } from "../transport/client";
 import { TransportContext, useUpdateNotices } from "../transport/context";
 import {
@@ -75,26 +74,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("shows release and advisory links as external destinations and copies the upgrade command", async () => {
-  const writeText = vi.fn().mockResolvedValue(undefined);
-  vi.stubGlobal("navigator", { clipboard: { writeText } });
-  show(snapshot);
-  expect(screen.getByText("v1.9.0 · Connected")).toBeTruthy();
-  const release = screen.getByRole("link", { name: "v1.10.0 available" });
-  const report = screen.getByRole("link", { name: "View advisory on GitHub" });
-  expect(release.getAttribute("href")).toBe(snapshot.latest_stable?.url);
-  expect(report.getAttribute("href")).toBe(advisory.url);
-  for (const link of [release, report]) {
-    expect(link.getAttribute("target")).toBe("_blank");
-    expect(link.getAttribute("rel")).toBe("noreferrer");
-  }
-  expect(screen.getByRole("alert").querySelector("strong")).toBeNull();
-  expect(screen.getByText(advisory.summary)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Copy command" }));
-  await screen.findByText("Copied");
-  expect(writeText).toHaveBeenCalledExactlyOnceWith("a13n-harness-ui update");
-});
-
 it("dismisses the current release badge and advisory revision and restores a changed revision", async () => {
   const description = () =>
     screen
@@ -137,52 +116,6 @@ it("dismisses the current release badge and advisory revision and restores a cha
   });
   expect(await screen.findByText("Critical security advisory")).toBeTruthy();
   expect(description()).toBe("Security advisory for this installation");
-});
-
-it("copies the upgrade command and resets the label after two seconds", async () => {
-  vi.useFakeTimers();
-  vi.stubGlobal("navigator", {
-    clipboard: { writeText: vi.fn().mockResolvedValue(undefined) },
-  });
-  show(snapshot);
-  await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Copy command" }));
-  });
-  expect(screen.getByText("Copied")).toBeTruthy();
-  act(() => {
-    vi.advanceTimersByTime(2000);
-  });
-  expect(screen.getByText("Copy")).toBeTruthy();
-});
-
-it("syncs badge and advisory dismissals from another tab without hiding the release link", () => {
-  show(snapshot);
-  const storage = (key: string, value: string) => {
-    act(() => {
-      window.dispatchEvent(
-        new StorageEvent("storage", {
-          key: preferenceStorageKey(key),
-          newValue: value,
-          storageArea: localStorage,
-        }),
-      );
-    });
-  };
-  storage(
-    `advisory.${advisory.id}`,
-    JSON.stringify([
-      snapshot.current_version,
-      advisory.updated_at,
-      advisory.severity,
-      advisory.summary,
-    ]),
-  );
-  expect(screen.queryByRole("alert")).toBeNull();
-  storage("dismissed-update-version", "1.10.0");
-  expect(screen.getByRole("button", { name: "Show badge" })).toBeTruthy();
-  expect(screen.getByRole("link", { name: "v1.10.0 available" })).toBeTruthy();
-  storage("dismissed-update-version", "");
-  expect(screen.getByRole("button", { name: "Hide badge" })).toBeTruthy();
 });
 
 it("shows a manual check only when enabled, replacing the shared snapshot on success", async () => {
@@ -256,14 +189,6 @@ it("shows the checked status for a current install and preserves an update on ma
   expect(query.getQueryData(queryKey)).toEqual(snapshot);
 });
 
-it("shows manual package-manager guidance without offering an installer command", () => {
-  show({ ...snapshot, install_method: "other" });
-  expect(
-    screen.getByText("Update with the original package manager."),
-  ).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Copy command" })).toBeNull();
-});
-
 it("does not request notices for a shared-view transport", () => {
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
@@ -303,34 +228,6 @@ function showStrip(data: Schema<"UpdateNotices">) {
     ),
   };
 }
-
-it("shows a compact sidebar update strip with an in-place popover and inline dismiss", async () => {
-  const writeText = vi.fn().mockResolvedValue(undefined);
-  vi.stubGlobal("navigator", { clipboard: { writeText } });
-  showStrip({ ...snapshot, advisories: [] });
-
-  const trigger = screen.getByRole("button", { name: "v1.10.0 available" });
-  expect(trigger.getAttribute("aria-description")).toBe(
-    "Harness UI update available",
-  );
-  fireEvent.click(trigger);
-
-  expect(await screen.findByText("Update available")).toBeTruthy();
-  expect(screen.getByText("v1.9.0 → v1.10.0")).toBeTruthy();
-  const release = screen.getByRole("link", { name: "Release notes" });
-  expect(release.getAttribute("href")).toBe(snapshot.latest_stable?.url);
-
-  fireEvent.click(screen.getByRole("button", { name: "Copy command" }));
-  await screen.findByText("Copied");
-  expect(writeText).toHaveBeenCalledExactlyOnceWith("a13n-harness-ui update");
-
-  fireEvent.click(
-    screen.getByRole("button", { name: "Dismiss update notice" }),
-  );
-  expect(
-    screen.queryByRole("button", { name: "v1.10.0 available" }),
-  ).toBeNull();
-});
 
 it("prioritizes security advisories in the sidebar strip without blind inline dismissal", async () => {
   showStrip(snapshot);

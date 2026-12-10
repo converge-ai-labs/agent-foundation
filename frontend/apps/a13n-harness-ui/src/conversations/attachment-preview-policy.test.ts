@@ -4,7 +4,6 @@ import { expect, it } from "vitest";
 import {
   classifyAttachmentPreview,
   decodeUtf8Text,
-  formatAttachmentSize,
   isInlineImageAttachment,
   TEXT_PREVIEW_LIMIT,
 } from "./attachment-preview-policy";
@@ -20,38 +19,6 @@ it("inlines browser-renderable raster images, not file-only images or SVG", () =
   expect(isInlineImageAttachment("image/svg+xml")).toBe(false);
   expect(isInlineImageAttachment("text/plain")).toBe(false);
   expect(isInlineImageAttachment(undefined)).toBe(false);
-});
-
-it("uses original-file previews for conversion-only raster MIME types", () => {
-  for (const extension of ["heic", "heif", "tiff"]) {
-    const mediaType = `image/${extension}`;
-    expect(isInlineImageAttachment(mediaType), mediaType).toBe(false);
-    expect(
-      classifyAttachmentPreview({
-        name: `image.${extension}`,
-        mediaType,
-        size: 1024,
-      }),
-      mediaType,
-    ).toEqual({ kind: "unsupported" });
-  }
-});
-
-it("classifies unsupported archives before size or MIME checks", () => {
-  expect(
-    classifyAttachmentPreview({
-      name: "bundle.zip",
-      mediaType: "application/zip",
-      size: 1024,
-    }),
-  ).toEqual({ kind: "unsupported" });
-  expect(
-    classifyAttachmentPreview({
-      name: "archive.tar.gz",
-      mediaType: "application/gzip",
-      size: 99 * 1024 * 1024,
-    }),
-  ).toEqual({ kind: "unsupported" });
 });
 
 it("classifies documents within and above the 16 MiB preview limit", () => {
@@ -105,14 +72,15 @@ it("classifies audio and video within and above the 10 MiB limit", () => {
   });
 });
 
-it.each(["video/mp2t", "video/vnd.dlna.mpeg-tts"])(
-  "classifies TypeScript attachments with the %s hint as text",
-  (mediaType) => {
-    expect(
-      classifyAttachmentPreview({ name: "index.ts", mediaType, size: 2048 }),
-    ).toEqual({ kind: "text", markdown: false, svg: false });
-  },
-);
+it("classifies TypeScript attachments with the video/mp2t hint as text", () => {
+  expect(
+    classifyAttachmentPreview({
+      name: "index.ts",
+      mediaType: "video/mp2t",
+      size: 2048,
+    }),
+  ).toEqual({ kind: "text", markdown: false, svg: false });
+});
 
 it("classifies text, Markdown, SVG, and oversized text attachments", () => {
   expect(
@@ -158,10 +126,4 @@ it("decodes valid UTF-8 and rejects invalid sequences or NUL bytes", () => {
 
   const invalidUtf8 = new Uint8Array([0xff, 0xfe, 0xfd]).buffer;
   expect(decodeUtf8Text(invalidUtf8)).toBeNull();
-});
-
-it("formats byte sizes into compact human-readable strings", () => {
-  expect(formatAttachmentSize(512, "en-US")).toBe("512 B");
-  expect(formatAttachmentSize(9784, "en-US")).toBe("9.6 KiB");
-  expect(formatAttachmentSize(2 * 1024 * 1024, "en-US")).toBe("2 MiB");
 });

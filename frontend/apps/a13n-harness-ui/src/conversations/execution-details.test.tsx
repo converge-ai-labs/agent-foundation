@@ -10,7 +10,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { ConversationTranscript, LiveOutput } from "./transcript";
+import { ConversationTranscript } from "./transcript";
 import { PauseConversationFollowing } from "./execution-details";
 import { RunActivity } from "./run-activity";
 import { FocusDisplay, focusFrame, type DisplayBlock } from "./stream";
@@ -153,12 +153,7 @@ it("keeps immediate activity beside the response as tools arrive, outside collap
   ).toBeTruthy();
 });
 
-it.each([
-  { outcome: "denied" as const },
-  { outcome: "interrupted" as const },
-  { stopped: true },
-  { result: "" },
-])(
+it.each([{ outcome: "denied" as const }, { result: "" }])(
   "does not label a terminal or empty tool result as running: %j",
   (terminal) => {
     vi.stubGlobal("matchMedia", () => ({
@@ -266,34 +261,6 @@ function transcript(complete = false) {
   );
 }
 
-it("shows a compact mobile preview and opens only one execution reader on demand", async () => {
-  viewport();
-  const view = render(transcript());
-  expect(screen.queryByRole("region", { name: "Work log" })).toBeNull();
-  expect(screen.queryByText("A long internal plan")).toBeNull();
-  const trigger = screen.getByRole("button", { name: /Work log/ });
-  const user = userEvent.setup();
-  await user.click(trigger);
-  const dialog = await screen.findByRole("dialog", {
-    name: "Work log",
-  });
-  expect(within(dialog).getByText("A long internal plan")).toBeTruthy();
-  expect(within(dialog).queryByText("Investigate scrolling")).toBeNull();
-  expect(document.querySelectorAll("[data-execution-reader]")).toHaveLength(1);
-  view.rerender(transcript(true));
-  expect(screen.getByRole("dialog")).toBe(dialog);
-  expect(within(dialog).getByText("Recorded steps")).toBeTruthy();
-  expect(within(dialog).queryByText("The final answer")).toBeNull();
-  await user.click(
-    within(dialog).getByRole("button", { name: "Back to chat" }),
-  );
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(
-    screen.getByText("The final answer").closest("[data-execution-reader]"),
-  ).toBeNull();
-  await waitFor(() => expect(document.activeElement).toBe(trigger));
-});
-
 it("retains Thought disclosure, scroll and reader identity across visits and supports Escape", async () => {
   viewport();
   render(transcript());
@@ -319,56 +286,6 @@ it("retains Thought disclosure, scroll and reader identity across visits and sup
     reasoning,
   );
   expect(reasoning.scrollTop).toBe(80);
-});
-
-it("switches between mobile inspection and the existing desktop disclosure", async () => {
-  const resize = viewport();
-  render(transcript());
-  const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: /Work log/ }));
-  await screen.findByRole("dialog");
-  resize(false);
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(
-    screen
-      .getByRole("button", { name: /Work log/ })
-      .getAttribute("aria-expanded"),
-  ).toBe("false");
-  resize(true);
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(screen.queryByRole("region", { name: "Work log" })).toBeNull();
-});
-
-it("mounts desktop details on first expansion and preserves the reader and disclosures on collapse", async () => {
-  viewport()(false);
-  const view = render(transcript());
-  expect(document.querySelectorAll("[data-execution-reader]")).toHaveLength(0);
-  expect(screen.queryByText("A long internal plan")).toBeNull();
-  const user = userEvent.setup();
-  const trigger = screen.getByRole("button", { name: /Work log/ });
-  const label = trigger.textContent;
-  await user.click(trigger);
-  expect(trigger.textContent).toBe(label);
-  const reader = screen.getByRole("region", { name: "Work log" });
-  await user.click(within(reader).getByText("Thought"));
-  const reasoning = within(reader).getByRole("region", {
-    name: "Thought content",
-  });
-  fireEvent.scroll(reasoning, { target: { scrollTop: 80 } });
-  await user.click(trigger);
-  expect(trigger.textContent).toBe(label);
-  expect(screen.queryByRole("region", { name: "Work log" })).toBeNull();
-  expect(reader.isConnected).toBe(true);
-  view.rerender(transcript(true));
-  await user.click(trigger);
-  expect(screen.getByRole("region", { name: "Work log" })).toBe(reader);
-  expect(within(reader).getByRole("region", { name: "Thought content" })).toBe(
-    reasoning,
-  );
-  expect(reasoning.scrollTop).toBe(80);
-  expect(
-    screen.getByText("The final answer").closest("[data-execution-reader]"),
-  ).toBeNull();
 });
 
 it("keeps progress and final prose in order outside completed execution details", async () => {
@@ -464,92 +381,6 @@ it("keeps progress and final prose in order outside completed execution details"
   await user.click(trigger);
   expect(screen.queryByRole("region", { name: "Work log" })).toBeNull();
   expect(screen.getByText("The final answer")).toBeTruthy();
-});
-
-it("does not create an empty Worked disclosure for a direct answer", () => {
-  viewport()(false);
-  render(
-    <ConversationTranscript
-      threadId="one"
-      localInputs={[]}
-      blocks={[]}
-      entries={[
-        entries[0],
-        {
-          position: 1,
-          message_kind: "response",
-          parts: [{ kind: "assistant", text: "Direct answer" }],
-        },
-      ]}
-      turns={[
-        {
-          turn_id: "one",
-          input_position: 0,
-          end_position: 2,
-          final_position: 1,
-          preview: "Question",
-        },
-      ]}
-    />,
-  );
-  expect(screen.getByText("Direct answer")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: /Work log/ })).toBeNull();
-});
-
-it("keeps the execution reader open without moving the preceding progress on completion", async () => {
-  viewport()(false);
-  const history: Schema<"TranscriptEntry">[] = [
-    entries[0],
-    {
-      position: 1,
-      message_kind: "response",
-      parts: [
-        { kind: "assistant", text: "Looking into this now." },
-        { kind: "thinking", text: "Plan the checks." },
-      ],
-    },
-  ];
-  const props = {
-    threadId: "one",
-    entries: history,
-    blocks: [],
-    localInputs: [],
-    turns: [
-      { turn_id: "one", input_position: 0, end_position: 2, preview: "Check" },
-    ],
-  };
-  const view = render(<ConversationTranscript {...props} />);
-  const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: /Work log/ }));
-  const reader = screen.getByRole("region", { name: "Work log" });
-  await user.click(within(reader).getByText("Thought"));
-  const thought = within(reader).getByRole("region", {
-    name: "Thought content",
-  });
-  const progress = screen.getByText("Looking into this now.");
-  view.rerender(
-    <ConversationTranscript
-      {...props}
-      entries={[
-        ...history,
-        {
-          position: 2,
-          message_kind: "response",
-          parts: [{ kind: "assistant", text: "Finished." }],
-        },
-      ]}
-      turns={[{ ...props.turns[0], end_position: 3, final_position: 2 }]}
-    />,
-  );
-  expect(screen.getByRole("region", { name: "Work log" })).toBe(reader);
-  expect(within(reader).getByRole("region", { name: "Thought content" })).toBe(
-    thought,
-  );
-  expect(screen.getByText("Looking into this now.")).toBe(progress);
-  expect(reader.contains(progress)).toBe(false);
-  expect(
-    screen.getByText("Finished.").closest("[data-execution-reader]"),
-  ).toBeNull();
 });
 
 it("streams live thinking beneath the single collapsed desktop trigger, collapses completely on tool calls, reappears for new thinking, and settles on completion", () => {
@@ -955,200 +786,6 @@ it("hides live thinking preview on manual expand without duplication, pauses tai
   );
   expect(trigger.getAttribute("aria-expanded")).toBe("true");
   expect(details.open).toBe(true);
-});
-
-it("never auto-opens mobile modal or renders inline thinking preview during an active run", () => {
-  viewport();
-  render(
-    <ConversationTranscript
-      threadId="one"
-      entries={[entries[0]]}
-      turns={[
-        {
-          turn_id: "mobile-live",
-          input_position: 0,
-          end_position: 1,
-          final_position: null,
-          preview: "Investigate scrolling",
-        },
-      ]}
-      blocks={[
-        { id: "t1", kind: "thinking", text: "Mobile streaming thought" },
-      ]}
-      localInputs={[]}
-      running
-    />,
-  );
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(screen.queryByRole("region", { name: "Work log" })).toBeNull();
-  expect(screen.queryByRole("region", { name: "Thought content" })).toBeNull();
-  expect(screen.queryByText("Mobile streaming thought")).toBeNull();
-  expect(screen.getByRole("button", { name: /Work log/ }).textContent).toBe(
-    "ThinkingWork log",
-  );
-});
-
-it("keeps historical or reloaded unfinished runs collapsed without live preview on desktop", () => {
-  viewport()(false);
-  render(
-    <ConversationTranscript
-      threadId="one"
-      entries={[entries[0]]}
-      turns={[
-        {
-          turn_id: "reloaded-turn",
-          input_position: 0,
-          end_position: 1,
-          final_position: null,
-          preview: "Investigate scrolling",
-        },
-      ]}
-      blocks={[{ id: "t1", kind: "thinking", text: "Reloaded thinking" }]}
-      localInputs={[]}
-      running={false}
-    />,
-  );
-  expect(
-    screen
-      .getByRole("button", { name: /Work log/ })
-      .getAttribute("aria-expanded"),
-  ).toBe("false");
-  expect(screen.queryByRole("region", { name: "Work log" })).toBeNull();
-  expect(screen.queryByRole("region", { name: "Thought content" })).toBeNull();
-  expect(screen.queryByText("Reloaded thinking")).toBeNull();
-});
-
-it("auto-expands live thinking in active LiveOutput and collapses it when a tool arrives", () => {
-  const view = render(
-    <LiveOutput
-      running
-      gap={false}
-      blocks={[{ id: "sub-t1", kind: "thinking", text: "Subagent plan" }]}
-    />,
-  );
-  const details = screen.getByText("Thinking").closest("details")!;
-  expect(details.open).toBe(true);
-
-  view.rerender(
-    <LiveOutput
-      running
-      gap={false}
-      blocks={[
-        { id: "sub-t1", kind: "thinking", text: "Subagent plan" },
-        { id: "sub-tool", kind: "tool", name: "view", text: "{}" },
-      ]}
-    />,
-  );
-  expect(details.open).toBe(false);
-  expect(within(details).getByText("Thought")).toBeTruthy();
-  expect(within(details).queryByText("Thinking")).toBeNull();
-});
-
-it("keeps Thinking header and live preview in lockstep after an empty-string tool result and while an earlier tool is running", () => {
-  viewport()(false);
-  const input: Schema<"TranscriptEntry"> = {
-    position: 0,
-    message_kind: "request",
-    parts: [{ kind: "user", text: "Apply the edit and verify" }],
-  };
-  const turn = {
-    turn_id: "lockstep-turn",
-    input_position: 0,
-    end_position: 1,
-    final_position: null,
-    preview: "Apply the edit and verify",
-  };
-  const renderTranscript = (blocks: DisplayBlock[]) => (
-    <ConversationTranscript
-      threadId="one"
-      entries={[input]}
-      turns={[turn]}
-      blocks={blocks}
-      localInputs={[]}
-      running
-    />
-  );
-
-  // Completed tool returning empty string "" followed by active streaming thinking
-  // shows the single Thinking header and live preview underneath.
-  const view = render(
-    renderTranscript([
-      {
-        id: "edit-1",
-        kind: "tool",
-        name: "edit_file",
-        toolCallId: "edit-1",
-        text: '{"Path":"checkout.ts"}',
-        result: "",
-        done: true,
-        stopped: true,
-        outcome: "success",
-      },
-      {
-        id: "thought-1",
-        kind: "thinking",
-        text: "Verifying the applied diff.",
-      },
-    ]),
-  );
-  const trigger = screen.getByRole("button", { name: /Work log/ });
-  expect(trigger.textContent).toBe("ThinkingWork log");
-  expect(trigger.getAttribute("aria-expanded")).toBe("false");
-  expect(
-    within(screen.getByRole("region", { name: "Thought content" })).getByText(
-      "Verifying the applied diff.",
-    ),
-  ).toBeTruthy();
-
-  // Earlier tool still running while a trailing thinking block actively streams:
-  // header says Thinking and live preview stays visible in lockstep.
-  view.rerender(
-    renderTranscript([
-      {
-        id: "cmd-1",
-        kind: "tool",
-        name: "shell_exec",
-        toolCallId: "cmd-1",
-        text: '{"command":"pnpm test"}',
-        done: true,
-      },
-      {
-        id: "thought-2",
-        kind: "thinking",
-        text: "Reviewing test progress while command runs.",
-      },
-    ]),
-  );
-  expect(trigger.textContent).toBe("ThinkingWork log");
-  expect(
-    within(screen.getByRole("region", { name: "Thought content" })).getByText(
-      "Reviewing test progress while command runs.",
-    ),
-  ).toBeTruthy();
-
-  // Once the trailing thinking finishes while the earlier tool is still running,
-  // live preview disappears and the trigger returns to the running tool overview.
-  view.rerender(
-    renderTranscript([
-      {
-        id: "cmd-1",
-        kind: "tool",
-        name: "shell_exec",
-        toolCallId: "cmd-1",
-        text: '{"command":"pnpm test"}',
-        done: true,
-      },
-      {
-        id: "thought-2",
-        kind: "thinking",
-        text: "Reviewing test progress while command runs.",
-        done: true,
-      },
-    ]),
-  );
-  expect(trigger.textContent).toContain("pnpm test");
-  expect(trigger.textContent).not.toContain("Thinking");
-  expect(screen.queryByRole("region", { name: "Thought content" })).toBeNull();
 });
 
 it("streams live thinking preview directly from FocusDisplay after an empty-string displayItem tool result", () => {

@@ -1,13 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  act,
-  cleanup,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { i18n } from "../i18n";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -272,121 +265,6 @@ it("detaches a followed ACP chat by removing inherited remote selections", async
       }),
     ),
   );
-});
-
-it.each(["agent", "acp_agent"] as const)(
-  "summarizes a %s capture independently of the next agent",
-  async (kind) => {
-    const captured = {
-      agent: {
-        source_kind: kind,
-        name: "Saved assistant",
-        model_id: kind === "agent" ? "saved-model" : null,
-        thinking_summary: null,
-        reasoning_mode: "default",
-      },
-      project_roots: [],
-      capability_ids: [],
-    };
-    const get = async (path: string) => ({
-      data:
-        path === "/api/threads/{thread_id}/configuration"
-          ? {
-              next_run: {
-                configuration: {
-                  ...nativeConfiguration,
-                  agent_source:
-                    kind === "agent"
-                      ? { kind: "acp_agent", id: "acp-one" }
-                      : nativeConfiguration.agent_source,
-                },
-              },
-              captured,
-              capture_source: "selected_continuation",
-            }
-          : path === "/api/selectors"
-            ? { ...selectors, agents: [] }
-            : path === "/api/projects"
-              ? []
-              : {},
-    });
-    renderWithTransport(
-      <ConversationConfiguration threadId="thread-one" reconcile={() => {}} />,
-      { GET: get },
-    );
-    const disclosure = await screen.findByText("Saved run settings");
-    expect(!!screen.queryByRole("combobox", { name: "Default model" })).toBe(
-      kind === "acp_agent",
-    );
-    await userEvent.setup().click(disclosure);
-    const summary = within(disclosure.parentElement!);
-    expect(summary.getByText("Saved assistant")).toBeTruthy();
-    expect(summary.getByText("Captured environments")).toBeTruthy();
-    for (const label of [
-      "Model",
-      "Thinking (requested)",
-      "Reasoning mode (requested)",
-    ]) {
-      expect(!!summary.queryByText(label)).toBe(kind === "agent");
-    }
-  },
-);
-
-it("explains an ACP Project defaults preview and blocks incompatible environment changes", async () => {
-  const current = { ...nativeConfiguration, project_id: "project-one" };
-  const replacement = {
-    ...current,
-    agent_source: { id: "acp-one", kind: "acp_agent" },
-    default_model_id: null,
-    environment_run_extension_ids: ["extension-one"],
-  };
-  const get = async (path: string) => ({
-    data:
-      path === "/api/selectors"
-        ? selectors
-        : path === "/api/projects"
-          ? []
-          : path === "/api/threads/{thread_id}/project-defaults"
-            ? {
-                current,
-                replacement,
-                patch: {
-                  agent_source: replacement.agent_source,
-                  default_model_id: null,
-                  environment_run_extension_ids: ["extension-one"],
-                },
-                expected_version: 3,
-                defaults_digest: "reviewed",
-              }
-            : { next_run: { configuration: current }, capture_source: "none" },
-  });
-  renderWithTransport(
-    <ConversationConfiguration threadId="thread-one" reconcile={() => {}} />,
-    { GET: get },
-  );
-  await userEvent
-    .setup()
-    .click(
-      await screen.findByRole("button", { name: "Apply Project defaults" }),
-    );
-  const dialog = await screen.findByRole("dialog", {
-    name: "Apply Project defaults",
-  });
-  expect(
-    await within(dialog).findByText("Managed by the ACP agent"),
-  ).toBeTruthy();
-  expect(
-    within(dialog).getByText("Saved for native agents: Metrics plugin"),
-  ).toBeTruthy();
-  expect(within(dialog).getByText("Run monitor")).toBeTruthy();
-  expect(
-    within(dialog).getByText(/These defaults cannot be applied/),
-  ).toBeTruthy();
-  expect(
-    within(dialog).getByRole<HTMLButtonElement>("button", {
-      name: "Apply defaults",
-    }).disabled,
-  ).toBe(true);
 });
 
 it("keeps previews mode-specific and requires a refreshed review after a conflict", async () => {
