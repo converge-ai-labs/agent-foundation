@@ -92,6 +92,7 @@ from a13n_service.runs.definitions import Definition
 from a13n_service.runs.pricing import ModelPricingCapability
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.tool_discovery import native_discovery
+from a13n_service.settings import Worker
 from a13n_service.tenancy.authorize import ExecutionAuthority, Principal, WorkspaceScope
 
 
@@ -287,6 +288,8 @@ type ToolSources = Callable[[ResolvedAgent], Mapping[str, AbstractCapability[Age
 type ChildBindings = Callable[[ResolvedAgent, RunBindings], RunBindings]
 type Operators = Callable[[ResolvedAgent], SubagentOperator]
 
+_DEFAULT_WORKER = Worker()
+
 
 def build(
     agent: ResolvedAgent,
@@ -297,6 +300,7 @@ def build(
     operators: Operators | None = None,
     plugins: HarnessPluginFactoryCatalog,
     instrumentation: HarnessInstrumentation | None,
+    worker: Worker = _DEFAULT_WORKER,
     pricing_catalog: PricingCatalog | None = None,
     compaction: CompactionOperator | None = None,
     subagent_controls: bool = False,
@@ -317,6 +321,12 @@ def build(
         plugins,
         app_activation or AppActivation(),
         apps or AppCatalog(),
+        ModelRecoveryPolicy(
+            enabled=True,
+            max_attempts=worker.model_recovery_max_attempts,
+            backoff_initial_seconds=worker.model_recovery_backoff_initial_seconds,
+            backoff_max_seconds=worker.model_recovery_backoff_max_seconds,
+        ),
         tool_sources,
     ).compose(agent, compaction=compaction, controls=subagent_controls)
     # Each call is priced by its selected model's own pricing; inline subagents inherit the root's policy.
@@ -374,6 +384,7 @@ class _Host:
     plugins: HarnessPluginFactoryCatalog
     app_activation: AppActivation
     apps: AppCatalog
+    model_recovery: ModelRecoveryPolicy
     tool_sources: ToolSources | None = None
 
     def compose(
@@ -460,7 +471,7 @@ class _Host:
                 for selected in config.plugins
             ),
             subagents=tuple(self._subagent(name, subagent) for name, subagent in agent.subagents.items()),
-            model_recovery=ModelRecoveryPolicy(enabled=True),
+            model_recovery=self.model_recovery,
         )
 
     def _permissions(self, agent: ResolvedAgent) -> ToolPermissionsCapability:

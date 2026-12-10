@@ -5,8 +5,9 @@ from pathlib import Path
 
 import pytest
 from a13n_logging import LogFormat
-from a13n_service.settings import Server, Settings, load_settings
+from a13n_service.settings import Server, Settings, Worker, load_settings
 from jsonschema import Draft202012Validator
+from pydantic import ValidationError
 
 
 def test_environment_overrides_the_file_and_unknown_keys_fail(
@@ -27,6 +28,75 @@ def test_environment_overrides_the_file_and_unknown_keys_fail(
     monkeypatch.setenv("A13N_WORKERS__SLOTS", "6")
     with pytest.raises(ValueError, match="Unknown Service setting"):
         load_settings(config)
+
+
+def test_model_recovery_defaults_and_environment_overrides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clean_environment: None
+) -> None:
+    worker = load_settings().worker
+    assert (
+        worker.model_recovery_max_attempts,
+        worker.model_recovery_backoff_initial_seconds,
+        worker.model_recovery_backoff_max_seconds,
+    ) == (8, 2.0, 60.0)
+    config = tmp_path / "service.toml"
+    config.write_text(
+        "[worker]\nmodel_recovery_max_attempts = 10\n"
+        "model_recovery_backoff_initial_seconds = 5\nmodel_recovery_backoff_max_seconds = 30\n"
+    )
+    monkeypatch.setenv("A13N_WORKER__MODEL_RECOVERY_MAX_ATTEMPTS", "12")
+    assert load_settings(config).worker == Worker(
+        model_recovery_max_attempts=12,
+        model_recovery_backoff_initial_seconds=5,
+        model_recovery_backoff_max_seconds=30,
+    )
+    monkeypatch.setenv("A13N_WORKER__MODEL_RECOVERY_BACKOFF_INITIAL_SECONDS", "3.5")
+    monkeypatch.setenv("A13N_WORKER__MODEL_RECOVERY_BACKOFF_MAX_SECONDS", "45")
+    assert load_settings(config).worker == Worker(
+        model_recovery_max_attempts=12,
+        model_recovery_backoff_initial_seconds=3.5,
+        model_recovery_backoff_max_seconds=45,
+    )
+
+
+@pytest.mark.parametrize("attempts, initial, maximum", [(1, 0, 600), (20, 300, 0), (20, 300, 300)])
+def test_model_recovery_accepts_bounds_and_zero_delay(attempts: int, initial: float, maximum: float) -> None:
+    worker = Worker(
+        model_recovery_max_attempts=attempts,
+        model_recovery_backoff_initial_seconds=initial,
+        model_recovery_backoff_max_seconds=maximum,
+    )
+    assert (
+        worker.model_recovery_max_attempts,
+        worker.model_recovery_backoff_initial_seconds,
+        worker.model_recovery_backoff_max_seconds,
+    ) == (
+        attempts,
+        initial,
+        maximum,
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("max_attempts", 0),
+        ("max_attempts", 21),
+        ("backoff_initial_seconds", -1),
+        ("backoff_initial_seconds", 301),
+        ("backoff_max_seconds", -1),
+        ("backoff_max_seconds", 601),
+    ],
+)
+def test_model_recovery_rejects_out_of_bounds_values(field: str, value: int) -> None:
+    field = f"model_recovery_{field}"
+    with pytest.raises(ValidationError, match=field):
+        Worker.model_validate({field: value})
+
+
+def test_model_recovery_rejects_initial_delay_above_positive_cap() -> None:
+    with pytest.raises(ValidationError, match="model_recovery_backoff_initial_seconds must not exceed"):
+        Worker(model_recovery_backoff_initial_seconds=3, model_recovery_backoff_max_seconds=2)
 
 
 def test_app_bootstrap_defaults_load_from_toml_and_environment(

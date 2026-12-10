@@ -94,11 +94,26 @@ http_origins = ["http://host.docker.internal:11434"]
 
 每个 `worker` 默认最多并发执行 `worker.slots = 128` 个尝试（范围 `1`–`1024`）。在 `service.toml` 中协同调整相关预算：
 
-- **重试与租约：** `worker.max_attempts`、`lease_seconds`、`authority_seconds`。
+- **Worker 尝试次数与租约：** `worker.max_attempts`、`lease_seconds`、`authority_seconds`。
 - **子任务与收件箱：** `worker.child_depth`、`child_count`、`control.inbox_count`、`inbox_bytes`。
 - **保留工具与优雅停机：** `tool_executions.max_active`（默认 `64`）、`shutdown_grace_seconds`（`300`）与 `finalization_seconds`（`10`）。
 - **实时通话：** 在 `[worker]` 下配置独立的实时槽位和工作区接入上限（见[实时会话容量](monitoring.md#realtime-capacity-and-health)）。通过 `control.realtime_ice_servers` 为 WebRTC 客户端提供 STUN 或 TURN 服务器（默认留空；见[配置参考](configuration-reference.md#control)）。
 - **插件白名单：** 通过 `plugins.keys` 放行已安装的 Harness 插件工厂。
+
+### 模型重试
+
+遇到上游临时过载等可恢复的模型中断时，Service 会在同一次 Worker 尝试内重试。主 agent 和子 agent 使用相同的设置。默认每次连续失败最多尝试八次（首次尝试加最多七次重试）。第一次重试前等待 1–2 秒；如果用满七次重试，累计等待 91–182 秒，模型请求耗时另计。
+
+在 `service.toml` 中调整尝试次数和等待时间：
+
+```toml
+[worker]
+model_recovery_max_attempts = 8
+model_recovery_backoff_initial_seconds = 2.0
+model_recovery_backoff_max_seconds = 60.0
+```
+
+通过环境变量覆盖单个字段，例如 `A13N_WORKER__MODEL_RECOVERY_MAX_ATTEMPTS=10`。将任一等待时间设为 `0` 即可立即重试；将 `model_recovery_max_attempts` 设为 `1` 则只尝试一次。两个等待时间均为正数时，初始值须小于或等于上限。各字段的取值范围见[配置参考](configuration-reference.md#worker)。
 
 ## 日志、指标与追踪
 

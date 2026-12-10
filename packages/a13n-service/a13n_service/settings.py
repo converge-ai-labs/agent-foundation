@@ -512,6 +512,9 @@ class Worker(Section):
     realtime_ticket_limit: int = Field(default=128, ge=1)
     slots: int = Field(default=128, ge=1, le=1024)
     max_attempts: int = Field(default=3, ge=1, le=20)
+    model_recovery_max_attempts: int = Field(default=8, ge=1, le=20)
+    model_recovery_backoff_initial_seconds: float = Field(default=2.0, ge=0, le=300)
+    model_recovery_backoff_max_seconds: float = Field(default=60.0, ge=0, le=600)
     lease_seconds: int = Field(default=30, ge=3, le=300)
     scan_seconds: float = Field(default=1, gt=0, le=30)
     authority_seconds: float = Field(default=1, gt=0, le=30)
@@ -541,6 +544,17 @@ class Worker(Section):
     stream_trim_seconds: float = Field(default=10, ge=0, le=600)
     child_depth: int = Field(default=4, ge=0, le=16)
     child_count: int = Field(default=16, ge=0, le=256)
+
+    @model_validator(mode="after")
+    def model_recovery_backoff_order(self) -> "Worker":
+        initial = self.model_recovery_backoff_initial_seconds
+        maximum = self.model_recovery_backoff_max_seconds
+        if maximum > 0 and initial > maximum:
+            raise ValueError(
+                "model_recovery_backoff_initial_seconds must not exceed model_recovery_backoff_max_seconds "
+                "when both are positive"
+            )
+        return self
 
 
 # A claim outlives its call deadline by this much, so its dispatcher can still publish what it observed.

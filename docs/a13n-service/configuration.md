@@ -94,11 +94,26 @@ Set `http_proxy`, `https_proxy`, and `no_proxy` on each Service process/containe
 
 Each `worker` runs up to `worker.slots` concurrent attempts (default `128`, range `1`–`1024`). Tune related limits together in `service.toml`:
 
-- **Retries & leases:** `worker.max_attempts`, `lease_seconds`, `authority_seconds`.
+- **Worker attempts & leases:** `worker.max_attempts`, `lease_seconds`, `authority_seconds`.
 - **Delegation & inbox:** `worker.child_depth`, `child_count`, `control.inbox_count`, `inbox_bytes`.
 - **Retained tools & graceful drain:** `tool_executions.max_active` (default `64`), `shutdown_grace_seconds` (`300`), and `finalization_seconds` (`10`).
 - **Realtime calls:** Configure dedicated worker slots and workspace admission limits under `[worker]` (see [Realtime capacity](monitoring.md#realtime-capacity-and-health)). Set `control.realtime_ice_servers` to supply WebRTC clients with STUN or TURN servers (default: empty; see the [configuration reference](configuration-reference.md#control)).
 - **Plugins:** Allowlist installed Harness plugin factories via `plugins.keys`.
+
+### Model retries
+
+Service retries eligible model interruptions, such as temporary upstream overload, within the current worker attempt. The worker uses the same settings for primary agents and subagents. By default it allows eight consecutive attempts (the initial attempt plus up to seven retries), with a first retry delay of 1–2 seconds and 91–182 seconds of total backoff if all seven retries are needed. Time spent in model requests is additional.
+
+Tune the retry budget and delay in `service.toml`:
+
+```toml
+[worker]
+model_recovery_max_attempts = 8
+model_recovery_backoff_initial_seconds = 2.0
+model_recovery_backoff_max_seconds = 60.0
+```
+
+To override one field, set its environment variable, for example `A13N_WORKER__MODEL_RECOVERY_MAX_ATTEMPTS=10`. Set either delay to `0` for retries without a wait, or set `model_recovery_max_attempts` to `1` for a single attempt. When both delays are positive, the initial delay must be at most the maximum. See the [settings reference](configuration-reference.md#worker) for allowed ranges.
 
 ## Logs, metrics and traces
 

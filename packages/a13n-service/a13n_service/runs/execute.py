@@ -937,6 +937,7 @@ class _Attempt:
                 app_activation=self.plan.app_activation,
                 apps=runtime.apps,
                 instrumentation=runtime.instrumentation,
+                worker=runtime.settings.worker,
                 compaction=self.compaction,
                 subagent_controls=self.plan.subagent_controls,
             )
