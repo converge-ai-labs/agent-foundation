@@ -219,9 +219,7 @@ async def test_probe_classifies_and_sanitizes_errors(
 
 
 @pytest.mark.anyio
-async def test_probe_handles_missing_invalid_oversized_and_timeout(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_probe_handles_missing_invalid_and_oversized_output(tmp_path: Path) -> None:
     missing = await probe_acp_usage(_agy_resource(str(tmp_path / "does-not-exist")), str(tmp_path))
     assert missing.status == "executable_missing"
 
@@ -234,11 +232,45 @@ async def test_probe_handles_missing_invalid_oversized_and_timeout(
     assert oversized.status == "unavailable"
     assert oversized.error == "Antigravity quota response was too large."
 
-    monkeypatch.setattr("a13n_harness_ui.acp_usage.ACP_USAGE_TIMEOUT_SECONDS", 0.2)
-    slow = _write_fake_agy(tmp_path, "import time\ntime.sleep(5)\n")
-    timed_out = await probe_acp_usage(_agy_resource(str(slow)), str(tmp_path))
+
+@pytest.mark.anyio
+async def test_probe_timeout_closes_output_pipes_and_reaps_launcher(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loop = asyncio.get_running_loop()
+    subprocess_exec = loop.subprocess_exec
+    opened: list[asyncio.SubprocessTransport] = []
+
+    async def track_transport(*args, **kwargs):
+        transport, protocol = await subprocess_exec(*args, **kwargs)
+        opened.append(transport)
+        return transport, protocol
+
+    monkeypatch.setattr(loop, "subprocess_exec", track_transport)
+    monkeypatch.setattr("a13n_harness_ui.acp_usage.ACP_USAGE_TIMEOUT_SECONDS", 1)
+    # The launcher exits, but its child keeps both output handles open.
+    release = tmp_path / "release-child"
+    child = (
+        "from pathlib import Path; import time\n"
+        f"release = Path({str(release)!r})\n"
+        "deadline = time.monotonic() + 5\n"
+        "while not release.exists() and time.monotonic() < deadline:\n"
+        "    time.sleep(0.01)\n"
+    )
+    launcher = _write_fake_agy(
+        tmp_path, f"import subprocess, sys\nsubprocess.Popen([sys.executable, '-c', {child!r}])\n"
+    )
+    try:
+        timed_out = await probe_acp_usage(_agy_resource(str(launcher)), str(tmp_path))
+    finally:
+        release.touch()
     assert timed_out.status == "unavailable"
     assert timed_out.error == "Antigravity quota check timed out."
+    (transport,) = opened
+    assert transport.get_returncode() is not None
+    for fd in (1, 2):
+        pipe = transport.get_pipe_transport(fd)
+        assert pipe is not None and pipe.is_closing()
 
 
 @pytest.mark.anyio

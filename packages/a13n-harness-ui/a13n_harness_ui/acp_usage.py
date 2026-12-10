@@ -368,17 +368,25 @@ def _classify_usage_error(diagnostic: str, returncode: int | None) -> tuple[AcpU
     return "unavailable", "Antigravity quota is temporarily unavailable."
 
 
-async def _terminate_process(process: asyncio.subprocess.Process) -> None:
-    if process.returncode is None:
-        if os.name == "posix":
-            with suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
-        else:
-            with suppress(ProcessLookupError):
-                process.kill()
-    with CancelScope(shield=True), suppress(TimeoutError, OSError):
+class _QuotaProbeProtocol(asyncio.subprocess.SubprocessStreamProtocol):
+    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+        super().__init__(limit=65536, loop=loop)
+        self.closed = asyncio.Event()
+
+    def connection_lost(self, exc: Exception | None) -> None:
+        super().connection_lost(exc)
+        self.closed.set()
+
+
+async def _terminate_process(transport: asyncio.SubprocessTransport, protocol: _QuotaProbeProtocol) -> None:
+    if os.name == "posix" and transport.get_returncode() is None:
+        with suppress(ProcessLookupError):
+            os.killpg(transport.get_pid(), signal.SIGKILL)
+    # Waiting for the launcher to exit does not close pipes inherited by a child.
+    transport.close()
+    with CancelScope(shield=True), suppress(TimeoutError):
         async with asyncio.timeout(ACP_CLOSE_SECONDS):
-            await process.wait()
+            await protocol.closed.wait()
 
 
 async def _read_bounded(stream: asyncio.StreamReader, limit: int) -> bytes:
@@ -405,10 +413,13 @@ async def probe_acp_usage(resource: AcpAgentResource, cwd: str) -> AcpAgentUsage
             error="Install the Antigravity CLI on this Host to view quota.",
         )
     command = [transport.executable, "--log-file", os.devnull, "usage", "--json"]
-    process: asyncio.subprocess.Process | None = None
+    subprocess_transport: asyncio.SubprocessTransport | None = None
+    loop = asyncio.get_running_loop()
+    protocol = _QuotaProbeProtocol(loop)
     try:
         async with asyncio.timeout(ACP_USAGE_TIMEOUT_SECONDS):
-            process = await asyncio.create_subprocess_exec(
+            subprocess_transport, _ = await loop.subprocess_exec(
+                lambda: protocol,
                 *command,
                 cwd=transport.cwd,
                 env=transport.environment,
@@ -417,19 +428,20 @@ async def probe_acp_usage(resource: AcpAgentResource, cwd: str) -> AcpAgentUsage
                 stderr=asyncio.subprocess.PIPE,
                 start_new_session=(os.name == "posix"),
             )
-            assert process.stdout is not None and process.stderr is not None
+            assert protocol.stdout is not None and protocol.stderr is not None
             stdout, stderr = await asyncio.gather(
-                _read_bounded(process.stdout, ACP_USAGE_MAX_OUTPUT_BYTES),
-                _read_bounded(process.stderr, ACP_USAGE_MAX_OUTPUT_BYTES),
+                _read_bounded(protocol.stdout, ACP_USAGE_MAX_OUTPUT_BYTES),
+                _read_bounded(protocol.stderr, ACP_USAGE_MAX_OUTPUT_BYTES),
             )
             if len(stdout) > ACP_USAGE_MAX_OUTPUT_BYTES or len(stderr) > ACP_USAGE_MAX_OUTPUT_BYTES:
-                await _terminate_process(process)
+                await _terminate_process(subprocess_transport, protocol)
                 return AcpAgentUsage(
                     status="unavailable",
                     checked_at=checked,
                     error="Antigravity quota response was too large.",
                 )
-            returncode = await process.wait()
+            await protocol.closed.wait()
+            returncode = subprocess_transport.get_returncode()
         if returncode != 0:
             diagnostic = stderr.decode("utf-8", "replace") + "\n" + stdout.decode("utf-8", "replace")
             status, message = _classify_usage_error(diagnostic, returncode)
@@ -449,20 +461,20 @@ async def probe_acp_usage(resource: AcpAgentResource, cwd: str) -> AcpAgentUsage
             error="Install the Antigravity CLI on this Host to view quota.",
         )
     except TimeoutError:
-        if process is not None:
-            await _terminate_process(process)
+        if subprocess_transport is not None:
+            await _terminate_process(subprocess_transport, protocol)
         return AcpAgentUsage(
             status="unavailable",
             checked_at=checked,
             error="Antigravity quota check timed out.",
         )
     except asyncio.CancelledError:
-        if process is not None:
-            await _terminate_process(process)
+        if subprocess_transport is not None:
+            await _terminate_process(subprocess_transport, protocol)
         raise
     except OSError:
-        if process is not None:
-            await _terminate_process(process)
+        if subprocess_transport is not None:
+            await _terminate_process(subprocess_transport, protocol)
         return AcpAgentUsage(
             status="unavailable",
             checked_at=checked,
