@@ -3,7 +3,7 @@ import { useThreadLinks } from "../native/thread-links";
 
 import { useConnectorOffers } from "../connectors/offers";
 import { MessageBranchProvider } from "./message-branch";
-import { ReaderFades } from "./reader-fades";
+import { useReaderScrollbar } from "./reader-fades";
 import { configurationErrorKind } from "./configuration-conflict";
 import { useTranslation } from "../i18n";
 import {
@@ -1204,6 +1204,7 @@ function ConversationContent({
     detail.isError &&
     (isUnavailableChat(detail.error) ||
       (!detail.data && !draft.localInputs.length && !showLive));
+  useReaderScrollbar(reader, !unavailable && !thread?.parent_thread_id);
   const pageError = [
     detail.error,
     !history.isFetchNextPageError ? history.error : null,
@@ -1519,7 +1520,6 @@ function ConversationContent({
           </div>
         )}
         <div className={styles.readerFrame}>
-          <ReaderFades reader={reader} />
           {!publication && (
             <InputNavigation
               threadId={threadId}

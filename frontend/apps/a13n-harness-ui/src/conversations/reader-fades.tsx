@@ -1,46 +1,35 @@
-import { useEffect, useState, type CSSProperties, type RefObject } from "react";
-import styles from "./conversation.module.css";
+import { useEffect, type RefObject } from "react";
 
 /**
- * Optical fades over a reader's top and bottom edges. Given the reader, the
- * fades expose its scrollbar width so narrow layouts can cover the whole
- * text column while keeping a classic scrollbar clear; overlay scrollbars
- * measure zero.
+ * Exposes a scrollable reader's classic scrollbar width as `--reader-scrollbar`
+ * so edge masks can fade the full text column while keeping a classic scrollbar
+ * crisp; overlay scrollbars measure zero.
  */
-export function ReaderFades({
-  reader,
-}: {
-  reader?: RefObject<HTMLElement | null>;
-}) {
-  const [scrollbar, setScrollbar] = useState<number>();
+export function useReaderScrollbar(
+  reader: RefObject<HTMLElement | null>,
+  enabled = true,
+) {
   useEffect(() => {
-    const element = reader?.current;
-    if (!element || typeof ResizeObserver === "undefined") return;
+    const element = reader.current;
+    if (!enabled || !element) return;
+    const sync = () => {
+      element.style.setProperty(
+        "--reader-scrollbar",
+        `${Math.max(0, element.offsetWidth - element.clientWidth)}px`,
+      );
+    };
+    sync();
+    if (typeof ResizeObserver === "undefined") {
+      return () => {
+        element.style.removeProperty("--reader-scrollbar");
+      };
+    }
     // A classic scrollbar appearing or leaving resizes the content box.
-    const observer = new ResizeObserver(() =>
-      setScrollbar(element.offsetWidth - element.clientWidth),
-    );
+    const observer = new ResizeObserver(sync);
     observer.observe(element);
-    return () => observer.disconnect();
-  }, [reader]);
-  const style =
-    scrollbar === undefined
-      ? undefined
-      : ({ "--reader-scrollbar": `${scrollbar}px` } as CSSProperties);
-  return (
-    <>
-      <div
-        className={styles.readerFade}
-        data-edge="top"
-        aria-hidden="true"
-        style={style}
-      />
-      <div
-        className={styles.readerFade}
-        data-edge="bottom"
-        aria-hidden="true"
-        style={style}
-      />
-    </>
-  );
+    return () => {
+      observer.disconnect();
+      element.style.removeProperty("--reader-scrollbar");
+    };
+  }, [reader, enabled]);
 }

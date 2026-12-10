@@ -2192,6 +2192,7 @@ dl.detailGrid > .detailLongRow dd {
 
 .readerFrame {
   --reader-fade-top: 20px;
+  --reader-fade-bottom: 80px;
   position: relative;
   isolation: isolate;
   display: flex;
@@ -2200,6 +2201,13 @@ dl.detailGrid > .detailLongRow dd {
   container-type: inline-size;
   container-name: conversation-reader;
 }
+.readerFrame:has(> .reading:focus-visible) {
+  outline: 2px solid var(--a13n-focus);
+  outline-offset: -2px;
+}
+.readerFrame > .reading:focus-visible {
+  outline: none;
+}
 .readerFrame .reading {
   /* The transcript reserves rail space using the same width as the composer. */
   padding-inline: 0;
@@ -2207,82 +2215,101 @@ dl.detailGrid > .detailLongRow dd {
   /* Match the fade depth so the first message stays fully legible
      at scroll origin, then dissolves as it approaches the titlebar. */
   padding-top: var(--reader-fade-top);
-}
-/* One masked surface keeps diffusion and tint on the same continuous curve.
-   Stacking backdrop filters leaves dark halos around partially faded text. */
-.readerFade,
-.innerReader[data-overflow-y-start]::before,
-.innerReader[data-overflow-y-end]::after {
-  position: absolute;
-  /* Keep the scrollbar outside the optical treatment. */
-  inset-inline: var(--reader-fade-inset, 12px);
-  height: var(--reader-fade-top, 48px);
-  z-index: 1;
-  pointer-events: none;
-  --fade-direction: to top;
-  background: linear-gradient(
-    var(--fade-direction),
-    color-mix(
-      in srgb,
-      var(--reader-surface, var(--a13n-canvas)) 92%,
-      transparent
+  /* Fade content with an alpha mask so custom theme backgrounds (solid,
+     gradient, or image) show through untouched while keeping the scrollbar crisp. */
+  --reader-scrollbar-guard: max(var(--reader-scrollbar, 0px), 12px);
+  mask-image:
+    linear-gradient(
+      to bottom,
+      transparent 0,
+      rgb(0 0 0 / 8%) calc(var(--reader-fade-top) * 0.2),
+      rgb(0 0 0 / 32%) calc(var(--reader-fade-top) * 0.4),
+      rgb(0 0 0 / 68%) calc(var(--reader-fade-top) * 0.65),
+      rgb(0 0 0 / 92%) calc(var(--reader-fade-top) * 0.85),
+      #000 var(--reader-fade-top)
     ),
-    var(--reader-surface, var(--a13n-canvas)) 75%
-  );
-  backdrop-filter: blur(2px);
-  mask-image: linear-gradient(
-    var(--fade-direction),
-    transparent 0%,
-    rgb(0 0 0 / 8%) 15%,
-    rgb(0 0 0 / 32%) 35%,
-    rgb(0 0 0 / 68%) 60%,
-    rgb(0 0 0 / 92%) 80%,
-    #000 100%
-  );
+    linear-gradient(#000, #000);
+  mask-size:
+    100% 100%,
+    var(--reader-scrollbar-guard) 100%;
+  mask-position:
+    0 0,
+    100% 0;
+  mask-repeat: no-repeat;
+  mask-composite: add;
+}
+:global([dir="rtl"]) .readerFrame .reading {
+  mask-position:
+    0 0,
+    0 0;
 }
 .innerReader {
   --reader-fade-top: 14px;
-  --reader-fade-inset: 0;
+  --reader-fade-bottom: 14px;
+  transition: box-shadow var(--default-transition-duration)
+    var(--default-transition-timing-function);
 }
-.innerReader[data-overflow-y-start]::before,
-.innerReader[data-overflow-y-end]::after {
-  content: "";
-  inset-inline-end: 10px;
+/* Keep the ScrollArea focus ring out of the viewport's content mask. */
+.innerReader:has(> [data-slot="scroll-area-viewport"]:focus-visible) {
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ring) 80%, transparent);
 }
-.innerReader::before {
-  top: 0;
+.innerReader > [data-slot="scroll-area-viewport"]:focus-visible {
+  box-shadow: none;
+  outline: none;
 }
-.innerReader[data-overflow-y-end]::after {
-  bottom: 0;
-  --fade-direction: to bottom;
+@media (forced-colors: active) {
+  .innerReader:has(> [data-slot="scroll-area-viewport"]:focus-visible) {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
 }
-.readerFade[data-edge="top"] {
-  top: 0;
-}
-.readerFade[data-edge="bottom"] {
-  bottom: 0;
-  height: var(--reader-fade-bottom, 80px);
-  --fade-direction: to bottom;
-  /* Finish the fade before the activity row; its backdrop stays clean. */
+.innerReader[data-overflow-y-start] > [data-slot="scroll-area-viewport"] {
+  --inner-fade-top: min(
+    var(--reader-fade-top),
+    var(--scroll-area-overflow-y-start, var(--reader-fade-top))
+  );
   mask-image: linear-gradient(
     to bottom,
-    transparent,
-    rgb(0 0 0 / 16%) 12%,
-    rgb(0 0 0 / 50%) 30%,
-    rgb(0 0 0 / 84%) 48%,
-    #000 60%
+    transparent 0,
+    rgb(0 0 0 / 8%) calc(var(--inner-fade-top) * 0.2),
+    rgb(0 0 0 / 32%) calc(var(--inner-fade-top) * 0.4),
+    rgb(0 0 0 / 68%) calc(var(--inner-fade-top) * 0.65),
+    rgb(0 0 0 / 92%) calc(var(--inner-fade-top) * 0.85),
+    #000 var(--inner-fade-top)
   );
-  background: linear-gradient(
+}
+.innerReader[data-overflow-y-end] > [data-slot="scroll-area-viewport"] {
+  --inner-fade-bottom: min(
+    var(--reader-fade-bottom),
+    var(--scroll-area-overflow-y-end, var(--reader-fade-bottom))
+  );
+  mask-image: linear-gradient(
+    to top,
+    transparent 0,
+    rgb(0 0 0 / 8%) calc(var(--inner-fade-bottom) * 0.2),
+    rgb(0 0 0 / 32%) calc(var(--inner-fade-bottom) * 0.4),
+    rgb(0 0 0 / 68%) calc(var(--inner-fade-bottom) * 0.65),
+    rgb(0 0 0 / 92%) calc(var(--inner-fade-bottom) * 0.85),
+    #000 var(--inner-fade-bottom)
+  );
+}
+.innerReader[data-overflow-y-start][data-overflow-y-end]
+  > [data-slot="scroll-area-viewport"] {
+  mask-image: linear-gradient(
     to bottom,
-    color-mix(in srgb, var(--a13n-canvas) 92%, transparent),
-    var(--a13n-canvas) 60%
+    transparent 0,
+    rgb(0 0 0 / 8%) calc(var(--inner-fade-top) * 0.2),
+    rgb(0 0 0 / 32%) calc(var(--inner-fade-top) * 0.4),
+    rgb(0 0 0 / 68%) calc(var(--inner-fade-top) * 0.65),
+    rgb(0 0 0 / 92%) calc(var(--inner-fade-top) * 0.85),
+    #000 var(--inner-fade-top),
+    #000 calc(100% - var(--inner-fade-bottom)),
+    rgb(0 0 0 / 92%) calc(100% - var(--inner-fade-bottom) * 0.85),
+    rgb(0 0 0 / 68%) calc(100% - var(--inner-fade-bottom) * 0.65),
+    rgb(0 0 0 / 32%) calc(100% - var(--inner-fade-bottom) * 0.4),
+    rgb(0 0 0 / 8%) calc(100% - var(--inner-fade-bottom) * 0.2),
+    transparent 100%
   );
-}
-.readerFrame > .readerFade[data-edge="bottom"] {
-  display: none;
-}
-.readerFrame:has(~ .composer) > .readerFade[data-edge="bottom"] {
-  display: block;
 }
 .readerFrame:has(~ .composer) {
   /* Let the transcript continue behind the activity controls, right up to
@@ -2291,6 +2318,24 @@ dl.detailGrid > .detailLongRow dd {
 }
 .readerFrame:has(~ .composer) .reading {
   padding-bottom: 96px;
+  /* Finish the fade before the activity row; its backdrop stays clean. */
+  mask-image:
+    linear-gradient(
+      to bottom,
+      transparent 0,
+      rgb(0 0 0 / 8%) calc(var(--reader-fade-top) * 0.2),
+      rgb(0 0 0 / 32%) calc(var(--reader-fade-top) * 0.4),
+      rgb(0 0 0 / 68%) calc(var(--reader-fade-top) * 0.65),
+      rgb(0 0 0 / 92%) calc(var(--reader-fade-top) * 0.85),
+      #000 var(--reader-fade-top),
+      #000 calc(100% - var(--reader-fade-bottom)),
+      rgb(0 0 0 / 84%) calc(100% - var(--reader-fade-bottom) * 0.88),
+      rgb(0 0 0 / 50%) calc(100% - var(--reader-fade-bottom) * 0.7),
+      rgb(0 0 0 / 16%) calc(100% - var(--reader-fade-bottom) * 0.52),
+      transparent calc(100% - var(--reader-fade-bottom) * 0.4),
+      transparent 100%
+    ),
+    linear-gradient(#000, #000);
 }
 .turn {
   margin-bottom: 32px;
@@ -2489,11 +2534,9 @@ div:has(+ .execution) > .assistantMessage {
   .readerFrame .reading {
     scrollbar-gutter: auto;
     padding-block-start: 36px;
-  }
-  /* Text here runs from the start edge to the scrollbar, so the fades cover
-     the same span; fixed insets would leave unfaded text at either edge. */
-  .readerFrame > .readerFade {
-    inset-inline: 0 var(--reader-scrollbar, 0px);
+    /* Text here runs from the start edge to the scrollbar, so only keep a
+       classic scrollbar unmasked; overlay scrollbars measure zero. */
+    --reader-scrollbar-guard: var(--reader-scrollbar, 0px);
   }
 }
 

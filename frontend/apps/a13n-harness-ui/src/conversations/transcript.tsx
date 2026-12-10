@@ -37,6 +37,7 @@ import {
   restoreReadingAnchor,
   type ReadingAnchor,
 } from "./reading-anchor";
+import { useReaderScrollbar } from "./reader-fades";
 import {
   ArrowClockwise,
   CaretRight,
@@ -2379,6 +2380,7 @@ function ExecutionReader({
   const anchor = useRef<ReadingAnchor | undefined>(undefined);
   const start = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLDivElement>(null);
+  useReaderScrollbar(reader, open);
   useEffect(() => {
     const root = reader.current;
     if (
