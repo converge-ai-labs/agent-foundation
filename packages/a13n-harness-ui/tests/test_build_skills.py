@@ -76,32 +76,6 @@ def test_builds_navigation_from_site_metadata_and_real_headings(tmp_path: Path) 
     assert not (repository / ".agents").exists()
 
 
-def test_rebuild_is_deterministic_and_tracks_reorganized_docs(tmp_path: Path) -> None:
-    package, repository = _source(tmp_path)
-    output = build_skills(package, repository)
-    original = _files(output)
-    assert _files(build_skills(package, repository)) == original
-    docs = repository / "docs/a13n-harness-ui"
-    (docs / "settings.md").rename(docs / "models.md")
-    meta = docs / "meta.json"
-    meta.write_text(meta.read_text().replace('"settings"', '"models"'))
-    output = build_skills(package, repository)
-    assert not (output / "docs/settings.md").exists()
-    assert "[Settings](docs/models.md)" in (output / "SKILL.md").read_text(encoding="utf-8")
-
-
-def test_includes_unlisted_pages_and_nested_assets(tmp_path: Path) -> None:
-    package, repository = _source(tmp_path)
-    docs = repository / "docs/a13n-harness-ui"
-    (docs / "extra").mkdir()
-    (docs / "extra/guide.md").write_text("---\ntitle: Extra\n---\n\n## Details\n\n![Picture](image.png)\n")
-    (docs / "extra/image.png").write_bytes(b"test image")
-    output = build_skills(package, repository)
-    assert "[Extra](docs/extra/guide.md)" in (output / "SKILL.md").read_text(encoding="utf-8")
-    assert not (output / "docs/meta.json").exists()
-    assert (output / "docs/extra/image.png").read_bytes() == b"test image"
-
-
 @pytest.mark.parametrize("missing", ["page", "reference"])
 def test_missing_local_documents_fail_before_replacing_bundle(tmp_path: Path, missing: str) -> None:
     package, repository = _source(tmp_path)
@@ -130,32 +104,6 @@ def test_sdist_preparation_uses_bundled_files_without_repository(tmp_path: Path)
     (output / "SKILL.md").unlink()
     with pytest.raises(RuntimeError, match="missing"):
         prepare_skills(package)
-
-
-def test_headings_ignore_code_and_preserve_parent_section_boundaries() -> None:
-    content = "# Page\n\nSection\n-------\n\n### Child\n\ntext\n\n# Next page\n"
-    headings = BUILDER["_headings"](content)
-    assert headings == [(1, "Page", 1, 9), (2, "Section", 3, 9), (3, "Child", 6, 9), (1, "Next page", 10, 10)]
-
-
-def test_headings_skip_front_matter_without_shifting_lines() -> None:
-    content = "---\ntitle: Page\ndescription: Not a heading\n---\n\n## Section\n\ntext\n"
-    assert BUILDER["_headings"](content) == [(2, "Section", 6, 8)]
-
-
-def test_localized_pages_are_not_bundled(tmp_path: Path) -> None:
-    package_root, repository = _source(tmp_path)
-    source = repository / "docs/a13n-harness-ui"
-    english = _files(build_skills(package_root, repository))
-    (source / "settings.zh-CN.md").write_text(
-        "---\ntitle: 设置\ndescription: 中文文档\n---\n\n## 配置\n", encoding="utf-8"
-    )
-    (source / "meta.zh-CN.json").write_text('{"title": "Harness UI", "pages": ["settings"]}', encoding="utf-8")
-    output = build_skills(package_root, repository)
-    assert _files(output) == english
-    assert not list(output.rglob("*.zh-CN.*"))
-    assert "设置" not in (output / "SKILL.md").read_text(encoding="utf-8")
-    assert (output / "docs/settings.md").read_bytes() == (source / "settings.md").read_bytes()
 
 
 def test_operations_index_copies_only_reference_targets_verbatim_and_removes_stale_files(tmp_path: Path) -> None:

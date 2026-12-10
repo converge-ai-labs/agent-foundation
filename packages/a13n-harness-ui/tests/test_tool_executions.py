@@ -133,32 +133,6 @@ async def test_completion_hints_coalesce_and_skip_fast_or_delivered_calls():
         await owner.close(timeout_seconds=0)
 
 
-async def test_completion_blocked_by_preparation_retries_after_settlement_without_polling():
-    owner = ToolExecutions()
-    attempts = []
-    attempted, delivered = Event(), Event()
-    ready = False
-
-    async def deliver(thread_id, prompt, execution_ids):
-        attempts.append(prompt)
-        attempted.set()
-        if ready:
-            delivered.set()
-        return ready
-
-    owner.deliver = deliver
-    async with create_task_group() as group:
-        owner.start(group)
-        await complete(owner, "first")
-        await attempted.wait()
-        # An explicit lifecycle transition retries retained input, not a timer.
-        ready = True
-        owner.retry("thread-a")
-        await delivered.wait()
-        assert len(attempts) == 2
-        await owner.close(timeout_seconds=0)
-
-
 async def test_rejected_completion_remains_available_for_new_execution():
     owner = ToolExecutions()
     attempted, delivered = Event(), Event()

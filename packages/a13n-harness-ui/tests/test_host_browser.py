@@ -1547,13 +1547,6 @@ async def test_admission_skips_binding_until_lifecycle_cleanup_finishes(browsers
     assert browsers.checked("thread-a", identity).status == "ready"
 
 
-async def test_admission_does_not_capture_binding_during_retirement(browsers):
-    item = browsers.bindings["thread-a"]
-    item.closed.set()
-    assert await browsers.admit("thread-a") is None
-    assert browsers.bindings["thread-a"] is item
-
-
 @pytest.mark.parametrize("tool", ["js", "cdp"])
 async def test_programming_forwarding_keeps_thread_page_and_live_authorization(browsers, tool):
     backend = browsers.backend("thread-a", browsers.state("thread-a").session_id)

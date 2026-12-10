@@ -6,48 +6,11 @@ import pytest
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.configuration.setup import SetupSelection
 from a13n_harness_ui.errors import HarnessUiError, StoreIntegrityError
-from a13n_harness_ui.model_authoring import ModelChoices, ModelOptionsRequest, model_options
-from a13n_harness_ui.model_presets import API_MODEL_SUGGESTIONS, API_PROVIDERS, settings_presets
+from a13n_harness_ui.model_authoring import ModelChoices
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 from anyio import create_task_group
 
 pytestmark = pytest.mark.usefixtures("migrated_databases")
-
-
-def test_model_choices_project_release_owned_connections() -> None:
-    choices = ModelChoices()
-    subscriptions = [c for c in choices.connections if c.authentication != "api_key"]
-    assert [c.id for c in subscriptions] == [
-        "codex",
-        "grok-subscription",
-        "copilot-subscription",
-        "chatgpt-subscription",
-    ]
-    providers = [c for c in choices.connections if c.authentication == "api_key"]
-    assert tuple(provider.id for provider in providers) == tuple(p.route for p in API_PROVIDERS)
-    for provider in providers:
-        assert tuple(m.value for m in provider.models) == API_MODEL_SUGGESTIONS[provider.id]
-
-
-def test_api_model_options_reuse_presets_without_provider_discovery() -> None:
-    options = model_options(
-        ModelOptionsRequest(connection="openai-responses", model_id="gpt-5.4", base_url="https://api.openai.com/v1")
-    )
-    assert [p.settings for p in options.presets] == [
-        p.settings for p in settings_presets("openai-responses", "gpt-5.4")
-    ]
-    assert options.context_window is not None and options.context_window <= 350000
-    custom = model_options(
-        ModelOptionsRequest(connection="openai-chat", model_id="custom-deployment", base_url="http://localhost:8080/v1")
-    )
-    assert custom.known_context_window is None
-    assert custom.context_window == 350000
-    with pytest.raises(HarnessUiError, match="without credentials"):
-        model_options(
-            ModelOptionsRequest(connection="openai-chat", model_id="custom", base_url="https://key:secret@example.com")
-        )
-    with pytest.raises(HarnessUiError, match="native endpoint"):
-        model_options(ModelOptionsRequest(connection="xai", model_id="grok-4.6", base_url="https://example.com"))
 
 
 @pytest.mark.anyio

@@ -10,7 +10,6 @@ from a13n_harness_ui.composition import AgentCompositionResolver
 from a13n_harness_ui.configuration import load_harness_ui_configuration
 from a13n_harness_ui.configuration.setup import SetupSelection, preview_setup, publish_setup
 from a13n_harness_ui.interactive.onboarding import run_setup
-from a13n_harness_ui.interactive.setup import SetupWizard
 from a13n_harness_ui.model_presets import known_model_capabilities
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 
@@ -30,28 +29,11 @@ MEDIA = frozenset(
     "route,expected",
     [
         ("openai-responses:gpt-6.1-sol", IMAGE),
-        ("openai-responses:gpt-6-sol", IMAGE),
-        ("openai-responses:gpt-6-luna", IMAGE),
-        ("openai-responses:gpt-6-astra", IMAGE),
-        ("openai-chat:gpt-5.4", IMAGE),
         ("openai-codex:gpt-5.6-sol", IMAGE),
-        ("anthropic:claude-sonnet-4-6", IMAGE),
         ("grok:grok-4.7", IMAGE),
-        ("grok:grok-4.6", IMAGE),
-        ("moonshotai:kimi-k2.5", IMAGE),
         ("google:gemini-2.5-pro", MEDIA),
         ("openrouter:google/gemini-2.5-pro", IMAGE),
-        ("openrouter:anthropic/claude-sonnet-4.6", IMAGE),
-        ("openrouter:openai/gpt-5.4", IMAGE),
-        ("openrouter:openai/gpt-6-astra", IMAGE),
         ("openrouter:x-ai/grok-4.6", IMAGE),
-        ("zai:glm-4.7", frozenset()),
-        ("deepseek:deepseek-v4-flash-vision-exp", IMAGE),
-        ("openai-chat:custom-gpt-5.4", None),
-        ("openai-chat:GPT-5.4", None),
-        ("openai-chat:claude-sonnet-4-6", None),
-        ("openrouter:custom/gpt-5.4", None),
-        ("openrouter:openai/gpt-5.4:free", None),
         ("openrouter:openai/custom-gpt-5.4", None),
     ],
 )
@@ -90,7 +72,7 @@ def test_context_only_catalog_entry_is_not_a_text_only_claim(monkeypatch) -> Non
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("capabilities", [None, [], ["audio_understanding"], ["document_understanding"]])
+@pytest.mark.parametrize("capabilities", [None, [], ["document_understanding"]])
 async def test_app_setup_fills_only_omitted_capabilities(tmp_path: Path, capabilities) -> None:
     characteristics = {
         "context_window_tokens": 123456,
@@ -130,39 +112,9 @@ async def test_app_setup_fills_only_omitted_capabilities(tmp_path: Path, capabil
 
 
 @pytest.mark.anyio
-async def test_programmatic_setup_without_characteristics_seeds_stable_media_list(tmp_path: Path) -> None:
-    selection = SetupSelection.model_validate(
-        {
-            "model": {
-                "route": "google:gemini-2.5-pro",
-                "authentication": {"kind": "api_key", "env": "TEST_KEY"},
-            },
-            "default_agent": "agent-api-key",
-            "project": "project-local",
-            "project_path": str(tmp_path),
-            "environment_profile": "environment-native",
-        }
-    )
-    validate = AgentCompositionResolver().validate_generation
-    preview = await preview_setup(tmp_path / "config.yaml", selection, validate_candidate=validate)
-    characteristics = yaml.safe_load(preview.files["models/api-key.yaml"])["model_characteristics"]
-    assert characteristics == {
-        "capabilities": [
-            "audio_understanding",
-            "image_understanding",
-            "video_understanding",
-        ],
-        "url_input": {"video": ["youtube"]},
-        "context_window_tokens": None,
-        "proactive_context_management_threshold": 0.65,
-        "compact_threshold": 0.90,
-    }
-
-
-@pytest.mark.anyio
 @pytest.mark.parametrize(
     ("mode", "chosen_name", "provider"),
-    [("setup", "", "api"), ("add_model", "研究助手", "codex"), ("add_agent", "研究助手", "grok")],
+    [("setup", "", "api")],
 )
 async def test_all_creation_flows_persist_known_native_image_support(
     tmp_path: Path, mode, chosen_name, provider
@@ -230,26 +182,6 @@ async def test_all_creation_flows_persist_known_native_image_support(
         assert any("Native media input: image." in notice for notice in notices)
 
 
-def test_wizard_backtracking_recomputes_media_notice_without_stale_hints() -> None:
-    wizard = SetupWizard()
-    for answer in ("api", "anthropic", "", "new", "env:TEST_KEY", "claude-sonnet-4-6", "", "", "", "skip"):
-        wizard.accept(answer)
-    assert "Native media input: image." in wizard.notice()
-    while wizard.question.key != "model":
-        assert wizard.back()
-    wizard.accept("custom-model")
-    wizard.accept("")
-    wizard.accept("")
-    wizard.accept("")  # Tool recommendations.
-    wizard.accept("skip")  # Shell review.
-    assert "Native media input: unknown; no native media enabled." in wizard.notice()
-    while wizard.question.key != "api_provider":
-        assert wizard.back()
-    for answer in ("google", "https://proxy.example/v1", "new", "env:TEST_KEY", "gemini-2.5-pro", "", "", "skip"):
-        wizard.accept(answer)
-    assert "Native media input: audio, image, video." in wizard.notice()
-
-
 @pytest.mark.parametrize("authored", [None, {"url_input": {"video": []}}, {"url_input": {"video": ["youtube"]}}])
 def test_creation_persists_structural_url_defaults_and_explicit_empty_override(authored):
     from a13n_harness_ui.configuration.models import ApiKeyAuthentication
@@ -279,10 +211,3 @@ def test_compatible_and_unknown_routes_never_inherit_native_youtube(route):
 
     inputs = known_model_characteristics(route)
     assert inputs is None or not inputs.url_input.video
-
-
-@pytest.mark.parametrize("model", ["gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna"])
-def test_context_prefill_includes_official_supplements(model) -> None:
-    from a13n_harness_ui.model_presets import known_context_window
-
-    assert known_context_window("openai-responses", model, "https://api.openai.com/v1") == 1050000

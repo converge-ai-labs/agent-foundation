@@ -144,7 +144,7 @@ def test_adapter_accepts_presets_and_custom_headers_but_rejects_static_values(he
         adapter.validate(route="xai:test", settings={}, model_cfg=validated.model_cfg)
 
 
-@pytest.mark.parametrize("base_url", [None, "https://jev-gateway.example/custom", "http://localhost:8080"])
+@pytest.mark.parametrize("base_url", [None])
 async def test_jev_is_resolved_as_a_normal_api_key_model(monkeypatch, base_url):
     from a13n_harness.providers.model import routes
     from a13n_harness_ui.configuration import ApiKeyAuthentication

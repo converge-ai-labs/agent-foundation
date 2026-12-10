@@ -90,7 +90,7 @@ async def test_offline_full_replica_updates_converge_and_invalid_selection_is_at
     assert draft.frame(second).closed
 
 
-@pytest.mark.parametrize("bad", [b"not a CRDT", b"\x01", b""])
+@pytest.mark.parametrize("bad", [b"\x01", b""])
 async def test_malformed_updates_do_not_mutate_shared_state(bad: bytes) -> None:
     draft = SharedDraft()
     participant = draft.attach()

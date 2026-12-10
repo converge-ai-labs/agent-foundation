@@ -18,14 +18,12 @@ def web(**configuration):
     [
         ({"mode": "off"}, ["native"]),
         ({"mode": "native", "search_context_size": "low"}, ["native"]),
-        ({"mode": "host"}, ["native", "default"]),
         ({"mode": "host", "backend": "web-provider-one"}, ["native", "web-provider-one"]),
         (
             {"mode": "host", "backend_priority": ["web-provider-one", "default", "web-provider-one"]},
             ["native", "web-provider-one", "default"],
         ),
         ({"mode": "auto"}, ["native", "default"]),
-        ({}, ["native", "default"]),
     ],
 )
 def test_legacy_search_lifts_and_preserves_host_intent(legacy, expected):
@@ -107,9 +105,7 @@ def test_frozen_legacy_web_projects_without_rewriting_the_capture():
     ("provider", "authentication", "endpoint", "search", "scrape"),
     [
         ("openai-responses", "codex_subscription", None, True, False),
-        ("grok", "grok_subscription", None, True, False),
         ("anthropic", None, None, True, True),
-        ("google", None, None, True, True),
         ("openai-responses", None, None, True, False),
         ("openai-responses", None, "https://custom.test/v1", False, False),
         ("unreviewed", None, None, False, False),

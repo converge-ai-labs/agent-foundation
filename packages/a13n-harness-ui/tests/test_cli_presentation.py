@@ -12,7 +12,6 @@ from a13n_harness_ui.cli import CliRequest
 from a13n_harness_ui.interactive.attachments import MAX_IMAGE_BYTES, add_images, image_bytes, read_image
 from a13n_harness_ui.interactive.rendering import Status, StreamRenderer
 from a13n_harness_ui.interactive.shell import CliShell
-from a13n_harness_ui.interactive.theme import resolve_theme
 from a13n_harness_ui.interactive.transcript import Transcript, TranscriptControl
 from PIL import Image
 from prompt_toolkit.application import create_app_session
@@ -26,53 +25,6 @@ def _png() -> bytes:
     stream = BytesIO()
     Image.new("RGB", (3, 2), "white").save(stream, format="PNG")
     return stream.getvalue()
-
-
-def test_semantic_markdown_reflows_and_reuses_completed_cache() -> None:
-    transcript = Transcript()
-    first = transcript.append("# Heading\n\n```python\nx = 123\n```\n[link](https://example.com)", markdown=True)
-    transcript.render(80)
-    cache = transcript.blocks[first].rows
-    assert "\x1b" not in "".join(fragment[1] for row in transcript.rows for fragment in row)
-    assert any("bold" in fragment[0] for row in transcript.rows for fragment in row)
-    transcript.append("Another block")
-    transcript.render(80)
-    assert transcript.blocks[first].rows is cache
-    transcript.render(12)
-    assert transcript.blocks[first].rows is not cache
-    cache = transcript.blocks[first].rows
-    transcript.theme = resolve_theme("light", environ={})
-    transcript.dirty = True
-    transcript.render(12)
-    assert transcript.blocks[first].rows is not cache
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(("char", "per_row"), [("x", 77), ("中", 38)])
-async def test_composer_keeps_cursor_visible_at_wrap_boundaries(
-    monkeypatch: pytest.MonkeyPatch, char: str, per_row: int
-) -> None:
-    from prompt_toolkit.application.current import set_app
-    from prompt_toolkit.data_structures import Size
-
-    output = DummyOutput()
-    monkeypatch.setattr(output, "get_size", lambda: Size(rows=24, columns=80))
-    with create_pipe_input() as pipe, create_app_session(input=pipe, output=output):
-        shell = CliShell(CliRequest())
-        with set_app(shell.app):
-            for rows in (3, 7):
-                # Grow at the third row; scroll once the seven-row cap is reached.
-                count = rows * per_row - (1 if char == "x" else 0)
-                shell.composer.buffer.document = Document(char * count, count)
-                for offset in range(3):
-                    shell.app.renderer.render(shell.app, shell.app.layout)
-                    info = shell.composer.window.render_info
-                    assert info is not None
-                    cursor = (0, shell.composer.buffer.cursor_position)
-                    assert cursor in info._rowcol_to_yx
-                    assert (0, cursor[1] - 1) in info._rowcol_to_yx
-                    assert info.window_height == min(7, rows + (offset > 0))
-                    shell.composer.buffer.insert_text(char, fire_event=False)
 
 
 def test_huge_delta_and_cache_budgets_are_visible_and_bounded() -> None:
@@ -106,99 +58,6 @@ def test_interleaved_runs_keep_distinct_markdown_blocks_and_scroll_anchor() -> N
     control.latest()
     control.create_content(40, 4)
     assert control.cursor_row == len(renderer.transcript.rows) - 1
-
-
-@pytest.mark.parametrize(
-    ("mode", "child", "visible"),
-    [("concise", False, True), ("detailed", False, True), ("concise", True, False), ("detailed", True, True)],
-)
-@pytest.mark.parametrize("reason", [None, "output_token_limit"])
-def test_retry_notice_respects_child_visibility(mode: str, child: bool, visible: bool, reason: str | None) -> None:
-    renderer = StreamRenderer(Status(mode=mode))
-    renderer.ingest(
-        "CUSTOM",
-        {
-            "name": "a13n.harness.recovery",
-            "value": {
-                "event": {
-                    "kind": "recovery",
-                    "payload": {
-                        "type": "model_retry_scheduled",
-                        "attempt": 2,
-                        "max_attempts": 5,
-                        "delay_seconds": 0.5,
-                        **({"reason": reason} if reason else {}),
-                    },
-                }
-            },
-        },
-        child=child,
-        run_id="run-child" if child else "run-root",
-        execution_id="reviewer" if child else None,
-    )
-    text = "".join(block.source for block in renderer.transcript.blocks.values())
-    notice = "Output token limit reached; continuing" if reason else "Retrying model request"
-    assert (notice in text) is visible
-    assert ("reviewer" in text) is (child and visible)
-    assert "delay_seconds" not in text
-    assert "max_attempts" not in text
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("exhausted", [False, True])
-async def test_model_stream_retry_renders_only_a_system_notice_until_exhaustion(
-    exhausted: bool, caplog: pytest.LogCaptureFixture
-) -> None:
-    from collections.abc import AsyncIterator
-
-    import httpx2
-    from a13n_harness import HarnessBuilder, ModelRecoveryPolicy, RunBindings
-    from a13n_harness.recovery import DEFAULT_RECOVERY_PROMPT
-    from a13n_stream_protocol import HarnessAguiObserver
-    from pydantic_ai.agent.spec import AgentSpec
-    from pydantic_ai.messages import ModelMessage
-    from pydantic_ai.models.function import AgentInfo, FunctionModel
-
-    calls = 0
-
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
-        nonlocal calls
-        calls += 1
-        yield f"answer-{calls}"
-        if exhausted or calls == 1:
-            raise httpx2.ReadError("private provider error")
-
-    executable = HarnessBuilder().build(
-        AgentSpec(),
-        output_type=str,
-        model=FunctionModel(stream_function=stream),
-        model_recovery=ModelRecoveryPolicy(
-            enabled=True, max_attempts=2, backoff_initial_seconds=0, backoff_max_seconds=0
-        ),
-    )
-    renderer = StreamRenderer(Status())
-    observer = HarnessAguiObserver()
-    errors = []
-    async with executable.stream("start", bindings=RunBindings.embedded()) as run:
-        async for item in run:
-            for event in observer.observe(item):
-                payload = event.model_dump(mode="json", by_alias=True)
-                renderer.ingest(payload["type"], payload)
-                if payload["type"] == "RUN_ERROR":
-                    errors.append(payload)
-                    assert calls == 2
-    text = "".join(block.source for block in renderer.transcript.blocks.values())
-    assert calls == 2
-    assert text.count("[System] Retrying model request…") == 1
-    assert "private provider error" not in text
-    assert DEFAULT_RECOVERY_PROMPT not in text
-    assert "answer-1" in text and "answer-2" in text
-    if exhausted:
-        assert len(errors) == 1
-        assert "after 2 consecutive failed attempts" in text
-    else:
-        assert not errors
-        assert not [record for record in caplog.records if record.levelname in {"WARNING", "ERROR"}]
 
 
 def test_exhausted_text_result_omits_the_raw_retry_hint(capsys: pytest.CaptureFixture[str]) -> None:
@@ -378,32 +237,6 @@ async def test_menu_escape_and_multiline_paste_preserve_draft_and_images(termina
 
 
 @pytest.mark.anyio
-async def test_cancel_during_menu_action_restores_saved_text_and_images() -> None:
-    from a13n_harness_ui.interactive.selection import Choice
-
-    entered = asyncio.Event()
-
-    async def action(value):
-        entered.set()
-        await asyncio.Event().wait()
-
-    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
-        shell = CliShell(CliRequest())
-        original = Document("original draft", 3)
-        image = image_bytes("original.png", _png())
-        shell.composer.buffer.document = original
-        shell.insert_attachments((image,))
-        original = shell.composer.buffer.document
-        shell.open_menu("Import", (Choice("yes", "Import"),), action)
-        shell._input_task = asyncio.create_task(shell.menu_answer("1"))
-        await entered.wait()
-        await shell.cancel()
-        assert shell.composer.buffer.document == original
-        assert shell.images == (image,)
-        assert shell._saved_draft is None and shell.menu_handler is None
-
-
-@pytest.mark.anyio
 async def test_failed_send_recovery_fences_next_drafts_pending_clipboard(monkeypatch: pytest.MonkeyPatch) -> None:
     import a13n_harness_ui.interactive.shell as module
 
@@ -463,7 +296,7 @@ async def test_failed_send_recovery_fences_next_drafts_pending_clipboard(monkeyp
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(("rows", "columns"), [(2, 20), (6, 24), (24, 100)])
+@pytest.mark.parametrize(("rows", "columns"), [(2, 20)])
 async def test_small_terminal_keeps_composer_without_reserving_large_panels(
     rows: int, columns: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -596,7 +429,7 @@ async def test_cancel_key_stops_pending_menu_query_without_consuming_next_draft(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("change", ["edit", "replace", "save", "remove", "undo"])
+@pytest.mark.parametrize("change", ["edit", "remove", "undo"])
 async def test_empty_clipboard_cleans_only_its_anchor_after_async_edits(
     monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:

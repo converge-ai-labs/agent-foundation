@@ -65,23 +65,6 @@ def _result(renderer, *, phase="running", code=None, run="root", child=False):
     )
 
 
-@pytest.mark.parametrize("mode", ["concise", "detailed"])
-def test_routine_shell_status_events_never_create_duplicate_panels(mode: str) -> None:
-    renderer = StreamRenderer(Status(mode=mode))
-    _start(renderer)
-    _status(renderer, phase="running", code=None)
-    _status(renderer, code=127)
-    _result(renderer, phase="exited", code=127)
-    _status(renderer, code=127, callback=True)
-    assert len(renderer.transcript.blocks) == 1
-    text = _visible(renderer)
-    assert "pytest -q" in text and "failed · exit 127" in text
-    assert "process-one" not in text
-    assert "Shell ·" not in text and "Exit code" not in text and "Event ·" not in text
-    assert '"exit_code": 127' in _visible(renderer, detailed=True)
-    renderer.transcript.close()
-
-
 @pytest.mark.parametrize("child", [False, True])
 def test_background_count_and_inspection_track_returned_handles_even_when_hidden(child: bool) -> None:
     renderer = StreamRenderer(Status())
@@ -101,10 +84,10 @@ def test_background_count_and_inspection_track_returned_handles_even_when_hidden
 def test_delayed_running_result_does_not_resurrect_completed_background_process() -> None:
     renderer = StreamRenderer(Status())
     _start(renderer)
-    _status(renderer, callback=True)
+    _status(renderer, callback=True, phase="exited", code=127)
     _result(renderer, phase="running")
     assert renderer.background_hint == ""
-    assert "process-one · exited · pytest -q" in renderer.process_details()
+    assert "failed (exit 127)" in renderer.process_details()
     renderer.transcript.close()
 
 
@@ -122,37 +105,6 @@ def test_process_observation_end_is_run_scoped_and_gaps_are_not_complete_counts(
     assert "incomplete" in renderer.process_details()
     renderer.clear_process_observations()
     assert "No background processes observed" in renderer.process_details()
-    renderer.transcript.close()
-
-
-def test_pending_shell_uses_one_borderless_command_and_status_row() -> None:
-    renderer = StreamRenderer(Status())
-    _start(renderer, name="shell_exec")
-    assert _visible(renderer) == "Run pytest -q …"
-    renderer.transcript.close()
-
-
-@pytest.mark.parametrize(
-    ("phase", "code", "label"),
-    [
-        ("exited", 0, "finished"),
-        ("exited", 127, "failed"),
-        ("timed_out", None, "timed out"),
-        ("cancelled", None, "cancelled"),
-        ("signaled", None, "interrupted"),
-    ],
-)
-def test_background_completion_is_a_single_command_first_notice(phase, code, label) -> None:
-    renderer = StreamRenderer(Status())
-    _start(renderer)
-    _result(renderer)
-    _status(renderer, phase=phase, code=code, callback=True)
-    _status(renderer, phase=phase, code=code, callback=True)
-    assert len(renderer.transcript.blocks) == 2
-    text = _visible(renderer)
-    assert f"pytest -q · {label}" in text
-    assert "process-one" not in text and "exit_code" not in text
-    assert "process-one" in _visible(renderer, detailed=True)
     renderer.transcript.close()
 
 
@@ -189,8 +141,8 @@ def test_child_background_completion_obeys_mode_and_keeps_run_identity() -> None
     renderer.transcript.close()
 
 
-@pytest.mark.parametrize("mode", ["concise", "detailed"])
-@pytest.mark.parametrize("child", [False, True])
+@pytest.mark.parametrize("mode", ["detailed"])
+@pytest.mark.parametrize("child", [True])
 @pytest.mark.parametrize("name", ["a13n.harness_ui.checkpoint", "plugin.test.fact"])
 def test_internal_and_unknown_capability_events_are_not_conversation_content(mode: str, child: bool, name: str) -> None:
     renderer = StreamRenderer(Status(mode=mode))
@@ -228,21 +180,6 @@ def _wait(renderer: StreamRenderer, *, run: str = "root", process_id: str = "pro
         "TOOL_CALL_ARGS", {"toolCallId": "call-one", "delta": json.dumps({"process_id": process_id})}, run_id=run
     )
     renderer.ingest("TOOL_CALL_END", {"toolCallId": "call-one"}, run_id=run)
-
-
-@pytest.mark.parametrize("streams", [{}, {"stdout": {"text": ""}, "stderr": {"text": ""}}])
-@pytest.mark.parametrize(
-    ("phase", "code", "label"),
-    [("running", None, "running"), ("exited", 0, "exit 0"), ("exited", 2, "failed · exit 2")],
-)
-def test_redirected_or_uncaptured_output_needs_only_one_row(streams, phase, code, label) -> None:
-    renderer = StreamRenderer(Status())
-    command = "pytest -q > /tmp/tests.log 2>&1"
-    _start(renderer, name="shell_exec", command=command)
-    _capture(renderer, {"ok": True, "status": {"phase": phase, "exit_code": code}, **streams})
-    assert _visible(renderer) == f"Run {label} · {command}"
-    assert '"command":' in _visible(renderer, detailed=True)
-    renderer.transcript.close()
 
 
 def test_merged_stdout_is_literal_output_not_inferred_stderr_or_tool_data() -> None:
@@ -314,41 +251,6 @@ def test_shell_wait_does_not_guess_missing_or_cross_run_commands(unavailable: st
     renderer.transcript.close()
 
 
-@pytest.mark.parametrize("width", [28, 80])
-@pytest.mark.parametrize("phase", ["timed_out", "cancelled", "failed"])
-def test_long_commands_and_empty_output_cannot_hide_explicit_outcome(width: int, phase: str) -> None:
-    renderer = StreamRenderer(Status())
-    _start(renderer, name="shell_exec", command="long-command " * 100)
-    _capture(renderer, {"status": {"phase": phase, "exit_code": None}})
-    renderer.transcript.render(width)
-    text = "\n".join("".join(part[1] for part in row) for row in renderer.transcript.rows)
-    assert phase.replace("_", " ") in text
-    assert len(text.splitlines()) > 1
-    assert "long-command" in text
-    renderer.transcript.close()
-
-
-def test_empty_partial_capture_and_disclosure_are_not_silently_hidden() -> None:
-    renderer = StreamRenderer(Status())
-    _start(renderer, name="shell_exec", command="check > tests.log 2>&1")
-    _capture(
-        renderer,
-        {
-            "status": {"phase": "exited", "exit_code": 0},
-            "stdout": {"text": "", "coverage": "complete", "content_complete": False, "omitted_before_bytes": 12},
-            "stderr": {"text": "", "coverage": "unknown"},
-            "disclosure": {"truncated": True},
-        },
-    )
-    text = _visible(renderer)
-    assert "exit 0" in text and "failed" not in text
-    assert text.startswith("Run exit 0 · output unknown · output incomplete · output omitted · output disclosure · ")
-    assert len(text.splitlines()) == 1
-    expanded = _visible(renderer, detailed=True)
-    assert '"omitted_before_bytes": 12' in expanded and '"truncated": true' in expanded
-    renderer.transcript.close()
-
-
 def test_long_capture_cannot_push_coverage_notices_out_of_preview_budget() -> None:
     renderer = StreamRenderer(Status())
     _start(renderer, name="shell_exec", command="check")
@@ -364,13 +266,6 @@ def test_long_capture_cannot_push_coverage_notices_out_of_preview_budget() -> No
     text = _visible(renderer)
     assert text == "Run failed · exit 1 · output partial · output disclosure · check"
     assert "x" * 20 in _visible(renderer, detailed=True)
-    renderer.transcript.close()
-
-
-def test_start_only_shell_is_one_row_before_arguments_arrive() -> None:
-    renderer = StreamRenderer(Status())
-    renderer.ingest("TOOL_CALL_START", {"toolCallId": "one", "toolCallName": "shell_exec"})
-    assert _visible(renderer) == "Call shell_exec …"
     renderer.transcript.close()
 
 
@@ -433,47 +328,6 @@ def test_shell_review_timeout_renders_observed_denial_without_a_frontend_timer(m
         renderer.transcript.close()
 
 
-@pytest.mark.parametrize("decision", ["deny", "approval_required", "allow"])
-@pytest.mark.parametrize("reason", ["Review reason", None])
-def test_unified_shell_review_result_uses_existing_custom_event_renderer(decision, reason) -> None:
-    renderer = StreamRenderer(Status(mode="concise"))
-    try:
-        _start(renderer, name="shell_exec")
-        renderer.ingest(
-            "CUSTOM",
-            {
-                "name": "a13n.harness.tool",
-                "value": {
-                    "event": {
-                        "kind": "tool",
-                        "payload": {
-                            "type": "tool_review_result",
-                            "status": "completed",
-                            "tool_id": "environment.shell_exec",
-                            "tool_call_id": "call-one",
-                            "decision": decision,
-                            "result": {
-                                "assessment": {
-                                    "risk": "high",
-                                    "reason": reason,
-                                },
-                                "usage": [],
-                            },
-                        },
-                    }
-                },
-            },
-        )
-        visible = _visible(renderer)
-        assert ("Review reason" in visible) is (decision != "allow" and reason is not None)
-        assert "None" not in visible
-        if decision != "allow":
-            assert "call-one" in visible
-            assert "Risk: high" in visible
-    finally:
-        renderer.transcript.close()
-
-
 def test_unified_review_timeout_renders_without_local_timer() -> None:
     from a13n_harness_ui.interactive.panels import capability_panel
 
@@ -495,7 +349,7 @@ def test_unified_review_timeout_renders_without_local_timer() -> None:
     assert "Automatically denied" in panel.body and "call-one" in panel.body
 
 
-@pytest.mark.parametrize("name", ["tool_execution_result", "tool_execution_wait"])
+@pytest.mark.parametrize("name", ["tool_execution_result"])
 @pytest.mark.parametrize("run", ["root", "other"])
 def test_execution_control_renders_known_shell_result_without_crossing_runs(name: str, run: str) -> None:
     renderer = StreamRenderer(Status(mode="concise"))

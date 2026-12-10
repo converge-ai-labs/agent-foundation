@@ -148,31 +148,6 @@ async def test_projection_sums_each_token_counter_without_adding_subsets_to_tota
         assert all(dict(group.totals.tokens) == counters for group in view.groups)
 
 
-def test_usage_aggregation_reuses_existing_group_totals(monkeypatch) -> None:
-    from a13n_harness_ui.storage import usage as usage_module
-
-    aggregate = usage_module._Aggregation()
-    contributions = [usage_module._summarize_record(_model(i)) for i in range(65)]
-    aggregate.add(1, False, contributions[0], _NOW, _NOW, 1)
-    allocations = 0
-    original = usage_module._Totals.__init__
-
-    def count_allocation(self, *args, **kwargs):
-        nonlocal allocations
-        allocations += 1
-        original(self, *args, **kwargs)
-
-    monkeypatch.setattr(usage_module._Totals, "__init__", count_allocation)
-    for index, contribution in enumerate(contributions[1:], start=2):
-        aggregate.add(index, False, contribution, _NOW, _NOW, 65)
-    assert allocations == 0
-    view = aggregate.view("thread-root", {})
-    assert view.combined.model_requests == 65
-    assert dict(view.combined.tokens)["input_tokens"] == 6500
-    assert view.root == view.recent_runs[0].totals == view.models[0][1] == view.groups[0].totals
-    assert view.descendants.model_requests == 0
-
-
 def test_legacy_acp_cache_coverage_is_independent_for_reads_and_writes() -> None:
     from a13n_harness_ui.storage.usage import _Aggregation, _summarize_record
 

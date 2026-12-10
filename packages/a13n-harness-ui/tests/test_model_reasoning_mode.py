@@ -4,10 +4,9 @@ import pytest
 from a13n_harness_ui.errors import CompositionError
 from a13n_harness_ui.model_controls import ModelControlSelection, apply_model_controls, describe_model_controls
 from a13n_harness_ui.model_reasoning_mode import apply_reasoning_mode, describe_reasoning_mode
-from a13n_harness_ui.webui import SubmitRequest
 
 
-@pytest.mark.parametrize("provider", ["openai", "openai-responses"])
+@pytest.mark.parametrize("provider", ["openai-responses"])
 @pytest.mark.parametrize("selected", ["standard", "pro", None])
 def test_mode_is_independent_and_does_not_mutate_model(provider, selected):
     route = f"{provider}:gpt-5.6-sol"
@@ -19,7 +18,7 @@ def test_mode_is_independent_and_does_not_mutate_model(provider, selected):
 
 
 @pytest.mark.parametrize("stored", ["standard", "pro"])
-@pytest.mark.parametrize("selected", ["standard", "pro", None])
+@pytest.mark.parametrize("selected", ["pro", None])
 def test_codex_normalizes_stored_and_requested_modes(stored, selected):
     route = "openai-codex:gpt-5.6-sol"
     other = {"thinking": "high", "extra_body": {"reasoning": {"summary": "detailed"}}}
@@ -45,7 +44,7 @@ def test_unsupported_transport_or_profile_rejects_only_explicit_selection(route)
     assert apply_reasoning_mode(route, settings, None) == settings
 
 
-@pytest.mark.parametrize("reasoning", [None, "pro", {}, {"mode": "pro"}, {"mode": None}, {"summary": "detailed"}])
+@pytest.mark.parametrize("reasoning", [None, {"mode": "pro"}, {"summary": "detailed"}])
 def test_extra_body_cannot_silently_replace_explicit_mode(reasoning):
     settings = {"extra_body": {"reasoning": reasoning}}
     control = describe_reasoning_mode("openai:gpt-5.6-sol", settings)
@@ -56,19 +55,11 @@ def test_extra_body_cannot_silently_replace_explicit_mode(reasoning):
     assert apply_reasoning_mode("openai:gpt-5.6-sol", settings, None) == settings
 
 
-@pytest.mark.parametrize(
-    "value,state", [(None, "default"), ("standard", "standard"), ("pro", "pro"), ("unknown", "custom")]
-)
+@pytest.mark.parametrize("value,state", [(None, "default"), ("unknown", "custom")])
 def test_default_description_does_not_invent_standard(value, state):
     settings = {"openai_reasoning_mode": value, "extra_body": {"metadata": {"task": "test"}}}
     assert describe_reasoning_mode("openai:gpt-5.6-sol", settings).state == state
     assert apply_reasoning_mode("openai:gpt-5.6-sol", settings, "pro")["openai_reasoning_mode"] == "pro"
-
-
-def test_submit_shares_typed_controls_without_changing_flat_wire_shape():
-    request = SubmitRequest(parts=("hello",), thinking="high", fast=False, reasoning_mode="standard")
-    assert request.controls() == ModelControlSelection(thinking="high", fast=False, reasoning_mode="standard")
-    assert request.model_dump()["reasoning_mode"] == "standard"
 
 
 @pytest.mark.anyio

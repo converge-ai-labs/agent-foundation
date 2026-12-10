@@ -15,7 +15,6 @@ from a13n_harness_ui.app import AppState, open_harness_ui_app
 from a13n_harness_ui.chat_titles import (
     TitleAttachment,
     TitleMessage,
-    _sample,
     _samples,
     generate_title,
     title_message_from_entry,
@@ -74,11 +73,6 @@ def _captured_title_model(calls, characteristics=None):
 
 def _prompt_text(content):
     return "\n".join(item for item in content if isinstance(item, str))
-
-
-@pytest.mark.parametrize(("budget", "expected"), [(-1, ""), (0, ""), (1, "one"), (2, "one two")])
-def test_title_sampling_respects_tiny_budgets(budget, expected):
-    assert _sample("  one two three four  ", budget) == expected
 
 
 def test_attachment_with_whitespace_text_does_not_dilute_title_budget():

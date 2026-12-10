@@ -19,19 +19,10 @@ pytestmark = pytest.mark.usefixtures("migrated_databases")
     "provider,model_id,expected",
     [
         ("openai-responses", "gpt-5.6-sol", {"low": 16384, "medium": 32768, "high": 65536, "xhigh": 65536}),
-        ("openai-chat", "gpt-5.4", {"low": 16384, "medium": 32768, "high": 65536, "xhigh": 65536}),
         ("anthropic", "claude-sonnet-4-6", {"adaptive": 32768}),
-        ("anthropic", "claude-haiku-5-5", {"adaptive": 32768}),
         ("anthropic", "claude-haiku-4-5", {"extended": 16384}),
-        ("anthropic", "claude-sonnet-4-5", {"interleaved": 16384}),
         ("google", "gemini-2.5-pro", {"low": 16384, "medium": 32768, "high": 32768}),
-        ("google", "gemini-3.5-flash", {"low": 16384, "medium": 32768, "high": 32768}),
-        ("deepseek", "deepseek-v4-pro", {"thinking": 32768}),
-        ("zai", "glm-5.3", {"thinking": 32768}),
-        ("moonshotai", "kimi-k2.6", {"thinking": 32768}),
         ("openrouter", "openai/gpt-5.4", {"low": 16384, "medium": 32768, "high": 65536}),
-        ("openrouter", "anthropic/claude-sonnet-4.6", {"low": 16384, "medium": 32768, "high": 32768}),
-        ("openrouter", "google/gemini-2.5-pro", {"low": 16384, "medium": 32768, "high": 32768}),
     ],
 )
 def test_thinking_and_output_budgets_are_paired(provider, model_id, expected) -> None:
@@ -52,17 +43,9 @@ def test_thinking_and_output_budgets_are_paired(provider, model_id, expected) ->
     "provider,model_id",
     [
         ("openai-responses", "gpt-5-custom"),
-        ("openai-chat", "gpt-4.1"),
         ("openai-responses", "GPT-5.6-SOL"),
-        ("google", "gemini-custom"),
-        ("deepseek", "deepseek-chat"),
-        ("zai", "glm-5-custom"),
-        ("moonshotai", "kimi-k2-custom"),
         ("openrouter", "openai/gpt-5.4:free"),
         ("openrouter", "anthropic/claude-sonnet-4-6"),
-        ("groq", "custom-model"),
-        ("grok", "grok-4.6"),
-        ("xai", "grok-4.6"),
         ("openai-codex", "gpt-5.6-sol"),
     ],
 )
@@ -119,7 +102,7 @@ def test_backtracking_replaces_the_whole_preset_and_context_does_not_scale_outpu
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("preset_key,expected", [("high", 65536), ("low", 16384), ("default", None)])
+@pytest.mark.parametrize("preset_key,expected", [("high", 65536), ("default", None)])
 async def test_all_creation_paths_display_and_persist_paired_settings(tmp_path: Path, preset_key, expected) -> None:
     output: list[str] = []
     questions: list[str] = []

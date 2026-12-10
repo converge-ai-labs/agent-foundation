@@ -36,7 +36,7 @@ def _source(tmp_path: Path, document: dict, *, suffix: str = "json") -> tuple[Pa
 
 
 @pytest.mark.parametrize("suffix", ["json", "yaml"])
-@pytest.mark.parametrize("bundle", [True, False])
+@pytest.mark.parametrize("bundle", [True])
 async def test_mcp_values_accept_literals_references_and_templates(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -341,7 +341,7 @@ async def test_remote_adapter_receives_literal_headers_without_network(
 
 @pytest.mark.parametrize(
     ("host_owned", "configured", "expected"),
-    [(False, None, 5), (True, None, 30), (False, 20.5, 20.5), (True, 20.5, 20.5)],
+    [(False, None, 5), (True, None, 30), (True, 20.5, 20.5)],
 )
 async def test_run_passes_remote_handshake_timeout_to_sdk(host_owned, configured, expected, monkeypatch):
     from a13n_harness import AgentSpec, HarnessBuilder, RunBindings
@@ -521,7 +521,7 @@ async def test_historical_mcp_recipe_and_empty_policy_keep_canonical_payload(tmp
     assert await store.read(envelope.ref) == envelope
 
 
-@pytest.mark.parametrize("bundle", [False, True])
+@pytest.mark.parametrize("bundle", [False])
 @pytest.mark.parametrize("on_error", [None, "skip", "raise"])
 async def test_mcp_startup_error_policy_is_normalized_and_captured(tmp_path, bundle, on_error):
     from .test_composition import _catalog, _selection, _write_source

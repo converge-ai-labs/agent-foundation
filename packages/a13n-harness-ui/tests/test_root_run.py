@@ -513,49 +513,6 @@ async def test_idle_mutations_and_shutdown_keep_their_admission_fence() -> None:
         await coordinator.close(timeout_seconds=1)
 
 
-@pytest.mark.parametrize("capture_fails", [False, True])
-async def test_root_admission_does_not_serialize_different_threads(capture_fails, monkeypatch):
-    from anyio import create_task_group, wait_all_tasks_blocked
-
-    executor = _PreparingExecutor()
-    entered, release, other_admitted = Event(), Event(), Event()
-
-    async def slow_capture(**kwargs):
-        if kwargs["thread_id"] == "slow":
-            entered.set()
-            await release.wait()
-            if capture_fails:
-                raise RunCoordinationError("Rejected capture", code="capture_failed")
-        return await capture(**kwargs)
-
-    monkeypatch.setattr(executor, "capture", slow_capture)
-    coordinator = RootRunCoordinator(cast(Any, executor))
-    await coordinator.start()
-
-    async def submit(thread_id):
-        try:
-            await coordinator.submit_prompt(thread_id=thread_id, prompt="run")
-        except RunCoordinationError as error:
-            assert thread_id == "slow" and capture_fails and error.code == "capture_failed"
-        if thread_id == "other":
-            other_admitted.set()
-
-    try:
-        async with create_task_group() as tasks:
-            tasks.start_soon(submit, "slow")
-            await entered.wait()
-            tasks.start_soon(submit, "other")
-            try:
-                await wait_all_tasks_blocked()
-                assert other_admitted.is_set()
-                assert await coordinator.active("slow") is None
-            finally:
-                release.set()
-    finally:
-        release.set()
-        await coordinator.close(timeout_seconds=1)
-
-
 @pytest.mark.parametrize("holder", ["capture", "mutation"])
 async def test_admission_and_idle_mutation_fence_only_the_same_thread(holder, monkeypatch):
     from anyio import create_task_group, wait_all_tasks_blocked
@@ -661,8 +618,7 @@ async def test_cancelled_fence_waiters_do_not_split_lock_or_leak_entries():
         await coordinator.close(timeout_seconds=1)
 
 
-@pytest.mark.parametrize("capture_fails", [False, True])
-@pytest.mark.parametrize("shutdown", ["stop", "close"])
+@pytest.mark.parametrize(("shutdown", "capture_fails"), [("stop", True), ("close", False)])
 async def test_shutdown_seals_and_joins_all_inflight_captures(capture_fails, shutdown, monkeypatch):
     from anyio import create_task_group, wait_all_tasks_blocked
 

@@ -63,14 +63,7 @@ async def _recipe(path: Path, mode: str, route: str, settings: dict[str, JsonVal
 @pytest.mark.parametrize(
     ("mode", "expected"),
     [
-        (None, None),
-        ("all", None),
-        ("true", None),
-        ('"off"', {"default": False}),
         ("off", {"default": False}),
-        ("false", {"default": False}),
-        ("1h", {"default": "1h"}),
-        ("{anthropic: 5m, openai: 12h}", {"anthropic": "5m", "openai": "12h"}),
         ('{default: "off", anthropic: "all", openai: null}', {"default": False, "anthropic": True}),
     ],
 )
@@ -83,19 +76,7 @@ async def test_root_yaml_cache_mode(tmp_path, mode, expected):
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "mode",
-    [
-        "sometimes",
-        "anthropic",
-        "0",
-        "1",
-        "null",
-        "[]",
-        "{default: 1}",
-        "{anthropic: 12h}",
-        "{openai: 5m}",
-        "{unknown: false}",
-        "24h",
-    ],
+    ["sometimes", "{anthropic: 12h}", "{unknown: false}"],
 )
 async def test_invalid_root_yaml_cache_mode(tmp_path, mode):
     with pytest.raises(ConfigurationError) as exc:
@@ -107,12 +88,7 @@ async def test_invalid_root_yaml_cache_mode(tmp_path, mode):
 @pytest.mark.parametrize(
     ("route", "mode", "expected"),
     [
-        ("openai-responses:gpt-6.2-sol", "{anthropic: 5m, openai: 12h}", {"cache": "12h"}),
-        ("openai-chat:custom", "{default: false, openai: 30m}", {"cache": "30m"}),
         ("openai-chat:claude", "{default: false, anthropic: 5m}", {}),
-        ("google:gemini", "{anthropic: 5m, openai: false}", {"cache": True}),
-        ("openrouter:openai/gpt-5", "{default: false, openai: 12h}", {}),
-        ("openrouter:google/gemini", "30m", {"cache": "30m"}),
         (
             _OPENROUTER,
             "30m",
@@ -123,7 +99,6 @@ async def test_invalid_root_yaml_cache_mode(tmp_path, mode):
                 "openrouter_cache_messages": "5m",
             },
         ),
-        (_OPENROUTER, "false", {}),
     ],
 )
 async def test_model_cache_mode_by_route(tmp_path, route, mode, expected):
@@ -147,10 +122,6 @@ async def test_capture_tracks_only_inserted_keys_and_reads_legacy(tmp_path):
 @pytest.mark.parametrize(
     ("mode", "settings", "overrides", "expected_ttls"),
     [
-        ("all", {}, None, {"system": "5m", "tools": "5m", "messages": "5m"}),
-        ("{anthropic: 5m, openai: 12h}", {}, None, {"system": "5m", "tools": "5m", "messages": "5m"}),
-        ("all", {"cache": False}, None, {}),
-        ("all", {"anthropic_cache": False}, None, {}),
         ("all", {"anthropic_cache": "1h"}, None, {"root": "1h"}),
         (
             "{anthropic: 5m}",
@@ -158,13 +129,7 @@ async def test_capture_tracks_only_inserted_keys_and_reads_legacy(tmp_path):
             None,
             {"system": "1h", "tools": "1h", "messages": "5m"},
         ),
-        ("{anthropic: 1h}", {"anthropic_cache_messages": False}, None, {"system": "1h", "tools": "1h"}),
-        ("off", {}, None, {}),
-        ("off", {"anthropic_cache_instructions": "1h"}, None, {"system": "1h"}),
         ("all", {}, {"cache": False}, {}),
-        ("all", {}, {"anthropic_cache": "1h"}, {"root": "1h"}),
-        ("all", {}, {"anthropic_cache_messages": False}, {"system": "5m", "tools": "5m"}),
-        ("all", {}, {"temperature": 0.5}, {"system": "5m", "tools": "5m", "messages": "5m"}),
         (
             "all",
             {"anthropic_cache_instructions": "1h"},

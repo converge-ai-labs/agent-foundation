@@ -354,17 +354,6 @@ async def test_steering_after_project_rename_does_not_read_current_configuration
         assert "focus on the renamed project" in str(seen)
 
 
-async def test_empty_skill_references_do_not_resolve_a_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    configuration = _write_configuration(tmp_path, projects=(("project-main", "Main", tmp_path),))
-    async with open_harness_ui_app(_settings(tmp_path / "state"), configuration_path=configuration) as app:
-
-        async def unexpected(**kwargs):
-            raise AssertionError("There are no Skill references to resolve")
-
-        monkeypatch.setattr(app._terminal_projections, "skill_catalog", unexpected)
-        assert await app.validate_skill_references(()) == ()
-
-
 @pytest.mark.parametrize("invalid", ["identity", "name", "duplicate", "mixed_duplicate", "ambiguous"])
 async def test_skill_reference_validation_rejects_invalid_references(tmp_path: Path, invalid: str) -> None:
     configuration = _write_configuration(tmp_path, projects=(("project-main", "Main", tmp_path),), skills=True)

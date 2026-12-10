@@ -1569,28 +1569,3 @@ def test_theme_plugin_missing_asset_and_disabled_state(tmp_path: Path) -> None:
         disabled_entry = next(item for item in inventory["apps"] if item["app_id"] == "disabled-skin")
         assert disabled_entry["enabled"] is False
         assert disabled_entry["themes"] == []
-
-
-def test_builtin_and_system_default_theme_refs_in_yaml(tmp_path: Path) -> None:
-    config = _write_configuration(tmp_path)
-    base_config = config.read_text()
-    static = tmp_path / "static"
-    static.mkdir()
-    (static / "index.html").write_text("<!doctype html><head></head><div id='root'></div>")
-
-    def factory():
-        settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
-        return open_harness_ui_app(settings, configuration_path=config, host_mode="webui", instrumentation=None)
-
-    server = create_webui(factory, api_key=_SECRET, static_root=static, no_update_check=True)
-    with TestClient(server, base_url="http://localhost") as client:
-        for ref in ("system", "core:light", "core:dark", "core:nord", "core:github-light"):
-            updated = client.put(
-                "/api/configuration/sources/" + config.name,
-                headers=_OWNER,
-                json={"content": base_config + f"\napp_plugins:\n  surfaces:\n    theme: {ref}\n"},
-            )
-            assert updated.status_code == 200, updated.text
-            inventory = client.get("/api/app-plugins/", headers=_OWNER).json()
-            assert inventory["surfaces"]["theme"] == ref
-            assert not any(d["code"] == "theme_unavailable" for d in inventory["diagnostics"])

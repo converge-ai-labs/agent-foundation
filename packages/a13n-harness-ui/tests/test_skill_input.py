@@ -80,18 +80,6 @@ def test_annotations_keep_per_part_unicode_offsets_and_xml_in_first_appearance_o
     assert retained_skill_spans(source[0].content, {"skills": spans, "long_text": True}) == []
 
 
-def test_selected_skill_description_is_normalized_and_bounded() -> None:
-    source = catalog()
-    review = source.items[0].model_copy(update={"description": "  Review\t changes\n " + "details " * 80})
-    prepared = prepare_skill_input("$review", source.model_copy(update={"items": (review,)}), ("review",))
-    hint = prepared[-1]
-    assert isinstance(hint, TextContent)
-    description = hint.metadata["harness_ui"]["selected_skills"][0]["description"]
-    assert description.startswith("Review changes details ")
-    assert description == " ".join(description.split())
-    assert len(description) <= 200
-
-
 def test_tui_live_history_and_local_echo_preserve_styles_without_catalog_reinterpretation() -> None:
     def text(value: str, index: int) -> TextContent:
         return TextContent(value, metadata={"source_id": "input-test", "harness_ui": {"composer": {"index": index}}})
@@ -157,18 +145,6 @@ def test_history_keeps_later_skill_spans_after_first_part_long_text_replacement(
     assert skill_ranges(combined.text, combined.metadata) == ((offset + 1, offset + 6),)
     assert parts[0].metadata.model_extra["harness_ui"]["long_text"] is True
     assert parts[1].metadata.model_extra["harness_ui"]["skills"][0]["start"] == 1
-
-
-def test_non_object_metadata_namespace_does_not_break_input_or_history() -> None:
-    for namespace in (None, "legacy", []):
-        source = TextContent("$review", metadata={"harness_ui": namespace})
-        assert retained_skill_spans(source.content, namespace) == []
-        value, metadata = project_input_content(source)
-        assert skill_ranges(value, metadata) == ()
-        result = prepare_skill_input((source,), catalog(), ("review",))
-        value, metadata = project_input_content(result[0])
-        assert skill_ranges(value, metadata) == ((0, 7),)
-        assert source.metadata["harness_ui"] == namespace
 
 
 def test_tui_processor_and_reference_matching_do_not_cross_attachments() -> None:

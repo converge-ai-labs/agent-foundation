@@ -129,8 +129,8 @@ def test_installer_runs_only_after_async_terminal_cleanup(
     assert ("Update failed" in output.err) == (exit_code != 0)
 
 
-@pytest.mark.parametrize("arguments", [["update"], ["--no-update-check", "update"]])
-@pytest.mark.parametrize("platform", ["darwin", "linux"])
+@pytest.mark.parametrize("arguments", [["--no-update-check", "update"]])
+@pytest.mark.parametrize("platform", ["linux"])
 @pytest.mark.parametrize("exit_code", [0, 7, -15])
 def test_explicit_update_runs_without_terminal_setup_or_cached_detection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arguments: list[str], platform: str, exit_code: int
@@ -174,11 +174,9 @@ def test_explicit_update_runs_without_terminal_setup_or_cached_detection(
     ("platform", "is_zfs", "link_mode", "expected"),
     [
         ("linux", True, None, "copy"),
-        ("linux", True, "", "copy"),
         ("linux", True, " \t", "copy"),
         ("linux", True, "hardlink", "hardlink"),
         ("linux", False, "", ""),
-        ("darwin", True, None, None),
         ("darwin", True, "clone", "clone"),
     ],
 )

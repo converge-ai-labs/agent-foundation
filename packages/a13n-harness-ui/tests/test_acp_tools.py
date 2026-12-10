@@ -7,8 +7,7 @@ from a13n_harness_ui.acp_tools import json_preview, json_size
 from a13n_harness_ui.public_tool_values import public_tool_value
 
 
-@pytest.mark.parametrize("limit", [8 * 1024, 32 * 1024])
-@pytest.mark.parametrize("text", ["x", '雪\x00\n"\\'])
+@pytest.mark.parametrize(("limit", "text"), [(8 * 1024, "x"), (32 * 1024, '雪\x00\n"\\')])
 def test_json_preview_fills_byte_budget_without_splitting_text(limit, text):
     value = text * limit
     preview, clipped = json_preview(value, limit=limit)

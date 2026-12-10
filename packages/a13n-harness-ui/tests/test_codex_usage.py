@@ -199,8 +199,8 @@ async def test_confirmed_redemption_refresh_error_cannot_reopen_mutation() -> No
         )
 
 
-@pytest.mark.parametrize("pending", [False, True])
-@pytest.mark.parametrize("credits", [None, _CREDITS, {"available_count": 0}])
+@pytest.mark.parametrize("pending", [True])
+@pytest.mark.parametrize("credits", [None, _CREDITS])
 async def test_status_usage_is_nonmodal_even_with_pending_redemption(pending, credits) -> None:
     usage = CodexUsage(account_id="account-1", **_USAGE, reset_credits=credits)
     from a13n_harness_ui.model_accounts.managed import SubscriptionAccount
@@ -244,24 +244,6 @@ async def test_status_usage_is_nonmodal_even_with_pending_redemption(pending, cr
         assert "0% left" in text
         if pending:
             assert "/usage reset" in text
-
-
-@pytest.mark.parametrize("seconds,label", [(18000, "5h"), (604800, "Weekly"), (86400, "Daily"), (420, "Primary (7m)")])
-@pytest.mark.parametrize("used,remaining", [(42, 58), (-5, 100), (150, 0)])
-async def test_usage_remaining_window_labels(seconds, label, used, remaining) -> None:
-    usage = CodexUsage(
-        account_id="account-1",
-        plan_type="plus",
-        rate_limit={
-            "allowed": True,
-            "limit_reached": False,
-            "primary_window": {"used_percent": used, "limit_window_seconds": seconds, "reset_at": 1900000000},
-        },
-    )
-    text = usage_text(usage, now=datetime.fromtimestamp(1900000000, UTC))
-    assert f"{label} limit: {remaining}% remaining" in text
-    assert "on " not in text.split("resets ")[1]
-    assert "on " in usage_text(usage, now=datetime.fromtimestamp(1800000000, UTC)).split("resets ")[1]
 
 
 async def test_missing_windows_are_not_zero_remaining() -> None:

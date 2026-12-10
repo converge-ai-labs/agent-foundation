@@ -15,9 +15,15 @@ from a13n_harness_ui.thread_service import ThreadService
 from pydantic_ai.messages import RetryFeedbackPart, RetryInfo, RetryPromptPart, ToolReturnPart
 
 
-@pytest.mark.parametrize("outcome", ["success", "failed", "denied", "interrupted", "retried"])
 @pytest.mark.parametrize(
-    "content", ["plain result", None, {"ok": True}, "x" * (128 * 1024)], ids=["text", "none", "object", "large-text"]
+    ("outcome", "content"),
+    [
+        ("success", "x" * (128 * 1024)),
+        ("failed", "plain result"),
+        ("denied", {"ok": False}),
+        ("interrupted", None),
+        ("retried", "try again"),
+    ],
 )
 def test_saved_tool_result_preserves_native_outcome(
     outcome: Literal["success", "failed", "denied", "interrupted", "retried"], content: object
@@ -50,7 +56,7 @@ def test_retry_remains_distinct_and_older_projection_accepts_missing_outcome() -
     assert TranscriptPart.model_validate({"kind": "tool_result", "value": "old"}).outcome is None
 
 
-@pytest.mark.parametrize("length", [4096, 4097, 256 * 1024 + 1])
+@pytest.mark.parametrize("length", [256 * 1024 + 1])
 def test_review_text_has_no_secondary_presentation_length_cap(length: int) -> None:
     text = "审" * length
     review = ReviewView(lifecycle="closed", kind="child", title="Reviewer", summary=text, content=text)

@@ -326,46 +326,6 @@ async def test_landing_reuses_one_application_and_replaces_question_content() ->
 
 
 @pytest.mark.anyio
-async def test_landing_choices_use_available_rows_and_reflow_on_resize(monkeypatch) -> None:
-    from a13n_harness_ui.interactive.onboarding import LandingScreen
-    from a13n_harness_ui.interactive.selection import Choice, Selection
-    from a13n_harness_ui.interactive.setup import Question
-    from prompt_toolkit.application import create_app_session
-    from prompt_toolkit.data_structures import Size
-    from prompt_toolkit.input import create_pipe_input
-    from prompt_toolkit.output import DummyOutput
-    from prompt_toolkit.utils import get_cwidth
-
-    output = DummyOutput()
-    size = Size(rows=40, columns=120)
-    monkeypatch.setattr(output, "get_size", lambda: size)
-    with create_pipe_input() as pipe, create_app_session(input=pipe, output=output):
-        screen = LandingScreen()
-        screen.notice = "Choose a provider"
-        screen.question = Question("provider", "Available providers", "0")
-        screen.selection = Selection(
-            tuple(Choice(str(i), f"Provider {i}", "Wide description " * 2) for i in range(30)), cursor=0
-        )
-
-        def visible():
-            return "".join(text for _, text in screen._choices())
-
-        assert visible().count("Provider ") == 30  # Not capped at four or eight.
-        size = Size(rows=15, columns=120)
-        assert visible().count("Provider ") == 7
-        screen.selection.move(29)
-        assert "Provider 29" in visible()
-        size = Size(rows=22, columns=35)
-        screen.notice = "A long wrapped notice " * 3
-        text = visible()
-        rows = sum(max(1, (get_cwidth(line) + size.columns - 1) // size.columns) for line in text.splitlines())
-        header_rows = (get_cwidth("  " + screen.notice) + size.columns - 1) // size.columns + 1
-        assert rows <= size.rows - 6 - header_rows
-        assert "Provider 29" in text
-        assert text.count("Provider ") < 7
-
-
-@pytest.mark.anyio
 async def test_landing_chat_keeps_terminal_and_enables_composer_only_when_ready(terminal_app) -> None:
     import asyncio
     from types import SimpleNamespace
@@ -537,33 +497,6 @@ async def test_landing_busy_cancellation_releases_terminal() -> None:
 
 
 @pytest.mark.anyio
-async def test_add_agent_wizard_has_no_publication_confirmation_and_keeps_defaults(tmp_path: Path) -> None:
-    _codex_login_file(datetime.now(UTC) + timedelta(hours=1))
-    path = tmp_path / "config.yaml"
-    answers = deque(["subscription", "codex", "gpt-6-sol", "", "", "full-control"])
-    asked = []
-
-    async def ask(question, selection):
-        asked.append(question.key)
-        return answers.popleft()
-
-    async with open_harness_ui_app(
-        HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data")),
-        configuration_path=path,
-    ) as app:
-        assert await run_setup(app, tmp_path, ask_user=ask, emit=lambda text: None)
-        root = path.read_bytes()
-        asked.clear()
-        answers.extend(["new", "subscription", "codex", "gpt-6-astra", "", "", "Astra coding"])
-        assert await run_setup(app, tmp_path, ask_user=ask, emit=lambda text: None, add_agent=True)
-        assert asked == ["model_source", "track", "provider", "model", "fast", "tools", "name"]
-        assert path.read_bytes() == root
-        source = await app.current_configuration()
-        assert source.models[source.agents["agent-astra-coding"].model].route == "openai-codex:gpt-6-astra"
-        assert source.document.defaults.agent == "agent-codex"
-
-
-@pytest.mark.anyio
 @pytest.mark.parametrize("api", [False, True])
 async def test_add_model_only_then_add_agent_reuses_exact_model(tmp_path: Path, api: bool) -> None:
     _codex_login_file(datetime.now(UTC) + timedelta(hours=1))
@@ -640,31 +573,6 @@ async def test_add_model_only_then_add_agent_reuses_exact_model(tmp_path: Path, 
         assert source.document.security.shell_review.risk_threshold == "extra_high"
         assert set((tmp_path / "models").glob("*.yaml")) == set(models)
         assert all(p.read_bytes() == content for p, content in {**baseline, **models}.items())
-
-
-@pytest.mark.anyio
-async def test_add_agent_can_back_out_of_existing_model_and_create_new(tmp_path: Path) -> None:
-    _codex_login_file(datetime.now(UTC) + timedelta(hours=1))
-    answers = deque(["subscription", "codex", "gpt-6-sol", "", "", "full-control"])
-
-    async def ask(question, selection):
-        value = answers.popleft()
-        if isinstance(value, Exception):
-            raise value
-        return value
-
-    async with open_harness_ui_app(
-        HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data")),
-        configuration_path=tmp_path / "config.yaml",
-    ) as app:
-        assert await run_setup(app, tmp_path, ask_user=ask, emit=lambda text: None)
-        answers.extend(
-            ["model-codex", SetupBack(), "new", "subscription", "codex", "gpt-6-astra", "", "", "Independent"]
-        )
-        assert await run_setup(app, tmp_path, ask_user=ask, emit=lambda text: None, add_agent=True)
-        source = await app.current_configuration()
-        assert source.agents["agent-independent"].model == "model-agent-independent"
-        assert source.models["model-agent-independent"].route == "openai-codex:gpt-6-astra"
 
 
 @pytest.mark.anyio

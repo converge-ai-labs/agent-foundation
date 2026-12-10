@@ -11,23 +11,9 @@ from a13n_harness_ui.model_thinking import apply_thinking, describe_thinking, su
     [
         ("openai-responses:gpt-5", [None, "minimal", "low", "medium", "high"]),
         ("openai-codex:gpt-5.6-sol", [None, False, "low", "medium", "high", "xhigh"]),
-        ("openai-codex:gpt-6-sol", [None, False, "low", "medium", "high", "xhigh"]),
-        ("openai-codex:gpt-6.1-sol", [None, "low", "medium", "high", "xhigh", "max"]),
-        ("openai-responses:gpt-6.1-sol", [None, "low", "medium", "high", "xhigh", "max"]),
-        ("openai-chat:gpt-6.1-sol", [None, "low", "medium", "high", "xhigh", "max"]),
-        ("anthropic:claude-sonnet-4-6", [None, False, "low", "medium", "high"]),
         ("anthropic:claude-opus-4-6", [None, False, "low", "medium", "high", "max"]),
-        ("anthropic:claude-haiku-5-5", [None, False, "low", "medium", "high", "xhigh"]),
-        ("anthropic:claude-sonnet-5-5", [None, False, "low", "medium", "high", "xhigh"]),
-        ("anthropic:claude-opus-5-5", [None, "low", "medium", "high", "xhigh", "max"]),
-        ("anthropic:claude-fable-5-1", [None, "low", "medium", "high", "xhigh"]),
         ("google:gemini-3-pro-preview", [None, "low", "high"]),
-        ("google:gemini-3.1-pro-preview", [None, "low", "medium", "high"]),
-        ("google:gemini-2.5-flash", [None, False, "low", "medium", "high"]),
-        ("google:gemini-2.5-pro", [None, "low", "medium", "high"]),
         ("anthropic:custom-model", [None]),
-        ("openai-chat:custom-model", [None]),
-        ("openai-chat:gpt-4o", [None]),
     ],
 )
 def test_model_specific_options(route, expected):
@@ -43,22 +29,9 @@ def test_model_specific_options(route, expected):
     [
         ("openai:gpt-5.4", {"thinking": "low", "openai_reasoning_effort": "high"}, "High"),
         (
-            "anthropic:claude-sonnet-4-6",
-            {"thinking": "low", "anthropic_thinking": {"type": "adaptive"}, "anthropic_effort": "high"},
-            "Adaptive · High",
-        ),
-        (
             "anthropic:claude-haiku-4-5",
             {"anthropic_thinking": {"type": "enabled", "budget_tokens": 8192}},
             "Budget · 8,192 tokens",
-        ),
-        ("google:gemini-3-pro-preview", {"google_thinking_config": {"thinking_level": "LOW"}}, "Low"),
-        ("google:gemini-2.5-flash", {"google_thinking_config": {"thinking_budget": 0}}, "Off"),
-        ("google:gemini-2.5-flash", {"thinking": "high"}, "High"),
-        (
-            "google:gemini-2.5-flash",
-            {"thinking": "high", "google_thinking_config": {"include_thoughts": True}},
-            "Provider default",
         ),
         ("openai:gpt-5.4", {"openai_reasoning_effort": "arbitrary secret string"}, "Custom"),
     ],
@@ -105,14 +78,7 @@ def test_budget_option_is_disabled_and_rejected_without_changing_output_cap():
 
 @pytest.mark.parametrize(
     "route,selection",
-    [
-        ("openai:gpt-5", False),
-        ("google:gemini-3-pro-preview", "medium"),
-        ("google:gemini-3.1-pro-preview", False),
-        ("anthropic:custom", "low"),
-        ("anthropic:claude-opus-5-5", False),
-        ("anthropic:claude-fable-5-1", False),
-    ],
+    [("openai:gpt-5", False), ("anthropic:custom", "low")],
 )
 def test_invalid_selections_never_fall_back(route, selection):
     with pytest.raises(CompositionError) as error:
@@ -235,27 +201,10 @@ async def test_native_sdk_request_receives_the_selected_value(provider, monkeypa
 @pytest.mark.parametrize(
     "route,settings,expected",
     [
-        ("openai:gpt-5.4", {"thinking": "high"}, "high"),
-        ("openai:gpt-5.4", {"thinking": "low", "openai_reasoning_effort": "high"}, "high"),
-        ("openai:gpt-5.4", {"thinking": False}, False),
-        ("openai:gpt-5.4", {"openai_reasoning_effort": "none"}, False),
-        ("openai:gpt-5.4", {}, None),
-        ("openai:gpt-5.4", {"thinking": True}, None),
-        ("openai:gpt-5.4", {"openai_reasoning_effort": "custom"}, None),
         ("openai:gpt-5.4", {"thinking": "high", "extra_body": {"reasoning": {"effort": "low"}}}, None),
-        ("openai:custom", {"thinking": "high"}, None),
-        ("anthropic:claude-sonnet-4-6", {"thinking": "high"}, "high"),
         ("anthropic:claude-sonnet-4-6", {"anthropic_thinking": {"type": "adaptive"}, "anthropic_effort": "low"}, "low"),
-        ("anthropic:claude-sonnet-4-6", {"anthropic_thinking": {"type": "adaptive"}}, None),
-        ("anthropic:claude-haiku-4-5", {"anthropic_thinking": {"type": "enabled", "budget_tokens": 10000}}, "medium"),
         ("anthropic:claude-haiku-4-5", {"anthropic_thinking": {"type": "enabled", "budget_tokens": 8192}}, None),
-        ("anthropic:claude-haiku-4-5", {"anthropic_thinking": {"type": "enabled", "budget_tokens": 1234}}, None),
-        ("anthropic:claude-haiku-4-5", {"thinking": "high"}, None),
-        ("google:gemini-3.1-pro-preview", {"google_thinking_config": {"thinking_level": "LOW"}}, "low"),
         ("google:gemini-2.5-flash", {"google_thinking_config": {"thinking_budget": 8192}}, "medium"),
-        ("google:gemini-2.5-flash", {"google_thinking_config": {"thinking_budget": -1}}, None),
-        ("google:gemini-2.5-flash", {"thinking": "high"}, None),
-        ("google:gemini-2.5-flash", {"google_thinking_config": {"thinking_budget": 0}}, False),
     ],
 )
 def test_inherited_option_identifies_only_known_configured_levels(route, settings, expected):

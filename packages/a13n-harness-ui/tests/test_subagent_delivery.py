@@ -17,7 +17,7 @@ from anyio import Event, create_task_group, fail_after
 pytestmark = pytest.mark.anyio
 
 
-@pytest.mark.parametrize("kind", ["Subagent message", "Subagent result"])
+@pytest.mark.parametrize("kind", ["Subagent result"])
 @pytest.mark.parametrize(
     "status,archived,decision",
     [

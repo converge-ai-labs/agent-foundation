@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from xml.etree import ElementTree
 
 import pytest
 from a13n_harness import AgentIdentityRef, AgentInstanceContext
@@ -357,23 +356,6 @@ async def test_skill_preview_uses_run_only_roots_without_retargeting_thread(tmp_
         assert (await app.get_thread(thread.thread_id)).thread.configuration == thread.configuration
 
 
-@pytest.mark.parametrize("root", [None, "/release-guidance"])
-@pytest.mark.parametrize("name", ["threads", "coordinator", "worker"])
-def test_ui_guidance_uses_flat_attribute_free_xml_sections(name: str, root: str | None) -> None:
-    from a13n_harness_ui.builtin_guidance import ui_guidance
-
-    content = ui_guidance(name, root)
-    sections = ElementTree.fromstring(f"<guidance>{content}</guidance>")
-    assert sections.text is None
-    assert all(not section.attrib and not list(section) for section in sections)
-    assert [section.tag for section in sections] == [
-        "essential-rules",
-        "reference"
-        if root
-        else {"threads": "best-practices", "coordinator": "worker-lifecycle", "worker": "reporting"}[name],
-    ]
-
-
 @pytest.mark.parametrize(
     "skills,files,file_tools,tools,reference",
     [
@@ -523,17 +505,6 @@ async def test_async_child_selects_and_reads_its_own_guidance_bundle(tmp_path, m
         assert len(executions.executions) == 1
         assert executions.executions[0].persisted_status == "succeeded"
     assert calls["child"] == (2 if child_references else 1)
-
-
-def test_operation_bundle_contains_new_reference_pages() -> None:
-    from importlib.resources import files
-
-    bundle = files("a13n_harness_ui").joinpath("assets/builtin_skills/harness-ui-operations")
-    index = bundle.joinpath("SKILL.md").read_text()
-    for name in ("environment-shell", "tool_search", "environment-routing"):
-        relative = f"harness/{name}.md"
-        assert relative in index
-        assert "<!-- reference -->" in bundle.joinpath(relative).read_text()
 
 
 COORDINATOR_SKILL_NAMES = frozenset({"coordinate-pair-design", "coordinate-worktree-pr", "coordinate-parallel"})

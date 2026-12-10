@@ -50,25 +50,44 @@ async def test_output_is_bounded_but_both_pipes_are_drained(tmp_path: Path) -> N
 
 
 @pytest.mark.parametrize("cancel", [False, True])
-async def test_timeout_and_cancel_kill_descendants(tmp_path: Path, cancel: bool) -> None:
+async def test_timeout_and_cancel_kill_descendants(tmp_path: Path, monkeypatch, cancel: bool) -> None:
     events = []
     pidfile = tmp_path / "child.pid"
+    ready = asyncio.Event()
+    original = asyncio.create_subprocess_shell
+
+    async def spawn_after_child_ready(*args, **kwargs):
+        process = await original(*args, **kwargs)
+        # The timeout starts after the child exists, even on a loaded runner.
+        await ready.wait()
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_shell", spawn_after_child_ready)
     task = asyncio.create_task(
         run_local_shell(
-            "sleep 100 & echo $! > child.pid; wait", tmp_path, events.append, timeout=0.3 if not cancel else 30
+            "sleep 100 & echo $! > child.pending; mv child.pending child.pid; wait",
+            tmp_path,
+            events.append,
+            timeout=30 if cancel else 0.1,
         )
     )
-    async with asyncio.timeout(3):
-        # The redirection creates the file before echo writes the PID line.
-        while not pidfile.exists() or not pidfile.read_text().endswith("\n"):
-            await asyncio.sleep(0.01)
-    child = int(pidfile.read_text())
-    if cancel:
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
+    try:
+        async with asyncio.timeout(5):
+            while not pidfile.exists():
+                await asyncio.sleep(0.01)
+        child = int(pidfile.read_text())
+        ready.set()
+        if cancel:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
             await task
-    else:
-        await task
+    finally:
+        ready.set()
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
     assert events[-1].phase == ("cancelled" if cancel else "timed_out")
     # A reparented zombie may await init on Linux, but may not still be executing.
     proc = await asyncio.create_subprocess_exec("ps", "-o", "stat=", "-p", str(child), stdout=asyncio.subprocess.PIPE)
@@ -80,23 +99,33 @@ async def test_cancel_during_spawn_still_drains_full_pipes(tmp_path: Path, monke
     from a13n_harness_ui.interactive import local_shell
 
     original = asyncio.create_subprocess_shell
-    spawned, release = asyncio.Event(), asyncio.Event()
+    backpressured, release = asyncio.Event(), asyncio.Event()
     events = []
 
     async def delayed_spawn(*args, **kwargs):
         process = await original(*args, **kwargs)
-        await asyncio.sleep(0.15)
-        spawned.set()
+        assert process.stdout is not None
+        # StreamReader pauses its pipe transport once its unread buffer is full.
+        # Keep the spawn pending until the test cancels the caller.
+        while not process.stdout._paused and not release.is_set():
+            await asyncio.sleep(0.01)
+        backpressured.set()
         await release.wait()
         return process
 
     monkeypatch.setattr(local_shell.asyncio, "create_subprocess_shell", delayed_spawn)
     task = asyncio.create_task(run_local_shell("yes", tmp_path, events.append, output_limit=1024))
-    await asyncio.wait_for(spawned.wait(), 3)
-    task.cancel()
-    release.set()
-    with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(task, 3)
+    try:
+        await asyncio.wait_for(backpressured.wait(), 5)
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
     assert events[-1].phase == "cancelled"
 
 

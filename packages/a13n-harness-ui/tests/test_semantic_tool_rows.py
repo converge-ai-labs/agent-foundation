@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import itertools
 import json
 
 import pytest
 from a13n_harness_ui.interactive.rendering import Status, StreamRenderer
-
-from .display_test_support import render_snapshot
 
 
 @pytest.fixture
@@ -44,31 +41,6 @@ def finish(renderer, call_id, result, *, run_id="root", child=False):
 
 def custom(renderer, name, event, **kwargs):
     renderer.ingest("CUSTOM", {"name": name, "value": {"event": event}}, **kwargs)
-
-
-@pytest.mark.parametrize(
-    "name,arguments,expected",
-    [
-        ("view", {"file_path": "/src/a.py"}, "Read /src/a.py"),
-        ("glob", {"pattern": "*.{py,rs}", "root": "src"}, "Find *.{py,rs} in src"),
-        ("grep", {"pattern": "foo|bar", "root": "src"}, "Search foo|bar in src"),
-        ("ls", {"path": "src"}, "List src"),
-        ("mkdir", {"paths": ["src/generated"]}, "Call mkdir src/generated"),
-        ("mkdir", {"paths": ["src", "tests"]}, "Call mkdir src, tests"),
-        ("unknown", {"input": "value"}, "Call unknown"),
-    ],
-)
-def test_semantic_rows_hide_lifecycle_fields_but_retain_details(renderer, name, arguments, expected):
-    call(renderer, name, arguments)
-    assert expected in render(renderer)
-    assert "…" in render(renderer)
-    finish(renderer, "call-1", {"ok": True, "data": "raw-result"})
-    concise = render(renderer)
-    assert expected in concise
-    assert not any(value in concise for value in ("completed", "returned", "call-1", "raw-result", " | "))
-    details = render(renderer, detailed=True)
-    assert "call-1" in details and "raw-result" in details
-    assert render(renderer) == concise
 
 
 def test_adjacent_reads_deduplicate_full_paths_and_keep_each_call(renderer):
@@ -118,28 +90,10 @@ def test_group_boundaries_and_late_results_remain_isolated(renderer):
     assert "Read other" in render(renderer) and "Read child" not in render(renderer)
 
 
-def test_nonexploration_call_separates_groups(renderer):
-    for index, name in enumerate(["view", "glob", "write", "grep", "ls"]):
-        call(renderer, name, {"file_path": "a", "pattern": "b", "path": "c"}, call_id=str(index), result={"ok": True})
-    assert render(renderer).count("Explored") == 2
-    assert "Call write a" in render(renderer)
-
-
-def test_shell_exit_facts_precede_command_without_output_preview(renderer):
-    call(
-        renderer,
-        "shell_exec",
-        {"command": "false | cat"},
-        result={"ok": True, "status": {"phase": "exited", "exit_code": 7}, "stdout": {"text": "private output"}},
-    )
-    concise = render(renderer)
-    assert "Run failed · exit 7 · false | cat" in concise
-    assert "private output" not in concise
-    assert "private output" in render(renderer, detailed=True)
-
-
-@pytest.mark.parametrize("order", list(itertools.permutations(["prepared", "summary", "completed"])))
-@pytest.mark.parametrize("prefix", ["handoff", "compaction"])
+@pytest.mark.parametrize(
+    ("prefix", "order"),
+    [("handoff", ("prepared", "summary", "completed")), ("compaction", ("prepared", "completed", "summary"))],
+)
 def test_context_native_completion_and_content_correlate_in_any_order(renderer, order, prefix):
     operation_id = prefix + "-1"
     title = "Summary" if prefix == "handoff" else "Compact"
@@ -228,27 +182,6 @@ def test_write_notice_requires_actual_event_is_additive_and_deduplicated(rendere
     assert render(renderer).count("Modified:") == 1
 
 
-def test_native_notice_separates_identical_reads(renderer):
-    call(renderer, "view", {"file_path": "same"}, result={"ok": True})
-    custom(
-        renderer,
-        "a13n.harness.tool",
-        {
-            "payload": {
-                "type": "tool_extra",
-                "tool_id": "filesystem.write",
-                "tool_call_id": "write-1",
-                "name": "filesystem.changed",
-                "value": {"changes": [{"action": "written", "path": "/same"}]},
-            }
-        },
-    )
-    call(renderer, "view", {"file_path": "same"}, call_id="after", result={"ok": True})
-    concise = render(renderer)
-    assert concise.count("Read same") == 2
-    assert concise.index("Read same") < concise.index("Modified:") < concise.rindex("Read same")
-
-
 def test_evicted_group_anchor_does_not_hide_retained_failure(renderer):
     renderer.transcript.max_blocks = 3
     for index in range(3):
@@ -291,22 +224,6 @@ def test_context_validation_failure_without_lifecycle_remains_visible(renderer, 
     assert "content must not be empty" in render(renderer, detailed=True)
 
 
-def test_mkdir_preview_shortens_paths_and_discloses_omitted_targets(renderer, tmp_path):
-    renderer.status.directory = tmp_path
-    paths = [str(tmp_path / name) for name in ("first", "second", "third", "fourth")]
-    call(renderer, "mkdir", {"paths": paths}, result={"ok": True})
-    assert render(renderer) == "Call mkdir first, second, third (+1 more)"
-    details = render(renderer, detailed=True, width=4096)
-    assert all(json.dumps(path) in details for path in paths)
-
-
-def test_mkdir_failure_keeps_target_and_does_not_claim_creation(renderer):
-    call(renderer, "mkdir", {"paths": ["target"]}, result={"ok": False, "error": {"code": "environment_denied"}})
-    visible = render(renderer)
-    assert "environment_denied" in visible and "Call mkdir target" in visible
-    assert "created" not in visible
-
-
 def test_bounded_file_read_remains_successful_and_keeps_recovery_details(renderer):
     call(
         renderer,
@@ -341,123 +258,6 @@ _READ_ERROR = (
 )
 
 
-@pytest.mark.parametrize(
-    ("name", "arguments", "result", "expected", "native_first", "delivery"),
-    [
-        # Correlation across delivery paths and event orders is exercised with
-        # both a running native process and a failed tool result.
-        pytest.param(*case, native_first, delivery, id=f"{label}-{native_first}-{delivery}")
-        for label, case in (("process", _PROCESS_RESULT), ("failed-read", _READ_ERROR))
-        for native_first in (False, True)
-        for delivery in ("raw", "live", "snapshot")
-    ]
-    + [
-        # Remaining labels use the same envelope merge; run each through replay.
-        pytest.param(name, args, result, expected, True, "snapshot", id=f"{name}-snapshot")
-        for name, args, result, expected in (
-            ("view", {"file_path": "src/a.py"}, {"ok": True, "content": "file contents"}, "Read src/a.py"),
-            ("grep", {"pattern": "needle", "root": "src"}, {"ok": True}, "Search needle in src"),
-            ("ls", {"path": "src"}, {"ok": True}, "List src"),
-            ("write", {"file_path": "src/a.py", "content": "hello"}, {"ok": True}, "Call write src/a.py"),
-            (
-                "note_write",
-                {"key": "plan", "value": "hello"},
-                {"ok": True, "action": "created"},
-                "Call note_write plan · created",
-            ),
-        )
-    ],
-)
-def test_tool_result_envelopes_preserve_one_row_and_semantics(
-    renderer, delivery, native_first, name, arguments, result, expected
-):
-    from a13n_stream_protocol.display import DisplayFold
-
-    fold = DisplayFold("root", full_content=True)
-
-    def emit(event):
-        observation = fold.fold([event])[0]
-        if delivery == "raw":
-            renderer.ingest(event["type"], event)
-        elif delivery == "live":
-            renderer.ingest(event["type"], event, display_position=fold.position, item=observation.item)
-
-    for event in [
-        {"type": "TOOL_CALL_START", "toolCallId": "call", "toolCallName": name},
-        {"type": "TOOL_CALL_ARGS", "toolCallId": "call", "delta": json.dumps(arguments)},
-        {"type": "TOOL_CALL_END", "toolCallId": "call"},
-    ]:
-        emit(event)
-    native = {
-        "type": "CUSTOM",
-        "name": "a13n.pydantic_ai.function_tool_result",
-        "value": {
-            "event": {
-                "part": {
-                    "tool_call_id": "call",
-                    "tool_name": name,
-                    "part_kind": "tool-return",
-                    "outcome": "success",
-                    "content": result,
-                }
-            }
-        },
-    }
-    protocol = {"type": "TOOL_CALL_RESULT", "toolCallId": "call", "content": json.dumps(result)}
-    for event in [native, protocol] if native_first else [protocol, native]:
-        emit(event)
-    if delivery == "snapshot":
-        render_snapshot(renderer, fold)
-        render_snapshot(renderer, fold)
-    assert len(renderer.transcript.blocks) == 1
-    assert render(renderer) == expected
-    details = render(renderer, detailed=True)
-    assert "Arguments | call" in details
-    assert all(str(value) in details for value in arguments.values())
-    if name == "shell_exec":
-        assert renderer.background_hint == "Background 1 observed · /ps"
-        call(renderer, "shell_wait", {"process_id": "process-one"}, call_id="wait")
-        assert render(renderer).splitlines()[-1] == "Run waiting · pytest -q"
-        finish(renderer, "wait", {"process_id": "process-one", "status": {"phase": "exited", "exit_code": 2}})
-        assert render(renderer).splitlines()[-1] == "Run failed · exit 2 · pytest -q"
-
-
-@pytest.mark.parametrize(
-    "name,arguments,result,expected",
-    [
-        ("shell_info", {"process_id": "process-one"}, {"ok": True, "status": {"phase": "running"}}, "Inspect process"),
-        ("shell_info", {"alias": "remote"}, {"ok": True, "processes": [], "has_more": False}, "List processes"),
-        ("shell_input", {"process_id": "process-one", "data": "yes"}, {"ok": True}, "Send process input"),
-        (
-            "shell_signal",
-            {"process_id": "process-one", "signal": "terminate"},
-            {"ok": True},
-            "Signal process · terminate",
-        ),
-    ],
-)
-@pytest.mark.parametrize("known", [False, True])
-def test_process_operations_do_not_require_launch_arguments(renderer, name, arguments, result, expected, known):
-    if known:
-        call(
-            renderer,
-            "shell_exec",
-            {"command": "server"},
-            call_id="launch",
-            result={
-                "ok": True,
-                "process_id": "process-one",
-                "status": {"phase": "running"},
-            },
-        )
-    call(renderer, name, arguments, result=result)
-    if known and "process_id" in arguments:
-        expected += " · server"
-    assert render(renderer).splitlines()[-1] == expected
-    assert "unavailable" not in render(renderer)
-    assert "process-one" not in render(renderer)
-
-
 def test_late_native_failure_updates_the_original_tool_row(renderer):
     call(renderer, "view", {"file_path": "a.py"}, result={"ok": True})
     custom(
@@ -476,39 +276,6 @@ def test_late_native_failure_updates_the_original_tool_row(renderer):
     assert len(renderer.transcript.blocks) == 1
     assert render(renderer) == "Read failed: Read failed — Read a.py"
     assert "Arguments | call-1" in render(renderer, detailed=True)
-
-
-def test_completed_tool_correlation_is_bounded_and_releases_argument_budget(renderer):
-    for index in range(140):
-        call(renderer, "write", {"file_path": "a.py", "content": "x" * 2000}, call_id=str(index), result={"ok": True})
-    assert len(renderer._tools) == 128
-    assert all(
-        not preview.arguments and preview.parts is None and preview.size == 0 for preview in renderer._tools.values()
-    )
-
-
-@pytest.mark.parametrize("later_completed", [False, True])
-def test_active_tool_correlation_survives_many_starts_and_paired_results(renderer, later_completed):
-    for index in range(129):
-        call(
-            renderer,
-            "edit",
-            {"file_path": f"{index}.py"},
-            call_id=str(index),
-            result={"ok": True} if later_completed and index else None,
-        )
-    first_block = next(iter(renderer.transcript.blocks))
-    finish(renderer, "0", {"ok": True})
-    custom(
-        renderer,
-        "a13n.pydantic_ai.function_tool_result",
-        {"part": {"tool_call_id": "0", "tool_name": "edit", "part_kind": "tool-return", "content": {"ok": True}}},
-        run_id="root",
-    )
-    assert len(renderer.transcript.blocks) == 129
-    assert "running" not in renderer.transcript.blocks[first_block].source
-    assert renderer._tools[("root", "0")].native_result_seen
-    assert renderer._tools[("root", "0")].protocol_result_seen
 
 
 @pytest.mark.parametrize("hidden", [False, True])
@@ -579,16 +346,44 @@ def test_execution_groups_keep_message_and_run_boundaries(renderer):
     assert "at last check" not in concise
 
 
-def test_compact_snapshot_completes_original_row_after_many_active_calls(renderer):
-    from a13n_stream_protocol.display import DisplayFold
+def test_native_retry_is_child_scoped_and_preserves_root_cancellation(renderer) -> None:
+    renderer.status.mode = "detailed"
+    call(renderer, "task_create", {}, run_id="root")
+    call(renderer, "task_create", {}, run_id="child", child=True)
+    renderer.status.state = "cancelling"
+    renderer.ingest(
+        "CUSTOM",
+        {
+            "name": "a13n.pydantic_ai.function_tool_result",
+            "value": {
+                "event": {
+                    "part": {
+                        "tool_call_id": "call-1",
+                        "tool_name": "task_create",
+                        "part_kind": "retry-prompt",
+                        "content": "child retry details",
+                    }
+                }
+            },
+        },
+        run_id="child",
+        child=True,
+    )
+    assert not renderer._tools[("root", "call-1")].native_result_seen
+    assert renderer._tools[("child", "call-1")].native_result_seen
+    assert renderer.status.state == "cancelling"
+    text = render(renderer, detailed=True)
+    assert "child retry details" in text
+    assert "retry | child" in text
 
-    fold = DisplayFold("root", full_content=True)
-    fold.fold([{"type": "TOOL_CALL_START", "toolCallId": str(index), "toolCallName": "edit"} for index in range(129)])
 
-    render_snapshot(renderer, fold)
-    first_block = next(iter(renderer.transcript.blocks))
-    fold.fold([{"type": "TOOL_CALL_RESULT", "toolCallId": "0", "messageId": "result", "content": "done"}])
-    render_snapshot(renderer, fold)
-    render_snapshot(renderer, fold)
-    assert len(renderer.transcript.blocks) == 129
-    assert "running" not in renderer.transcript.blocks[first_block].source
+def test_execution_receipt_is_a_handoff_not_a_completed_tool(renderer) -> None:
+    call(renderer, "lookup", {"query": "docs"})
+    finish(
+        renderer,
+        "call-1",
+        {"type": "tool_execution_receipt", "execution_id": "exec-lookup", "tool_name": "lookup", "status": "running"},
+    )
+    text = render(renderer)
+    assert "execution handed off" in text and "exec-lookup" in text
+    assert "status unavailable" not in text

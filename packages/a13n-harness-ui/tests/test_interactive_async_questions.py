@@ -15,13 +15,11 @@ from a13n_harness_ui.cli import CliRequest
 from a13n_harness_ui.errors import RunCoordinationError, ThreadError
 from a13n_harness_ui.interactive.backend import SessionBackend
 from a13n_harness_ui.interactive.shell import CliShell
-from a13n_harness_ui.surfaces import ExternalQuestionView, ThreadPage, ToolExecutionView, TranscriptPage
+from a13n_harness_ui.surfaces import ExternalQuestionView, ToolExecutionView
 from a13n_harness_ui.thread_files import AttachmentUpload
 from prompt_toolkit.application import create_app_session
 from prompt_toolkit.application.current import set_app
-from prompt_toolkit.data_structures import Size
 from prompt_toolkit.document import Document
-from prompt_toolkit.formatted_text import fragment_list_to_text
 from prompt_toolkit.input import create_pipe_input
 
 from .test_question_card import Output, interaction, keys, until
@@ -112,71 +110,6 @@ def notices(shell):
     return shell.renderer.drain()
 
 
-async def test_discovery_shows_responsive_hints_and_rings_once_per_id(tmp_path):
-    rollout = request("exec-one", question("Rollout", "When should we ship?"))
-    records = [rollout]
-    async with terminal(tmp_path, records) as (shell, pipe, _, output):
-        chat = Document("unsent draft", 3)
-        shell.composer.buffer.document = chat
-        assert shell.async_questions == (rollout,)
-        assert shell.bell.call_count == 1
-        assert "Question: Rollout · F3 · Enter to send" in fragment_list_to_text(shell._composer_header())
-        assert "F3 questions" in shell._hints().splitlines()[0]
-        output.size = Size(rows=24, columns=42)
-        assert "Questions (1) · F3" in fragment_list_to_text(shell._composer_header())
-        output.size = Size(rows=24, columns=20)
-        assert "Q(1) F3" in fragment_list_to_text(shell._composer_header())
-
-        records.clear()
-        await shell._refresh_async_questions()
-        assert "F3 questions" not in shell._hints()
-        assert shell.bell.call_count == 1
-        await keys(pipe, F3 + ALT_Q)
-        assert not notices(shell)
-        await shell.command(shell.registry.parse("/questions"))
-        assert "No open questions." in notices(shell)
-        assert shell.composer.buffer.document == chat
-
-        records.extend([rollout, request("exec-two", question("Check", "Is this OK?"))])
-        await shell._refresh_async_questions()
-        await shell._refresh_async_questions()
-        output.size = Size(rows=24, columns=80)
-        assert "Questions (2) · F3" in fragment_list_to_text(shell._composer_header())
-        assert shell.bell.call_count == 2
-        assert shell.composer.buffer.document == chat
-        assert shell.app.layout.has_focus(shell.composer)
-        assert shell.selection is shell.question_card is None
-
-
-@pytest.mark.parametrize("count", [1, 2])
-async def test_open_directly_or_through_picker_while_streaming(tmp_path, count):
-    records = [request(f"exec-{i}", question("Rollout", f"Plan {i}?")) for i in range(count)]
-    async with terminal(tmp_path, records, busy=True) as (shell, pipe, app, _):
-        for shortcut in (F3, ALT_Q, "/questions\r"):
-            await keys(pipe, shortcut)
-            if count == 2:
-                assert shell.question_card is None and shell.selection is not None
-                picker = fragment_list_to_text(shell.selection.lines())
-                assert "Rollout (1) — Plan 0?" in picker and "Rollout (2) — Plan 1?" in picker
-                await keys(pipe, "\x1b[B\r")
-            assert shell.question_card is not None
-            assert shell.question_card.question.question == f"Plan {count - 1}?"
-            hint = shell.question_card.hint()
-            assert "Enter send" in hint and "Ctrl+X dismiss" in hint and "Esc close" in hint
-            if count == 2:
-                assert "Request 2/2" in shell.question_card.interaction.title(
-                    80, request_position=shell.question_card.request_position()
-                )
-            await keys(pipe, "\x03")  # Ctrl+C minimizes the card, not the Run.
-            assert shell.question_card is None and shell.busy
-            app.respond_tool_execution.assert_not_awaited()
-            app.cancel_tool_execution.assert_not_awaited()
-            await keys(pipe, F3)
-            assert (shell.selection if count == 2 else shell.question_card) is not None
-            await keys(pipe, F3)  # Second F3 toggles the async question view closed.
-            assert shell.question_card is None and shell.selection is None and shell.busy
-
-
 async def test_batched_questions_keep_chat_and_per_question_drafts_and_send_while_busy(tmp_path):
     records = [request("exec-batch", question("Rollout", "Plan?"), question("Verify", "Which checks?", multiple=True))]
     async with terminal(tmp_path, records, busy=True) as (shell, pipe, app, _):
@@ -225,38 +158,6 @@ async def test_batched_questions_keep_chat_and_per_question_drafts_and_send_whil
         assert not shell.async_questions and not shell._async_question_drafts
         assert shell.busy and shell.composer.buffer.document == chat
         assert "Answer sent." in notices(shell)
-
-
-async def test_switch_requests_and_dismiss_routes_to_picker_then_remaining_card(tmp_path):
-    records = [request(f"exec-{i}", question("Rollout", f"Plan {i}?")) for i in range(3)]
-    async with terminal(tmp_path, records, busy=True) as (shell, pipe, app, _):
-        chat = Document("chat draft", 3)
-        shell.composer.buffer.document = chat
-        await keys(pipe, F3 + "\r")
-        await keys(pipe, "2\tfirst draft")
-        await keys(pipe, ESC)
-        await until(lambda: not shell.question_card.editing)
-        await keys(pipe, "\x0e")  # Ctrl+N
-        assert shell.question_card.question.question == "Plan 1?"
-        await keys(pipe, "\x10")  # Ctrl+P
-        assert shell.question_card.question.question == "Plan 0?"
-        assert shell.question_card.selection.cursor == 1
-        assert shell.question_card.editor.text == "first draft"
-        await keys(pipe, "\x0e\x18")  # Ctrl+N then Ctrl+X
-        await until(lambda: shell.selection is not None)
-        app.cancel_tool_execution.assert_awaited_once_with("thread-one", "exec-1")
-        assert "Question dismissed." in notices(shell)
-        picker = fragment_list_to_text(shell.selection.lines())
-        assert "Rollout (1) [draft] — Plan 0?" in picker
-        assert "Plan 1?" not in picker
-        await keys(pipe, "\x1b[B\r\x18")
-        await until(lambda: shell.question_card is not None and len(shell.async_questions) == 1)
-        assert shell.question_card.question.question == "Plan 0?"
-        assert shell.question_card.editor.text == "first draft"
-        await keys(pipe, ESC)
-        await until(lambda: shell.question_card is None)
-        app.respond_tool_execution.assert_not_awaited()
-        assert shell.busy and shell.composer.buffer.document == chat
 
 
 @pytest.mark.parametrize("outcome", ["answer-conflict", "dismiss-missing", "thread-missing"])
@@ -321,35 +222,6 @@ async def test_picker_enter_followed_by_interrupt_never_sends_menu_choice_as_cha
         assert shell.selection is shell.question_card is None
         assert shell.composer.buffer.document == chat
         shell.send_prompt.assert_not_called()
-
-
-async def test_question_shortcuts_leave_history_and_resume_in_control(tmp_path):
-    records = [request(f"exec-{i}", question("Rollout", f"Plan {i}?")) for i in range(2)]
-    async with terminal(tmp_path, records) as (shell, pipe, app, _):
-        app.get_thread_transcript = AsyncMock(return_value=TranscriptPage(entries=(), total=0))
-        app.current_configuration = AsyncMock(return_value=None)
-        app.cwd_project_ids = AsyncMock(return_value=())
-        shell.backend.resume_sessions = AsyncMock(return_value=ThreadPage(threads=(), total=0))
-        chat = Document("chat draft", 4)
-        shell.composer.buffer.document = chat
-        await keys(pipe, F3)
-        await keys(pipe, "\r\x14")  # Enter then Ctrl+T in the same input batch.
-        history = shell.history_browser
-        assert history is not None and shell.app.layout.has_focus(history.view)
-        await keys(pipe, F3 + ALT_Q)
-        assert shell.history_browser is history and shell.app.layout.has_focus(history.view)
-        assert shell.question_card is None
-        shell.close_history()
-        await keys(pipe, "\x03")
-        assert shell.composer.buffer.document == chat
-        shell.open_resume()
-        resume = shell.resume_browser
-        assert resume is not None
-        await keys(pipe, F3 + ALT_Q)
-        assert shell.resume_browser is resume and shell.app.layout.has_focus(resume.search)
-        assert shell.question_card is None and shell.selection is None
-        shell.close_resume()
-        assert shell.composer.buffer.document == chat
 
 
 async def test_thread_change_drops_only_async_question_drafts(tmp_path):

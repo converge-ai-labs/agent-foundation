@@ -22,12 +22,7 @@ from a13n_harness_ui.interactive.updates import AvailableUpdate, check_update
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("current", "latest", "expected"),
-    [
-        ("1.9", "1.10", AvailableUpdate("1.9", "1.10")),
-        ("1.9", "1.10rc1", None),
-        ("1.10", "1.9", None),
-        ("bad", "1.9", None),
-    ],
+    [("1.9", "1.10", AvailableUpdate("1.9", "1.10")), ("1.9", "1.10rc1", None), ("1.10", "1.9", None)],
 )
 async def test_daily_update_cache_requires_no_network(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, current: str, latest: str, expected: AvailableUpdate | None

@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
+import psutil
 import pytest
 import uvicorn
 from a13n_envd_client import EIPDeviceConnection
@@ -94,6 +95,34 @@ async def app_listener(tmp_path, recipe=None):
 
 @asynccontextmanager
 async def daemon(tmp_path, carrier, *, endpoint, monitoring=None, full_control=False):
+    async with _daemon_process(
+        tmp_path, carrier, endpoint=endpoint, monitoring=monitoring, full_control=full_control
+    ) as (root, _):
+        yield root
+
+
+@asynccontextmanager
+async def ephemeral_http_daemon(tmp_path, *, full_control=False):
+    async with _daemon_process(tmp_path, "http", endpoint="http://127.0.0.1:0", full_control=full_control) as (
+        root,
+        process,
+    ):
+        # The daemon owns the kernel-assigned socket from bind until teardown.
+        # Neither its health endpoint nor the supervisor is enabled in this fixture.
+        native = psutil.Process(process.pid)
+        async with asyncio.timeout(10):
+            while True:
+                listeners = await asyncio.to_thread(native.net_connections, kind="tcp")
+                bound = [c.laddr for c in listeners if c.status == psutil.CONN_LISTEN and c.laddr.ip == "127.0.0.1"]
+                if bound:
+                    (address,) = bound
+                    break
+                await asyncio.sleep(0.01)
+        yield root, f"http://{address.ip}:{address.port}"
+
+
+@asynccontextmanager
+async def _daemon_process(tmp_path, carrier, *, endpoint, monitoring=None, full_control=False):
     executable = Path(os.environ["A13N_ENVD_TEST_BINARY"]).resolve()
     root = tmp_path / "remote"
     root.mkdir()
@@ -142,7 +171,7 @@ async def daemon(tmp_path, carrier, *, endpoint, monitoring=None, full_control=F
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        yield root
+        yield root, process
     finally:
         if process.returncode is None:
             process.terminate()

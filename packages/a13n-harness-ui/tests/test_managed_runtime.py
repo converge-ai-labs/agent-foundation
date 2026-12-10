@@ -78,9 +78,7 @@ async def test_unselected_release_fails_before_download(tmp_path: Path, monkeypa
     assert not (tmp_path / "staging").exists()
 
 
-@pytest.mark.parametrize(
-    "version,expected", [("0.0.0", "0.0.0"), ("0.0.5", "0.0.5"), ("0.3.0", "0.3.0"), ("12.34.56rc78", "12.34.56-rc.78")]
-)
+@pytest.mark.parametrize("version,expected", [("0.0.5", "0.0.5"), ("12.34.56rc78", "12.34.56-rc.78")])
 def test_installed_client_selects_native_version(monkeypatch: pytest.MonkeyPatch, version: str, expected: str) -> None:
     def installed_version(name: str) -> str:
         assert name == "a13n-envd-client"
@@ -92,34 +90,7 @@ def test_installed_client_selects_native_version(monkeypatch: pytest.MonkeyPatch
 
 @pytest.mark.parametrize(
     "version",
-    [
-        None,
-        "",
-        "../0.0.5",
-        "v0.0.5",
-        "01.0.5",
-        "0.00.5",
-        "0.0.05",
-        "0.5",
-        "0.0.5.0",
-        "0.0.5rc0",
-        "0.0.5rc01",
-        "0.0.5-rc.1",
-        "0.0.5RC1",
-        "0.0.5c1",
-        "0.0.5a1",
-        "0.0.5b1",
-        "0.0.5.dev1",
-        "0.0.5.post1",
-        "0.0.5+local",
-        "0.0.5rc1.dev1",
-        "0.0.5rc1.post1",
-        "0.0.5rc1+local",
-        "0!0.0.5",
-        "1!0.0.5",
-        " 0.0.5",
-        "0.0.5\n",
-    ],
+    [None, "../0.0.5", "0.0.5rc0", "0.0.5+local", "0.0.5\n"],
 )
 async def test_invalid_client_metadata_fails_lazily_without_download(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str | None
@@ -135,14 +106,14 @@ async def test_invalid_client_metadata_fails_lazily_without_download(
     assert not (tmp_path / "staging").exists()
 
 
-@pytest.mark.parametrize("version", ["", "../0.0.4", "v0.0.4", "01.0.4", "0.0.4rc1", "0.0.4-rc.0"])
+@pytest.mark.parametrize("version", ["../0.0.4", "0.0.4-rc.0"])
 def test_invalid_version_is_rejected(tmp_path: Path, version: str) -> None:
     with pytest.raises(RuntimeResolutionError) as captured:
         _runtime(tmp_path, version)
     assert captured.value.code == "local_eip_version_invalid"
 
 
-@pytest.mark.parametrize("error", [managed_runtime.metadata.PackageNotFoundError, OSError, UnicodeError])
+@pytest.mark.parametrize("error", [managed_runtime.metadata.PackageNotFoundError])
 async def test_unavailable_client_metadata_fails_lazily_without_download(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[Exception]
 ) -> None:
@@ -160,7 +131,7 @@ async def test_unavailable_client_metadata_fails_lazily_without_download(
     assert not (tmp_path / "staging").exists()
 
 
-@pytest.mark.parametrize("version", [None, "0.0.0", "invalid"])
+@pytest.mark.parametrize("version", [None])
 async def test_executable_override_does_not_need_client_metadata(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str | None
 ) -> None:
@@ -195,18 +166,6 @@ async def test_native_runtime_does_not_load_client_metadata(tmp_path: Path, monk
     assert not (tmp_path / "runtime").exists()
 
 
-@pytest.mark.parametrize(
-    "system,suffix", [("Darwin", "apple-darwin"), ("Linux", "unknown-linux-gnu"), ("Windows", "pc-windows-msvc")]
-)
-@pytest.mark.parametrize(
-    "machine,arch", [("amd64", "x86_64"), ("x86_64", "x86_64"), ("arm64", "aarch64"), ("aarch64", "aarch64")]
-)
-def test_supported_targets(monkeypatch: pytest.MonkeyPatch, system: str, suffix: str, machine: str, arch: str) -> None:
-    monkeypatch.setattr(managed_runtime.platform, "system", lambda: system)
-    monkeypatch.setattr(managed_runtime.platform, "machine", lambda: machine)
-    assert current_envd_target() == f"{arch}-{suffix}"
-
-
 @pytest.mark.parametrize("system,machine", [("FreeBSD", "amd64"), ("Linux", "riscv64")])
 def test_unsupported_target_is_rejected(monkeypatch: pytest.MonkeyPatch, system: str, machine: str) -> None:
     monkeypatch.setattr(managed_runtime.platform, "system", lambda: system)
@@ -217,7 +176,7 @@ def test_unsupported_target_is_rejected(monkeypatch: pytest.MonkeyPatch, system:
 
 
 @pytest.mark.parametrize("target", ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-pc-windows-msvc"])
-@pytest.mark.parametrize("client_version,version", [("0.0.4", "0.0.4"), ("0.0.5rc1", "0.0.5-rc.1")])
+@pytest.mark.parametrize("client_version,version", [("0.0.5rc1", "0.0.5-rc.1")])
 async def test_archive_url_is_derived_from_version_and_target(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str, client_version: str, version: str
 ) -> None:

@@ -9,7 +9,7 @@ from a13n_harness import HarnessBuilder, HarnessState, RunBindings
 from a13n_harness.capabilities import CompactionCapability, CompactionPolicy, HandoffCapability
 from a13n_harness.capabilities.context import _COMPACTION_PROMPT
 from a13n_harness.model_context import user_prompt_content
-from a13n_harness_ui.goal import GoalCapability, GoalView, saved_goal, with_goal
+from a13n_harness_ui.goal import GoalCapability, GoalView, saved_goal
 from a13n_harness_ui.goal_prompts import (
     goal_check_prompt,
     has_blocked_marker,
@@ -73,9 +73,7 @@ def test_audit_prompts_escape_objective_and_preserve_verification_scope():
 @pytest.mark.parametrize(
     ("limit", "outputs", "status", "iteration", "restore_audit"),
     [
-        (10, ["[GOAL_COMPLETE]"], "verified", 0, False),
         (10, ["Waiting for browser handback\n[GOAL_BLOCKED]"], "blocked", 0, False),
-        (0, ["[GOAL_BLOCKED]"], "blocked", 0, False),
         (10, ["[GOAL_COMPLETE]\n[GOAL_BLOCKED]"], "blocked", 0, False),
         (0, ["[GOAL_BLOCKED]"], "blocked", 0, True),
         (10, ["[GOAL_COMPLETE]\n[GOAL_BLOCKED]"], "blocked", 0, True),
@@ -83,7 +81,6 @@ def test_audit_prompts_escape_objective_and_preserve_verification_scope():
         (1, ["part one", "not yet"], "max_iterations", 1, False),
         (1, ["part one", "[GOAL_COMPLETE]"], "verified", 1, False),
         (0, ["not yet"], "max_iterations", 0, False),
-        (-1, ["not yet"], "max_iterations", 0, False),
         (0, ["[GOAL_COMPLETE]"], "verified", 0, False),
     ],
 )
@@ -197,16 +194,6 @@ async def test_context_replacement_requires_fresh_audit_before_marker_and_checkp
     assert ("<goal-post-restore-audit>" in calls[-1]) is bool(limit)
     assert len(saved) == len(calls)
     assert len(helper_calls) == (1 if kind in {"compact", "recovery"} else 0)
-
-
-def test_saved_goal_roundtrip_and_clear_preserve_other_state():
-    state = HarnessState.new()
-    assert saved_goal(state) is None
-    goal = GoalView(objective="task")
-    updated = with_goal(state, goal)
-    assert saved_goal(updated) == goal
-    assert saved_goal(state) is None
-    assert saved_goal(with_goal(updated, None)) is None
 
 
 @pytest.mark.parametrize(

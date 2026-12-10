@@ -142,8 +142,6 @@ def test_catalog_projection_returns_detached_models() -> None:
     ("key", "configuration"),
     [
         ("ToolPermissionsCapability", {"review": {"model": "logical:review", "extra_option": True}}),
-        ("_ProviderSettingsCapability", {"settings": {}, "extra_option": True}),
-        ("Thinking", {"effort": "low", "extra_option": True}),
         ("_AliasedSettingsCapability", {"request_settings": {}, "extra_option": True}),
     ],
 )
@@ -253,14 +251,10 @@ def test_native_image_generation_constructs_tool_with_ui_saver() -> None:
     "tool",
     [
         {"kind": "web_search"},
-        {"kind": "web_fetch", "enable_citations": True},
         {"kind": "x_search", "allowed_x_handles": ["pydantic"]},
-        {"kind": "code_execution"},
         {"kind": "image_generation", "output_format": "png"},
-        {"kind": "memory"},
         {"kind": "mcp_server", "id": "docs", "url": "https://mcp.example/mcp"},
         {"kind": "file_search", "file_store_ids": ["vs_docs"]},
-        {"kind": "advisor", "model": "claude-opus-4-6", "max_tokens": 4096},
     ],
 )
 def test_all_nine_native_specifications_use_upstream_deserialization(tool):

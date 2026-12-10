@@ -21,9 +21,11 @@ from a13n_harness.providers.model.oauth import (
 )
 from a13n_harness_ui.composition.models import ResolvedModelRecipe
 from a13n_harness_ui.configuration import GrokSubscriptionAuthentication
+from a13n_harness_ui.model_accounts import coordination
 from a13n_harness_ui.model_accounts.grok import GrokAccountStore, resolve_grok_policy
 from a13n_harness_ui.model_accounts.models import RequiredAction
 from a13n_harness_ui.model_runtime import GrokSubscriptionSource, HarnessUiModelResolver
+from filelock import FileLock, Timeout
 from pydantic_ai.exceptions import ModelAPIError
 from pydantic_ai.messages import ModelRequest, UserPromptPart
 from pydantic_ai.models import ModelRequestParameters, ModelResolutionContext
@@ -255,11 +257,22 @@ async def test_process_death_releases_lock_but_not_grant_permission(tmp_path):
 
 
 @pytest.mark.parametrize("mutation", ["login", "logout"])
-async def test_account_mutations_wait_for_rotation_and_preserve_unknown_fields(tmp_path, mutation):
+async def test_account_mutations_wait_for_rotation_and_preserve_unknown_fields(tmp_path, monkeypatch, mutation):
     path = tmp_path / "auth.json"
     old = credential("old", expired=True)
     seed(path, old)
     exchanging, release, mutated = anyio.Event(), anyio.Event(), anyio.Event()
+    contended = anyio.Event()
+
+    class ObservedLock(FileLock):
+        def acquire(self, *args, **kwargs):
+            try:
+                return super().acquire(*args, **kwargs)
+            except Timeout:
+                anyio.from_thread.run_sync(contended.set)
+                raise
+
+    monkeypatch.setattr(coordination, "FileLock", ObservedLock)
 
     async def exchange(_):
         exchanging.set()
@@ -280,7 +293,8 @@ async def test_account_mutations_wait_for_rotation_and_preserve_unknown_fields(t
         tasks.start_soon(store(path).rotate, old, exchange)
         await exchanging.wait()
         tasks.start_soon(change)
-        await anyio.sleep(0.03)
+        with anyio.fail_after(5):
+            await contended.wait()
         assert not mutated.is_set()
         release.set()
     document = json.loads(path.read_text())

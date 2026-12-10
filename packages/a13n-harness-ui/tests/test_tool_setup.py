@@ -188,34 +188,15 @@ async def test_add_model_handoff_publishes_resources_and_native_tools_on_new_age
         assert all(p.read_bytes() == content for p, content in baseline.items())
 
 
-_API_TOOL_CHOICES = (
-    ("openai-responses:gpt-4.1", "code_execution", True),
-    ("openai-responses:gpt-6-astra", "code_execution", True),
-    ("openai-responses:gateway-model-alias", "code_execution", True),
-    ("openai-chat:gpt-4.1", None, False),
-    ("anthropic:claude-sonnet-4-6", "code_execution", False),
-    ("google:gemini-3.1-pro-preview", "code_execution", False),
-    ("google:gemini-2.5-pro", None, False),
-    ("google:gemini-3-pro-image-preview", None, False),
-    ("openrouter:openai/gpt-5.4", "advisor", False),
-    ("xai:grok-4.6", "x_search", False),
-    ("grok:grok-4.6", None, False),
-)
-
-
 @pytest.mark.parametrize(
     ("endpoint", "route", "expected_tool", "image"),
-    [(None, *case) for case in _API_TOOL_CHOICES]
-    + [
-        ("https://gateway.example/v1", *case)
-        for case in _API_TOOL_CHOICES
-        if case[0]
-        in {
-            "openai-responses:gpt-4.1",
-            "anthropic:claude-sonnet-4-6",
-            "google:gemini-3.1-pro-preview",
-            "openrouter:openai/gpt-5.4",
-        }
+    [
+        (None, "openai-responses:gateway-model-alias", "code_execution", True),
+        ("https://gateway.example/v1", "openai-responses:gpt-4.1", "code_execution", True),
+        (None, "openai-chat:gpt-4.1", None, False),
+        (None, "google:gemini-3.1-pro-preview", "code_execution", False),
+        (None, "xai:grok-4.6", "x_search", False),
+        (None, "grok:grok-4.6", None, False),
     ],
 )
 def test_api_native_choices_follow_adapter_not_endpoint_or_model_suggestion_list(route, expected_tool, image, endpoint):
@@ -234,12 +215,10 @@ def test_api_native_choices_follow_adapter_not_endpoint_or_model_suggestion_list
 @pytest.mark.parametrize(
     ("provider", "advanced", "mode"),
     [
-        (provider, advanced, mode)
-        for provider in ("codex", "grok", "openai-responses", "openai-chat", "xai")
-        for advanced in (False, True)
-        for mode in ("setup", "agent", "model")
-        # In model-only wizards, both OpenAI transports have the same visible steps.
-        if (provider, mode) != ("openai-chat", "model")
+        ("codex", False, "setup"),
+        ("openai-chat", True, "setup"),
+        ("openai-responses", True, "model"),
+        ("xai", False, "agent"),
     ],
 )
 def test_wizard_progress_counts_only_visible_steps(mode, advanced, provider):

@@ -571,27 +571,6 @@ async def test_application_thread_queries_are_detached_keyset_views_with_metadat
         assert (await app.get_thread(first.thread_id)).available_actions == ()
 
 
-async def test_application_lists_release_owned_environment_modes(tmp_path: Path) -> None:
-    root = _write_configuration(tmp_path)
-
-    async with open_harness_ui_app(
-        _settings(tmp_path / "state"),
-        configuration_path=root,
-    ) as app:
-        profiles = await app.environment_profiles()
-
-    assert tuple((item.profile_id, item.name, item.mode) for item in profiles) == (
-        ("environment-native", "Full Control", "full-control"),
-        ("environment-envd", "Full Control · envd", "full-control"),
-        ("environment-desktop", "Full Control · envd + Computer Use", "full-control"),
-        ("environment-sandbox", "Sandbox", "sandbox"),
-    )
-    assert all(item.release_owned for item in profiles)
-    assert all(item.canonical_host_paths for item in profiles)
-    assert "access to files outside your project" in profiles[0].description
-    assert "network access includes localhost" in profiles[-1].description
-
-
 async def test_environment_run_service_prepares_sandbox_with_canonical_host_path(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

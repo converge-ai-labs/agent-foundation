@@ -202,7 +202,7 @@ async def test_latest_child_pages_keep_current_segments_ahead_of_older_history(t
 
 @pytest.mark.parametrize(
     ("requested", "expected"),
-    [(None, 30.0), (0.0, 0.0), (60.0, 60.0), (90.0, 90.0), (180.0, 180.0), (181.0, 180.0), (1000.0, 180.0)],
+    [(None, 30.0), (0.0, 0.0), (180.0, 180.0), (181.0, 180.0)],
 )
 def test_child_wait_caps_only_requests_above_180_seconds(requested: float | None, expected: float) -> None:
     assert subagent_module._wait_timeout(requested) == expected

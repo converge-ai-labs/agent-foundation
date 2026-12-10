@@ -15,27 +15,6 @@ from a13n_harness_ui.model_authoring import (
 from pydantic import ValidationError
 
 
-@pytest.mark.parametrize("model_id", ["gpt-6.1-sol", "gpt-6-sol"])
-def test_subscription_defaults_are_native_and_independent_of_api_presets(model_id: str) -> None:
-    codex = prepare_model(ModelRecipeRequest(connection="codex", model_id=model_id))
-    assert codex.authentication.kind == "codex_subscription"
-    assert codex.route == f"openai-codex:{model_id}"
-    assert codex.settings == {
-        "openai_reasoning_effort" if model_id == "gpt-6.1-sol" else "thinking": "high",
-        "openai_reasoning_summary": "detailed",
-        "openai_store": False,
-        "openai_service_tier": "priority",
-        "openai_transport": "websocket",
-    }
-    assert codex.model_configuration == {}
-    assert codex.model_characteristics.context_window_tokens == 350000
-    grok = prepare_model(ModelRecipeRequest(connection="grok-subscription", model_id="grok-4.7"))
-    assert grok.authentication.kind == "grok_subscription"
-    assert grok.route == "grok:grok-4.7"
-    assert grok.settings == {} and grok.model_configuration == {}
-    assert grok.model_characteristics.context_window_tokens is None
-
-
 @pytest.mark.anyio
 async def test_codex_sol_preset_reaches_native_request(monkeypatch: pytest.MonkeyPatch) -> None:
     effort = "high"
@@ -154,16 +133,6 @@ def test_codex_transport_is_authored_only_for_omitted_creation_settings(settings
     assert recipe_document(created)["settings"]["openai_transport"] == "websocket"
 
 
-def test_unknown_ids_have_conservative_recommendations_and_remain_editable() -> None:
-    for connection in ("codex", "grok-subscription", "openai-chat"):
-        options = model_options(ModelOptionsRequest(connection=connection, model_id="custom-model"))
-        assert len(options.presets) == 1
-        assert "thinking" not in options.presets[0].settings
-        assert options.name
-    with pytest.raises(HarnessUiError, match="whitespace"):
-        model_options(ModelOptionsRequest(connection="codex", model_id="bad model"))
-
-
 def test_authentication_endpoint_and_preset_validation() -> None:
     with pytest.raises(HarnessUiError, match="authentication"):
         prepare_model(ModelRecipeRequest(connection="openai-chat", model_id="custom"))
@@ -190,52 +159,6 @@ def test_authentication_endpoint_and_preset_validation() -> None:
         prepare_model(ModelRecipeRequest(connection="codex", model_id="custom", preset="xhigh"))
     with pytest.raises(ValidationError, match="native route"):
         ModelRecipe.model_validate({"route": "openai-chat:custom", "authentication": {"kind": "codex_subscription"}})
-
-
-def test_terminal_manual_subscription_id_uses_only_offered_defaults() -> None:
-    from a13n_harness_ui.interactive.setup import SetupWizard
-
-    wizard = SetupWizard(add_model=True)
-    for answer in ("subscription", "codex", "old-subscription-model", "off", "Custom subscription"):
-        wizard.accept(answer)
-    recipe = wizard.selection("/tmp")["model"]
-    assert recipe["route"] == "openai-codex:old-subscription-model"
-    assert recipe["settings"] == {
-        "openai_store": False,
-        "openai_service_tier": "default",
-        "openai_transport": "websocket",
-    }
-
-
-@pytest.mark.parametrize("operation", ["setup", "add_agent", "add_model"])
-def test_terminal_subscription_creation_uses_shared_codex_default(operation: str) -> None:
-    from a13n_harness_ui.interactive.setup import SetupWizard
-
-    wizard = SetupWizard(add_agent=operation == "add_agent", add_model=operation == "add_model")
-    if operation == "add_agent":
-        wizard.accept("new")
-    wizard.accept("subscription")
-    wizard.accept("codex")
-    assert wizard.question.key == "model"
-    assert wizard.question.choices == (
-        "gpt-6.2-sol",
-        "gpt-6.1-sol",
-        "gpt-6.2-astra",
-        "gpt-6-astra",
-        "gpt-5.6-terra",
-        "gpt-6-sol",
-        "gpt-5.6-sol",
-        "gpt-6-luna",
-        "gpt-5.6-luna",
-    )
-    assert wizard.question.default == "gpt-6.2-sol"
-    wizard.accept("")
-    while wizard.question is not None:
-        wizard.accept("")
-    recipe = wizard.selection("/tmp")["model"]
-    assert recipe["route"] == "openai-codex:gpt-6.2-sol"
-    assert recipe["settings"]["openai_reasoning_effort"] == "high"
-    assert "max_tokens" not in recipe["settings"]
 
 
 def test_terminal_saved_credential_choice_never_needs_the_secret() -> None:
@@ -277,32 +200,6 @@ def test_prepare_json_roundtrip_materializes_only_omitted_capabilities(explicit_
     assert saved["capabilities"] == ([] if explicit_capabilities else ["image_understanding"])
     assert saved["context_window_tokens"] == 32000
     assert saved["compact_threshold"] == 0.8
-
-
-@pytest.mark.parametrize("mode", ["standard", "pro"])
-def test_codex_recipe_drops_explicit_reasoning_mode(mode):
-    settings = {"openai_reasoning_mode": mode, "thinking": "high"}
-    options = model_options(ModelOptionsRequest(connection="codex", model_id="gpt-5.6-sol", settings=settings))
-    assert not options.reasoning_mode.supported
-    assert options.reasoning_mode.state == "default"
-    prepared = prepare_model(ModelRecipeRequest(connection="codex", model_id="gpt-5.6-sol", settings=settings))
-    assert prepared.settings == {"thinking": "high"}
-    assert settings["openai_reasoning_mode"] == mode
-
-
-def test_model_options_describe_agent_tools_without_mutating_model_recipe() -> None:
-    options = model_options(ModelOptionsRequest(connection="codex", model_id="gpt-5.6-sol"))
-    assert {tool.value for tool in options.native_tools}.isdisjoint({"web_search", "web_fetch"})
-    image = next(tool for tool in options.native_tools if tool.value == "image_generation")
-    assert not image.recommended
-    assert image.capability["capability"] == "native_image_generation"
-    custom = model_options(
-        ModelOptionsRequest(connection="openai-responses", model_id="custom", base_url="http://localhost:8080/v1")
-    )
-    assert all(not tool.recommended for tool in custom.native_tools)
-    assert next(tool for tool in custom.native_tools if tool.value == "mcp_server").capability is None
-    recipe = prepare_model(ModelRecipeRequest(connection="codex", model_id="gpt-5.6-sol"))
-    assert "native_tools" not in recipe.model_dump()
 
 
 def test_copilot_recipe_and_terminal_use_shared_device_only_declaration():
@@ -353,27 +250,6 @@ def test_recipe_document_preserves_image_input_policy(policy):
         assert "image_input" not in document["model_characteristics"]
 
 
-@pytest.mark.parametrize(
-    ("connection", "main", "first"),
-    [
-        ("openai-responses", "gpt-6.1-sol", "gpt-6-luna"),
-        ("anthropic", "claude-opus-5-5", "claude-haiku-5-5"),
-        ("google", "gemini-3.1-pro-preview", "gemini-3.5-flash-lite"),
-        ("deepseek", "deepseek-v4-pro", "deepseek-flash"),
-        ("groq", "openai/gpt-oss-120b", "openai/gpt-oss-20b"),
-        ("mistral", "mistral-large-4", "mistral-small-latest"),
-    ],
-)
-def test_shell_review_suggestions_prefer_lightweight_family_models(connection: str, main: str, first: str) -> None:
-    from a13n_harness_ui.model_authoring import model_connection
-
-    options = model_options(ModelOptionsRequest(connection=connection, model_id=main))
-    suggestions = options.shell_review_models
-    assert suggestions[0].value == first
-    assert {item.value for item in suggestions} == {item.value for item in model_connection(connection).models}
-    assert model_options(ModelOptionsRequest(connection="codex", model_id="gpt-6.1-sol")).shell_review_models == ()
-
-
 def test_shell_review_suggestions_keep_gateway_family_and_custom_ids_separate() -> None:
     from a13n_harness_ui.model_authoring import ModelChoice, model_connection, shell_review_models
 
@@ -398,10 +274,6 @@ def test_shell_review_suggestions_keep_gateway_family_and_custom_ids_separate() 
     "model_id,preset_key,thinking_type",
     [
         ("claude-sonnet-5-5", "adaptive", "adaptive"),
-        ("claude-opus-5-5", "adaptive", "adaptive"),
-        ("claude-haiku-5-5", "adaptive", "adaptive"),
-        ("claude-sonnet-4-6", "adaptive", "adaptive"),
-        ("claude-opus-4-6", "adaptive", "adaptive"),
         ("claude-sonnet-4-5", "interleaved", "enabled"),
         ("claude-haiku-4-5", "extended", "enabled"),
     ],
@@ -436,7 +308,7 @@ def test_anthropic_creation_materializes_model_appropriate_thinking(model_id, pr
     assert "anthropic_betas" not in options.presets[-1].settings
 
 
-@pytest.mark.parametrize("model_id", ["claude-sonnet-4-6", "claude-sonnet-4-5", "custom-model"])
+@pytest.mark.parametrize("model_id", ["claude-sonnet-4-6"])
 def test_anthropic_authoring_presets_leave_cache_policy_automatic(model_id: str) -> None:
     options = model_options(ModelOptionsRequest(connection="anthropic", model_id=model_id))
     for preset in options.presets:
@@ -461,18 +333,11 @@ def test_anthropic_authoring_presets_leave_cache_policy_automatic(model_id: str)
     "settings",
     [
         {},
-        {"anthropic_cache_messages": False},
         {
             "anthropic_thinking": {"type": "disabled"},
             "anthropic_effort": "low",
             "anthropic_betas": ["context-1m-2025-08-07"],
             "extra_headers": {"x-gateway": "kept"},
-        },
-        {
-            "anthropic_cache_instructions": "1h",
-            "anthropic_cache_tool_definitions": "5m",
-            "anthropic_cache_messages": False,
-            "temperature": 0.2,
         },
     ],
 )

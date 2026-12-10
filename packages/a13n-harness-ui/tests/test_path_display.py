@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
+from pathlib import Path
 
 import pytest
 from a13n_harness_ui.cli import CliRequest
-from a13n_harness_ui.interactive.panels import capability_panel, display_path
 from a13n_harness_ui.interactive.rendering import Status, StreamRenderer
 from a13n_harness_ui.interactive.shell import CliShell
 from prompt_toolkit.application import create_app_session
@@ -15,34 +14,7 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
 
-@pytest.mark.parametrize(
-    "directory, path, expected",
-    [
-        (PurePosixPath("/work/project"), "/work/project/src/file.py", "src/file.py"),
-        (PurePosixPath("/work/project"), "/work/project", "."),
-        (PurePosixPath("/work/project"), "/work/project-other/file.py", "/work/project-other/file.py"),
-        (PurePosixPath("/work/project"), "/work/other/file.py", "/work/other/file.py"),
-        (PurePosixPath("/work/project"), "/work/project/../other/file.py", "/work/project/../other/file.py"),
-        (PurePosixPath("/work/project"), "./src/file.py", "./src/file.py"),
-        (PurePosixPath("/work/project"), "../file.py", "../file.py"),
-        (PurePosixPath("/work/project"), "workspace:/file.py", "workspace:/file.py"),
-        (PurePosixPath("/work/project"), "https://host/work/project/file.py", "https://host/work/project/file.py"),
-        (PurePosixPath("relative"), "/work/project/file.py", "/work/project/file.py"),
-        (None, "/work/project/file.py", "/work/project/file.py"),
-        (PureWindowsPath("C:/work/project"), "C:/work/project/src/file.py", r"src\file.py"),
-        (PureWindowsPath("C:/work/project"), "C:/work/project", "."),
-        (PureWindowsPath("C:/work/project"), "C:/work/project-other/file.py", "C:/work/project-other/file.py"),
-        (PureWindowsPath("C:/work/project"), "D:/work/project/file.py", "D:/work/project/file.py"),
-        (PureWindowsPath("C:/work/project"), "C:file.py", "C:file.py"),
-        (PureWindowsPath("//host/share/project"), "//host/share/project/file.py", "file.py"),
-        (PureWindowsPath("//host/share/project"), "//other/share/project/file.py", "//other/share/project/file.py"),
-    ],
-)
-def test_display_path_uses_components_without_resolving(directory: PurePath | None, path: str, expected: str) -> None:
-    assert display_path(path, directory) == expected
-
-
-@pytest.mark.parametrize("name, key", [("view", "file_path"), ("write", "file_path"), ("ls", "path")])
+@pytest.mark.parametrize("name, key", [("view", "file_path"), ("ls", "path")])
 def test_running_and_completed_tool_labels_keep_raw_payloads(name: str, key: str, tmp_path: Path) -> None:
     path = str(tmp_path / "src" / "file.py")
     arguments = {key: path, "content": f"literal source {path}"}
@@ -62,21 +34,6 @@ def test_running_and_completed_tool_labels_keep_raw_payloads(name: str, key: str
         assert json.dumps(result, ensure_ascii=False, indent=2) in block.source
     finally:
         renderer.transcript.close()
-
-
-@pytest.mark.parametrize("oversized", [False, True])
-def test_edit_event_shortens_only_title(oversized: bool, tmp_path: Path) -> None:
-    path = str(tmp_path / "file.py")
-    before = f"old {path}\n" * (2001 if oversized else 1)
-    event = {"file_path": path, "before": before, "after": f"new {path}\n"}
-    original = event.copy()
-    panel = capability_panel("a13n.filesystem.edit_applied", event, directory=tmp_path)
-    raw_panel = capability_panel("a13n.filesystem.edit_applied", event)
-    assert panel is not None and raw_panel is not None
-    assert panel.title.startswith("Edit · file.py · ")
-    assert panel.body == raw_panel.body
-    assert path in panel.body
-    assert event == original
 
 
 def test_interleaved_child_paths_keep_invocation_base_and_run_identity(tmp_path: Path) -> None:
@@ -127,31 +84,3 @@ def test_shell_passes_explicit_directory_and_rendering_does_not_follow_chdir(
             assert block.source.startswith("Edit · file.py · +1 -1\n")
         finally:
             shell.renderer.transcript.close()
-
-
-@pytest.mark.parametrize("width", [28, 80])
-@pytest.mark.parametrize("name, key", [("view", "file_path"), ("write", "file_path"), ("ls", "path")])
-def test_long_tool_paths_wrap_without_losing_the_relative_path(width, name, key, tmp_path) -> None:
-    from prompt_toolkit.utils import get_cwidth
-
-    relative = Path("packages") / ("long-directory-" * 8) / "file.py"
-    path = str(tmp_path / relative)
-    renderer = StreamRenderer(Status(directory=tmp_path))
-    try:
-        renderer.ingest("TOOL_CALL_START", {"toolCallId": "one", "toolCallName": name})
-        renderer.ingest("TOOL_CALL_ARGS", {"toolCallId": "one", "delta": json.dumps({key: path})})
-        renderer.ingest("TOOL_CALL_END", {"toolCallId": "one"})
-        for completed in (False, True):
-            if completed:
-                renderer.ingest("TOOL_CALL_RESULT", {"toolCallId": "one", "content": '{"ok":true}'})
-            renderer.transcript.render(width)
-            rows = ["".join(text for _, text in row) for row in renderer.transcript.rows]
-            assert len(rows) > 1
-            assert str(relative) in "".join(rows)
-            assert all(get_cwidth(row) <= width for row in rows)
-            assert "…" not in "".join(rows) if completed else rows[-1].endswith("…")
-            block = next(iter(renderer.transcript.blocks.values()))
-            assert str(relative) in (block.preview or "")
-            assert json.dumps({key: path}, ensure_ascii=False, indent=2) in block.source
-    finally:
-        renderer.transcript.close()

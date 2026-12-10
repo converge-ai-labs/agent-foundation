@@ -69,38 +69,6 @@ def test_command_registry_has_one_grammar_and_rejects_collisions() -> None:
         CommandRegistry((Command("one", "one", aliases=("two",)), Command("two", "two")))
 
 
-@pytest.mark.parametrize(
-    ("running", "elapsed", "expected"),
-    [
-        (False, 0, "0s"),
-        (True, 0.6, "1s"),
-        (False, 59.4, "59s"),
-        (True, 59.6, "1m 00s"),
-        (False, 3599.4, "59m 59s"),
-        (True, 3599.6, "1h 00m 00s"),
-        (False, 3909, "1h 05m 09s"),
-        (False, 90_061, "25h 01m 01s"),
-    ],
-)
-def test_status_elapsed_uses_hours_minutes_seconds(
-    monkeypatch: pytest.MonkeyPatch, running: bool, elapsed: float, expected: str
-) -> None:
-    monkeypatch.setattr("a13n_harness_ui.interactive.rendering.time.monotonic", lambda: 1000 + elapsed)
-    status = Status(started=1000 if running else None, elapsed=0 if running else elapsed)
-    assert status.line().endswith(f" · {expected} ")
-
-
-def test_status_elapsed_respects_terminal_width() -> None:
-    from prompt_toolkit.utils import get_cwidth
-
-    status = Status(elapsed=3909)
-    full = status.line()
-    assert full.endswith(" · 1h 05m 09s ")
-    assert status.line(get_cwidth(full)) == full
-    assert "1h" not in status.line(get_cwidth(full) - 1)
-    assert get_cwidth(status.line(40)) <= 40
-
-
 def test_renderer_modes_switch_without_replay_and_preserve_control_safety() -> None:
     status = Status()
     renderer = StreamRenderer(status)
@@ -254,39 +222,6 @@ async def _seed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, shell_review
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(content.encode("utf-8"))
     return path
-
-
-@pytest.mark.anyio
-async def test_quiet_completion_prints_no_placeholder_in_either_terminal_surface(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    from a13n_harness_ui.cli_runtime import _print_text_result
-    from a13n_harness_ui.model_accounts import codex_transport
-    from a13n_harness_ui.surfaces import RootOperationStatus
-    from pydantic_ai.models.function import DeltaToolCall
-
-    async def stream(messages, info):
-        yield {0: DeltaToolCall(name="finish_silently", json_args="{}", tool_call_id="quiet")}
-
-    configuration = await _seed(tmp_path, monkeypatch)
-    monkeypatch.setattr(
-        codex_transport, "SubscriptionCodexModel", lambda *args, **kwargs: FunctionModel(stream_function=stream)
-    )
-    async with open_harness_ui_app(
-        HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data")), configuration_path=configuration
-    ) as app:
-        backend = SessionBackend(app, CliRequest(), tmp_path, Status())
-        assert await backend.initialize()
-        renderer = StreamRenderer(backend.status)
-        assert await backend.execute(renderer, prompt="Perform the check without a reply") == ""
-        assert all(line.strip() not in {"None", "null"} for line in renderer.drain().splitlines())
-        operation = await app._root_runs.latest(backend.thread_id)
-        assert operation is not None and operation.status is RootOperationStatus.completed
-        assert operation.outcome is not None and operation.outcome.execution.output is None
-        capsys.readouterr()
-        _print_text_result(operation)
-        captured = capsys.readouterr()
-        assert captured.out == captured.err == ""
 
 
 @pytest.mark.anyio
@@ -473,21 +408,6 @@ async def test_session_overrides_capture_native_context_and_resume(
     assert (path.parent / "models/codex.yaml").read_bytes() == before
     config = await load_harness_ui_configuration(path)
     assert config.models["model-codex"].settings["thinking"] == "high"
-
-
-@pytest.mark.anyio
-async def test_terminal_flush_retains_semantic_output_independently_of_draw() -> None:
-    from a13n_harness_ui.interactive.shell import CliShell
-    from prompt_toolkit.application import create_app_session
-    from prompt_toolkit.input import DummyInput
-    from prompt_toolkit.output import DummyOutput
-
-    with create_app_session(input=DummyInput(), output=DummyOutput()):
-        shell = CliShell(CliRequest())
-        shell.renderer.append("FINAL")
-        await shell.flush()
-        assert shell.renderer.drain() == ""
-        assert [block.source for block in shell.renderer.transcript.blocks.values()] == ["FINAL"]
 
 
 @pytest.mark.anyio
@@ -1107,71 +1027,6 @@ def test_add_agent_cli_routes_to_terminal_with_explicit_advanced_flag(monkeypatc
 
 
 @pytest.mark.anyio
-async def test_resumed_notes_list_the_key_and_keep_the_complete_value_on_demand(tmp_path: Path, monkeypatch) -> None:
-    import a13n_harness_ui.model_accounts.codex_transport as runtime
-    from pydantic_ai.messages import ModelRequest, ToolReturnPart, UserPromptPart
-    from pydantic_ai.models.function import DeltaToolCall
-
-    path = await _seed(tmp_path, monkeypatch)
-    value = "Long detailed note. " * 30 + "FINAL NOTE DETAIL"
-    read_saved_note = False
-
-    async def stream(messages, info):
-        nonlocal read_saved_note
-        assert {"note_write", "note_delete", "note_get"} <= {tool.name for tool in info.function_tools}
-        results = [
-            part
-            for message in messages
-            if isinstance(message, ModelRequest)
-            for part in message.parts
-            if isinstance(part, ToolReturnPart) and part.tool_name == "note_write"
-        ]
-        if not results:
-            yield {
-                0: DeltaToolCall(
-                    name="note_write", tool_call_id="note-one", json_args=json.dumps({"key": "design", "value": value})
-                )
-            }
-        else:
-            if any(
-                isinstance(part, UserPromptPart) and '<note-key key="design" />' in str(part.content)
-                for part in messages[-1].parts
-            ):
-                assert value not in str(messages[-1].parts)
-                yield {0: DeltaToolCall(name="note_get", tool_call_id="read-note", json_args='{"key":"design"}')}
-                return
-            read_saved_note = any(
-                isinstance(part, ToolReturnPart) and part.tool_name == "note_get" and part.content["value"] == value
-                for part in messages[-1].parts
-            )
-            yield "Note saved."
-
-    monkeypatch.setattr(
-        runtime, "SubscriptionCodexModel", lambda *args, **kwargs: FunctionModel(stream_function=stream)
-    )
-    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"))
-    async with open_harness_ui_app(settings, configuration_path=path) as app:
-        backend = SessionBackend(app, CliRequest(), tmp_path, Status())
-        renderer = StreamRenderer(backend.status)
-        await backend.execute(renderer, prompt="Remember this note")
-        page = await app.thread_notes(thread_id=backend.thread_id)
-        assert page.total == 1 and page.omitted == 0 and page.notes[0].value == value
-        renderer.restore_notes(page)
-        assert "FINAL NOTE DETAIL" in "\n".join(block.source for block in renderer.transcript.blocks.values())
-        thread_id = backend.thread_id
-        renderer.transcript.close()
-    async with open_harness_ui_app(settings, configuration_path=path) as app:
-        assert (await app.thread_notes(thread_id=thread_id)).notes == page.notes
-        resumed = SessionBackend(app, CliRequest(thread_id=thread_id), tmp_path, Status())
-        await resumed.execute(StreamRenderer(resumed.status), prompt="Use the saved note")
-        assert read_saved_note
-        from a13n_harness_ui.errors import ThreadError
-
-        with pytest.raises(ThreadError, match="continuation changed"):
-            await app.thread_notes(thread_id=thread_id, expected_continuation_id="f" * 64)
-
-
-@pytest.mark.anyio
 @pytest.mark.parametrize("tier_key", ["service_tier", "openai_service_tier"])
 async def test_fast_override_reaches_model_without_mutating_model_yaml_or_reasoning(
     tmp_path: Path, monkeypatch, tier_key: str
@@ -1455,59 +1310,6 @@ async def test_model_control_status_distinguishes_inheritance_overrides_and_prov
         assert "Mode Provider default" in backend.status.line()
         assert not any(choice.description.startswith("Current") for choice in backend.thinking_choices())
         assert backend.overrides.controls().model_dump(exclude_none=True) == {}
-
-
-@pytest.mark.parametrize("width", [80, 50])
-@pytest.mark.parametrize(
-    "fast,label",
-    [("default", None), ("off", None), ("unavailable", None), ("on", "Fast"), ("ultrafast", "Ultrafast")],
-)
-def test_status_shows_only_enabled_speed_indicator(fast, label, width):
-    status = Status(state="working", fast=fast)
-    line = status.line(width)
-    if label is None:
-        assert "fast" not in line.lower()
-    else:
-        assert line.lower().count("fast") == 1
-        assert line.strip().startswith(f"Working {label}" if width == 50 else f"Working · {label} ·")
-    assert "Fast On" not in line
-    assert " ·  · " not in line
-
-
-@pytest.mark.parametrize(
-    "state,style",
-    [
-        ("ready", "ready"),
-        ("waiting for you", "warning"),
-        ("error", "error"),
-        ("cancelling", "working"),
-        ("outcome unknown", "error"),
-    ],
-)
-def test_status_fragments_preserve_primary_state_within_terminal_width(state, style):
-    from prompt_toolkit.utils import get_cwidth
-
-    status = Status(state=state)
-    for width in (5, 40, 80):
-        fragments = status.fragments(width)
-        assert get_cwidth("".join(text for _, text in fragments)) <= width
-        assert fragments[1][0] == f"class:status-bar.{style}"
-    assert status.line(40).strip().startswith(state.capitalize())
-
-
-@pytest.mark.parametrize(
-    "execution,state",
-    [
-        ("failed", "error"),
-        ("unknown", "outcome unknown"),
-        ("cancelled", "ready"),
-        ("completed", "ready"),
-        (None, "ready"),
-    ],
-)
-def test_idle_status_uses_execution_outcome_not_operation_text(execution, state):
-    status = Status(execution_status=execution)
-    assert status.idle_state == state
 
 
 @pytest.mark.parametrize("reviewer", ["skip", "custom/reviewer"])

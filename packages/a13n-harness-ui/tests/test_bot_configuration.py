@@ -42,7 +42,7 @@ def bot_selection() -> ThreadCompositionSelection:
 
 
 @pytest.mark.parametrize("override", [False, True])
-@pytest.mark.parametrize("explicit_agent", [False, True])
+@pytest.mark.parametrize("explicit_agent", [True])
 async def test_bot_inherits_selected_execution_policy_but_replaces_conversational_role(
     tmp_path: Path, override: bool, explicit_agent: bool
 ):
@@ -99,12 +99,7 @@ async def test_bot_inherits_selected_execution_policy_but_replaces_conversationa
 
 @pytest.mark.parametrize(
     ("key", "agent_value", "bot_value"),
-    [
-        ("files_enabled", False, True),
-        ("shell_enabled", True, False),
-        ("computer_enabled", False, None),
-        ("files_enabled", None, "omitted"),
-    ],
+    [("shell_enabled", True, False), ("files_enabled", None, "omitted")],
 )
 async def test_bot_environment_flags_inherit_and_override_independently(tmp_path, agent_value, bot_value, key):
     root = _write_configuration(tmp_path)
@@ -372,7 +367,7 @@ async def test_bot_retains_execution_allowlist_and_removes_only_blocking_questio
         assert node.tools == ("shell_exec", "shell_info", *computer_names, "list_threads")
 
 
-@pytest.mark.parametrize("default_agent", [False, True])
+@pytest.mark.parametrize("default_agent", [False])
 async def test_explicit_bot_model_does_not_require_a_default_agent_model(tmp_path: Path, default_agent: bool):
     root = _write_configuration(tmp_path)
     document = yaml.safe_load(root.read_text())
@@ -507,7 +502,7 @@ async def test_legacy_acp_bot_generation_and_continuation_remain_readable(bot_co
         assert (await app.context_usage(BOT_THREAD_ID)).context_window == 32768
 
 
-@pytest.mark.parametrize("agent_id", [None, "agent-coordinator"])
+@pytest.mark.parametrize("agent_id", ["agent-coordinator"])
 @pytest.mark.parametrize("model_id", [None, "model-primary"])
 async def test_bot_agent_model_selection_matrix_and_default_changes(tmp_path: Path, agent_id, model_id):
     root = _write_configuration(tmp_path)

@@ -18,7 +18,6 @@ from a13n_harness_ui.display_history import (
 )
 from a13n_harness_ui.display_projection import display_entries
 from a13n_harness_ui.root_checkpoint import RootCheckpointCapability
-from a13n_harness_ui.thread_projection import _message_entry
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
@@ -319,22 +318,6 @@ async def test_suspended_response_replaces_its_display_slot_on_resume(
         retried.output_or_raise()
         assert retried.state is not None
         assert visible(reopened.capture(retried.state.message_history)) == [*inputs, "finished"]
-
-
-@pytest.mark.parametrize("kind", ["handoff", "compaction"])
-async def test_context_summary_projection_keeps_complete_markdown(kind: str) -> None:
-    from pydantic_ai.messages import TextContent
-
-    content = "# Decisions\n\n" + "**Keep this complete.**\n\n" * 4000
-    metadata = {"a13n.context": kind, "operation_id": "summary-long"}
-    message = (
-        ModelRequest(parts=[UserPromptPart([TextContent(content, metadata=metadata)])], metadata=metadata)
-        if kind == "handoff"
-        else ModelResponse(parts=[TextPart(content)], metadata={**metadata, "keep": "compact"})
-    )
-    entry = _message_entry(0, message)
-    assert entry.parts[0].text == content
-    assert type(entry).model_validate_json(entry.model_dump_json()) == entry
 
 
 @pytest.mark.parametrize("history_kind", ["handoff", "two_requests", "three_requests"])

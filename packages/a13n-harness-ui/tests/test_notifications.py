@@ -41,33 +41,22 @@ def test_reply_brief_includes_details_after_a_short_introduction() -> None:
     assert reply_brief("Done.\n\n```text\nnot a preview\n```\n\nTests passed.") == "Done. Tests passed."
 
 
-_NOTICE_SCENARIOS = (
-    "completed",
-    "goal_verified",
-    "goal_incomplete",
-    "save_failed",
-    "question",
-    "approval",
-    "preparation_failed",
-    "cancelled",
-)
-
-
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("scenario", "coordinator_thread_id", "notify_raises"),
     [
-        pytest.param(scenario, coordinator, False, id=f"{scenario}-{owner}-False")
-        for scenario in _NOTICE_SCENARIOS
-        for owner, coordinator in (("independent", None), ("worker", "thread-coordinator"))
-    ]
-    + [
-        # Callback failure is independent of notice text. Exercise emitting and
-        # suppressing notices, including failure and suspended outcomes.
-        pytest.param("completed", None, True, id="completed-independent-True"),
-        pytest.param("completed", "thread-coordinator", True, id="completed-worker-True"),
-        pytest.param("save_failed", None, True, id="save_failed-independent-True"),
-        pytest.param("question", "thread-coordinator", True, id="question-worker-True"),
+        pytest.param("completed", None, False, id="completed-independent"),
+        pytest.param("completed", "thread-coordinator", False, id="completed-worker"),
+        pytest.param("goal_verified", None, False, id="goal-verified"),
+        pytest.param("goal_incomplete", "thread-coordinator", False, id="goal-incomplete"),
+        pytest.param("save_failed", None, True, id="save-failed-callback"),
+        pytest.param("question", None, False, id="question-independent"),
+        pytest.param("question", "thread-coordinator", True, id="question-worker-callback"),
+        pytest.param("approval", "thread-coordinator", False, id="approval-worker"),
+        pytest.param("preparation_failed", None, False, id="preparation-failed"),
+        pytest.param("cancelled", "thread-coordinator", False, id="cancelled-worker"),
+        pytest.param("completed", None, True, id="completed-independent-callback"),
+        pytest.param("completed", "thread-coordinator", True, id="completed-worker-callback"),
     ],
 )
 async def test_root_notices_follow_host_settlement_and_replay_without_new_history(

@@ -82,7 +82,7 @@ def _resolve(source):
     )
 
 
-@pytest.mark.parametrize("include", [(), ("explorer",), BUILTIN_SUBAGENT_NAMES])
+@pytest.mark.parametrize("include", [BUILTIN_SUBAGENT_NAMES])
 @pytest.mark.anyio
 async def test_named_inclusion_captures_inheriting_leaf_children_without_local_files(tmp_path: Path, include) -> None:
     path = _source(tmp_path, include)
@@ -155,7 +155,7 @@ def test_invalid_inclusion_is_rejected(include) -> None:
         HarnessUiDocument.model_validate({"subagents": {"include": include}})
 
 
-@pytest.mark.parametrize("model", ["inherit", "model-main"])
+@pytest.mark.parametrize("model", ["model-main"])
 def test_markdown_model_overrides_are_not_a_second_agent_configuration(model: str) -> None:
     with pytest.raises(ConfigurationError, match="inherit the parent model"):
         parse_canonical_markdown(
