@@ -4870,6 +4870,30 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/threads/{thread_id}/browsers": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Browser Bindings
+     * @description List desired browser bindings in default-first order.
+     */
+    get: operations["get_browser_bindings"];
+    /**
+     * Replace Browser Bindings
+     * @description Replace all desired browser bindings, with the default first.
+     */
+    put: operations["replace_browser_bindings"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/threads/{thread_id}/environments": {
     parameters: {
       query?: never;
@@ -7499,6 +7523,20 @@ export interface components {
        * @enum {string}
        */
       tab_access?: "global" | "thread";
+    };
+    "BrowserBindingInput-Input":
+      string | components["schemas"]["BrowserBinding"];
+    "BrowserBindingInput-Output": components["schemas"]["BrowserBinding"];
+    "BrowserBindingsInput-Input": components["schemas"]["BrowserBindingInput-Input"][];
+    "BrowserBindingsInput-Output": components["schemas"]["BrowserBindingInput-Output"][];
+    /** BrowserBindingsUpdate */
+    BrowserBindingsUpdate: {
+      items: components["schemas"]["BrowserBindingsInput-Input"];
+    };
+    /** BrowserBindingsView */
+    BrowserBindingsView: {
+      /** Items */
+      items: components["schemas"]["BrowserBinding"][];
     };
     /** BrowserCreate */
     BrowserCreate: {
@@ -13076,7 +13114,9 @@ export interface components {
       agent_id: string;
       /** Agent Revision Id */
       agent_revision_id?: string | null;
-      browser_binding?: components["schemas"]["BrowserBinding"] | null;
+      browser_binding?:
+        components["schemas"]["BrowserBindingInput-Input"] | null;
+      browser_bindings?: components["schemas"]["BrowserBindingsInput-Input"];
       /** @default steer */
       delivery?: components["schemas"]["Delivery"];
       /** @default [] */
@@ -15151,6 +15191,8 @@ export interface components {
       /** Attempts */
       attempts: number;
       browser_binding?: components["schemas"]["BrowserBinding"] | null;
+      /** Browser Bindings */
+      browser_bindings?: components["schemas"]["BrowserBinding"][];
       /** Cancel Requested At */
       cancel_requested_at: string | null;
       /**
@@ -15373,7 +15415,9 @@ export interface components {
       agent_id: string;
       /** Agent Revision Id */
       agent_revision_id: string | null;
-      browser_binding?: components["schemas"]["BrowserBinding"] | null;
+      browser_binding?:
+        components["schemas"]["BrowserBindingInput-Input"] | null;
+      browser_bindings?: components["schemas"]["BrowserBindingsInput-Input"];
       /** @default [] */
       environments?: components["schemas"]["InitialMounts"];
       /**
@@ -15390,7 +15434,9 @@ export interface components {
       agent_id: string;
       /** Agent Revision Id */
       agent_revision_id: string | null;
-      browser_binding?: components["schemas"]["BrowserBinding"] | null;
+      browser_binding?:
+        components["schemas"]["BrowserBindingInput-Output"] | null;
+      browser_bindings?: components["schemas"]["BrowserBindingsInput-Output"];
       /** @default [] */
       environments?: components["schemas"]["InitialMounts"];
       /**
@@ -17995,7 +18041,7 @@ export interface components {
       /** Lease Seconds */
       lease_seconds?: number | null;
       /** Thread Id */
-      thread_id: string;
+      thread_id?: string | null;
     };
     /**
      * Viewer
@@ -18093,6 +18139,8 @@ export interface components {
        *       "pending",
        *       "options",
        *       "environment_mounts",
+       *       "browser_binding",
+       *       "browser_bindings",
        *       "memory_mounts",
        *       "usage_at_seal",
        *       "labels"
@@ -19671,9 +19719,11 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody: {
+    requestBody?: {
       content: {
-        "application/json": components["schemas"]["a13n_service__runs__browsers__schemas__Takeover"];
+        "application/json":
+          | components["schemas"]["a13n_service__runs__browsers__schemas__Takeover"]
+          | null;
       };
     };
     responses: {
@@ -26645,6 +26695,8 @@ export interface operations {
               | "pending"
               | "options"
               | "environment_mounts"
+              | "browser_binding"
+              | "browser_bindings"
               | "memory_mounts"
               | "usage_at_seal"
               | "labels"
@@ -28838,7 +28890,8 @@ export interface operations {
     };
     requestBody?: {
       content: {
-        "application/json": components["schemas"]["BrowserBinding"] | null;
+        "application/json":
+          components["schemas"]["BrowserBindingInput-Input"] | null;
       };
     };
     responses: {
@@ -28849,6 +28902,66 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["BrowserBinding"] | null;
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  get_browser_bindings: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        thread_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BrowserBindingsView"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  replace_browser_bindings: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The resource's ETag: `"{id}:{version}"` of its current view, `"{key}:{version}"` for a model */
+        "If-Match"?: string | null;
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        thread_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["BrowserBindingsUpdate"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BrowserBindingsView"];
         };
       };
       400: components["responses"]["Error"];

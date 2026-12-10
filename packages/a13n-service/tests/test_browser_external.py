@@ -1,12 +1,13 @@
 """External attachment uses Browser authority/lifetimes without a supplier account."""
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
 from a13n_harness import RunConfiguration
-from a13n_harness.capabilities.browser import BrowserError
+from a13n_harness.capabilities.browser import BrowserError, BrowserRuntimeChanged, BrowserUseCapability
 from a13n_harness.capabilities.browser.cdp import Chromium
 from a13n_harness.providers.endpoint_policy import EndpointPolicy, EndpointPolicyError
 from a13n_service.infra.db import transaction
@@ -15,9 +16,10 @@ from a13n_service.runs.attempts import AuthorityRevoked
 from a13n_service.runs.browsers import admission, execution, lifecycle, maintenance
 from a13n_service.runs.browsers.tables import BrowserRow
 from a13n_service.tenancy.tables import GrantRow
+from pydantic_ai import ModelRetry
 from sqlalchemy import delete
 
-from .test_browsers import Supplier, bound_run, command
+from .test_browsers import Supplier, bound_run, command, pending_browser_work
 from .test_browsers import invocation as invocation
 
 pytestmark = pytest.mark.anyio
@@ -89,7 +91,6 @@ async def test_external_invalid_inputs_are_secret_free(service, runs_kit, extern
     await runs_kit.pause_sweeps(service)
     _, connect = external_connect
     for fields in (
-        {"cdp_url": "https://browser.example/json/version?token=secret"},
         {"cdp_url": "ws://browser.example/devtools/browser/id?token=secret"},
         {"cdp_url": "wss://user:secret@browser.example/devtools/browser/id"},
         {"cdp_url": "wss://browser.example/devtools/page/id?token=secret"},
@@ -211,7 +212,7 @@ async def test_external_admission_frozen_hosts_and_release_protection(
             await backend.tabs("list")
     connect.assert_not_awaited()
     async with transaction(service.runtime.storage) as session:
-        assert not await lifecycle.unsettled(session, browser["id"])
+        assert not await pending_browser_work(session, browser["id"])
         await session.execute(delete(GrantRow).where(GrantRow.principal_id == service.tenant.principal_id))
     with pytest.raises(AuthorityRevoked):
         await admission.admit(service.runtime, lease, binding)
@@ -285,7 +286,7 @@ async def test_external_paid_call_refusal_precedes_connection(
             await backend.tabs("new")
     external_connect[1].assert_not_awaited()
     async with transaction(service.runtime.storage) as session:
-        assert not await lifecycle.unsettled(session, browser["id"])
+        assert not await pending_browser_work(session, browser["id"])
 
 
 async def test_external_unsettled_operation_allows_terminal_release_after_run_exit(
@@ -396,17 +397,178 @@ async def test_external_reconnect_retires_each_connection_once(
     supplier.connections.clear()
     lease, binding = await bound_run(service, runs_kit, scripted_model, browser)
     async with execution.open_backend(service.runtime, lease, binding, invocation, frozenset({"tabs"})) as backend:
+        await backend.tabs("list")
         for _ in range(3):
-            permit = await admission.admit(service.runtime, lease, binding)
-            native = await backend._connect(permit)
-            await admission.settle(service.runtime, permit)
-            native.browser.disconnected = True
-        permit = await admission.admit(service.runtime, lease, binding)
-        await backend._connect(permit)
-        await admission.settle(service.runtime, permit)
+            backend.native.browser.disconnected = True
+            with pytest.raises(BrowserRuntimeChanged, match="re-established"):
+                await backend.tabs("list")
+            await backend.tabs("list")
         assert len(supplier.connections) == 4
         for old in supplier.connections[:-1]:
             old.client.stop.assert_awaited_once()
         supplier.connections[-1].client.stop.assert_not_awaited()
     for connection in supplier.connections:
         connection.client.stop.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        None,
+        BrowserError("Cannot connect to the browser CDP endpoint."),
+        EndpointPolicyError("CDP discovery did not return a usable browser endpoint"),
+    ],
+)
+async def test_inline_child_reconnect_fences_root_tab_waiting_for_shared_backend(
+    service, runs_kit, scripted_model, external_connect, invocation, monkeypatch, error
+):
+    supplier, connect = external_connect
+    browser = await attach(service, runs_kit, prepare=True)
+    lease, binding = await bound_run(service, runs_kit, scripted_model, browser, tab_access="global")
+
+    async with execution.open_backend(service.runtime, lease, binding, invocation, frozenset({"tabs"})) as backend:
+        # Like Host, root and inline child have separate toolsets borrowing the exact same Backend.
+        root, child = (
+            BrowserUseCapability(backend).get_toolset().tools["browser_tabs"].function_schema for _ in (0, 1)
+        )
+
+        async def tab(tool, **kwargs):
+            return await tool.call(tool.validator.validate_python(kwargs), None)
+
+        assert "[t1]" in await tab(root)
+        assert "[t1]" in await tab(child)
+        backend.native.browser.disconnected = True
+        original_target = lifecycle.ready_target
+        entered, resume = asyncio.Event(), asyncio.Event()
+
+        async def ready_target(*args, **kwargs):
+            entered.set()
+            await resume.wait()
+            return await original_target(*args, **kwargs)
+
+        monkeypatch.setattr(lifecycle, "ready_target", ready_target)
+        original_connect = connect.side_effect
+        if error is not None:
+            connect.side_effect = error
+        async with asyncio.TaskGroup() as tasks:
+            detecting = tasks.create_task(tab(child))
+            await entered.wait()  # Child owns the backend lock, but has not advanced the reference epoch.
+            stale = tasks.create_task(tab(root, action="close", tab="t1"))
+            await asyncio.sleep(0)
+            assert not stale.done()
+            resume.set()
+        if error is not None:
+            assert f"could not reconnect. {error}" in detecting.result()
+            assert backend.native is None and backend.generation is None
+            connect.side_effect = original_connect
+        else:
+            assert "re-established" in detecting.result()
+        assert "not dispatched" in stale.result()
+        assert not any(method == "Target.closeTarget" for method, *_ in supplier.protocol_calls)
+        assert "[t2]" in await tab(root)
+        with pytest.raises(ModelRetry, match="Unknown tab"):
+            await tab(root, action="close", tab="t1")
+        assert "No tabs remain" in await tab(root, action="close", tab="t2")
+
+
+@pytest.mark.parametrize("tail", ["", "/json/version"])
+@pytest.mark.parametrize("guid", [None, "incarnation_a"])
+@pytest.mark.parametrize("advertised_prefix", ["", "/gateway", "/proxy"])
+async def test_discovery_preserves_origin_and_gateway_for_static_and_guid_paths(tail, guid, advertised_prefix):
+    from a13n_service.infra.outbound import discover_cdp_endpoint
+    from starlette.applications import Starlette
+    from starlette.requests import Request
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+
+    from .http_support import serve_http
+
+    path = f"{advertised_prefix}/devtools/browser" + (f"/{guid}" if guid else "")
+
+    async def discover(request: Request):
+        assert request.url.path == "/gateway/json/version"
+        assert request.query_params["token"] == "registration-secret"
+        assert request.headers["authorization"] == "discovery-secret"
+        assert request.headers.getlist("accept-encoding") == ["identity"]
+        return JSONResponse({"webSocketDebuggerUrl": f"wss://advertised.invalid:9223{path}?token=socket-secret"})
+
+    async with serve_http(Starlette(routes=[Route("/{path:path}", discover)])) as origin:
+        policy = EndpointPolicy.from_http_origins(require_https=True, http_origins=[origin])
+        discovered = await discover_cdp_endpoint(
+            policy,
+            f"{origin}/gateway{tail}?token=registration-secret",
+            {"authorization": "discovery-secret", "ACCEPT-Encoding": "gzip", "accept-encoding": "br"},
+            timeout=2,
+        )
+    expected_path = path if advertised_prefix == "/gateway" else f"/gateway{path}"
+    assert discovered.url == f"{origin.replace('http:', 'ws:')}{expected_path}?token=socket-secret"
+    assert (discovered.runtime_id is not None) == (guid is not None)
+    assert not guid or guid not in discovered.runtime_id
+    assert "secret" not in repr(discovered)
+
+
+@pytest.mark.parametrize("bad", ["redirect", "large", "page", "invalid_json"])
+async def test_discovery_refuses_bad_results_without_leaking_secrets(bad, caplog):
+    from a13n_service.infra.outbound import discover_cdp_endpoint
+    from starlette.applications import Starlette
+    from starlette.requests import Request
+    from starlette.responses import JSONResponse, RedirectResponse, Response
+    from starlette.routing import Route
+
+    from .http_support import serve_http
+
+    calls = []
+
+    async def discover(request: Request):
+        calls.append(request.url.path)
+        if bad == "redirect":
+            return RedirectResponse("/redirected")
+        if bad == "large":
+            return Response(b"A" * (64 * 1024 + 1))
+        if bad == "page":
+            return JSONResponse({"webSocketDebuggerUrl": "ws://localhost/devtools/page/secret-page"})
+        return Response("not JSON")
+
+    async with serve_http(Starlette(routes=[Route("/{path:path}", discover)])) as origin:
+        policy = EndpointPolicy.from_http_origins(require_https=True, http_origins=[origin])
+        with pytest.raises(EndpointPolicyError, match="did not return a usable browser endpoint") as error:
+            await discover_cdp_endpoint(
+                policy, f"{origin}?token=secret-url", {"authorization": "secret-auth"}, timeout=2
+            )
+    assert calls == ["/json/version"]
+    assert "secret" not in str(error.value) + caplog.text
+
+
+async def test_discovery_changed_incarnation_fences_hot_call_and_reconciles_ownership(
+    service, runs_kit, scripted_model, external_connect, invocation, monkeypatch
+):
+    from a13n_service.infra.outbound import CdpEndpoint
+    from a13n_service.runs.browsers.tables import BrowserSelectionRow, BrowserTabRow
+    from sqlalchemy import select
+
+    supplier, _ = external_connect
+    fingerprint = "cdp:old"
+
+    async def discover(policy, url, headers, *, timeout):
+        assert url == "https://browser.example/gateway/json/version"
+        return CdpEndpoint(URL, fingerprint)
+
+    monkeypatch.setattr(lifecycle, "discover_cdp_endpoint", discover)
+    browser = await attach(service, runs_kit, prepare=True, cdp_url="https://browser.example/gateway")
+    lease, binding = await bound_run(service, runs_kit, scripted_model, browser)
+    async with execution.open_backend(service.runtime, lease, binding, invocation, frozenset({"tabs"})) as backend:
+        await backend.tabs("new")
+        assert "new-1" in supplier.pages
+        backend.native.browser.disconnected = True
+        fingerprint = "cdp:new"
+        before = list(supplier.protocol_calls)
+        with pytest.raises(BrowserRuntimeChanged):
+            await backend.tabs("new")
+        assert not any(method == "Target.createTarget" for method, _, _ in supplier.protocol_calls[len(before) :])
+        assert supplier.pages == {"original", "new-1"}
+        async with transaction(service.runtime.storage) as session:
+            row = await session.get_one(BrowserRow, browser["id"])
+            assert row.generation == browser["generation"] + 1 and row.runtime_id == "cdp:new"
+            assert not list(await session.scalars(select(BrowserTabRow)))
+            assert not list(await session.scalars(select(BrowserSelectionRow)))
+        assert await backend.tabs("list") == ()

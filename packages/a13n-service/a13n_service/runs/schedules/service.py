@@ -126,8 +126,9 @@ def _require_invocation_target(invocation: ScheduleInvocation, *, new_thread: bo
     if not new_thread:
         if invocation.environments:
             raise invalid("invocation.environments", "requires_new_thread_target")
-        if invocation.browser_binding is not None:
-            raise invalid("invocation.browser_binding", "requires_new_thread_target")
+        if invocation.browser_binding is not None or invocation.browser_bindings:
+            field = "browser_binding" if invocation.browser_binding is not None else "browser_bindings"
+            raise invalid(f"invocation.{field}", "requires_new_thread_target")
 
 
 async def resolve_target(

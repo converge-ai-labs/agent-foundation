@@ -20,3 +20,7 @@ class EnvironmentProxyClient(httpx2.AsyncClient):
 
     def _init_transport(self, *args: Any, **kwargs: Any) -> httpx2.AsyncBaseTransport:
         return self._direct_transport
+
+    async def send_private(self, request: httpx2.Request) -> httpx2.Response:
+        """Send one built request through the selected transport without URL logging or redirects."""
+        return await self._transport_for_url(request.url).handle_async_request(request)

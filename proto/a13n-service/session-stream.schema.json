@@ -3783,6 +3783,13 @@
           ],
           "default": null
         },
+        "browser_bindings": {
+          "items": {
+            "$ref": "#/$defs/BrowserBinding"
+          },
+          "title": "Browser Bindings",
+          "type": "array"
+        },
         "cancel_requested_at": {
           "anyOf": [
             {

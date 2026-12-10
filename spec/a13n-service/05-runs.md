@@ -32,7 +32,7 @@ At execution, accepted input distinguishes message content from a deferred-resul
 
 [Schedules](13-schedules.md#objects-and-ownership) select a mutable Session/Thread target, create new Threads or queue messages in a fixed Thread. Their trigger Entry and waiting/resume Run associations are owned by that contract; ordinary input and Run lifecycles remain unchanged.
 
-[Browsers](14-browsers.md#resource-and-binding) owns the Thread's desired Browser binding and its frozen Run selection. Its [handback input contract](14-browsers.md#handback-input-and-durable-observation) uses this chapter's existing assignment, capacity and continuation mechanisms, with revocation checked before durable incorporation and any derived model summary.
+[Browsers](14-browsers.md#resource-and-binding) owns the Thread's desired Browser bindings and their frozen Run catalog. Its [handback input contract](14-browsers.md#handback-input-and-durable-observation) uses this chapter's existing assignment, capacity and continuation mechanisms, with revocation checked before durable incorporation and any derived model summary.
 
 ## App activation
 
@@ -186,7 +186,7 @@ realtime_calls
 runs
   id  organization_id  workspace_id  session_id  thread_id  agent_id  agent_revision_id
   revision_selection  principal_id  authority  options  options_digest  mcp_headers  environment_mounts
-  memory_mounts  memory_cursors  browser_binding NULL
+  memory_mounts  memory_cursors  browser_bindings  browser_binding NULL
   source_entry_id NULL  resume NULL  resumed_by_id NULL  request_key NULL  request_digest NULL
   trigger  lineage  parent_run_id NULL
   status  wait_reason NULL  pending NULL  cancel_requested_at NULL
@@ -384,7 +384,7 @@ Checkpoint requests are private Host control, independent of public Harness even
 
 Before a tool executes, the tool boundary commits a checkpoint and waits for it, so the call exists durably (in state and as an in-progress display item) before it can have an effect. Parallel calls of one model response share one commit. Execution uses the Harness's declared tool recovery: a recovered attempt closes undeclared pending calls with unknown-effect results, and a model can still request another call, so tool approval and idempotence remain necessary. A run without a checkpoint of its own whose parent failed or was cancelled uses `never` recovery instead: each call its baseline left without a result, which the parent may have started, gets an interrupted result and none runs again, and the run's input follows those results.
 
-A direct `POST /threads` with `browser_binding`, or a fresh-Thread Schedule dispatch with initial Environment mounts or a Browser binding, commits the Thread and first Entry only with an accepted first Run. A direct request without `browser_binding` and a Schedule with only Run-specific `options.environment` retain ordinary submission semantics: an acceptance refusal can leave a failed Entry without a Run.
+A direct `POST /threads` with initial Browser bindings, or a fresh-Thread Schedule dispatch with initial Environment mounts or Browser bindings, commits the Thread and first Entry only with an accepted first Run. A direct request without initial Browser bindings and a Schedule with only Run-specific `options.environment` retain ordinary submission semantics: an acceptance refusal can leave a failed Entry without a Run.
 
 ## Claim, heartbeat and authority
 
@@ -706,7 +706,7 @@ A selected [client environment](06-environments.md#execution-and-recovery) may b
 
 ## Lock discipline
 
-Multi-row domain locks follow thread → run → attempt → environments, sorting IDs within a set. First-Run admission of an initial Browser binding takes the Browser lock before locking Environment mounts. Run acceptance freezes the Browser before selecting its primary Environment or acquiring new Environment locks. Atomic first-Run admission prelocks an existing primary together with the initial mounts when both are selected. Acceptance takes a PostgreSQL `FOR NO KEY UPDATE` lock on an existing thread. This serializes thread writes and allows a concurrent fork to validate its foreign key to the origin thread. New use share-locks environments, so it waits only for a stop, delete or lifecycle step, which lock them exclusively. The workspace's environment reservation lock serializes reservations and selection of a lost instance's successor, and no transaction that locks an environment exclusively reserves, so new use may reserve before or after locking environments ([06](06-environments.md#mounts)). Resource rows needed for acceptance follow these; resource operations never lock runs or threads. Object I/O happens outside database locks. Claim and renewal take a suffix of the order, never an earlier lock. Child-result delivery and successor acceptance are separate transactions.
+Multi-row domain locks follow thread → run → attempt → environments, sorting IDs within a set. Admission locks Browser rows in Browser ID order before Environment locks. Run acceptance freezes the position-ordered catalog before selecting its primary Environment or acquiring new Environment locks. Atomic first-Run admission prelocks an existing primary together with the initial mounts when both are selected. Acceptance takes a PostgreSQL `FOR NO KEY UPDATE` lock on an existing thread. This serializes thread writes and allows a concurrent fork to validate its foreign key to the origin thread. New use share-locks environments, so it waits only for a stop, delete or lifecycle step, which lock them exclusively. The workspace's environment reservation lock serializes reservations and selection of a lost instance's successor, and no transaction that locks an environment exclusively reserves, so new use may reserve before or after locking environments ([06](06-environments.md#mounts)). Resource rows needed for acceptance follow these; resource operations never lock runs or threads. Object I/O happens outside database locks. Claim and renewal take a suffix of the order, never an earlier lock. Child-result delivery and successor acceptance are separate transactions.
 
 ## Trade-offs
 

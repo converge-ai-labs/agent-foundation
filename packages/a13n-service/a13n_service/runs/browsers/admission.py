@@ -1,11 +1,12 @@
-"""Browser-only durable admission. Unknown calls never become drained by lease expiry."""
+"""Browser admission and leased page/inventory serialization."""
 
 from dataclasses import dataclass, replace
 from datetime import datetime
 
 from a13n_harness import RunConfiguration
-from a13n_harness.capabilities.browser import BrowserError, BrowserHumanControl
-from sqlalchemy import or_, select
+from a13n_harness.capabilities.browser import BrowserError, BrowserHumanControl, BrowserRuntimeChanged
+from a13n_harness.tool_execution import current_execution
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.infra.db import now, transaction
@@ -18,7 +19,7 @@ from a13n_service.runs.browsers.schemas import BrowserBinding
 from a13n_service.runs.browsers.tables import BrowserBlockedRow, BrowserOperationRow, BrowserRow, BrowserSelectionRow
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.schemas import RunOptions
-from a13n_service.runs.tables import RunRow
+from a13n_service.runs.tables import AttemptRow, RunRow, ToolExecutionRow
 from a13n_service.runs.tool_executions.authority import lock_owner
 from a13n_service.tenancy.authorize import ExecutionAuthority, WorkspaceScope
 
@@ -35,6 +36,8 @@ class Permit:
     id: str
     browser_id: str
     generation: int
+    episode: int
+    geometry_revision: int
     epoch: int
     provider_id: str | None
     selected_id: str | None
@@ -49,6 +52,7 @@ async def admit(
     inventory: bool = True,
     register_blocked: bool = True,
     browser_wide: bool = False,
+    expected_generation: int | None = None,
 ) -> Permit:
     permit: Permit | None = None
     async with transaction(runtime.storage) as session:
@@ -58,6 +62,8 @@ async def admit(
                 raise BrowserHumanControl(GUIDANCE)
             await register(session, row, run)
         else:
+            if expected_generation is not None and expected_generation != row.generation:
+                raise BrowserRuntimeChanged("Browser runtime changed.")
             if row.status == "stopping":
                 raise BrowserError("The browser is stopping. No call was dispatched.")
             selection = await session.get(BrowserSelectionRow, (row.id, lease.thread_id))
@@ -70,9 +76,25 @@ async def admit(
             pending = (
                 select(BrowserOperationRow.id)
                 .join(RunRow, RunRow.id == BrowserOperationRow.run_id)
+                .join(AttemptRow, AttemptRow.id == BrowserOperationRow.attempt_id)
+                .outerjoin(ToolExecutionRow, ToolExecutionRow.id == BrowserOperationRow.execution_id)
                 .where(
                     BrowserOperationRow.browser_id == row.id,
                     BrowserOperationRow.settled_at.is_(None),
+                    BrowserOperationRow.generation == row.generation,
+                    or_(
+                        and_(
+                            BrowserOperationRow.execution_id.is_(None),
+                            RunRow.current_attempt_id == AttemptRow.id,
+                            RunRow.status == "running",
+                            AttemptRow.status.in_(("leased", "running")),
+                            AttemptRow.lease_expires_at > current,
+                        ),
+                        and_(
+                            ToolExecutionRow.completed_at.is_(None),
+                            ToolExecutionRow.lease_expires_at > current,
+                        ),
+                    ),
                 )
             )
             if target_id is not None:
@@ -84,24 +106,28 @@ async def admit(
                     )
                 )
             if await session.scalar(pending.limit(1)) is not None:
-                raise BrowserError("This browser target has an unsettled operation. No call was dispatched.")
+                raise BrowserError("Another browser operation is in progress for this target. No call was dispatched.")
             row.last_used_at = current
             row.observation_epoch += 1
             permit = Permit(
                 new_object_id("bop"),
                 row.id,
                 row.generation,
+                row.episode,
+                row.geometry_revision,
                 row.observation_epoch,
                 row.provider_id,
                 selected_id,
                 stored.require(RunOptions, run.options, kind="run", id=run.id).configuration or RunConfiguration(),
             )
+            execution = current_execution()
             session.add(
                 BrowserOperationRow(
                     id=permit.id,
                     browser_id=row.id,
                     run_id=run.id,
                     attempt_id=lease.attempt_id,
+                    execution_id=execution.execution_id if execution is not None else None,
                     generation=row.generation,
                     target_id=target_id,
                 )
@@ -118,7 +144,7 @@ async def checked(
     """Check current execution authority and binding under the handback arbitration lock."""
     await lifecycle.lock_owners(session, (lease.thread_id,))
     run, principal = await lock_owner(session, runtime, lease)
-    if run.browser_binding != binding.model_dump(mode="json"):
+    if binding.model_dump(mode="json") not in run.frozen_browser_bindings:
         raise conflict("browser", binding.browser_id, "browser_binding_changed")
     row = await lifecycle.find(session, lease.workspace_id, binding.browser_id, lock=True)
     lifecycle.usable(row)
@@ -168,6 +194,11 @@ async def availability(runtime: Runtime, lease: Lease, binding: BrowserBinding, 
     """Inspect without provisioning or page access; optionally register atomically with handback."""
     async with transaction(runtime.storage) as session:
         run, row, _ = await checked(session, runtime, lease, binding)
+        if notify:
+            from a13n_service.runs.browsers.context import browser_features
+
+            if not browser_features(runtime, row).takeover:
+                raise BrowserError("The selected browser does not support human control. No reminder was registered.")
         if row.status in {"stopping", "stopped"}:
             raise BrowserError("Browser runtime is unavailable. Handback cannot repair it.")
         if row.control != "automation":
@@ -185,7 +216,7 @@ async def prepare(runtime: Runtime, lease: Lease, permit: Permit) -> Permit:
         row = await lifecycle.find(session, lease.workspace_id, permit.browser_id, lock=True)
         lifecycle.usable(row)
         if row.generation != permit.generation:
-            raise BrowserError("Browser runtime changed. Observe again before acting.")
+            raise BrowserRuntimeChanged("Browser runtime changed.")
         await lifecycle.authorize_use(
             session,
             principal,
@@ -196,7 +227,7 @@ async def prepare(runtime: Runtime, lease: Lease, permit: Permit) -> Permit:
         operation = await session.get_one(BrowserOperationRow, permit.id, with_for_update=True)
         if operation.settled_at is not None:
             raise BrowserError("Browser operation is no longer admitted.")
-        await lifecycle.prepare_intent(session, row, operation_id=permit.id)
+        await lifecycle.prepare_intent(session, row)
         operation.generation = row.generation
         return replace(
             permit,
@@ -206,8 +237,20 @@ async def prepare(runtime: Runtime, lease: Lease, permit: Permit) -> Permit:
         )
 
 
+async def recheck(runtime: Runtime, lease: Lease, binding: BrowserBinding, permit: Permit) -> None:
+    async with transaction(runtime.storage) as session:
+        run, row, _ = await checked(session, runtime, lease, binding)
+        blocked = row.control != "automation"
+        if blocked:
+            await register(session, row, run)
+        elif row.generation != permit.generation or row.episode != permit.episode:
+            raise BrowserRuntimeChanged("Browser runtime or control episode changed.")
+    if blocked:
+        raise BrowserHumanControl(GUIDANCE)
+
+
 async def settle(runtime: Runtime, permit: Permit) -> None:
-    """Called only after a known result or proof that no operation was dispatched."""
+    """Release execution serialization without making any claim about the remote outcome."""
     async with transaction(runtime.storage) as session:
         row = await session.get(BrowserOperationRow, permit.id, with_for_update=True)
         if row is not None and row.settled_at is None:

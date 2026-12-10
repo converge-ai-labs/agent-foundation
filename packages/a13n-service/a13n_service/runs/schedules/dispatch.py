@@ -156,6 +156,7 @@ async def process(runtime: Runtime, schedule_id: str) -> None:
                         memories=invocation.memories,
                         environments=invocation.environments,
                         browser_binding=invocation.browser_binding,
+                        browser_bindings=invocation.browser_bindings,
                     ),
                     request=None,
                     authority=authority,

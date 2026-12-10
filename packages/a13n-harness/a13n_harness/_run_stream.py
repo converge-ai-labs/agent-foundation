@@ -770,6 +770,7 @@ class HarnessRunStream[OutputT](AsyncIterator[HarnessStreamEvent[OutputT]]):
                 delivered=self._emitter.observe_input,
             ),
             browser_backend=bindings.browser_backend,
+            browser_bindings=bindings.browser_bindings,
             web=bindings.web,
             object_store=bindings.object_store,
             document_converter=bindings.document_converter,

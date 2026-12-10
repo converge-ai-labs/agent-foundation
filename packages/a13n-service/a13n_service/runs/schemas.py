@@ -33,7 +33,7 @@ from a13n_service.resources.agents.schemas import AgentConfig, AgentOverride, Ag
 from a13n_service.resources.connections.headers import normalize_headers
 from a13n_service.resources.memories.schemas import MemoryMount, MemoryMounts, SessionMemorySettings
 from a13n_service.runs import MAX_READ_WINDOW
-from a13n_service.runs.browsers.schemas import BrowserBinding
+from a13n_service.runs.browsers.schemas import BrowserBinding, BrowserBindingInput, BrowserBindingsInput
 from a13n_service.runs.display import Item
 from a13n_service.runs.environments.schemas import (
     DEFAULT_MOUNT_PERMISSIONS,
@@ -311,9 +311,16 @@ class NewThread(Message):
     mcp_headers: McpHeaders = Field(default_factory=dict)
     execution: ExecutionOverride | None = Field(default=None, exclude_if=lambda value: value is None)
     environments: InitialMounts = ()
-    browser_binding: BrowserBinding | None = Field(default=None, exclude_if=lambda value: value is None)
+    browser_binding: BrowserBindingInput | None = Field(default=None, exclude_if=lambda value: value is None)
+    browser_bindings: BrowserBindingsInput = Field(default_factory=list, exclude_if=lambda value: not value)
     # Mounted with the checks of `POST .../threads/{thread}/memories` before the first run is accepted.
     memories: MemoryMounts = ()
+
+    @model_validator(mode="after")
+    def exclusive_browser_bindings(self) -> Self:
+        if self.browser_binding is not None and self.browser_bindings:
+            raise ValueError("Specify browser_binding or browser_bindings, not both")
+        return self
 
     @model_validator(mode="after")
     def new_or_existing_session(self) -> Self:
@@ -702,6 +709,7 @@ class RunView(BaseModel):
     pending: Pending | HistoricalDesktopPending | None
     environment_mounts: list[EnvironmentMount]
     browser_binding: BrowserBinding | None = None
+    browser_bindings: list[BrowserBinding] = Field(default_factory=list)
     memory_mounts: list[MemoryMount | RunMemoryMount]
     # The options its message chose, frozen at acceptance; a resume or child result inherits its origin's.
     options: RunOptions
@@ -720,6 +728,18 @@ class RunView(BaseModel):
     started_at: datetime | None
     sealed_at: datetime | None
     updated_at: datetime
+
+    @field_validator("browser_bindings", mode="before")
+    @classmethod
+    def historical_browser_bindings(cls, value: object) -> object:
+        return [] if value is None else value
+
+    @model_validator(mode="after")
+    def project_browser_binding(self) -> Self:
+        if not self.browser_bindings and self.browser_binding is not None:
+            self.browser_bindings = [self.browser_binding]
+        self.browser_binding = self.browser_bindings[0] if self.browser_bindings else None
+        return self
 
 
 class RunQuery(_Frozen):

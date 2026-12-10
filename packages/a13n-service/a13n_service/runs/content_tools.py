@@ -34,6 +34,8 @@ RunSection = Literal[
     "pending",
     "options",
     "environment_mounts",
+    "browser_binding",
+    "browser_bindings",
     "memory_mounts",
     "usage_at_seal",
     "labels",

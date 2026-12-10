@@ -1,14 +1,19 @@
 """Managed Browser metadata and explicit human control."""
 
-from fastapi import APIRouter, Request, Response
+from typing import Annotated
+
+from fastapi import APIRouter, Body, Request, Response
 
 from a13n_service.app_provenance import AppIdFilter
-from a13n_service.infra.http import IfMatch, PageLimit, tagged
+from a13n_service.infra.http import IfMatch, PageLimit, etag, tagged
 from a13n_service.runs.browsers import control, geometry, service, viewer
 from a13n_service.runs.browsers.schemas import (
     Browser,
     BrowserAttach,
     BrowserBinding,
+    BrowserBindingInput,
+    BrowserBindingsUpdate,
+    BrowserBindingsView,
     BrowserCreate,
     BrowserPage,
     GeometryChange,
@@ -91,7 +96,8 @@ async def release_browser(
 async def get_binding(
     runtime: CurrentRuntime, workspace_id: WorkspaceId, actor: Actor, thread_id: str
 ) -> BrowserBinding | None:
-    return await service.binding(runtime, actor, workspace_id, thread_id)
+    items, _ = await service.bindings(runtime, actor, workspace_id, thread_id)
+    return service.single_binding(thread_id, items)
 
 
 @router.put("/threads/{thread_id}/browser", openapi_extra={"x-a13n-mcp": True})
@@ -100,10 +106,39 @@ async def bind_browser(
     workspace_id: WorkspaceId,
     actor: Actor,
     thread_id: str,
-    body: BrowserBinding | None = None,
+    body: Annotated[BrowserBindingInput | None, Body()] = None,
     if_match: IfMatch = None,
 ) -> BrowserBinding | None:
-    return await service.bind(runtime, actor, workspace_id, thread_id, body, if_match=if_match)
+    await service.bind(
+        runtime, actor, workspace_id, thread_id, [body] if body else [], if_match=if_match, singular=True
+    )
+    return body
+
+
+@router.get("/threads/{thread_id}/browsers", openapi_extra={"x-a13n-mcp": True})
+async def get_browser_bindings(
+    runtime: CurrentRuntime, response: Response, workspace_id: WorkspaceId, actor: Actor, thread_id: str
+) -> BrowserBindingsView:
+    """List desired browser bindings in default-first order."""
+    items, version = await service.bindings(runtime, actor, workspace_id, thread_id)
+    response.headers["ETag"] = etag(thread_id, version)
+    return BrowserBindingsView(items=items)
+
+
+@router.put("/threads/{thread_id}/browsers", openapi_extra={"x-a13n-mcp": True})
+async def replace_browser_bindings(
+    runtime: CurrentRuntime,
+    response: Response,
+    workspace_id: WorkspaceId,
+    actor: Actor,
+    thread_id: str,
+    body: BrowserBindingsUpdate,
+    if_match: IfMatch = None,
+) -> BrowserBindingsView:
+    """Replace all desired browser bindings, with the default first."""
+    version = await service.bind(runtime, actor, workspace_id, thread_id, body.items, if_match=if_match)
+    response.headers["ETag"] = etag(thread_id, version)
+    return BrowserBindingsView(items=body.items)
 
 
 @router.post("/browsers/{browser_id}/takeover", openapi_extra={"x-a13n-mcp": False})
@@ -113,10 +148,13 @@ async def takeover_browser(
     workspace_id: WorkspaceId,
     actor: Actor,
     browser_id: str,
-    body: Takeover,
+    body: Takeover | None = None,
     if_match: IfMatch = None,
 ) -> Browser:
-    return tagged(response, await control.takeover(runtime, actor, workspace_id, browser_id, body, if_match=if_match))
+    return tagged(
+        response,
+        await control.takeover(runtime, actor, workspace_id, browser_id, body or Takeover(), if_match=if_match),
+    )
 
 
 @router.post("/browsers/{browser_id}/renew", openapi_extra={"x-a13n-mcp": False})

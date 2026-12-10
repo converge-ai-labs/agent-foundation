@@ -82,6 +82,7 @@ class BrowserRow(AppOwned, Stamped, Base):
     viewer_id: Mapped[str | None]
     viewer_revoked: Mapped[bool] = mapped_column(default=False)
     viewer: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    # Unused by current control; retained for migration overlap with older control processes.
     human_baseline: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True))
     # Incremented at each operation admission; other clients invalidate references.
     observation_epoch: Mapped[int] = mapped_column(default=0)
@@ -96,12 +97,15 @@ class ThreadBrowserRow(Base):
     __table_args__ = (
         ForeignKeyConstraint(["workspace_id", "thread_id"], ["threads.workspace_id", "threads.id"]),
         ForeignKeyConstraint(["workspace_id", "browser_id"], ["browsers.workspace_id", "browsers.id"]),
+        UniqueConstraint("thread_id", "position"),
+        CheckConstraint("position >= 0", name="position"),
         CheckConstraint("tab_access IN ('global','thread')", name="tab_access"),
         CheckConstraint("preparation IN ('first_use','run_start')", name="preparation"),
     )
     thread_id: Mapped[str] = mapped_column(String(72), primary_key=True)
     workspace_id: Mapped[str]
-    browser_id: Mapped[str]
+    browser_id: Mapped[str] = mapped_column(primary_key=True)
+    position: Mapped[int] = mapped_column(server_default=text("0"))
     tab_access: Mapped[str]
     preparation: Mapped[str]
 
@@ -112,7 +116,7 @@ class BrowserTabRow(Base):
         ForeignKeyConstraint(["workspace_id", "browser_id"], ["browsers.workspace_id", "browsers.id"]),
         ForeignKeyConstraint(["workspace_id", "thread_id"], ["threads.workspace_id", "threads.id"]),
     )
-    browser_id: Mapped[str] = mapped_column(String(72), primary_key=True)
+    browser_id: Mapped[str] = mapped_column(primary_key=True)
     target_id: Mapped[str] = mapped_column(String(256), primary_key=True)
     workspace_id: Mapped[str]
     thread_id: Mapped[str]
@@ -125,7 +129,7 @@ class BrowserSelectionRow(Base):
         ForeignKeyConstraint(["workspace_id", "browser_id"], ["browsers.workspace_id", "browsers.id"]),
         ForeignKeyConstraint(["workspace_id", "thread_id"], ["threads.workspace_id", "threads.id"]),
     )
-    browser_id: Mapped[str] = mapped_column(String(72), primary_key=True)
+    browser_id: Mapped[str] = mapped_column(primary_key=True)
     thread_id: Mapped[str] = mapped_column(String(72), primary_key=True)
     workspace_id: Mapped[str]
     generation: Mapped[int]
@@ -143,16 +147,18 @@ class BrowserDownloadRow(Base):
 
 
 class BrowserOperationRow(Base):
-    """An admitted call remains unsettled after a crash or unknown protocol outcome."""
+    """An in-flight browser operation owned by an attempt or retained execution."""
 
     __tablename__ = "browser_operations"
     __table_args__ = (
         Index("ix_browser_operations_unsettled", "browser_id", postgresql_where=text("settled_at IS NULL")),
+        Index("ix_browser_operations_execution_id", "execution_id", postgresql_where=text("execution_id IS NOT NULL")),
     )
     id: Mapped[str] = mapped_column(String(72), primary_key=True)
     browser_id: Mapped[str] = mapped_column(ForeignKey("browsers.id"))
     run_id: Mapped[str] = mapped_column(ForeignKey("runs.id"))
     attempt_id: Mapped[str] = mapped_column(ForeignKey("run_attempts.id"))
+    execution_id: Mapped[str | None] = mapped_column(ForeignKey("tool_executions.id", ondelete="CASCADE"))
     generation: Mapped[int]
     # Null covers inventory/selection changes; exact targets allow unrelated pages to proceed.
     target_id: Mapped[str | None]

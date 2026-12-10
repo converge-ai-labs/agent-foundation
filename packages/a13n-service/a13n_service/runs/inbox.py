@@ -480,7 +480,10 @@ def steers_into(entry: InboxEntryRow, run: RunRow, origin: RunRow | None) -> boo
             and origin.principal_id == run.principal_id
             and origin.authority == run.authority
             and (
-                origin.browser_binding == run.browser_binding
+                any(
+                    item.get("browser_id") == entry.input["browser_id"] and item in run.frozen_browser_bindings
+                    for item in origin.frozen_browser_bindings
+                )
                 if entry.kind == "browser_handback"
                 else entry.input["mount"] in origin.environment_mounts
                 and entry.input["mount"] in run.environment_mounts

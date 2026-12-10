@@ -605,7 +605,7 @@ async def test_template_rebinding_queues_and_audits_creation_and_returns_root_id
         row = await db.get_one(EnvironmentRow, updated.environment_id)
         assert (row.status, row.name) == ("creating", "Claw replacement") and row.operation_id is not None
         assert (await db.get_one(ThreadEnvironmentRow, (root_id, "workspace"))).environment_id == row.id
-        assert (await db.get_one(ThreadBrowserRow, root_id)).browser_id == browser_id
+        assert (await db.get_one(ThreadBrowserRow, (root_id, browser_id))).browser_id == browser_id
         event = (
             await db.scalars(
                 select(AuditEventRow).where(

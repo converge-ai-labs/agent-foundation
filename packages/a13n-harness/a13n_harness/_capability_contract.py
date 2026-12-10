@@ -518,7 +518,9 @@ def _validate_finalized_capability_provenance(ctx: RunContext[AgentContext]) -> 
             raise DefinitionError(
                 f"{label}Capability requires its RunBindings dependency.", code=f"{prefix}_binding_missing"
             )
-    if ctx.deps.browser_backend is not None and ctx.capabilities.get(BROWSER_USE_CAPABILITY_ID) is None:
+    if (ctx.deps.browser_backend is not None or ctx.deps.browser_bindings) and ctx.capabilities.get(
+        BROWSER_USE_CAPABILITY_ID
+    ) is None:
         raise DefinitionError("A browser binding requires its definition owner.", code="browser_owner_missing")
     if ctx.deps.task_state is not None and ctx.capabilities.get(WORKING_STATE_CAPABILITY_ID) is None:
         raise DefinitionError("A task-state binding requires its definition owner.", code="task_state_owner_missing")

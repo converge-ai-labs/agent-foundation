@@ -20,7 +20,7 @@ from a13n_service.infra.crypto import Envelope, SecretLocation
 from a13n_service.infra.db import now, short_session, transaction
 from a13n_service.infra.errors import conflict, not_found
 from a13n_service.infra.ids import new_object_id
-from a13n_service.infra.outbound import validate_cdp_endpoint
+from a13n_service.infra.outbound import discover_cdp_endpoint
 from a13n_service.providers.browser.definition import (
     BrowserCheckpoint,
     BrowserProvider,
@@ -32,13 +32,12 @@ from a13n_service.resources.providers.service import ResolvedProvider, read_prov
 from a13n_service.resources.providers.tables import BrowserProviderRow
 from a13n_service.runs.browsers.tables import (
     BrowserBlockedRow,
-    BrowserOperationRow,
     BrowserRow,
     BrowserSelectionRow,
     BrowserTabRow,
 )
 from a13n_service.runs.runtime import Runtime
-from a13n_service.runs.tables import InboxEntryRow, RunRow, ThreadRow
+from a13n_service.runs.tables import InboxEntryRow, RunRow, ThreadRow, ToolExecutionRow
 from a13n_service.tenancy.authorize import ExecutionAuthority, Principal, WorkspaceScope, authorize
 
 
@@ -131,15 +130,17 @@ def release_intent(row: BrowserRow) -> None:
         row.observation_epoch += 1
 
 
-async def connect_external(runtime: Runtime, state: dict, policy: EndpointPolicy) -> Chromium:
-    await validate_cdp_endpoint(policy, state["cdp_url"])
+async def connect_external(runtime: Runtime, state: dict, policy: EndpointPolicy) -> tuple[Chromium, str | None]:
+    discovered = await discover_cdp_endpoint(
+        policy, state["cdp_url"], state["headers"], timeout=min(5, runtime.settings.browsers.operation_seconds)
+    )
     browser = await Chromium.connect(
-        state["cdp_url"], headers=state["headers"], timeout=runtime.settings.browsers.operation_seconds, discover=False
+        discovered.url, headers=state["headers"], timeout=runtime.settings.browsers.operation_seconds, discover=False
     )
     try:
         # Browser-only command: reject a page-level debugger socket before exposing native tools.
         await browser.send("Target.getBrowserContexts")
-        return browser
+        return browser, discovered.runtime_id
     except BaseException:
         with anyio.CancelScope(shield=True), anyio.move_on_after(5):
             await browser.close()
@@ -173,37 +174,34 @@ async def target(session: AsyncSession, runtime: Runtime, row: BrowserRow) -> Ta
     )
 
 
-async def unsettled(session: AsyncSession, browser_id: str, *, excluding_id: str | None = None) -> bool:
-    return (
-        await session.scalar(
-            select(BrowserOperationRow.id)
-            .where(
-                BrowserOperationRow.browser_id == browser_id,
-                BrowserOperationRow.settled_at.is_(None),
-                BrowserOperationRow.id != excluding_id,
-            )
-            .limit(1)
-        )
-        is not None
-    )
-
-
 async def in_use(
     session: AsyncSession,
     row: BrowserRow,
     *,
-    include_unsettled: bool = True,
     include_control: bool = True,
     include_notices: bool = True,
 ) -> bool:
-    if (include_control and row.control != "automation") or (include_unsettled and await unsettled(session, row.id)):
+    if include_control and row.control != "automation":
         return True
+    current = await now(session)
+    retained = (
+        select(ToolExecutionRow.id)
+        .where(
+            ToolExecutionRow.run_id == RunRow.id,
+            ToolExecutionRow.completed_at.is_(None),
+            ToolExecutionRow.lease_expires_at > current,
+        )
+        .exists()
+    )
     if (
         await session.scalar(
             select(RunRow.id)
             .where(
-                RunRow.browser_binding["browser_id"].astext == row.id,
-                RunRow.status.in_(("accepted", "running", "waiting")),
+                or_(
+                    RunRow.browser_bindings.contains([{"browser_id": row.id}]),
+                    RunRow.browser_bindings.is_(None) & (RunRow.browser_binding["browser_id"].astext == row.id),
+                ),
+                or_(RunRow.status.in_(("accepted", "running", "waiting")), retained),
             )
             .limit(1)
         )
@@ -212,7 +210,6 @@ async def in_use(
         return True
     if not include_notices:
         return False
-    current = await now(session)
     return (
         await session.scalar(
             select(BrowserBlockedRow.id)
@@ -261,7 +258,7 @@ async def invalidate_runtime(session: AsyncSession, row: BrowserRow) -> None:
     """Retire exact target/control provenance; restored pages acquire no old ownership."""
     row.observation_epoch += 1
     clear_geometry(row)
-    row.viewer = row.human_baseline = None
+    row.viewer = None
     row.viewer_id = row.controller_id = row.controller_thread_id = None
     row.control = "automation"
     row.control_expires_at = row.control_due_at = None
@@ -273,13 +270,11 @@ async def invalidate_runtime(session: AsyncSession, row: BrowserRow) -> None:
     )
 
 
-async def prepare_intent(session: AsyncSession, row: BrowserRow, *, operation_id: str | None = None) -> None:
+async def prepare_intent(session: AsyncSession, row: BrowserRow) -> None:
     usable(row)
     if row.status == "reserved":
         row.status = "creating"
     elif row.status == "stopped":
-        if await unsettled(session, row.id, excluding_id=operation_id):
-            raise conflict("browser", row.id, "browser_operation_pending")
         row.generation += 1
         row.start_dispatched = False
         row.status = "starting"
@@ -350,10 +345,12 @@ async def reconcile(
             assert selected.state is not None
             if phase != "deleting":
                 with fail_after(runtime.settings.browsers.operation_seconds):
-                    browser = await connect_external(runtime, selected.state, policy or runtime.endpoint_policy)
+                    browser, runtime_id = await connect_external(
+                        runtime, selected.state, policy or runtime.endpoint_policy
+                    )
                     with anyio.CancelScope(shield=True), anyio.move_on_after(5):
                         await browser.close()
-                result = LiveBrowser(selected.state)
+                result = LiveBrowser(selected.state, runtime_id=runtime_id)
         else:
             async with open_provider(runtime, selected.account) as provider:
                 with fail_after(runtime.settings.browsers.operation_seconds):
@@ -393,6 +390,8 @@ async def reconcile(
         if row.claim_id != claim_id or row.status != phase:
             return
         row.claim_id = row.claim_until = None
+        if row.generation != selected.generation:
+            return
         row.failure = failure
         if isinstance(result, BrowserCheckpoint):
             row.handle = protect(runtime, row, "handle", result.state)
@@ -412,7 +411,7 @@ async def reconcile(
         if phase == "deleting":
             row.status = "deleted"
             clear_geometry(row)
-            row.handle = row.viewer = row.human_baseline = None
+            row.handle = row.viewer = None
             row.viewer_id = row.controller_id = row.controller_thread_id = None
             row.control = "automation"
             row.control_expires_at = None
@@ -438,6 +437,20 @@ async def reconcile(
                 row.last_used_at = await now(session)
             await expire(session, row)
     return None
+
+
+async def record_external_runtime(runtime: Runtime, selected: Target, fingerprint: str | None) -> bool:
+    """Publish verified discovery under the same generation fence as reconciliation."""
+    async with transaction(runtime.storage) as session:
+        row = await find(session, selected.workspace_id, selected.browser_id, lock=True)
+        if row.generation != selected.generation or row.status != "ready":
+            return False
+        if row.runtime_id == fingerprint:
+            return True
+        row.runtime_id = fingerprint
+        row.generation += 1
+        await invalidate_runtime(session, row)
+        return False
 
 
 async def ready_target(

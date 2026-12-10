@@ -17,7 +17,7 @@ from a13n_service.resources.uploads.service import stage
 from a13n_service.runs.browsers import execution, files
 from a13n_service.tenancy.authorize import BUILT_IN_ROLES, Grant, Principal
 
-from .test_browsers import bound_run, setup
+from .test_browsers import bound_run, pending_browser_work, setup
 
 pytestmark = pytest.mark.anyio
 
@@ -203,7 +203,6 @@ async def test_unsupported_provider_never_exposes_host_download_paths(service, r
 async def test_file_failures_preserve_only_unknown_permits(service, runs_kit, scripted_model, monkeypatch, failure):
     from a13n_service.infra.db import short_session
     from a13n_service.providers.browser.definition import BrowserProviderError
-    from a13n_service.runs.browsers import lifecycle
 
     transfer, _, binding = await fixture(service, runs_kit, scripted_model, monkeypatch)
     error = (
@@ -220,7 +219,7 @@ async def test_file_failures_preserve_only_unknown_permits(service, runs_kit, sc
             await backend.downloads()
         assert (raised.value.dispatch == "unknown") == (failure == "unknown")
     async with short_session(service.runtime.storage) as session:
-        assert bool(await lifecycle.unsettled(session, binding.browser_id)) == (failure == "unknown")
+        assert not await pending_browser_work(session, binding.browser_id)
 
 
 async def test_download_identity_is_shared_across_concurrent_principals(service, runs_kit, scripted_model, monkeypatch):

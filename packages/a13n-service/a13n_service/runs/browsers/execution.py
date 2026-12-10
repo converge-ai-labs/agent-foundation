@@ -4,7 +4,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
-from typing import Literal
+from typing import Literal, Never
 
 import anyio
 from a13n_harness import RunError
@@ -14,6 +14,8 @@ from a13n_harness.capabilities.browser import (
     BrowserObservation,
     BrowserQuery,
     BrowserReadKind,
+    BrowserReferenceScope,
+    BrowserRuntimeChanged,
     BrowserScreenshot,
     BrowserTab,
     BrowserTabAction,
@@ -21,6 +23,7 @@ from a13n_harness.capabilities.browser import (
 from a13n_harness.capabilities.browser.actions import Action, Clip, Condition
 from a13n_harness.capabilities.browser.geometry import BrowserResizeResult, BrowserSize, DisplaySize, ViewportSize
 from a13n_harness.capabilities.browser.scope import CdpBrowserBackend
+from a13n_harness.providers.endpoint_policy import EndpointPolicyError
 from a13n_harness.tools import current_invocation_scope
 from pydantic import JsonValue
 from sqlalchemy import select
@@ -30,13 +33,14 @@ from a13n_service.infra.db import transaction
 from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.ids import new_object_id
 from a13n_service.providers.browser.definition import BrowserProviderError, ResizableBrowserProvider
-from a13n_service.runs.attempts import Lease
+from a13n_service.runs.attempts import AuthorityRevoked, Lease, LeaseLost
 from a13n_service.runs.browsers import admission, geometry, lifecycle
 from a13n_service.runs.browsers.files import Files
 from a13n_service.runs.browsers.schemas import BrowserBinding
 from a13n_service.runs.browsers.tables import BrowserSelectionRow, BrowserTabRow
 from a13n_service.runs.calls import CallCheck, Refused
 from a13n_service.runs.runtime import Runtime
+from a13n_service.runs.tool_executions.authority import lock_owner
 
 
 class Backend:
@@ -56,6 +60,8 @@ class Backend:
         self.display_provider: ResizableBrowserProvider | None = None
         self.display_state: dict[str, JsonValue] | None = None
         self.lock = asyncio.Lock()
+        self.reference_scope = BrowserReferenceScope()
+        self.episode: int | None = None
         self.epoch: int | None = None
         self.generation: int | None = None
         self.selected: str | None = None
@@ -72,42 +78,76 @@ class Backend:
         self.display_state = None
         self.epoch = None
 
+    async def _runtime_changed(self) -> Never:
+        await self._disconnect()
+        self.generation = None
+        raise BrowserRuntimeChanged("Browser runtime changed.")
+
     async def _connect(self, permit: admission.Permit) -> CdpBrowserBackend:
+        if self.generation is not None and self.generation != permit.generation:
+            await self._runtime_changed()
         selected = await lifecycle.ready_target(
             self.runtime, self.lease.workspace_id, self.binding.browser_id, configuration=permit.configuration
         )
         if selected.generation != permit.generation:
-            raise BrowserError("Browser runtime changed. Observe again before acting.")
-        if self.native is not None and (not self.native.browser.connected or self.generation != permit.generation):
+            await self._runtime_changed()
+        reconnecting = self.native is not None and not self.native.browser.connected
+        if reconnecting:
+            self.reference_scope.advance()
             await self._disconnect()
         if self.native is None:
             assert selected.state is not None
-            async with AsyncExitStack() as connection:
-                with anyio.fail_after(self.runtime.settings.providers.operation_seconds):
-                    if selected.account is None:
-                        browser = await lifecycle.connect_external(
-                            self.runtime, selected.state, self.runtime.endpoint_policy.for_run(permit.configuration)
-                        )
-                    else:
-                        provider = await connection.enter_async_context(
-                            lifecycle.open_provider(self.runtime, selected.account)
-                        )
-                        browser = await provider.connect(selected.state)
-                        if isinstance(provider, ResizableBrowserProvider):
-                            self.display_provider, self.display_state = provider, selected.state
-                        if self.runtime.registry.get("browser", selected.account.type).supports_files:
-                            self.files = Files(
-                                self.runtime,
-                                self.lease,
-                                self.binding.browser_id,
-                                permit.generation,
-                                provider,
-                                selected.state,
+            try:
+                async with AsyncExitStack() as connection:
+                    with anyio.fail_after(self.runtime.settings.providers.operation_seconds):
+                        if selected.account is None:
+                            browser, fingerprint = await lifecycle.connect_external(
+                                self.runtime, selected.state, self.runtime.endpoint_policy.for_run(permit.configuration)
                             )
-                connection.push_async_callback(browser.close)
-                self.native = CdpBrowserBackend(browser, fallback_selection=False)
-                self.generation = permit.generation
-                self.connection = connection.pop_all()
+                            connection.push_async_callback(browser.close)
+                            if not await lifecycle.record_external_runtime(self.runtime, selected, fingerprint):
+                                await self._runtime_changed()
+                        else:
+                            provider = await connection.enter_async_context(
+                                lifecycle.open_provider(self.runtime, selected.account)
+                            )
+                            browser = await provider.connect(selected.state)
+                            connection.push_async_callback(browser.close)
+                            if isinstance(provider, ResizableBrowserProvider):
+                                self.display_provider, self.display_state = provider, selected.state
+                            if self.runtime.registry.get("browser", selected.account.type).supports_files:
+                                self.files = Files(
+                                    self.runtime,
+                                    self.lease,
+                                    self.binding.browser_id,
+                                    permit.generation,
+                                    provider,
+                                    selected.state,
+                                )
+                    self.native = CdpBrowserBackend(browser, fallback_selection=False)
+                    self.generation = permit.generation
+                    self.connection = connection.pop_all()
+            except BrowserRuntimeChanged:
+                raise
+            except Exception as error:
+                if reconnecting:
+                    self.generation = None
+                    if isinstance(error, (ServiceError, BrowserProviderError)):
+                        reason = f" ({error.code})"
+                    elif isinstance(error, TimeoutError):
+                        reason = " (timed out)"
+                    elif isinstance(error, (BrowserError, EndpointPolicyError)):
+                        raise BrowserRuntimeChanged(
+                            f"Browser connection was lost and could not reconnect. {error}"
+                        ) from None
+                    else:
+                        reason = ""
+                    raise BrowserRuntimeChanged(
+                        f"Browser connection was lost and could not reconnect{reason}."
+                    ) from None
+                raise
+        if reconnecting:
+            raise BrowserRuntimeChanged("Browser connection was lost and re-established.")
         return self.native
 
     async def _sync(self, native: CdpBrowserBackend, permit: admission.Permit) -> None:
@@ -139,7 +179,7 @@ class Backend:
             await lifecycle.lock_owners(session, discovered.values())
             row = await lifecycle.find(session, self.lease.workspace_id, self.binding.browser_id, lock=True)
             if row.generation != permit.generation:
-                raise BrowserError("Browser generation changed. Ask for a new binding.")
+                raise BrowserRuntimeChanged("Browser runtime changed.")
             for target, owner in discovered.items():
                 await session.execute(
                     insert(BrowserTabRow)
@@ -185,6 +225,10 @@ class Backend:
             selected = None
         async with transaction(self.runtime.storage) as session:
             await lifecycle.lock_owners(session, (self.lease.thread_id,))
+            try:
+                await lock_owner(session, self.runtime, self.lease, cleanup=True)
+            except (LeaseLost, AuthorityRevoked):
+                return
             row = await lifecycle.find(session, self.lease.workspace_id, self.binding.browser_id, lock=True)
             if row.generation != permit.generation:
                 return
@@ -222,7 +266,7 @@ class Backend:
     async def _call[T](
         self,
         tool: str,
-        call: Callable[[CdpBrowserBackend], Awaitable[T]],
+        call: Callable[[CdpBrowserBackend, admission.Permit], Awaitable[T]],
         *,
         inventory: bool = False,
         browser_wide: bool = False,
@@ -230,16 +274,36 @@ class Backend:
         if tool not in self.enabled:
             raise BrowserError("This browser tool is disabled for the Agent.")
         async with self.lock:
+            self.reference_scope.check()
+            reference_epoch = self.reference_scope.epoch
             try:
                 permit = await admission.admit(
-                    self.runtime, self.lease, self.binding, inventory=inventory, browser_wide=browser_wide
+                    self.runtime,
+                    self.lease,
+                    self.binding,
+                    inventory=inventory,
+                    browser_wide=browser_wide,
+                    expected_generation=self.generation,
                 )
+            except BrowserRuntimeChanged:
+                self.reference_scope.advance()
+                await self._disconnect()
+                self.generation = None
+                raise
+            except BrowserHumanControl:
+                self.episode = None
+                self.reference_scope.advance()
+                raise
             except ServiceError as error:
                 raise BrowserError(f"Browser access refused ({error.code}).") from None
             known = True
             native = None
             synced = False
+            dispatched = False
             try:
+                previous_episode, self.episode = self.episode, permit.episode
+                if previous_episode is not None and previous_episode != permit.episode:
+                    raise BrowserRuntimeChanged("Browser control episode changed.")
                 try:
                     invocation = current_invocation_scope().invocation
                 except RuntimeError:
@@ -265,8 +329,10 @@ class Backend:
 
                     native.check_access = exact_selection
                     exact_selection()
+                await admission.recheck(self.runtime, self.lease, self.binding, permit)
                 known = False
-                result = await call(native)
+                dispatched = True
+                result = await call(native, permit)
                 known = not (
                     tool in {"act", "navigate", "wait"}
                     and isinstance(result, str)
@@ -279,6 +345,12 @@ class Backend:
                 known = known or tool == "wait"
                 raise
             except BrowserError as error:
+                if isinstance(error, (BrowserRuntimeChanged, BrowserHumanControl)):
+                    if not dispatched:
+                        synced = False
+                    self.episode = None
+                    if reference_epoch == self.reference_scope.epoch:
+                        self.reference_scope.advance()
                 known = known or error.dispatch != "unknown"
                 raise
             except BrowserProviderError as error:
@@ -292,25 +364,27 @@ class Backend:
                 known = known or tool == "files"
                 raise BrowserError(f"Browser unavailable ({error.code}).") from None
             except Exception as error:
-                if isinstance(error, RunError):
+                if isinstance(error, (RunError, LeaseLost, AuthorityRevoked)):
                     raise
                 raise BrowserError(
                     "Browser operation failed; observe before deciding what to do next.",
                     dispatch="not_dispatched" if known else "unknown",
                 ) from None
             finally:
-                # Persist newly created tabs even when navigation failed. A failed save keeps the permit
-                # unsettled: neither cancellation nor worker loss is proof of completed bookkeeping.
+                # Preserve ownership learned before failure, but don't retain a lock on an unknown outcome.
                 with anyio.CancelScope(shield=True):
-                    if native is not None:
-                        native.check_access = None
-                        if synced:
-                            await self._save(native, permit)
-                    if known:
+                    try:
+                        if native is not None:
+                            native.check_access = None
+                            if synced:
+                                await self._save(native, permit)
+                    finally:
+                        if not known:
+                            self.epoch = None
                         await admission.settle(self.runtime, permit)
 
     async def resize_viewport(self, size: ViewportSize) -> BrowserResizeResult:
-        async def resize(native: CdpBrowserBackend) -> BrowserResizeResult:
+        async def resize(native: CdpBrowserBackend, permit: admission.Permit) -> BrowserResizeResult:
             provider, state = self.display_provider, self.display_state
             dispatched = False
 
@@ -351,27 +425,38 @@ class Backend:
                     raise BrowserError("The browser geometry is unavailable. No resize was dispatched.") from error
                 raise
             async with transaction(self.runtime.storage) as session:
+                await lifecycle.lock_owners(session, (self.lease.thread_id,))
+                await lock_owner(session, self.runtime, self.lease, cleanup=True)
                 row = await lifecycle.find(session, self.lease.workspace_id, self.binding.browser_id, lock=True)
-                if row.generation != self.generation or row.status != "ready":
-                    raise BrowserError("The browser runtime changed. Observe again before acting.")
+                if (
+                    row.generation != permit.generation
+                    or row.episode != permit.episode
+                    or row.control != "automation"
+                    or row.status != "ready"
+                    or row.geometry_revision != permit.geometry_revision
+                ):
+                    raise BrowserError(
+                        "Browser geometry changed during the call. Observe again before acting.",
+                        dispatch="dispatched" if dispatched else "not_dispatched",
+                    )
                 geometry.record(row, result.display, available, changed=result.reobserve)
             return result
 
         return await self._call("resize", resize, browser_wide=True)
 
     async def observe(self, query: BrowserQuery | None = None) -> BrowserObservation:
-        return await self._call("observe", lambda native: native.observe(query))
+        return await self._call("observe", lambda native, _: native.observe(query))
 
     async def interact(self, action: Action, *, revision: str = "") -> str:
-        return await self._call("act", lambda native: native.interact(action, revision=revision))
+        return await self._call("act", lambda native, _: native.interact(action, revision=revision))
 
     async def wait(self, condition: Condition, *, revision: str = "", timeout: float = 10) -> str:
-        return await self._call("wait", lambda native: native.wait(condition, revision=revision, timeout=timeout))
+        return await self._call("wait", lambda native, _: native.wait(condition, revision=revision, timeout=timeout))
 
     async def navigate(
         self, url: str = "", *, action: Literal["goto", "back", "forward", "reload"] = "goto", timeout: float = 25
     ) -> str:
-        return await self._call("navigate", lambda native: native.navigate(url, action=action, timeout=timeout))
+        return await self._call("navigate", lambda native, _: native.navigate(url, action=action, timeout=timeout))
 
     async def read(
         self,
@@ -385,28 +470,28 @@ class Backend:
     ) -> str:
         return await self._call(
             "read",
-            lambda native: native.read(
+            lambda native, _: native.read(
                 kind, target=target, revision=revision, frame_index=frame_index, offset=offset, limit=limit
             ),
         )
 
     async def js(self, expression: str) -> JsonValue:
-        return await self._call("js", lambda native: native.js(expression))
+        return await self._call("js", lambda native, _: native.js(expression))
 
     async def cdp(self, method: str, params: dict[str, JsonValue] | None = None) -> dict[str, JsonValue]:
-        return await self._call("cdp", lambda native: native.cdp(method, params))
+        return await self._call("cdp", lambda native, _: native.cdp(method, params))
 
     async def screenshot(self, *, full_page: bool = False, clip: Clip | None = None) -> BrowserScreenshot:
-        return await self._call("screenshot", lambda native: native.screenshot(full_page=full_page, clip=clip))
+        return await self._call("screenshot", lambda native, _: native.screenshot(full_page=full_page, clip=clip))
 
     async def tabs(self, action: BrowserTabAction, *, target: str = "", url: str = "") -> tuple[BrowserTab, ...]:
-        return await self._call("tabs", lambda native: native.tabs(action, target=target, url=url), inventory=True)
+        return await self._call("tabs", lambda native, _: native.tabs(action, target=target, url=url), inventory=True)
 
     async def dialog(self, action: Literal["inspect", "accept", "dismiss"], *, text: str = "") -> str:
-        return await self._call("dialog", lambda native: native.dialog(action, text=text))
+        return await self._call("dialog", lambda native, _: native.dialog(action, text=text))
 
     async def upload(self, target: str, paths: tuple[str, ...], *, revision: str) -> str:
-        async def upload(native: CdpBrowserBackend) -> str:
+        async def upload(native: CdpBrowserBackend, _: admission.Permit) -> str:
             if self.files is None:
                 raise BrowserError("This Browser provider does not expose authorized file transfer.")
             return await self.files.upload(native, target, paths, revision=revision)
@@ -414,7 +499,7 @@ class Backend:
         return await self._call("files", upload)
 
     async def downloads(self) -> str:
-        async def downloads(native: CdpBrowserBackend) -> str:
+        async def downloads(native: CdpBrowserBackend, _: admission.Permit) -> str:
             if self.files is None:
                 raise BrowserError("This Browser provider does not expose authorized file transfer.")
             return await self.files.downloads(native)
@@ -431,7 +516,7 @@ async def open_backend(
 ) -> AsyncIterator[Backend]:
     async with AsyncExitStack() as stack:
         backend = Backend(runtime, lease, binding, check, stack, enabled)
-        if binding.preparation == "run_start":
+        if enabled and binding.preparation == "run_start":
             permit = None
             try:
                 permit = await admission.admit(runtime, lease, binding, register_blocked=False)

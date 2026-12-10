@@ -20,9 +20,8 @@ from a13n_service.resources.egress_credentials.service import validate_reference
 from a13n_service.resources.egress_credentials.tables import CredentialRow
 from a13n_service.resources.environment_instances.access import lock_environments
 from a13n_service.resources.environment_instances.session_configuration import EgressConfiguration
-from a13n_service.runs.browsers.schemas import BrowserBinding
-from a13n_service.runs.browsers.service import replace_binding
-from a13n_service.runs.browsers.tables import ThreadBrowserRow
+from a13n_service.runs.browsers.schemas import BrowserBindingsUpdate
+from a13n_service.runs.browsers.service import desired_bindings, replace_binding, single_binding
 from a13n_service.runs.environments import bindings, mounts
 from a13n_service.runs.environments.access import audit
 from a13n_service.runs.environments.desktop.delivery import suppress
@@ -164,6 +163,7 @@ class UpdatedThreadResources:
 
     environment_id: str | None
     browser_id: str | None
+    browser_ids: tuple[str, ...] = ()
 
 
 async def update_thread_resources(
@@ -178,6 +178,7 @@ async def update_thread_resources(
     environment_template_id: str | _Omitted | None = _Omitted.VALUE,
     session_configuration: SessionConfiguration | _Omitted | None = _Omitted.VALUE,
     browser_id: str | _Omitted | None = _Omitted.VALUE,
+    browser_ids: Sequence[str] | _Omitted = _Omitted.VALUE,
     template_name: str | None = None,
 ) -> UpdatedThreadResources:
     """Replace desired primary mounts for the native shared subtree; Browser edits affect only the root.
@@ -202,17 +203,26 @@ async def update_thread_resources(
     threads = await _lock_shared_tree(session, root) if environment_edit else []
     if environment_edit:
         await _require_quiescent(session, threads)
-    if isinstance(browser_id, _Omitted):
-        binding = await session.get(ThreadBrowserRow, root.id, populate_existing=True)
-        resolved_browser_id = binding.browser_id if binding is not None else None
-    else:
-        changed = await replace_binding(
-            session, actor, scope, root, BrowserBinding(browser_id=browser_id) if browser_id else None
-        )
-        resolved_browser_id = changed.browser_id if changed is not None else None
+    if not isinstance(browser_id, _Omitted) and not isinstance(browser_ids, _Omitted):
+        raise invalid("browser_ids", "mutually_exclusive_with_browser_id")
+    previous_browsers = await desired_bindings(session, root.id)
+    selected_browsers = previous_browsers
+    if not isinstance(browser_ids, _Omitted) or not isinstance(browser_id, _Omitted):
+        if isinstance(browser_ids, _Omitted):
+            single_binding(root.id, previous_browsers)
+            browser_ids = [browser_id] if isinstance(browser_id, str) else []
+        try:
+            selected_browsers = BrowserBindingsUpdate.model_validate({"items": list(browser_ids)}).items
+        except ValidationError:
+            raise invalid("browser_ids", "expected up to 16 unique Browser IDs") from None
+        await replace_binding(session, actor, scope, root, selected_browsers, previous=previous_browsers)
+    resolved_browser_ids = tuple(item.browser_id for item in selected_browsers)
+    resolved_browser_id = resolved_browser_ids[0] if len(resolved_browser_ids) == 1 else None
     if not environment_edit:
         primary = await session.get(ThreadEnvironmentRow, (root.id, mounts.PRIMARY), populate_existing=True)
-        return UpdatedThreadResources(primary.environment_id if primary is not None else None, resolved_browser_id)
+        return UpdatedThreadResources(
+            primary.environment_id if primary is not None else None, resolved_browser_id, resolved_browser_ids
+        )
     if isinstance(environment_template_id, str):
         row = await reserve(
             session,
@@ -248,7 +258,7 @@ async def update_thread_resources(
     for thread, target in zip(threads, targets, strict=True):
         await _replace_primary(session, actor, thread, target, session_configuration)
     await session.flush()
-    return UpdatedThreadResources(targets[0], resolved_browser_id)
+    return UpdatedThreadResources(targets[0], resolved_browser_id, resolved_browser_ids)
 
 
 async def update_app_egress_secrets(

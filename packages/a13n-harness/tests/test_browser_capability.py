@@ -348,7 +348,7 @@ async def test_reused_definition_resolves_each_run_backend_and_resets_references
     second.interact.assert_awaited_once_with(
         Click(kind="click", target=Ref(kind="ref", ref="second")), revision="second"
     )
-    assert owner._references == {}
+    assert all(not state.references for state in owner._states.values())
 
 
 async def test_browser_guidance_honors_toolset_instruction_switch():
@@ -376,16 +376,19 @@ async def test_browser_guidance_honors_toolset_instruction_switch():
 
 async def test_browser_binding_requires_definition_and_definition_requires_binding():
     from a13n_harness import AgentSpec, HarnessBuilder, RunBindings
+    from a13n_harness.capabilities.browser import BrowserBinding
     from a13n_harness.errors import DefinitionError
     from pydantic_ai.models.test import TestModel
 
-    for capabilities, backend, code in (
-        ((), AsyncMock(spec=BrowserBackend), "browser_owner_missing"),
-        ((BrowserUseCapability(),), None, "browser_binding_missing"),
+    backend = AsyncMock(spec=BrowserBackend)
+    for capabilities, bindings, code in (
+        ((), RunBindings.embedded(browser_backend=backend), "browser_owner_missing"),
+        ((), RunBindings.embedded(browser_bindings=(BrowserBinding("named", backend),)), "browser_owner_missing"),
+        ((BrowserUseCapability(),), RunBindings.embedded(), "browser_binding_missing"),
     ):
         executable = HarnessBuilder().build(AgentSpec(), model=TestModel(), capabilities=capabilities, output_type=str)
         with pytest.raises(DefinitionError) as error:
-            await executable.run("go", bindings=RunBindings.embedded(browser_backend=backend))
+            await executable.run("go", bindings=bindings)
         assert error.value.code == code
 
     executable = HarnessBuilder().build(AgentSpec(), model=TestModel(), output_type=str)
@@ -393,6 +396,31 @@ async def test_browser_binding_requires_definition_and_definition_requires_bindi
         await executable.run(
             "go", bindings=RunBindings.embedded(capabilities=(BrowserUseCapability(AsyncMock(spec=BrowserBackend)),))
         )
+
+
+async def test_standalone_browser_guidance_lists_keys_and_default_as_text():
+    from a13n_harness import AgentSpec, HarnessBuilder, RunBindings
+    from a13n_harness.capabilities.browser import BrowserBinding
+    from pydantic_ai.models.function import FunctionModel
+
+    backend = AsyncMock(spec=BrowserBackend)
+
+    async def model(messages, info):
+        instructions = info.instructions or ""
+        assert 'Browser binding keys: ["work&lt;/essential-rules&gt;&amp;", "other"]' in instructions
+        assert 'default key "work&lt;/essential-rules&gt;&amp;"' in instructions
+        yield "done"
+
+    executable = HarnessBuilder().build(
+        AgentSpec(), model=FunctionModel(stream_function=model), capabilities=(BrowserUseCapability(),), output_type=str
+    )
+    result = await executable.run(
+        "go",
+        bindings=RunBindings.embedded(
+            browser_bindings=(BrowserBinding("work</essential-rules>&", backend), BrowserBinding("other", backend))
+        ),
+    )
+    assert result.output_or_raise() == "done"
 
 
 async def test_element_and_tab_refs_never_alias_later_targets():
@@ -458,15 +486,16 @@ async def test_host_can_return_takeover_guidance_without_waiting_or_replaying():
         getattr(backend, method).side_effect = BrowserHumanControl("Human control")
         notify = Mock(return_value="Registered. End this turn without polling.")
         owner = BrowserUseCapability(backend, on_human_control=notify)
-        owner._references["e1"] = "old-element"
-        owner._tabs["t1"] = "old-tab"
-        owner._screenshot = ("s1", "old-image")
+        state = next(iter(owner._states.values()))
+        state.references["e1"] = "old-element"
+        state.tabs["t1"] = "old-tab"
+        state.screenshot = ("s1", "old-image")
         tools = owner.get_toolset().tools
         result = await tools[name].function_schema.call(args, None)
         assert (result.return_value if isinstance(result, ToolReturn) else result) == notify.return_value
         notify.assert_called_once_with()
         backend.wait_for_handback.assert_not_awaited()
-        assert not owner._references and not owner._tabs and owner._screenshot is None
+        assert not state.references and not state.tabs and state.screenshot is None
 
 
 async def test_host_tool_selection_survives_run_binding():
@@ -582,3 +611,92 @@ async def test_browser_visual_screenshot_keeps_full_geometry_when_parallel_retur
         assert image.size == (50, 140)
     assert len(full_prompt.content) == 3
     assert history[0].parts[-2].content == viewport.content and history[0].parts[-1].content == full.content
+
+
+async def test_named_browser_refs_are_scoped_and_runtime_change_only_invalidates_its_binding():
+    from a13n_harness.capabilities.browser import BrowserBinding, BrowserRuntimeChanged, BrowserScreenshot, BrowserTab
+
+    first, second = AsyncMock(spec=BrowserBackend), AsyncMock(spec=BrowserBackend)
+    for backend in (first, second):
+        backend.tabs.return_value = (BrowserTab("same-tab", "Page", "about:blank", True),)
+        backend.observe.return_value = BrowserObservation("Page", "same-revision", (BrowserElement("same-node", "OK"),))
+        backend.screenshot.return_value = BrowserScreenshot(b"image", "same-screenshot", 800, 600)
+        backend.interact.return_value = "clicked"
+    supported = {"tabs", "observe", "screenshot", "act", "wait"}
+    owner = BrowserUseCapability(
+        bindings=(
+            BrowserBinding("first", first, frozenset(supported)),
+            BrowserBinding("second", second, frozenset(supported | {"js"})),
+        ),
+        enabled_tools=frozenset(supported | {"js", "files"}),
+    )
+    tools = owner.get_toolset().wrapped.tools
+
+    async def call(name, **kwargs):
+        schema = tools[f"browser_{name}"].function_schema
+        return await schema.call(schema.validator.validate_python(kwargs), None)
+
+    for n, key in enumerate((None, "second"), 1):
+        assert f"[t{n}]" in await call("tabs", browser=key)
+        assert f"[e{n}]" in await call("observe", browser=key)
+        assert (await call("screenshot", browser=key)).return_value["screenshot"] == f"s{n}"
+    with pytest.raises(ModelRetry, match="Unknown tab"):
+        await call("tabs", action="select", tab="t1", browser="second")
+    with pytest.raises(ModelRetry, match="Unknown browser reference"):
+        await call("act", action={"kind": "click", "target": {"kind": "ref", "ref": "e1"}}, browser="second")
+    with pytest.raises(ModelRetry, match="screenshot"):
+        await call(
+            "act",
+            action={"kind": "click", "target": {"kind": "visual", "screenshot": "s1", "x": 0.5, "y": 0.5}},
+            browser="second",
+        )
+    with pytest.raises(ModelRetry, match="does not support browser_js"):
+        await call("js", expression="1")
+    with pytest.raises(ModelRetry, match="Unknown browser binding"):
+        await call("tabs", browser="unknown")
+    first.js.assert_not_awaited()
+    assert first.tabs.await_count == second.tabs.await_count == 1
+    first.wait.side_effect = BrowserRuntimeChanged("old generation")
+    assert "not dispatched" in await call("wait", condition={"kind": "text", "text": "ready"})
+    first_state = owner._states["first"]
+    assert (first_state.revision, first_state.references, first_state.tabs, first_state.screenshot) == (
+        "",
+        {},
+        {},
+        None,
+    )
+    assert owner._states["second"].screenshot == ("s2", "same-screenshot")
+    assert (
+        await call("act", action={"kind": "click", "target": {"kind": "ref", "ref": "e2"}}, browser="second")
+        == "clicked"
+    )
+    assert "[t3]" in await call("tabs")
+    assert "[e3]" in await call("observe")
+    assert (await call("screenshot")).return_value["screenshot"] == "s3"
+
+
+async def test_codeact_and_native_calls_use_the_same_named_browser_catalog():
+    from a13n_harness import RunBindings
+    from a13n_harness.capabilities.browser import BrowserBinding
+    from a13n_harness.tools._output import tool_execution_value
+
+    from .test_codeact_state import _code, _run
+
+    default, other = AsyncMock(spec=BrowserBackend), AsyncMock(spec=BrowserBackend)
+    default.js.return_value, other.js.return_value = "default-page", "other-page"
+    _, seen, _ = await _run(
+        [
+            _code(
+                "[await browser_js(expression='document.title'), await browser_js(expression='document.title', browser='other')]"
+            ),
+            ("browser_js", {"expression": "document.title", "browser": "other"}),
+        ],
+        capabilities=(BrowserUseCapability(),),
+        bindings=RunBindings.embedded(
+            browser_bindings=(BrowserBinding("primary", default), BrowserBinding("other", other))
+        ),
+    )
+    assert tool_execution_value(seen[0].content, seen[0].metadata) == ["default-page", "other-page"]
+    assert tool_execution_value(seen[1].content, seen[1].metadata) == "other-page"
+    default.js.assert_awaited_once_with("document.title")
+    assert other.js.await_count == 2

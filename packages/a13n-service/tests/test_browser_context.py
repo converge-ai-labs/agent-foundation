@@ -19,7 +19,7 @@ pytestmark = pytest.mark.anyio
 async def test_context_and_registration_never_prepare_or_admit_page_work(service, runs_kit, scripted_model):
     supplier, browser = await setup(service, runs_kit)
     lease, binding = await bound_run(service, runs_kit, scripted_model, browser)
-    context = BrowserContextCapability(service.runtime, lease, binding)
+    context = BrowserContextCapability(service.runtime, lease, (binding,))
     assert "browser_notify_on_handback" in context.get_toolset().tools
     for _ in range(2):
         assert await admission.availability(service.runtime, lease, binding) == "not_ready"
@@ -42,7 +42,7 @@ async def test_explicit_registration_coalesces_with_blocked_calls(service, runs_
         row = await session.get_one(BrowserRow, browser["id"])
         row.control = phase
         epoch, used = row.observation_epoch, row.last_used_at
-    context = BrowserContextCapability(service.runtime, lease, binding)
+    context = BrowserContextCapability(service.runtime, lease, (binding,))
     assert await admission.availability(service.runtime, lease, binding) == "takeover"
     async with short_session(service.runtime.storage) as session:
         assert await session.scalar(select(func.count()).select_from(BrowserBlockedRow)) == 0
@@ -68,7 +68,7 @@ async def test_registration_and_handback_arbitrate_on_browser_lock(
     _, browser = await setup(service, runs_kit)
     lease, binding = await bound_run(service, runs_kit, scripted_model, browser)
     await command(service, runs_kit, browser["id"], "takeover", thread_id=lease.thread_id)
-    context = BrowserContextCapability(service.runtime, lease, binding)
+    context = BrowserContextCapability(service.runtime, lease, (binding,))
     if first == "handback":
         await command(service, runs_kit, browser["id"], "handback")
         assert (await context.notify_on_handback())["status"] == "already_available"

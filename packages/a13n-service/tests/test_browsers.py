@@ -389,12 +389,20 @@ async def test_lifecycle_inspect_does_not_erase_expired_controller_claim(service
     assert supplier.grants
 
 
-async def test_takeover_drains_and_coalesces_only_blocked_calls(service, runs_kit, scripted_model):
+async def pending_browser_work(session, browser_id):
+    return await session.scalar(
+        select(BrowserOperationRow.id)
+        .where(BrowserOperationRow.browser_id == browser_id, BrowserOperationRow.settled_at.is_(None))
+        .limit(1)
+    )
+
+
+async def test_takeover_closes_new_admission_and_coalesces_only_blocked_calls(service, runs_kit, scripted_model):
     supplier, browser = await setup(service, runs_kit)
     lease, binding = await bound_run(service, runs_kit, scripted_model, browser)
     permit = await admission.admit(service.runtime, lease, binding)
     current = await command(service, runs_kit, browser["id"], "takeover", thread_id=lease.thread_id)
-    assert current["control"] == "draining" and not supplier.grants
+    assert current["control"] == "human" and supplier.grants
     for _ in range(2):
         with pytest.raises(BrowserHumanControl):
             await admission.admit(service.runtime, lease, binding)
@@ -498,7 +506,7 @@ async def test_agent_native_tools_allocate_lazily_and_leave_tabs_alive(service, 
     async with transaction(service.runtime.storage) as session:
         owned = (await session.scalars(select(BrowserTabRow))).one()
         assert owned.target_id == "new-1" and owned.thread_id == lease.thread_id
-        assert not await lifecycle.unsettled(session, browser["id"])
+        assert not await pending_browser_work(session, browser["id"])
 
 
 @pytest.fixture
@@ -557,9 +565,9 @@ async def test_permits_read_durable_selection_and_allow_other_pages(service, run
     first = await admission.admit(service.runtime, one, binding, inventory=False)
     second = await admission.admit(service.runtime, two, binding, inventory=False)
     assert first.selected_id == "new-1" and second.selected_id == "new-2"
-    with pytest.raises(BrowserError, match="unsettled"):
+    with pytest.raises(BrowserError, match="in progress"):
         await admission.admit(service.runtime, one, binding, inventory=False)
-    with pytest.raises(BrowserError, match="unsettled"):
+    with pytest.raises(BrowserError, match="in progress"):
         await admission.admit(service.runtime, two, binding)
     await admission.settle(service.runtime, first)
     await admission.settle(service.runtime, second)
@@ -588,7 +596,7 @@ async def test_cancelled_condition_wait_releases_page_permit(service, runs_kit, 
         assert len(await backend.tabs("list")) == 1
 
 
-async def test_condition_wait_with_unknown_dispatch_keeps_page_permit(service, runs_kit, scripted_model, invocation):
+async def test_condition_wait_with_unknown_dispatch_releases_page_permit(service, runs_kit, scripted_model, invocation):
     _, browser = await setup(service, runs_kit)
     lease, binding = await bound_run(service, runs_kit, scripted_model, browser)
     async with execution.open_backend(
@@ -600,10 +608,11 @@ async def test_condition_wait_with_unknown_dispatch_keeps_page_permit(service, r
             await backend.wait(TextCondition(kind="text", text="ready"))
         assert caught.value.dispatch == "unknown"
         async with transaction(service.runtime.storage) as session:
-            assert await lifecycle.unsettled(session, browser["id"])
+            assert not await pending_browser_work(session, browser["id"])
+        assert len(await backend.tabs("list")) == 1
 
 
-async def test_unknown_native_creation_is_owned_and_never_timeout_drained(
+async def test_unknown_native_navigation_keeps_created_tab_owned_and_allows_takeover(
     service, runs_kit, scripted_model, invocation
 ):
     supplier, browser = await setup(service, runs_kit)
@@ -616,11 +625,16 @@ async def test_unknown_native_creation_is_owned_and_never_timeout_drained(
         async with transaction(service.runtime.storage) as session:
             assert (await session.scalars(select(BrowserTabRow))).one().target_id == "new-1"
             operation = (
-                await session.scalars(select(BrowserOperationRow).where(BrowserOperationRow.settled_at.is_(None)))
+                await session.scalars(
+                    select(BrowserOperationRow)
+                    .where(BrowserOperationRow.target_id.is_(None))
+                    .order_by(BrowserOperationRow.created_at.desc())
+                    .limit(1)
+                )
             ).one()
-            operation.created_at = datetime.now(UTC) - timedelta(days=2)
+            assert operation.settled_at is not None
         current = await command(service, runs_kit, browser["id"], "takeover", thread_id=lease.thread_id)
-        assert current["control"] == "draining" and not supplier.grants
+        assert current["control"] == "human" and supplier.grants
 
 
 async def test_run_start_during_human_control_does_not_register_a_fake_call(
@@ -675,7 +689,7 @@ async def test_paid_call_refusal_precedes_first_allocation(service, runs_kit, sc
         call_id="call_browser", source="browser", tool_name="browser_tabs", provider_id=browser["provider_id"]
     )
     async with transaction(service.runtime.storage) as session:
-        assert not await lifecycle.unsettled(session, browser["id"])
+        assert not await pending_browser_work(session, browser["id"])
 
 
 async def test_maintenance_recovers_create_and_releases_idle_browser(service, runs_kit):
@@ -1149,11 +1163,11 @@ async def test_programming_retains_selected_page_grants_and_unknown_permits(
             unsettled = list(
                 await session.scalars(select(BrowserOperationRow).where(BrowserOperationRow.settled_at.is_(None)))
             )
-            assert bool(unsettled) is (outcome == "unknown")
+            assert not unsettled
         if outcome == "dialog":
             assert await backend.dialog("accept")
             await asyncio.gather(*native.browser.tasks)
-        if outcome in {"invalid_params", "protocol_error", "dialog"}:
+        if outcome in {"invalid_params", "protocol_error", "dialog", "unknown"}:
             assert await backend.tabs("list")  # Correctable requests must not strand the Browser.
         other = "cdp" if tool == "js" else "js"
         with pytest.raises(BrowserError, match="disabled"):

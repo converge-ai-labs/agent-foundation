@@ -485,15 +485,12 @@ async def prepare_thread(
     if body.session is not None and body.session.memory is not None:
         await configure(session, owner, body.session.memory)
         await session.flush()
-    if body.browser_binding is not None:
+    browsers = [body.browser_binding] if body.browser_binding is not None else body.browser_bindings
+    if browsers:
         from a13n_service.runs.browsers.service import bind_initial
 
-        await bind_initial(session, actor, thread, body.browser_binding, authority=authority)
-    atomic = (
-        require_first_run
-        or body.browser_binding is not None
-        or (schedule_occurrence_id is not None and bool(body.environments))
-    )
+        await bind_initial(session, actor, thread, browsers, authority=authority)
+    atomic = require_first_run or bool(browsers) or (schedule_occurrence_id is not None and bool(body.environments))
     if not atomic:
         await mount_environments(session, thread, body.environments, principal=actor)
     await mount_memories(session, thread, body.memories, limit=runtime.settings.memory.mounts_per_thread)

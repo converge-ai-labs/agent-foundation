@@ -1,12 +1,24 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, ChoiceField } from "a13n-ui";
-import { GlobeIcon, XIcon } from "@phosphor-icons/react";
+import {
+  ArrowDownIcon,
+  ArrowUpIcon,
+  GlobeIcon,
+  XIcon,
+} from "@phosphor-icons/react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { useClient } from "../../auth/context";
 import { useWorkspace } from "../../layout/workspace";
-import { allPages, data, ifMatch, rowTag, type Schema } from "../../shared/api";
+import {
+  allPages,
+  data,
+  ifMatch,
+  representation,
+  rowTag,
+  type Schema,
+} from "../../shared/api";
 import { ErrorNotice, Loading, StatePill } from "../../shared/feedback";
 import { FormActions } from "../../shared/forms";
 import {
@@ -33,7 +45,7 @@ export function ThreadBrowserPanel({
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-4">
         <GlobeIcon size={16} aria-hidden="true" />
-        <h2 className="flex-1 text-sm font-medium">{t("Browser")}</h2>
+        <h2 className="flex-1 text-sm font-medium">{t("Browsers")}</h2>
         <Button
           variant="ghost"
           size="icon-sm"
@@ -66,29 +78,25 @@ function ThreadBrowser({
   const interactive = useInteractiveThread(thread.data);
   const editable = can("run") && interactive && !thread.data?.archived_at;
   const [editing, setEditing] = useState(false);
+  const [focusedId, setFocusedId] = useState<string>();
+  const cache = useQueryClient();
+  const bindingsKey = ["thread-browser", workspace.id, initial.id];
+  const fetchBindings = (signal?: AbortSignal) =>
+    client
+      .workspace(workspace.id)
+      .GET("/api/v1/threads/{thread_id}/browsers", {
+        params: { path: { thread_id: initial.id } },
+        signal,
+      })
+      .then(representation);
   const binding = useQuery({
-    queryKey: ["thread-browser", workspace.id, initial.id],
-    queryFn: async ({ signal }) => {
-      const scoped = client.workspace(workspace.id);
-      // Keep the version observed before this binding read as its edit basis.
-      // A stream update may refresh the independent Thread cache at any time.
-      const basis = data(
-        await scoped.GET("/api/v1/threads/{thread_id}", {
-          params: { path: { thread_id: initial.id } },
-          signal,
-        }),
-      );
-      const selection = data(
-        await scoped.GET("/api/v1/threads/{thread_id}/browser", {
-          params: { path: { thread_id: initial.id } },
-          signal,
-        }),
-      );
-      return { basis, selection };
-    },
+    queryKey: bindingsKey,
+    queryFn: ({ signal }) => fetchBindings(signal),
   });
-  const selection = binding.data?.selection;
-  const browser = useBrowser(selection?.browser_id);
+  const items = binding.data?.value.items ?? [];
+  const selected =
+    items.find((item) => item.browser_id === focusedId) ?? items[0];
+  const browser = useBrowser(selected?.browser_id, active);
   return (
     <div className="flex flex-col gap-4">
       <ErrorNotice
@@ -96,53 +104,57 @@ function ThreadBrowser({
         retry={() => {
           void binding.refetch();
           void thread.refetch();
-          if (selection) void browser.refetch();
+          if (selected) void browser.refetch();
         }}
       />
       {binding.isPending ? (
         <Loading variant="form" />
       ) : editing && editable && binding.data ? (
         <BindingForm
-          thread={binding.data.basis}
-          initial={binding.data.selection}
+          thread={initial}
+          initial={items}
+          etag={binding.data.etag}
+          reloadBindings={async () => {
+            const current = await fetchBindings();
+            cache.setQueryData(bindingsKey, current);
+            return { items: current.value.items, etag: current.etag };
+          }}
           close={() => setEditing(false)}
         />
       ) : (
         !binding.error && (
-          <div
-            className={`flex justify-between gap-3 ${selection ? "items-start" : "items-center"}`}
-          >
-            {selection ? (
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="min-w-0 break-words text-sm font-medium">
-                    {browser.data?.name ?? selection.browser_id}
-                  </h3>
-                  {browser.data && <StatePill state={browser.data.status} />}
-                </div>
-                <span className="text-xs text-muted-foreground">
-                  {t(
-                    selection.tab_access === "global"
-                      ? "All browser tabs"
-                      : "Thread-owned tabs",
-                  )}
-                </span>
-              </div>
-            ) : (
-              <p className="text-sm text-muted-foreground">
-                {t("No browser selected.")}
-              </p>
-            )}
-            {editable && !binding.error && (
-              <div className="shrink-0">
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-3">
+              {items.length ? (
+                <h3 className="text-sm font-medium">{t("Browser bindings")}</h3>
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  {t("No browser selected.")}
+                </p>
+              )}
+              {editable && (
                 <Button
                   variant="ghost"
                   size="sm"
                   onClick={() => setEditing(true)}
                 >
-                  {t("Select browser")}
+                  {t(items.length ? "Edit browsers" : "Select browser")}
                 </Button>
-              </div>
+              )}
+            </div>
+            {items.length > 0 && (
+              <ol className="flex flex-col gap-1">
+                {items.map((item, index) => (
+                  <BindingRow
+                    key={item.browser_id}
+                    item={item}
+                    active={active}
+                    isDefault={index === 0}
+                    selected={selected?.browser_id === item.browser_id}
+                    onClick={() => setFocusedId(item.browser_id)}
+                  />
+                ))}
+              </ol>
             )}
           </div>
         )
@@ -177,66 +189,131 @@ function ThreadBrowser({
   );
 }
 
+type Binding = Schema["BrowserBinding"];
+
+function BindingRow({
+  item,
+  active,
+  isDefault,
+  selected,
+  onClick,
+}: {
+  item: Binding;
+  active: boolean;
+  isDefault: boolean;
+  selected: boolean;
+  onClick: () => void;
+}) {
+  const { t } = useTranslation();
+  const browser = useBrowser(item.browser_id, active);
+  return (
+    <li>
+      <button
+        type="button"
+        aria-pressed={selected}
+        onClick={onClick}
+        className="flex w-full cursor-pointer flex-col gap-1 rounded-md px-3 py-2 text-left hover:bg-accent aria-pressed:bg-accent focus-visible:outline-2"
+      >
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="min-w-0 break-all text-sm font-medium">
+            {browser.data?.name ?? item.browser_id}
+          </span>
+          {isDefault && (
+            <span className="text-xs text-muted-foreground">
+              {t("Default")}
+            </span>
+          )}
+          {browser.data && <StatePill state={browser.data.status} />}
+        </span>
+        <span className="text-xs text-muted-foreground">
+          {t(
+            item.tab_access === "global"
+              ? "All browser tabs"
+              : "Thread-owned tabs",
+          )}
+        </span>
+      </button>
+    </li>
+  );
+}
+
+const BINDING_LIMIT = 16;
+
+function newBinding(browser_id: string): Binding {
+  return { browser_id, tab_access: "thread", preparation: "first_use" };
+}
+
 function BindingForm({
   thread,
   initial,
+  etag,
+  reloadBindings,
   close,
 }: {
   thread: Schema["ThreadView"];
-  initial: Schema["BrowserBinding"] | null;
+  initial: Binding[];
+  etag?: string;
+  reloadBindings: () => Promise<{ items: Binding[]; etag?: string }>;
   close: () => void;
 }) {
   const { t } = useTranslation();
   const client = useClient();
   const cache = useQueryClient();
   const { workspace } = useWorkspace();
-  const [basis, setBasis] = useState(thread);
-  const [id, setId] = useState(initial?.browser_id ?? "none");
-  const [tabs, setTabs] = useState<"global" | "thread">(
-    initial?.tab_access ?? "thread",
-  );
-  const [preparation, setPreparation] = useState<"first_use" | "run_start">(
-    initial?.preparation ?? "first_use",
-  );
+  const [basis, setBasis] = useState(etag);
+  const [items, setItems] = useState(initial);
   const options = useBrowserOptions();
   const available = (options.data ?? []).filter(
     (item) => !["deleted", "deleting", "lost"].includes(item.status),
   );
-  const missing = id !== "none" && !available.some((item) => item.id === id);
+  const selected = new Set(items.map((item) => item.browser_id));
+  const add = available.find((item) => !selected.has(item.id));
+  const missing = items.some(
+    (item) => !available.some((option) => option.id === item.browser_id),
+  );
   const save = useMutation({
     mutationFn: () =>
       client
         .workspace(workspace.id)
-        .PUT("/api/v1/threads/{thread_id}/browser", {
-          params: { path: { thread_id: basis.id } },
-          headers: ifMatch(rowTag(basis)),
-          body:
-            id === "none"
-              ? null
-              : { browser_id: id, tab_access: tabs, preparation },
+        .PUT("/api/v1/threads/{thread_id}/browsers", {
+          params: { path: { thread_id: thread.id } },
+          headers: ifMatch(basis),
+          body: { items },
         })
         .then(data),
     onSuccess: () => {
       void cache.invalidateQueries({
-        queryKey: ["thread-browser", workspace.id, basis.id],
+        queryKey: ["thread-browser", workspace.id, thread.id],
       });
       void invalidateConversation(cache, workspace.id, {
-        sessionId: basis.session_id,
-        threadId: basis.id,
+        sessionId: thread.session_id,
+        threadId: thread.id,
       });
       close();
     },
   });
   const reload = useMutation({
-    mutationFn: () =>
-      cache.fetchQuery(
-        conversationQueries(client, workspace.id).thread(thread.id),
-      ),
+    mutationFn: reloadBindings,
     onSuccess: (current) => {
-      setBasis(current);
+      setItems(current.items);
+      setBasis(current.etag);
       save.reset();
     },
   });
+  function update(index: number, next: Partial<Binding>) {
+    setItems((previous) =>
+      previous.map((item, position) =>
+        position === index ? { ...item, ...next } : item,
+      ),
+    );
+  }
+  function move(index: number, next: number) {
+    setItems((previous) => {
+      const moved = [...previous];
+      [moved[index], moved[next]] = [moved[next], moved[index]];
+      return moved;
+    });
+  }
   return (
     <form
       className="flex flex-col gap-4"
@@ -246,55 +323,128 @@ function BindingForm({
       }}
     >
       <p className="text-xs text-muted-foreground">
-        {t("Applies to the next run.")}
+        {t("The first browser is the default. Changes apply to the next run.")}
       </p>
-      <ChoiceField
-        label={t("Browser")}
-        value={id}
-        onValueChange={(value) => setId(String(value))}
-        options={[
-          { value: "none", label: t("None") },
-          ...(missing ? [{ value: id, label: id }] : []),
-          ...available.map((item) => ({ value: item.id, label: item.name })),
-        ]}
-      />
+      <ol className="flex flex-col gap-4">
+        {items.map((item, index) => {
+          const choices = available.filter(
+            (option) =>
+              option.id === item.browser_id || !selected.has(option.id),
+          );
+          if (!choices.some((option) => option.id === item.browser_id)) {
+            choices.unshift({
+              id: item.browser_id,
+              name: item.browser_id,
+            } as Schema["Browser"]);
+          }
+          return (
+            <li
+              key={item.browser_id}
+              className="flex flex-col gap-2 border-b border-border pb-4"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-muted-foreground">
+                  {index === 0 ? t("Default") : index + 1}
+                </span>
+                <div className="flex gap-1">
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label={t("Move browser up")}
+                    disabled={index === 0}
+                    onClick={() => move(index, index - 1)}
+                  >
+                    <ArrowUpIcon size={14} />
+                  </Button>
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label={t("Move browser down")}
+                    disabled={index === items.length - 1}
+                    onClick={() => move(index, index + 1)}
+                  >
+                    <ArrowDownIcon size={14} />
+                  </Button>
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label={t("Remove browser")}
+                    onClick={() =>
+                      setItems((previous) =>
+                        previous.filter((_, position) => position !== index),
+                      )
+                    }
+                  >
+                    <XIcon size={14} />
+                  </Button>
+                </div>
+              </div>
+              <ChoiceField
+                label={t("Browser")}
+                value={item.browser_id}
+                onValueChange={(value) =>
+                  update(index, { browser_id: String(value) })
+                }
+                options={choices.map((option) => ({
+                  value: option.id,
+                  label: option.name,
+                }))}
+              />
+              <ChoiceField
+                label={t("Tab access")}
+                value={item.tab_access ?? "thread"}
+                onValueChange={(value) =>
+                  update(index, {
+                    tab_access: value === "global" ? "global" : "thread",
+                  })
+                }
+                options={[
+                  { value: "thread", label: t("Thread-owned tabs") },
+                  { value: "global", label: t("All browser tabs") },
+                ]}
+              />
+              <ChoiceField
+                label={t("Start browser")}
+                value={item.preparation ?? "first_use"}
+                onValueChange={(value) =>
+                  update(index, {
+                    preparation:
+                      value === "run_start" ? "run_start" : "first_use",
+                  })
+                }
+                options={[
+                  { value: "first_use", label: t("On first browser tool use") },
+                  { value: "run_start", label: t("When the run starts") },
+                ]}
+              />
+            </li>
+          );
+        })}
+      </ol>
+      <div>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={!add || items.length >= BINDING_LIMIT}
+          onClick={() => {
+            if (add) setItems((previous) => [...previous, newBinding(add.id)]);
+          }}
+        >
+          {t("Add browser")}
+        </Button>
+      </div>
       {missing && !options.isPending && !options.error && (
-        <p role="status" className="text-sm text-muted-foreground">
-          {t(
-            "The selected browser is unavailable. Select another browser or None.",
-          )}
+        <p role="status" className="text-xs text-muted-foreground">
+          {t("Replace or remove unavailable browsers before saving.")}
         </p>
-      )}
-      {id !== "none" && (
-        <>
-          <ChoiceField
-            label={t("Tab access")}
-            value={tabs}
-            onValueChange={(value) =>
-              setTabs(value === "global" ? "global" : "thread")
-            }
-            options={[
-              { value: "thread", label: t("Thread-owned tabs") },
-              { value: "global", label: t("All browser tabs") },
-            ]}
-          />
-          <ChoiceField
-            label={t("Start browser")}
-            value={preparation}
-            onValueChange={(value) =>
-              setPreparation(value === "run_start" ? "run_start" : "first_use")
-            }
-            options={[
-              { value: "first_use", label: t("On first browser tool use") },
-              { value: "run_start", label: t("When the run starts") },
-            ]}
-          />
-        </>
       )}
       <ErrorNotice
         error={reload.error ?? save.error ?? options.error}
         retry={() => {
-          // Explicit reload rebases the version, never the user's selection.
           reload.mutate();
           void options.refetch();
         }}
@@ -302,7 +452,9 @@ function BindingForm({
       <FormActions
         pending={save.isPending || reload.isPending}
         disabled={
-          id !== "none" && (missing || options.isPending || !!options.error)
+          !basis ||
+          (items.length > 0 &&
+            (missing || options.isPending || !!options.error))
         }
         onCancel={close}
         label={t("Save selection")}
@@ -435,12 +587,12 @@ function BrowserControl({
       </div>
       {browser.control === "automation" && browser.status === "ready" && (
         <p className="text-xs text-muted-foreground">
-          {t("Take control to pause the agent and use the browser.")}
+          {t("Take control to pause automation in this browser.")}
         </p>
       )}
       {browser.control === "draining" && (
         <p role="status" className="text-sm text-muted-foreground">
-          {t("Pausing the agent…")}
+          {t("Preparing the viewer…")}
         </p>
       )}
       {browser.control === "returning" && (

@@ -9,7 +9,7 @@ from a13n_service.infra.errors import ServiceError
 from a13n_service.resources.providers.tables import BrowserProviderRow
 from a13n_service.runs.browsers import viewer
 from a13n_service.runs.browsers.tables import BrowserRow
-from a13n_service.runs.tables import ThreadRow
+from a13n_service.tenancy.tables import PrincipalRow
 from starlette.requests import Request
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
@@ -37,7 +37,7 @@ async def human_browser(service, runs_kit, scripted_model, monkeypatch, url="ws:
 
 
 async def test_viewer_rechecks_current_grant(service, runs_kit, scripted_model, monkeypatch):
-    browser, lease = await human_browser(service, runs_kit, scripted_model, monkeypatch)
+    browser, _ = await human_browser(service, runs_kit, scripted_model, monkeypatch)
     assert (await viewer.authorize(service.runtime, browser["id"], "fixture-token")).password == "fixture-password"
     with pytest.raises(ServiceError, match="unavailable"):
         await viewer.authorize(service.runtime, browser["id"], "wrong")
@@ -58,8 +58,8 @@ async def test_viewer_rechecks_current_grant(service, runs_kit, scripted_model, 
                 provider = await session.get(BrowserProviderRow, row.provider_id)
                 provider.enabled = False
             elif refusal == "controller":
-                thread = await session.get(ThreadRow, lease.thread_id)
-                thread.archived_at = await now(session)
+                principal = await session.get_one(PrincipalRow, row.controller_id)
+                principal.status = "disabled"
         with pytest.raises(ServiceError, match="unavailable"):
             await viewer.authorize(service.runtime, browser["id"], "fixture-token")
         async with transaction(service.runtime.storage) as session:
@@ -69,8 +69,8 @@ async def test_viewer_rechecks_current_grant(service, runs_kit, scripted_model, 
                 provider = await session.get(BrowserProviderRow, row.provider_id)
                 provider.enabled = True
             elif refusal == "controller":
-                thread = await session.get(ThreadRow, lease.thread_id)
-                thread.archived_at = None
+                principal = await session.get_one(PrincipalRow, row.controller_id)
+                principal.status = "active"
 
 
 async def test_viewer_relay_and_public_credentials(service, runs_kit, scripted_model, monkeypatch):

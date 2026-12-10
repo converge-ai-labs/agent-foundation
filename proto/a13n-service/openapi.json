@@ -4002,6 +4002,64 @@
         "title": "BrowserBinding",
         "type": "object"
       },
+      "BrowserBindingInput-Input": {
+        "anyOf": [
+          {
+            "maxLength": 41,
+            "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+            "type": "string"
+          },
+          {
+            "$ref": "#/components/schemas/BrowserBinding"
+          }
+        ]
+      },
+      "BrowserBindingInput-Output": {
+        "$ref": "#/components/schemas/BrowserBinding"
+      },
+      "BrowserBindingsInput-Input": {
+        "items": {
+          "$ref": "#/components/schemas/BrowserBindingInput-Input"
+        },
+        "maxItems": 16,
+        "type": "array"
+      },
+      "BrowserBindingsInput-Output": {
+        "items": {
+          "$ref": "#/components/schemas/BrowserBindingInput-Output"
+        },
+        "maxItems": 16,
+        "type": "array"
+      },
+      "BrowserBindingsUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "$ref": "#/components/schemas/BrowserBindingsInput-Input"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "BrowserBindingsUpdate",
+        "type": "object"
+      },
+      "BrowserBindingsView": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BrowserBinding"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "BrowserBindingsView",
+        "type": "object"
+      },
       "BrowserCreate": {
         "additionalProperties": false,
         "properties": {
@@ -19532,12 +19590,15 @@
           "browser_binding": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/BrowserBinding"
+                "$ref": "#/components/schemas/BrowserBindingInput-Input"
               },
               {
                 "type": "null"
               }
             ]
+          },
+          "browser_bindings": {
+            "$ref": "#/components/schemas/BrowserBindingsInput-Input"
           },
           "delivery": {
             "$ref": "#/components/schemas/Delivery",
@@ -25419,6 +25480,13 @@
               }
             ]
           },
+          "browser_bindings": {
+            "items": {
+              "$ref": "#/components/schemas/BrowserBinding"
+            },
+            "title": "Browser Bindings",
+            "type": "array"
+          },
           "cancel_requested_at": {
             "anyOf": [
               {
@@ -26185,12 +26253,15 @@
           "browser_binding": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/BrowserBinding"
+                "$ref": "#/components/schemas/BrowserBindingInput-Input"
               },
               {
                 "type": "null"
               }
             ]
+          },
+          "browser_bindings": {
+            "$ref": "#/components/schemas/BrowserBindingsInput-Input"
           },
           "environments": {
             "$ref": "#/components/schemas/InitialMounts",
@@ -26245,12 +26316,15 @@
           "browser_binding": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/BrowserBinding"
+                "$ref": "#/components/schemas/BrowserBindingInput-Output"
               },
               {
                 "type": "null"
               }
             ]
+          },
+          "browser_bindings": {
+            "$ref": "#/components/schemas/BrowserBindingsInput-Output"
           },
           "environments": {
             "$ref": "#/components/schemas/InitialMounts",
@@ -33914,15 +33988,19 @@
             "title": "Lease Seconds"
           },
           "thread_id": {
-            "maxLength": 41,
-            "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
-            "title": "Thread Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 41,
+                "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thread Id"
           }
         },
-        "required": [
-          "thread_id"
-        ],
         "title": "Takeover",
         "type": "object"
       },
@@ -34171,6 +34249,8 @@
               "pending",
               "options",
               "environment_mounts",
+              "browser_binding",
+              "browser_bindings",
               "memory_mounts",
               "usage_at_seal",
               "labels"
@@ -38482,11 +38562,18 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/a13n_service__runs__browsers__schemas__Takeover"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/a13n_service__runs__browsers__schemas__Takeover"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -58446,6 +58533,8 @@
                     "pending",
                     "options",
                     "environment_mounts",
+                    "browser_binding",
+                    "browser_bindings",
                     "memory_mounts",
                     "usage_at_seal",
                     "labels"
@@ -65630,7 +65719,7 @@
               "schema": {
                 "anyOf": [
                   {
-                    "$ref": "#/components/schemas/BrowserBinding"
+                    "$ref": "#/components/schemas/BrowserBindingInput-Input"
                   },
                   {
                     "type": "null"
@@ -65677,6 +65766,175 @@
           }
         ],
         "summary": "Bind Browser",
+        "tags": [
+          "browsers"
+        ],
+        "x-a13n-if-match": {
+          "owner": "thread",
+          "required": true
+        },
+        "x-a13n-mcp": true
+      }
+    },
+    "/api/v1/threads/{thread_id}/browsers": {
+      "get": {
+        "description": "List desired browser bindings in default-first order.",
+        "operationId": "get_browser_bindings",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "title": "Thread Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 41,
+                  "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+              "title": "X-Workspace-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserBindingsView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "loginSession": []
+          }
+        ],
+        "summary": "Get Browser Bindings",
+        "tags": [
+          "browsers"
+        ],
+        "x-a13n-mcp": true
+      },
+      "put": {
+        "description": "Replace all desired browser bindings, with the default first.",
+        "operationId": "replace_browser_bindings",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "title": "Thread Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The resource's ETag: `\"{id}:{version}\"` of its current view, `\"{key}:{version}\"` for a model",
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 512,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The resource's ETag: `\"{id}:{version}\"` of its current view, `\"{key}:{version}\"` for a model",
+              "title": "If-Match",
+              "x-a13n-mcp-entity-tag": "expected_version"
+            }
+          },
+          {
+            "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 41,
+                  "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+              "title": "X-Workspace-Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BrowserBindingsUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserBindingsView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "csrf": [],
+            "loginSession": []
+          }
+        ],
+        "summary": "Replace Browser Bindings",
         "tags": [
           "browsers"
         ],

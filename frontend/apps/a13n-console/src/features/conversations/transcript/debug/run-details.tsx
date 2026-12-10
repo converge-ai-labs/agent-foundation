@@ -108,6 +108,8 @@ function RunDetails({ selected }: { selected: Run }) {
       ? Date.parse(run.sealed_at) - Date.parse(run.started_at)
       : null;
   const models = usage.data ?? [];
+  const browsers =
+    run.browser_bindings ?? (run.browser_binding ? [run.browser_binding] : []);
   const configuration = run.options.configuration;
   const extensions = Object.entries(configuration?.extensions ?? {});
   return (
@@ -285,24 +287,33 @@ function RunDetails({ selected }: { selected: Run }) {
           </>
         )}
       </Section>
-      <Section title={t("Captured browser")} collapsible>
-        {run.browser_binding ? (
-          <div className="flex flex-col gap-2">
-            <CopyableId value={run.browser_binding.browser_id} />
-            <p className={styles.note}>
-              {t(
-                run.browser_binding.tab_access === "global"
-                  ? "All browser tabs"
-                  : "Thread-owned tabs",
-              )}{" "}
-              ·{" "}
-              {t(
-                run.browser_binding.preparation === "run_start"
-                  ? "When the run starts"
-                  : "On first browser tool use",
-              )}
-            </p>
-          </div>
+      <Section title={t("Captured browsers")} collapsible>
+        {browsers.length ? (
+          <ol className="flex flex-col gap-3">
+            {browsers.map((binding, index) => (
+              <li key={binding.browser_id}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <CopyableId value={binding.browser_id} />
+                  {index === 0 && (
+                    <span className={styles.note}>{t("Default")}</span>
+                  )}
+                </div>
+                <p className={styles.note}>
+                  {t(
+                    binding.tab_access === "global"
+                      ? "All browser tabs"
+                      : "Thread-owned tabs",
+                  )}{" "}
+                  ·{" "}
+                  {t(
+                    binding.preparation === "run_start"
+                      ? "When the run starts"
+                      : "On first browser tool use",
+                  )}
+                </p>
+              </li>
+            ))}
+          </ol>
         ) : (
           <p className={styles.note}>
             {t("No browser captured for this run.")}

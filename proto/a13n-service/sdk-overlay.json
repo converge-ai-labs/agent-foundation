@@ -2290,6 +2290,24 @@
       ],
       "workspace_scoped": true
     },
+    "get_browser_bindings": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "threads",
+        "{thread_id}",
+        "browsers"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads/{thread_id}/browsers",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
     "get_browser_provider": {
       "idempotency_key": false,
       "if_match": "none",
@@ -6091,6 +6109,24 @@
       "path": "/api/v1/threads/{thread_id}/inbox/order",
       "retry": "none",
       "sdk_method": "reorder",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "replace_browser_bindings": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PUT",
+      "node": [
+        "threads",
+        "{thread_id}",
+        "browsers"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads/{thread_id}/browsers",
+      "retry": "none",
+      "sdk_method": "replace",
       "success_statuses": [
         200
       ],

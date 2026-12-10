@@ -420,16 +420,15 @@ async def start_run(
     # Browser locks precede Environment locks, including those taken for primary selection.
     from a13n_service.runs.browsers.service import freeze as freeze_browser
 
-    browser_binding = await freeze_browser(
+    browser_bindings = await freeze_browser(
         session,
         principal,
         thread,
         source.authority,
-        inherited=(
+        inherited=parent if source.trigger == "resume" else None,
+        handback_origin=(
             await _run(session, source.entry.origin_run_id)
             if source.trigger == "browser_handback" and source.entry is not None
-            else parent
-            if source.trigger == "resume"
             else None
         ),
     )
@@ -558,7 +557,7 @@ async def start_run(
         # Frozen here: the thread's headers apply to this run even if the thread is edited later.
         mcp_headers=thread.mcp_headers,
         environment_mounts=mounts,
-        browser_binding=browser_binding,
+        browser_bindings=browser_bindings,
         memory_mounts=memories,
         memory_cursors=inherited_cursors(parent, memories),
         source_entry_id=source.entry.id if source.entry is not None else None,

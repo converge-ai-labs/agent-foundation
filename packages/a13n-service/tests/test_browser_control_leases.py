@@ -129,7 +129,7 @@ async def test_renew_waiting_for_other_replica_lock_observes_current_intent(serv
         pid = await session.scalar(text("SELECT pg_backend_pid()"))
         pending = asyncio.create_task(control.renew(other, actor, browser["workspace_id"], browser["id"], body))
         await wait_for_blocked_transaction(service.runtime.storage, pid)
-        await control.return_control(session, row, await now(session))
+        await control.return_control(session, row)
     with pytest.raises(ServiceError, match="browser control changed"):
         await pending
     await control.reconcile(other, browser["workspace_id"], browser["id"])
@@ -195,7 +195,7 @@ async def test_late_ensure_cannot_reopen_after_another_replica_revokes(
     try:
         await asyncio.wait_for(entered.wait(), 5)
         before = await read(replica(), browser)
-        assert before.human_baseline is not None
+        assert before.control == "draining" and before.claim_id is not None and not supplier.connections
         await expire_claim(replica(), browser)
         returned = await command(service, runs_kit, browser["id"], "handback")
         assert returned["control"] == "automation" and supplier.revoked and not supplier.grants

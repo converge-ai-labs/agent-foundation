@@ -27,9 +27,7 @@ def settings(settings):
 @pytest.mark.parametrize("requested", [10, None])
 async def test_configured_takeover_and_renew_bounds_and_default(service, runs_kit, scripted_model, requested):
     _, browser = await setup(service, runs_kit)
-    lease, binding = await bound_run(service, runs_kit, scripted_model, browser)
-    # Keep takeover draining so a short allowed control duration need not satisfy supplier maintenance.
-    await admission.admit(service.runtime, lease, binding)
+    lease, _ = await bound_run(service, runs_kit, scripted_model, browser)
     body = {} if requested is None else {"lease_seconds": requested}
     before = datetime.now(UTC)
     taken = await command(service, runs_kit, browser["id"], "takeover", thread_id=lease.thread_id, **body)
@@ -37,7 +35,7 @@ async def test_configured_takeover_and_renew_bounds_and_default(service, runs_ki
     duration = 120 if requested is None else requested
     deadline = datetime.fromisoformat(taken["control_expires_at"])
     assert before + timedelta(seconds=duration) <= deadline <= after + timedelta(seconds=duration)
-    assert taken["control"] == "draining"
+    assert taken["control"] == "human"
 
     path = f"{service.api}/browsers/{browser['id']}/renew"
     identity = {"generation": taken["generation"], "episode": taken["episode"]}

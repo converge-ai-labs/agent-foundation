@@ -748,6 +748,15 @@ class RunRow(AppOwned, Stamped, Base):
     mcp_headers: Mapped[dict] = mapped_column(JSONB)
     environment_mounts: Mapped[list] = mapped_column(JSONB)
     browser_binding: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    # SQL NULL identifies historical Runs whose immutable snapshot uses the singular field.
+    browser_bindings: Mapped[list[dict] | None] = mapped_column(JSONB(none_as_null=True))
+
+    @property
+    def frozen_browser_bindings(self) -> list[dict]:
+        if self.browser_bindings is not None:
+            return self.browser_bindings
+        return [self.browser_binding] if self.browser_binding is not None else []
+
     # The thread's memory mounts, frozen at acceptance.
     memory_mounts: Mapped[list] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     source_entry_id: Mapped[str | None] = mapped_column(String(72))

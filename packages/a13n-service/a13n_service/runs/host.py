@@ -14,6 +14,7 @@ from functools import partial
 
 from a13n_harness import AgentContext, EnvironmentMount, RequestContext, RunBindings, RunConfiguration
 from a13n_harness.capabilities import FileToolKey, MemoryCursors, RecordToolKey
+from a13n_harness.capabilities.browser import BrowserBinding as HarnessBrowserBinding
 from a13n_harness.capabilities.browser import BrowserUseCapability
 from a13n_harness.capabilities.context import RuntimeContextCapability, RuntimeContextConfiguration
 from a13n_harness.capabilities.tool_execution import ToolExecutionCapability
@@ -45,10 +46,10 @@ from a13n_service.runs.agent import ResolvedAgent, media_understanding
 from a13n_service.runs.assets import AssetsCapability
 from a13n_service.runs.attempts import Lease
 from a13n_service.runs.browsers.admission import GUIDANCE as BROWSER_GUIDANCE
-from a13n_service.runs.browsers.context import BrowserContextCapability
-from a13n_service.runs.browsers.execution import Backend as BrowserBackend
+from a13n_service.runs.browsers.context import BrowserContextCapability, BrowserFeatures, browser_features
 from a13n_service.runs.browsers.execution import open_backend
 from a13n_service.runs.browsers.schemas import BrowserBinding
+from a13n_service.runs.browsers.tables import BrowserRow
 from a13n_service.runs.builtin_instructions import BuiltinInstructionsCapability
 from a13n_service.runs.calls import CallCheck
 from a13n_service.runs.environments.app_hooks import run_extensions
@@ -102,7 +103,7 @@ class HostPlan:
     # The root agent's enabled memory tools of each kind.
     file_tools: frozenset[FileToolKey]
     record_tools: frozenset[RecordToolKey]
-    browser: BrowserBinding | None
+    browsers: tuple[BrowserBinding, ...]
     credential_instructions: str | None
 
 
@@ -169,7 +170,7 @@ async def resolve_host(
         memories=await resolve_memories(session, run),
         file_tools=memory_file_tools(agent.config.toolsets),
         record_tools=memory_record_tools(agent.config.toolsets),
-        browser=BrowserBinding.model_validate(run.browser_binding) if run.browser_binding is not None else None,
+        browsers=tuple(BrowserBinding.model_validate(item) for item in run.frozen_browser_bindings),
         credential_instructions=credential_instructions(
             [FrozenEnvironmentMount.model_validate(mount) for mount in run.environment_mounts]
         ),
@@ -187,7 +188,7 @@ class Host:
     skill_cache: Cache
     tools: Mapping[str, Mapping[str, AbstractCapability[AgentContext]]]
     webs: Mapping[str, WebBinding]
-    browsers: Mapping[str, BrowserBackend]
+    browsers: tuple[HarnessBrowserBinding, ...]
     environment: EnvironmentRuntime
     primary_source: Source | None
 
@@ -201,10 +202,8 @@ class Host:
             # Only conversation roots retain calls; inline children and memory organizers stay inline.
             features.append(ToolExecutionCapability(self.plan.execution.tools))
         parts = self.plan.parts[agent.definition_id]
-        if agent.definition_id in self.browsers:
-            features.append(
-                BrowserContextCapability(self.runtime, self.lease, self.browsers[agent.definition_id].binding)
-            )
+        if self.browsers and parts.browser_tools:
+            features.append(BrowserContextCapability(self.runtime, self.lease, self.plan.browsers))
         if parts.builtin_instructions is not None:
             features.append(BuiltinInstructionsCapability(parts.builtin_instructions))
         if self.plan.credential_instructions is not None and enabled_tool(agent.config.toolsets, "shell", "exec"):
@@ -240,7 +239,8 @@ class Host:
             given,
             model_context=ModelContext(self.lease.run_id, self.runtime.storage),
             web=self.webs.get(agent.definition_id),
-            browser_backend=self.browsers.get(agent.definition_id),
+            browser_backend=None,
+            browser_bindings=self.browsers if self.plan.parts[agent.definition_id].browser_tools else (),
             object_store=(
                 ThreadObjectStore(self.runtime, self.lease, self.authority)
                 if agent.config.toolsets["object_store"].enabled
@@ -275,7 +275,30 @@ async def open_host(
         platform_mounts = runtime.platform_mounts if any(parts.host_skills for parts in plan.parts.values()) else {}
         tools: dict[str, dict[str, AbstractCapability[AgentContext]]] = {}
         webs: dict[str, WebBinding] = {}
-        browsers: dict[str, BrowserBackend] = {}
+        browsers: list[HarnessBrowserBinding] = []
+        browser_tools = frozenset().union(*(parts.browser_tools for parts in plan.parts.values()))
+        if plan.browsers and browser_tools:
+            from a13n_service.infra.db import short_session
+
+            async with short_session(runtime.storage) as session:
+                rows = {
+                    row.id: row
+                    for row in await session.scalars(
+                        select(BrowserRow).where(
+                            BrowserRow.workspace_id == lease.workspace_id,
+                            BrowserRow.id.in_([binding.browser_id for binding in plan.browsers]),
+                        )
+                    )
+                }
+            for binding in plan.browsers:
+                row = rows.get(binding.browser_id)
+                features = browser_features(runtime, row) if row is not None else BrowserFeatures()
+                unsupported = {
+                    key for key, value in (("files", features.files), ("resize", features.resize)) if not value
+                }
+                supported = browser_tools - unsupported
+                backend = await stack.enter_async_context(open_backend(runtime, lease, binding, check, supported))
+                browsers.append(HarnessBrowserBinding(binding.browser_id, backend, supported, lambda: BROWSER_GUIDANCE))
         for definition_id, parts in plan.parts.items():
             connections = await stack.enter_async_context(
                 open_connections(
@@ -297,13 +320,9 @@ async def open_host(
             if parts.platform:
                 platform = await stack.enter_async_context(platform_capability(runtime, lease, parts.platform))
                 tools[definition_id]["platform"] = platform
-            if plan.browser is not None and parts.browser_tools:
-                browsers[definition_id] = await stack.enter_async_context(
-                    open_backend(runtime, lease, plan.browser, check, parts.browser_tools)
-                )
+            if browsers and parts.browser_tools:
                 tools[definition_id]["browser"] = BrowserUseCapability(
                     enabled_tools=parts.browser_tools,
-                    on_human_control=lambda: BROWSER_GUIDANCE,
                     file_instructions=(
                         "Upload workspace assets into an observed file input: action='upload', ref, "
                         "and 1-16 paths in the form asset:<asset_id>. Host or Environment paths are not accepted. "
@@ -366,7 +385,7 @@ async def open_host(
             skill_cache,
             tools,
             webs,
-            browsers,
+            tuple(browsers),
             _environment(
                 environments,
                 platform_mounts,

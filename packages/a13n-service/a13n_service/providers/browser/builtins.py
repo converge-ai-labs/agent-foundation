@@ -100,6 +100,7 @@ def builtins(settings: Browsers, response_bytes: int = 16777216) -> tuple[Browse
                 provider_factory=open_kubernetes,
                 supports_stop=True,
                 supports_viewer=True,
+                supports_resize=True,
             )
         )
     if settings.root is None:
@@ -126,6 +127,7 @@ def builtins(settings: Browsers, response_bytes: int = 16777216) -> tuple[Browse
             supports_stop=True,
             supports_files=True,
             supports_viewer=True,
+            supports_resize=True,
         )
     )
     if settings.native_enabled:
@@ -140,6 +142,7 @@ def builtins(settings: Browsers, response_bytes: int = 16777216) -> tuple[Browse
                 supports_stop=True,
                 supports_files=True,
                 supports_viewer=True,
+                supports_resize=True,
             )
         )
     return tuple(definitions)

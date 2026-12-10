@@ -3,12 +3,12 @@ import { useClient } from "../../auth/context";
 import { useWorkspace } from "../../layout/workspace";
 import { allPages, data } from "../../shared/api";
 
-export function useBrowser(id?: string) {
+export function useBrowser(id?: string, enabled = true) {
   const client = useClient();
   const { workspace } = useWorkspace();
   return useQuery({
     queryKey: ["browsers", workspace.id, "detail", id],
-    enabled: !!id,
+    enabled: !!id && enabled,
     queryFn: ({ signal }) =>
       client
         .workspace(workspace.id)
