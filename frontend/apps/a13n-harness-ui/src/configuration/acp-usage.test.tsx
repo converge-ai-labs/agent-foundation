@@ -8,7 +8,8 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { AcpQuotaRing } from "./acp-usage";
+import { ComposerSettings } from "../conversations/composer-settings";
+import { AcpQuotaPanel, useAcpQuotaAlert } from "./acp-usage";
 
 const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock("../transport/context", () => ({
@@ -76,7 +77,27 @@ function wrap(ui: React.ReactElement) {
   };
 }
 
-it("renders the circular 5h quota ring, opens the popover, and refreshes on demand", async () => {
+function QuotaHarness({
+  agentId,
+  modelId,
+  active = false,
+}: {
+  agentId: string;
+  modelId?: string;
+  active?: boolean;
+}) {
+  const alert = useAcpQuotaAlert(agentId, modelId, active);
+  return (
+    <div>
+      {alert && <span data-testid="quota-alert">{alert}</span>}
+      <ComposerSettings label="Gemini 4 Neon">
+        <AcpQuotaPanel agentId={agentId} modelId={modelId} />
+      </ComposerSettings>
+    </div>
+  );
+}
+
+it("renders dual 5h and weekly rings inside Agent & Model, drills into details, and refreshes on demand", async () => {
   get.mockResolvedValueOnce({ data: SAMPLE_USAGE });
   post.mockResolvedValueOnce({
     data: {
@@ -94,14 +115,24 @@ it("renders the circular 5h quota ring, opens the popover, and refreshes on dema
     },
   });
 
-  wrap(<AcpQuotaRing agentId="acp-antigravity" modelId="gemini-4-neon-high" />);
+  wrap(<QuotaHarness agentId="acp-antigravity" modelId="gemini-4-neon-high" />);
 
-  const trigger = await screen.findByRole("button", {
-    name: "Antigravity 5h quota: 97% left · Weekly: 79% left",
+  fireEvent.click(
+    screen.getByRole("button", { name: "Agent & Model settings" }),
+  );
+
+  const quotaRow = await screen.findByRole("button", {
+    name: "Gemini · Antigravity 5h quota: 97% left · Weekly: 79% left",
   });
-  expect(trigger.hasAttribute("data-low")).toBe(false);
+  expect(quotaRow.hasAttribute("data-low")).toBe(false);
+  expect(quotaRow.textContent).toContain("Gemini");
+  expect(quotaRow.textContent).toContain("5h");
+  expect(quotaRow.textContent).toContain("97%");
+  expect(quotaRow.textContent).toContain("Weekly");
+  expect(quotaRow.textContent).toContain("79%");
+  expect(screen.queryByTestId("quota-alert")).toBeNull();
 
-  fireEvent.click(trigger);
+  fireEvent.click(quotaRow);
   expect(await screen.findByText("Antigravity quota")).toBeTruthy();
   expect(screen.getByText("Gemini Models")).toBeTruthy();
   expect(screen.getByText("Claude and GPT models")).toBeTruthy();
@@ -114,8 +145,62 @@ it("renders the circular 5h quota ring, opens the popover, and refreshes on dema
       { params: { path: { agent_id: "acp-antigravity" } } },
     ),
   );
+
+  fireEvent.click(
+    screen.getByRole("button", { name: "Back to Agent & Model settings" }),
+  );
   await screen.findByRole("button", {
-    name: "Antigravity 5h quota: 82% left · Weekly: 79% left",
+    name: "Gemini · Antigravity 5h quota: 82% left · Weekly: 79% left",
+  });
+});
+
+it("handles low-quota alerts, unmatched multi-group fallback, and API-key mode", async () => {
+  get.mockResolvedValueOnce({ data: SAMPLE_USAGE });
+  wrap(
+    <QuotaHarness agentId="acp-antigravity" modelId="claude-opus-5-5-high" />,
+  );
+
+  expect((await screen.findByTestId("quota-alert")).textContent).toBe(
+    "Antigravity quota low: 5h 15% left",
+  );
+
+  fireEvent.click(
+    screen.getByRole("button", { name: "Agent & Model settings" }),
+  );
+  const quotaRow = await screen.findByRole("button", {
+    name: "Claude / GPT · Antigravity 5h quota: 15% left · Weekly: 50% left",
+  });
+  expect(quotaRow.hasAttribute("data-low")).toBe(true);
+
+  cleanup();
+  get.mockResolvedValueOnce({ data: SAMPLE_USAGE });
+  wrap(<QuotaHarness agentId="acp-antigravity" modelId={undefined} />);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Agent & Model settings" }),
+  );
+  await screen.findByText("View details");
+  expect(screen.queryByTestId("quota-alert")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Quota" }));
+  expect(await screen.findByText("Gemini Models")).toBeTruthy();
+  expect(screen.queryByText("Active")).toBeNull();
+
+  cleanup();
+  get.mockResolvedValueOnce({
+    data: {
+      status: "api_key",
+      groups: [],
+      checked_at: "2026-12-10T04:00:00Z",
+      error: "Quota is not available when using a Gemini API key.",
+    },
+  });
+  wrap(<QuotaHarness agentId="acp-antigravity" />);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Agent & Model settings" }),
+  );
+  await waitFor(() => {
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(screen.queryByRole("button", { name: /quota/i })).toBeNull();
+    expect(screen.queryByTestId("quota-alert")).toBeNull();
   });
 });
 
@@ -131,24 +216,27 @@ it("retains last-known groups on stale unavailable responses and refetches when 
     .mockResolvedValueOnce({ data: SAMPLE_USAGE });
 
   const { rerender, client } = wrap(
-    <AcpQuotaRing
+    <QuotaHarness
       agentId="acp-antigravity"
       modelId="gemini-4-neon-high"
       active={true}
     />,
   );
-  const trigger = await screen.findByRole("button", {
-    name: "Antigravity 5h quota: 97% left · Weekly: 79% left",
+  fireEvent.click(
+    screen.getByRole("button", { name: "Agent & Model settings" }),
+  );
+  const quotaRow = await screen.findByRole("button", {
+    name: "Gemini · Antigravity 5h quota: 97% left · Weekly: 79% left",
   });
-  expect(trigger.hasAttribute("data-stale")).toBe(true);
-  fireEvent.click(trigger);
+  expect(quotaRow.hasAttribute("data-stale")).toBe(true);
+  fireEvent.click(quotaRow);
   expect(
     await screen.findByText("Refresh failed; showing last known quota."),
   ).toBeTruthy();
 
   rerender(
     <QueryClientProvider client={client}>
-      <AcpQuotaRing
+      <QuotaHarness
         agentId="acp-antigravity"
         modelId="gemini-4-neon-high"
         active={false}

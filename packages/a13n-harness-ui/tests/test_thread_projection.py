@@ -269,3 +269,66 @@ def test_saved_issue_1959_reply_keeps_unresolved_text_without_fabricated_sources
     answer = "Answer\ue200cite\ue202turn0view0\ue201"
     part = _response_part(TextPart(answer))
     assert part.text == answer and part.citations == ()
+
+
+def test_saved_acp_option_display_and_codex_subscription_projection() -> None:
+    from a13n_harness_ui.acp_sessions import AcpSessionState
+    from a13n_harness_ui.configuration.models import (
+        ApiKeyAuthentication,
+        CodexSubscriptionAuthentication,
+        ModelResource,
+    )
+    from a13n_harness_ui.terminal_projection import _model_subscription_summary
+    from a13n_harness_ui.thread_projection import _saved_acp_option_display
+
+    labeled = AcpSessionState(
+        digest="d",
+        thread_id="t",
+        options={"engine": "custom-m", "effort": "max"},
+        option_labels={"engine": "Custom Engine", "effort": "Maximum"},
+        display_option_ids={"model": "engine", "thinking": "effort"},
+    )
+    assert _saved_acp_option_display(labeled) == ("Custom Engine", "custom-m", "Maximum")
+
+    legacy = AcpSessionState(
+        digest="d",
+        thread_id="t",
+        options={"model": "a", "reasoning_effort": "high"},
+    )
+    assert _saved_acp_option_display(legacy) == ("a", "a", "high")
+
+    api_model = ModelResource(
+        schema_version="1",
+        kind="model",
+        id="model-api",
+        name="API",
+        route="openai-codex:gpt-5.4",
+        authentication=ApiKeyAuthentication(kind="api_key", env="OPENAI_API_KEY"),
+    )
+    default_codex = ModelResource(
+        schema_version="1",
+        kind="model",
+        id="model-codex-default",
+        name="Codex Default",
+        route="openai-codex:gpt-5.4",
+        authentication=CodexSubscriptionAuthentication(kind="codex_subscription"),
+    )
+    grouped_codex = ModelResource(
+        schema_version="1",
+        kind="model",
+        id="model-codex-work",
+        name="Codex Work",
+        route="openai-codex:gpt-5.4",
+        authentication=CodexSubscriptionAuthentication(kind="codex_subscription", group="codex-work"),
+    )
+    assert _model_subscription_summary(api_model) is None
+    assert _model_subscription_summary(default_codex) is not None
+    assert _model_subscription_summary(default_codex).model_dump() == {
+        "provider": "codex",
+        "group_id": "codex-default",
+    }
+    assert _model_subscription_summary(grouped_codex) is not None
+    assert _model_subscription_summary(grouped_codex).model_dump() == {
+        "provider": "codex",
+        "group_id": "codex-work",
+    }

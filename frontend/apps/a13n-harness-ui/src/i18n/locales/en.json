@@ -4520,5 +4520,18 @@
   "Refresh failed; showing last known quota.": "Refresh failed; showing last known quota.",
   "Refresh failed · Last observed {{time}}": "Refresh failed · Last observed {{time}}",
   "Reported by local Antigravity CLI": "Reported by local Antigravity CLI",
-  "5-hour and weekly quotas reported by your local Antigravity CLI. Cached for 3 minutes and refreshed on demand.": "5-hour and weekly quotas reported by your local Antigravity CLI. Cached for 3 minutes and refreshed on demand."
+  "5-hour and weekly quotas reported by your local Antigravity CLI. Cached for 3 minutes and refreshed on demand.": "5-hour and weekly quotas reported by your local Antigravity CLI. Cached for 3 minutes and refreshed on demand.",
+  "Quota": "Quota",
+  "Sign in required": "Sign in required",
+  "View details": "View details",
+  "Antigravity weekly quota: {{weekly}}% left": "Antigravity weekly quota: {{weekly}}% left",
+  "Antigravity quota low: {{window}} {{percent}}% left": "Antigravity quota low: {{window}} {{percent}}% left",
+  "Codex quota": "Codex quota",
+  "About Codex quota": "About Codex quota",
+  "Cached allowance for this Codex subscription account. Refresh updates the account from Codex.": "Cached allowance for this Codex subscription account. Refresh updates the account from Codex.",
+  "Codex quota low: {{window}} {{percent}}% left": "Codex quota low: {{window}} {{percent}}% left",
+  "Codex included allowance unavailable": "Codex included allowance unavailable",
+  "Included allowance reached; paid credits may still be used.": "Included allowance reached; paid credits may still be used.",
+  "Manage in Subscriptions": "Manage in Subscriptions",
+  "Manage subscriptions": "Manage subscriptions"
 }

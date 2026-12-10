@@ -491,10 +491,12 @@ it("shows a loading indicator on the ACP trigger while externalLoading is active
     agentId,
     active = false,
     loading = false,
+    quotaAlert,
   }: {
     agentId: string;
     active?: boolean;
     loading?: boolean;
+    quotaAlert?: string;
   }) {
     const change = useAcpOptionChange("thread-scope", active, agentId, "c1");
     return (
@@ -508,6 +510,7 @@ it("shows a loading indicator on the ACP trigger while externalLoading is active
           onAgentChange={() => {}}
           onModelChange={() => {}}
           externalLoading={loading || change.isPending}
+          quotaAlert={quotaAlert}
         />
         <button
           type="button"
@@ -541,9 +544,39 @@ it("shows a loading indicator on the ACP trigger while externalLoading is active
     name: "Agent & Model settings",
   });
   expect(trigger.querySelector("[data-acp-loading]")).toBeTruthy();
+  expect(trigger.querySelector("[data-quota-alert]")).toBeNull();
+
+  view.rerender(
+    wrap(
+      <ScopedHarness
+        agentId="acp-one"
+        loading
+        quotaAlert="Antigravity quota low: 5h 15% left"
+      />,
+    ),
+  );
+  expect(trigger.querySelector("[data-quota-alert]")).not.toBeNull();
+  expect(trigger.getAttribute("aria-description")).toBe(
+    "Loading Agent options… · Antigravity quota low: 5h 15% left",
+  );
+
+  view.rerender(
+    wrap(
+      <ScopedHarness
+        agentId="acp-one"
+        loading={false}
+        quotaAlert="Antigravity quota low: 5h 15% left"
+      />,
+    ),
+  );
+  expect(trigger.querySelector("[data-acp-loading]")).toBeNull();
+  expect(trigger.getAttribute("aria-description")).toBe(
+    "Antigravity quota low: 5h 15% left",
+  );
 
   view.rerender(wrap(<ScopedHarness agentId="acp-one" loading={false} />));
-  expect(trigger.querySelector("[data-acp-loading]")).toBeNull();
+  expect(trigger.querySelector("[data-quota-alert]")).toBeNull();
+  expect(trigger.getAttribute("aria-description")).toBeNull();
 
   await user.click(screen.getByRole("button", { name: "Trigger change" }));
   expect(screen.getByTestId("state").textContent).toContain('"pending":true');

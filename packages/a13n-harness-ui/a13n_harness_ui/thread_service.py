@@ -222,6 +222,12 @@ class ThreadService:
                 digest=acp_options.scope,
                 prompted=False,
                 options=acp_options.values,
+                option_labels={
+                    key: label.strip()
+                    for key, label in acp_options.labels.items()
+                    if key in acp_options.values and label.strip()
+                },
+                display_option_ids={role: key for role, key in acp_options.roles.items() if key in acp_options.values},
                 explicit_options=frozenset(acp_options.values),
             )
         return await self._create(
@@ -573,10 +579,13 @@ class ThreadService:
                     prior = AcpSessionState.model_validate_json(saved_acp)
                     acp_state = AcpSessionState(
                         digest=prior.digest,
+                        options_scope=prior.options_scope,
                         thread_id=thread_id,
                         prompted=False,
                         commands=prior.commands,
                         options=prior.options,
+                        option_labels=prior.option_labels,
+                        display_option_ids=prior.display_option_ids,
                         explicit_options=prior.explicit_options,
                     )
         state, excerpt, _ = await to_thread.run_sync(branch_prefix, target.history, target.cut, stored.harness_state)
@@ -695,6 +704,8 @@ class ThreadService:
                         prompted=False,
                         commands=prior_acp.commands,
                         options=prior_acp.options,
+                        option_labels=prior_acp.option_labels,
+                        display_option_ids=prior_acp.display_option_ids,
                         explicit_options=prior_acp.explicit_options,
                     )
         now = datetime.now(UTC)
@@ -752,6 +763,8 @@ class ThreadService:
                         peer_title=prior_acp.peer_title,
                         commands=prior_acp.commands,
                         options=prior_acp.options,
+                        option_labels=prior_acp.option_labels,
+                        display_option_ids=prior_acp.display_option_ids,
                         explicit_options=prior_acp.explicit_options,
                     ).model_dump_json()
         return await self._store.threads.promote_coordinator(

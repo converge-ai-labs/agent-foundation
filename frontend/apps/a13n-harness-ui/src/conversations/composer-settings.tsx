@@ -46,6 +46,7 @@ type Page =
   | "thinking"
   | "speed"
   | "reasoning"
+  | "quota"
   | `acp:${string}`;
 const SettingsContext = createContext<{
   page: Page;
@@ -79,6 +80,7 @@ export function ComposerSettings({
     thinking: t("Thinking"),
     speed: t("Speed"),
     reasoning: t("Reasoning mode"),
+    quota: t("Antigravity quota"),
   };
   const rootTitle = titles.root!;
   const navigationLabel = t("Agent & Model settings");
@@ -109,7 +111,7 @@ export function ComposerSettings({
     <SettingsContext
       value={{ page, navigate, mobile, open, close: () => changeOpen(false) }}
     >
-      {page !== "thinking" && (
+      {page !== "thinking" && page !== "quota" && (
         <SettingsHeader title={titles[page] ?? subpageTitle} />
       )}
       <div className={styles.body}>{children}</div>
@@ -161,7 +163,12 @@ export function ComposerSettings({
         <span>{label ?? t("Model")}</span>
         {triggerIcon}
       </PopoverTrigger>
-      <PopoverPopup side="top" align="end" className={styles.popup}>
+      <PopoverPopup
+        side="top"
+        align="end"
+        data-page={page}
+        className={styles.popup}
+      >
         {content}
       </PopoverPopup>
     </Popover>

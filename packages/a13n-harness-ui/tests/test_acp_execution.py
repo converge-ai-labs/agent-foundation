@@ -647,7 +647,11 @@ async def test_acp_default_options_only_seed_fresh_sessions_across_configuration
             assert event.thread_id is None
         assert (await app.acp_agent_options("acp-fixture", "project-main")).scope == catalog.scope
         display = (await app.get_thread(warm.thread_id)).model_display
-        assert display is not None and (display.model_name, display.thinking_summary) == ("b", "high")
+        assert display is not None and (display.model_name, display.model_id, display.thinking_summary) == (
+            "Model B",
+            "b",
+            "High",
+        )
         await prompt(warm.thread_id)
         resumed = await saved(warm.thread_id)
         assert (resumed.session_id, resumed.digest, resumed.options) == (original.session_id, original.digest, initial)
@@ -674,6 +678,9 @@ async def test_acp_prewarm_does_not_discard_an_explicit_choice_the_peer_rejects(
         catalog = await app.acp_agent_options("acp-fixture", None)
         thread = await app.create_thread(acp_options=_selection(catalog.scope, mode="plan"))
         assert {option.id: option.value for option in await app.acp_options(thread.thread_id)}["mode"] == "chat"
+        prewarmed = AcpSessionState.model_validate_json(await app._store.threads.acp_state(thread.thread_id) or "{}")
+        assert prewarmed.options["mode"] == "plan"
+        assert "mode" not in prewarmed.option_labels
         receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="hello")
         result = await app.wait_root_operation(receipt.receipt_id)
         assert result.status == "failed"

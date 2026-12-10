@@ -24350,6 +24350,28 @@
         ],
         "title": "ModelSettingsChoice"
       },
+      "ModelSubscriptionSummary": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "const": "codex",
+            "title": "Provider"
+          },
+          "group_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Group Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "provider",
+          "group_id"
+        ],
+        "title": "ModelSubscriptionSummary"
+      },
       "ModelSummary": {
         "properties": {
           "model_id": {
@@ -24411,6 +24433,16 @@
             "type": "array",
             "title": "Media Capabilities",
             "default": []
+          },
+          "subscription": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelSubscriptionSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -30943,6 +30975,18 @@
             ],
             "default": null,
             "title": "Model Name"
+          },
+          "model_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model Id"
           },
           "model_identity": {
             "anyOf": [
@@ -37529,6 +37573,27 @@
             },
             "maxProperties": 64,
             "title": "Values",
+            "type": "object"
+          },
+          "labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "maxProperties": 64,
+            "title": "Labels",
+            "type": "object"
+          },
+          "roles": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "enum": [
+                "model",
+                "thinking"
+              ]
+            },
+            "title": "Roles",
             "type": "object"
           }
         },

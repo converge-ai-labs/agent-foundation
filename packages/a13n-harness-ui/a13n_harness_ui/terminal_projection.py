@@ -23,6 +23,7 @@ from a13n_harness_ui.composition import (
     ThreadCompositionSelection,
 )
 from a13n_harness_ui.configuration import LoadedHarnessUiConfiguration
+from a13n_harness_ui.configuration.models import CodexSubscriptionAuthentication, ModelResource
 from a13n_harness_ui.environment_bindings import EnvironmentSelectionPatch, default_local_root
 from a13n_harness_ui.environment_profiles import built_in_environment_profile
 from a13n_harness_ui.environment_runtime import EnvironmentRunService
@@ -46,6 +47,7 @@ from a13n_harness_ui.surfaces import (
     LaunchProjectResolution,
     LaunchProjectSelected,
     LaunchProjectUnmatched,
+    ModelSubscriptionSummary,
     ModelSummary,
     NewThreadDefaults,
     NotePage,
@@ -77,6 +79,15 @@ from a13n_harness_ui.thread_service import (
 
 _MAX_PATH_SCAN = 10_000
 _JSON_ADAPTER = TypeAdapter(JsonValue)
+
+
+def _model_subscription_summary(item: ModelResource) -> ModelSubscriptionSummary | None:
+    if isinstance(item.authentication, CodexSubscriptionAuthentication):
+        return ModelSubscriptionSummary(
+            provider="codex",
+            group_id=item.authentication.group or "codex-default",
+        )
+    return None
 
 
 class TerminalProjectionService:
@@ -597,6 +608,7 @@ class TerminalProjectionService:
                     route=item.route,
                     **describe_model_controls(item.route, item.settings).model_dump(),
                     media_capabilities=item.media_capabilities(),
+                    subscription=_model_subscription_summary(item),
                 )
                 for item in sorted(source.models.values(), key=lambda item: (item.name.casefold(), item.id))
             ),
