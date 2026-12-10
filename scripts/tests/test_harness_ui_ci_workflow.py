@@ -104,7 +104,8 @@ def test_ui_ci_selects_only_affected_inputs(path: str, expected: set[str]) -> No
         if all(changed.full_match(p.removeprefix("!")) != p.startswith("!") for p in patterns):
             actual.add("assets")
     assert actual == expected
-    assert any(changed.full_match(p) for p in workflow[True]["pull_request"]["paths"]) == bool(expected)
+    for event in ("pull_request", "push"):
+        assert any(changed.full_match(p) for p in workflow[True][event]["paths"]) == bool(expected)
 
 
 def test_deleted_runtime_paths_rebuild_the_distribution() -> None:
@@ -115,10 +116,12 @@ def test_deleted_runtime_paths_rebuild_the_distribution() -> None:
     assert any(isinstance(rule, dict) and cli.full_match(rule["deleted"]) for rule in filters)
 
 
-def test_windows_and_distribution_run_on_main_without_cancelling_previous_pushes() -> None:
+def test_builds_use_changed_inputs_on_prs_and_independent_main_pushes() -> None:
     workflow = yaml.safe_load(WORKFLOW.read_text())
     jobs = workflow["jobs"]
-    assert workflow[True]["push"] == {"branches": ["main"]}
+    assert workflow[True]["push"] == {"branches": ["main"], "paths": workflow[True]["pull_request"]["paths"]}
+    steps = {step.get("id"): step for step in jobs["changes"]["steps"]}
+    assert steps["assets"]["if"] == f"({steps['filter']['if']}) && steps.filter.outputs.webui_unit == 'true'"
     for filename in (WORKFLOW, CONSOLE, WORKFLOW.with_name("ci.yml")):
         concurrency = yaml.safe_load(filename.read_text())["concurrency"]
         assert concurrency["cancel-in-progress"] is True
@@ -127,9 +130,16 @@ def test_windows_and_distribution_run_on_main_without_cancelling_previous_pushes
     assert "steps.filter.outputs.webui_unit == 'true'" in outputs["webui_contract"]
     for job, bit in (("distribution", "packaging"), ("windows-webui-build", "windows_build")):
         assert jobs[job]["if"] == f"needs.changes.outputs.{bit} == 'true'"
-        assert "github.event_name != 'pull_request'" in outputs[bit]
-        assert "steps.assets.outputs.webui" in outputs[bit] and "steps.assets.outputs.shared" in outputs[bit]
-    assert "steps.filter.outputs.packaging" not in outputs["windows_build"]
+        reasons = {
+            "github.event_name == 'schedule'",
+            "github.event_name == 'workflow_dispatch'",
+            "steps.assets.outputs.webui == 'true'",
+            "steps.assets.outputs.shared == 'true'",
+            "steps.filter.outputs.build_inputs == 'true'",
+        }
+        if bit == "packaging":
+            reasons.add("steps.filter.outputs.packaging == 'true'")
+        assert set(outputs[bit].removeprefix("${{ ").removesuffix(" }}").split(" || ")) == reasons
 
 
 @pytest.mark.parametrize(

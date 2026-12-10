@@ -3,7 +3,7 @@ name: UI Tests
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths:
+    paths: &inputs
       - '.github/workflows/ci-a13n-harness-ui.yml'
       - '.github/workflows/release-a13n-harness-ui.yml'
       - '.gitignore'
@@ -41,6 +41,7 @@ on:
       - 'scripts/tests/test_prepare_a13n_harness_ui_assets.py'
   push:
     branches: [main]
+    paths: *inputs
   # Daily backstop for full Linux 3.13-3.15 coverage and the full Windows UI suite.
   schedule:
     - cron: "23 19 * * *"
@@ -66,8 +67,8 @@ jobs:
       tests: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.tests == 'true' }}
       webui_unit: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.webui_unit == 'true' }}
       webui_contract: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.webui_unit == 'true' || steps.filter.outputs.webui_contract == 'true' }}
-      packaging: ${{ github.event_name != 'pull_request' || steps.assets.outputs.webui == 'true' || steps.assets.outputs.shared == 'true' || steps.filter.outputs.build_inputs == 'true' || steps.filter.outputs.packaging == 'true' }}
-      windows_build: ${{ github.event_name != 'pull_request' || steps.assets.outputs.webui == 'true' || steps.assets.outputs.shared == 'true' || steps.filter.outputs.build_inputs == 'true' }}
+      packaging: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.assets.outputs.webui == 'true' || steps.assets.outputs.shared == 'true' || steps.filter.outputs.build_inputs == 'true' || steps.filter.outputs.packaging == 'true' }}
+      windows_build: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.assets.outputs.webui == 'true' || steps.assets.outputs.shared == 'true' || steps.filter.outputs.build_inputs == 'true' }}
       windows_tests: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && steps.filter.outputs.tests == 'true') }}
     steps:
       - name: Checkout
@@ -195,10 +196,10 @@ jobs:
               - 'scripts/tests/test_prepare_a13n_harness_ui_assets.py'
 
       # Source and build plugins ship; Vitest inputs do not. Apply exclusions to each changed file,
-      # so a mixed source + test PR still builds. Every main push builds the Linux distribution and Windows WebUI.
+      # so mixed source and test changes still build on either a PR or a main push.
       - name: Detect shipped WebUI inputs
         id: assets
-        if: github.event_name == 'pull_request' && steps.filter.outputs.webui_unit == 'true'
+        if: (github.event_name == 'pull_request' || github.event_name == 'push') && steps.filter.outputs.webui_unit == 'true'
         uses: dorny/paths-filter@v3
         with:
           predicate-quantifier: every
