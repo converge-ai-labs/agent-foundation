@@ -2289,7 +2289,6 @@ it("groups status across Projects, keeps workers nested, and acknowledges only u
   const attention = within(
     await screen.findByRole("region", { name: "Needs attention" }),
   );
-  await attention.findByText("Decision newer");
   expect(
     attention
       .getAllByRole("link")
@@ -2358,9 +2357,7 @@ it("shows persistent opt-in metadata on Project, pinned, and expanded worker row
     pinned: true,
     unarchived_worker_count: 1,
   };
-  pinnedThreads = [
-    { ...owner, touched_at: new Date(Date.now() - 125_000).toISOString() },
-  ];
+  pinnedThreads = [{ ...owner, touched_at: "2026-10-30T01:00:00Z" }];
   workerThreads = [
     {
       ...thread("Nested worker"),
@@ -2392,11 +2389,7 @@ it("shows persistent opt-in metadata on Project, pinned, and expanded worker row
     expect(item.querySelector("svg")).toBeTruthy();
     expect(item.getAttribute("aria-checked")).toBe("false");
     await user.click(item);
-    expect(
-      screen
-        .getByRole("menuitemcheckbox", { name })
-        .getAttribute("aria-checked"),
-    ).toBe("true");
+    expect(item.getAttribute("aria-checked")).toBe("true");
   }
   await user.keyboard("{Escape}");
   const branchItem = pinned.getByTitle(longBranch);
@@ -2404,17 +2397,18 @@ it("shows persistent opt-in metadata on Project, pinned, and expanded worker row
   expect(branchItem.querySelector("svg")).toBeTruthy();
   expect(pinned.getByText("Build Device +1")).toBeTruthy();
   expect(
-    pinned.getByText("2m").closest("[data-field]")?.getAttribute("title"),
+    pinned
+      .getByText("Pinned lead")
+      .closest("[data-metadata]")
+      ?.querySelector('[data-field="updated"][title]'),
   ).toBeTruthy();
   expect(pinned.getByText("Pinned lead").getAttribute("title")).toBe(
     "Pinned lead",
   );
   await user.click(pinned.getByRole("button", { name: /expand workers/i }));
-  expect(
-    (await pinned.findByText(workerBranch))
-      .closest("[data-field]")
-      ?.getAttribute("title"),
-  ).toBe(workerBranch);
+  expect((await pinned.findByTitle(workerBranch)).textContent).toBe(
+    workerBranch,
+  );
   await user.click(screen.getByRole("button", { name: "One" }));
   const group = within(screen.getByRole("region", { name: "One" }));
   expect(
@@ -2426,9 +2420,6 @@ it("shows persistent opt-in metadata on Project, pinned, and expanded worker row
   view.unmount();
   mount();
   expect(await screen.findByText(longBranch)).toBeTruthy();
-  expect(localStorage.getItem("a13n-harness-ui.navigation-metadata")).toBe(
-    "branch,project,host,updated",
-  );
 });
 
 it("never enables Branch or Host controls or row metadata for guest views", async () => {

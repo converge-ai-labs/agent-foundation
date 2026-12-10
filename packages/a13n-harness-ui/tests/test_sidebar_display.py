@@ -129,7 +129,11 @@ async def test_branch_snapshot_precedence_updates_outside_activity_reads(tmp_pat
     monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
     async with shared_server(tmp_path, share_computer=True, configuration=configuration) as (_, app, client):
         defaults = NewThreadDefaults(local_roots=(str(primary),), environment_profile_id="environment-native")
-        regular = await app.create_thread(defaults=defaults)
+        coordinator = await app.create_thread(defaults=defaults, coordinator=True)
+        worker = await app.create_thread(
+            coordinator_thread_id=coordinator.thread_id,
+            defaults=NewThreadDefaults(environment_profile_id="environment-native"),
+        )
         worktree = await app.create_thread(defaults=defaults.model_copy(update={"local_roots": (str(linked),)}))
         owner = {"Authorization": "Bearer " + "owner-test-key"}
 
@@ -140,10 +144,13 @@ async def test_branch_snapshot_precedence_updates_outside_activity_reads(tmp_pat
             assert response.is_success, response.text
             return response.json()[0]
 
-        assert (await row(regular.thread_id))["git_branch"] is None
-        receipt = await app.submit_thread(thread_id=regular.thread_id, prompt="Observe during preparation")
+        assert (await row(coordinator.thread_id))["git_branch"] is None
+        receipt = await app.submit_thread(thread_id=coordinator.thread_id, prompt="Observe during preparation")
         assert (await app.wait_root_operation(receipt.receipt_id)).status == "completed"
-        assert (await row(regular.thread_id))["git_branch"] == "primary"
+        assert (await row(coordinator.thread_id))["git_branch"] == "primary"
+        assert worker.configuration.working_directory_mode == "coordinator"
+        await app.thread_links(worker.thread_id)
+        assert (await row(worker.thread_id))["git_branch"] == "primary"
         await app.thread_links(worktree.thread_id)
         assert (await row(worktree.thread_id))["git_branch"] == "linked-branch"
         await app._thread_links.link(worktree.thread_id, "worktree", str(explicit), None, allow_host_git=True)
@@ -185,10 +192,23 @@ async def test_branch_snapshot_precedence_updates_outside_activity_reads(tmp_pat
         async def forbidden_git(*args, **kwargs):
             pytest.fail("Activity reads must not probe Git")
 
-        monkeypatch.setattr(HostGit, "discover", forbidden_git)
-        response = await client.get("/api/threads/activity", params={"include_pending": True}, headers=owner)
-        assert response.is_success, response.text
-        assert (await row(worktree.thread_id))["git_branch"] == "linked-branch"
+        await app.update_thread_configuration(
+            thread_id=coordinator.thread_id,
+            mutation=ThreadConfigurationMutation(
+                expected_version=coordinator.configuration.version,
+                patch=ThreadConfigurationPatch(local_roots=(str(linked),)),
+            ),
+        )
+        with monkeypatch.context() as patch:
+            patch.setattr(HostGit, "discover", forbidden_git)
+            response = await client.get("/api/threads/activity", params={"include_pending": True}, headers=owner)
+            assert response.is_success, response.text
+            assert (await row(worktree.thread_id))["git_branch"] == "linked-branch"
+            inherited = await row(worker.thread_id)
+            assert inherited["thread"]["configuration"]["version"] == worker.configuration.version
+            assert inherited["git_branch"] is None
+        await app.thread_links(worker.thread_id)
+        assert (await row(worker.thread_id))["git_branch"] == "linked-branch"
 
         prefix, guest = await create_link(client, "thread", worktree.thread_id)
         for path in (prefix + "/threads", prefix + f"/threads/{worktree.thread_id}"):
@@ -197,43 +217,6 @@ async def test_branch_snapshot_precedence_updates_outside_activity_reads(tmp_pat
             assert "git_branch" not in response.text and "linked-branch" not in response.text
             assert str(linked) not in response.text
         assert (await client.get("/api/threads/activity", headers=guest)).status_code in (401, 403, 404)
-
-
-async def test_worker_branch_snapshot_tracks_inherited_primary_root_without_probing(tmp_path):
-    primary = repository(tmp_path / "repo", branch="original")
-    (primary / "tracked.txt").write_text("fixture")
-    commit(primary)
-    changed_root = tmp_path / "changed"
-    git(primary, "worktree", "add", "-b", "updated", str(changed_root))
-    configuration = _write_configuration(tmp_path)
-    async with shared_server(tmp_path, share_computer=True, configuration=configuration) as (_, app, _):
-        owner = await app.create_thread(
-            coordinator=True,
-            defaults=NewThreadDefaults(local_roots=(str(primary),), environment_profile_id="environment-native"),
-        )
-        worker = await app.create_thread(
-            coordinator_thread_id=owner.thread_id,
-            defaults=NewThreadDefaults(environment_profile_id="environment-native"),
-        )
-        assert worker.configuration.working_directory_mode == "coordinator"
-
-        async def branch():
-            (row,) = await app.lookup_thread_activity(thread_ids=(worker.thread_id,))
-            assert row.thread.configuration.version == worker.configuration.version
-            return row.git_branch
-
-        await app.thread_links(worker.thread_id)
-        assert await branch() == "original"
-        await app.update_thread_configuration(
-            thread_id=owner.thread_id,
-            mutation=ThreadConfigurationMutation(
-                expected_version=owner.configuration.version,
-                patch=ThreadConfigurationPatch(local_roots=(str(changed_root),)),
-            ),
-        )
-        assert await branch() is None
-        await app.thread_links(worker.thread_id)
-        assert await branch() == "updated"
 
 
 async def test_activity_host_uses_accepted_devices_and_hides_them_from_guests(tmp_path):
