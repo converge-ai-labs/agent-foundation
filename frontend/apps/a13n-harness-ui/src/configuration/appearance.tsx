@@ -18,7 +18,7 @@ import {
   regions,
   sizeRules,
   type SizeRegion,
-  type Theme,
+  type TerminalThemeSelection,
 } from "../appearance/model";
 import { useTranslation } from "../i18n";
 import {
@@ -101,8 +101,14 @@ function SizeControl({ region }: { region: SizeRegion }) {
 export function AppearanceSettings() {
   const { t, i18n } = useTranslation();
   const language = i18n.resolvedLanguage ?? "en";
-  const { appearance, resolved, terminalDark, store, saveFailed } =
-    useAppearance();
+  const {
+    appearance,
+    resolved,
+    terminalDark,
+    terminalSkin,
+    store,
+    saveFailed,
+  } = useAppearance();
   const { skins, defaultRef, bypassActive, clearBypass } = useAppSkin();
   const allThemes: readonly ThemeEntry[] =
     skins.length > 0 ? skins : BUILTIN_THEMES;
@@ -187,6 +193,24 @@ export function AppearanceSettings() {
     });
   }
 
+  const terminalThemeOptions = [
+    { value: "system", label: t("Follow theme") },
+    ...BUILTIN_THEMES.map((entry) => ({
+      value: entry.ref,
+      label: themeText(entry.label, language),
+    })),
+  ];
+  if (
+    !terminalThemeOptions.some(
+      (option) => option.value === appearance.terminalTheme,
+    )
+  ) {
+    terminalThemeOptions.push({
+      value: appearance.terminalTheme,
+      label: t("{{app}} (unavailable)", { app: appearance.terminalTheme }),
+    });
+  }
+
   const activeEntry = resolved.entry;
   const themeDescription = bypassActive
     ? t("Custom theme is bypassed via URL (?theme=core).")
@@ -251,12 +275,10 @@ export function AppearanceSettings() {
         <SettingsChoice
           label={t("Terminal theme")}
           value={appearance.terminalTheme}
-          onValueChange={(value) => store.setTerminalTheme(value as Theme)}
-          options={[
-            { value: "system", label: t("Follow theme") },
-            { value: "light", label: t("Light") },
-            { value: "dark", label: t("Dark") },
-          ]}
+          onValueChange={(value) =>
+            store.setTerminalTheme(value as TerminalThemeSelection)
+          }
+          options={terminalThemeOptions}
         />
       </SettingsSection>
       <SettingsSection
@@ -303,6 +325,7 @@ export function AppearanceSettings() {
             <div
               className={styles.previewTerminal}
               data-terminal-theme={terminalDark ? "dark" : "light"}
+              data-terminal-skin={terminalSkin ?? undefined}
             >
               <span aria-hidden="true">$ </span>echo "Hello, 世界"
             </div>

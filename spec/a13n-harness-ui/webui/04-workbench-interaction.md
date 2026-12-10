@@ -24,7 +24,7 @@ Settings → Preferences → App window shows **Confirm before closing or reload
 
 ## Appearance
 
-Settings → Preferences → Appearance controls browser-local theme (Light default, Dark, or System), independent terminal theme (Follow theme default, Light, or Dark), and six integer font sizes applied before initial render across login, owner, and guest views:
+Settings → Preferences → Appearance controls browser-local theme (built-in defaults, curated presets, Follow system with light/dark pairing, and enabled App Plugin themes), independent terminal theme (Follow theme default or any built-in preset), and six integer font sizes applied before initial render across login, owner, and guest views:
 
 | Region       | Default | Range   | Content                                                          |
 | ------------ | ------- | ------- | ---------------------------------------------------------------- |

@@ -155,6 +155,7 @@ it("paints built-in Dracula synchronously and updates meta[theme-color]", () => 
   expect(store.getSnapshot()).toMatchObject({
     dark: true,
     terminalDark: true,
+    terminalSkin: "core:dracula",
     appearance: { theme: "core:dracula" },
   });
   expect(document.documentElement.classList.contains("dark")).toBe(true);
@@ -166,6 +167,59 @@ it("paints built-in Dracula synchronously and updates meta[theme-color]", () => 
   store.syncThemeColor();
   expect(themeColor.content).toBe("#21222c");
   themeColor.remove();
+});
+
+it("resolves independent built-in terminal presets without changing page theme", () => {
+  const store = new AppearanceStore(window);
+  stop = store.start();
+  store.setTheme("core:dracula");
+  expect(store.getSnapshot()).toMatchObject({
+    dark: true,
+    terminalDark: true,
+    terminalSkin: "core:dracula",
+  });
+
+  // Override terminal with a light built-in preset while page stays Dracula.
+  store.setTerminalTheme("core:paper");
+  expect(store.getSnapshot()).toMatchObject({
+    dark: true,
+    terminalDark: false,
+    terminalSkin: "core:paper",
+    appearance: { theme: "core:dracula", terminalTheme: "core:paper" },
+  });
+  expect(document.documentElement.dataset.skin).toBe("core:dracula");
+
+  // Legacy light/dark setters normalize to base core refs.
+  store.setTerminalTheme("light");
+  expect(store.getSnapshot()).toMatchObject({
+    terminalDark: false,
+    terminalSkin: "core:light",
+    appearance: { terminalTheme: "core:light" },
+  });
+  store.setTerminalTheme("dark");
+  expect(store.getSnapshot()).toMatchObject({
+    terminalDark: true,
+    terminalSkin: "core:dark",
+    appearance: { terminalTheme: "core:dark" },
+  });
+
+  // Switch page to light and pair an independent dark terminal preset.
+  store.setTheme("core:light");
+  store.setTerminalTheme("core:tokyo-night");
+  expect(store.getSnapshot()).toMatchObject({
+    dark: false,
+    terminalDark: true,
+    terminalSkin: "core:tokyo-night",
+  });
+  expect(document.documentElement.dataset.skin).toBeUndefined();
+
+  // Following theme tracks the active page preset again.
+  store.setTerminalTheme("system");
+  expect(store.getSnapshot()).toMatchObject({
+    dark: false,
+    terminalDark: false,
+    terminalSkin: "core:light",
+  });
 });
 
 it("persists companion choice and position and resets both", () => {

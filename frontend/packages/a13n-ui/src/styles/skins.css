@@ -33,7 +33,7 @@
     0 0 0 1px var(--border), 0 16px 44px -10px rgb(0 0 0 / 32%);
 }
 
-/* Dracula — faithful to VS Code Dracula (#282A36 canvas, #21222C sidebar, #BD93F9 purple, #FF79C6 pink). */
+/* Dracula — dark palette (#282A36 canvas, #21222C sidebar, #BD93F9 purple, #FF79C6 pink). */
 :root[data-skin="core:dracula"],
 :root.dark[data-skin="core:dracula"] {
   color-scheme: dark;
@@ -98,28 +98,6 @@
   --harness-diff-hunk: #2e3248;
   --harness-diff-add-fg: #50fa7b;
   --harness-diff-del-fg: #ff6e6e;
-  --harness-terminal-dark-bg: #282a36;
-  --harness-terminal-dark-fg: #f8f8f2;
-  --harness-terminal-dark-cursor: #f8f8f2;
-  --harness-terminal-dark-selection: #44475a;
-  --harness-terminal-dark-border: rgb(98 114 164 / 32%);
-  --harness-terminal-dark-prompt: #bd93f9;
-  --harness-terminal-ansi-0: #21222c;
-  --harness-terminal-ansi-1: #ff5555;
-  --harness-terminal-ansi-2: #50fa7b;
-  --harness-terminal-ansi-3: #f1fa8c;
-  --harness-terminal-ansi-4: #bd93f9;
-  --harness-terminal-ansi-5: #ff79c6;
-  --harness-terminal-ansi-6: #8be9fd;
-  --harness-terminal-ansi-7: #f8f8f2;
-  --harness-terminal-ansi-8: #6272a4;
-  --harness-terminal-ansi-9: #ff6e6e;
-  --harness-terminal-ansi-10: #69ff94;
-  --harness-terminal-ansi-11: #ffffa5;
-  --harness-terminal-ansi-12: #d6acff;
-  --harness-terminal-ansi-13: #ff92df;
-  --harness-terminal-ansi-14: #a4ffff;
-  --harness-terminal-ansi-15: #ffffff;
 }
 
 /* Tokyo Night — crisp midnight indigo (#1A1B26 canvas, #16161E sidebar, #7AA2F7 blue). */
@@ -176,28 +154,6 @@
   --harness-diff-hunk: #242d4a;
   --harness-diff-add-fg: #9ece6a;
   --harness-diff-del-fg: #f7768e;
-  --harness-terminal-dark-bg: #16161e;
-  --harness-terminal-dark-fg: #c0caf5;
-  --harness-terminal-dark-cursor: #c0caf5;
-  --harness-terminal-dark-selection: #364a8280;
-  --harness-terminal-dark-border: rgb(122 162 247 / 18%);
-  --harness-terminal-dark-prompt: #7aa2f7;
-  --harness-terminal-ansi-0: #15161e;
-  --harness-terminal-ansi-1: #f7768e;
-  --harness-terminal-ansi-2: #9ece6a;
-  --harness-terminal-ansi-3: #e0af68;
-  --harness-terminal-ansi-4: #7aa2f7;
-  --harness-terminal-ansi-5: #bb9af7;
-  --harness-terminal-ansi-6: #7dcfff;
-  --harness-terminal-ansi-7: #a9b1d6;
-  --harness-terminal-ansi-8: #414868;
-  --harness-terminal-ansi-9: #f7768e;
-  --harness-terminal-ansi-10: #9ece6a;
-  --harness-terminal-ansi-11: #e0af68;
-  --harness-terminal-ansi-12: #7aa2f7;
-  --harness-terminal-ansi-13: #bb9af7;
-  --harness-terminal-ansi-14: #7dcfff;
-  --harness-terminal-ansi-15: #c0caf5;
 }
 
 /* Catppuccin Mocha — warm pastel dark palette (#1E1E2E canvas, #181825 sidebar, #CBA6F7 mauve). */
@@ -254,28 +210,6 @@
   --harness-diff-hunk: #292d45;
   --harness-diff-add-fg: #a6e3a1;
   --harness-diff-del-fg: #f38ba8;
-  --harness-terminal-dark-bg: #181825;
-  --harness-terminal-dark-fg: #cdd6f4;
-  --harness-terminal-dark-cursor: #f5e0dc;
-  --harness-terminal-dark-selection: #585b7080;
-  --harness-terminal-dark-border: rgb(203 166 247 / 18%);
-  --harness-terminal-dark-prompt: #cba6f7;
-  --harness-terminal-ansi-0: #45475a;
-  --harness-terminal-ansi-1: #f38ba8;
-  --harness-terminal-ansi-2: #a6e3a1;
-  --harness-terminal-ansi-3: #f9e2af;
-  --harness-terminal-ansi-4: #89b4fa;
-  --harness-terminal-ansi-5: #f5c2e7;
-  --harness-terminal-ansi-6: #94e2d5;
-  --harness-terminal-ansi-7: #bac2de;
-  --harness-terminal-ansi-8: #585b70;
-  --harness-terminal-ansi-9: #f38ba8;
-  --harness-terminal-ansi-10: #a6e3a1;
-  --harness-terminal-ansi-11: #f9e2af;
-  --harness-terminal-ansi-12: #89b4fa;
-  --harness-terminal-ansi-13: #f5c2e7;
-  --harness-terminal-ansi-14: #94e2d5;
-  --harness-terminal-ansi-15: #a6adc8;
 }
 
 /* Nord — Arctic blue-slate low-glare dark palette (#2E3440 canvas, #242933 sidebar, #88C0D0 frost). */
@@ -325,12 +259,6 @@
   --syntax-key: #81a1c1;
   --syntax-string: #a3be8c;
   --syntax-literal: #b48ead;
-  --harness-terminal-dark-bg: #272c36;
-  --harness-terminal-dark-fg: #eceff4;
-  --harness-terminal-dark-cursor: #d8dee9;
-  --harness-terminal-dark-selection: rgb(136 192 208 / 28%);
-  --harness-terminal-dark-border: rgb(216 222 233 / 18%);
-  --harness-terminal-dark-prompt: #88c0d0;
 }
 
 /* Gruvbox Dark — retro warm earthy dark palette (#282828 canvas, #1D2021 sidebar, #FABD2F yellow). */
@@ -380,12 +308,6 @@
   --syntax-key: #8ec07c;
   --syntax-string: #b8bb26;
   --syntax-literal: #fe8019;
-  --harness-terminal-dark-bg: #1d2021;
-  --harness-terminal-dark-fg: #ebdbb2;
-  --harness-terminal-dark-cursor: #fabd2f;
-  --harness-terminal-dark-selection: rgb(250 189 47 / 25%);
-  --harness-terminal-dark-border: rgb(235 219 178 / 16%);
-  --harness-terminal-dark-prompt: #fabd2f;
 }
 
 /* Warm Paper — serene archival light palette (#F7F4EC canvas, #EFEAE0 sidebar, #9A4C2A terracotta). */
@@ -434,12 +356,6 @@
   --syntax-key: #b43c3c;
   --syntax-string: #3d6b4e;
   --syntax-literal: #2d5c88;
-  --harness-terminal-light-bg: #f2ede2;
-  --harness-terminal-light-fg: #2b2722;
-  --harness-terminal-light-cursor: #9a4c2a;
-  --harness-terminal-light-selection: rgb(154 76 42 / 20%);
-  --harness-terminal-light-border: rgb(43 39 34 / 12%);
-  --harness-terminal-light-prompt: #9a4c2a;
 }
 
 /* Catppuccin Latte — soft pastel light palette (#EFF1F5 canvas, #E6E9EF sidebar, #8839EF mauve). */
@@ -482,15 +398,9 @@
   --syntax-key: #179299;
   --syntax-string: #40a02b;
   --syntax-literal: #fe640b;
-  --harness-terminal-light-bg: #e6e9ef;
-  --harness-terminal-light-fg: #4c4f69;
-  --harness-terminal-light-cursor: #8839ef;
-  --harness-terminal-light-selection: rgb(136 57 239 / 18%);
-  --harness-terminal-light-border: rgb(76 79 105 / 14%);
-  --harness-terminal-light-prompt: #8839ef;
 }
 
-/* GitHub Light — crisp high-contrast cool light palette (#FFFFFF canvas, #F6F8FA sidebar, #0969DA blue). */
+/* Crisp Light (core:github-light) — crisp high-contrast cool light palette (#FFFFFF canvas, #F6F8FA sidebar, #0969DA blue). */
 :root[data-skin="core:github-light"] {
   color-scheme: light;
   --background: #ffffff;
@@ -530,12 +440,6 @@
   --syntax-key: #953800;
   --syntax-string: #0a3069;
   --syntax-literal: #0550ae;
-  --harness-terminal-light-bg: #f6f8fa;
-  --harness-terminal-light-fg: #1f2328;
-  --harness-terminal-light-cursor: #0969da;
-  --harness-terminal-light-selection: rgb(9 105 218 / 16%);
-  --harness-terminal-light-border: rgb(31 35 40 / 13%);
-  --harness-terminal-light-prompt: #0969da;
 }
 
 /* Solarized Light — classic low-glare parchment palette (#FDF6E3 canvas, #EEE8D5 sidebar, #268BD2 blue). */
@@ -578,10 +482,161 @@
   --syntax-key: #b58900;
   --syntax-string: #2aa198;
   --syntax-literal: #cb4b16;
-  --harness-terminal-light-bg: #eee8d5;
-  --harness-terminal-light-fg: #586e75;
-  --harness-terminal-light-cursor: #268bd2;
-  --harness-terminal-light-selection: rgb(38 139 210 / 18%);
-  --harness-terminal-light-border: rgb(88 110 117 / 18%);
-  --harness-terminal-light-prompt: #268bd2;
+}
+
+/* Scoped terminal palettes so the terminal can follow the page theme or use any built-in preset independently
+ * without inheriting mismatched terminal/ANSI tokens from :root. */
+[data-terminal-skin^="core:"] {
+  --harness-terminal-bg: initial;
+  --harness-terminal-fg: initial;
+  --harness-terminal-cursor: initial;
+  --harness-terminal-cursor-accent: initial;
+  --harness-terminal-selection: initial;
+  --harness-terminal-border: initial;
+  --harness-terminal-prompt: initial;
+  --harness-terminal-ansi-0: initial;
+  --harness-terminal-ansi-1: initial;
+  --harness-terminal-ansi-2: initial;
+  --harness-terminal-ansi-3: initial;
+  --harness-terminal-ansi-4: initial;
+  --harness-terminal-ansi-5: initial;
+  --harness-terminal-ansi-6: initial;
+  --harness-terminal-ansi-7: initial;
+  --harness-terminal-ansi-8: initial;
+  --harness-terminal-ansi-9: initial;
+  --harness-terminal-ansi-10: initial;
+  --harness-terminal-ansi-11: initial;
+  --harness-terminal-ansi-12: initial;
+  --harness-terminal-ansi-13: initial;
+  --harness-terminal-ansi-14: initial;
+  --harness-terminal-ansi-15: initial;
+}
+
+[data-terminal-skin="core:dracula"] {
+  --harness-terminal-bg: #282a36;
+  --harness-terminal-fg: #f8f8f2;
+  --harness-terminal-cursor: #f8f8f2;
+  --harness-terminal-selection: #44475a;
+  --harness-terminal-border: rgb(98 114 164 / 32%);
+  --harness-terminal-prompt: #bd93f9;
+  --harness-terminal-ansi-0: #21222c;
+  --harness-terminal-ansi-1: #ff5555;
+  --harness-terminal-ansi-2: #50fa7b;
+  --harness-terminal-ansi-3: #f1fa8c;
+  --harness-terminal-ansi-4: #bd93f9;
+  --harness-terminal-ansi-5: #ff79c6;
+  --harness-terminal-ansi-6: #8be9fd;
+  --harness-terminal-ansi-7: #f8f8f2;
+  --harness-terminal-ansi-8: #6272a4;
+  --harness-terminal-ansi-9: #ff6e6e;
+  --harness-terminal-ansi-10: #69ff94;
+  --harness-terminal-ansi-11: #ffffa5;
+  --harness-terminal-ansi-12: #d6acff;
+  --harness-terminal-ansi-13: #ff92df;
+  --harness-terminal-ansi-14: #a4ffff;
+  --harness-terminal-ansi-15: #ffffff;
+}
+
+[data-terminal-skin="core:tokyo-night"] {
+  --harness-terminal-bg: #16161e;
+  --harness-terminal-fg: #c0caf5;
+  --harness-terminal-cursor: #c0caf5;
+  --harness-terminal-selection: #364a8280;
+  --harness-terminal-border: rgb(122 162 247 / 18%);
+  --harness-terminal-prompt: #7aa2f7;
+  --harness-terminal-ansi-0: #15161e;
+  --harness-terminal-ansi-1: #f7768e;
+  --harness-terminal-ansi-2: #9ece6a;
+  --harness-terminal-ansi-3: #e0af68;
+  --harness-terminal-ansi-4: #7aa2f7;
+  --harness-terminal-ansi-5: #bb9af7;
+  --harness-terminal-ansi-6: #7dcfff;
+  --harness-terminal-ansi-7: #a9b1d6;
+  --harness-terminal-ansi-8: #414868;
+  --harness-terminal-ansi-9: #f7768e;
+  --harness-terminal-ansi-10: #9ece6a;
+  --harness-terminal-ansi-11: #e0af68;
+  --harness-terminal-ansi-12: #7aa2f7;
+  --harness-terminal-ansi-13: #bb9af7;
+  --harness-terminal-ansi-14: #7dcfff;
+  --harness-terminal-ansi-15: #c0caf5;
+}
+
+[data-terminal-skin="core:catppuccin-mocha"] {
+  --harness-terminal-bg: #181825;
+  --harness-terminal-fg: #cdd6f4;
+  --harness-terminal-cursor: #f5e0dc;
+  --harness-terminal-selection: #585b7080;
+  --harness-terminal-border: rgb(203 166 247 / 18%);
+  --harness-terminal-prompt: #cba6f7;
+  --harness-terminal-ansi-0: #45475a;
+  --harness-terminal-ansi-1: #f38ba8;
+  --harness-terminal-ansi-2: #a6e3a1;
+  --harness-terminal-ansi-3: #f9e2af;
+  --harness-terminal-ansi-4: #89b4fa;
+  --harness-terminal-ansi-5: #f5c2e7;
+  --harness-terminal-ansi-6: #94e2d5;
+  --harness-terminal-ansi-7: #bac2de;
+  --harness-terminal-ansi-8: #585b70;
+  --harness-terminal-ansi-9: #f38ba8;
+  --harness-terminal-ansi-10: #a6e3a1;
+  --harness-terminal-ansi-11: #f9e2af;
+  --harness-terminal-ansi-12: #89b4fa;
+  --harness-terminal-ansi-13: #f5c2e7;
+  --harness-terminal-ansi-14: #94e2d5;
+  --harness-terminal-ansi-15: #a6adc8;
+}
+
+[data-terminal-skin="core:nord"] {
+  --harness-terminal-bg: #272c36;
+  --harness-terminal-fg: #eceff4;
+  --harness-terminal-cursor: #d8dee9;
+  --harness-terminal-selection: rgb(136 192 208 / 28%);
+  --harness-terminal-border: rgb(216 222 233 / 18%);
+  --harness-terminal-prompt: #88c0d0;
+}
+
+[data-terminal-skin="core:gruvbox-dark"] {
+  --harness-terminal-bg: #1d2021;
+  --harness-terminal-fg: #ebdbb2;
+  --harness-terminal-cursor: #fabd2f;
+  --harness-terminal-selection: rgb(250 189 47 / 25%);
+  --harness-terminal-border: rgb(235 219 178 / 16%);
+  --harness-terminal-prompt: #fabd2f;
+}
+
+[data-terminal-skin="core:paper"] {
+  --harness-terminal-bg: #f2ede2;
+  --harness-terminal-fg: #2b2722;
+  --harness-terminal-cursor: #9a4c2a;
+  --harness-terminal-selection: rgb(154 76 42 / 20%);
+  --harness-terminal-border: rgb(43 39 34 / 12%);
+  --harness-terminal-prompt: #9a4c2a;
+}
+
+[data-terminal-skin="core:catppuccin-latte"] {
+  --harness-terminal-bg: #e6e9ef;
+  --harness-terminal-fg: #4c4f69;
+  --harness-terminal-cursor: #8839ef;
+  --harness-terminal-selection: rgb(136 57 239 / 18%);
+  --harness-terminal-border: rgb(76 79 105 / 14%);
+  --harness-terminal-prompt: #8839ef;
+}
+
+[data-terminal-skin="core:github-light"] {
+  --harness-terminal-bg: #f6f8fa;
+  --harness-terminal-fg: #1f2328;
+  --harness-terminal-cursor: #0969da;
+  --harness-terminal-selection: rgb(9 105 218 / 16%);
+  --harness-terminal-border: rgb(31 35 40 / 13%);
+  --harness-terminal-prompt: #0969da;
+}
+
+[data-terminal-skin="core:solarized-light"] {
+  --harness-terminal-bg: #eee8d5;
+  --harness-terminal-fg: #586e75;
+  --harness-terminal-cursor: #268bd2;
+  --harness-terminal-selection: rgb(38 139 210 / 18%);
+  --harness-terminal-border: rgb(88 110 117 / 18%);
+  --harness-terminal-prompt: #268bd2;
 }

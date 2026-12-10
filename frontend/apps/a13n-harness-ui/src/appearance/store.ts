@@ -16,6 +16,7 @@ import {
   type CompanionPosition,
   type CompanionSelection,
   type SizeRegion,
+  type TerminalThemeSelection,
   type Theme,
 } from "./model";
 
@@ -27,6 +28,7 @@ type Snapshot = {
   resolved: ResolvedTheme;
   dark: boolean;
   terminalDark: boolean;
+  terminalSkin: ThemeRef | null;
   saveFailed: boolean;
 };
 
@@ -73,11 +75,13 @@ export class AppearanceStore {
     }
     this.bypassActive = hasThemeBypass(host.location?.search ?? "");
     const resolved = this.computeResolved(appearance);
+    const terminal = this.resolveTerminal(appearance, resolved, resolved.dark);
     this.snapshot = {
       appearance,
       resolved,
       dark: resolved.dark,
-      terminalDark: this.resolveTerminalDark(appearance, resolved.dark),
+      terminalDark: terminal.dark,
+      terminalSkin: terminal.skin,
       saveFailed: false,
     };
     if (migrate) this.persist();
@@ -109,12 +113,42 @@ export class AppearanceStore {
     });
   }
 
-  private resolveTerminalDark(appearance: Appearance, appDark: boolean) {
-    return appearance.terminalTheme === "dark"
-      ? true
-      : appearance.terminalTheme === "light"
-        ? false
-        : appDark;
+  private resolveTerminal(
+    appearance: Appearance,
+    appResolved: ResolvedTheme,
+    appDark: boolean,
+    appReady = true,
+  ): { dark: boolean; skin: ThemeRef | null } {
+    if (appearance.terminalTheme === "system") {
+      if (!appReady) {
+        return {
+          dark: appDark,
+          skin: this.snapshot?.terminalSkin ?? null,
+        };
+      }
+      return {
+        dark: appDark,
+        skin: appResolved.entry.appId === "core" ? appResolved.entry.ref : null,
+      };
+    }
+    const entry = BUILTIN_THEMES.find(
+      (item) => item.ref === appearance.terminalTheme,
+    );
+    if (!entry) {
+      return {
+        dark: appDark,
+        skin: appResolved.entry.appId === "core" ? appResolved.entry.ref : null,
+      };
+    }
+    return {
+      dark:
+        entry.appearance === "dark"
+          ? true
+          : entry.appearance === "light"
+            ? false
+            : appDark,
+      skin: entry.ref,
+    };
   }
 
   private stylesheetReady(resolved: ResolvedTheme): boolean {
@@ -159,12 +193,14 @@ export class AppearanceStore {
     const resolved = this.computeResolved(appearance);
     const ready = this.stylesheetReady(resolved);
     const dark = ready ? resolved.dark : this.snapshot.dark;
+    const terminal = this.resolveTerminal(appearance, resolved, dark, ready);
     this.snapshot = {
       ...this.snapshot,
       appearance,
       resolved,
       dark,
-      terminalDark: this.resolveTerminalDark(appearance, dark),
+      terminalDark: terminal.dark,
+      terminalSkin: terminal.skin,
     };
     this.listenToSystem();
     this.notify();
@@ -213,11 +249,18 @@ export class AppearanceStore {
     const resolved = this.computeResolved(this.snapshot.appearance);
     const ready = this.stylesheetReady(resolved);
     const dark = ready ? resolved.dark : this.snapshot.dark;
+    const terminal = this.resolveTerminal(
+      this.snapshot.appearance,
+      resolved,
+      dark,
+      ready,
+    );
     this.snapshot = {
       ...this.snapshot,
       resolved,
       dark,
-      terminalDark: this.resolveTerminalDark(this.snapshot.appearance, dark),
+      terminalDark: terminal.dark,
+      terminalSkin: terminal.skin,
     };
     this.listenToSystem();
     this.paint();
@@ -249,11 +292,13 @@ export class AppearanceStore {
     const resolved = this.computeResolved(appearance);
     const ready = this.stylesheetReady(resolved);
     const dark = ready ? resolved.dark : this.snapshot.dark;
+    const terminal = this.resolveTerminal(appearance, resolved, dark, ready);
     this.snapshot = {
       appearance,
       resolved,
       dark,
-      terminalDark: this.resolveTerminalDark(appearance, dark),
+      terminalDark: terminal.dark,
+      terminalSkin: terminal.skin,
       saveFailed: false,
     };
     this.listenToSystem();
@@ -306,8 +351,14 @@ export class AppearanceStore {
     this.update({ ...this.snapshot.appearance, systemDarkTheme: theme });
   };
 
-  setTerminalTheme = (terminalTheme: Theme) => {
-    this.update({ ...this.snapshot.appearance, terminalTheme });
+  setTerminalTheme = (terminalTheme: TerminalThemeSelection | Theme) => {
+    const selection: TerminalThemeSelection =
+      terminalTheme === "light"
+        ? "core:light"
+        : terminalTheme === "dark"
+          ? "core:dark"
+          : terminalTheme;
+    this.update({ ...this.snapshot.appearance, terminalTheme: selection });
   };
 
   setSize = (region: SizeRegion, size: number) => {

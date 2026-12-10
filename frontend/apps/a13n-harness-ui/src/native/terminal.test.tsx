@@ -819,9 +819,17 @@ it("restores control after view hide/show and auto-reconnects on unexpected sock
   fireEvent.click(screen.getByRole("button", { name: "Terminal theme" }));
   expect(f.appearance.getSnapshot().dark).toBe(false);
   expect(f.appearance.getSnapshot().terminalDark).toBe(true);
-  expect(
-    screen
-      .getByLabelText("Native terminal output and input")
-      .parentElement?.getAttribute("data-terminal-theme"),
-  ).toBe("dark");
+  expect(f.appearance.getSnapshot().terminalSkin).toBe("core:dark");
+  const viewport = screen.getByLabelText(
+    "Native terminal output and input",
+  ).parentElement;
+  expect(viewport?.getAttribute("data-terminal-theme")).toBe("dark");
+  expect(viewport?.getAttribute("data-terminal-skin")).toBe("core:dark");
+
+  // Applying a named built-in terminal preset scopes its skin to the viewport without changing page polarity.
+  act(() => f.appearance.setTerminalTheme("core:dracula"));
+  expect(f.appearance.getSnapshot().dark).toBe(false);
+  expect(f.appearance.getSnapshot().terminalDark).toBe(true);
+  expect(viewport?.getAttribute("data-terminal-theme")).toBe("dark");
+  expect(viewport?.getAttribute("data-terminal-skin")).toBe("core:dracula");
 });

@@ -22,13 +22,30 @@ describe("shared theme catalog and resolution", () => {
       resolve(__dirname, "../src/styles/skins.css"),
       "utf8",
     );
+    expect(css).toContain('[data-terminal-skin^="core:"]');
     for (const ref of BUILTIN_THEME_REFS) {
       if (ref === "core:light" || ref === "core:dark") continue;
       expect(css).toContain(`[data-skin="${ref}"]`);
+      expect(css).toContain(`[data-terminal-skin="${ref}"]`);
     }
     expect(css).toContain("--background: #282a36;");
     expect(css).toContain("--primary: #bd93f9;");
     expect(css).toContain("--chart-1: var(--signal);");
+  });
+
+  it("keeps preset labels untranslated and free of third-party product branding", () => {
+    const forbidden = /\b(?:vs\s*code|github)\b/i;
+    for (const item of BUILTIN_THEMES) {
+      if (item.ref !== "core:light" && item.ref !== "core:dark") {
+        expect(typeof item.label).toBe("string");
+      }
+      for (const locale of ["en", "zh-CN", "hi"]) {
+        expect(themeText(item.label, locale)).not.toMatch(forbidden);
+        if (item.description) {
+          expect(themeText(item.description, locale)).not.toMatch(forbidden);
+        }
+      }
+    }
   });
 
   it("normalizes current and legacy theme selections", () => {
@@ -128,10 +145,10 @@ describe("shared theme catalog and resolution", () => {
   });
 
   it("resolves localized theme text and updates favicon MIME type cleanly", () => {
-    expect(themeText({ en: "Dracula", "zh-CN": "德古拉" }, "zh-CN")).toBe(
-      "德古拉",
-    );
-    expect(themeText({ en: "Dracula" }, "hi")).toBe("Dracula");
+    expect(
+      themeText({ en: "Default Light", "zh-CN": "默认浅色" }, "zh-CN"),
+    ).toBe("默认浅色");
+    expect(themeText({ en: "Default Light" }, "hi")).toBe("Default Light");
 
     const link = document.createElement("link");
     link.id = "a13n-favicon";
