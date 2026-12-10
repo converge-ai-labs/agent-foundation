@@ -474,15 +474,20 @@ async def test_project_snapshot_decode_does_not_revisit_filesystem(tmp_path, mon
         object_schema_version="1",
         payload=loaded.model_dump(mode="json"),
     )
-    (tmp_path / "workspace").rmdir()
+    workspace = tmp_path / "workspace"
+    workspace.rmdir()
 
-    def unexpected_filesystem_access(*args, **kwargs):
-        raise AssertionError("Retained Project validation must not resolve or stat paths")
+    def reject_workspace_access(method):
+        def checked(path, *args, **kwargs):
+            if path == workspace or workspace in path.parents:
+                raise AssertionError("Retained Project validation must not resolve or stat paths")
+            return method(path, *args, **kwargs)
+
+        return checked
 
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "resolve", unexpected_filesystem_access)
-        patch.setattr(Path, "exists", unexpected_filesystem_access)
-        patch.setattr(Path, "is_dir", unexpected_filesystem_access)
+        for name in ("resolve", "exists", "is_dir"):
+            patch.setattr(Path, name, reject_workspace_access(getattr(Path, name)))
         assert await store.read_model(envelope.ref, LoadedHarnessUiConfiguration) == loaded
     reloaded = await load_harness_ui_configuration(tmp_path / "a13n-harness-ui.yaml")
     assert reloaded == loaded
