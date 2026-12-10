@@ -396,6 +396,7 @@ class ThreadRecord(Base):
     read_model_digest: Mapped[str | None] = mapped_column(String(_DIGEST), nullable=True)
     read_model_schema_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
     read_model_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    git_branch_snapshot: Mapped[str | None] = mapped_column(Text, nullable=True)
     last_execution_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     external_context_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     acp_state_json: Mapped[str | None] = mapped_column(Text, nullable=True)

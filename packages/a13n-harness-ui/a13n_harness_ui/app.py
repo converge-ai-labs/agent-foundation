@@ -694,6 +694,7 @@ class HarnessUiApp:
         self._page_presence = PagePresence()
         self._root_runs = root_runs
         self._root_executor = root_executor
+        root_executor.observe_thread_branch = self._thread_links.observe_branch
         self._sides = SideSessionManager()
         self._delete_stop_seconds = _DELETE_STOP_SECONDS
         self._tool_executions = tool_executions
@@ -1685,6 +1686,7 @@ class HarnessUiApp:
         archived_only: bool = False,
         include_active: bool = False,
         include_starred: bool = False,
+        include_pending: bool = False,
         pinned: bool | None = None,
         coordinator_thread_id: str | None = None,
         independent_only: bool = False,
@@ -1700,6 +1702,7 @@ class HarnessUiApp:
                 archived_only=archived_only,
                 include_active=include_active,
                 include_starred=include_starred,
+                include_pending=include_pending,
                 pinned=pinned,
                 coordinator_thread_id=coordinator_thread_id,
                 independent_only=independent_only,
@@ -2934,7 +2937,7 @@ class HarnessUiApp:
                     current = await self._store.threads.get(thread_id)
                     if current is None or not current.archived:
                         active_ids = await self._root_runs.active_thread_ids()
-                        if thread_id in await self._store.threads.active_worker_owners(active_ids):
+                        if thread_id in await self._store.threads.unarchived_worker_owners(active_ids):
                             raise RunCoordinationError(
                                 "Wait for active workers to finish before archiving this Coordinator.",
                                 code="thread_run_active",
@@ -3331,11 +3334,17 @@ class HarnessUiApp:
         offset: int = 0,
         limit: int = 200,
         expected_revision: str | None = None,
+        thread_id: str | None = None,
     ) -> GitStatus:
         async with self._operation():
-            return await self._host_git.status(
+            status = await self._host_git.status(
                 path, include_ignored=include_ignored, offset=offset, limit=limit, expected_revision=expected_revision
             )
+            if thread_id is not None and offset == 0:
+                thread = await self._store.threads.get(thread_id)
+                if thread is not None and not thread.hidden:
+                    await self._thread_links.observe_branch(thread, status.repository)
+            return status
 
     async def read_host_git_diff(self, request: GitDiffRequest) -> GitDiff:
         async with self._operation():

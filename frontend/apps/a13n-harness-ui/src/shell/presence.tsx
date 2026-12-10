@@ -200,6 +200,14 @@ export function useLiveWorkbench(
               query.queryKey[0] === "thread-links" &&
               query.queryKey[1] === event.thread_id,
           );
+          if (event.thread_id)
+            refreshActivity(
+              queries,
+              transport,
+              event.thread_id,
+              null,
+              "observation",
+            );
           return;
         }
         if (event?.kind === "thread_work") {

@@ -89,7 +89,12 @@ export function applyThreadMutation(client: QueryClient, updated: Thread) {
       }
     } else if (current?.pages) {
       for (const page of current.pages) {
-        for (const rows of [page.rows, page.active_rows, page.starred_rows]) {
+        for (const rows of [
+          page.rows,
+          page.active_rows,
+          page.starred_rows,
+          page.pending_rows,
+        ]) {
           const match = rows?.find(
             (row) => row.thread.thread_id === updated.thread_id,
           );
@@ -139,6 +144,7 @@ export function applyThreadMutation(client: QueryClient, updated: Thread) {
         rows: page.rows.map(update),
         active_rows: page.active_rows?.map(update),
         starred_rows: page.starred_rows?.map(update),
+        pending_rows: page.pending_rows?.map(update),
       }));
       // Immediately surface a newly pinned chat in the global Pinned section so
       // removing it from its Project/Recent list never flashes an empty gap.

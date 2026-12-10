@@ -9,6 +9,7 @@ type NavigationPage = {
   rows: NavigationRow[];
   active_rows?: NavigationRow[];
   starred_rows?: NavigationRow[];
+  pending_rows?: NavigationRow[];
   observedAt: number;
 };
 
@@ -36,6 +37,7 @@ export function reconcileNavigationRows(
   if (firstPage) {
     observeRows(firstPage.active_rows ?? [], firstPage.observedAt);
     observeRows(firstPage.starred_rows ?? [], firstPage.observedAt);
+    observeRows(firstPage.pending_rows ?? [], firstPage.observedAt);
   }
   for (const { thread, observedAt } of results.values()) {
     const row = observed.get(thread.thread_id);
@@ -198,4 +200,23 @@ export function projectRowVisibility(
     row.thread.thread_id === selectedRootId ||
     showAll ||
     index < recentStart + 5;
+}
+
+export type StatusGroup = "attention" | "active" | "completed";
+
+export function navigationStatus(row: NavigationRow): {
+  group: StatusGroup;
+  priority: number;
+} {
+  if (row.thread.root_activity.state !== "inactive")
+    return { group: "active", priority: 0 };
+  if (row.pending_decision || row.waiting_worker)
+    return { group: "attention", priority: 0 };
+  if ((row.active_worker_count ?? 0) > 0)
+    return { group: "active", priority: 0 };
+  const outcome = row.thread.last_execution?.status;
+  if (outcome === "failed" || outcome === "unknown")
+    return { group: "attention", priority: 1 };
+  if (row.thread.unread) return { group: "attention", priority: 2 };
+  return { group: "completed", priority: 0 };
 }

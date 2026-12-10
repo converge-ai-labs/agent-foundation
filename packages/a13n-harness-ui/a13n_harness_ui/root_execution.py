@@ -300,6 +300,7 @@ class RootRunExecutor:
         self._root_capability_factory: Callable[[ResolvedRunComposition], AbstractCapability[AgentContext]] | None = (
             None
         )
+        self.observe_thread_branch: Callable[[Thread], Awaitable[None]] | None = None
         self._pending_inspections: dict[
             str,
             tuple[Thread, ObjectRef, HarnessState, Continuation, str, str, Sequence[ModelMessage] | None],
@@ -1289,6 +1290,8 @@ class RootRunExecutor:
                     if admission.organization is not None or live_without_files
                     else await self._environments.prepare(published.value)
                 )
+                if environment is not None and self.observe_thread_branch is not None:
+                    await self.observe_thread_branch(thread)
             if acp_turn is not None and acp_skills_recipe is not None:
                 if environment is not None:
                     acp_turn.skill_manager = create_skill_manager(

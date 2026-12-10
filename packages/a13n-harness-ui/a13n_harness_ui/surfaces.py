@@ -929,6 +929,13 @@ class ThreadActivityView(SurfaceModel):
     project_name: str = Field(min_length=1, max_length=256)
     agent_name: str = Field(min_length=1, max_length=256)
     environment_name: str = Field(min_length=1, max_length=256)
+    git_branch: str | None = None
+    git_detached: bool = False
+    default_device_name: str | None = None
+    default_device_remote: bool = False
+    additional_device_count: int = Field(default=0, ge=0)
+    active_worker_count: int = Field(default=0, ge=0)
+    waiting_worker: bool = False
     pending_decision: PendingDecisionSummary | None = None
     latest_operation: RootOperationSummary | None = None
     children: ChildStatusCounts = Field(default_factory=ChildStatusCounts)
@@ -941,6 +948,7 @@ class ThreadActivityPage(SurfaceModel):
     rows: tuple[ThreadActivityView, ...]
     active_rows: tuple[ThreadActivityView, ...] = ()
     starred_rows: tuple[ThreadActivityView, ...] = ()
+    pending_rows: tuple[ThreadActivityView, ...] = ()
     total: int = Field(ge=0)
     next_cursor: str | None = Field(default=None, min_length=1, max_length=4096)
 

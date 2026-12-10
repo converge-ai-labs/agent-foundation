@@ -36,6 +36,7 @@ export function useNavigationObservations({
             ...page.rows,
             ...(page.active_rows ?? []),
             ...(page.starred_rows ?? []),
+            ...(page.pending_rows ?? []),
           ])
           .map(({ thread }) => thread.thread_id),
       ),
