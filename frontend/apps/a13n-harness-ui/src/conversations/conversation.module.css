@@ -2201,6 +2201,13 @@ dl.detailGrid > .detailLongRow dd {
   container-type: inline-size;
   container-name: conversation-reader;
 }
+.readerFrame:has(> .reading:focus-visible) {
+  outline: 2px solid var(--a13n-focus);
+  outline-offset: -2px;
+}
+.readerFrame > .reading:focus-visible {
+  outline: none;
+}
 .readerFrame .reading {
   /* The transcript reserves rail space using the same width as the composer. */
   padding-inline: 0;
@@ -2239,6 +2246,22 @@ dl.detailGrid > .detailLongRow dd {
 .innerReader {
   --reader-fade-top: 14px;
   --reader-fade-bottom: 14px;
+  transition: box-shadow var(--default-transition-duration)
+    var(--default-transition-timing-function);
+}
+/* Keep the ScrollArea focus ring out of the viewport's content mask. */
+.innerReader:has(> [data-slot="scroll-area-viewport"]:focus-visible) {
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ring) 80%, transparent);
+}
+.innerReader > [data-slot="scroll-area-viewport"]:focus-visible {
+  box-shadow: none;
+  outline: none;
+}
+@media (forced-colors: active) {
+  .innerReader:has(> [data-slot="scroll-area-viewport"]:focus-visible) {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
 }
 .innerReader[data-overflow-y-start] > [data-slot="scroll-area-viewport"] {
   --inner-fade-top: min(
