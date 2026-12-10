@@ -31,7 +31,7 @@ from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import TextContent
 
 from a13n_harness_ui.acp_execution import AcpTurn
-from a13n_harness_ui.acp_sessions import IDLE_SESSION_LIMIT, AcpOption, AcpOptionChange
+from a13n_harness_ui.acp_sessions import IDLE_SESSION_LIMIT, AcpCommand, AcpOption, AcpOptionChange
 from a13n_harness_ui.app_cards import AppCard, AppCardEvent
 from a13n_harness_ui.app_plugin_types import AppIngress
 from a13n_harness_ui.bot_models import BOT_THREAD_ID
@@ -105,6 +105,7 @@ class _RootOperation:
     stream: HarnessRunStream[Any] | None = None
     acp_turn: AcpTurn | None = None
     is_acp: bool = False
+    retire_acp_on_release: bool = False
     project_id: str | None = None
     coordinator_thread_id: str | None = None
     input_files: RootInputFiles | None = None
@@ -456,15 +457,57 @@ class RootRunCoordinator:
             if clear_interaction and (pending := self._interaction_waits.pop(thread_id, None)) is not None:
                 pending.disarm()
 
+    @asynccontextmanager
+    async def configuration_fence(self, thread_id: str) -> AsyncGenerator[None]:
+        """Allow an active Run; serialize the head update with admission and deletion."""
+        async with self._thread_fence(thread_id):
+            if thread_id in self._deletions or thread_id in self._message_edits:
+                raise RunCoordinationError("This Thread is being deleted or edited.", code="thread_run_active")
+            yield
+
+    async def configuration_committed(self, thread_id: str, *, uses_acp: bool) -> None:
+        """Call under the Thread fence, after committing the new configuration."""
+        active = self._active_operation(thread_id)
+        if active is not None:
+            if uses_acp or active.is_acp:
+                active.retire_acp_on_release = True
+        elif uses_acp:
+            await self._retire_acp_configuration(thread_id)
+
+    async def _retire_acp_configuration(self, thread_id: str) -> None:
+        try:
+            await self._executor.acp_sessions.retire(thread_id)
+        except Exception as error:
+            get_logger(__name__).warning(
+                "Could not retire ACP session after Thread configuration changed",
+                extra={"thread_id": thread_id, "error_type": type(error).__name__},
+            )
+
+    async def _active_acp_options(self, thread_id: str) -> tuple[AcpOption, ...]:
+        active = self._active_operation(thread_id)
+        if active is None or not active.is_acp or active.retire_acp_on_release:
+            return ()
+        scope = await self._executor.acp_configuration_scope(thread_id)
+        if scope is None or self._active_operation(thread_id) is not active or active.retire_acp_on_release:
+            return ()
+        return self._executor.acp_sessions.options(thread_id, scope=scope)
+
+    async def acp_commands(self, thread_id: str) -> tuple[AcpCommand, ...]:
+        async with self._thread_fence(thread_id):
+            active = self._active_operation(thread_id)
+            if active is not None and (not active.is_acp or active.retire_acp_on_release):
+                return ()
+            return await self._executor.acp_commands(thread_id, allow_saved=active is None)
+
     async def acp_options(self, thread_id: str, change: AcpOptionChange | None) -> tuple[AcpOption, ...]:
         if change is None and thread_id in self._active_by_thread:
-            return self._executor.acp_sessions.options(thread_id)
+            return await self._active_acp_options(thread_id)
         try:
             async with self.require_inactive(thread_id, clear_interaction=False):
                 options = await self._executor.prepare_acp_options(thread_id, change)
         except RunCoordinationError as exc:
             if change is None and exc.code == "thread_run_active":
-                return self._executor.acp_sessions.options(thread_id)
+                return await self._active_acp_options(thread_id)
             raise
         if options:
             await self._prune_idle_acp(keep=thread_id)
@@ -1354,6 +1397,8 @@ class RootRunCoordinator:
             # Keep this Thread's admission slot through retirement, so cleanup
             # cannot remove a newly registered successor or its boundary.
             if self._active_by_thread.get(thread_id) == operation.receipt.receipt_id:
+                if operation.retire_acp_on_release:
+                    await self._retire_acp_configuration(thread_id)
                 self._active_by_thread.pop(thread_id, None)
             if (
                 self._accepting

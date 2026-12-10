@@ -1,13 +1,10 @@
 import { pageLifecycle, pageVisible } from "../page-lifecycle";
-import { useThreadLinks, useWorktreeMode } from "../native/thread-links";
-import {
-  localAlias,
-  selectedWorkingDirectory,
-} from "../configuration/environment-selection";
+import { useThreadLinks } from "../native/thread-links";
+
 import { useConnectorOffers } from "../connectors/offers";
 import { MessageBranchProvider } from "./message-branch";
 import { useReaderScrollbar } from "./reader-fades";
-import { useComposerRunChoices } from "./composer-run-choices";
+import { configurationErrorKind } from "./configuration-conflict";
 import { useTranslation } from "../i18n";
 import {
   type ComponentProps,
@@ -74,7 +71,7 @@ import {
 } from "./acp-options";
 import {
   GuestModelBadge,
-  RunEnvironments,
+  SavedEnvironments,
   ThreadRunChoices,
 } from "./thread-run-choices";
 import { Decisions, useDecisionPlacement } from "./decisions";
@@ -272,11 +269,13 @@ function ConversationContent({
   const unsent = useUnsentStore();
   const appContexts = useAppContextSelection();
   const queries = useQueryClient();
+  const guest = useGuestAccess();
   const detail = useThread(
     publication && !publication.threadAvailable ? "" : threadId,
+    undefined,
+    !!guest,
   );
   const selectors = useSelectors();
-  const guest = useGuestAccess();
   const status = useStatus();
   const mcpInputs = useMcpInputRequests(threadId, !guest && !!detail.data);
   const hasPendingMcpInput = !guest && !!mcpInputs.data?.length;
@@ -308,20 +307,20 @@ function ConversationContent({
   useEffect(() => {
     if (detail.data) tracker?.observe(detail.data.thread, detail.dataUpdatedAt);
   }, [detail.data, detail.dataUpdatedAt, tracker]);
-  const agentSelection = useMutation({
-    mutationFn: async (agentId: string) => {
-      if (!detail.data)
-        throw new Error("Refresh the chat before choosing an agent.");
-      return result(
+  const configurationChange = useMutation({
+    mutationFn: ({
+      version,
+      patch,
+    }: {
+      version: number;
+      patch: Schema<"ThreadConfigurationPatch">;
+    }) =>
+      result(
         transport.client.PATCH("/api/threads/{thread_id}/configuration", {
           params: { path: { thread_id: threadId } },
-          body: {
-            expected_version: detail.data.thread.configuration.version,
-            patch: { agent_id: agentId },
-          },
+          body: { expected_version: version, patch },
         }),
-      );
-    },
+      ),
     onSuccess: (updated) => {
       applyThreadMutation(queries, updated);
     },
@@ -330,6 +329,25 @@ function ConversationContent({
       refreshActivity(queries, transport, threadId);
     },
   });
+  const [modelSettingsError, setModelSettingsError] = useState<unknown>();
+  const refreshConfiguration = async () => {
+    const updated = await detail.refetch();
+    return updated.isSuccess ? updated.data.thread.configuration : undefined;
+  };
+  const chooseSettings = async (patch: Schema<"ThreadConfigurationPatch">) => {
+    if (!detail.data || configurationChange.isPending) return;
+    setModelSettingsError(undefined);
+    try {
+      await configurationChange.mutateAsync({
+        version: detail.data.thread.configuration.version,
+        patch,
+      });
+    } catch (error) {
+      setModelSettingsError(error);
+      if (configurationErrorKind(error) === "conflict")
+        await refreshConfiguration();
+    }
+  };
   const [search, setSearch] = useSearchParams();
   const dialog = search.get("dialog");
   const closeDialog = () =>
@@ -1155,69 +1173,31 @@ function ConversationContent({
     ? `/settings/source?${new URLSearchParams({ path: acpSource.relative_path, returnThread: threadId })}`
     : undefined;
 
-  const runAgent = guest ? undefined : thread?.configuration.agent_source.id;
-  const refreshRunConfiguration = useCallback(async () => {
-    const [current, catalog] = await Promise.all([
-      detail.refetch(),
-      selectors.refetch(),
-    ]);
-    if (!current.isSuccess || !catalog.isSuccess) return;
-    const configuration = current.data.thread.configuration;
-    const agent = configuration.agent_source.id;
-    return {
-      agent,
-      inheritedModel:
-        configuration.default_model_id ??
-        catalog.data.agents.find((item) => item.agent_id === agent)?.model_id ??
-        null,
-    };
-  }, [detail.refetch, selectors.refetch]);
-  const savedEnvironment = thread?.configuration;
-  const isFullControl =
-    (draft.environment?.environment_profile_id ??
-      savedEnvironment?.environment_profile_id) === "environment-native";
-  const effectiveRoots =
-    draft.environment?.local_roots ?? savedEnvironment?.local_roots ?? [];
-  const effectiveDefault = selectedWorkingDirectory({
-    local_roots: effectiveRoots,
-    default_environment:
-      draft.environment?.default_environment !== undefined
-        ? draft.environment.default_environment
-        : savedEnvironment?.default_environment,
-  });
-  const effectiveRoot = effectiveRoots.find(
-    (_, index) => localAlias(index) === effectiveDefault,
-  );
-  const savedDefault = savedEnvironment
-    ? selectedWorkingDirectory(savedEnvironment)
-    : undefined;
-  const savedRoot = savedEnvironment?.local_roots?.find(
-    (_, index) => localAlias(index) === savedDefault,
-  );
-  const useSelectedRoot =
-    savedEnvironment?.environment_profile_id !== "environment-native" ||
-    effectiveRoot !== savedRoot;
-  const selectedRootGit = useWorktreeMode(
-    isFullControl && useSelectedRoot && savedEnvironment?.project_id && !guest
-      ? effectiveRoot
-      : undefined,
-  );
   const worktreeAvailable =
-    !thread?.app_id &&
-    isFullControl &&
-    (useSelectedRoot ? selectedRootGit : !!links.data?.worktree_mode_available);
-  const runChoices = useComposerRunChoices(
-    draft,
-    runAgent,
-    thread?.configuration.default_model_id ??
-      (selectors.data
-        ? (selectors.data.agents.find((item) => item.agent_id === runAgent)
-            ?.model_id ?? null)
-        : undefined),
-    refreshRunConfiguration,
-    !guest && selectors.isSuccess ? threadId : undefined,
-    selectors.data?.models,
-  );
+    !thread?.app_id && !!links.data?.worktree_mode_available;
+  const selectedConfiguration = thread?.configuration;
+  const selectedControls = selectedConfiguration?.model_controls;
+  const inspectControls = useQuery({
+    queryKey: ["thread", threadId, "configuration"],
+    enabled:
+      !guest &&
+      !!selectedControls &&
+      Object.values(selectedControls).some((value) => value != null),
+    queryFn: ({ signal }) =>
+      result(
+        transport.client.GET("/api/threads/{thread_id}/configuration", {
+          params: { path: { thread_id: threadId } },
+          signal,
+        }),
+      ),
+  });
+  const controlsError =
+    inspectControls.data?.next_run.configuration.version ===
+    selectedConfiguration?.version
+      ? inspectControls.data?.next_model_controls_error
+      : undefined;
+  const modelSettingsUncertain =
+    configurationErrorKind(modelSettingsError) === "uncertain";
   const unavailable =
     !publication &&
     detail.isError &&
@@ -1227,7 +1207,6 @@ function ConversationContent({
   const pageError = [
     detail.error,
     !history.isFetchNextPageError ? history.error : null,
-    agentSelection.error,
     selectors.error,
     mcpInputs.error,
     !rename && !inspection && metadata.error,
@@ -1240,10 +1219,9 @@ function ConversationContent({
         if (history.error) void history.retryRead();
         else reconcile();
         if (selectors.error) void selectors.refetch();
-        if (agentSelection.error || (!rename && !inspection && metadata.error))
+        if (!rename && !inspection && metadata.error)
           void detail.refetch().then((updated) => {
             if (updated.isSuccess) {
-              agentSelection.reset();
               metadata.reset();
             }
           });
@@ -1364,50 +1342,39 @@ function ConversationContent({
             message: t("Could not load chat."),
             coveredByFeedback: true,
           }
-        : agentSelection.isPending
+        : configurationChange.isPending
           ? { kind: "loading", message: t("Updating chat settings…") }
-          : agentSelection.isError
+          : modelSettingsUncertain || controlsError
             ? {
                 kind: "error",
-                message: t("Could not update chat settings."),
-                coveredByFeedback: true,
+                message:
+                  controlsError || t("Refresh settings before trying again."),
               }
             : acpBlock
               ? acpBlock
-              : !!runAgent && runChoices.pending
-                ? selectors.isError
+              : thread?.root_activity.state === "inactive" &&
+                  !detail.data?.available_actions?.includes("run")
+                ? detail.data?.deferred_requests?.length
                   ? {
-                      kind: "error",
-                      message: t("Could not load model settings."),
-                      coveredByFeedback: true,
+                      kind: "action_required",
+                      message: guest
+                        ? t("Waiting for the instance owner to respond.")
+                        : t("Respond to pending requests before sending."),
+                      showWhenEmpty: false,
                     }
                   : {
-                      kind: "loading",
-                      message: t("Loading model settings…"),
+                      kind: "action_required",
+                      message: t(
+                        "Chat status is unavailable or out of date. Refresh before sending.",
+                      ),
+                      action: disconnected
+                        ? undefined
+                        : {
+                            label: t("Refresh chat"),
+                            onClick: reconcile,
+                          },
                     }
-                : thread?.root_activity.state === "inactive" &&
-                    !detail.data?.available_actions?.includes("run")
-                  ? detail.data?.deferred_requests?.length
-                    ? {
-                        kind: "action_required",
-                        message: guest
-                          ? t("Waiting for the instance owner to respond.")
-                          : t("Respond to pending requests before sending."),
-                        showWhenEmpty: false,
-                      }
-                    : {
-                        kind: "action_required",
-                        message: t(
-                          "Chat status is unavailable or out of date. Refresh before sending.",
-                        ),
-                        action: disconnected
-                          ? undefined
-                          : {
-                              label: t("Refresh chat"),
-                              onClick: reconcile,
-                            },
-                      }
-                  : null;
+                : null;
   const failureNotice = (
     <RootFailureNotice
       lastExecution={thread?.last_execution}
@@ -1433,7 +1400,6 @@ function ConversationContent({
                 undefined,
                 () => appContexts?.capture(threadId) ?? [],
                 acpAuthFailure ? retryParts : undefined,
-                runChoices.routeForModel,
               ).finally(reconcile);
             }
       }
@@ -1835,14 +1801,7 @@ function ConversationContent({
             notice={t("View-only link - Following this chat live.")}
             owner={composerOwner}
             coordinatorActive={isCoordinator}
-            controls={
-              <GuestModelBadge
-                model={detail.data?.model_display}
-                external={
-                  thread?.configuration.agent_source.kind === "acp_agent"
-                }
-              />
-            }
+            controls={<GuestModelBadge model={detail.data?.model_display} />}
           />
         )}
         {showComposer && !guest && !readOnly && thread && !thread.archived && (
@@ -1850,7 +1809,6 @@ function ConversationContent({
         )}
         {showComposer && (
           <Composer
-            routeForModel={runChoices.routeForModel}
             renderHeader={renderWorkInspector}
             worktreeAvailable={worktreeAvailable}
             dictation={dictation}
@@ -1914,42 +1872,57 @@ function ConversationContent({
               ) : thread?.app_id ? (
                 <Link to="/settings/apps">{t("App Plugins")}</Link>
               ) : (
-                <RunEnvironments
-                  catalog={selectors.data}
-                  configuration={thread?.configuration}
-                  value={draft.environment}
-                  onChange={(value) => {
-                    draft.environment = value;
-                    draft.notify();
-                  }}
-                  disabled={
-                    !thread ||
-                    draft.submission.kind === "pending" ||
-                    draft.submission.kind === "unknown"
-                  }
-                />
+                selectedConfiguration && (
+                  <SavedEnvironments
+                    configuration={selectedConfiguration}
+                    coordinatorThreadId={ownerId}
+                    active={thread?.root_activity.state !== "inactive"}
+                    disabled={
+                      configurationChange.isPending ||
+                      draft.submission.kind === "pending" ||
+                      draft.submission.kind === "unknown"
+                    }
+                    save={(version, patch) =>
+                      configurationChange.mutateAsync({ version, patch })
+                    }
+                    refresh={refreshConfiguration}
+                  />
+                )
               )
             }
             controls={() =>
               guest ? (
-                <GuestModelBadge
-                  model={detail.data?.model_display}
-                  external={
-                    thread?.configuration.agent_source.kind === "acp_agent"
-                  }
-                />
+                <GuestModelBadge model={detail.data?.model_display} />
               ) : thread?.configuration.agent_source.kind === "live" ||
                 thread?.app_id ? null : (
                 <ThreadRunChoices
                   catalog={selectors.data}
                   agentId={thread?.configuration.agent_source.id ?? ""}
-                  defaultModelId={thread?.configuration.default_model_id}
-                  modelId={draft.modelId}
-                  controls={runChoices.effectiveControls}
-                  onControlsChange={runChoices.onControlsChange}
+                  modelId={selectedConfiguration?.default_model_id ?? undefined}
+                  controls={{
+                    thinking: selectedControls?.thinking ?? undefined,
+                    fast: selectedControls?.fast ?? undefined,
+                    reasoning_mode:
+                      selectedControls?.reasoning_mode ?? undefined,
+                  }}
+                  onControlsChange={(controls) =>
+                    void chooseSettings({ model_controls: controls })
+                  }
+                  active={thread?.root_activity.state !== "inactive"}
+                  settingsError={modelSettingsError}
+                  modelControlsError={controlsError}
+                  onClearControls={() =>
+                    void chooseSettings({ model_controls: {} })
+                  }
+                  onRefreshSettings={() => {
+                    void refreshConfiguration().then((next) => {
+                      if (next) setModelSettingsError(undefined);
+                    });
+                  }}
                   disabled={
                     !thread ||
-                    agentSelection.isPending ||
+                    configurationChange.isPending ||
+                    modelSettingsUncertain ||
                     draft.submission.kind === "pending" ||
                     draft.submission.kind === "unknown"
                   }
@@ -1990,8 +1963,15 @@ function ConversationContent({
                       continuation={detail.data?.continuation_id}
                     />
                   }
-                  onAgentChange={(value) => agentSelection.mutate(value)}
-                  onModelChange={runChoices.onModelChange}
+                  onAgentChange={(value) => {
+                    void chooseSettings({
+                      agent_id: value,
+                      default_model_id: null,
+                    });
+                  }}
+                  onModelChange={(value) => {
+                    void chooseSettings({ default_model_id: value ?? null });
+                  }}
                 />
               )
             }
@@ -2041,7 +2021,7 @@ function ConversationContent({
               threadId={threadId}
               inputRef={renameInput}
               initialTitle={thread.title ?? ""}
-              modelId={draft.modelId}
+              modelId={selectedConfiguration?.default_model_id ?? undefined}
               saving={metadata.isPending}
               error={metadata.error}
               onCancel={() => setRename(false)}

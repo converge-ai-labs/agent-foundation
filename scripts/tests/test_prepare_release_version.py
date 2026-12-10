@@ -331,8 +331,11 @@ def test_release_sequence_preserves_consumer_requirements(tmp_path: Path) -> Non
     harness_version = "3.2.1"
     for component in ("a13n-harness-ui", "a13n-service"):
         select_harness_pin(tmp_path, component, f"=={harness_version}")
+    envd_requirement = ">=0.9.0,<0.10.0"
+    for component in ("a13n-harness", "a13n-harness-ui", "a13n-service"):
+        _replace_release_dependency(tmp_path, component, "a13n-envd-client", envd_requirement)
     releases = (
-        ("a13n-envd", "0.8.5"),
+        ("a13n-envd", "0.9.0"),
         ("a13n-logging", "0.2.0"),
         ("a13n-harness", harness_version),
         ("a13n-harness-ui", "3.2.4"),
@@ -348,11 +351,7 @@ def test_release_sequence_preserves_consumer_requirements(tmp_path: Path) -> Non
     released_versions = dict(releases)
     released_versions["a13n-envd-client"] = released_versions["a13n-envd"]
     released_versions["a13n-stream-protocol"] = released_versions["a13n-harness"]
-    for package, envd_requirement in (
-        ("a13n-harness", ">=0.8.5,<0.9.0"),
-        ("a13n-harness-ui", ">=0.8.5,<0.9.0"),
-        ("a13n-service", ">=0.8.5,<0.9.0"),
-    ):
+    for package in ("a13n-harness", "a13n-harness-ui", "a13n-service"):
         manifest = tomllib.loads((tmp_path / f"packages/{package}/pyproject.toml").read_text())
         assert f"a13n-envd-client{envd_requirement}" in manifest["project"]["dependencies"]
         assert "a13n-logging>=0.2.0,<0.3.0" in manifest["project"]["dependencies"]
@@ -496,12 +495,12 @@ def test_mismatched_consumer_pins_are_blocked_without_writes(tmp_path: Path, com
 @pytest.mark.parametrize(
     ("component", "manifest", "dependency", "constraint"),
     [
-        ("a13n-harness", "a13n-harness", "a13n-envd-client", ">=0.8.5,<0.9.0"),
+        ("a13n-harness", "a13n-harness", "a13n-envd-client", ">=0.9.0,<0.10.0"),
         ("a13n-harness", "a13n-harness", "a13n-logging", ">=0.2.0,<0.3.0"),
         ("a13n-harness-ui", "a13n-harness-ui", "a13n-logging", ">=0.2.0,<0.3.0"),
         ("a13n-service", "a13n-service", "a13n-logging", ">=0.2.0,<0.3.0"),
-        ("a13n-service", "a13n-service", "a13n-envd-client", ">=0.8.5,<0.9.0"),
-        ("a13n-harness-ui", "a13n-harness-ui", "a13n-envd-client", ">=0.8.5,<0.9.0"),
+        ("a13n-service", "a13n-service", "a13n-envd-client", ">=0.9.0,<0.10.0"),
+        ("a13n-harness-ui", "a13n-harness-ui", "a13n-envd-client", ">=0.9.0,<0.10.0"),
     ],
 )
 def test_independent_dependency_ranges_are_injected_and_checked(

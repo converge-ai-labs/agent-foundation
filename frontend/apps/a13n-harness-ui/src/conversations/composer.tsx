@@ -163,7 +163,6 @@ export function submitContinuation(
   prepare?: () => Promise<void>,
   captureAppContext?: () => Schema<"AppContextReference">[],
   retryParts?: OrderedInputPart[],
-  routeForModel?: (id?: string | null) => string | undefined,
 ) {
   return submitDraft(
     draft,
@@ -173,7 +172,7 @@ export function submitContinuation(
     undefined,
     undefined,
     undefined,
-    () => loadThreadSkills(transport, threadId, draft.environment),
+    () => loadThreadSkills(transport, threadId),
     undefined,
     "Continue completing the previous task.",
     async () => {
@@ -183,9 +182,6 @@ export function submitContinuation(
     },
     captureAppContext,
     retryParts,
-    undefined,
-    undefined,
-    routeForModel,
   );
 }
 
@@ -348,7 +344,6 @@ export function Composer({
   onReviewOutcome,
   controls,
   leadingControls,
-  routeForModel,
   renderHeader,
   threadId,
   activity,
@@ -402,7 +397,6 @@ export function Composer({
   onReviewOutcome?: () => void;
   controls?: () => ReactNode;
   leadingControls?: ReactNode;
-  routeForModel?: (id?: string | null) => string | undefined;
   renderHeader?: (identity: ReactNode) => ReactNode;
 }) {
   const canRun = !runBlock;
@@ -566,7 +560,6 @@ export function Composer({
     externalAgent,
     skillDefaults,
     skillCoordinator,
-    draft.environment,
     activity.receipt_id,
     coordinatorActive || previewCoordinator,
   ]);
@@ -586,17 +579,14 @@ export function Composer({
                   : previewCoordinator
                     ? { params: { query: { coordinator: true } } }
                     : {}),
-                body: {
-                  ...skillDefaults,
-                  ...draft.environment,
-                },
+                body: skillDefaults ?? {},
                 signal,
               }),
             )
           : loadThreadSkills(
               transport,
               threadId,
-              draft.environment,
+              undefined,
               signal,
               previewCoordinator,
             ),
@@ -1027,9 +1017,7 @@ export function Composer({
           : undefined,
         () => appContexts?.capture(threadId) ?? [],
         undefined,
-        externalAgent,
         acpCommands,
-        routeForModel,
         () =>
           queries.getQueryData<Schema<"ThreadDetail">>([
             "thread",

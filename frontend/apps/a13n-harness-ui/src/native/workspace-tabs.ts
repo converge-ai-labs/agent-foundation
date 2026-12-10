@@ -1,3 +1,4 @@
+import { localAlias } from "../configuration/environment-selection";
 import type { AppTabTarget } from "../app-plugins/contract";
 import type { BackgroundTarget } from "../conversations/background-work";
 import type { DiffSelection } from "./changes";
@@ -49,10 +50,30 @@ export function emptyTabs(id: string): WorkspaceTabs {
   return { items: [{ id, kind: "new" }], active: id };
 }
 
+export function defaultLocalWorkspace(
+  roots: readonly string[],
+  defaultEnvironment?: string | null,
+) {
+  return (
+    roots.find((_, index) => localAlias(index) === defaultEnvironment) ??
+    roots[0] ??
+    ""
+  );
+}
+
+export function terminalDirectory(
+  roots: readonly string[],
+  browsedRoot: string,
+  defaultRoot: string,
+) {
+  return roots.includes(browsedRoot) ? browsedRoot : defaultRoot;
+}
+
 export function reanchorWorkspaceTabs(
   state: WorkspaceTabs,
   previous: readonly string[],
   roots: readonly string[],
+  fallbackRoot = defaultLocalWorkspace(roots),
 ): WorkspaceTabs {
   const items = state.items.map((tab): WorkspaceTab => {
     // Explicit linked worktrees can live outside the directory selection.
@@ -63,7 +84,7 @@ export function reanchorWorkspaceTabs(
         : {
             id: tab.id,
             kind: "changes",
-            root: roots[0] ?? "",
+            root: fallbackRoot,
             selection: null,
             choices: [],
           };
@@ -76,8 +97,8 @@ export function reanchorWorkspaceTabs(
     return {
       id: tab.id,
       kind: "files",
-      root: roots[0] ?? "",
-      directory: roots[0] ?? "",
+      root: fallbackRoot,
+      directory: fallbackRoot,
     };
   });
   return items.every((tab, index) => tab === state.items[index])

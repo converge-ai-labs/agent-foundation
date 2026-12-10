@@ -10,6 +10,7 @@ from a13n_stream_protocol.observer import TOOL_PROGRESS_EVENT
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.guest_tool_privacy import private_tool_name, private_tool_payload, uncorrelated_tool_observation
 from a13n_harness_ui.live import LiveEvent, RootStreamEvent
+from a13n_harness_ui.model_controls import apply_model_controls
 from a13n_harness_ui.model_fast import FastState, fast_state
 from a13n_harness_ui.model_thinking import summarize_thinking
 from a13n_harness_ui.share_models import ShareAccess, ShareCreate, ShareCreated, ShareGrant, SharePermission, ShareScope
@@ -231,11 +232,7 @@ class Sharing:
         thread = detail.thread
         if grant.scope == "thread" and thread.thread_id == grant.target_id and thread.coordinator_thread_id is not None:
             thread = thread.model_copy(update={"coordinator_thread_id": None})
-        model_display = detail.model_display
-        if not include_display:
-            model_display = None
-        elif thread.configuration.agent_source.kind != "acp_agent":
-            model_display = await self._model_display(thread_id, thread)
+        model_display = await self._model_display(thread_id, thread, detail.model_display) if include_display else None
         return detail.model_copy(
             update={
                 "thread": thread,
@@ -246,7 +243,9 @@ class Sharing:
             }
         )
 
-    async def _model_display(self, thread_id: str, thread: ThreadSummary) -> ThreadModelDisplay | None:
+    async def _model_display(
+        self, thread_id: str, thread: ThreadSummary, acp_display: ThreadModelDisplay | None
+    ) -> ThreadModelDisplay | None:
         source = await self._app.current_configuration()
         agent_source = thread.configuration.agent_source
         agent = source.agents.get(agent_source.id) if source is not None and agent_source.kind == "agent" else None
@@ -256,19 +255,41 @@ class Sharing:
             inspection = await self._app.inspect_thread_configuration(thread_id)
         except HarnessUiError:
             inspection = None
-        if inspection is not None and inspection.captured is not None:
+        if inspection is not None and inspection.capture_source == "active_operation" and inspection.captured:
             captured_agent = inspection.captured.agent
+            agent_name = captured_agent.name
+            if captured_agent.source_kind == "acp_agent":
+                active = await self._app.active_root_operation(thread_id)
+                if active is None or active.receipt.receipt_id != inspection.receipt_id:
+                    return None
+                peer = source.acp_agents.get(captured_agent.source_id) if source is not None else None
+                return self._app._projections.active_acp_model_display(
+                    thread_id, agent_name=agent_name, preset=peer.preset if peer is not None else None
+                )
+        elif thread.root_activity.state != "inactive":
+            return None
+        elif agent_source.kind == "acp_agent":
+            return acp_display
         model_id = (
-            (captured_agent.model_id if captured_agent is not None else None)
-            or (inspection.next_model_id if inspection is not None else None)
+            captured_agent.model_id
+            if captured_agent is not None
+            else (inspection.next_model_id if inspection is not None else None)
             or thread.configuration.default_model_id
             or (agent.model if agent is not None else None)
         )
         model = source.models.get(model_id) if source is not None and model_id is not None else None
+        settings = model.settings if model is not None else {}
+        if (
+            model is not None
+            and captured_agent is None
+            and inspection is not None
+            and inspection.next_model_controls_error is None
+        ):
+            settings = apply_model_controls(model.route, settings, inspection.next_run.configuration.model_controls)
         thinking = (
             captured_agent.thinking_summary
             if captured_agent is not None
-            else summarize_thinking(model.route, model.settings)
+            else summarize_thinking(model.route, settings)
             if model is not None
             else None
         )
@@ -277,7 +298,7 @@ class Sharing:
         fast: FastState = (
             captured_agent.fast
             if captured_agent is not None
-            else fast_state(model.route, model.settings)
+            else fast_state(model.route, settings)
             if model is not None
             else "default"
         )

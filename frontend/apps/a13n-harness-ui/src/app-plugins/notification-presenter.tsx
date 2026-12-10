@@ -1,5 +1,7 @@
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
-import { pageLifecycle } from "../page-lifecycle";
+import { createPortal } from "react-dom";
+import { CompanionBubble } from "../shell/companion";
+import { pageLifecycle, pageVisible } from "../page-lifecycle";
 import { TransportContext } from "../transport/context";
 import { publishHostNotification } from "./host-events";
 import type { AppNotification } from "./contract";
@@ -13,11 +15,40 @@ type Incoming = Omit<
   timeout: number;
   open(): void;
 };
-type Presentation = {
-  app: LoadedApp;
+type Presentation = (
+  { app: LoadedApp } | { anchor: HTMLElement; setPaused(paused: boolean): void }
+) & {
   notice: AppNotification;
   complete(outcome: "fallback" | "dismiss" | "open"): void;
 };
+
+// The built-in bubble owns a pausable lifetime. App presenters keep their absolute deadline.
+function bubbleClock(expiresAt: number, expire: () => void) {
+  let deadline = expiresAt;
+  let pausedMs: number | null = null;
+  const remaining = () => pausedMs ?? Math.max(0, deadline - Date.now());
+  const arm = () =>
+    Number.isFinite(deadline) ? setTimeout(expire, remaining()) : undefined;
+  let timer = arm();
+  return {
+    setPaused(paused: boolean) {
+      if (paused === (pausedMs !== null)) return;
+      if (paused) {
+        pausedMs = remaining();
+        clearTimeout(timer);
+        if (pausedMs === 0) expire();
+      } else {
+        deadline = Date.now() + remaining();
+        pausedMs = null;
+        timer = arm();
+      }
+    },
+    finish() {
+      clearTimeout(timer);
+      return remaining();
+    },
+  };
+}
 
 export function useAppNotifications() {
   const registry = useAppRegistry();
@@ -25,6 +56,13 @@ export function useAppNotifications() {
   const latest = useRef(registry);
   latest.current = registry;
   const [notices, setNotices] = useState<Presentation[]>([]);
+  const anchor = useRef<HTMLElement | null>(null);
+  // Reserve synchronously: multiple notices may arrive in one React batch.
+  const bubble = useRef<Presentation | null>(null);
+  const setCompanionAnchor = useCallback((node: HTMLElement | null) => {
+    if (node !== anchor.current) bubble.current?.complete("fallback");
+    anchor.current = node;
+  }, []);
   const present = useCallback(
     (
       input: Incoming,
@@ -58,9 +96,11 @@ export function useAppNotifications() {
           });
         if (outcome === "open") input.open();
       };
+      let clock: ReturnType<typeof bubbleClock> | undefined;
       const presenterAction: Presentation["complete"] = (outcome) => {
         if (owner !== "presenter") return;
-        const remaining = expiresAt - Date.now();
+        if (bubble.current?.notice === notice) bubble.current = null;
+        const remaining = clock?.finish() ?? expiresAt - Date.now();
         if (outcome === "fallback" && remaining > 0) {
           owner = "core";
           setNotices((previous) =>
@@ -87,6 +127,26 @@ export function useAppNotifications() {
           notice: observed,
         });
       if (
+        inventory?.surfaces.notification_presenter === "core" &&
+        !urgent &&
+        anchor.current &&
+        pageVisible() &&
+        !bubble.current
+      ) {
+        clock = bubbleClock(expiresAt, notice.dismiss);
+        const item = {
+          anchor: anchor.current,
+          setPaused(paused: boolean) {
+            if (owner === "presenter") clock?.setPaused(paused);
+          },
+          notice,
+          complete: presenterAction,
+        };
+        bubble.current = item;
+        setNotices((previous) => [...previous, item]);
+        return;
+      }
+      if (
         !app ||
         !presenter ||
         (urgent && inventory?.surfaces.notification_urgent !== "presenter") ||
@@ -109,18 +169,20 @@ export function useAppNotifications() {
     [transport],
   );
   const activeId = registry.inventory?.surfaces.notification_presenter;
-  const fallback = notices.filter(
-    ({ app, notice }) =>
-      app.entry.app_id !== activeId ||
-      !registry.apps.includes(app) ||
-      (notice.urgent &&
-        registry.inventory?.surfaces.notification_urgent !== "presenter"),
+  const fallback = notices.filter((item) =>
+    "app" in item
+      ? item.app.entry.app_id !== activeId ||
+        !registry.apps.includes(item.app) ||
+        (item.notice.urgent &&
+          registry.inventory?.surfaces.notification_urgent !== "presenter")
+      : activeId !== "core",
   );
   useEffect(() => {
     fallback.forEach(({ complete }) => complete("fallback"));
   }, [fallback]);
   return {
     present,
+    setCompanionAnchor,
     presentation: notices.length ? (
       <div className={styles.presenter} aria-live="polite">
         {notices.map((item) => (
@@ -132,9 +194,10 @@ export function useAppNotifications() {
 }
 
 function PresentedNotice({ item }: { item: Presentation }) {
-  const { app, notice, complete } = item;
-  const Presenter = app.contribution.notificationPresenter!.component;
-  const [frame, setFrame] = useState<HTMLDivElement | null>(null);
+  const { notice, complete } = item;
+  const [frame, setFrame] = useState<HTMLElement | null>(
+    "anchor" in item ? item.anchor : null,
+  );
   const lease = useRef(0);
   useEffect(() => {
     if (!frame) return;
@@ -144,12 +207,13 @@ function PresentedNotice({ item }: { item: Presentation }) {
       if (state.phase !== "visible") fallback();
     });
     if (document.visibilityState === "hidden") fallback();
-    const timer = Number.isFinite(notice.expiresAt)
-      ? setTimeout(
-          () => complete("dismiss"),
-          Math.max(0, notice.expiresAt - Date.now()),
-        )
-      : undefined;
+    const timer =
+      "app" in item && Number.isFinite(notice.expiresAt)
+        ? setTimeout(
+            () => complete("dismiss"),
+            Math.max(0, notice.expiresAt - Date.now()),
+          )
+        : undefined;
     return () => {
       stop();
       clearTimeout(timer);
@@ -157,7 +221,14 @@ function PresentedNotice({ item }: { item: Presentation }) {
         if (lease.current === current) fallback();
       });
     };
-  }, [complete, frame, notice.expiresAt]);
+  }, [complete, frame, item, notice.expiresAt]);
+  if ("anchor" in item)
+    return createPortal(
+      <CompanionBubble notice={notice} onPauseChange={item.setPaused} />,
+      item.anchor,
+    );
+  const { app } = item;
+  const Presenter = app.contribution.notificationPresenter!.component;
   return (
     <div ref={setFrame}>
       {frame && (

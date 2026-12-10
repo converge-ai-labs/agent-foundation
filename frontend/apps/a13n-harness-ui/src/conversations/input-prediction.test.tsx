@@ -37,14 +37,12 @@ it("reuses an acknowledged options prediction, ignores its history for legacy ch
   expect(result.current.prediction?.text).toBe("Add an example.");
   expect(draft.hasUnsentInput).toBe(false);
   expect(draft.synchronized).toBe(true);
-  expect(draft.optionsUninitialized).toBe(true);
   act(() => result.current.prediction?.dismiss());
   expect(result.current.prediction).toBeUndefined();
   act(() => {
     map.delete("prediction");
     receive();
   });
-  expect(draft.optionsUninitialized).toBe(true);
   act(() => {
     map.set("prediction", {
       continuation_id: "next",

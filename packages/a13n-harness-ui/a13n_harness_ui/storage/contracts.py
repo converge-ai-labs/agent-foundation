@@ -25,6 +25,7 @@ from a13n_harness_ui.display_history import DisplayHistory, saved_display_histor
 from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection, LocalRoots, validate_binding_aliases
 from a13n_harness_ui.goal import GoalView
 from a13n_harness_ui.model_accounts.models import MainAccountSelection
+from a13n_harness_ui.model_controls import ModelControlSelection
 
 from .display import DisplayArchive
 from .objects import ObjectKind, ObjectRef
@@ -135,6 +136,7 @@ class ResolvedThreadConfiguration(WorkingDirectories):
     project_id: str | None = Field(default=None, min_length=1, max_length=128)
     agent_source: AgentSource
     default_model_id: str | None = Field(default=None, min_length=1, max_length=128)
+    model_controls: ModelControlSelection = Field(default_factory=ModelControlSelection)
     environment_profile_id: str = Field(min_length=1, max_length=128)
     harness_plugin_ids: tuple[str, ...] = ()
     environment_run_extension_ids: tuple[str, ...] = ()
@@ -175,6 +177,7 @@ class ThreadConfigurationPatch(StoredContract):
     agent_source: AgentSource | None = None
     working_directory_mode: WorkingDirectoryMode | None = None
     default_model_id: str | None = Field(default=None, min_length=1, max_length=128)
+    model_controls: ModelControlSelection | None = None
     local_roots: LocalRoots | None = None
     environment_profile_id: str | None = None
     environment_bindings: tuple[EnvironmentBindingSelection, ...] | None = Field(default=None, max_length=64)

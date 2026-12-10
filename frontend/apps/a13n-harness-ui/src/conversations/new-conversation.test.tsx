@@ -81,6 +81,7 @@ const threadDetail: Schema<"ThreadDetail"> = {
   continuation_id: null,
   available_actions: ["run"],
 };
+let savedConfiguration: Schema<"ThreadConfigurationView">;
 let drafts: Map<string, ThreadDraft>;
 let creations: NewDraftStore;
 let queries: QueryClient;
@@ -97,6 +98,7 @@ beforeEach(() => {
     value: () => [],
   });
   writes = [];
+  savedConfiguration = { ...threadDetail.thread.configuration };
   reads = [];
   ownerArchived = false;
   createdOwner = undefined;
@@ -138,7 +140,13 @@ beforeEach(() => {
                       coordinator_thread_id: createdOwner,
                     },
                   }
-                : threadDetail,
+                : {
+                    ...threadDetail,
+                    thread: {
+                      ...threadDetail.thread,
+                      configuration: savedConfiguration,
+                    },
+                  },
             },
           });
         });
@@ -320,6 +328,8 @@ beforeEach(() => {
               archived: ownerArchived,
             },
           });
+        if (pathname.endsWith("/configuration"))
+          return json({ next_run: { configuration: savedConfiguration } });
         if (pathname === `/api/threads/${id}`) {
           const detail =
             reads.filter((path) => path === pathname).length === 1
@@ -351,7 +361,15 @@ beforeEach(() => {
                     coordinator_thread_id: createdOwner,
                   },
                 }
-              : detail,
+              : {
+                  ...detail,
+                  thread: {
+                    ...detail.thread,
+                    configuration:
+                      focused?.thread?.thread.configuration ??
+                      savedConfiguration,
+                  },
+                },
           );
         }
         if (pathname.endsWith("/tasks")) return json({ tasks: [] });
@@ -381,24 +399,49 @@ beforeEach(() => {
         }
         throw new Error(`Unexpected read ${url}`);
       }
-      if (pathname.endsWith("configuration-preview"))
+      if (pathname.endsWith("configuration-preview")) {
+        const defaults = await request.json();
         return json({
           configuration: {
-            project_id: (await request.clone().json()).project_id ?? null,
-            agent_source: {
-              id: (await request.clone().json()).agent_id || "agent-one",
-            },
-            environment_profile_id: gitProject
-              ? "environment-sandbox"
-              : "environment-native",
-            local_roots: gitProject ? ["/checkout"] : [],
+            project_id: defaults.project_id ?? null,
+            agent_source: { id: defaults.agent_id || "agent-one" },
+            environment_profile_id:
+              defaults.environment_profile_id ??
+              (gitProject ? "environment-sandbox" : "environment-native"),
+            local_roots:
+              defaults.local_roots ?? (gitProject ? ["/checkout"] : []),
+            default_environment:
+              defaults.default_environment ?? (gitProject ? "workspace" : null),
           },
         });
+      }
       // A timer-driven activity lookup is a read sent as POST: it fails like any unmocked read and is
       // not a write, so write counts do not depend on whether its timer fired before an assertion.
       if (pathname === "/api/threads/activity/lookup")
         throw new Error(`Unexpected read ${url}`);
       writes.push(request.clone());
+      if (pathname.endsWith("/configuration") && request.method === "PATCH") {
+        const { expected_version, patch } = await request.json();
+        if (expected_version !== savedConfiguration.version)
+          return json(
+            {
+              error: {
+                code: "thread_configuration_conflict",
+                message: "Configuration changed",
+              },
+            },
+            409,
+          );
+        savedConfiguration = {
+          ...savedConfiguration,
+          ...patch,
+          version: expected_version + 1,
+        };
+        return json({
+          ...threadDetail.thread,
+          configuration: savedConfiguration,
+        });
+      }
       if (pathname === "/api/dictation") return json({ text: "Example names" });
       if (pathname === "/api/threads") {
         createdOwner = (await request.clone().json()).coordinator_thread_id;
@@ -564,7 +607,8 @@ it.each([true])(
     await fill();
     if (override)
       act(() => {
-        drafts.get(id)!.environment = { local_roots: ["/custom"] };
+        creations.current!.defaults.local_roots = ["/custom"];
+        creations.current!.composer.notify();
       });
     fireEvent.change(view.container.querySelector('input[type="file"]')!, {
       target: {
@@ -816,19 +860,22 @@ it("distinguishes inherited choices and sends an independent model without chang
   await waitFor(() => expect(writes).toHaveLength(2));
   expect(await writes[0].json()).toEqual({
     thread_id: id,
-    defaults: { project_id: "project-one", agent_id: "agent-two" },
+    defaults: {
+      project_id: "project-one",
+      agent_id: "agent-two",
+      default_model_id: "model-one",
+      model_controls: { thinking: "low" },
+    },
   });
   expect(await writes[1].json()).toEqual({
     draft: capture.mock.results.at(-1)!.value.snapshot,
     mode: "normal",
     parts: ["Build this"],
     source_id: expect.stringMatching(/^input_[0-9a-f]{32}$/),
-    model_id: "model-one",
-    thinking: "low",
   });
 });
 
-it("submits the same model and effort after reopening a saved chat with a fresh composer", async () => {
+it("persists model and effort across a fresh composer without submit overrides", async () => {
   const user = userEvent.setup({ pointerEventsCheck: 0 });
   const view = mount(`/threads/${id}`);
   const settings = () =>
@@ -851,11 +898,18 @@ it("submits the same model and effort after reopening a saved chat with a fresh 
   const send = screen.getByRole("button", { name: "Send" });
   await waitFor(() => expect(send).toHaveProperty("disabled", false));
   await user.click(send);
-  await waitFor(() => expect(writes).toHaveLength(1));
-  expect(await writes[0].json()).toMatchObject({
-    model_id: "model-one",
-    thinking: "low",
+  await waitFor(() => expect(writes).toHaveLength(3));
+  expect(await writes[0].json()).toEqual({
+    expected_version: 1,
+    patch: { default_model_id: "model-one" },
   });
+  expect(await writes[1].json()).toEqual({
+    expected_version: 2,
+    patch: { model_controls: { thinking: "low" } },
+  });
+  const submitted = await writes[2].json();
+  expect(submitted).not.toHaveProperty("thinking");
+  expect(submitted).not.toHaveProperty("model_id");
 });
 
 it("keeps accepted input and the next prompt visible while the new chat loads", async () => {
@@ -933,7 +987,7 @@ it("uses one composer across project plus actions, Home and settings without cre
   const editor = screen.getByRole("textbox", { name: "Message" });
   const original = creations.current!;
   act(() => {
-    original.composer.modelId = "model-two";
+    original.defaults.default_model_id = "model-two";
     original.composer.notify();
   });
   fireEvent.click(screen.getByRole("link", { name: "New in second project" }));
@@ -944,7 +998,7 @@ it("uses one composer across project plus actions, Home and settings without cre
   expect(editor.textContent).toBe("Build this");
   expect(creations.current).toBe(original);
   expect(original.defaults.project_id).toBe("project-two");
-  expect(original.composer.modelId).toBe("model-two");
+  expect(original.defaults.default_model_id).toBe("model-two");
   fireEvent.click(screen.getByRole("link", { name: "Settings" }));
   fireEvent.click(screen.getByRole("link", { name: "Home" }));
   await screen.findByRole("heading", {
@@ -1157,7 +1211,7 @@ it("restores text and choices after a full reload and persists deleting the inpu
   mount();
   await fill();
   act(() => {
-    creations.current!.composer.modelId = "model-two";
+    creations.current!.defaults.default_model_id = "model-two";
     creations.current!.composer.notify();
   });
   fireEvent.click(screen.getByRole("link", { name: "New in second project" }));
@@ -1632,7 +1686,7 @@ it("waits for project, catalog and the selected defaults before exposing the new
   await user.click(screen.getByRole("button", { name: "Environments" }));
   expect(
     screen.getByRole("combobox", { name: "Local mode" }).textContent,
-  ).toContain("Use chat default");
+  ).toContain("Use default");
   expect(
     screen.getByText(/Runs as the server account without a sandbox/),
   ).toBeTruthy();
@@ -2385,7 +2439,7 @@ it("offers Worktree after switching a new Git chat to Full Control and submits t
   await user.click(trigger);
   await user.click(screen.getByRole("combobox", { name: "Local mode" }));
   await user.click(await screen.findByRole("option", { name: /Full Control/ }));
-  await user.click(screen.getByRole("button", { name: "Use for next run" }));
+  await user.click(screen.getByRole("button", { name: "Apply" }));
   await waitFor(() =>
     expect(screen.queryByRole("dialog", { name: "Environments" })).toBeNull(),
   );
@@ -2402,14 +2456,262 @@ it("offers Worktree after switching a new Git chat to Full Control and submits t
     ),
   );
   const submit = writes.find((request) => request.url.endsWith("/submit"))!;
-  expect(await submit.json()).toMatchObject({
-    mode: "worktree",
-    environment: { environment_profile_id: "environment-native" },
-  });
+  const submitted = await submit.json();
+  expect(submitted.mode).toBe("worktree");
+  expect(submitted).not.toHaveProperty("environment");
+  expect(await writes[0].json()).toHaveProperty(
+    "defaults.environment_profile_id",
+    "environment-native",
+  );
   await waitFor(() => expect(drafts.get(id)!.mode).toBe("normal"));
 });
 
-it("selects an environment for Send without patching the new chat defaults", async () => {
+it.each([false, true])(
+  "repairs a failed creation preview and omits followed directories and the reset profile (worker=%s)",
+  async (worker) => {
+    const initial = creations.current!;
+    initial.defaults = {
+      project_id: "project-one",
+      local_roots: ["/reviewed"],
+      environment_bindings: [],
+      default_environment: "workspace",
+      environment_profile_id: "environment-removed",
+    };
+    if (worker) initial.coordinatorThreadId = ownerId;
+    initial.save();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const request = input as Request;
+      if (
+        new URL(request.url).pathname.endsWith("configuration-preview") &&
+        (await request.clone().json()).environment_profile_id ===
+          "environment-removed"
+      ) {
+        return json(
+          {
+            error: {
+              code: "thread_environment_missing",
+              message: "Local mode no longer exists.",
+            },
+          },
+          400,
+        );
+      }
+      return original(request);
+    });
+    mount(worker ? newConversationPath("project-one", ownerId) : path);
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await screen.findByRole("textbox", { name: "Message" });
+    act(() => drafts.get(id)!.doc.getText("text").insert(0, "Keep my draft"));
+    const send = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Send",
+    });
+    expect(send.disabled).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Chat options" }));
+    await user.click(screen.getByRole("button", { name: "Environments" }));
+    await screen.findByText("Applies when this chat is created.");
+    await user.click(
+      screen.getByRole("button", {
+        name: worker ? "Follow Coordinator" : "Follow Project",
+      }),
+    );
+    await user.click(screen.getByRole("combobox", { name: "Local mode" }));
+    await user.click(screen.getByRole("option", { name: /Use default/ }));
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(send.disabled).toBe(false));
+    fireEvent.click(send);
+    await waitFor(() =>
+      expect(writes.some((request) => request.url.endsWith("/submit"))).toBe(
+        true,
+      ),
+    );
+    const { defaults, coordinator_thread_id } = await writes[0].json();
+    expect(coordinator_thread_id).toBe(worker ? ownerId : undefined);
+    expect(defaults.project_id).toBe("project-one");
+    for (const field of [
+      "local_roots",
+      "environment_bindings",
+      "default_environment",
+      "environment_profile_id",
+    ])
+      expect(defaults).not.toHaveProperty(field);
+  },
+);
+
+it.each([false, true])(
+  "preserves inherited project directories after applying projectless settings (profile edited=%s)",
+  async (changeProfile) => {
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const request = input as Request;
+      const pathname = new URL(request.url).pathname;
+      if (pathname === "/api/projects") {
+        return json([
+          {
+            project_id: "project-one",
+            name: "Example project",
+            roots: ["/project-root"],
+          },
+        ]);
+      }
+      if (pathname.endsWith("configuration-preview")) {
+        const defaults = await request.clone().json();
+        if (defaults.project_id === "project-one") {
+          const response = await original(request);
+          const result = await response.json();
+          return json({
+            configuration: {
+              ...result.configuration,
+              local_roots: defaults.local_roots ?? ["/project-root"],
+              working_directory_mode: [
+                "local_roots",
+                "environment_bindings",
+                "default_environment",
+              ].some((field) => field in defaults)
+                ? "custom"
+                : "project",
+            },
+          });
+        }
+      }
+      return original(request);
+    });
+    mount(newConversationPath());
+    await fill("Without a project");
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const openEnvironments = async () => {
+      await user.click(screen.getByRole("button", { name: "Chat options" }));
+      await user.click(screen.getByRole("button", { name: "Environments" }));
+    };
+    await openEnvironments();
+    expect(
+      screen.queryByRole("group", { name: "Working directory source" }),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "Add folder" })).toBeTruthy();
+    if (changeProfile) {
+      await user.click(screen.getByRole("combobox", { name: "Local mode" }));
+      await user.click(screen.getByRole("option", { name: /Sandbox/ }));
+    }
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await user.click(screen.getByRole("combobox", { name: "Project" }));
+    await user.click(screen.getByRole("option", { name: "Example project" }));
+    const send = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Send",
+    });
+    await waitFor(() => expect(send.disabled).toBe(false));
+    await openEnvironments();
+    expect(
+      screen.getByRole("button", { name: "Follow Project", pressed: true }),
+    ).toBeTruthy();
+    expect(screen.getByText("/project-root")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.click(send);
+    await waitFor(() =>
+      expect(writes.some((request) => request.url.endsWith("/submit"))).toBe(
+        true,
+      ),
+    );
+    expect((await writes[0].json()).defaults).toEqual({
+      project_id: "project-one",
+      ...(changeProfile
+        ? { environment_profile_id: "environment-sandbox" }
+        : {}),
+    });
+  },
+);
+
+it.each(["project", "custom"] as const)(
+  "only uses inherited directories from a Project preview when the Project list fails (preview mode: %s)",
+  async (mode) => {
+    const custom = mode === "custom";
+    if (custom) {
+      const draft = creations.current!;
+      draft.defaults = {
+        project_id: "project-one",
+        local_roots: ["/previous-draft"],
+        environment_bindings: [],
+        default_environment: null,
+      };
+      draft.save();
+    }
+    const bindings = [
+      {
+        device_id: "device-build",
+        alias: "build",
+        working_directory: "/remote-project",
+      },
+    ];
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const request = input as Request;
+      const pathname = new URL(request.url).pathname;
+      if (pathname === "/api/projects")
+        return json({ error: { message: "Project list unavailable" } }, 500);
+      if (pathname.endsWith("configuration-preview")) {
+        const response = await original(request);
+        const { configuration } = await response.json();
+        return json({
+          configuration: {
+            ...configuration,
+            working_directory_mode: mode,
+            local_roots: custom ? ["/previous-draft"] : ["/project-root"],
+            environment_bindings: custom ? [] : bindings,
+            default_environment: custom ? null : "build",
+          },
+        });
+      }
+      return original(request);
+    });
+
+    mount();
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await user.click(
+      await screen.findByRole("button", { name: "Chat options" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Environments" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Environments" }));
+    const apply = dialog.getByRole<HTMLButtonElement>("button", {
+      name: "Apply",
+    });
+    expect(queries.getQueryState(["projects"])?.status).toBe("error");
+    expect(queries.getQueryData(["projects"])).toBeUndefined();
+
+    if (custom) {
+      expect(dialog.getByText("/previous-draft")).toBeTruthy();
+      await user.click(dialog.getByRole("button", { name: "Follow Project" }));
+      expect(dialog.getByText("Working directories unavailable")).toBeTruthy();
+      expect(dialog.queryByText("/previous-draft")).toBeNull();
+      expect(apply.disabled).toBe(true);
+    } else {
+      expect(
+        dialog.getByRole("button", { name: "Follow Project", pressed: true }),
+      ).toBeTruthy();
+      expect(dialog.getByText("/project-root")).toBeTruthy();
+      expect(dialog.queryByText("Working directories unavailable")).toBeNull();
+    }
+
+    await user.click(dialog.getByRole("button", { name: "Add folder" }));
+    await user.type(
+      dialog.getByRole("textbox", {
+        name: custom ? "Server directory" : "Additional server directory 1",
+      }),
+      "/added{Enter}",
+    );
+    expect(
+      dialog.getByRole("button", { name: "Custom", pressed: true }),
+    ).toBeTruthy();
+    expect(dialog.queryByText("Working directories unavailable")).toBeNull();
+    await user.click(apply);
+    expect(creations.current!.defaults).toEqual({
+      project_id: "project-one",
+      local_roots: custom ? ["/added"] : ["/project-root", "/added"],
+      environment_bindings: custom ? [] : bindings,
+      default_environment: custom ? null : "build",
+    });
+  },
+);
+
+it("sets the local profile in creation defaults without overriding the first Run", async () => {
   mount();
   await fill();
   const user = userEvent.setup({ pointerEventsCheck: 0 });
@@ -2421,13 +2723,13 @@ it("selects an environment for Send without patching the new chat defaults", asy
   await user.click(trigger);
   await user.click(screen.getByRole("combobox", { name: "Local mode" }));
   await user.click(await screen.findByRole("option", { name: /Sandbox/ }));
-  expect(drafts.get(id)!.environment?.environment_profile_id).toBeUndefined();
+  expect(creations.current!.defaults.environment_profile_id).toBeUndefined();
   expect(writes).toHaveLength(0);
-  await user.click(screen.getByRole("button", { name: "Use for next run" }));
+  await user.click(screen.getByRole("button", { name: "Apply" }));
   await waitFor(() =>
     expect(screen.queryByRole("dialog", { name: "Environments" })).toBeNull(),
   );
-  expect(drafts.get(id)!.environment?.environment_profile_id).toBe(
+  expect(creations.current!.defaults.environment_profile_id).toBe(
     "environment-sandbox",
   );
   expect(writes).toHaveLength(0);
@@ -2438,13 +2740,11 @@ it("selects an environment for Send without patching the new chat defaults", asy
     ),
   );
   const submit = writes.find((request) => request.url.endsWith("/submit"))!;
-  expect(await submit.json()).toMatchObject({
-    environment: { environment_profile_id: "environment-sandbox" },
-  });
+  expect(await submit.json()).not.toHaveProperty("environment");
   expect(writes.some((request) => request.method === "PATCH")).toBe(false);
-  expect(await writes[0].json()).not.toHaveProperty(
-    "defaults.environment_profile_id",
-  );
+  const { defaults } = await writes[0].json();
+  expect(defaults.environment_profile_id).toBe("environment-sandbox");
+  expect(defaults).not.toHaveProperty("local_roots");
 });
 
 it("reconciles steering, retries failed work-log reads and preserves mobile inspection scroll", async () => {
@@ -2861,7 +3161,7 @@ it("acknowledges Agent changes without waiting for background detail or refetchi
     expect(writes).toHaveLength(1);
     expect(await writes[0].json()).toEqual({
       expected_version: 1,
-      patch: { agent_id: "agent-two" },
+      patch: { agent_id: "agent-two", default_model_id: null },
     });
   } finally {
     release();
@@ -2897,9 +3197,11 @@ it("keeps shared Model selection responsive during a background detail read", as
   try {
     await user.click(model());
     await user.click(screen.getByRole("button", { name: "Other model" }));
-    expect(model().textContent).toContain("Other model");
-    expect(drafts.get(id)?.modelId).toBe("model-two");
-    expect(writes).toHaveLength(0);
+    await waitFor(() => expect(model().textContent).toContain("Other model"));
+    expect(await writes[0].json()).toEqual({
+      expected_version: 1,
+      patch: { default_model_id: "model-two" },
+    });
   } finally {
     release();
     await act(() => refresh);
@@ -3138,7 +3440,7 @@ it("restores worker assignment and removes only ownership without losing the aut
   fireEvent.click(screen.getByRole("switch", { name: "Goal" }));
   const composer = drafts.get(id)!;
   act(() => {
-    composer.modelId = "model-two";
+    creations.current!.defaults.default_model_id = "model-two";
     composer.notify();
   });
   const restored = new NewDraftStore();
@@ -3150,7 +3452,7 @@ it("restores worker assignment and removes only ownership without losing the aut
     screen.getByRole("button", { name: "Remove Coordinator assignment" }),
   );
   expect(values(composer.doc).prompt).toBe("Build this");
-  expect(composer.modelId).toBe("model-two");
+  expect(creations.current!.defaults.default_model_id).toBe("model-two");
   expect(composer.mode).toBe("goal");
   expect(creations.current?.coordinatorThreadId).toBeUndefined();
   expect(
@@ -3304,7 +3606,7 @@ it("blocks unavailable owners rather than silently creating an independent threa
 
 it("shares cached ACP defaults across drafts, separately from overrides, and respects invalidation", async () => {
   const user = userEvent.setup({ pointerEventsCheck: 0 });
-  const acpKey = JSON.stringify(["acp-fixture", "project-one"]);
+  const acpKey = JSON.stringify(["acp-fixture", "project-one", null, null]);
   const baseKey = ["acp-agent-options", acpKey];
   const storageKey = "a13n-harness-ui.new-draft";
   let baseLabel = "Default model first";
@@ -3366,7 +3668,9 @@ it("shares cached ACP defaults across drafts, separately from overrides, and res
         },
       });
     if (pathname === "/api/acp-agents/acp-fixture/options")
-      return request.method === "POST" ? postOptions() : getOptions();
+      return (await request.clone().json()).selection
+        ? postOptions()
+        : getOptions();
     return originalFetch(input, init);
   });
   const trigger = () =>
@@ -3440,6 +3744,109 @@ it("shares cached ACP defaults across drafts, separately from overrides, and res
   expect(JSON.parse(localStorage.getItem(storageKey)!).acp).toBeUndefined();
 }, 15_000);
 
+it("preserves invalid ACP options until the previous creation attempt is ruled out", async () => {
+  const storageKey = "a13n-harness-ui.new-draft";
+  const savedAcp = {
+    key: JSON.stringify(["acp-fixture", "project-one", null, null]),
+    selection: { scope: "previous-scope", values: { model: "removed" } },
+  };
+  const draft = creations.current!;
+  draft.defaults = { project_id: "project-one" };
+  draft.attempted = true;
+  draft.acp = savedAcp;
+  draft.save();
+  readMissing = true;
+
+  const readOptions = vi.fn(
+    (body: { selection?: typeof savedAcp.selection }) =>
+      body.selection
+        ? json(
+            {
+              error: {
+                code: "acp_option_invalid",
+                message: "Model unavailable",
+              },
+            },
+            409,
+          )
+        : json({
+            scope: "current-scope",
+            selections: {},
+            options: [
+              {
+                id: "model",
+                name: "Model",
+                category: "model",
+                value: "default",
+                choices: [{ value: "default", name: "Default model" }],
+              },
+            ],
+          }),
+  );
+  const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const pathname = new URL(request.url).pathname;
+    if (pathname === "/api/selectors")
+      return json({
+        agents: [
+          { agent_id: "acp-fixture", kind: "acp_agent", name: "Fixture" },
+        ],
+        environments: [],
+        models: [],
+      });
+    if (pathname.endsWith("configuration-preview"))
+      return json({
+        configuration: {
+          project_id: "project-one",
+          agent_source: { kind: "acp_agent", id: "acp-fixture" },
+          environment_profile_id: "environment-native",
+        },
+      });
+    if (pathname === "/api/acp-agents/acp-fixture/options")
+      return readOptions(await request.json());
+    return originalFetch(input, init);
+  });
+
+  reload();
+  const trigger = await screen.findByRole("button", {
+    name: "Agent & Model settings",
+  });
+  await screen.findByText("Could not load Fixture options.");
+  expect(screen.getByText("Model unavailable")).toBeTruthy();
+  expect(trigger.querySelector("[data-acp-loading]")).toBeNull();
+  expect(creations.current?.attempted).toBe(true);
+  expect(creations.current?.acp).toEqual(savedAcp);
+
+  await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await screen.findByText("Could not load Fixture options.");
+  expect(readOptions).toHaveBeenCalledTimes(2);
+  expect(readOptions.mock.calls.map(([body]) => body.selection)).toEqual([
+    savedAcp.selection,
+    savedAcp.selection,
+  ]);
+  expect(JSON.parse(localStorage.getItem(storageKey)!).acp).toEqual(savedAcp);
+
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Check chat status" }),
+  );
+  await screen.findByText(
+    "No chat found. You can change projects now. Your input is saved here.",
+  );
+  await waitFor(() => expect(trigger.textContent).toContain("Default model"));
+  expect(readOptions.mock.calls.map(([body]) => body.selection)).toEqual([
+    savedAcp.selection,
+    savedAcp.selection,
+    undefined,
+  ]);
+  expect(creations.current?.attempted).toBe(false);
+  expect(creations.current?.acp).toBeUndefined();
+  expect(JSON.parse(localStorage.getItem(storageKey)!)).not.toHaveProperty(
+    "acp",
+  );
+  expect(writes).toHaveLength(0);
+});
+
 it("blocks sending while ACP options load, authenticate, update, or fail on New Chat and isolates agent switches", async () => {
   const user = userEvent.setup({ pointerEventsCheck: 0 });
   let resolveOptions!: (response: Response) => void;
@@ -3496,7 +3903,7 @@ it("blocks sending while ACP options load, authenticate, update, or fail on New 
       });
     }
     if (pathname === "/api/acp-agents/acp-agy/options") {
-      if (request.method === "GET")
+      if (!(await request.clone().json()).selection)
         return optionsResponse
           ? optionsResponse()
           : new Promise<Response>((resolve) => {

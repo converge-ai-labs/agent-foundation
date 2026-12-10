@@ -322,9 +322,12 @@ async def test_file_protection_precedes_migration_and_releases_after_cleanup(
 
 @pytest.mark.parametrize("operation", ["upgrade", "verify_current"])
 async def test_cancelled_startup_keeps_protection_until_sqlite_worker_closes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str, migrated_database_template: bytes
 ) -> None:
     path = tmp_path / "metadata.sqlite3"
+    if operation == "verify_current":
+        # Time the verification worker without running the migration history first.
+        path.write_bytes(migrated_database_template)
     paths = _storage_paths(path)
     started, release, finished = Event(), Event(), Event()
 

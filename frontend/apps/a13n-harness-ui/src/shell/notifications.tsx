@@ -1,7 +1,12 @@
+import { ArrowCounterClockwise } from "@phosphor-icons/react";
 import { useAppNotifications } from "../app-plugins/notification-presenter";
 import { canConnect, isStandalone, pageLifecycle } from "../page-lifecycle";
 import { useTranslation } from "../i18n";
-import { SettingsRow, SettingsSection } from "./settings";
+import { appText } from "../app-plugins/contract";
+import { useAppRegistry } from "../app-plugins/registry";
+import { useAppearance } from "../appearance/react";
+import { isCompanionSelection } from "../appearance/model";
+import { SettingsChoice, SettingsRow, SettingsSection } from "./settings";
 import {
   createContext,
   useCallback,
@@ -128,6 +133,7 @@ type Notifications = {
   test: () => void;
   receive: (event: SummaryEvent) => void;
   presentation?: ReactNode;
+  setCompanionAnchor(node: HTMLElement | null): void;
 };
 const NotificationsContext = createContext<Notifications | null>(null);
 export const useNotifications = () => useContext(NotificationsContext);
@@ -146,7 +152,7 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
 function NotificationState({ children }: { children: ReactNode }) {
   const { t, i18n } = useTranslation();
   const language = i18n.resolvedLanguage;
-  const { present, presentation } = useAppNotifications();
+  const { present, presentation, setCompanionAnchor } = useAppNotifications();
   const [audience, updateAudience] = useState(notificationAudience);
   const [scope, updateScope] = useState(notificationScope);
   const frame = useRef<HTMLDivElement>(null);
@@ -566,6 +572,7 @@ function NotificationState({ children }: { children: ReactNode }) {
     test,
     receive,
     presentation,
+    setCompanionAnchor,
   };
   return (
     <NotificationsContext value={value}>
@@ -660,6 +667,76 @@ function PermissionToast({ onDismiss }: { onDismiss: () => void }) {
   }, [issue, t]);
   return null;
 }
+function ForegroundPresentation() {
+  const { t, i18n } = useTranslation();
+  const {
+    appearance: { companion, companionPosition },
+    store,
+  } = useAppearance();
+  const { apps, issues } = useAppRegistry();
+  const options = [
+    { value: "current", label: t("Current presentation") },
+    { value: "default", label: t("Default (desktop pet)") },
+  ];
+  for (const { entry, contribution } of apps) {
+    const companions =
+      contribution.overlays?.filter((item) => item.managedCompanion) ?? [];
+    for (const { id, label } of companions) {
+      if (
+        issues.some(
+          (issue) =>
+            issue.appId === entry.app_id && issue.slot === `overlay:${id}`,
+        )
+      )
+        continue;
+      options.push({
+        value: `${entry.app_id}:${id}`,
+        label: label
+          ? appText(label, i18n.resolvedLanguage ?? "en")
+          : companions.length === 1
+            ? entry.name
+            : `${entry.name} (${id})`,
+      });
+    }
+  }
+  if (!options.some(({ value }) => value === companion))
+    options.push({
+      value: companion,
+      label: t("{{ref}} (unavailable)", { ref: companion }),
+    });
+  return (
+    <SettingsRow
+      controlId="foreground-presentation"
+      label={t("Foreground presentation")}
+    >
+      <div className={styles.presentationControl}>
+        <SettingsChoice
+          id="foreground-presentation"
+          hideLabel
+          label={t("Foreground presentation")}
+          value={companion}
+          options={options}
+          onValueChange={(value) => {
+            if (isCompanionSelection(value)) store.setCompanion(value);
+          }}
+        />
+        {companion === "default" && (
+          <Button
+            variant="ghost"
+            size="icon"
+            tooltip
+            aria-label={t("Reset desktop pet position")}
+            disabled={companionPosition === null}
+            onClick={() => store.setCompanionPosition(null)}
+          >
+            <ArrowCounterClockwise size={16} />
+          </Button>
+        )}
+      </div>
+    </SettingsRow>
+  );
+}
+
 export function NotificationSettings({
   embedded = false,
 }: {
@@ -688,6 +765,7 @@ export function NotificationSettings({
         variant="grouped"
         title={embedded ? t("Notifications") : undefined}
       >
+        <ForegroundPresentation />
         <SettingsRow
           label={t("Enable browser notifications")}
           stackOnNarrow={false}

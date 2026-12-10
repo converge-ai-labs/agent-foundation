@@ -163,6 +163,8 @@ async def test_default_tasks_and_sync_questions_suspend_resume_through_native_ui
 ) -> None:
     import a13n_harness_ui.model_accounts.codex_transport as runtime
     import yaml
+    from a13n_harness_ui.model_controls import ModelControlSelection
+    from a13n_harness_ui.surfaces import ThreadConfigurationMutationInput, ThreadConfigurationPatch
     from pydantic_ai.messages import ModelRequest, ToolReturnPart
     from pydantic_ai.models.function import DeltaToolCall
 
@@ -171,6 +173,9 @@ async def test_default_tasks_and_sync_questions_suspend_resume_through_native_ui
     root["tools"]["interaction_timeout_seconds"] = 30
     root["tools"]["ask_user_question_mode"] = "sync"
     path.write_text(yaml.safe_dump(root))
+    model = yaml.safe_load((path.parent / "models/codex.yaml").read_text())
+    model.update(id="model-next", name="Next Model")
+    (path.parent / "models/next.yaml").write_text(yaml.safe_dump(model))
 
     async def stream(messages, info):
         names = {tool.name for tool in info.function_tools}
@@ -238,6 +243,21 @@ async def test_default_tasks_and_sync_questions_suspend_resume_through_native_ui
         interaction = await backend.interaction()
         assert interaction is not None and interaction.title() == "Option"
         assert interaction.timeout_seconds == 30
+        thread_id = backend.thread_id
+        assert thread_id is not None
+        previous = (await app.inspect_thread_configuration(thread_id)).captured
+        assert previous.agent.model_id == "model-codex"
+        assert previous.agent.thinking_summary == "High"
+        saved = (await app.get_thread(thread_id)).thread.configuration
+        await app.patch_thread_configuration(
+            thread_id=thread_id,
+            mutation=ThreadConfigurationMutationInput(
+                expected_version=saved.version,
+                patch=ThreadConfigurationPatch(
+                    default_model_id="model-next", model_controls=ModelControlSelection(thinking="low")
+                ),
+            ),
+        )
         if timeout:
             interaction.timing.deadline -= interaction.timeout_seconds
             assert interaction.expired
@@ -246,6 +266,10 @@ async def test_default_tasks_and_sync_questions_suspend_resume_through_native_ui
             response = interaction.accept("One")
         assert response is not None and not isinstance(response, str)
         assert await backend.execute(renderer, response=response) == ""
+        current = await app.inspect_thread_configuration(thread_id)
+        assert current.next_model_id == "model-next"
+        assert current.captured.agent.model_id == previous.agent.model_id
+        assert current.captured.agent.thinking_summary == previous.agent.thinking_summary
         assert "Choice applied" in "".join(block.source for block in renderer.transcript.blocks.values())
         if mode == "goal":
             assert backend.status.goal.status == "verified"

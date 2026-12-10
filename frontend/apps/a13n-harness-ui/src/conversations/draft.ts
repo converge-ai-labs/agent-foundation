@@ -2,7 +2,6 @@ import { canConnect, pageLifecycle, pageVisible } from "../page-lifecycle";
 import * as Y from "yjs";
 import type { ReplyAnnotation } from "./reply-quote";
 import type { Schema, Transport } from "../transport/client";
-import type { ModelControlValues } from "./model-controls";
 import type { LocalInput } from "./local-input";
 import type { StopRequest } from "./stop-operation";
 import {
@@ -30,11 +29,6 @@ export function replica(update?: Uint8Array): Y.Doc {
   if (update) Y.applyUpdate(doc, update);
   return doc;
 }
-export type ComposerModelOptions = ModelControlValues & {
-  model_id?: string;
-  agent?: string;
-  effective_model?: string;
-};
 export function optionsReplica(update?: Uint8Array): Y.Doc {
   const doc = new Y.Doc();
   doc.getMap("options");
@@ -44,9 +38,6 @@ export function optionsReplica(update?: Uint8Array): Y.Doc {
 export function composerOptions(doc: Y.Doc) {
   const options = doc.getMap("options");
   return {
-    model: options.get("model") as ComposerModelOptions | undefined,
-    environment: options.get("environment") as
-      Schema<"EnvironmentSelectionPatch"> | undefined,
     mode: (options.get("mode") ?? "normal") as "normal" | "goal" | "worktree",
   };
 }
@@ -177,45 +168,6 @@ export class ThreadDraft {
       }
     }
     this.notify();
-  }
-  get optionsUninitialized() {
-    const { sv } = Y.snapshot(this.optionsDoc);
-    // The Host owns client 1 for predictions, including their tombstones.
-    return (
-      this.sharedOptions && (sv.size === 0 || (sv.size === 1 && sv.has(1)))
-    );
-  }
-  get modelOptions() {
-    return composerOptions(this.optionsDoc).model;
-  }
-  set modelOptions(value: ComposerModelOptions | undefined) {
-    this.setOption(
-      "model",
-      value &&
-        Object.fromEntries(
-          Object.entries(value).filter(([, item]) => item !== undefined),
-        ),
-    );
-  }
-  get modelId() {
-    return this.modelOptions?.model_id;
-  }
-  set modelId(value: string | undefined) {
-    this.modelOptions = { ...this.modelOptions, model_id: value };
-  }
-  get controls(): ModelControlValues {
-    const { thinking, fast, reasoning_mode } = this.modelOptions ?? {};
-    return { thinking, fast, reasoning_mode };
-  }
-  set controls(value: ModelControlValues) {
-    const { model_id, agent, effective_model } = this.modelOptions ?? {};
-    this.modelOptions = { model_id, agent, effective_model, ...value };
-  }
-  get environment() {
-    return composerOptions(this.optionsDoc).environment;
-  }
-  set environment(value: Schema<"EnvironmentSelectionPatch"> | undefined) {
-    this.setOption("environment", value);
   }
   get mode() {
     return composerOptions(this.optionsDoc).mode;

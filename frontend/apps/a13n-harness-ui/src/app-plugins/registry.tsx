@@ -125,7 +125,15 @@ export function validateContribution(input: unknown): AppContribution {
       icon(item.icon) &&
       (item.badge === undefined || component(item.badge)),
   );
-  list("overlays", named, (item) => isId(item.id) && component(item.component));
+  list(
+    "overlays",
+    named,
+    (item) =>
+      isId(item.id) &&
+      component(item.component) &&
+      (item.managedCompanion === undefined || item.managedCompanion === true) &&
+      (item.label === undefined || text(item.label)),
+  );
   list(
     "composerActions",
     named,

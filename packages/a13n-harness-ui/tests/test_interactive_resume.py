@@ -421,7 +421,7 @@ async def test_cross_directory_resume_failure_preserves_saved_and_local_selectio
 
 
 @pytest.mark.anyio
-async def test_model_selection_is_remembered_for_project_and_preserves_agent(
+async def test_saved_model_selection_preserves_agent_and_is_shared_with_one_shot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import a13n_harness_ui.model_accounts.codex_transport as runtime
@@ -448,40 +448,37 @@ async def test_model_selection_is_remembered_for_project_and_preserves_agent(
         choices = await backend.choices("model")
         assert {item.value for item in choices} == {"default", "defaults", "model-codex", "model-alternate"}
         await backend.thinking("low")
-        assert (await backend.models("model-alternate")).endswith(" · remembered for this project")
-        assert backend.overrides.model_id == "model-alternate"
-        assert backend.overrides.thinking is None
-        assert (await app.get_thread(thread_id)).thread.configuration.agent_source == original.agent_source
+        assert (await backend.models("model-alternate")).endswith(" · saved for next turn")
+        changed = (await app.get_thread(thread_id)).thread.configuration
+        assert changed.default_model_id == "model-alternate"
+        assert changed.model_controls.is_empty()
+        assert changed.agent_source == original.agent_source
         with pytest.raises(ValueError, match="Unknown model"):
             await backend.models("missing")
-        assert backend.overrides.model_id == "model-alternate"
+        assert (await app.get_thread(thread_id)).thread.configuration == changed
         assert await backend.execute(StreamRenderer(backend.status), prompt="Hello") == ""
         assert (await app.context_usage(thread_id)).model_id == "model-alternate"
         assert backend.status.requests == 1
-        assert (await app.get_thread(thread_id)).thread.configuration == original
-        await backend.agents("agent-codex")
-        assert backend.overrides.model_id == "model-alternate"
         await backend.new()
-        assert backend.overrides.model_id == "model-alternate"
+        assert backend.overrides.model_id is None
         assert backend.status.requests == 0
         await backend.resume(thread_id)
-        assert backend.overrides.model_id == "model-alternate"
         assert backend.status.requests == 1
         await backend.execute(StreamRenderer(backend.status), prompt="Continue")
         assert backend.status.requests == 2
         assert (await app.thread_usage(thread_id=thread_id)).root.model_requests == 2
         fresh = SessionBackend(app, CliRequest(thread_id=thread_id), tmp_path, Status())
         await fresh.initialize()
-        assert fresh.overrides.model_id == "model-alternate"
+        assert fresh.overrides.model_id is None
         assert fresh.status.requests == 2
         from a13n_harness_ui.cli_runtime import _run_one_shot
 
         monkeypatch.chdir(tmp_path)
         assert await _run_one_shot(app, CliRequest(command="run", thread_id=thread_id, prompt="Automated")) == 0
-        assert (await app.context_usage(thread_id)).model_id == "model-codex"
-        assert (await app.cwd_model_preference(tmp_path))[1] == "model-alternate"
+        assert (await app.context_usage(thread_id)).model_id == "model-alternate"
+        assert (await app.cwd_model_preference(tmp_path))[1] is None
         await backend.models("default")
-        assert backend.overrides.model_id is None
+        assert (await app.get_thread(thread_id)).thread.configuration.default_model_id is None
         assert backend.status.agent == fresh.status.agent
     assert {item: item.read_bytes() for item in before} == before
 
@@ -652,18 +649,21 @@ async def test_project_model_memory_survives_restart_without_creating_resources(
         assert remembered == "model-alternate"
         thread_id = await fresh.ensure_session()
         assert (await app.get_thread(thread_id)).thread.configuration.project_id == scope
-        # Clearing is durable, not merely a one-window override.
-        assert "preference cleared" in await fresh.models("default")
+        assert (await app.get_thread(thread_id)).thread.configuration.default_model_id == "model-alternate"
+        assert "saved for next turn" in await fresh.models("default")
         reset = SessionBackend(app, CliRequest(thread_id=thread_id), directory, Status())
         await reset.initialize()
         assert reset.overrides.model_id is None
+        assert (await app.get_thread(thread_id)).thread.configuration.default_model_id is None
+        assert await app.cwd_model_preference(directory) == (scope, "model-alternate")
+        await reset.new()
+        assert reset.overrides.model_id == "model-alternate"
+        await reset.models("default")
         assert await app.cwd_model_preference(directory) == (scope, None)
 
 
 @pytest.mark.anyio
-async def test_project_model_memory_resume_uses_launch_project_and_only_explicit_writes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_project_model_memory_is_only_a_creation_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = await _seed(tmp_path, monkeypatch)
     settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"))
     directory = tmp_path / "other-project"
@@ -672,15 +672,17 @@ async def test_project_model_memory_resume_uses_launch_project_and_only_explicit
         first = SessionBackend(app, CliRequest(), tmp_path, Status())
         await first.initialize()
         thread_id = await first.ensure_session()
-        await first.models("model-codex")
+        await app.remember_project_model(
+            project_id=(await app.cwd_model_preference(tmp_path))[0], model_id="model-codex"
+        )
         second = SessionBackend(app, CliRequest(), tmp_path, Status())
         await second.initialize()
         assert second.overrides.model_id == "model-codex"
         await second.models("default")
-        # An already open terminal retains its selection but must not write it back.
+        # Neither same-directory nor cross-directory resume applies Project memory.
         await first.new()
         await first.resume(thread_id)
-        assert first.overrides.model_id == "model-codex"
+        assert first.overrides.model_id is None
         fresh = SessionBackend(app, CliRequest(thread_id=thread_id), tmp_path, Status())
         await fresh.initialize()
         assert fresh.overrides.model_id is None
@@ -689,7 +691,8 @@ async def test_project_model_memory_resume_uses_launch_project_and_only_explicit
         await other.models("model-codex")
         moved = SessionBackend(app, CliRequest(thread_id=thread_id), directory, Status())
         await moved.initialize()
-        assert moved.overrides.model_id == "model-codex"
+        assert moved.overrides.model_id is None
+        assert (await app.get_thread(thread_id)).thread.configuration.default_model_id is None
         assert (await app.get_thread(thread_id)).thread.configuration.project_id in await app.cwd_project_ids(directory)
         assert (await app.cwd_model_preference(tmp_path))[1] is None
 
@@ -727,14 +730,15 @@ async def test_missing_project_model_warns_and_failed_selection_preserves_memory
         assert len(backend.status.notices) == 1
         assert "model-alternate" in backend.status.notices[0]
         await backend.refresh()
-        await backend.new()
         assert len(backend.status.notices) == 1
         # A fallback is not a new user preference and cannot overwrite another window.
         assert (await app.cwd_model_preference(tmp_path))[1] == "model-alternate"
 
 
 @pytest.mark.anyio
-async def test_model_memory_disambiguates_projects_on_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_saved_model_can_be_selected_with_ambiguous_project_roots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import yaml
     from a13n_harness_ui.surfaces import NewThreadDefaults
 
@@ -765,7 +769,7 @@ async def test_model_memory_disambiguates_projects_on_resume(tmp_path: Path, mon
         with pytest.raises(ValueError, match="Multiple Projects"):
             await backend.models("model-codex")
         await backend.resume(a.thread_id)
-        assert backend.overrides.model_id == "model-codex"
+        assert backend.overrides.model_id is None
         await backend.resume(b.thread_id)
         assert backend.overrides.model_id is None
         await backend.models("model-codex")
@@ -775,7 +779,7 @@ async def test_model_memory_disambiguates_projects_on_resume(tmp_path: Path, mon
 
 
 @pytest.mark.anyio
-async def test_resume_thread_default_outranks_restored_memory_but_not_explicit_choice(tmp_path, monkeypatch):
+async def test_resume_thread_default_outranks_restored_memory_and_accepts_saved_edits(tmp_path, monkeypatch):
     import yaml
     from a13n_harness_ui.surfaces import NewThreadDefaults
 
@@ -796,10 +800,10 @@ async def test_resume_thread_default_outranks_restored_memory_but_not_explicit_c
         await backend.resume(target.thread_id)
         assert backend.overrides.model_id is None
         assert backend.status.model == model["route"]
-        # Explicit in-session choice remains an override when switching Threads.
         await backend.models("model-alternate")
         await backend.resume(target.thread_id)
-        assert backend.overrides.model_id == "model-alternate"
+        assert backend.overrides.model_id is None
+        assert (await app.get_thread(target.thread_id)).thread.configuration.default_model_id == "model-alternate"
         fresh = SessionBackend(app, CliRequest(thread_id=target.thread_id), tmp_path, Status())
         await fresh.initialize()
         assert fresh.overrides.model_id is None
@@ -808,7 +812,7 @@ async def test_resume_thread_default_outranks_restored_memory_but_not_explicit_c
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("remembered_model", [None, "model-codex"])
-async def test_resume_saved_default_preserves_session_controls(tmp_path, monkeypatch, remembered_model):
+async def test_resume_saved_default_uses_saved_controls(tmp_path, monkeypatch, remembered_model):
     import yaml
     from a13n_harness_ui.surfaces import NewThreadDefaults
 
@@ -831,9 +835,13 @@ async def test_resume_saved_default_preserves_session_controls(tmp_path, monkeyp
         await backend.fast("off")
         await backend.resume(target.thread_id)
         assert backend.overrides.model_id is None
-        assert backend.overrides.reasoning_mode == "standard"
-        assert backend.status.reasoning_mode == "standard"
-        assert backend.overrides.fast is False
+        assert backend.overrides.reasoning_mode is None
+        assert backend.status.reasoning_mode == "pro"
+        await backend.fast("off")
+        await backend.resume(target.thread_id)
+        assert backend.overrides.fast is None
+        assert backend.status.fast == "off"
+        assert (await app.get_thread(target.thread_id)).thread.configuration.model_controls.fast is False
 
 
 @pytest.mark.anyio
@@ -875,6 +883,36 @@ async def test_resume_refreshes_mcp_defaults_without_connecting(tmp_path, monkey
         assert await app.reload_configuration() is not None
         await backend.resume(thread_id)
         assert (await app.get_thread(thread_id)).thread.configuration.mcp_server_ids == ()
+
+
+@pytest.mark.anyio
+async def test_resume_attaches_to_repair_incompatible_controls_when_auxiliary_patch_fails(tmp_path, monkeypatch):
+    from a13n_harness_ui.model_controls import ModelControlSelection
+    from a13n_harness_ui.surfaces import NewThreadDefaults
+
+    path = await _seed(tmp_path, monkeypatch)
+    model_path = path.parent / "models/codex.yaml"
+    codex = model_path.read_text()
+    _configure_api_reasoning_model(path, monkeypatch)
+    other = tmp_path / "other"
+    other.mkdir()
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    async with open_harness_ui_app(settings, configuration_path=path) as app:
+        thread = await app.create_thread(
+            defaults=NewThreadDefaults(model_controls=ModelControlSelection(reasoning_mode="pro"))
+        )
+        model_path.write_text(codex)
+        assert await app.reload_configuration() is not None
+        backend = SessionBackend(app, CliRequest(), other, Status())
+        notice = await backend.resume(thread.thread_id)
+        assert "Project and MCP defaults were not applied" in notice
+        assert "unavailable for Codex" in notice
+        assert backend.thread_id == thread.thread_id
+        assert (await app.get_thread(thread.thread_id)).thread.configuration == thread.configuration
+        await backend.pro("reset")
+        assert (await app.get_thread(thread.thread_id)).thread.configuration.model_controls.is_empty()
+        assert (await app.inspect_thread_configuration(thread.thread_id)).next_model_controls_error is None
+        assert "not applied" not in await backend.resume(thread.thread_id)
 
 
 @pytest.mark.anyio

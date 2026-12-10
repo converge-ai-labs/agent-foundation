@@ -60,11 +60,14 @@ from pydantic_ai.messages import (
 from pydantic_ai.tools import DeferredToolApprovalResult, ToolApproved
 
 from a13n_harness_ui.acp_execution import AcpTurn
+from a13n_harness_ui.acp_saved_selection import saved_acp_selection_matches
 from a13n_harness_ui.acp_sessions import (
+    AcpCommand,
     AcpOption,
     AcpOptionChange,
     AcpSessions,
     AcpSessionState,
+    acp_options_scope,
     acp_session_digest,
     local_transport,
 )
@@ -83,7 +86,7 @@ from a13n_harness_ui.composition import (
     RunCompositionService,
     ThreadCompositionSelection,
 )
-from a13n_harness_ui.composition.models import ResolvedAcpNode, ResolvedAgentNode, normalize_codex_model_overrides
+from a13n_harness_ui.composition.models import ResolvedAcpNode, ResolvedAgentNode
 from a13n_harness_ui.configuration import LoadedHarnessUiConfiguration
 from a13n_harness_ui.conversation import ConversationExcerpt, ExcerptCollector, checkpoint_excerpt
 from a13n_harness_ui.diagnostics import exception_feedback
@@ -627,6 +630,42 @@ class RootRunExecutor:
             lambda: AcpSessionRuntime.open(local_transport(turn.resource, turn.setup.cwd)), fork
         )
 
+    async def acp_configuration_scope(self, thread_id: str) -> str | None:
+        thread = await self._threads.require_interactive(thread_id)
+        if (
+            thread.archived
+            or thread.parent_thread_id is not None
+            or thread.configuration.agent_source.kind != "acp_agent"
+        ):
+            return None
+        source = await self._required_configuration()
+        agent = source.acp_agents.get(thread.configuration.agent_source.id)
+        if agent is None:
+            return None
+        try:
+            configuration = await self._threads.effective_configuration(thread, generation=source)
+            cwd = self._threads.acp_workspace(configuration)
+        except ThreadError:
+            return None
+        return acp_options_scope(agent, cwd)
+
+    async def acp_commands(self, thread_id: str, *, allow_saved: bool) -> tuple[AcpCommand, ...]:
+        scope = await self.acp_configuration_scope(thread_id)
+        if scope is None:
+            return ()
+        commands = self.acp_sessions.commands(thread_id, scope=scope)
+        if commands is not None:
+            return commands
+        if not allow_saved:
+            return ()
+        saved = await self._read_acp_state(thread_id)
+        if saved is None or not saved.commands:
+            return ()
+        thread = await self._threads.require_interactive(thread_id)
+        if await saved_acp_selection_matches(self._store, self._thread_files, thread, saved, scope):
+            return saved.commands
+        return ()
+
     async def prepare_acp_options(self, thread_id: str, change: AcpOptionChange | None) -> tuple[AcpOption, ...]:
         thread = await self._threads.require_interactive(thread_id)
         if thread.archived or thread.parent_thread_id is not None:
@@ -840,9 +879,6 @@ class RootRunExecutor:
             selection = replace(selection, role=role, coordinator_thread_id=owner).with_environment(
                 environment, captured=captured_environment, patched=patched
             )
-            if thread.app_id is None and model_overrides is None and previous is not None:
-                # Nobody selected a Model for this admission; keep the previous Run's selection.
-                model_overrides = normalize_codex_model_overrides(previous.root.model, previous.model_overrides)
             published = await self._compositions.publish(
                 source,
                 selection,

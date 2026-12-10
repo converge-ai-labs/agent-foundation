@@ -770,20 +770,20 @@ it.each([
   ["send", "ultrafast"],
   ["steer", "ultrafast"],
 ] as const)(
-  "submits captured skill references for %s at speed %s and preserves later edits",
+  "submits captured skill references for %s without legacy settings (speed %s) and preserves later edits",
   async (action, speed) => {
     const draft = new ThreadDraft();
-    draft.controls = {
+    draft.optionsDoc.getMap("options").set("model", {
       thinking: false,
       fast: speed,
       reasoning_mode: "standard",
-    };
-    draft.environment = {
+    });
+    draft.optionsDoc.getMap("options").set("environment", {
       environment_profile_id: "environment-sandbox",
       local_roots: ["/work/selected"],
       environment_bindings: [],
       default_environment: "workspace",
-    };
+    });
     draft.doc.getText("text").insert(0, "Use $review $review $unknown");
     draft.status = "Connected";
     draft.receive({
@@ -821,15 +821,15 @@ it.each([
       undefined,
       undefined,
       async () => {
-        draft.controls = {
+        draft.optionsDoc.getMap("options").set("model", {
           thinking: "high",
           fast: true,
           reasoning_mode: "pro",
-        };
-        draft.environment = {
+        });
+        draft.optionsDoc.getMap("options").set("environment", {
           environment_profile_id: "environment-native",
           local_roots: [],
-        };
+        });
         draft.doc
           .getText("text")
           .insert(draft.doc.getText("text").length, " later");
@@ -846,23 +846,8 @@ it.each([
     expect(POST.mock.calls[0][1].body.parts).toEqual([
       "Use $review $review $unknown",
     ]);
-    if (action === "send")
-      expect(POST.mock.calls[0][1].body.thinking).toBe(false);
-    else expect(POST.mock.calls[0][1].body).not.toHaveProperty("thinking");
-    if (action === "send") expect(POST.mock.calls[0][1].body.fast).toBe(speed);
-    else expect(POST.mock.calls[0][1].body).not.toHaveProperty("fast");
-    if (action === "send")
-      expect(POST.mock.calls[0][1].body.reasoning_mode).toBe("standard");
-    else
-      expect(POST.mock.calls[0][1].body).not.toHaveProperty("reasoning_mode");
-    if (action === "send")
-      expect(POST.mock.calls[0][1].body.environment).toEqual({
-        environment_profile_id: "environment-sandbox",
-        local_roots: ["/work/selected"],
-        environment_bindings: [],
-        default_environment: "workspace",
-      });
-    else expect(POST.mock.calls[0][1].body).not.toHaveProperty("environment");
+    for (const key of ["thinking", "fast", "reasoning_mode", "environment"])
+      expect(POST.mock.calls[0][1].body).not.toHaveProperty(key);
     expect(values(draft.doc).prompt).toBe(" later");
   },
 );
@@ -1152,7 +1137,9 @@ it("does not submit after navigation cancels a pending skill catalog read", asyn
 
 it("continues with the shared draft and attachments and clears only accepted input", async () => {
   const draft = new ThreadDraft();
-  draft.controls = { thinking: "low", reasoning_mode: "pro" };
+  draft.optionsDoc
+    .getMap("options")
+    .set("model", { thinking: "low", reasoning_mode: "pro" });
   draft.doc.getText("text").insert(0, "Keep my next question");
   draft.addAttachment("attachment-kept");
   draft.receive({
@@ -1175,7 +1162,6 @@ it("continues with the shared draft and attachments and clears only accepted inp
     undefined,
     undefined,
     undefined,
-    () => "openai-codex:gpt-6-astra",
   );
   await submitContinuation(draft, transport, "thread-one");
   await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
@@ -1196,7 +1182,6 @@ it("continues with the shared draft and attachments and clears only accepted inp
         update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
       },
       source_id: expect.any(String),
-      thinking: "low",
     },
   });
   draft.doc
@@ -2550,7 +2535,6 @@ it("attaches skill_references for direct leading /skill-name submits while prese
     undefined,
     undefined,
     undefined,
-    true,
     acpCommands,
   );
   expect(loadSkills).toHaveBeenCalledTimes(1);
@@ -2584,7 +2568,6 @@ it("attaches skill_references for direct leading /skill-name submits while prese
     undefined,
     undefined,
     undefined,
-    true,
     acpCommands,
   );
   expect(loadSkills).toHaveBeenCalledTimes(1);
@@ -3082,8 +3065,6 @@ it("dispatches prompt metadata synchronously with Send, once per source and only
     undefined,
     undefined,
     undefined,
-    undefined,
-    false,
     undefined,
     undefined,
     () => "project-one",

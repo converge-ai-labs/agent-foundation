@@ -36,7 +36,7 @@ from a13n_harness_ui.acp_peer_display import (
 from a13n_harness_ui.configuration import canonical_digest
 from a13n_harness_ui.configuration.models import ACP_AGENT_PRESETS, AcpAgentPreset, AcpAgentResource
 from a13n_harness_ui.errors import HarnessUiError, ThreadError
-from a13n_harness_ui.surfaces import PeerSessionCost, PeerUsageCoverage, SurfaceModel, ThreadRole
+from a13n_harness_ui.surfaces import NewThreadDefaults, PeerSessionCost, PeerUsageCoverage, SurfaceModel, ThreadRole
 
 if TYPE_CHECKING:
     from a13n_harness_ui.composition.models import ResolvedAcpNode
@@ -127,8 +127,9 @@ class AcpOptionSelection(SurfaceModel):
 
 
 class AcpOptionPreviewChange(SurfaceModel):
-    selection: AcpOptionSelection
+    selection: AcpOptionSelection | None = None
     change: AcpOptionChange | None = None
+    defaults: NewThreadDefaults | None = None
 
 
 _ACP_NON_PEER_FIELDS = {"default_options", "description"}
@@ -502,12 +503,13 @@ class AcpSessions:
     ) -> AcpOptionsPreview:
         scope = acp_options_scope(resource, cwd)
         key = (scope, canonical_digest(resource.default_options))
-        if request is not None and request.selection.scope != scope:
+        selection = request.selection if request is not None else None
+        change = request.change if request is not None else None
+        if (selection is not None and selection.scope != scope) or (change is not None and selection is None):
             raise HarnessUiError(
                 "The ACP Agent or workspace changed. Select its options again.", code="acp_option_invalid"
             )
-        selections = request.selection.values if request is not None else {}
-        change = request.change if request is not None else None
+        selections = selection.values if selection is not None else {}
         target = {**selections, change.id: change.value} if change is not None else selections
         setup = AcpSessionSetup(cwd=cwd)
 
@@ -823,9 +825,12 @@ class AcpSessions:
             return ()
         return acp_options(resident.runtime)
 
-    def commands(self, thread_id: str) -> tuple[AcpCommand, ...] | None:
+    def commands(self, thread_id: str, *, scope: str) -> tuple[AcpCommand, ...] | None:
         entry = self._threads.get(thread_id)
-        return acp_commands(entry.resident.runtime) if entry is not None and entry.resident is not None else None
+        resident = entry.resident if entry is not None else None
+        if resident is None or scope != resident.options_scope or not resident.runtime.connected:
+            return None
+        return acp_commands(resident.runtime)
 
     def live_context_window(self, thread_id: str) -> tuple[bool, tuple[int, int] | None]:
         """Return (authoritative, context_window) from a connected live resident."""

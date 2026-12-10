@@ -417,13 +417,21 @@ export function useHistoryRecovery(
   };
 }
 
-export function useThread(threadId: string, revision?: string) {
+export function useThread(
+  threadId: string,
+  revision?: string,
+  pollIdleGuest = false,
+) {
   const { client } = useTransport();
   const queries = useQueryClient();
-  return useQuery({
+  return useQuery<Schema<"ThreadDetail">>({
     queryKey: ["thread", threadId, "detail", ...(revision ? [revision] : [])],
     enabled: !!threadId,
     retry: retryHistoryRead,
+    refetchInterval: ({ state }) =>
+      pollIdleGuest && state.data?.thread.root_activity?.state === "inactive"
+        ? 5000
+        : false,
     queryFn: async ({ signal }) => {
       const detail = await result(
         client.GET("/api/threads/{thread_id}", {

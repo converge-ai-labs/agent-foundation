@@ -54,7 +54,6 @@ class RunModelOverrides(ModelControlSelection):
 
     model_id: str | None = Field(default=None, min_length=1, max_length=128)
     service_tier: Literal["auto", "default", "flex", "priority"] | None = None
-    carry_forward: bool = Field(default=True, exclude=True)
 
     @model_validator(mode="after")
     def _exclusive_speed_override(self) -> Self:
@@ -104,6 +103,7 @@ class NewThreadDefaults(SurfaceModel):
     project_id: str | None = Field(default=None, min_length=1, max_length=128)
     agent_id: str | None = Field(default=None, min_length=1, max_length=128)
     default_model_id: str | None = Field(default=None, min_length=1, max_length=128)
+    model_controls: ModelControlSelection = Field(default_factory=ModelControlSelection)
     local_roots: LocalRoots | None = None
     environment_profile_id: str | None = Field(default=None, min_length=1, max_length=128)
     environment_bindings: tuple[EnvironmentBindingSelection, ...] | None = Field(default=None, max_length=64)
@@ -118,6 +118,7 @@ class ThreadConfigurationView(SurfaceModel):
     project_id: str | None = Field(default=None, min_length=1, max_length=128)
     agent_source: AgentSourceView
     default_model_id: str | None = Field(default=None, min_length=1, max_length=128)
+    model_controls: ModelControlSelection = Field(default_factory=ModelControlSelection)
     working_directory_mode: WorkingDirectoryMode = "custom"
     working_directories_available: bool = True
     local_roots: LocalRoots = ()
@@ -136,6 +137,7 @@ class ConfigurationProvenance(SurfaceModel):
     project_id: ConfigurationOrigin
     agent_source: ConfigurationOrigin
     default_model_id: ConfigurationOrigin = "agent"
+    model_controls: ConfigurationOrigin = "agent"
     local_roots: ConfigurationOrigin = "builtin"
     environment_profile_id: ConfigurationOrigin
     environment_bindings: ConfigurationOrigin = "builtin"
@@ -299,6 +301,7 @@ class ThreadModelDisplay(SurfaceModel):
     model_identity: str | None = None
     thinking_summary: str | None = None
     fast: FastState = "default"
+    external: bool = False
 
 
 class ThreadDetail(SurfaceModel):
@@ -989,6 +992,7 @@ class ThreadConfigurationPatch(SurfaceModel):
     project_id: str | None = Field(default=None, min_length=1, max_length=128)
     agent_id: str | None = Field(default=None, min_length=1, max_length=128)
     default_model_id: str | None = Field(default=None, min_length=1, max_length=128)
+    model_controls: ModelControlSelection | None = None
     working_directory_mode: WorkingDirectoryMode | None = None
     local_roots: LocalRoots | None = None
     environment_profile_id: str | None = Field(default=None, min_length=1, max_length=128)

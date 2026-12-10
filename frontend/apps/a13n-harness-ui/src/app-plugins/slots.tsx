@@ -9,6 +9,8 @@ import row from "../shell/navigation-row.module.css";
 import shell from "../shell/workbench.module.css";
 import { appText, type AppCard } from "./contract";
 import { AppSlot, useAppRegistry } from "./registry";
+import { useAppearance } from "../appearance/react";
+import { DefaultCompanion } from "../shell/companion";
 import { AppSlotIcon } from "./slot-icon";
 import styles from "./slots.module.css";
 
@@ -153,25 +155,45 @@ export function AppHeaderActions() {
     actions.length > 0 && <div className={styles.headerActions}>{actions}</div>
   );
 }
-export function AppOverlays({ children }: { children?: ReactNode }) {
-  const { apps } = useAppRegistry();
+export function AppOverlays({
+  children,
+  companionAnchor,
+}: {
+  children?: ReactNode;
+  companionAnchor?: (element: HTMLElement | null) => void;
+}) {
+  const { apps, issues } = useAppRegistry();
+  const { appearance } = useAppearance();
   const overlays = apps.flatMap((app) =>
-    (app.contribution.overlays ?? []).map((overlay) => (
-      <AppSlot
-        key={`${app.entry.app_id}/${overlay.id}`}
-        app={app}
-        slot={`overlay:${overlay.id}`}
-      >
-        <div className={styles.overlayRegion}>
-          <overlay.component />
-        </div>
-      </AppSlot>
-    )),
+    (app.contribution.overlays ?? [])
+      .filter(
+        (overlay) =>
+          overlay.managedCompanion !== true ||
+          (`${app.entry.app_id}:${overlay.id}` === appearance.companion &&
+            !issues.some(
+              (issue) =>
+                issue.appId === app.entry.app_id &&
+                issue.slot === `overlay:${overlay.id}`,
+            )),
+      )
+      .map((overlay) => (
+        <AppSlot
+          key={`${app.entry.app_id}/${overlay.id}`}
+          app={app}
+          slot={`overlay:${overlay.id}`}
+        >
+          <div className={styles.overlayRegion}>
+            <overlay.component />
+          </div>
+        </AppSlot>
+      )),
   );
-  if (!children && !overlays.length) return null;
+  const showDefault = companionAnchor && appearance.companion === "default";
+  if (!children && !overlays.length && !showDefault) return null;
   return createPortal(
     <div className={styles.overlays}>
       {overlays}
+      {showDefault && <DefaultCompanion anchor={companionAnchor} />}
       {children}
     </div>,
     document.body,

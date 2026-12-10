@@ -127,7 +127,6 @@ export function MessageBranchProvider({
         }),
       );
       const target = new ThreadDraft();
-      target.modelOptions = draft.modelOptions;
       drafts.set(copy.thread_id, target);
       void refreshThreadLists(queries);
       navigate(`/threads/${copy.thread_id}`);
