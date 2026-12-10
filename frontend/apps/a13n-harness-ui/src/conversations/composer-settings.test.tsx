@@ -9,7 +9,11 @@ import { ThreadDraft } from "./draft";
 import { EditorView } from "@codemirror/view";
 import { i18n } from "../i18n";
 import { LanguageProvider, LanguageChoice } from "../i18n/language";
-import { RunEnvironments, ThreadRunChoices } from "./thread-run-choices";
+import {
+  GuestModelBadge,
+  RunEnvironments,
+  ThreadRunChoices,
+} from "./thread-run-choices";
 import { TransportContext } from "../transport/context";
 import type { Schema, Transport } from "../transport/client";
 
@@ -720,9 +724,7 @@ it("keeps saved ACP option mutations mounted across subpage navigation and resol
   const trigger = await screen.findByRole("button", {
     name: "Agent & Model settings",
   });
-  await waitFor(() =>
-    expect(trigger.textContent).toContain("Orchestrator (Neon)"),
-  );
+  await waitFor(() => expect(trigger.textContent).toBe("Orchestrator (Neon)"));
   expect(trigger.querySelector("img")?.getAttribute("src")).toContain(
     "gemini-color.svg",
   );
@@ -978,4 +980,87 @@ it("finds same-name ACP choices by configured defaults or ID, including the inhe
     }),
   );
   expect(onAgentChange).toHaveBeenCalledExactlyOnceWith("acp-second");
+});
+
+it("shows only the ACP model name in the collapsed selector and guest badge while preserving agent metadata", () => {
+  const acpCatalog: Schema<"ThreadSelectorCatalog"> = {
+    ...catalog,
+    agents: [
+      {
+        agent_id: "acp-agy",
+        name: "Antigravity",
+        kind: "acp_agent",
+        preset: "antigravity",
+        source_path: "acp_agents/agy.yaml",
+      },
+    ],
+  };
+
+  const view = render(
+    <LanguageProvider>
+      <ThreadRunChoices
+        catalog={acpCatalog}
+        agentId="acp-agy"
+        controls={{}}
+        onControlsChange={() => {}}
+        disabled={false}
+        onAgentChange={() => {}}
+        onModelChange={() => {}}
+        externalModel="Gemini 4 Neon"
+        externalModelId="gemini-4-neon"
+        externalThinking="High"
+      />
+      <GuestModelBadge
+        model={{
+          external: true,
+          agent_name: "Antigravity",
+          model_name: "Gemini 4 Neon",
+          model_identity: "antigravity",
+          thinking_summary: "High",
+        }}
+      />
+    </LanguageProvider>,
+  );
+
+  const trigger = screen.getByRole("button", {
+    name: "Agent & Model settings",
+  });
+  expect(trigger.textContent).toBe("Gemini 4 NeonHigh");
+  expect(trigger.parentElement?.getAttribute("title")).toBe(
+    "Antigravity - Gemini 4 Neon",
+  );
+  expect(
+    screen.getAllByLabelText("Agent: Antigravity. Model: Gemini 4 Neon"),
+  ).toHaveLength(2);
+
+  const badges = screen.getAllByText("Gemini 4 Neon");
+  expect(badges).toHaveLength(2);
+  expect(screen.queryByText(/Antigravity ·/)).toBeNull();
+
+  // Falls back to the ACP agent name when no external model is known yet.
+  view.rerender(
+    <LanguageProvider>
+      <ThreadRunChoices
+        catalog={acpCatalog}
+        agentId="acp-agy"
+        controls={{}}
+        onControlsChange={() => {}}
+        disabled={false}
+        onAgentChange={() => {}}
+        onModelChange={() => {}}
+      />
+      <GuestModelBadge
+        model={{
+          external: true,
+          agent_name: "Antigravity",
+          model_name: null,
+          model_identity: "antigravity",
+        }}
+      />
+    </LanguageProvider>,
+  );
+  expect(
+    screen.getByRole("button", { name: "Agent & Model settings" }).textContent,
+  ).toBe("Antigravity");
+  expect(screen.getAllByText("Antigravity")).toHaveLength(2);
 });

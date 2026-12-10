@@ -469,9 +469,7 @@ export function GuestModelBadge({
     model.model_name ?? (external ? t("External ACP agent") : undefined);
   if (!modelName && !model.agent_name) return null;
   const displayName = external
-    ? model.model_name && model.agent_name
-      ? `${model.agent_name} · ${model.model_name}`
-      : (model.agent_name ?? modelName ?? t("External ACP agent"))
+    ? model.model_name || model.agent_name || t("External ACP agent")
     : (modelName ?? agentName);
   const thinking = model.thinking_summary
     ? modelControlMessage(model.thinking_summary, t)
@@ -565,11 +563,7 @@ export function ThreadRunChoices(props: RunChoiceProps) {
           <span className={panelStyles.modelSummary}>
             {isAcp ? (
               <ModelIdentity
-                name={
-                  props.externalModel
-                    ? `${agent.name} · ${props.externalModel}`
-                    : agent.name
-                }
+                name={props.externalModel || agent.name}
                 modelIdentity={acpModelIdentity(
                   props.externalModel,
                   props.externalModelId,
