@@ -53,6 +53,7 @@ import { SharePanel } from "../sharing";
 import { SourceEditor } from "./editor";
 import { McpTools } from "./mcp-tools";
 import { AcpAuth, type AcpConnectionStatus } from "./acp-auth";
+import { AcpQuotaSection } from "./acp-usage";
 import { useAcpPresets } from "./acp-presets";
 import { ResourceFields, type RootSettingsGroup } from "./fields";
 import { BrowserConfigurationFields } from "./browser-runtime";
@@ -697,6 +698,11 @@ export function SourceDocument({
     ["preset", "command", "args"].map((key) => savedDocument?.get(key, false)),
   );
   const acpPresets = useAcpPresets(!!acpAgentId);
+  const savedAcpPresetId =
+    typeof savedDocument?.get("preset", false) === "string"
+      ? String(savedDocument?.get("preset", false))
+      : selectors.data?.agents?.find((item) => item.agent_id === acpAgentId)
+          ?.preset;
   const acpPreset = savedDocument?.get("command", false)
     ? undefined
     : acpPresets.data?.find(
@@ -957,13 +963,18 @@ export function SourceDocument({
     (draftDocument ? (
       <div key={editorRevision} className={styles.configurationForm}>
         {acpAgentId && !executableDirty && (
-          <AcpAuth
-            key={acpKey}
-            agentId={acpAgentId}
-            revision={acpRevision}
-            preset={acpPreset}
-            onStatus={onAcpStatus}
-          />
+          <>
+            <AcpAuth
+              key={acpKey}
+              agentId={acpAgentId}
+              revision={acpRevision}
+              preset={acpPreset}
+              onStatus={onAcpStatus}
+            />
+            {savedAcpPresetId === "antigravity" && (
+              <AcpQuotaSection agentId={acpAgentId} />
+            )}
+          </>
         )}
         {section === "browser" ? (
           <BrowserConfigurationFields
@@ -1078,12 +1089,15 @@ export function SourceDocument({
         sourceInfo?.resource_kind === "acp_agent" &&
         !dirty &&
         sourceInfo.resource_ids.map((id) => (
-          <AcpAuth
+          <div
             key={`${id}:${acpRevision}`}
-            agentId={id}
-            revision={acpRevision}
-            preset={acpPreset}
-          />
+            className={styles.configurationForm}
+          >
+            <AcpAuth agentId={id} revision={acpRevision} preset={acpPreset} />
+            {(savedAcpPresetId === "antigravity" ||
+              selectors.data?.agents?.find((item) => item.agent_id === id)
+                ?.preset === "antigravity") && <AcpQuotaSection agentId={id} />}
+          </div>
         ))}
       {sourceInfo?.resource_kind === "mcp_server" &&
         !draft?.replacement &&

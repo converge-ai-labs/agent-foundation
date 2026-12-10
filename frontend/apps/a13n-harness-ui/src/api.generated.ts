@@ -2483,6 +2483,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/acp-agents/{agent_id}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Acp Agent Usage */
+        get: operations["acp_agent_usage_api_acp_agents__agent_id__usage_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/acp-agents/{agent_id}/usage/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Refresh Acp Agent Usage */
+        post: operations["refresh_acp_agent_usage_api_acp_agents__agent_id__usage_refresh_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/acp-agents/{agent_id}/auth/inputs": {
         parameters: {
             query?: never;
@@ -3964,6 +3998,30 @@ export interface components {
             /** Id */
             id: string;
         };
+        /** AcpAgentUsage */
+        AcpAgentUsage: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ready" | "api_key" | "auth_required" | "unsupported" | "executable_missing" | "unavailable";
+            /**
+             * Groups
+             * @default []
+             */
+            groups?: components["schemas"]["AcpUsageGroup"][];
+            /** Description */
+            description?: string | null;
+            /** Observed At */
+            observed_at?: string | null;
+            /**
+             * Checked At
+             * Format: date-time
+             */
+            checked_at: string;
+            /** Error */
+            error?: string | null;
+        };
         /** AcpAuthMethod */
         AcpAuthMethod: {
             /** Id */
@@ -4087,6 +4145,33 @@ export interface components {
             install_url?: string | null;
             /** Install Command */
             install_command?: string | null;
+        };
+        /** AcpUsageBucket */
+        AcpUsageBucket: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Window */
+            window: string;
+            /** Remaining Percent */
+            remaining_percent: number;
+            /** Reset At */
+            reset_at?: string | null;
+            /** Description */
+            description?: string | null;
+        };
+        /** AcpUsageGroup */
+        AcpUsageGroup: {
+            /** Name */
+            name: string;
+            /** Description */
+            description?: string | null;
+            /**
+             * Buckets
+             * @default []
+             */
+            buckets?: components["schemas"]["AcpUsageBucket"][];
         };
         /** ActivitySummary */
         ActivitySummary: {
@@ -18108,6 +18193,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AcpAuthStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    acp_agent_usage_api_acp_agents__agent_id__usage_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AcpAgentUsage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    refresh_acp_agent_usage_api_acp_agents__agent_id__usage_refresh_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AcpAgentUsage"];
                 };
             };
             /** @description Validation Error */

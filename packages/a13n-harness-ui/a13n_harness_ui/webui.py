@@ -60,6 +60,7 @@ from a13n_harness_ui.acp_sessions import (
     AcpPresetView,
     acp_presets,
 )
+from a13n_harness_ui.acp_usage import AcpAgentUsage
 from a13n_harness_ui.app import AppState, AppStatus, HarnessUiApp
 from a13n_harness_ui.app_plugin_web import AppAssetSessions, AppInventory, AppWebRuntime, import_map_csp
 from a13n_harness_ui.bot import BotSnapshot
@@ -2282,6 +2283,14 @@ def create_webui(
     async def acp_auth(agent_id: str, request: Request) -> AcpAuthStatus:
         document = await _document(request, AcpAuthRequest)
         return await while_connected(request, lambda: app().acp_auth(agent_id, document))
+
+    @server.get("/api/acp-agents/{agent_id}/usage", response_model=AcpAgentUsage)
+    async def acp_agent_usage(agent_id: str, request: Request) -> AcpAgentUsage:
+        return await while_connected(request, lambda: app().acp_agent_usage(agent_id))
+
+    @server.post("/api/acp-agents/{agent_id}/usage/refresh", response_model=AcpAgentUsage)
+    async def refresh_acp_agent_usage(agent_id: str, request: Request) -> AcpAgentUsage:
+        return await while_connected(request, lambda: app().acp_agent_usage(agent_id, force=True))
 
     @server.get("/api/acp-agents/{agent_id}/auth/inputs", response_model=tuple[McpInputRequestView, ...])
     async def acp_auth_inputs(agent_id: str) -> tuple[McpInputRequestView, ...]:

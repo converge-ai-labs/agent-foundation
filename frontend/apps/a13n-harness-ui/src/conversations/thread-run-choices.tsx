@@ -443,6 +443,7 @@ type RunChoiceProps = ModelControlProps & {
   onAgentChange: (value: string) => void;
   onModelChange: (value: string | undefined) => void;
   externalOptions?: ReactNode;
+  externalQuota?: ReactNode;
   externalModel?: string;
   externalModelId?: string;
   externalThinking?: string;
@@ -553,6 +554,7 @@ export function ThreadRunChoices(props: RunChoiceProps) {
       })}
       title={`${agent?.name ?? t("Default agent")} - ${modelName}`}
     >
+      {isAcp && props.externalQuota}
       <ComposerSettings
         onOpen={isAcp ? props.onExternalOptionsOpen : undefined}
         loading={props.externalLoading}

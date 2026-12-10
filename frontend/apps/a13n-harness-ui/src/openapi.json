@@ -6381,6 +6381,84 @@
         }
       }
     },
+    "/api/acp-agents/{agent_id}/usage": {
+      "get": {
+        "summary": "Acp Agent Usage",
+        "operationId": "acp_agent_usage_api_acp_agents__agent_id__usage_get",
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcpAgentUsage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/acp-agents/{agent_id}/usage/refresh": {
+      "post": {
+        "summary": "Refresh Acp Agent Usage",
+        "operationId": "refresh_acp_agent_usage_api_acp_agents__agent_id__usage_refresh_post",
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcpAgentUsage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/acp-agents/{agent_id}/auth/inputs": {
       "get": {
         "summary": "Acp Auth Inputs",
@@ -11916,6 +11994,76 @@
         ],
         "title": "AcpAgentSource"
       },
+      "AcpAgentUsage": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "api_key",
+              "auth_required",
+              "unsupported",
+              "executable_missing",
+              "unavailable"
+            ],
+            "title": "Status"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/AcpUsageGroup"
+            },
+            "type": "array",
+            "title": "Groups",
+            "default": []
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "observed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed At"
+          },
+          "checked_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Checked At"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status",
+          "checked_at"
+        ],
+        "title": "AcpAgentUsage"
+      },
       "AcpAuthMethod": {
         "properties": {
           "id": {
@@ -12309,6 +12457,91 @@
           "name"
         ],
         "title": "AcpPresetView"
+      },
+      "AcpUsageBucket": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "window": {
+            "type": "string",
+            "title": "Window"
+          },
+          "remaining_percent": {
+            "type": "number",
+            "title": "Remaining Percent"
+          },
+          "reset_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reset At"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "window",
+          "remaining_percent"
+        ],
+        "title": "AcpUsageBucket"
+      },
+      "AcpUsageGroup": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "buckets": {
+            "items": {
+              "$ref": "#/components/schemas/AcpUsageBucket"
+            },
+            "type": "array",
+            "title": "Buckets",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "AcpUsageGroup"
       },
       "ActivitySummary": {
         "properties": {

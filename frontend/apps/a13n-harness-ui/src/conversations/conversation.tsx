@@ -75,6 +75,7 @@ import {
   ThreadRunChoices,
 } from "./thread-run-choices";
 import { Decisions, useDecisionPlacement } from "./decisions";
+import { AcpQuotaRing } from "../configuration/acp-usage";
 import { McpInputs, useMcpInputRequests } from "./mcp-inputs";
 import { ConversationDetails } from "./details";
 import {
@@ -1947,6 +1948,23 @@ function ConversationContent({
                   }
                   externalThinking={
                     acpOptionLabel(thinkingOption) ?? savedExternalThinking
+                  }
+                  externalQuota={
+                    !guest &&
+                    acpAgent &&
+                    selectors.data?.agents.find(
+                      (item) => item.agent_id === acpAgent,
+                    )?.preset === "antigravity" ? (
+                      <AcpQuotaRing
+                        agentId={acpAgent}
+                        modelId={
+                          modelOption && modelOption.value !== ""
+                            ? String(modelOption.value)
+                            : savedExternalModel
+                        }
+                        active={thread?.root_activity.state !== "inactive"}
+                      />
+                    ) : undefined
                   }
                   externalOptions={
                     <AcpOptions
