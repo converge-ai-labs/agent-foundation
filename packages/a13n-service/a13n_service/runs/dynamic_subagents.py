@@ -27,7 +27,7 @@ from a13n_service.tenancy.authorize import ExecutionAuthority, Principal, Worksp
 
 SpawnName = Annotated[str, Field(min_length=1, max_length=63)]
 SpawnPrompt = Annotated[str, Field(min_length=1, max_length=1024 * 1024)]
-SelectionKeys = Annotated[tuple[str, ...], Field(max_length=512)]
+SelectionKeys = Annotated[tuple[str, ...], Field(max_length=10_000)]
 
 
 class CapabilitySelection(BaseModel):
@@ -53,9 +53,10 @@ class Spawn(BaseModel):
 def _select[K: str, T](available: Mapping[K, T], selected: tuple[str, ...] | None, field: str) -> dict[K, T]:
     if selected is None:
         return dict(available)
-    if len(set(selected)) != len(selected) or set(selected) - available.keys():
+    keys = set(selected)
+    if len(keys) != len(selected) or not keys.issubset(available):
         raise invalid(f"selection.{field}", "Select distinct capabilities available to the parent")
-    return {key: value for key, value in available.items() if key in selected}
+    return {key: value for key, value in available.items() if key in keys}
 
 
 async def derive(
@@ -173,6 +174,7 @@ async def derive(
         config,
         registry=runtime.registry,
         plugins=runtime.plugins,
+        max_agent_skills=runtime.settings.control.max_agent_skills,
         verb="run",
         authority=authority,
         held=parent,

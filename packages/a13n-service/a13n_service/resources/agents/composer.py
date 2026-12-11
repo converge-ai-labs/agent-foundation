@@ -89,6 +89,7 @@ async def prepare(
     preferred: Sequence[str],
     registry: Registry,
     plugins: HarnessPluginFactoryCatalog,
+    max_agent_skills: int,
 ) -> Agent:
     from a13n_service.resources.agents import presets
 
@@ -103,4 +104,5 @@ async def prepare(
         preferred=preferred,
         registry=registry,
         plugins=plugins,
+        max_agent_skills=max_agent_skills,
     )

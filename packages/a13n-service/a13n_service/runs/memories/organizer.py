@@ -83,6 +83,7 @@ async def revision(
             preset_kind="memory_organizer",
             registry=runtime.registry,
             plugins=runtime.plugins,
+            max_agent_skills=runtime.settings.control.max_agent_skills,
         )
         assert agent.default_revision_id is not None
         return agent.id, agent.default_revision_id
@@ -96,6 +97,7 @@ async def revision(
         config,
         registry=runtime.registry,
         plugins=runtime.plugins,
+        max_agent_skills=runtime.settings.control.max_agent_skills,
     )
     published, _ = await revisions.publish(session, agent, AgentRevisionRow, config, actor=actor, note=None)
     return agent.id, published.id

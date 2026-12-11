@@ -58,4 +58,5 @@ async def publish_derived_revision(
         if_match=etag(head.id, head.version),
         registry=runtime.registry,
         plugins=runtime.plugins,
+        max_agent_skills=runtime.settings.control.max_agent_skills,
     )

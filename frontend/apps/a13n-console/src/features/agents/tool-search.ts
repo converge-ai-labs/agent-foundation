@@ -298,6 +298,17 @@ export function toolSearchDraft(
   };
 }
 
+export const TOOL_SEARCH_GROUP_NAME_ERROR =
+  "Group names use 1–32 letters, digits, underscores or hyphens, start with a letter, and omit double underscores.";
+
+export function validToolSearchGroupName(name: string): boolean {
+  return (
+    name === name.trim() &&
+    /^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(name) &&
+    !name.includes("__")
+  );
+}
+
 export function toolSearchConfig(
   draft: ToolSearchDraft,
   connections: NonNullable<AgentConfig["connection_tools"]>,
@@ -337,13 +348,8 @@ export function toolSearchConfig(
   if (draft.groups.length > 128)
     throw new Error("Use at most 128 custom tool groups.");
   for (const group of draft.groups) {
-    if (
-      !/^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(group.name) ||
-      group.name.includes("__")
-    )
-      throw new Error(
-        "Group names use 1–32 letters, digits, underscores or hyphens, start with a letter, and omit double underscores.",
-      );
+    if (!validToolSearchGroupName(group.name))
+      throw new Error(TOOL_SEARCH_GROUP_NAME_ERROR);
     if (names.has(group.name))
       throw new Error("Tool search group names must be unique.");
     if (!group.description.trim())

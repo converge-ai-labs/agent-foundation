@@ -248,6 +248,35 @@ async def test_overwrite_keeps_old_directory_until_publication(sync_root, monkey
     assert (root / "review" / "SKILL.md").read_text() == "new"
 
 
+@pytest.mark.parametrize("sync", [SharedSkillSync(), IsolatedSkillSync()])
+async def test_cold_skills_load_and_stage_bounded_archive_batches(sync_root, monkeypatch, sync):
+    files, root = sync_root
+    source = materializer(monkeypatch)
+    source.sync = sync
+    source.skills = tuple(skills.SkillPackage(name, name, name, name) for name in ("one", "two", "three"))
+    monkeypatch.setattr(skills, "_ARCHIVE_BATCH", 2)
+    load, write = skills.load_packages, files.write_archive
+    loaded, staged = [], []
+
+    async def track_load(storage, objects, workspace, revisions):
+        assert len(staged) == sum(map(len, loaded))
+        if isinstance(sync, SharedSkillSync):
+            assert not list(root.iterdir())
+        loaded.append(revisions)
+        return await load(storage, objects, workspace, revisions)
+
+    async def track_write(path, archive):
+        await write(path, archive)
+        staged.append(path)
+
+    monkeypatch.setattr(skills, "load_packages", track_load)
+    monkeypatch.setattr(files, "write_archive", track_write)
+    await source.materialize(files=files)
+    assert loaded == [["one", "two"], ["three"]]
+    assert len(staged) == len(source.skills)
+    await source.cache.release(files)
+
+
 async def test_failed_preparation_leaves_no_shared_candidates(sync_root, monkeypatch):
     from a13n_harness.environment.models import EnvironmentError
     from a13n_service.infra.errors import ServiceError
@@ -286,3 +315,73 @@ def test_only_content_addressed_manifest_publishes_a_document_digest(sync) -> No
         assert manifest.document_digest == "digest" and "/skill-cache/digest/" in manifest.path
     else:
         assert manifest.document_digest is None and manifest.path.endswith("/skills/review")
+
+
+async def test_shared_prebaked_skills_batch_directory_checks_without_loading_archives(sync_root, monkeypatch):
+    from a13n_harness.environment.files import FileStatOperation
+    from a13n_service.runs.skill_cache import FILE_BATCH
+
+    files, root = sync_root
+    packages = tuple(skills.SkillPackage(f"source-{i}", f"{i:064x}", f"skill-{i}", "example") for i in range(1001))
+    for skill in packages:
+        (root / skill.name).mkdir(parents=True)
+    batches = []
+    batch = files.batch
+
+    async def track(operations):
+        assert all(isinstance(op, FileStatOperation) and op.missing_ok for op in operations)
+        batches.append(len(operations))
+        return await batch(operations)
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("Pre-baked skill directories require no lease proof or archive download")
+
+    monkeypatch.setattr(files, "batch", track)
+    monkeypatch.setattr(skills, "load_packages", unexpected)
+    source = skills._SkillPackages(
+        packages,
+        SimpleNamespace(storage=None, objects=None),
+        "workspace",
+        unexpected,
+        cache=Cache(),
+        sync=SharedSkillSync(overwrite=False),
+    )
+    await source.materialize(files=files)
+    remainder = len(packages) % FILE_BATCH
+    assert sum(batches) == len(packages)
+    assert batches == [FILE_BATCH] * (len(packages) // FILE_BATCH) + ([remainder] if remainder else [])
+
+
+@pytest.mark.parametrize("count", [0, 128])
+async def test_isolated_cache_budget_preserves_large_current_selection(sync_root, monkeypatch, count):
+    files, root = sync_root
+    packages = tuple(skills.SkillPackage(f"source-{i}", f"{i:064x}", f"skill-{i}", "example") for i in range(130))
+    disk_cache = root.parent / "skill-cache"
+    for skill in packages:
+        (disk_cache / skill.digest / skill.name).mkdir(parents=True)
+    trims = []
+    cache = Cache()
+    trim = cache.trim
+
+    async def track(files, *, capacity):
+        trims.append(capacity)
+        return await trim(files, capacity=capacity)
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("Warm isolated packages require no archive downloads")
+
+    monkeypatch.setattr(cache, "trim", track)
+    monkeypatch.setattr(skills, "load_packages", unexpected)
+    source = skills._SkillPackages(
+        packages,
+        SimpleNamespace(storage=None, objects=None),
+        "workspace",
+        unexpected,
+        cache=cache,
+        sync=IsolatedSkillSync(cache_count=count),
+    )
+    for _ in range(2):
+        await source.materialize(files=files)
+        await cache.release(files)
+    assert trims == ([len(packages)] * 2 if count else [])
+    assert all((disk_cache / skill.digest / skill.name).is_dir() for skill in packages)

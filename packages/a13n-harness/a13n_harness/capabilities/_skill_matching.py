@@ -3,11 +3,21 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Mapping
+from collections import defaultdict
+from collections.abc import Hashable, Iterator, Mapping
+from dataclasses import dataclass
+from glob import translate
 from pathlib import PurePosixPath
+from types import MappingProxyType
 from typing import Any
 
-from a13n_harness.capabilities._skill_policy import FilePathTrigger, ShellCommandTrigger, SkillTrigger, ToolTrigger
+from a13n_harness.capabilities._skill_policy import (
+    FilePathTrigger,
+    ShellCommandTrigger,
+    SkillTrigger,
+    ToolGroupTrigger,
+    ToolTrigger,
+)
 from a13n_harness.environment._mount_path import parse_mount_path
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.providers import BoundEnvironment
@@ -23,6 +33,7 @@ _FILE_ARGUMENTS = {
     "environment.read_text": "path",
 }
 _ENV_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+_TOOL_SEPARATOR = re.compile(r"[./]")
 _REDIRECTION = re.compile(r"<<<|<<-?|>>|<>|[<>][&|]?")
 
 
@@ -148,41 +159,108 @@ def _shell_calls(command: str) -> Iterator[tuple[str, tuple[str, ...]]]:
             yield words[index].rsplit("/", 1)[-1], tuple(words[index + 1 : index + 5])
 
 
-def matching_skills(
-    rules: Mapping[str, tuple[SkillTrigger, ...]], environment: BoundEnvironment, tool_id: str, args: Mapping[str, Any]
-) -> tuple[str, ...]:
-    command = args.get("command")
-    shell_calls = (
-        tuple(_shell_calls(command)) if tool_id == "environment.shell_exec" and isinstance(command, str) else ()
-    )
-    paths = []
-    for path in _file_paths(tool_id, args):
-        try:
-            paths.append(environment.select_files(path))
-        except EnvironmentError:
-            continue
+def _resolved_file_path(environment: BoundEnvironment, path: str) -> tuple[str, str] | None:
+    try:
+        selection = environment.select_files(path)
+    except EnvironmentError:
+        return None
+    resolved = selection.resolved_path
+    return resolved.mount_id, file_path_key(resolved.path, selection.mount_path)
 
-    def matches(rule: SkillTrigger) -> bool:
-        if isinstance(rule, ToolTrigger):
-            pattern = rule.tool_id
-            return tool_id.startswith(pattern[:-1]) if pattern.endswith((".*", "/*")) else tool_id == pattern
-        if isinstance(rule, ShellCommandTrigger):
-            return any(
-                exe == rule.executable and parts[: len(rule.subcommands)] == rule.subcommands
-                for exe, parts in shell_calls
-            )
-        if isinstance(rule, FilePathTrigger) and paths:
-            try:
-                pattern_path = environment.select_files(rule.path)
-            except EnvironmentError:
-                return False
-            return any(
-                candidate.resolved_path.mount_id == pattern_path.resolved_path.mount_id
-                and PurePosixPath(file_path_key(candidate.resolved_path.path, candidate.mount_path)).full_match(
-                    file_path_key(pattern_path.resolved_path.path, pattern_path.mount_path)
-                )
-                for candidate in paths
-            )
-        return False
 
-    return tuple(name for name, triggers in rules.items() if any(matches(trigger) for trigger in triggers))
+def _glob_path(path: str) -> str:
+    normalized = PurePosixPath(path)
+    return str(normalized) if normalized.parts else ""
+
+
+def _resolved_file_glob(environment: BoundEnvironment, path: str) -> tuple[str, re.Pattern[str]] | None:
+    if (resolved := _resolved_file_path(environment, path)) is None:
+        return None
+    mount, pattern = resolved
+    # Compile with the same component glob semantics as PurePosixPath.full_match.
+    return mount, re.compile(translate(_glob_path(pattern), recursive=True, include_hidden=True, seps="/"))
+
+
+def _freeze_buckets[T](buckets: dict[str, list[T]]) -> Mapping[str, tuple[T, ...]]:
+    return MappingProxyType({key: tuple(entries) for key, entries in buckets.items()})
+
+
+@dataclass(frozen=True, slots=True)
+class _SkillTriggerIndex:
+    """Frozen effective rules indexed by their relevant invocation surface."""
+
+    names: tuple[str, ...]
+    exact: Mapping[str, tuple[int, ...]]
+    prefixes: Mapping[str, tuple[int, ...]]
+    groups: Mapping[str, tuple[int, ...]]
+    shell: Mapping[str, tuple[tuple[int, tuple[str, ...]], ...]]
+    files: tuple[tuple[int, str, tuple[str, re.Pattern[str]] | None], ...]
+    file_route_stamp: Hashable | None
+
+    @classmethod
+    def build(cls, rules: Mapping[str, tuple[SkillTrigger, ...]], environment: BoundEnvironment) -> _SkillTriggerIndex:
+        exact: dict[str, list[int]] = defaultdict(list)
+        prefixes: dict[str, list[int]] = defaultdict(list)
+        groups: dict[str, list[int]] = defaultdict(list)
+        shell: dict[str, list[tuple[int, tuple[str, ...]]]] = defaultdict(list)
+        files: list[tuple[int, str, tuple[str, re.Pattern[str]] | None]] = []
+        file_route_stamp = environment._file_route_stamp
+        for index, triggers in enumerate(rules.values()):
+            for rule in triggers:
+                if isinstance(rule, ToolTrigger):
+                    if rule.tool_id.endswith((".*", "/*")):
+                        prefixes[rule.tool_id[:-1]].append(index)
+                    else:
+                        exact[rule.tool_id].append(index)
+                elif isinstance(rule, ToolGroupTrigger):
+                    groups[rule.group].append(index)
+                elif isinstance(rule, ShellCommandTrigger):
+                    shell[rule.executable].append((index, rule.subcommands))
+                elif isinstance(rule, FilePathTrigger):
+                    files.append((index, rule.path, _resolved_file_glob(environment, rule.path)))
+        return cls(
+            tuple(rules),
+            _freeze_buckets(exact),
+            _freeze_buckets(prefixes),
+            _freeze_buckets(groups),
+            _freeze_buckets(shell),
+            tuple(files),
+            file_route_stamp,
+        )
+
+    def match(
+        self, environment: BoundEnvironment, tool_id: str, args: Mapping[str, Any], *, group: str | None = None
+    ) -> tuple[str, ...]:
+        matched = set(self.exact.get(tool_id, ()))
+        if self.prefixes:
+            for separator in _TOOL_SEPARATOR.finditer(tool_id):
+                matched.update(self.prefixes.get(tool_id[: separator.end()], ()))
+        if group is not None:
+            matched.update(self.groups.get(group, ()))
+        if self.shell and tool_id == "environment.shell_exec" and isinstance(command := args.get("command"), str):
+            for executable, parts in _shell_calls(command):
+                for index, prefix in self.shell.get(executable, ()):
+                    if parts[: len(prefix)] == prefix:
+                        matched.add(index)
+        if self.files:
+            self._match_files(environment, _file_paths(tool_id, args), matched)
+        return tuple(self.names[index] for index in sorted(matched))
+
+    def _match_files(self, environment: BoundEnvironment, paths: Iterator[str], matched: set[int]) -> None:
+        candidates: dict[str, list[str]] = defaultdict(list)
+        for path in paths:
+            if (resolved := _resolved_file_path(environment, path)) is not None:
+                mount, relative_path = resolved
+                candidates[mount].append(_glob_path(relative_path))
+        if not candidates:
+            return
+        same_routes = self.file_route_stamp is not None and self.file_route_stamp == environment._file_route_stamp
+        for index, path, resolved in self.files:
+            if index in matched:
+                continue
+            if not same_routes:
+                resolved = _resolved_file_glob(environment, path)
+            if resolved is not None:
+                mount, pattern = resolved
+                if any(pattern.match(candidate) for candidate in candidates.get(mount, ())):
+                    matched.add(index)

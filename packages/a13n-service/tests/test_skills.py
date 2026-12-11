@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+from a13n_harness.capabilities import MAX_SKILL_TRIGGERS
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from a13n_service.distribution import OSS
 from a13n_service.infra import cursors
@@ -683,7 +684,9 @@ async def test_pins_and_the_agents_pinning_a_skill(service) -> None:  # type: ig
 
 
 async def test_pinning_validates_appended_triggers_against_the_revision(service) -> None:
-    frontmatter = b"triggers:\n" + b"".join(f"  - tool: sample.tool{index}\n".encode() for index in range(16))
+    frontmatter = b"triggers:\n" + b"".join(
+        f"  - tool: sample.tool{index}\n".encode() for index in range(MAX_SKILL_TRIGGERS)
+    )
     doc = DOCUMENT.replace(b"---\n# Review", frontmatter + b"---\n# Review")
     skill = await create(service, archive({"SKILL.md": doc}), "trigger-limit")
     workspace = service.tenant.workspace_id
@@ -702,7 +705,7 @@ async def test_pinning_validates_appended_triggers_against_the_revision(service)
         with pytest.raises(ServiceError) as exc:
             await _pin_skills(session, workspace, [selection("sample.extra")], [], builtin_names=[])
         assert exc.value.details["field"] == "skills.0.trigger_override"
-        assert "merged limit of 16" in exc.value.message
+        assert f"merged limit of {MAX_SKILL_TRIGGERS}" in exc.value.message
 
 
 async def _skilled_run(service, runs_kit, scripted_model, tmp_path, mode="shared", **options) -> tuple[dict, Path]:  # type: ignore[no-untyped-def]

@@ -43,7 +43,11 @@ import { OptionsRefresh } from "../../../shared/forms/options-refresh";
 import styles from "./editor.module.css";
 import type { ReviewTarget } from "../reviewer";
 import type { AgentDraft } from "./draft";
-import { enableConnectionDiscovery, usesToolDiscovery } from "../tool-search";
+import {
+  enableConnectionDiscovery,
+  usesToolDiscovery,
+  validToolSearchGroupName,
+} from "../tool-search";
 import { useToolsetCatalog } from "../toolsets";
 import { BuiltinSkillRows } from "./builtin-skills";
 import { SkillSettings } from "./skill-settings";
@@ -463,6 +467,18 @@ export function SkillsSection({
           )}
           connections={connections}
           toolsets={toolsets.data?.items ?? []}
+          toolSearchGroupNames={
+            draft.toolSearch.mode === "proxy" &&
+            draft.toolSearch.automatic == null
+              ? [
+                  ...new Set(
+                    draft.toolSearch.groups
+                      .map(({ name }) => name)
+                      .filter(validToolSearchGroupName),
+                  ),
+                ]
+              : []
+          }
           readOnly={readOnly}
           control={skillEditor.control}
           onApply={(override) => {

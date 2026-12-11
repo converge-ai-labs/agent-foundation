@@ -93,6 +93,8 @@ class SkillPolicy(_Frozen):
     instruction_catalog: Literal["all", "none", "untriggered"] | None = None
     gate_mode: Literal["off", "reject", "reject_and_inline"] = "reject"
     max_inline_bytes: int = Field(default=8192, strict=True, gt=0, le=20_000)
+    max_blocks_per_skill: int = Field(default=4, strict=True, gt=0, le=32, exclude_if=lambda value: value == 4)
+    max_skills_per_checkpoint: int = Field(default=8, strict=True, gt=0, le=32, exclude_if=lambda value: value == 8)
     builtin_overrides: dict[BuiltinSkillName, SkillOverride] = Field(default_factory=dict)
 
 
@@ -311,7 +313,7 @@ class AgentConfig(_Frozen):
     summarize: bool = False
     instructions: Instructions = ""
     toolsets: Toolsets = Field(default_factory=default_toolsets)
-    skills: tuple[SkillSelection, ...] = Field(default=(), max_length=512)
+    skills: tuple[SkillSelection, ...] = Field(default=(), max_length=10_000)
     skill_sync: SkillSync = Field(default_factory=SharedSkillSync)
     skill_policy: SkillPolicy | None = Field(default=None, exclude_if=lambda value: value is None)
     connection_tools: tuple[ConnectionSelection, ...] = Field(default=(), max_length=128)
@@ -397,7 +399,7 @@ class AgentConfigurationChanges(_Frozen):
     summarize: bool | MISSING = Field(default=MISSING)
     instructions: Instructions | MISSING = Field(default=MISSING)
     toolsets: Toolsets | MISSING = Field(default=MISSING)
-    skills: tuple[SkillSelection, ...] | MISSING = Field(default=MISSING, max_length=512)
+    skills: tuple[SkillSelection, ...] | MISSING = Field(default=MISSING, max_length=10_000)
     skill_sync: SkillSync | MISSING = Field(default=MISSING)
     skill_policy: SkillPolicy | MISSING | None = Field(default=MISSING)
     connection_tools: tuple[ConnectionSelection, ...] | MISSING = Field(default=MISSING, max_length=128)
@@ -454,7 +456,7 @@ class AgentOverride(_Frozen):
     instructions: Instructions | None = None
     lazy_environment: EnvironmentPreparation | None = None
     plugins: tuple[PluginSelection, ...] | None = Field(default=None, max_length=128)
-    skills: tuple[SkillSelection, ...] | None = Field(default=None, max_length=512)
+    skills: tuple[SkillSelection, ...] | None = Field(default=None, max_length=10_000)
     skill_sync: SkillSync | None = None
     skill_policy: SkillPolicy | None = Field(default=None, exclude_if=lambda value: value is None)
     connection_tools: tuple[ConnectionSelection, ...] | None = Field(default=None, max_length=128)

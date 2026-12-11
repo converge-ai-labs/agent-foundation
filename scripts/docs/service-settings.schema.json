@@ -802,6 +802,13 @@
           "title": "Subscriptions",
           "type": "integer"
         },
+        "max_agent_skills": {
+          "default": 2048,
+          "maximum": 10000,
+          "minimum": 1,
+          "title": "Max Agent Skills",
+          "type": "integer"
+        },
         "webhook_timeout": {
           "default": 10,
           "exclusiveMinimum": 0,

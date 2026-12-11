@@ -421,6 +421,8 @@ class Control(Section):
     desktop_notice_seconds: int = Field(default=86400, ge=60, le=604800)
     # Per workspace; also bounds the subscriptions one transition stages deliveries for.
     subscriptions: int = Field(default=32, ge=1, le=1000)
+    # Total workspace and built-in skills selected by each Agent configuration.
+    max_agent_skills: int = Field(default=2048, ge=1, le=10_000)
     # One whole webhook POST.
     webhook_timeout: float = Field(default=10, gt=0, le=30)
     # Each request of a GitHub skill import, including the repository archive download.

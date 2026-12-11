@@ -27,7 +27,7 @@ description: 对比共享只读挂载与隔离环境文件同步两种 Skill 分
 }
 ```
 
-首次模型请求前，Service 将每个选中的包发布到 `/workspace/.agents/skills/<name>`。`overwrite: true` 替换整个目录并移除旧文件。设置 `overwrite: false` 会保留已有目录，即使其内容与选中版本不同。
+主环境连接打开时，Service 将选中的包发布到 `/workspace/.agents/skills/<name>`。`overwrite: true` 会替换整个目录并移除旧文件。设置 `overwrite: false` 后，Service 会分批检查目录，保留已有目录并跳过对应的包下载，即使目录内容与选中的修订版不同。
 
 独立 agent 共享环境时，保留 `cleanup: false`。启用 cleanup 会从共享根目录删除未选中的条目；空选择会清空它，包括其他 agent 正在使用的 skill。共享模式不使用包缓存。
 
@@ -41,7 +41,7 @@ description: 对比共享只读挂载与隔离环境文件同步两种 Skill 分
 {"skill_sync": {"mode": "isolated", "cache_count": 128}}
 ```
 
-目录指向 `/workspace/.agents/skill-cache/<package-digest>/<name>`。相同归档复用一个目录，不同版本使用不同路径。`cache_count` 是包数量软预算。各 agent 按自己的预算移除空闲包，同时保留活跃包，因此缓存可能超出上限。设为 `0` 可禁用清理。
+目录指向 `/workspace/.agents/skill-cache/<package-digest>/<name>`。相同归档复用一个目录，不同版本使用不同路径。`cache_count` 是包数量软预算。Agent 按不低于本次所选包数量的预算清理空闲包。活跃包仍受保护，因此缓存可能超出预算。设为 `0` 可禁用清理。
 
 共享 cleanup 不会触碰此缓存。Service 不覆盖已经发布的隔离包，但授权的文件和 shell 操作仍能修改它们。隔离发布用于分离版本，不会把文件设为只读。
 

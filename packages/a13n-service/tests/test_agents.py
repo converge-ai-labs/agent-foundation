@@ -1559,3 +1559,27 @@ def test_frozen_web_provider_ids_are_read_as_routes_without_reauthoring():
     assert selected is not None
     assert toolsets.web_configuration(selected).search.backends == (search,)
     assert toolsets.web_configuration(selected).scrape.backends == (scrape,)
+
+
+async def test_deployment_skill_count_limit_on_revision_and_run_admission(settings, service_app):
+    from .conftest import _serve, fresh_key, message
+
+    limited = settings.model_copy(update={"control": settings.control.model_copy(update={"max_agent_skills": 1})})
+    async with _serve(limited, "control", service_app) as service:
+        model = await create_model(service)
+        skill = await create_skill(service)
+        agent = await create_agent(service, "at limit", model, skills=[{"skill_id": skill["id"]}])
+        pin_list = [{"skill_id": skill["id"]}, {"skill_id": new_object_id("sk")}]
+        oversized = {"model": model, "skills": pin_list}
+        requests = [
+            (f"{service.api}/agents", {"name": "Above limit", "config": oversized}, {}),
+            (f"{service.api}/agents/validate", {"config": oversized}, {}),
+            (f"{service.api}/agents/{agent['id']}/revisions", {"config": oversized}, {"if-match": etag(agent)}),
+            (f"{service.api}/threads", message(agent, "go", options={"overrides": {"skills": pin_list}}), fresh_key()),
+        ]
+        for endpoint, payload, headers in requests:
+            response = await service.client.post(endpoint, json=payload, headers=headers)
+            assert response.status_code == 422, response.text
+            error = response.json()["error"]
+            assert error["code"] == "invalid_skill_policy"
+            assert error["details"] == {"field": "skills", "limit": 1, "count": 2}

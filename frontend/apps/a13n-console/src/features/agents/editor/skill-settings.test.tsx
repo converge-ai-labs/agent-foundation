@@ -6,10 +6,12 @@ import { afterEach, expect, it, vi } from "vitest";
 import { initialConfig } from "../configuration";
 import { AgentEditor } from "./editor";
 import {
+  dedupeTriggers,
   describeTrigger,
   normalizeSkillPolicy,
   validateFilePathTrigger,
   validateShellTrigger,
+  validateToolGroupTrigger,
   validateToolTrigger,
 } from "./skill-triggers";
 
@@ -128,6 +130,32 @@ it("validates and formats shell, file path, and MCP connection triggers", () => 
   expect(validateFilePathTrigger("../secret").ok).toBe(false);
   expect(validateToolTrigger("mcp/conn_linear/*").ok).toBe(true);
   expect(validateToolTrigger("mcp/*").ok).toBe(false);
+  const group = { kind: "tool_group", group: "Linear-ops" } as const;
+  expect(validateToolGroupTrigger(group.group)).toEqual({
+    ok: true,
+    trigger: group,
+  });
+  for (const invalid of [
+    "1linear",
+    "_linear",
+    "linear__ops",
+    "a".repeat(33),
+    "linear\n",
+  ]) {
+    expect(validateToolGroupTrigger(invalid).ok).toBe(false);
+  }
+  expect(
+    dedupeTriggers([group, { kind: "tool", tool_id: group.group }, group]),
+  ).toEqual([group, { kind: "tool", tool_id: group.group }]);
+  expect(
+    normalizeSkillPolicy({
+      max_blocks_per_skill: 5,
+      max_skills_per_checkpoint: 3,
+    }),
+  ).toEqual({
+    max_blocks_per_skill: 5,
+    max_skills_per_checkpoint: 3,
+  });
 
   const info = describeTrigger(
     { kind: "tool", tool_id: "mcp/conn_linear/*" },
@@ -169,7 +197,7 @@ it("validates and formats shell, file path, and MCP connection triggers", () => 
   });
 });
 
-it("configures MCP tool and multiple shell triggers visually and saves them in agent config", async () => {
+it("saves Tool Search group, MCP and shell triggers from the Skill editor", async () => {
   http.GET.mockImplementation(async (path: string) => {
     if (path === "/api/v1/skills/{skill_id}/revisions") {
       return {
@@ -226,6 +254,14 @@ it("configures MCP tool and multiple shell triggers visually and saves them in a
             model: "test-model",
             skills: [{ skill_id: SKILL_ID }],
             connection_tools: [{ connection_id: CONNECTION_ID, tools: null }],
+            tool_search: {
+              groups: {
+                "linear-ops": {
+                  description: "Linear operations",
+                  connections: [CONNECTION_ID],
+                },
+              },
+            },
           }}
           pending={false}
           error={undefined}
@@ -261,6 +297,19 @@ it("configures MCP tool and multiple shell triggers visually and saves them in a
   await user.click(screen.getByRole("button", { name: "Add trigger" }));
   expect(
     screen.getByRole("button", { name: "Remove trigger Linear · All tools" }),
+  ).toBeTruthy();
+
+  const groupOption = screen.getByRole<HTMLOptionElement>("option", {
+    name: "linear-ops · All tools in group",
+  });
+  expect(groupOption.parentElement?.getAttribute("label")).toBe(
+    "Tool Search groups",
+  );
+  await user.selectOptions(toolSelect, groupOption);
+  await user.click(screen.getByRole("button", { name: "Add trigger" }));
+  expect(screen.getByText("Tool group")).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "Remove trigger linear-ops" }),
   ).toBeTruthy();
 
   // Switch builder to Shell command and add a second subcommand ("site-cli build").
@@ -310,6 +359,7 @@ it("configures MCP tool and multiple shell triggers visually and saves them in a
         mode: "append",
         rules: [
           { kind: "tool", tool_id: `mcp/${CONNECTION_ID}/*` },
+          { kind: "tool_group", group: "linear-ops" },
           {
             kind: "shell_command",
             executable: "site-cli",

@@ -131,6 +131,7 @@ The tables are generated from `Settings`. Contributors updating those definition
 | `control.desktop_control_seconds`     | `A13N_CONTROL__DESKTOP_CONTROL_SECONDS`     | integer         | minimum=1; default=300                          |
 | `control.desktop_notice_seconds`      | `A13N_CONTROL__DESKTOP_NOTICE_SECONDS`      | integer         | minimum=60; maximum=604800; default=86400       |
 | `control.subscriptions`               | `A13N_CONTROL__SUBSCRIPTIONS`               | integer         | minimum=1; maximum=1000; default=32             |
+| `control.max_agent_skills`            | `A13N_CONTROL__MAX_AGENT_SKILLS`            | integer         | minimum=1; maximum=10000; default=2048          |
 | `control.webhook_timeout`             | `A13N_CONTROL__WEBHOOK_TIMEOUT`             | number          | maximum=30; exclusiveMinimum=0; default=10      |
 | `control.import_timeout`              | `A13N_CONTROL__IMPORT_TIMEOUT`              | number          | maximum=120; exclusiveMinimum=0; default=30     |
 | `control.stream_refresh_seconds`      | `A13N_CONTROL__STREAM_REFRESH_SECONDS`      | number          | maximum=60; exclusiveMinimum=0; default=2       |

@@ -1,21 +1,29 @@
 """Service selects presentation; Harness owns discovery and local invocation."""
 
 import json
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from a13n_harness import DeferredToolResume, RunBindings
+from a13n_harness.capabilities import SkillOverride
+from a13n_harness.environment.advanced import create_environment_runtime
 from a13n_service.infra.ids import new_object_id
 from a13n_service.resources.agents import definition, toolsets
 from a13n_service.resources.agents.schemas import AgentConfig, AgentOverride, apply_override
 from a13n_service.runs.agent import build
+from a13n_service.runs.skill_cache import Cache
+from a13n_service.runs.skills import SkillPackage, skills_capability
 from pydantic import ValidationError
 from pydantic_ai.capabilities import Capability
+from pydantic_ai.messages import ModelRequest, ToolReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.profiles.anthropic import anthropic_model_profile
 from pydantic_ai.toolsets import FunctionToolset
 
 from .test_agents import HELPER, HELPER_REVISION, PLUGINS, config, resolved
+from .test_host_capabilities import mount
 
 pytestmark = pytest.mark.anyio
 CONNECTION = new_object_id("con")
@@ -175,6 +183,83 @@ def test_plan_uses_selected_instances_and_child_has_its_own_configuration() -> N
     assert isinstance(built.groups["tools"].capabilities[1], DynamicEnvironmentCapability)
     assert built.groups["tools"].plugins == ("audit",)
     assert executable.definition.subagents[0].agent.tool_search is None
+
+
+async def test_pinned_skill_group_trigger_reviews_the_service_proxy_target(tmp_path: Path) -> None:
+    effects = []
+    checkpoint = []
+    placement = []
+
+    def lookup(value: int) -> int:
+        effects.append(value)
+        return value
+
+    connection = Capability(toolsets=[FunctionToolset([lookup], id=CONNECTION)])
+    skill_id = new_object_id("sk")
+    selected = selection(
+        skills=[
+            {
+                "skill_id": skill_id,
+                "trigger_override": {"mode": "replace", "rules": [{"kind": "tool_group", "group": "knowledge"}]},
+            }
+        ],
+        skill_policy={"instruction_catalog": "none"},
+    )
+    root = resolved(
+        new_object_id("ap"),
+        new_object_id("apr"),
+        selected,
+        connections={CONNECTION: toolsets.ConnectionInfo(name="Knowledge", type="connector")},
+    )
+
+    async def prove():
+        pytest.fail("A hidden review checkpoint does not open the mount to load skill files")
+
+    override = SkillOverride(trigger_override=selected.skills[0].trigger_override)
+    capability = skills_capability(
+        (SkillPackage("revision", "a" * 64, "lookup-review", "Review lookup calls", override=override),),
+        runtime=SimpleNamespace(),
+        workspace_id="workspace",
+        prove_lease=prove,
+        cache=Cache(),
+        skill_policy=selected.skill_policy,
+        defer_materialization=placement.append,
+    )
+
+    async def stream(messages, info):
+        returns = [p for m in messages if isinstance(m, ModelRequest) for p in m.parts if isinstance(p, ToolReturnPart)]
+        if returns:
+            checkpoint.append(returns[-1].content)
+            yield "review required"
+        else:
+            yield {
+                0: DeltaToolCall(
+                    name="call_tool",
+                    json_args=json.dumps({"group": "knowledge", "tool": "lookup", "arguments": {"value": 4}}),
+                    tool_call_id="invoke",
+                )
+            }
+
+    async def model_resolver(context, model_id):
+        return FunctionModel(stream_function=stream)
+
+    executable = build(
+        root,
+        capabilities=lambda _: [connection, capability],
+        tool_sources=lambda _: {CONNECTION: connection},
+        plugins=PLUGINS,
+        instrumentation=None,
+    )
+    environment = create_environment_runtime(mounts={"workspace": mount(tmp_path)}, default_mount="workspace")
+    result = await executable.run(
+        "call", bindings=RunBindings.embedded(environment=environment, model_resolver=model_resolver)
+    )
+    assert result.output_or_raise() == "review required"
+    assert len(placement) == 1
+    assert effects == []
+    [review] = checkpoint
+    assert review["code"] == "skill_review_required" and review["executed"] is False
+    assert "lookup-review" in json.dumps(review)
 
 
 @pytest.mark.parametrize("permission", ["allow", "ask", "deny"])

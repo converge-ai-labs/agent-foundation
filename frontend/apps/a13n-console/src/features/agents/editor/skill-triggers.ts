@@ -1,5 +1,9 @@
 import type { Schema } from "../../../shared/api";
 import { displayName } from "../connections";
+import {
+  TOOL_SEARCH_GROUP_NAME_ERROR,
+  validToolSearchGroupName,
+} from "../tool-search";
 
 export type SkillPolicy = Schema["SkillPolicy"];
 export type SkillSelection = Schema["SkillSelection"];
@@ -12,9 +16,11 @@ export type InstructionCatalogMode = NonNullable<
 >;
 export type GateMode = NonNullable<SkillPolicy["gate_mode"]>;
 
-export const MAX_SKILL_TRIGGERS = 16;
+export const MAX_SKILL_TRIGGERS = 128;
 export const DEFAULT_MAX_INLINE_BYTES = 8192;
 export const MAX_INLINE_BYTES = 20_000;
+const DEFAULT_MAX_BLOCKS_PER_SKILL = 4;
+const DEFAULT_MAX_SKILLS_PER_CHECKPOINT = 8;
 
 const SHELL_WRAPPERS = new Set([
   "sh",
@@ -49,6 +55,8 @@ export function triggerKey(trigger: SkillTrigger): string {
       return `path:${trigger.path}`;
     case "tool":
       return `tool:${trigger.tool_id}`;
+    case "tool_group":
+      return `group:${trigger.group}`;
   }
 }
 
@@ -167,6 +175,16 @@ export function validateToolTrigger(
   return { ok: true, trigger: { kind: "tool", tool_id: value } };
 }
 
+export function validateToolGroupTrigger(
+  group: string,
+):
+  | { ok: true; trigger: Extract<SkillTrigger, { kind: "tool_group" }> }
+  | { ok: false; error: string } {
+  return validToolSearchGroupName(group)
+    ? { ok: true, trigger: { kind: "tool_group", group } }
+    : { ok: false, error: TOOL_SEARCH_GROUP_NAME_ERROR };
+}
+
 export function connectionToolPrefix(
   connection: Pick<Schema["Connection"], "id" | "type">,
 ): string {
@@ -228,6 +246,9 @@ export function describeTrigger(
       badge: t("File"),
       label: trigger.path,
     };
+  }
+  if (trigger.kind === "tool_group") {
+    return { badge: t("Tool group"), label: trigger.group };
   }
   const id = trigger.tool_id;
   for (const connection of connections) {
@@ -337,11 +358,17 @@ export function normalizeSkillPolicy(
   const instructionCatalog = policy.instruction_catalog ?? null;
   const gateMode = policy.gate_mode ?? "reject";
   const maxInlineBytes = policy.max_inline_bytes ?? DEFAULT_MAX_INLINE_BYTES;
+  const maxBlocksPerSkill =
+    policy.max_blocks_per_skill ?? DEFAULT_MAX_BLOCKS_PER_SKILL;
+  const maxSkillsPerCheckpoint =
+    policy.max_skills_per_checkpoint ?? DEFAULT_MAX_SKILLS_PER_CHECKPOINT;
   const hasBuiltins = Object.keys(cleanedBuiltins).length > 0;
   if (
     instructionCatalog === null &&
     gateMode === "reject" &&
     maxInlineBytes === DEFAULT_MAX_INLINE_BYTES &&
+    maxBlocksPerSkill === DEFAULT_MAX_BLOCKS_PER_SKILL &&
+    maxSkillsPerCheckpoint === DEFAULT_MAX_SKILLS_PER_CHECKPOINT &&
     !hasBuiltins
   ) {
     return undefined;
@@ -353,6 +380,12 @@ export function normalizeSkillPolicy(
     ...(gateMode !== "reject" ? { gate_mode: gateMode } : {}),
     ...(maxInlineBytes !== DEFAULT_MAX_INLINE_BYTES
       ? { max_inline_bytes: maxInlineBytes }
+      : {}),
+    ...(maxBlocksPerSkill !== DEFAULT_MAX_BLOCKS_PER_SKILL
+      ? { max_blocks_per_skill: maxBlocksPerSkill }
+      : {}),
+    ...(maxSkillsPerCheckpoint !== DEFAULT_MAX_SKILLS_PER_CHECKPOINT
+      ? { max_skills_per_checkpoint: maxSkillsPerCheckpoint }
       : {}),
     ...(hasBuiltins ? { builtin_overrides: cleanedBuiltins } : {}),
   };

@@ -1527,11 +1527,25 @@
           "default": null,
           "title": "Instruction Catalog"
         },
+        "max_blocks_per_skill": {
+          "default": 4,
+          "exclusiveMinimum": 0,
+          "maximum": 32,
+          "title": "Max Blocks Per Skill",
+          "type": "integer"
+        },
         "max_inline_bytes": {
           "default": 8192,
           "exclusiveMinimum": 0,
           "maximum": 20000,
           "title": "Max Inline Bytes",
+          "type": "integer"
+        },
+        "max_skills_per_checkpoint": {
+          "default": 8,
+          "exclusiveMinimum": 0,
+          "maximum": 32,
+          "title": "Max Skills Per Checkpoint",
           "type": "integer"
         }
       },
@@ -1596,7 +1610,8 @@
         "mapping": {
           "file_path": "#/$defs/FilePathTrigger",
           "shell_command": "#/$defs/ShellCommandTrigger",
-          "tool": "#/$defs/ToolTrigger"
+          "tool": "#/$defs/ToolTrigger",
+          "tool_group": "#/$defs/ToolGroupTrigger"
         },
         "propertyName": "kind"
       },
@@ -1609,6 +1624,9 @@
         },
         {
           "$ref": "#/$defs/ToolTrigger"
+        },
+        {
+          "$ref": "#/$defs/ToolGroupTrigger"
         }
       ]
     },
@@ -1632,7 +1650,7 @@
           "items": {
             "$ref": "#/$defs/SkillTrigger"
           },
-          "maxItems": 16,
+          "maxItems": 128,
           "title": "Rules",
           "type": "array"
         }
@@ -1853,6 +1871,27 @@
         }
       },
       "title": "ToolExecutionOverride",
+      "type": "object"
+    },
+    "ToolGroupTrigger": {
+      "additionalProperties": false,
+      "description": "Match a prepared tool's ToolSearch group membership.",
+      "properties": {
+        "group": {
+          "title": "Group",
+          "type": "string"
+        },
+        "kind": {
+          "const": "tool_group",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "group"
+      ],
+      "title": "ToolGroupTrigger",
       "type": "object"
     },
     "ToolPermissionMode": {
@@ -2546,7 +2585,7 @@
       "items": {
         "$ref": "#/$defs/SkillSelection"
       },
-      "maxItems": 512,
+      "maxItems": 10000,
       "title": "Skills",
       "type": "array"
     },

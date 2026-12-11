@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
-_MAX_TRIGGERS = 16
+from a13n_harness.tools.tool_search import valid_group_name
+
+MAX_SKILL_TRIGGERS = 128
 _SHELL_WRAPPERS = {
     "sh",
     "bash",
@@ -39,12 +41,33 @@ class _PolicyValue(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
-class ShellCommandTrigger(_PolicyValue):
+def _require_kind(schema: dict[str, Any]) -> None:
+    # Python construction has a default; serialized discriminated unions require the tag.
+    schema["required"] = ["kind", *schema.get("required", [])]
+    schema["properties"]["kind"].pop("default", None)
+
+
+class _TriggerValue(_PolicyValue):
+    model_config = ConfigDict(json_schema_extra=_require_kind)
+
+
+class ShellCommandTrigger(_TriggerValue):
     """Match the executable basename and an optional literal argument prefix."""
 
-    kind: Literal["shell_command"]
+    kind: Literal["shell_command"] = "shell_command"
     executable: str
     subcommands: tuple[str, ...] = Field(default=(), max_length=4)
+
+    @classmethod
+    def command(cls, text: str) -> Self:
+        """Construct a trigger from space-separated literal command tokens."""
+        return cls._from_tokens(text.split() if len(text) <= 324 and not any(c in text for c in "\r\n") else [])
+
+    @classmethod
+    def _from_tokens(cls, tokens: list[Any]) -> Self:
+        if not 1 <= len(tokens) <= 5 or not all(isinstance(token, str) for token in tokens):
+            raise ValueError("Use an executable and up to four literal shell subcommand tokens")
+        return cls(executable=tokens[0], subcommands=tuple(tokens[1:]))
 
     @field_validator("executable")
     @classmethod
@@ -61,10 +84,10 @@ class ShellCommandTrigger(_PolicyValue):
         return value
 
 
-class FilePathTrigger(_PolicyValue):
+class FilePathTrigger(_TriggerValue):
     """Match a logical path or a glob anchored by a literal component."""
 
-    kind: Literal["file_path"]
+    kind: Literal["file_path"] = "file_path"
     path: str = Field(min_length=1, max_length=1024)
 
     @field_validator("path")
@@ -85,10 +108,10 @@ class FilePathTrigger(_PolicyValue):
         return value
 
 
-class ToolTrigger(_PolicyValue):
+class ToolTrigger(_TriggerValue):
     """Match an exact stable tool ID or an explicit namespace prefix."""
 
-    kind: Literal["tool"]
+    kind: Literal["tool"] = "tool"
     tool_id: str
 
     @field_validator("tool_id")
@@ -104,20 +127,54 @@ class ToolTrigger(_PolicyValue):
         return value
 
 
-type SkillTrigger = Annotated[ShellCommandTrigger | FilePathTrigger | ToolTrigger, Field(discriminator="kind")]
+class ToolGroupTrigger(_TriggerValue):
+    """Match a prepared tool's ToolSearch group membership."""
+
+    kind: Literal["tool_group"] = "tool_group"
+    group: str
+
+    @field_validator("group")
+    @classmethod
+    def _validate_group(cls, value: str) -> str:
+        if not valid_group_name(value):
+            raise ValueError(
+                "ToolSearch group must start with a letter and contain 1-32 letters, digits, underscores, or hyphens, without '__'."
+            )
+        return value
+
+
+type SkillTrigger = Annotated[
+    ShellCommandTrigger | FilePathTrigger | ToolTrigger | ToolGroupTrigger, Field(discriminator="kind")
+]
 
 
 class SkillTriggerOverride(_PolicyValue):
     """Inherit, clear, replace, or append to a skill's declared triggers."""
 
     mode: Literal["inherit", "none", "replace", "append"] = "inherit"
-    rules: tuple[SkillTrigger, ...] = Field(default=(), max_length=_MAX_TRIGGERS)
+    rules: tuple[SkillTrigger, ...] = Field(default=(), max_length=MAX_SKILL_TRIGGERS)
 
     @model_validator(mode="after")
     def _validate_rules(self) -> SkillTriggerOverride:
         if bool(self.rules) != (self.mode in {"replace", "append"}):
             raise ValueError("replace and append require rules; inherit and none forbid rules")
         return self
+
+    @classmethod
+    def replace(cls, *rules: SkillTrigger) -> Self:
+        return cls(mode="replace", rules=rules)
+
+    @classmethod
+    def append(cls, *rules: SkillTrigger) -> Self:
+        return cls(mode="append", rules=rules)
+
+    @classmethod
+    def none(cls) -> Self:
+        return cls(mode="none")
+
+    @classmethod
+    def inherit(cls) -> Self:
+        return cls(mode="inherit")
 
     def apply(self, declared: tuple[SkillTrigger, ...]) -> tuple[SkillTrigger, ...]:
         match self.mode:
@@ -130,8 +187,8 @@ class SkillTriggerOverride(_PolicyValue):
             case "append":
                 rules = (*declared, *self.rules)
         merged = tuple(dict.fromkeys(rules))
-        if len(merged) > _MAX_TRIGGERS:
-            raise ValueError(f"Skill triggers exceed the merged limit of {_MAX_TRIGGERS}")
+        if len(merged) > MAX_SKILL_TRIGGERS:
+            raise ValueError(f"Skill triggers exceed the merged limit of {MAX_SKILL_TRIGGERS}")
         return merged
 
 
@@ -168,11 +225,14 @@ class SkillGatePolicy(_PolicyValue):
     delivery: Literal["off", "reject", "reject_and_inline"] = "reject"
     max_inline_bytes: int = Field(default=8 * 1024, strict=True, gt=0, le=20_000)
     max_blocks_per_skill: int = Field(default=4, strict=True, gt=0)
+    max_skills_per_checkpoint: int = Field(default=8, strict=True, gt=0, le=32)
 
 
 class _SkillFrontmatterPolicy(_PolicyValue):
     expose_in_instructions: StrictBool | None = Field(default=None, exclude_if=lambda value: value is None)
-    triggers: tuple[SkillTrigger, ...] = Field(default=(), max_length=_MAX_TRIGGERS, exclude_if=lambda value: not value)
+    triggers: tuple[SkillTrigger, ...] = Field(
+        default=(), max_length=MAX_SKILL_TRIGGERS, exclude_if=lambda value: not value
+    )
 
 
 def parse_skill_frontmatter_policy(frontmatter: Mapping[Any, object]) -> _SkillFrontmatterPolicy:
@@ -184,29 +244,25 @@ def parse_skill_frontmatter_policy(frontmatter: Mapping[Any, object]) -> _SkillF
     if "expose-in-instructions" in frontmatter and not isinstance(exposed, bool):
         raise ValueError("expose-in-instructions must be a boolean")
     raw = frontmatter.get("triggers", [])
-    if not isinstance(raw, list) or len(raw) > _MAX_TRIGGERS:
-        raise ValueError(f"triggers must be a list of at most {_MAX_TRIGGERS} entries")
+    if not isinstance(raw, list) or len(raw) > MAX_SKILL_TRIGGERS:
+        raise ValueError(f"triggers must be a list of at most {MAX_SKILL_TRIGGERS} entries")
     rules: list[SkillTrigger] = []
     for rule in raw:
         if not isinstance(rule, dict) or len(rule) != 1:
-            raise ValueError("Each skill trigger must contain exactly one shell, path, or tool entry")
+            raise ValueError("Each skill trigger must contain exactly one shell, path, tool, or tool_group entry")
         kind, value = next(iter(rule.items()))
-        if kind == "shell":
-            if isinstance(value, str) and len(value) <= 324:
-                tokens = value.split() if not any(char in value for char in "\r\n") else []
-            elif isinstance(value, list):
-                tokens = value
-            else:
-                tokens = []
-            if not 1 <= len(tokens) <= 5 or not all(isinstance(token, str) for token in tokens):
-                raise ValueError("Use an executable and up to four literal shell subcommand tokens")
-            rules.append(ShellCommandTrigger(kind="shell_command", executable=tokens[0], subcommands=tuple(tokens[1:])))
+        if kind == "shell" and isinstance(value, str):
+            rules.append(ShellCommandTrigger.command(value))
+        elif kind == "shell" and isinstance(value, list):
+            rules.append(ShellCommandTrigger._from_tokens(value))
         elif kind == "path" and isinstance(value, str):
-            rules.append(FilePathTrigger(kind="file_path", path=value))
+            rules.append(FilePathTrigger(path=value))
         elif kind == "tool" and isinstance(value, str):
-            rules.append(ToolTrigger(kind="tool", tool_id=value))
+            rules.append(ToolTrigger(tool_id=value))
+        elif kind == "tool_group" and isinstance(value, str):
+            rules.append(ToolGroupTrigger(group=value))
         else:
-            raise ValueError("A skill trigger requires shell tokens, a path, or a tool ID")
+            raise ValueError("A skill trigger requires shell tokens, a path, a tool ID, or a ToolSearch group name")
     return _SkillFrontmatterPolicy(
         expose_in_instructions=exposed if isinstance(exposed, bool) else None, triggers=tuple(dict.fromkeys(rules))
     )

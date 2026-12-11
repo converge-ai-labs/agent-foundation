@@ -18,7 +18,7 @@ from pydantic_ai.usage import UsageLimits
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from a13n_service.infra.errors import at_field, conflict, invalid, not_found
+from a13n_service.infra.errors import ServiceError, at_field, conflict, invalid, not_found
 from a13n_service.providers.realtime import PROTOCOLS
 from a13n_service.providers.registry import Registry, WebOperation, web_operations
 from a13n_service.resources.agents import definition, stored, toolsets
@@ -60,6 +60,7 @@ async def validate_config(
     *,
     registry: Registry,
     plugins: HarnessPluginFactoryCatalog,
+    max_agent_skills: int,
     verb: Verb = "read",
     authority: ExecutionAuthority | None = None,
     held: AgentConfig | None = None,
@@ -71,6 +72,13 @@ async def validate_config(
     them under the run's authority. `held` is the revision a run's override changes: a pin it already holds is
     accepted without an archival check, as plain runs of that revision accept it.
     """
+    skill_count = len(config.skills) + len(config.builtin_skills)
+    if skill_count > max_agent_skills:
+        raise ServiceError(
+            "invalid_skill_policy",
+            f"Agent selects {skill_count} skills; the deployment permits at most {max_agent_skills}",
+            {"field": "skills", "count": skill_count, "limit": max_agent_skills},
+        )
     _check_rules(config)
     config = config.model_copy(
         update={

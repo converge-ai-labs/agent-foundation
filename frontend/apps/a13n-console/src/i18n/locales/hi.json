@@ -5240,5 +5240,8 @@
   "Use literal subcommand tokens without spaces or shell operators.": "स्पेस या शेल ऑपरेटर के बिना वास्तविक सबकमांड टोकन लिखें।",
   "Enter a file path or glob such as docs/**.": "फ़ाइल पथ या ग्लोब दर्ज करें, जैसे docs/**।",
   "Use a POSIX path or glob starting with a literal directory or file name.": "किसी वास्तविक फ़ोल्डर या फ़ाइल नाम से शुरू होने वाला POSIX पथ या ग्लोब उपयोग करें।",
-  "Choose a tool or enter a valid tool ID or namespace prefix.": "कोई टूल चुनें या मान्य टूल ID / नेमस्पेस प्रीफ़िक्स दर्ज करें।"
+  "Choose a tool or enter a valid tool ID or namespace prefix.": "कोई टूल चुनें या मान्य टूल ID / नेमस्पेस प्रीफ़िक्स दर्ज करें।",
+  "Tool group": "टूल समूह",
+  "Tool Search groups": "टूल खोज समूह",
+  "{{group}} · All tools in group": "{{group}} · समूह के सभी टूल"
 }

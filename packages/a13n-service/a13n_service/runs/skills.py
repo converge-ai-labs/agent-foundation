@@ -44,7 +44,6 @@ from a13n_service.resources.skills.content import load_packages
 from a13n_service.resources.skills.package import validate_name
 from a13n_service.resources.skills.schemas import SkillManifest
 from a13n_service.resources.skills.tables import SkillRevisionRow
-from a13n_service.runs import placement
 from a13n_service.runs.environments.mounts import has_primary
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.skill_cache import FILE_BATCH, Cache
@@ -55,6 +54,7 @@ logger = get_logger(__name__)
 _SHARED = "/workspace/.agents/skills"
 _AGENTS = "/workspace/.agents"
 _DEFAULT_SYNC = SharedSkillSync()
+_ARCHIVE_BATCH = 8
 
 # Prove authority before fetching and again before publishing a candidate.
 type LeaseProof = Callable[[], Awaitable[object]]
@@ -158,7 +158,12 @@ def skills_capability(
     return SkillsCapability(
         SkillManager(sources, materializers=materializers, policy=policy),
         exposure=SkillCatalogExposure(mode=skill_policy.instruction_catalog) if skill_policy is not None else None,
-        gate=SkillGatePolicy(delivery=skill_policy.gate_mode, max_inline_bytes=skill_policy.max_inline_bytes)
+        gate=SkillGatePolicy(
+            delivery=skill_policy.gate_mode,
+            max_inline_bytes=skill_policy.max_inline_bytes,
+            max_blocks_per_skill=skill_policy.max_blocks_per_skill,
+            max_skills_per_checkpoint=skill_policy.max_skills_per_checkpoint,
+        )
         if skill_policy is not None
         else None,
         overrides=overrides,
@@ -208,7 +213,8 @@ class _SkillPackages:
             else:
                 await self._materialize(files)
                 await self.cache.touch_many(files, [skill.digest for skill in self.skills])
-                await self.cache.trim(files, capacity=self.sync.cache_count)
+                if self.sync.cache_count:
+                    await self.cache.trim(files, capacity=max(self.sync.cache_count, len(self.skills)))
         except EnvironmentError as error:
             raise ServiceError(
                 "unavailable",
@@ -217,9 +223,10 @@ class _SkillPackages:
             ) from error
 
     async def _shared(self, files: FileOperator, sync: SharedSkillSync) -> None:
-        selected = [
-            skill for skill in self.skills if sync.overwrite or await placement.stat(files, skill.directory) is None
-        ]
+        selected = self.skills
+        if not sync.overwrite:
+            published = await _published(files, [skill.directory for skill in selected])
+            selected = tuple(skill for skill, exists in zip(selected, published, strict=True) if not exists)
         if not selected and not sync.cleanup:
             return
         await self.prove_lease()
@@ -240,15 +247,15 @@ class _SkillPackages:
                 await self.prove_lease()
                 await self._discard(files, path)
 
-    async def _publish_shared(self, files: FileOperator, sync: SharedSkillSync, selected: list[SkillPackage]) -> None:
-        archives = await self._archives(selected)
-        # One stage holds every candidate and its transferred archive, so a failure leaves nothing else behind.
+    async def _publish_shared(
+        self, files: FileOperator, sync: SharedSkillSync, selected: Sequence[SkillPackage]
+    ) -> None:
+        # Stage every candidate before publishing any selected directory.
         stage = f"{_AGENTS}/.skill-stage-{uuid4().hex}"
         cleanup = True
         try:
-            await map_concurrently(
-                list(zip(selected, archives, strict=True)),
-                lambda item: files.write_archive(f"{stage}/{item[0].name}", item[1]),
+            await self._apply_archive_batches(
+                selected, lambda item: files.write_archive(f"{stage}/{item[0].name}", item[1])
             )
             for skill in selected:
                 await self.prove_lease()
@@ -283,12 +290,11 @@ class _SkillPackages:
     async def _materialize(self, files: FileOperator) -> None:
         acquired = await self.cache.acquire_many(files, [skill.digest for skill in self.skills])
         uses = {skill.digest: use for skill, use in zip(self.skills, acquired, strict=True)}
-        published = await _published(files, self.skills)
+        published = await _published(files, [skill.cached_directory for skill in self.skills])
         missing = [skill for skill, exists in zip(self.skills, published, strict=True) if not exists]
         if not missing:
             return
         await self.prove_lease()
-        archives = await self._archives(missing)
 
         async def publish(item: tuple[SkillPackage, FileArchive]) -> None:
             skill, archive = item
@@ -308,13 +314,21 @@ class _SkillPackages:
                         raise
                     cleanup = True  # A rejected no-replace move cannot publish this candidate.
                     uses[skill.digest].retain = False
-                    if not (await _published(files, [skill]))[0]:
+                    if not (await _published(files, [skill.cached_directory]))[0]:
                         raise
             finally:
                 if cleanup:
                     await _remove_staging(files, candidate)
 
-        await map_concurrently(list(zip(missing, archives, strict=True)), publish)
+        await self._apply_archive_batches(missing, publish)
+
+    async def _apply_archive_batches(
+        self, skills: Sequence[SkillPackage], operation: Callable[[tuple[SkillPackage, FileArchive]], Awaitable[object]]
+    ) -> None:
+        # Bound the number of resident ZIP bodies as well as concurrent transfers.
+        for offset in range(0, len(skills), _ARCHIVE_BATCH):
+            batch = skills[offset : offset + _ARCHIVE_BATCH]
+            await map_concurrently(list(zip(batch, await self._archives(batch), strict=True)), operation)
 
     async def _archives(self, skills: Sequence[SkillPackage]) -> list[FileArchive]:
         revisions = [skill.source for skill in skills if isinstance(skill.source, str)]
@@ -326,14 +340,11 @@ class _SkillPackages:
         return [next(loaded) if isinstance(skill.source, str) else skill.source for skill in skills]
 
 
-async def _published(files: FileOperator, skills: Sequence[SkillPackage]) -> list[bool]:
+async def _published(files: FileOperator, paths: Sequence[str]) -> list[bool]:
     published: list[bool] = []
-    for offset in range(0, len(skills), FILE_BATCH):
+    for offset in range(0, len(paths), FILE_BATCH):
         values = await files.batch(
-            [
-                FileStatOperation(path=skill.cached_directory, missing_ok=True)
-                for skill in skills[offset : offset + FILE_BATCH]
-            ]
+            [FileStatOperation(path=path, missing_ok=True) for path in paths[offset : offset + FILE_BATCH]]
         )
         published.extend(isinstance(value, FileMetadata) and value.kind == "directory" for value in values)
     return published

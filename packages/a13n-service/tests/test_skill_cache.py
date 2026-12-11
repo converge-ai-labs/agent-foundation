@@ -59,7 +59,7 @@ async def prove() -> None:
 
 
 async def published(files: Any, skill: SkillPackage) -> bool:
-    return (await skills._published(files, [skill]))[0]
+    return (await skills._published(files, [skill.cached_directory]))[0]
 
 
 async def evict(files: Any, digest: str) -> bool:
