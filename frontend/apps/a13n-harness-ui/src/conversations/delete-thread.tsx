@@ -9,7 +9,7 @@ import { ApiError, result, type Schema } from "../transport/client";
 import { useTransport } from "../transport/context";
 import { ErrorNotice } from "../shell/ui";
 import { ComposerDrafts } from "./composer";
-import { NewConversationDrafts, newConversationPath } from "./new-conversation";
+import { newConversationPath } from "./new-conversation";
 import { conversationTitle } from "./local-input";
 import { refreshThreadLists } from "./queries";
 import { useResultTracker } from "./results";
@@ -52,7 +52,6 @@ export function DeleteThread({
   const composers = useContext(ComposerDrafts);
   const results = useResultTracker();
   const unsent = useUnsentStore();
-  const newDrafts = useContext(NewConversationDrafts);
   const [previewRequested, setPreviewRequested] = useState(
     () =>
       thread.role === "coordinator" ||
@@ -108,7 +107,6 @@ export function DeleteThread({
     onSuccess: async (deleted) => {
       results?.observeLookup(deleted, [], Date.now());
       for (const id of deleted) {
-        newDrafts.discardDeleted(id);
         composers.get(id)?.setAnnotations([]);
         composers.delete(id);
         unsent?.forget(id);

@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 630">
+  <text class="pt ink" x="24" y="34" style="font-size: 20px">Workflow results at 1,000 skills</text>
+  <path class="pa thick" d="M24 61H42"/>
+  <text class="pt acc" x="52" y="66" style="font-size: 13px">GPT-6.2 Sol</text>
+  <path class="pl dash thick" d="M164 61H182"/>
+  <text class="pt ink" x="192" y="66" style="font-size: 13px">GPT-6 Luna</text>
+  <text class="pt" x="206" y="94" style="font-size: 13px">Mean total tokens per run</text>
+  <text class="pt" x="694" y="94" text-anchor="end" style="font-size: 13px">Deliverables</text>
+
+  <path class="pf" d="M24 109H696M24 165H696M24 219H696M24 273H696M24 332H696M206 109V339M294 332V339M382 332V339M470 332V339M558 332V339"/>
+  <rect class="band" x="24" y="274" width="672" height="57" rx="3"/>
+  <g class="pt ink" style="font-size: 15px">
+    <text x="28" y="143">Exposed</text><text x="28" y="197">Hidden (no gate)</text><text x="28" y="251">JIT reject</text><text x="28" y="305">JIT inline</text>
+  </g>
+  <path class="pa thick" d="M206 129H384M206 183H242M206 237H232M206 291H225"/>
+  <path class="pl dash thick" d="M206 147H537M206 201H228M206 255H238M206 309H247"/>
+  <g class="pt acc" style="font-size: 13px">
+    <text x="395" y="133">606.7k</text><text x="253" y="187">121.6k</text><text x="243" y="241">87.7k</text><text x="236" y="295">63.2k</text>
+  </g>
+  <g class="pt ink" style="font-size: 13px">
+    <text x="548" y="151">1.129M</text><text x="239" y="205">75.2k</text><text x="249" y="259">109.5k</text><text x="258" y="313">140.6k</text>
+  </g>
+  <g class="pt acc" text-anchor="end" style="font-size: 13px">
+    <text x="694" y="133">18/18</text><text x="694" y="187">18/18</text><text x="694" y="241">18/18</text><text x="694" y="295">18/18</text>
+  </g>
+  <g class="pt ink" text-anchor="end" style="font-size: 13px">
+    <text x="694" y="151">18/18</text><text x="694" y="205">0/18</text><text x="694" y="259">16/18</text><text x="694" y="313">18/18</text>
+  </g>
+  <g class="pt" text-anchor="middle" style="font-size: 12px">
+    <text x="206" y="352">0</text><text x="294" y="352">300k</text><text x="382" y="352">600k</text><text x="470" y="352">900k</text><text x="558" y="352">1.2M</text>
+  </g>
+
+  <text class="pt ink" x="24" y="400" style="font-size: 19px">First-request input</text>
+  <path class="pl" d="M397 393H415"/>
+  <text class="pt ink" x="425" y="398" style="font-size: 13px">Exposed</text>
+  <path class="pa thin dash" d="M530 393H548"/>
+  <text class="pt acc" x="558" y="398" style="font-size: 13px">Hidden</text>
+  <path class="pf" d="M79 432H696M79 504H696M79 576H696M79 432V576"/>
+  <g class="pt" text-anchor="end" style="font-size: 13px">
+    <text x="66" y="437">80k</text><text x="66" y="509">40k</text><text x="66" y="581">0</text>
+  </g>
+  <path class="pl" d="M162 559L377 546L592 440"/>
+  <path class="pa thin dash" d="M162 571H592"/>
+  <circle class="fi" cx="162" cy="559" r="3.5"/><circle class="fi" cx="377" cy="546" r="3.5"/><circle class="fi" cx="592" cy="440" r="3.5"/>
+  <circle class="fa" cx="162" cy="571" r="3.5"/><circle class="fa" cx="377" cy="571" r="3.5"/><circle class="fa" cx="592" cy="571" r="3.5"/>
+  <g class="pt ink" style="font-size: 13px">
+    <text x="150" y="547">9.4k</text><text x="365" y="534" text-anchor="end">16.9k</text><text x="604" y="446">75.7k</text>
+  </g>
+  <g class="pt acc" text-anchor="middle" style="font-size: 13px">
+    <text x="162" y="592">2.7k</text><text x="377" y="592">2.7k</text><text x="592" y="592">2.8k</text>
+  </g>
+  <g class="pt" text-anchor="middle" style="font-size: 13px">
+    <text x="162" y="616">125 skills</text><text x="377" y="616">255 skills</text><text x="592" y="616">1,000 skills</text>
+  </g>
+</svg>

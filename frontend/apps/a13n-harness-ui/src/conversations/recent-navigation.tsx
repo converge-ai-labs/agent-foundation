@@ -9,6 +9,7 @@ import { SidebarListNotice } from "./sidebar-read-feedback";
 import { useThreads } from "./queries";
 import { CoordinatorEntry } from "./coordinator-entry";
 import { ThreadRow } from "./thread-row";
+import { DraftNavigationRows } from "./draft-navigation-rows";
 import styles from "./conversation.module.css";
 
 import {
@@ -25,12 +26,14 @@ export function RecentNavigation({
   selected,
   selectedUpdatedAt,
   pinnedIds = EMPTY_PINNED_IDS,
+  newDrafts = [],
 }: {
   enabled: boolean;
   status?: boolean;
   selected?: Schema<"ThreadSummary">;
   selectedUpdatedAt: number;
   pinnedIds?: ReadonlySet<string>;
+  newDrafts?: readonly Schema<"NewDraftSummary">[];
 }) {
   const { t } = useTranslation();
   const belongs = useCallback(
@@ -99,11 +102,29 @@ export function RecentNavigation({
       );
     });
   const pagination = navigationPagination(list, rows);
+  const coordinatorIds = new Set(
+    rows
+      .filter(({ thread }) => thread.role === "coordinator" && !thread.archived)
+      .map(({ thread }) => thread.thread_id),
+  );
+  const topDrafts = status
+    ? []
+    : newDrafts.filter(
+        ({ coordinator_thread_id: owner }) =>
+          !owner || (!coordinatorIds.has(owner) && !pinnedIds.has(owner)),
+      );
   const renderRow = (row: NavigationRow) =>
     row.thread.role === "coordinator" ? (
       <CoordinatorEntry
         key={row.thread.thread_id}
         row={row}
+        newDrafts={
+          !status && !row.thread.archived
+            ? newDrafts.filter(
+                (draft) => draft.coordinator_thread_id === row.thread.thread_id,
+              )
+            : undefined
+        }
         activeWorkerCount={activeWorkerCounts.get(row.thread.thread_id) ?? 0}
         hasObservedWorker={ownersWithObservedWorkers.has(row.thread.thread_id)}
         enabled={enabled}
@@ -150,9 +171,10 @@ export function RecentNavigation({
   if (!status)
     return (
       <section aria-label={t("Recent chats")}>
+        <DraftNavigationRows drafts={topDrafts} />
         {rows.map(renderRow)}
         {loading}
-        {empty}
+        {!topDrafts.length && empty}
         {listNotice}
         {showMore}
       </section>

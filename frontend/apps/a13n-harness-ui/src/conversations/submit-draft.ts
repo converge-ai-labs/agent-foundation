@@ -86,7 +86,9 @@ export async function submitDraft(
   loadSkills?: LoadSkills,
   signal?: AbortSignal,
   preset?: string,
-  prepare?: () => Promise<void>,
+  prepare?: (
+    captureBeforePromotion: () => void,
+  ) => Promise<{ threadId?: string; skipSubmit?: boolean } | void>,
   captureAppContext?: () => Schema<"AppContextReference">[],
   retryParts?: OrderedInputPart[],
   acpCommands?: readonly Schema<"AcpCommand">[],
@@ -126,6 +128,7 @@ export async function submitDraft(
       excludedSlashNames,
     );
   draft.notify();
+  let targetThreadId = threadId;
   let captured: DraftCapture | undefined;
   let parts: OrderedInputPart[];
   let references: Schema<"SkillReference">[] = [];
@@ -136,10 +139,27 @@ export async function submitDraft(
   try {
     if (action === "send") appContext = captureAppContext?.() ?? [];
     transport.connectivity?.assertCanSubmit();
-    if (prepare) await prepare();
+    if (prepare) {
+      const prepared = await prepare(() => {
+        capturing = true;
+        captured = draft.capture();
+        capturing = false;
+      });
+      if (prepared?.threadId) targetThreadId = prepared.threadId;
+      if (prepared?.skipSubmit) {
+        captured?.doc.destroy();
+        captured?.optionsDoc.destroy();
+        draft.localInputs = draft.localInputs.filter(
+          (item) => item.id !== input.id,
+        );
+        draft.submission = { kind: "idle" };
+        draft.notify();
+        return false;
+      }
+    }
     signal?.throwIfAborted();
     capturing = true;
-    captured = draft.capture();
+    captured ??= draft.capture();
     capturing = false;
     parts =
       retryParts ??
@@ -210,14 +230,14 @@ export async function submitDraft(
       transport.connectivity?.assertCanSubmit();
       if (!preset)
         promptSubmitted(transport, {
-          threadId,
+          threadId: targetThreadId,
           projectId: projectId?.() ?? undefined,
           sourceId: input.id,
         });
       const accepted = await result(
         transport.client.POST("/api/threads/{thread_id}/submit", {
           headers,
-          params: { path: { thread_id: threadId } },
+          params: { path: { thread_id: targetThreadId } },
           body: {
             parts,
             ...(retryParts ? {} : { draft: captured.snapshot }),
@@ -228,7 +248,7 @@ export async function submitDraft(
           },
         }),
       );
-      if (!accepted.receipt_id || accepted.thread_id !== threadId)
+      if (!accepted.receipt_id || accepted.thread_id !== targetThreadId)
         throw new Error("Submission acknowledgement was incomplete.");
       acceptedReceipt = accepted.receipt_id;
     } else {

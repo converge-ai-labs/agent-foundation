@@ -5244,5 +5244,9 @@
   "Choose a tool or enter a valid tool ID or namespace prefix.": "Choose a tool or enter a valid tool ID or namespace prefix.",
   "Tool group": "Tool group",
   "Tool Search groups": "Tool Search groups",
-  "{{group}} · All tools in group": "{{group}} · All tools in group"
+  "{{group}} · All tools in group": "{{group}} · All tools in group",
+  "Dismiss_question": "Dismiss",
+  "Attempts_count": "Attempts",
+  "Key_map": "Key",
+  "Active_storage": "Active"
 }

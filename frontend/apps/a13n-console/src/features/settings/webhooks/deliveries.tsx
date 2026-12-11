@@ -126,7 +126,7 @@ export function WebhookDeliveries({
                   render: (item) => <DeliveryStatus delivery={item} />,
                 },
                 {
-                  label: t("Attempts"),
+                  label: t("Attempts", { context: "count" }),
                   align: "right",
                   render: (item) => item.attempts,
                 },
@@ -180,7 +180,7 @@ export function WebhookDeliveries({
               </dd>
               <dt>{t("Saved endpoint")}</dt>
               <dd>{selected.url}</dd>
-              <dt>{t("Attempts")}</dt>
+              <dt>{t("Attempts", { context: "count" })}</dt>
               <dd>{selected.attempts}</dd>
               <dt>{t("Created")}</dt>
               <dd>

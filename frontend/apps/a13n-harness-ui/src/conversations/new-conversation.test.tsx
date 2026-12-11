@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useContext, type ReactNode } from "react";
+import { ToastProvider } from "a13n-ui";
+import { HostViewContext } from "../app-plugins/context";
+import { WorkbenchAppScope } from "../app-plugins/host-scope";
 import {
   act,
   cleanup,
@@ -10,7 +14,14 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router";
+import {
+  Link,
+  MemoryRouter,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+} from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as Y from "yjs";
 import { GuestAccessContext, TransportContext } from "../transport/context";
@@ -21,12 +32,16 @@ import { Realtime } from "../transport/realtime";
 import { ComposerDrafts } from "./composer";
 import { previewInput } from "./local-input";
 import { ThreadDraft, decode, encode, replica, values } from "./draft";
+import { NewConversationPage, newConversationPath } from "./new-conversation";
+import { NewDraftStore, readOfflineDraft, saveOfflineDraft } from "./new-draft";
+import { DraftsPage } from "./drafts-page";
 import {
-  NewConversationDrafts,
-  NewConversationPage,
-  newConversationPath,
-} from "./new-conversation";
-import { NewDraftStore } from "./new-draft";
+  LegacyDraftRecovery,
+  useImportLegacyDraft,
+  useRecoverOfflineDrafts,
+} from "./new-draft-session";
+import { NewConversationDrafts } from "./composer-drafts";
+import { UnsentProvider } from "./unsent";
 import { i18n } from "../i18n";
 import { ConversationPage } from "./conversation";
 import { ConversationNavigation } from "./navigation";
@@ -35,11 +50,58 @@ import { LiveThreadsProvider } from "./live-threads";
 import type { Schema } from "../transport/client";
 
 const id = `thread_${"a".repeat(32)}`;
+const scope = "instance-one";
 const path = newConversationPath("project-one");
 const ownerId = `thread_${"c".repeat(32)}`;
 let ownerArchived = false;
 let createdOwner: string | undefined;
 let writes: Request[];
+let draftWrites: Request[];
+let newRows: Map<string, Schema<"NewDraftDetail">>;
+let replies: Schema<"DraftSummary">[];
+let replyError = false;
+let replyPause: Promise<void> | undefined;
+let ownerRows: Schema<"ThreadSummary">[];
+let lookupIds: string[][];
+let recent:
+  | { rows: Schema<"ThreadActivityView">[]; next_cursor: string | null }
+  | undefined;
+let discardPause: Promise<void> | undefined;
+let terminalFrames: Map<string, (threadId: string) => void>;
+let promotionWon: boolean;
+let suppressAcknowledgement: boolean;
+function activeNew() {
+  return [...drafts].findLast(([key]) => key.startsWith("draft_"))!;
+}
+function draftDetail(
+  draftId: string,
+  settings: Partial<Schema<"NewDraftDetail">> = {},
+): Schema<"NewDraftDetail"> {
+  return {
+    draft_id: draftId,
+    config_version: 1,
+    defaults: { project_id: "project-one" },
+    created_at: "2026-12-10T20:00:00Z",
+    updated_at: "2026-12-10T20:00:00Z",
+    ...settings,
+  };
+}
+function submittedWrites() {
+  return writes.filter((request) =>
+    new URL(request.url).pathname.endsWith("/submit"),
+  );
+}
+function promotionWrites() {
+  return writes.filter((request) =>
+    new URL(request.url).pathname.endsWith("/promote"),
+  );
+}
+async function send() {
+  const button = screen.getByRole("button", { name: "Send" });
+  await waitFor(() => expect(button).toHaveProperty("disabled", false));
+  fireEvent.click(button);
+}
+
 let reads: string[];
 let failure: "create" | "submit" | "reject" | "submit-reject" | null;
 let paused: Promise<void> | undefined;
@@ -90,6 +152,19 @@ beforeEach(() => {
     value: () => [],
   });
   writes = [];
+  draftWrites = [];
+  newRows = new Map();
+  replies = [];
+  replyError = false;
+  replyPause = undefined;
+  discardPause = undefined;
+  ownerRows = [{ ...threadDetail.thread, title: "Saved conversation" }];
+  lookupIds = [];
+  recent = undefined;
+  terminalFrames = new Map();
+  promotionWon = true;
+  suppressAcknowledgement = false;
+  sessionStorage.clear();
   savedConfiguration = { ...threadDetail.thread.configuration };
   reads = [];
   ownerArchived = false;
@@ -153,10 +228,6 @@ beforeEach(() => {
   drafts = new Map();
   localStorage.clear();
   creations = new NewDraftStore();
-  const initial = creations.get(drafts);
-  drafts.delete(initial.threadId);
-  initial.threadId = id;
-  drafts.set(id, initial.composer);
   queries = new QueryClient({
     defaultOptions: {
       queries: { retry: false, retryDelay: 0, staleTime: Infinity },
@@ -191,7 +262,10 @@ beforeEach(() => {
       height: 0,
     }),
   });
-  const serverDrafts = new Map<string, { input: Y.Doc; options: Y.Doc }>();
+  const serverDrafts = new Map<
+    string,
+    { input: Y.Doc; options: Y.Doc; id: string }
+  >();
   vi.spyOn(ThreadDraft.prototype, "connect").mockImplementation(function (
     this: ThreadDraft,
     _transport,
@@ -201,15 +275,16 @@ beforeEach(() => {
     const server = serverDrafts.get(threadId) ?? {
       input: new Y.Doc(),
       options: new Y.Doc(),
+      id: threadId.startsWith("draft_") ? threadId : "draft-one",
     };
     serverDrafts.set(threadId, server);
     const acknowledge = () =>
       queueMicrotask(() => {
-        if (active && !this.synchronized) {
+        if (active && !suppressAcknowledgement && !this.synchronized) {
           Y.applyUpdate(server.input, Y.encodeStateAsUpdate(this.doc));
           Y.applyUpdate(server.options, Y.encodeStateAsUpdate(this.optionsDoc));
           this.receive({
-            draft_id: "draft-one",
+            draft_id: server.id,
             participant_id: "participant-one",
             participants: {},
             update_base64: encode(Y.encodeStateAsUpdate(server.input)),
@@ -219,6 +294,21 @@ beforeEach(() => {
           });
         }
       });
+    terminalFrames.set(threadId, (converted) => {
+      serverDrafts.set(converted, server);
+      this.receive(
+        {
+          draft_id: server.id,
+          participant_id: "participant-one",
+          participants: {},
+          update_base64: encode(Y.encodeStateAsUpdate(server.input)),
+          options_update_base64: encode(Y.encodeStateAsUpdate(server.options)),
+          converted_thread_id: converted,
+          closed: true,
+        },
+        threadId.startsWith("draft_"),
+      );
+    });
     this.doc.on("update", acknowledge);
     this.optionsDoc.on("update", acknowledge);
     acknowledge();
@@ -226,6 +316,7 @@ beforeEach(() => {
       presence() {},
       close: () => {
         active = false;
+        terminalFrames.delete(threadId);
         this.doc.off("update", acknowledge);
         this.optionsDoc.off("update", acknowledge);
       },
@@ -238,12 +329,40 @@ beforeEach(() => {
       const pathname = url.pathname;
       if (request.method === "GET") {
         reads.push(pathname);
+        if (pathname === "/api/drafts") {
+          await replyPause;
+          return replyError
+            ? json({ error: { message: "Replies unavailable" } }, 500)
+            : json(replies);
+        }
+        if (pathname === "/api/new-drafts")
+          return json(
+            [...newRows.values()]
+              .filter((draft) => !draft.converted_thread_id)
+              .map((draft) => ({
+                ...draft,
+                project_id: draft.defaults?.project_id,
+              })),
+          );
+        if (pathname.startsWith("/api/new-drafts/")) {
+          const row = newRows.get(pathname.split("/").at(-1)!);
+          return row
+            ? json(row)
+            : json(
+                {
+                  error: { code: "draft_missing", message: "Draft not found." },
+                },
+                404,
+              );
+        }
+
         if (pathname === "/api/projects")
           return json([
             { project_id: "project-one", name: "Example project", roots: [] },
             { project_id: "project-two", name: "Second project", roots: [] },
           ]);
-        if (pathname === "/api/setup") return json({ needed: false });
+        if (pathname === "/api/setup")
+          return json({ needed: false, draft_scope: scope });
         if (pathname === "/api/status")
           return json({ features: { host_git: gitProject } });
         if (pathname === "/api/host/git/repository")
@@ -372,8 +491,18 @@ beforeEach(() => {
           });
         if (pathname.endsWith("/context-usage") || pathname.endsWith("/skills"))
           return json({});
-        if (pathname === "/api/threads/activity")
+        if (pathname === "/api/threads/activity") {
+          if (
+            recent &&
+            url.searchParams.get("project_id") === "project-one" &&
+            url.searchParams.get("limit") === "5"
+          ) {
+            if (url.searchParams.has("cursor"))
+              return json({ rows: [{ thread: ownerRows.at(-1)! }], total: 6 });
+            return json({ ...recent, total: 6 });
+          }
           return json({ rows: [], active_rows: [], total: 0 });
+        }
         if (pathname.startsWith("/api/operations/"))
           return json({
             receipt: { receipt_id: "receipt-one", thread_id: id },
@@ -405,6 +534,101 @@ beforeEach(() => {
           },
         });
       }
+      if (pathname === "/api/threads/lookup") {
+        const { thread_ids } = (await request.json()) as Schema<"ThreadLookup">;
+        lookupIds.push(thread_ids);
+        return json({
+          threads: ownerRows.filter((thread) =>
+            thread_ids.includes(thread.thread_id),
+          ),
+        });
+      }
+      if (pathname === "/api/new-drafts") {
+        draftWrites.push(request.clone());
+        const { draft_id, update_base64, options_update_base64, ...settings } =
+          (await request.json()) as Schema<"NewDraftCreate">;
+        await paused;
+        if (failure === "reject")
+          return json({ error: { message: "Configuration not ready" } }, 400);
+        if (newRows.has(draft_id!)) return json(newRows.get(draft_id!));
+        const input = replica(decode(update_base64!));
+        const options = replica(decode(options_update_base64!));
+        serverDrafts.set(draft_id!, { input, options, id: draft_id! });
+        const row = draftDetail(draft_id!, {
+          ...settings,
+          preview_text: values(input).prompt,
+        });
+        newRows.set(draft_id!, row);
+        return json(row, 201);
+      }
+      if (
+        pathname.startsWith("/api/new-drafts/") &&
+        request.method === "PATCH"
+      ) {
+        draftWrites.push(request.clone());
+        const draftId = pathname.split("/").at(-1)!;
+        const current = newRows.get(draftId)!;
+        const { expected_version, ...patch } =
+          (await request.json()) as Schema<"NewDraftPatch">;
+        if (current.config_version !== expected_version)
+          return json(
+            {
+              error: {
+                code: "draft_config_conflict",
+                message: "Draft settings changed elsewhere.",
+              },
+            },
+            409,
+          );
+        const next = {
+          ...current,
+          ...patch,
+          config_version: expected_version + 1,
+        };
+        newRows.set(draftId, next as Schema<"NewDraftDetail">);
+        return json(next);
+      }
+      if (
+        pathname.startsWith("/api/new-drafts/") &&
+        request.method === "DELETE"
+      ) {
+        draftWrites.push(request.clone());
+        await discardPause;
+        newRows.delete(pathname.split("/").at(-1)!);
+        return new Response(null, { status: 204 });
+      }
+      if (pathname.endsWith("/promote")) {
+        writes.push(request.clone());
+        const draftId = pathname.split("/").at(-2)!;
+        const draft = newRows.get(draftId)!;
+        const { expected_version, source_id } =
+          (await request.json()) as Schema<"NewDraftPromoteRequest">;
+        if (expected_version !== draft.config_version)
+          return json(
+            {
+              error: {
+                code: "draft_config_conflict",
+                message: "Draft settings changed elsewhere.",
+              },
+            },
+            409,
+          );
+        createdOwner = draft.coordinator_thread_id ?? undefined;
+        terminalFrames.get(draftId)?.(id);
+        newRows.set(draftId, {
+          ...draft,
+          converted_thread_id: id,
+          conversion_source_id: source_id,
+        });
+        if (failure === "create")
+          throw new TypeError("Promotion acknowledgement lost");
+        return json({
+          draft_id: draftId,
+          thread: threadDetail.thread,
+          created_now: promotionWon,
+          conversion_source_id: source_id,
+        });
+      }
       // A timer-driven activity lookup is a read sent as POST: it fails like any unmocked read and is
       // not a write, so write counts do not depend on whether its timer fired before an assertion.
       if (pathname === "/api/threads/activity/lookup")
@@ -430,20 +654,6 @@ beforeEach(() => {
         return json({
           ...threadDetail.thread,
           configuration: savedConfiguration,
-        });
-      }
-      if (pathname === "/api/threads") {
-        createdOwner = (await request.clone().json()).coordinator_thread_id;
-        await paused;
-        if (failure === "create")
-          throw new TypeError("Creation acknowledgement lost");
-        if (failure === "reject")
-          return json({ error: { message: "Configuration not ready" } }, 400);
-        return json({
-          thread_id: id,
-          ...(createdOwner
-            ? { role: "worker", coordinator_thread_id: createdOwner }
-            : {}),
         });
       }
       if (pathname.endsWith("/attachments"))
@@ -480,13 +690,32 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
+function DraftRecovery({ children }: { children: ReactNode }) {
+  const recovery = useImportLegacyDraft();
+  useRecoverOfflineDrafts();
+  return <LegacyDraftRecovery value={recovery}>{children}</LegacyDraftRecovery>;
+}
 function Location() {
   const location = useLocation();
+  const navigate = useNavigate();
   return (
     <>
       <output aria-label="Location">{location.pathname}</output>
       <output aria-label="Search">{location.search}</output>
+      <button
+        onClick={() => void navigate(`/drafts/${[...newRows.keys()].at(-1)}`)}
+      >
+        Return to draft
+      </button>
     </>
+  );
+}
+function AppProjectProbe() {
+  const context = useContext(HostViewContext);
+  return (
+    <output aria-label="App project">
+      {context?.activeProjectId} {context?.activeProject?.name}
+    </output>
   );
 }
 function mount(
@@ -495,6 +724,7 @@ function mount(
   coordinatorByDefault = false,
   guest: Schema<"ShareAccess"> | null = null,
   recover: boolean | (() => Promise<() => void>) = false,
+  appProject = false,
 ) {
   const transport = createTransport("test", () => {});
   transports.push(transport);
@@ -515,53 +745,91 @@ function mount(
             <NewConversationDrafts value={creations}>
               <MemoryRouter initialEntries={[initial]}>
                 <LiveThreadsProvider>
-                  {sidebar && (
-                    <ChatSearchProvider>
-                      <ConversationNavigation />
-                    </ChatSearchProvider>
-                  )}
-                  <Link to="/settings">Settings</Link>
-                  <Link to={initial}>Return to draft</Link>
-                  <Link to="/">Home</Link>
-                  <Link to={newConversationPath("project-two")}>
-                    New in second project
-                  </Link>
-                  <Link to={newConversationPath()}>New without project</Link>
-                  <Location />
-                  <Routes>
-                    <Route
-                      path="/new"
-                      element={
-                        <NewConversationPage
-                          coordinatorByDefault={coordinatorByDefault}
+                  <UnsentProvider>
+                    {sidebar && (
+                      <ChatSearchProvider>
+                        <ConversationNavigation />
+                      </ChatSearchProvider>
+                    )}
+                    <Link to="/settings">Settings</Link>
+
+                    <Link to="/">Home</Link>
+                    <Link to={newConversationPath("project-two")}>
+                      New in second project
+                    </Link>
+                    <Link to={newConversationPath()}>New without project</Link>
+                    <Location />
+                    {appProject && (
+                      <ToastProvider closeLabel="Dismiss notification">
+                        <WorkbenchAppScope
+                          isMobile={false}
+                          features={{}}
                           profile={{ display_name: "Test", color: "#000000" }}
-                          unauthorized={() => {}}
+                        >
+                          <AppProjectProbe />
+                        </WorkbenchAppScope>
+                      </ToastProvider>
+                    )}
+                    <DraftRecovery>
+                      <Routes>
+                        <Route
+                          path="/new"
+                          element={
+                            <NewConversationPage
+                              coordinatorByDefault={coordinatorByDefault}
+                              profile={{
+                                display_name: "Test",
+                                color: "#000000",
+                              }}
+                              unauthorized={() => {}}
+                            />
+                          }
                         />
-                      }
-                    />
-                    <Route
-                      path="/"
-                      element={
-                        <NewConversationPage
-                          coordinatorByDefault={coordinatorByDefault}
-                          profile={{ display_name: "Test", color: "#000000" }}
-                          unauthorized={() => {}}
+                        <Route path="/drafts" element={<DraftsPage />} />
+                        <Route
+                          path="/drafts/:draftId"
+                          element={
+                            <NewConversationPage
+                              coordinatorByDefault={coordinatorByDefault}
+                              profile={{
+                                display_name: "Test",
+                                color: "#000000",
+                              }}
+                              unauthorized={() => {}}
+                            />
+                          }
                         />
-                      }
-                    />
-                    <Route
-                      path="/threads/:threadId"
-                      element={
-                        <GuestAccessContext value={guest}>
-                          <ConversationPage
-                            profile={{ display_name: "Test", color: "#000000" }}
-                            unauthorized={() => {}}
-                          />
-                        </GuestAccessContext>
-                      }
-                    />
-                    <Route path="*" element={<p>Other page</p>} />
-                  </Routes>
+                        <Route
+                          path="/"
+                          element={
+                            <NewConversationPage
+                              coordinatorByDefault={coordinatorByDefault}
+                              profile={{
+                                display_name: "Test",
+                                color: "#000000",
+                              }}
+                              unauthorized={() => {}}
+                            />
+                          }
+                        />
+                        <Route
+                          path="/threads/:threadId"
+                          element={
+                            <GuestAccessContext value={guest}>
+                              <ConversationPage
+                                profile={{
+                                  display_name: "Test",
+                                  color: "#000000",
+                                }}
+                                unauthorized={() => {}}
+                              />
+                            </GuestAccessContext>
+                          }
+                        />
+                        <Route path="*" element={<p>Other page</p>} />
+                      </Routes>
+                    </DraftRecovery>
+                  </UnsentProvider>
                 </LiveThreadsProvider>
               </MemoryRouter>
             </NewConversationDrafts>
@@ -585,165 +853,8 @@ async function fill(projectName = "Example project") {
   expect(
     screen.getByRole("combobox", { name: "Project" }).textContent,
   ).toContain(projectName);
-  act(() => drafts.get(id)!.doc.getText("text").insert(0, "Build this"));
+  act(() => activeNew()[1].doc.getText("text").insert(0, "Build this"));
 }
-
-it("keeps the blank composer and files local, then creates, uploads, synchronizes and sends exactly once", async () => {
-  paused = new Promise<void>((resolve) => {
-    releaseUpload = resolve;
-  });
-  const view = mount();
-  await fill();
-  fireEvent.change(view.container.querySelector('input[type="file"]')!, {
-    target: {
-      files: [new File(["notes"], "notes.txt", { type: "text/plain" })],
-    },
-  });
-  await screen.findByRole("button", { name: "notes.txt - ready to upload" });
-  expect(writes).toHaveLength(0);
-  // Workbench discovery may read activity, but blank input has no Thread yet.
-  expect(
-    reads.some(
-      (item) =>
-        item.startsWith("/api/threads/") && item !== "/api/threads/activity",
-    ),
-  ).toBe(false);
-  expect(ThreadDraft.prototype.connect).not.toHaveBeenCalled();
-  const send = screen.getByRole("button", { name: "Send" });
-  fireEvent.click(send);
-  fireEvent.click(send);
-  await waitFor(() => expect(writes).toHaveLength(1));
-  expect(screen.getByLabelText("Location").textContent).toBe("/new");
-  // The authored text echoes at once; its position stays local until the Thread
-  // exists and the server admits the message.
-  const echoes = [...view.container.querySelectorAll("[data-message-id]")];
-  expect(echoes).toHaveLength(1);
-  expect(echoes[0].textContent).toContain("Build this");
-  expect(screen.getByRole("button", { name: "Submitting" })).toBeTruthy();
-  await act(async () => releaseUpload!());
-  await waitFor(() =>
-    expect(screen.getByLabelText("Location").textContent).toBe(
-      `/threads/${id}`,
-    ),
-  );
-  expect(writes.map((request) => new URL(request.url).pathname)).toEqual([
-    "/api/threads",
-    `/api/threads/${id}/attachments`,
-    `/api/threads/${id}/submit`,
-  ]);
-  expect(await writes[0].json()).toEqual({
-    thread_id: id,
-    defaults: { project_id: "project-one" },
-  });
-  const submitted: Schema<"SubmitRequest"> = await writes[2].json();
-  expect(submitted).toMatchObject({
-    draft: { draft_id: "draft-one" },
-    mode: "normal",
-    parts: [{ attachment_id: "attachment-one" }, "Build this"],
-    source_id: expect.stringMatching(/^input_[0-9a-f]{32}$/),
-  });
-  const captured = replica(decode(submitted.draft!.update_base64));
-  try {
-    expect(values(captured)).toEqual({
-      prompt: "Build this",
-      attachment_ids: ["attachment-one"],
-    });
-  } finally {
-    captured.destroy();
-  }
-  expect(values(drafts.get(id)!.doc).prompt).toBe("");
-});
-
-it("retains rejected creation input and permits an explicit retry with the same identity", async () => {
-  failure = "reject";
-  mount();
-  await fill();
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  await screen.findByText("Configuration not ready");
-  expect(values(drafts.get(id)!.doc).prompt).toBe("Build this");
-  expect(creations.current!.attempted).toBe(false);
-  failure = null;
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  await waitFor(() =>
-    expect(screen.getByLabelText("Location").textContent).toBe(
-      `/threads/${id}`,
-    ),
-  );
-  expect((await writes[0].json()).thread_id).toBe(
-    (await writes[1].json()).thread_id,
-  );
-});
-
-it("keeps rejected first input on the New page and retries without recreating the Thread", async () => {
-  failure = "submit-reject";
-  const view = mount();
-  await fill();
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  await screen.findByText("Chat busy");
-  fireEvent.click(screen.getByRole("link", { name: "New in second project" }));
-  await screen.findByText("Project changes are paused");
-  expect(
-    screen.getByRole("link", { name: "Open saved draft" }).getAttribute("href"),
-  ).toBe(`/threads/${id}?compose=1`);
-  expect(creations.current!.defaults.project_id).toBe("project-one");
-  expect(screen.getByLabelText("Location").textContent).toBe("/new");
-  expect(view.container.querySelector("[data-message-id]")).toBeNull();
-  expect(values(drafts.get(id)!.doc).prompt).toBe("Build this");
-  expect(writes).toHaveLength(2);
-  failure = null;
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  await waitFor(() =>
-    expect(screen.getByLabelText("Location").textContent).toBe(
-      `/threads/${id}`,
-    ),
-  );
-  expect(writes.map((request) => new URL(request.url).pathname)).toEqual([
-    "/api/threads",
-    `/api/threads/${id}/submit`,
-    `/api/threads/${id}/submit`,
-  ]);
-  expect(values(drafts.get(id)!.doc).prompt).toBe("");
-});
-
-it("does not send after navigating away during creation and preserves the draft for return", async () => {
-  let resume!: () => void;
-  paused = new Promise<void>((resolve) => {
-    resume = resolve;
-  });
-  mount();
-  await fill();
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  await waitFor(() => expect(writes).toHaveLength(1));
-  fireEvent.click(screen.getByRole("link", { name: "Settings" }));
-  await act(async () => resume());
-  expect(writes).toHaveLength(1);
-  expect(screen.getByLabelText("Location").textContent).toBe("/settings");
-  fireEvent.click(screen.getByRole("link", { name: "Return to draft" }));
-  await screen.findByRole("textbox", { name: "Shared prompt" });
-  expect(values(drafts.get(id)!.doc).prompt).toBe("Build this");
-  expect(writes).toHaveLength(1);
-});
-
-it("does not steal navigation when an uncertain creation is reconciled after leaving the page", async () => {
-  failure = "create";
-  mount();
-  await fill();
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  await screen.findByText(
-    "Unable to reach the server. Check your connection and try again.",
-  );
-  let resume!: () => void;
-  readPaused = new Promise<void>((resolve) => {
-    resume = resolve;
-  });
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  await waitFor(() => expect(reads).toContain(`/api/threads/${id}`));
-  fireEvent.click(screen.getByRole("link", { name: "Settings" }));
-  await act(async () => resume());
-  expect(creations.current!.created).toBe(true);
-  expect(screen.getByLabelText("Location").textContent).toBe("/settings");
-  expect(writes).toHaveLength(1);
-});
 
 it("distinguishes inherited choices and sends an independent model without changing the agent binding", async () => {
   const capture = vi.spyOn(ThreadDraft.prototype, "capture");
@@ -771,8 +882,13 @@ it("distinguishes inherited choices and sends an independent model without chang
   await user.click(screen.getByRole("button", { name: "Thinking" }));
   await user.click(screen.getByRole("button", { name: /Quick thinking/ }));
   await user.keyboard("[Escape]");
+  await waitFor(() =>
+    expect([...newRows.values()][0]?.defaults?.model_controls?.thinking).toBe(
+      "low",
+    ),
+  );
   await user.click(screen.getByRole("link", { name: "Settings" }));
-  await user.click(screen.getByRole("link", { name: "Return to draft" }));
+  await user.click(screen.getByRole("button", { name: "Return to draft" }));
   expect(
     screen.getByLabelText(/^Agent: Reviewer\. Model:/).textContent,
   ).toContain("Primary model");
@@ -784,8 +900,7 @@ it("distinguishes inherited choices and sends an independent model without chang
   );
   await user.click(screen.getByRole("button", { name: "Send" }));
   await waitFor(() => expect(writes).toHaveLength(2));
-  expect(await writes[0].json()).toEqual({
-    thread_id: id,
+  expect(await draftWrites.at(-1)!.json()).toMatchObject({
     defaults: {
       project_id: "project-one",
       agent_id: "agent-two",
@@ -793,7 +908,7 @@ it("distinguishes inherited choices and sends an independent model without chang
       model_controls: { thinking: "low" },
     },
   });
-  expect(await writes[1].json()).toEqual({
+  expect(await submittedWrites()[0].json()).toEqual({
     draft: capture.mock.results.at(-1)!.value.snapshot,
     mode: "normal",
     parts: ["Build this"],
@@ -812,7 +927,7 @@ it("keeps accepted input and the next prompt visible while the new chat loads", 
   });
   const view = mount();
   await fill();
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  await send();
   await waitFor(() =>
     expect(
       vi
@@ -869,200 +984,6 @@ function reload(initial = path) {
   creations = new NewDraftStore();
   return mount(initial);
 }
-
-it("checks uncertain creation without input and opens the exact existing chat without sending", async () => {
-  failure = "create";
-  mount();
-  await fill();
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  await screen.findByText(
-    "Unable to reach the server. Check your connection and try again.",
-  );
-  act(() => {
-    const text = creations.current!.composer.doc.getText("text");
-    text.delete(0, text.length);
-  });
-  reload(newConversationPath("project-two"));
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Check chat status" }),
-  );
-  await waitFor(() =>
-    expect(screen.getByLabelText("Location").textContent).toBe(
-      `/threads/${id}`,
-    ),
-  );
-  expect(reads).toContain(`/api/threads/${id}`);
-  expect(creations.current!.created).toBe(true);
-  expect(writes).toHaveLength(1);
-});
-
-it("waits for creation already in flight before checking status after navigation", async () => {
-  let resume!: () => void;
-  paused = new Promise<void>((resolve) => {
-    resume = resolve;
-  });
-  mount();
-  await fill();
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  await waitFor(() => expect(writes).toHaveLength(1));
-  fireEvent.click(screen.getByRole("link", { name: "Settings" }));
-  fireEvent.click(screen.getByRole("link", { name: "Return to draft" }));
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Check chat status" }),
-  );
-  await screen.findByRole("button", { name: "Checking chat…" });
-  expect(reads).not.toContain(`/api/threads/${id}`);
-  expect(
-    (screen.getByRole("button", { name: "Submitting" }) as HTMLButtonElement)
-      .disabled,
-  ).toBe(true);
-  await act(async () => resume());
-  await waitFor(() =>
-    expect(screen.getByLabelText("Location").textContent).toBe(
-      `/threads/${id}`,
-    ),
-  );
-  expect(writes).toHaveLength(1);
-});
-
-it("restores text and choices after a full reload and persists deleting the input", async () => {
-  mount();
-  await fill();
-  act(() => {
-    creations.current!.defaults.default_model_id = "model-two";
-    creations.current!.composer.notify();
-  });
-  fireEvent.click(screen.getByRole("link", { name: "New in second project" }));
-  await screen.findByRole("heading", {
-    name: "What can I help with?",
-  });
-  reload("/");
-  await screen.findByRole("heading", {
-    name: "What can I help with?",
-  });
-  expect(screen.getByRole("textbox", { name: "Message" }).textContent).toBe(
-    "Build this",
-  );
-  expect(creations.current!.threadId).toBe(id);
-  expect(screen.getByLabelText(/^Agent: .*\. Model:/).textContent).toContain(
-    "Other model",
-  );
-  act(() => {
-    const text = creations.current!.composer.doc.getText("text");
-    text.delete(0, text.length);
-  });
-  reload("/");
-  await screen.findByRole("textbox", { name: "Message" });
-  expect(values(creations.current!.composer.doc).prompt).toBe("");
-  expect(writes).toHaveLength(0);
-});
-
-it("retains the exact identity and frozen project when creation is uncertain across reload", async () => {
-  failure = "create";
-  mount();
-  await fill();
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  await screen.findByText(
-    "Unable to reach the server. Check your connection and try again.",
-  );
-  reload(newConversationPath("project-two"));
-  await screen.findByRole("heading", {
-    name: "What can I help with?",
-  });
-  expect(creations.current!.attempted).toBe(true);
-  expect(creations.current!.threadId).toBe(id);
-  expect(creations.current!.defaults.project_id).toBe("project-one");
-  expect(screen.getByRole("textbox", { name: "Message" }).textContent).toBe(
-    "Build this",
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  await waitFor(() =>
-    expect(screen.getByLabelText("Location").textContent).toBe(
-      `/threads/${id}`,
-    ),
-  );
-  expect(reads).toContain(`/api/threads/${id}`);
-  expect(writes).toHaveLength(1);
-  expect(values(drafts.get(id)!.doc).prompt).toBe("Build this");
-});
-
-it("keeps an uncertain submission blocked after reload rather than replaying input", async () => {
-  failure = "submit";
-  const view = mount();
-  await fill();
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  await waitFor(() => expect(drafts.get(id)!.submission.kind).toBe("unknown"));
-  expect(screen.getByLabelText("Location").textContent).toBe("/new");
-  expect(view.container.querySelector("[data-message-id]")).toBeNull();
-  expect(
-    screen.queryByRole("button", { name: "Allow new message" }),
-  ).toBeNull();
-  expect(values(drafts.get(id)!.doc).prompt).toBe("Build this");
-  expect(writes).toHaveLength(2);
-  reload();
-  await screen.findByText(/Your message may already be sent\. Open the chat/);
-  expect(creations.current!.composer.submission.kind).toBe("unknown");
-  const restored = creations.current!.composer;
-  const textbox = screen.getByRole("textbox", { name: "Shared prompt" });
-  const originalReads = reads.length;
-  const originalWrites = writes.length;
-  await act(() => i18n.changeLanguage("zh-CN"));
-  await screen.findByText("你的消息可能已发送。再次发送前，请打开对话确认。");
-  expect(screen.getByRole("textbox", { name: "共享输入" })).toBe(textbox);
-  expect(textbox.textContent).toBe("Build this");
-  expect(creations.current!.composer).toBe(restored);
-  expect(restored.submission.kind).toBe("unknown");
-  expect(screen.getByRole("button", { name: "发送" })).toHaveProperty(
-    "disabled",
-    true,
-  );
-  expect(reads).toHaveLength(originalReads);
-  expect(writes).toHaveLength(originalWrites);
-  await act(() => i18n.changeLanguage("en"));
-  fireEvent.click(screen.getByRole("link", { name: "New in second project" }));
-  await screen.findByText("Project changes are paused");
-  expect(creations.current!.defaults.project_id).toBe("project-one");
-  expect(
-    screen.queryByRole("button", { name: "Check chat status" }),
-  ).toBeNull();
-  expect(
-    (screen.getByRole("button", { name: "Send" }) as HTMLButtonElement)
-      .disabled,
-  ).toBe(true);
-  expect(
-    screen.getByRole("textbox", { name: "Shared prompt" }).textContent,
-  ).toBe("Build this");
-  expect(writes).toHaveLength(2);
-  fireEvent.click(screen.getByRole("button", { name: "Review message" }));
-  await screen.findByRole("button", { name: "Refresh chat" });
-  expect(screen.getByLabelText("Location").textContent).toBe(`/threads/${id}`);
-  expect(reads).toContain(`/api/threads/${id}/transcript`);
-  expect(drafts.get(id)!.submission.kind).toBe("unknown");
-  expect(writes).toHaveLength(2);
-});
-
-it("retains staged files across project switches and explicitly requires reattachment after reload", async () => {
-  const view = mount();
-  await fill();
-  fireEvent.change(view.container.querySelector('input[type="file"]')!, {
-    target: {
-      files: [new File(["notes"], "notes.txt", { type: "text/plain" })],
-    },
-  });
-  fireEvent.click(screen.getByRole("link", { name: "New in second project" }));
-  await screen.findByRole("heading", {
-    name: "What can I help with?",
-  });
-  expect(creations.current!.composer.uploads.size).toBe(1);
-  reload("/");
-  await screen.findByText(/Local attachments are lost on reload/);
-  expect(values(creations.current!.composer.doc).prompt).toBe("Build this");
-  expect(
-    (screen.getByRole("button", { name: "Send" }) as HTMLButtonElement)
-      .disabled,
-  ).toBe(true);
-  expect(writes).toHaveLength(0);
-});
 
 it("uses the focused first frame without waiting for a slow detail read or allowing it to roll status back", async () => {
   let release!: () => void;
@@ -1271,10 +1192,10 @@ it("reveals setup errors instead of trapping a retained new draft behind loading
   expect(screen.getByText("Choose an available agent")).toBeTruthy();
   expect(screen.getByRole("link", { name: "Continue setup" })).toBeTruthy();
   expect(screen.queryByText("Preparing your chat…")).toBeNull();
-  act(() => drafts.get(id)!.doc.getText("text").insert(0, "Keep this"));
+  act(() => activeNew()[1].doc.getText("text").insert(0, "Keep this"));
   fireEvent.keyDown(editor, { key: "Enter" });
   expect(writes).toHaveLength(0);
-  expect(values(drafts.get(id)!.doc).prompt).toBe("Keep this");
+  expect(values(activeNew()[1].doc).prompt).toBe("Keep this");
 });
 
 it("shows cached history before replay and draft sync while keeping Send guarded", async () => {
@@ -1750,7 +1671,7 @@ it("offers Worktree after switching a new Git chat to Full Control and submits t
   expect(
     screen.getByRole("button", { name: "Turn off worktree mode" }),
   ).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  await send();
   await waitFor(() =>
     expect(writes.some((request) => request.url.endsWith("/submit"))).toBe(
       true,
@@ -1760,7 +1681,7 @@ it("offers Worktree after switching a new Git chat to Full Control and submits t
   const submitted = await submit.json();
   expect(submitted.mode).toBe("worktree");
   expect(submitted).not.toHaveProperty("environment");
-  expect(await writes[0].json()).toHaveProperty(
+  expect(await draftWrites.at(-1)!.json()).toHaveProperty(
     "defaults.environment_profile_id",
     "environment-native",
   );
@@ -1768,16 +1689,20 @@ it("offers Worktree after switching a new Git chat to Full Control and submits t
 });
 
 it("repairs a failed creation preview and omits followed directories and the reset profile for a worker", async () => {
-  const initial = creations.current!;
-  initial.defaults = {
-    project_id: "project-one",
-    local_roots: ["/reviewed"],
-    environment_bindings: [],
-    default_environment: "workspace",
-    environment_profile_id: "environment-removed",
-  };
-  initial.coordinatorThreadId = ownerId;
-  initial.save();
+  const draftId = `draft_${"b".repeat(32)}`;
+  newRows.set(
+    draftId,
+    draftDetail(draftId, {
+      coordinator_thread_id: ownerId,
+      defaults: {
+        project_id: "project-one",
+        local_roots: ["/reviewed"],
+        environment_bindings: [],
+        default_environment: "workspace",
+        environment_profile_id: "environment-removed",
+      },
+    }),
+  );
   const original = vi.mocked(fetch).getMockImplementation()!;
   vi.mocked(fetch).mockImplementation(async (input) => {
     const request = input as Request;
@@ -1798,10 +1723,10 @@ it("repairs a failed creation preview and omits followed directories and the res
     }
     return original(request);
   });
-  mount(newConversationPath("project-one", ownerId));
+  mount(`/drafts/${draftId}`);
   const user = userEvent.setup({ pointerEventsCheck: 0 });
-  await screen.findByRole("textbox", { name: "Message" });
-  act(() => drafts.get(id)!.doc.getText("text").insert(0, "Keep my draft"));
+  await screen.findByRole("textbox", { name: "Shared prompt" });
+  act(() => activeNew()[1].doc.getText("text").insert(0, "Keep my draft"));
   const send = screen.getByRole<HTMLButtonElement>("button", {
     name: "Send",
   });
@@ -1824,7 +1749,7 @@ it("repairs a failed creation preview and omits followed directories and the res
       true,
     ),
   );
-  const { defaults, coordinator_thread_id } = await writes[0].json();
+  const { defaults, coordinator_thread_id } = await draftWrites.at(-1)!.json();
   expect(coordinator_thread_id).toBe(ownerId);
   expect(defaults.project_id).toBe("project-one");
   for (const field of [
@@ -1904,7 +1829,7 @@ it("preserves inherited project directories after applying projectless settings 
       true,
     ),
   );
-  expect((await writes[0].json()).defaults).toEqual({
+  expect((await draftWrites.at(-1)!.json()).defaults).toEqual({
     project_id: "project-one",
   });
 });
@@ -1968,7 +1893,9 @@ it("only uses inherited directories from a Project preview when the Project list
   ).toBeTruthy();
   expect(dialog.queryByText("Working directories unavailable")).toBeNull();
   await user.click(apply);
-  expect(creations.current!.defaults).toEqual({
+  act(() => activeNew()[1].doc.getText("text").insert(0, "Keep these choices"));
+  await waitFor(() => expect(newRows.size).toBe(1));
+  expect([...newRows.values()][0]!.defaults).toEqual({
     project_id: "project-one",
     local_roots: ["/project-root", "/added"],
     environment_bindings: bindings,
@@ -2471,166 +2398,6 @@ it("publishes a saved title before a follow-up read and leaves history untouched
   }
 });
 
-it("stages Coordinator locally, restores it and creates directly before Goal submission without confirmation", async () => {
-  failure = "submit-reject";
-  mount();
-  await fill();
-  await userEvent.click(screen.getByRole("button", { name: "Chat options" }));
-  const toggle = screen.getByRole("switch", { name: "Coordinate agents" });
-  fireEvent.click(toggle);
-  expect(toggle.getAttribute("aria-checked")).toBe("true");
-  fireEvent.click(toggle);
-  expect(toggle.getAttribute("aria-checked")).toBe("false");
-  fireEvent.click(toggle);
-  if (!screen.queryByRole("switch", { name: "Goal" }))
-    await userEvent.click(screen.getByRole("button", { name: "Chat options" }));
-  fireEvent.click(screen.getByRole("switch", { name: "Goal" }));
-  expect(writes).toHaveLength(0);
-  expect(screen.queryByRole("dialog", { name: /coordinator/i })).toBeNull();
-  const restored = new NewDraftStore();
-  expect(restored.get(new Map()).composer.coordinator).toBe(true);
-  restored.dispose();
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  await screen.findByText("Chat busy");
-  expect(writes.map((request) => new URL(request.url).pathname)).toEqual([
-    "/api/threads",
-    `/api/threads/${id}/submit`,
-  ]);
-  expect(await writes[0].clone().json()).toMatchObject({
-    thread_id: id,
-    coordinator: true,
-  });
-  expect(await writes[1].clone().json()).toMatchObject({
-    mode: "goal",
-    parts: ["Build this"],
-  });
-  expect(
-    screen.queryByRole("switch", { name: "Coordinate agents" }),
-  ).toBeNull();
-  expect(screen.getByText("Coordinator")).toBeTruthy();
-  expect(values(drafts.get(id)!.doc).prompt).toBe("Build this");
-  failure = null;
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  await waitFor(() => expect(writes).toHaveLength(3));
-  expect(new URL(writes[2].url).pathname).toBe(`/api/threads/${id}/submit`);
-});
-
-it("restores worker assignment and removes only ownership without losing the authored draft", async () => {
-  mount(newConversationPath("project-one", ownerId), false, true);
-  await fill();
-  await screen.findByText("Managed by - Project manager");
-  expect(
-    screen.queryByRole("switch", { name: "Coordinate agents" }),
-  ).toBeNull();
-  expect(
-    (screen.getByRole("combobox", { name: "Project" }) as HTMLButtonElement)
-      .disabled,
-  ).toBe(true);
-  if (!screen.queryByRole("switch", { name: "Goal" }))
-    await userEvent.click(screen.getByRole("button", { name: "Chat options" }));
-  fireEvent.click(screen.getByRole("switch", { name: "Goal" }));
-  const composer = drafts.get(id)!;
-  act(() => {
-    creations.current!.defaults.default_model_id = "model-two";
-    composer.notify();
-  });
-  const restored = new NewDraftStore();
-  const retained = restored.get(new Map());
-  expect(retained.coordinatorThreadId).toBe(ownerId);
-  expect(retained.composer.coordinator).toBe(false);
-  restored.dispose();
-  fireEvent.click(
-    screen.getByRole("button", { name: "Remove Coordinator assignment" }),
-  );
-  expect(values(composer.doc).prompt).toBe("Build this");
-  expect(creations.current!.defaults.default_model_id).toBe("model-two");
-  expect(composer.mode).toBe("goal");
-  expect(creations.current?.coordinatorThreadId).toBeUndefined();
-  expect(
-    screen
-      .getByRole("switch", { name: "Coordinate agents" })
-      .getAttribute("aria-checked"),
-  ).toBe("false");
-  expect(
-    (screen.getByRole("combobox", { name: "Project" }) as HTMLButtonElement)
-      .disabled,
-  ).toBe(false);
-  expect(writes).toHaveLength(0);
-});
-
-it("creates an owned worker directly and keeps fixed ownership after a rejected first Goal submission", async () => {
-  failure = "submit-reject";
-  mount(newConversationPath("project-one", ownerId));
-  await fill();
-  await screen.findByText("Managed by - Project manager");
-  if (!screen.queryByRole("switch", { name: "Goal" }))
-    await userEvent.click(screen.getByRole("button", { name: "Chat options" }));
-  fireEvent.click(screen.getByRole("switch", { name: "Goal" }));
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  await screen.findByText("Chat busy");
-  expect(await writes[0].clone().json()).toEqual({
-    thread_id: id,
-    defaults: { project_id: "project-one" },
-    coordinator_thread_id: ownerId,
-  });
-  expect(await writes[1].clone().json()).toMatchObject({
-    mode: "goal",
-    parts: ["Build this"],
-  });
-  expect(
-    screen.queryByRole("button", { name: "Remove Coordinator assignment" }),
-  ).toBeNull();
-  expect(
-    screen.queryByRole("switch", { name: "Coordinate agents" }),
-  ).toBeNull();
-  expect(screen.getByText("Managed by - Project manager")).toBeTruthy();
-  failure = null;
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  await waitFor(() => expect(writes).toHaveLength(3));
-  expect(
-    writes.filter(
-      (request) => new URL(request.url).pathname === "/api/threads",
-    ),
-  ).toHaveLength(1);
-});
-
-it("locks uncertain worker creation, reconciles its retained identity and never resubmits automatically", async () => {
-  failure = "create";
-  mount(newConversationPath("project-one", ownerId));
-  await fill();
-  await screen.findByText("Managed by - Project manager");
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  await screen.findByText(
-    "Unable to reach the server. Check your connection and try again.",
-  );
-  expect(
-    (
-      screen.getByRole("button", {
-        name: "Remove Coordinator assignment",
-      }) as HTMLButtonElement
-    ).disabled,
-  ).toBe(true);
-  fireEvent.click(screen.getByRole("link", { name: "New in second project" }));
-  await waitFor(() =>
-    expect(screen.getByLabelText("Search").textContent).toContain(
-      `coordinator=${ownerId}`,
-    ),
-  );
-  expect(creations.current?.defaults.project_id).toBe("project-one");
-  failure = null;
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  await waitFor(() =>
-    expect(screen.getByLabelText("Location").textContent).toBe(
-      `/threads/${id}`,
-    ),
-  );
-  expect(writes).toHaveLength(1);
-  await screen.findByText("Managed by - Project manager");
-  expect(
-    screen.queryByRole("button", { name: "Remove Coordinator assignment" }),
-  ).toBeNull();
-});
-
 it("blocks sending when owner refresh fails despite cached ownership", async () => {
   mount(newConversationPath("project-one", ownerId));
   await fill();
@@ -2671,11 +2438,13 @@ it("blocks unavailable owners rather than silently creating an independent threa
       .disabled,
   ).toBe(true);
   expect(writes).toHaveLength(0);
-  const textbox = screen.getByRole("textbox", { name: "Message" });
+  const textbox = await screen.findByRole("textbox", { name: "Shared prompt" });
   const originalReads = reads.length;
   await act(() => i18n.changeLanguage("zh-CN"));
   await screen.findByText("当前协调者无法用于此项目。请重试，或取消关联。");
-  expect(screen.getByRole("textbox", { name: "消息" })).toBe(textbox);
+  expect(screen.getByRole("textbox", { name: i18n.t("Shared prompt") })).toBe(
+    textbox,
+  );
   expect(textbox.textContent).toBe("Build this");
   expect(screen.getByRole("button", { name: "发送" })).toHaveProperty(
     "disabled",
@@ -2699,7 +2468,6 @@ it("shares cached ACP defaults across drafts, separately from overrides, and res
   const user = userEvent.setup({ pointerEventsCheck: 0 });
   const acpKey = JSON.stringify(["acp-fixture", "project-one", null, null]);
   const baseKey = ["acp-agent-options", acpKey];
-  const storageKey = "a13n-harness-ui.new-draft";
   let baseLabel = "Default model first";
   let catalogIncomplete = false;
   let rejectOverride = false;
@@ -2782,25 +2550,24 @@ it("shares cached ACP defaults across drafts, separately from overrides, and res
   await act(async () => queries.invalidateQueries({ queryKey: baseKey }));
   await act(async () => finishChange());
   await waitFor(() => expect(trigger().textContent).toContain("Draft model"));
-  const storedFirstDraft = localStorage.getItem(storageKey)!;
+  const [firstDraftId, firstComposer] = activeNew();
+  act(() => firstComposer.doc.getText("text").insert(0, "ACP draft"));
+  await waitFor(() =>
+    expect(newRows.get(firstDraftId)?.acp_options?.values).toEqual({
+      model: "draft",
+    }),
+  );
   expect(postOptions).toHaveBeenCalledOnce();
   expect(getOptions).toHaveBeenCalledTimes(2);
   expect(queries.getQueryData(baseKey)).toEqual(preview("default", {}));
 
-  function switchDraft(view: ReturnType<typeof mount>, stored?: string) {
-    view.unmount();
-    creations.dispose();
-    if (stored) localStorage.setItem(storageKey, stored);
-    else localStorage.removeItem(storageKey);
-    creations = new NewDraftStore();
-  }
-  switchDraft(first);
+  first.unmount();
   const second = mount();
   await waitFor(() => expect(trigger().textContent).toContain(baseLabel));
   expect(getOptions).toHaveBeenCalledTimes(2);
   expect(postOptions).toHaveBeenCalledOnce();
 
-  switchDraft(second);
+  second.unmount();
   baseLabel = "Default model after invalidation";
   await queries.invalidateQueries({ queryKey: baseKey });
   expect(getOptions).toHaveBeenCalledTimes(2); // No mounted observer.
@@ -2808,18 +2575,16 @@ it("shares cached ACP defaults across drafts, separately from overrides, and res
   await waitFor(() => expect(trigger().textContent).toContain(baseLabel));
   expect(getOptions).toHaveBeenCalledTimes(3);
 
-  switchDraft(third, storedFirstDraft);
+  third.unmount();
   const overrideKey = ["new-acp-options"];
   queries.removeQueries({ queryKey: overrideKey });
   catalogIncomplete = true;
-  mount();
+  mount(`/drafts/${firstDraftId}`);
   await waitFor(() => expect(postOptions).toHaveBeenCalledTimes(2));
   await waitFor(() =>
     expect(queries.isFetching({ queryKey: overrideKey })).toBe(0),
   );
-  expect(
-    JSON.parse(localStorage.getItem(storageKey)!).acp.selection.values,
-  ).toEqual({
+  expect(newRows.get(firstDraftId)?.acp_options?.values).toEqual({
     model: "draft",
   });
   catalogIncomplete = false;
@@ -2838,111 +2603,10 @@ it("shares cached ACP defaults across drafts, separately from overrides, and res
   await waitFor(() => expect(trigger().textContent).toContain(baseLabel));
   expect(postOptions).toHaveBeenCalledTimes(5);
   expect(getOptions).toHaveBeenCalledTimes(4);
-  expect(JSON.parse(localStorage.getItem(storageKey)!).acp).toBeUndefined();
+  await waitFor(() =>
+    expect(newRows.get(firstDraftId)?.acp_options).toBeNull(),
+  );
 }, 15_000);
-
-it("preserves invalid ACP options until the previous creation attempt is ruled out", async () => {
-  const storageKey = "a13n-harness-ui.new-draft";
-  const savedAcp = {
-    key: JSON.stringify(["acp-fixture", "project-one", null, null]),
-    selection: { scope: "previous-scope", values: { model: "removed" } },
-  };
-  const draft = creations.current!;
-  draft.defaults = { project_id: "project-one" };
-  draft.attempted = true;
-  draft.acp = savedAcp;
-  draft.save();
-  readMissing = true;
-
-  const readOptions = vi.fn(
-    (body: { selection?: typeof savedAcp.selection }) =>
-      body.selection
-        ? json(
-            {
-              error: {
-                code: "acp_option_invalid",
-                message: "Model unavailable",
-              },
-            },
-            409,
-          )
-        : json({
-            scope: "current-scope",
-            selections: {},
-            options: [
-              {
-                id: "model",
-                name: "Model",
-                category: "model",
-                value: "default",
-                choices: [{ value: "default", name: "Default model" }],
-              },
-            ],
-          }),
-  );
-  const originalFetch = vi.mocked(fetch).getMockImplementation()!;
-  vi.mocked(fetch).mockImplementation(async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    const pathname = new URL(request.url).pathname;
-    if (pathname === "/api/selectors")
-      return json({
-        agents: [
-          { agent_id: "acp-fixture", kind: "acp_agent", name: "Fixture" },
-        ],
-        environments: [],
-        models: [],
-      });
-    if (pathname.endsWith("configuration-preview"))
-      return json({
-        configuration: {
-          project_id: "project-one",
-          agent_source: { kind: "acp_agent", id: "acp-fixture" },
-          environment_profile_id: "environment-native",
-        },
-      });
-    if (pathname === "/api/acp-agents/acp-fixture/options")
-      return readOptions(await request.json());
-    return originalFetch(input, init);
-  });
-
-  reload();
-  const trigger = await screen.findByRole("button", {
-    name: "Agent & Model settings",
-  });
-  await screen.findByText("Could not load Fixture options.");
-  expect(screen.getByText("Model unavailable")).toBeTruthy();
-  expect(trigger.querySelector("[data-acp-loading]")).toBeNull();
-  expect(creations.current?.attempted).toBe(true);
-  expect(creations.current?.acp).toEqual(savedAcp);
-
-  await userEvent.click(screen.getByRole("button", { name: "Retry" }));
-  await screen.findByText("Could not load Fixture options.");
-  expect(readOptions).toHaveBeenCalledTimes(2);
-  expect(readOptions.mock.calls.map(([body]) => body.selection)).toEqual([
-    savedAcp.selection,
-    savedAcp.selection,
-  ]);
-  expect(JSON.parse(localStorage.getItem(storageKey)!).acp).toEqual(savedAcp);
-
-  await userEvent.click(
-    await screen.findByRole("button", { name: "Check chat status" }),
-  );
-  await screen.findByText(
-    "No chat found. You can change projects now. Your input is saved here.",
-  );
-  await waitFor(() => expect(trigger.textContent).toContain("Default model"));
-  expect(readOptions.mock.calls.map(([body]) => body.selection)).toEqual([
-    savedAcp.selection,
-    savedAcp.selection,
-    undefined,
-  ]);
-  expect(creations.current?.attempted).toBe(false);
-  expect(creations.current?.acp).toBeUndefined();
-  expect(JSON.parse(localStorage.getItem(storageKey)!)).not.toHaveProperty(
-    "acp",
-  );
-  expect(writes).toHaveLength(0);
-});
 
 it("blocks sending while ACP options load, authenticate, update, or fail on New Chat and isolates agent switches", async () => {
   const user = userEvent.setup({ pointerEventsCheck: 0 });
@@ -3055,7 +2719,7 @@ it("blocks sending while ACP options load, authenticate, update, or fail on New 
   expect(send.title).toBe("Loading Antigravity options…");
 
   // Typing keeps Send and Enter blocked without adding a banner.
-  act(() => drafts.get(id)!.doc.getText("text").insert(0, "Hello ACP"));
+  act(() => activeNew()[1].doc.getText("text").insert(0, "Hello ACP"));
   expect(within(composerRegion).queryByRole("status")).toBeNull();
   expect(send.title).toBe("Loading Antigravity options…");
   expect(screen.queryByText("Refresh chat status before sending.")).toBeNull();
@@ -3109,7 +2773,7 @@ it("blocks sending while ACP options load, authenticate, update, or fail on New 
     "No model is available for Antigravity. Retry loading options.",
   );
   expect(send.disabled).toBe(true);
-  fireEvent.keyDown(screen.getByRole("textbox", { name: "Message" }), {
+  fireEvent.keyDown(screen.getByRole("textbox", { name: "Shared prompt" }), {
     key: "Enter",
   });
   expect(writes).toHaveLength(0);
@@ -3187,12 +2851,16 @@ it("blocks sending while ACP options load, authenticate, update, or fail on New 
   fireEvent.click(screen.getByRole("button", { name: "Keep current" }));
   await waitFor(() => expect(send.disabled).toBe(false));
 
-  // After thread creation fails on submit (draft.created === true), ACP gate unlocks retry.
+  // Promotion stays committed when the first submission is rejected.
   failure = "submit-reject";
   fireEvent.click(send);
   await screen.findByText("Chat busy");
-  expect(creations.current!.created).toBe(true);
-  expect(send.disabled).toBe(false);
+  await waitFor(() =>
+    expect(screen.getByLabelText("Location").textContent).toBe(
+      `/threads/${id}`,
+    ),
+  );
+  expect(promotionWrites()).toHaveLength(1);
 });
 
 it("blocks during ACP option updates, steers the active receipt, and refreshes when the run action is missing", async () => {
@@ -3415,8 +3083,9 @@ it.each([
         throw new NetworkError(null);
       },
     );
+    await screen.findByRole("textbox", { name: "Message" });
     act(() =>
-      drafts.get(id)!.doc.getText("text").insert(0, "Retain this prompt"),
+      activeNew()[1].doc.getText("text").insert(0, "Retain this prompt"),
     );
     const composer = await screen.findByRole("region", {
       name: "Message composer",
@@ -3434,3 +3103,613 @@ it.each([
     expect(writes).toHaveLength(0);
   },
 );
+
+it("materializes once without replacing the focused editor and uploads before promoting and sending", async () => {
+  paused = new Promise<void>((resolve) => {
+    releaseUpload = resolve;
+  });
+  const view = mount();
+  const editor = await screen.findByRole("textbox", { name: "Message" });
+  const [draftId, composer] = activeNew();
+  editor.focus();
+  act(() => composer.doc.getText("text").insert(0, "  "));
+  expect(draftWrites).toHaveLength(0);
+  act(() => composer.doc.getText("text").insert(0, "Build this"));
+  await waitFor(() => expect(draftWrites).toHaveLength(1));
+  expect(screen.getByLabelText("Location").textContent).toBe("/new");
+  fireEvent.change(view.container.querySelector('input[type="file"]')!, {
+    target: {
+      files: [new File(["notes"], "notes.txt", { type: "text/plain" })],
+    },
+  });
+  await screen.findByRole("button", { name: "notes.txt - ready to upload" });
+  act(() => composer.doc.getText("text").insert(0, "Please "));
+  await act(async () => releaseUpload!());
+  expect(await screen.findByRole("textbox", { name: "Shared prompt" })).toBe(
+    editor,
+  );
+  expect(document.activeElement).toBe(editor);
+  expect(screen.getByLabelText("Location").textContent).toBe(
+    `/drafts/${draftId}`,
+  );
+  await waitFor(() =>
+    expect(
+      writes.some((request) =>
+        new URL(request.url).pathname.endsWith("/attachments"),
+      ),
+    ).toBe(true),
+  );
+  await send();
+  await waitFor(() =>
+    expect(screen.getByLabelText("Location").textContent).toBe(
+      `/threads/${id}`,
+    ),
+  );
+  expect(writes.map((request) => new URL(request.url).pathname)).toEqual([
+    `/api/new-drafts/${draftId}/attachments`,
+    `/api/new-drafts/${draftId}/promote`,
+    `/api/threads/${id}/submit`,
+  ]);
+  expect(drafts.get(id)).toBe(composer);
+  const submitted = await submittedWrites()[0].json();
+  expect(submitted.draft.draft_id).toBe(draftId);
+  expect(submitted.source_id).toBe(
+    (await promotionWrites()[0].json()).source_id,
+  );
+  expect(
+    submitted.parts
+      .filter((part: unknown) => typeof part === "string")
+      .join(""),
+  ).toContain("Please Build this");
+  expect(submitted.parts).toContainEqual({ attachment_id: "attachment-one" });
+});
+
+it("keeps a Project's draft independent when another Project's plus opens a blank composer", async () => {
+  mount(path, true);
+  await fill();
+  const [draftId, composer] = activeNew();
+  await screen.findByRole("textbox", { name: "Shared prompt" });
+  fireEvent.click(
+    screen.getByRole("button", { name: "New chat in Second project" }),
+  );
+  await screen.findByRole("textbox", { name: "Message" });
+  expect(values(activeNew()[1].doc).prompt).toBe("");
+  expect(
+    screen.getByRole("combobox", { name: "Project" }).textContent,
+  ).toContain("Second project");
+  expect(activeNew()[0]).not.toBe(draftId);
+  expect(values(composer.doc).prompt).toBe("Build this");
+  expect(draftWrites).toHaveLength(1);
+});
+
+it("offers modal-free Continue, Discard and View all for blank New chat and hides them on typing", async () => {
+  const firstId = `draft_${"d".repeat(32)}`;
+  const secondId = `draft_${"e".repeat(32)}`;
+  newRows.set(
+    firstId,
+    draftDetail(firstId, { preview_text: "First saved draft" }),
+  );
+  mount();
+  expect(await screen.findByRole("link", { name: "Continue" })).toHaveProperty(
+    "pathname",
+    `/drafts/${firstId}`,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("link", { name: "Continue" })).toBeNull(),
+  );
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  newRows.set(
+    firstId,
+    draftDetail(firstId, { preview_text: "First saved draft" }),
+  );
+  newRows.set(
+    secondId,
+    draftDetail(secondId, { preview_text: "Second saved draft" }),
+  );
+  await act(() => queries.invalidateQueries({ queryKey: ["new-drafts"] }));
+  expect(await screen.findByRole("link", { name: "View all" })).toHaveProperty(
+    "search",
+    "?project=project-one",
+  );
+  act(() => activeNew()[1].doc.getText("text").insert(0, "Another task"));
+  expect(screen.queryByRole("link", { name: "View all" })).toBeNull();
+});
+
+it("applies a peer conversion frame without losing unacknowledged edits or submitting", async () => {
+  mount();
+  await fill();
+  const [draftId, composer] = activeNew();
+  await waitFor(() => expect(composer.synchronized).toBe(true));
+  suppressAcknowledgement = true;
+  act(() => {
+    composer.doc
+      .getText("text")
+      .insert(composer.doc.getText("text").length, " plus my edits");
+    terminalFrames.get(draftId)!(id);
+  });
+  await waitFor(() =>
+    expect(screen.getByLabelText("Location").textContent).toBe(
+      `/threads/${id}`,
+    ),
+  );
+  expect(drafts.get(id)).toBe(composer);
+  expect(values(composer.doc).prompt).toBe("Build this plus my edits");
+  expect(writes).toHaveLength(0);
+});
+
+it.each(["claimed by a peer", "acknowledgement lost"] as const)(
+  "does not submit when promotion is %s",
+  async (outcome) => {
+    promotionWon = outcome !== "claimed by a peer";
+    failure = promotionWon ? "create" : null;
+    mount();
+    await fill();
+    const [, composer] = activeNew();
+    await send();
+    await waitFor(() =>
+      expect(screen.getByLabelText("Location").textContent).toBe(
+        `/threads/${id}`,
+      ),
+    );
+    expect(drafts.get(id)).toBe(composer);
+    expect(values(composer.doc).prompt).toBe("Build this");
+    expect(promotionWrites()).toHaveLength(1);
+    expect(submittedWrites()).toHaveLength(0);
+  },
+);
+
+it("refetches a settings conflict without replacing edited text", async () => {
+  mount();
+  await fill();
+  const [draftId, composer] = activeNew();
+  await screen.findByRole("textbox", { name: "Shared prompt" });
+  newRows.set(draftId, {
+    ...newRows.get(draftId)!,
+    config_version: 2,
+    defaults: { project_id: null },
+  });
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("combobox", { name: "Project" }));
+  await user.click(screen.getByRole("option", { name: "Second project" }));
+  await screen.findByText(
+    "Draft settings changed elsewhere. Review them before sending.",
+  );
+  expect(
+    screen.getByRole("combobox", { name: "Project" }).textContent,
+  ).toContain("Without a project");
+  expect(values(composer.doc).prompt).toBe("Build this");
+  expect(await draftWrites[1].json()).toMatchObject({
+    expected_version: 1,
+    defaults: { project_id: "project-two" },
+  });
+});
+
+it("restores offline input from sessionStorage and materializes the retained identity after recovery", async () => {
+  let online = false;
+  vi.spyOn(window.navigator, "onLine", "get").mockImplementation(() => online);
+  const first = mount(path, false, false, null, true);
+  await fill();
+  const [draftId] = activeNew();
+  expect(readOfflineDraft(scope, draftId)?.defaults.project_id).toBe(
+    "project-one",
+  );
+  expect(draftWrites).toHaveLength(0);
+  first.unmount();
+  drafts.clear();
+  const second = mount(path, false, false, null, true);
+  expect(
+    (await screen.findByRole("textbox", { name: "Message" })).textContent,
+  ).toBe("Build this");
+  expect(activeNew()[0]).toBe(draftId);
+  online = true;
+  act(() => window.dispatchEvent(new Event("online")));
+  await waitFor(() =>
+    expect(screen.getByLabelText("Location").textContent).toBe(
+      `/drafts/${draftId}`,
+    ),
+  );
+  await waitFor(() => expect(readOfflineDraft(scope, draftId)).toBeNull());
+  expect(draftWrites).toHaveLength(1);
+  second.unmount();
+});
+
+it("materializes an offline draft after the user has left its editor", async () => {
+  let online = false;
+  vi.spyOn(window.navigator, "onLine", "get").mockImplementation(() => online);
+  mount(path, true, false, null, true);
+  await fill();
+  const [draftId] = activeNew();
+  fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+  await waitFor(() =>
+    expect(screen.getByLabelText("Location").textContent).toBe("/settings"),
+  );
+  expect(readOfflineDraft(scope, draftId)).not.toBeNull();
+  expect(draftWrites).toHaveLength(0);
+
+  online = true;
+  act(() => window.dispatchEvent(new Event("online")));
+  expect(
+    await screen.findByRole("link", { name: /^Drafts\s*1$/ }),
+  ).toBeTruthy();
+  expect(newRows.get(draftId)?.preview_text).toBe("Build this");
+  expect(readOfflineDraft(scope, draftId)).toBeNull();
+  expect(screen.getByLabelText("Location").textContent).toBe("/settings");
+  expect(draftWrites).toHaveLength(1);
+});
+
+it("imports an unattempted legacy slot outside New chat and clears the old key after acknowledgement", async () => {
+  const legacyId = `thread_${"f".repeat(32)}`;
+  const doc = replica();
+  doc.getText("text").insert(0, "Legacy input");
+  localStorage.setItem(
+    "a13n-harness-ui.new-draft",
+    JSON.stringify({
+      version: 1,
+      threadId: legacyId,
+      defaults: { project_id: "project-two" },
+      update: encode(Y.encodeStateAsUpdate(doc)),
+    }),
+  );
+  doc.destroy();
+  mount("/settings");
+  await waitFor(() =>
+    expect(localStorage.getItem("a13n-harness-ui.new-draft")).toBeNull(),
+  );
+  const draftId = legacyId.replace("thread_", "draft_");
+  expect(newRows.get(draftId)).toMatchObject({
+    defaults: { project_id: "project-two" },
+    preview_text: "Legacy input",
+  });
+  expect(draftWrites).toHaveLength(1);
+  expect(screen.getByLabelText("Location").textContent).toBe("/settings");
+});
+
+it.each([false, true])(
+  "reconciles uncertain legacy input with a Thread (exists: %s)",
+  async (exists) => {
+    readMissing = !exists;
+    const local = replica();
+    local.getText("text").insert(0, "Unresolved legacy text");
+    const key = "a13n-harness-ui.new-draft";
+    const raw = JSON.stringify({
+      version: 1,
+      threadId: id,
+      attempted: true,
+      submission: "unknown",
+      update: encode(Y.encodeStateAsUpdate(local)),
+    });
+    local.destroy();
+    localStorage.setItem(key, raw);
+    mount();
+    if (exists) {
+      expect(
+        (await screen.findByRole("link", { name: "Open chat" })).getAttribute(
+          "href",
+        ),
+      ).toBe(`/threads/${id}?compose=1`);
+      expect(localStorage.getItem(key)).toBe(raw);
+      expect(draftWrites).toEqual([]);
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+      expect(screen.queryByRole("link", { name: "Open chat" })).toBeNull();
+    } else {
+      await waitFor(() => expect(localStorage.getItem(key)).toBeNull());
+      expect(newRows.get(id.replace("thread_", "draft_"))?.preview_text).toBe(
+        "Unresolved legacy text",
+      );
+      expect(draftWrites).toHaveLength(1);
+      expect(screen.queryByRole("link", { name: "Open chat" })).toBeNull();
+    }
+    expect(reads).toContain(`/api/threads/${id}`);
+    expect(localStorage.getItem(key)).toBeNull();
+  },
+);
+
+function offlineInput(draftId: string, configDirty = false) {
+  const local = new ThreadDraft();
+  local.doc.getText("text").insert(0, "Offline input");
+  const input = {
+    draftId,
+    defaults: { project_id: "project-two" },
+    coordinator: false,
+    configDirty,
+    updateBase64: encode(Y.encodeStateAsUpdate(local.doc)),
+    optionsUpdateBase64: encode(Y.encodeStateAsUpdate(local.optionsDoc)),
+  };
+  local.doc.destroy();
+  local.optionsDoc.destroy();
+  return input;
+}
+
+it("keeps the active offline editor when a failed setup read later resolves the Host scope", async () => {
+  let failSetup = true;
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (request, init) => {
+    if (
+      failSetup &&
+      new URL((request as Request).url).pathname === "/api/setup"
+    )
+      return json({ error: { message: "Setup unavailable" } }, 503);
+    return original(request, init);
+  });
+  vi.spyOn(window.navigator, "onLine", "get").mockReturnValue(false);
+  const remembered = `draft_${"f".repeat(32)}`;
+  saveOfflineDraft(scope, offlineInput(remembered), "default");
+  mount(path, false, false, null, true);
+  await fill();
+  const [current, composer] = activeNew();
+  expect(current).not.toBe(remembered);
+  expect(readOfflineDraft(scope, current)).toBeNull();
+
+  failSetup = false;
+  await act(() => queries.invalidateQueries({ queryKey: ["setup"] }));
+  await waitFor(() => expect(readOfflineDraft(scope, current)).not.toBeNull());
+  expect(activeNew()).toEqual([current, composer]);
+  expect(
+    (await screen.findByRole("textbox", { name: "Message" })).textContent,
+  ).toBe("Build this");
+  expect(readOfflineDraft(scope, remembered)?.draftId).toBe(remembered);
+});
+
+it("only replays detached drafts belonging to the current Host", async () => {
+  const current = `draft_${"e".repeat(32)}`;
+  const other = `draft_${"f".repeat(32)}`;
+  saveOfflineDraft(scope, offlineInput(current));
+  saveOfflineDraft("another-instance", offlineInput(other));
+  mount("/settings");
+  await waitFor(() => expect(readOfflineDraft(scope, current)).toBeNull());
+  expect([...newRows.keys()]).toEqual([current]);
+  expect(readOfflineDraft("another-instance", other)?.draftId).toBe(other);
+});
+
+it.each([false, true])(
+  "saves dirty offline settings with CAS after loading the server draft (opened: %s)",
+  async (opened) => {
+    const draftId = `draft_${"e".repeat(32)}`;
+    saveOfflineDraft(
+      scope,
+      { ...offlineInput(draftId, true), materialized: opened },
+      "default",
+    );
+    newRows.set(draftId, draftDetail(draftId));
+    mount(opened ? `/drafts/${draftId}` : path);
+    await waitFor(() =>
+      expect(newRows.get(draftId)?.defaults?.project_id).toBe("project-two"),
+    );
+    const edit = draftWrites.find((request) => request.method === "PATCH");
+    expect(await edit?.json()).toMatchObject({
+      expected_version: 1,
+      defaults: { project_id: "project-two" },
+    });
+    expect(draftWrites.some((request) => request.method === "POST")).toBe(
+      !opened,
+    );
+    await waitFor(() => expect(readOfflineDraft(scope, draftId)).toBeNull());
+  },
+);
+
+it("redirects an already-converted draft without replacing its cached Thread composer", async () => {
+  const draftId = `draft_${"e".repeat(32)}`;
+  const target = new ThreadDraft();
+  target.doc.getText("text").insert(0, "Existing reply");
+  const retainedInputs = target.localInputs;
+  const retainedUploads = target.uploads;
+  drafts.set(id, target);
+  newRows.set(draftId, draftDetail(draftId, { converted_thread_id: id }));
+  mount(`/drafts/${draftId}`);
+  await waitFor(() =>
+    expect(screen.getByLabelText("Location").textContent).toBe(
+      `/threads/${id}`,
+    ),
+  );
+  expect(drafts.get(id)).toBe(target);
+  expect(values(target.doc).prompt).toBe("Existing reply");
+  expect(target.localInputs).toBe(retainedInputs);
+  expect(target.uploads).toBe(retainedUploads);
+});
+
+it("waits for unsent replies and retries both requests when that list fails", async () => {
+  replyError = true;
+  let release!: () => void;
+  replyPause = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  mount("/drafts");
+  expect(await screen.findByText("Loading drafts…")).toBeTruthy();
+  expect(screen.queryByText("No drafts")).toBeNull();
+  act(release);
+  await screen.findByText("Replies unavailable");
+  expect(screen.queryByText("No drafts")).toBeNull();
+  replyError = false;
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await screen.findByText("No drafts");
+  for (const route of ["/api/drafts", "/api/new-drafts"])
+    expect(reads.filter((read) => read === route)).toHaveLength(2);
+});
+
+it("shows the Drafts count and aggregates replies and new chats with one-click discard", async () => {
+  const draftId = `draft_${"b".repeat(32)}`;
+  mount("/drafts", true);
+  await screen.findByText("No drafts");
+  expect(screen.queryByRole("link", { name: /^Drafts/ })).toBeNull();
+  newRows.set(
+    draftId,
+    draftDetail(draftId, { preview_text: "Draft note", attachment_count: 2 }),
+  );
+  ownerRows.push({
+    ...threadDetail.thread,
+    thread_id: ownerId,
+    hidden: true,
+    title: "Hidden App Thread",
+  });
+  replies = [id, "thread_bot", ownerId].map((thread_id) => ({
+    thread_id,
+    draft_id: "draft-reply",
+    unsent_since: "2026-12-11T01:00:00Z",
+  }));
+  await act(async () => {
+    await queries.invalidateQueries({ queryKey: ["new-drafts"] });
+    await queries.invalidateQueries({ queryKey: ["unsent-drafts"] });
+  });
+  expect(
+    await screen.findByRole("link", { name: /^Drafts\s*3$/ }),
+  ).toBeTruthy();
+  expect(
+    await screen.findByRole("link", {
+      name: /Saved conversation.*Unsent reply/,
+    }),
+  ).toHaveProperty("search", "?compose=1");
+  expect(
+    screen.getByRole("link", { name: /Bot.*Unsent reply/ }),
+  ).toHaveProperty("pathname", "/bot");
+  expect(screen.getByRole("link", { name: /Draft note/ })).toHaveProperty(
+    "pathname",
+    `/drafts/${draftId}`,
+  );
+  expect(screen.queryByText("Hidden App Thread")).toBeNull();
+  expect(
+    screen.getByRole("link", { name: /Draft note/ }).textContent,
+  ).toContain("2 attachments");
+  const time = within(
+    screen.getByRole("link", { name: /Saved conversation.*Unsent reply/ }),
+  ).getByText(/\d/, { selector: "time" });
+  expect(time.getAttribute("title")).toMatch(/^Unsent since /);
+  fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+  expect(
+    await screen.findByRole("link", { name: /^Drafts\s*2$/ }),
+  ).toBeTruthy();
+  expect(screen.queryByRole("link", { name: /Draft note/ })).toBeNull();
+});
+
+it("disables only the row with a discard in progress", async () => {
+  let release!: () => void;
+  discardPause = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  for (const label of ["a", "b"])
+    newRows.set(
+      `draft_${label.repeat(32)}`,
+      draftDetail(`draft_${label.repeat(32)}`, {
+        preview_text: `Chat ${label}`,
+      }),
+    );
+  mount("/drafts");
+  const [first, second] = await screen.findAllByRole("button", {
+    name: "Discard",
+  });
+  fireEvent.click(first!);
+  await waitFor(() => expect(first).toHaveProperty("disabled", true));
+  expect(second).toHaveProperty("disabled", false);
+  act(release);
+  await waitFor(() =>
+    expect(screen.getAllByRole("button", { name: "Discard" })).toEqual([
+      second,
+    ]),
+  );
+});
+
+it("keeps App project context when New chat materializes into a draft URL", async () => {
+  mount(path, false, false, null, false, true);
+  const project = await screen.findByLabelText("App project");
+  await waitFor(() =>
+    expect(project.textContent?.trim()).toBe("project-one Example project"),
+  );
+  await fill();
+  await waitFor(() =>
+    expect(screen.getByLabelText("Location").textContent).toBe(
+      `/drafts/${activeNew()[0]}`,
+    ),
+  );
+  expect(project.textContent?.trim()).toBe("project-one Example project");
+});
+
+it("keeps a worker draft under its Coordinator across sidebar pages", async () => {
+  const draftId = `draft_${"d".repeat(32)}`;
+  newRows.set(
+    draftId,
+    draftDetail(draftId, {
+      coordinator_thread_id: ownerId,
+      preview_text: "Worker draft",
+    }),
+  );
+  ownerRows.push({
+    ...threadDetail.thread,
+    thread_id: ownerId,
+    role: "coordinator",
+    title: "Off-page coordinator",
+  });
+  recent = {
+    rows: Array.from({ length: 5 }, (_, index) => ({
+      project_name: "Example project",
+      agent_name: "Default agent",
+      environment_name: "Full Control",
+      thread: {
+        ...threadDetail.thread,
+        thread_id: `thread_${String(index).repeat(32)}`,
+        title: `Recent chat ${index}`,
+      },
+    })),
+    next_cursor: "page-two",
+  };
+  mount("/settings", true);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Example project" }),
+  );
+  const project = within(
+    screen.getByRole("region", { name: "Example project" }),
+  );
+  await project.findByRole("link", { name: "Recent chat 0" });
+  await waitFor(() =>
+    expect(
+      queries.getQueryState(["threads", "owners", [ownerId]])?.status,
+    ).toBe("success"),
+  );
+  expect(lookupIds).toContainEqual([ownerId]);
+  expect(project.queryByRole("link", { name: "Worker draft" })).toBeNull();
+  expect(
+    project.queryByRole("link", { name: /Off-page coordinator/ }),
+  ).toBeNull();
+  fireEvent.click(
+    project.getByRole("button", { name: "Show more chats in Example project" }),
+  );
+  expect(
+    await project.findByRole("link", { name: /Off-page coordinator/ }),
+  ).toBeTruthy();
+  expect(project.queryByRole("link", { name: "Worker draft" })).toBeNull();
+});
+
+it("puts draft rows first, collapses after three and allows discard from a focused row", async () => {
+  for (let index = 0; index < 4; index++) {
+    const draftId = `draft_${String(index).repeat(32)}`;
+    newRows.set(
+      draftId,
+      draftDetail(draftId, { preview_text: `Draft number ${index}` }),
+    );
+  }
+  mount("/settings", true);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Example project" }),
+  );
+  const project = within(
+    await screen.findByRole("region", { name: "Example project" }),
+  );
+  expect(
+    await project.findAllByRole("link", { name: /^Draft number/ }),
+  ).toHaveLength(3);
+  expect(project.getAllByRole("link")[0].textContent).toBe("Draft number 0");
+  fireEvent.click(project.getByRole("button", { name: "Show more drafts" }));
+  expect(project.getAllByRole("link", { name: /^Draft number/ })).toHaveLength(
+    4,
+  );
+  const discard = project.getByRole("button", {
+    name: "Discard draft: Draft number 0",
+  });
+  discard.focus();
+  fireEvent.click(discard);
+  await waitFor(() =>
+    expect(project.queryByRole("link", { name: "Draft number 0" })).toBeNull(),
+  );
+  expect(project.getAllByRole("link", { name: /^Draft number/ })).toHaveLength(
+    3,
+  );
+});

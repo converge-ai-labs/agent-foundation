@@ -157,7 +157,14 @@ export function useLiveWorkbench(
           refresh((query) => query.queryKey[0] === "inbox");
         if (event?.kind === "inbox") return;
         if (event?.kind === "draft") {
-          refresh((query) => query.queryKey[0] === "unsent-drafts");
+          refresh(
+            (query) =>
+              query.queryKey[0] === "unsent-drafts" ||
+              query.queryKey[0] === "new-drafts" ||
+              (!!event.draft_id &&
+                query.queryKey[0] === "new-draft" &&
+                query.queryKey[1] === event.draft_id),
+          );
           return;
         }
         if (
@@ -243,9 +250,13 @@ export function useLiveWorkbench(
           } else {
             if (event.kind !== "child_execution") results?.invalidate();
             refresh((query) =>
-              ["bot", "thread", "threads", "unsent-drafts"].includes(
-                String(query.queryKey[0]),
-              ),
+              [
+                "bot",
+                "thread",
+                "threads",
+                "unsent-drafts",
+                "new-drafts",
+              ].includes(String(query.queryKey[0])),
             );
           }
         } else {
@@ -287,6 +298,7 @@ export function useLiveWorkbench(
             "thread",
             "threads",
             "unsent-drafts",
+            "new-drafts",
             "host-activity",
           ].includes(String(query.queryKey[0])),
         200,

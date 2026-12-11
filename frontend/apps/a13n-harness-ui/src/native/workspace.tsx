@@ -123,6 +123,7 @@ import {
 import { ReturnToChat } from "./capture";
 import { useThread } from "../conversations/queries";
 import { newConversationPath } from "../conversations/new-conversation";
+import { useNewDraftDetail } from "../conversations/new-draft-session";
 import { ComposerDrafts } from "../conversations/composer";
 import { conversationTitle } from "../conversations/local-input";
 import { nativeLink, pageLink } from "../shell/page-links";
@@ -144,6 +145,7 @@ const PAGE_TITLES: Record<string, string> = {
   "/new": "New chat",
   "/memory": "Memory",
   "/inbox": "Inbox",
+  "/drafts": "Drafts",
   "/usage": "Usage",
   "/archived": "Archived chats",
   "/setup": "Set up Harness",
@@ -204,6 +206,9 @@ export function NativeWorkspace({
   const sideVisible = !!sideChat.side;
   const sideInputs = useMcpInputRequests(conversationId ?? "", sideVisible);
   const composers = useContext(ComposerDrafts);
+  const newDraftId = matchPath("/drafts/:draftId", location.pathname)?.params
+    .draftId;
+  const newDraft = useNewDraftDetail(newDraftId);
   const isNew =
     location.pathname === "/" || !!matchPath("/new", location.pathname);
   const memoryMode =
@@ -213,7 +218,8 @@ export function NativeWorkspace({
   const appTabs = apps.flatMap((app) =>
     (app.contribution.workbenchTabs ?? []).map((view) => ({ app, view })),
   );
-  const workspaceRoute = !memoryMode && (!!threadId || isNew || !!appPage);
+  const workspaceRoute =
+    !memoryMode && (!!threadId || isNew || !!newDraftId || !!appPage);
   const hasWorkspaceContext = workspaceRoute || (!memoryMode && !!appLink);
   const [appNativePage, setAppNativePage] = useState<string>();
   const isWorkspace =
@@ -224,9 +230,11 @@ export function NativeWorkspace({
   const resolvedProject = projects.data?.find(
     (item) =>
       item.project_id ===
-      (isNew
-        ? new URLSearchParams(location.search).get("project")
-        : thread.data?.thread.configuration?.project_id),
+      (newDraftId
+        ? newDraft.data?.defaults?.project_id
+        : isNew
+          ? new URLSearchParams(location.search).get("project")
+          : thread.data?.thread.configuration?.project_id),
   );
   // Settings hides native views without replacing their current Project context.
   const retainedProject = useRef<Schema<"ProjectSummary"> | undefined>(
@@ -1105,11 +1113,13 @@ export function NativeWorkspace({
               thread.data?.thread,
               composers.get(threadId)?.localInputs,
             )
-        : PAGE_TITLES[location.pathname]
-          ? t(PAGE_TITLES[location.pathname])
-          : matchPath("/projects/:projectId", location.pathname)
-            ? t("Project settings")
-            : t("Page not found"));
+        : newDraftId
+          ? t("Draft")
+          : PAGE_TITLES[location.pathname]
+            ? t(PAGE_TITLES[location.pathname])
+            : matchPath("/projects/:projectId", location.pathname)
+              ? t("Project settings")
+              : t("Page not found"));
   const ToolbarTitle = isWorkspace || threadId ? "h1" : "span";
   const { activeSkin } = useAppSkin();
   useEffect(() => {
@@ -1178,8 +1188,9 @@ export function NativeWorkspace({
       event.preventDefault();
       if (isNew) returnToChat();
       else {
-        const conversationProjectId =
-          conversationId && thread.data?.thread.configuration.project_id;
+        const conversationProjectId = newDraftId
+          ? newDraft.data?.defaults?.project_id
+          : conversationId && thread.data?.thread.configuration.project_id;
         void navigate(
           conversationProjectId
             ? newConversationPath(conversationProjectId)

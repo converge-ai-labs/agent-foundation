@@ -1,0 +1,128 @@
+.navigation[aria-current="page"] {
+  background: var(--a13n-selected);
+  color: var(--a13n-text);
+}
+.count {
+  margin-inline-start: auto;
+  color: var(--a13n-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: 100%;
+  max-width: 800px;
+  margin-inline: auto;
+}
+.list {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  padding-inline-end: 8px;
+  border-radius: 8px;
+}
+.entry:hover,
+.entry:focus-within {
+  background: var(--a13n-hover);
+}
+.link {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  gap: 12px;
+  padding: 8px 12px;
+  min-height: 48px;
+  border-radius: 8px;
+  color: var(--a13n-text);
+  text-decoration: none;
+}
+.link > svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--a13n-secondary);
+}
+.entryText {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+.title {
+  display: block;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.metadata {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 6px;
+  overflow-wrap: anywhere;
+}
+.metadata,
+.link > time {
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-sm);
+}
+.link > time {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.entryActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-shrink: 0;
+  min-width: 72px;
+}
+.entryActions > button {
+  color: var(--a13n-secondary);
+}
+.empty {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 48px 16px;
+  color: var(--a13n-secondary);
+}
+.empty > svg {
+  width: 24px;
+  height: 24px;
+}
+.empty h2 {
+  margin: 0;
+  color: var(--a13n-text);
+  font-size: var(--a13n-text-body);
+  font-weight: 500;
+}
+@media (max-width: 520px) {
+  .entry {
+    padding-inline-end: 4px;
+    gap: 4px;
+  }
+  .link {
+    padding: 8px;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .link > time {
+    width: calc(100% - 24px);
+    margin-inline-start: 24px;
+  }
+  .entryActions {
+    min-width: auto;
+  }
+}

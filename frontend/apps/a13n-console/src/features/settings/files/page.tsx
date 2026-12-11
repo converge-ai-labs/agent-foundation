@@ -77,7 +77,7 @@ function UsageNumbers({
   const { t, i18n } = useTranslation();
   const metrics = [
     [t("Total"), usage.total_bytes],
-    [t("Active"), usage.active_bytes],
+    [t("Active", { context: "storage" }), usage.active_bytes],
     [t("Retired"), usage.retired_bytes],
     [t("Staged uploads"), usage.staged_upload_bytes],
   ] as const;

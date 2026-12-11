@@ -50,8 +50,10 @@ import {
 import { Workbench } from "./shell/workbench";
 import { NotificationsProvider } from "./shell/notifications";
 import { disablePush } from "./shell/push";
-import { ComposerDrafts } from "./conversations/composer";
-import { NewConversationDrafts } from "./conversations/new-conversation";
+import {
+  ComposerDrafts,
+  NewConversationDrafts,
+} from "./conversations/composer-drafts";
 import { NewDraftStore } from "./conversations/new-draft";
 import { ChildControlsProvider } from "./conversations/child-controls";
 import { FileBuffers, type FileBuffer } from "./native/buffer";
@@ -145,13 +147,7 @@ function OwnerApp() {
   );
   const drafts = useRef(new DraftStore());
   const composers = useRef(new Map<string, ThreadDraft>());
-  const [newConversations] = useState(() => {
-    const store = new NewDraftStore();
-    // Restore before any route mounts, including a saved Thread whose first
-    // submission was interrupted by a reload.
-    store.get(composers.current);
-    return store;
-  });
+  const [newConversations] = useState(() => new NewDraftStore());
   const files = useRef(new Map<string, FileBuffer>());
   const authenticated = useRef(false);
   const reloadingForLogout = useRef(false);
@@ -160,9 +156,10 @@ function OwnerApp() {
   }, [status]);
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
-      const current = newConversations.current?.composer;
-      const retained = new Set(composers.current.values());
-      if (current) retained.add(current);
+      const retained = new Set([
+        ...composers.current.values(),
+        ...newConversations.composers(),
+      ]);
       if (
         hasAnyDirtyDrafts(drafts.current) ||
         [...files.current.values()].some(

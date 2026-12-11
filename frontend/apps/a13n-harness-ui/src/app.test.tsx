@@ -16,7 +16,6 @@ import { appearanceStore } from "./appearance/store";
 import { BrowserApp } from "./app";
 import { useHostActions } from "./app-plugins/context";
 import type { AppContribution } from "./app-plugins/contract";
-import { NewDraftStore } from "./conversations/new-draft";
 import { FileBuffer, FileBuffers } from "./native/buffer";
 import { ThreadDraft } from "./conversations/draft";
 import { ComposerDrafts } from "./conversations/composer";
@@ -878,9 +877,6 @@ it("recovers configured App Home after the first inventory request fails", async
       return fixture(request);
     }),
   );
-  const draft = new NewDraftStore().get(new Map());
-  draft.defaults = { project_id: "project-test" };
-  draft.save();
   focusManager.setFocused(false);
   try {
     render(<BrowserApp />);
