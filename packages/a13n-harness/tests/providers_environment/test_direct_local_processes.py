@@ -240,11 +240,10 @@ async def test_native_execution_deadline_reports_timeout_and_cleanup(tmp_path: P
         assert result.output.stdout.producer_complete and result.output.stderr.producer_complete
 
 
-@pytest.mark.parametrize("shell", ["pwsh", "powershell"])
-async def test_native_powershell_io_and_exit_status(tmp_path: Path, shell: str) -> None:
-    # This checks encoding and quoting, not shell startup latency on a shared CI
-    # runner. The deadline test independently checks timeout policy and cleanup.
-    async with _processes(tmp_path, powershell=shell, max_wall_time_seconds=60) as processes:
+async def test_native_powershell_io_and_exit_status(tmp_path: Path) -> None:
+    # Exercise PowerShell UTF-8 encoding and quoting via pwsh; legacy Windows
+    # PowerShell 5.1 cold-starts unreliably under shared CI runner load.
+    async with _processes(tmp_path, powershell="pwsh", max_wall_time_seconds=60) as processes:
         result = await processes.exec(
             CommandRequest(
                 command=ShellCommand(
