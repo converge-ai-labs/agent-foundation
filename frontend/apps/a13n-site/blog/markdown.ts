@@ -4,6 +4,7 @@ import { codeThemes, languageTitles } from "a13n-ui/code-theme";
 import GithubSlugger from "github-slugger";
 import type { Element, ElementContent, Parents, Root } from "hast";
 import { toHtml } from "hast-util-to-html";
+import { parseFragment, type DefaultTreeAdapterTypes } from "parse5";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import remarkRehype from "remark-rehype";
@@ -11,15 +12,20 @@ import { bundledLanguages, codeToHast } from "shiki";
 import { unified } from "unified";
 import { visit } from "unist-util-visit";
 
-const processor = unified()
-  .use(remarkParse)
-  .use(remarkGfm)
-  .use(remarkRehype, {
-    // Posts and their inline SVGs are reviewed repository source.
-    allowDangerousHtml: true,
-    footnoteLabel: "Notes",
-    footnoteLabelProperties: { className: ["notes-head"] },
-  });
+import { esc, messages, type Locale } from "./identity.ts";
+
+const processor = (locale: Locale) =>
+  unified()
+    .use(remarkParse)
+    .use(remarkGfm)
+    .use(remarkRehype, {
+      // Posts and their inline SVGs are reviewed repository source.
+      allowDangerousHtml: true,
+      footnoteLabel: messages[locale].notes,
+      footnoteBackLabel:
+        locale === "zh-CN" ? () => messages[locale].noteBack : undefined,
+      footnoteLabelProperties: { className: ["notes-head"] },
+    });
 
 export interface Heading {
   id: string;
@@ -27,20 +33,76 @@ export interface Heading {
   depth: 2 | 3;
 }
 
-/** A post body, its navigation headings, and its word count for reading time. */
-export async function render(markdown: string, dir: string) {
-  const mdast = processor.parse(markdown);
+interface RenderOptions {
+  locale?: Locale;
+  assetPath?: string;
+  canonicalHeadings?: Heading[];
+}
+
+/** A post body, its navigation headings, and its reading-time inputs. */
+export async function render(
+  markdown: string,
+  dir: string,
+  { locale = "en", assetPath, canonicalHeadings }: RenderOptions = {},
+) {
+  const parser = processor(locale);
+  const mdast = parser.parse(markdown);
   let words = 0;
-  visit(mdast, "text", (node) => {
-    words += node.value
-      .split(/\s+/)
-      .filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+  let han = 0;
+  visit(mdast, "text", ({ value }) => {
+    if (locale === "zh-CN") {
+      value = value.replace(/\p{Script=Han}/gu, () => {
+        han++;
+        return " ";
+      });
+    }
+    words += value.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
   });
-  const hast = (await processor.run(mdast)) as Root;
-  const headings = linkHeadings(hast);
+  const hast = (await parser.run(mdast)) as Root;
+  const headings = linkHeadings(hast, locale, canonicalHeadings);
   wrapTables(hast);
-  await Promise.all([highlightCode(hast), placeFigures(hast, dir)]);
-  return { html: toHtml(hast, { allowDangerousHtml: true }), words, headings };
+  await Promise.all([highlightCode(hast, locale), placeFigures(hast, dir)]);
+  if (assetPath) resolveImages(hast, assetPath);
+  return {
+    html: toHtml(hast, { allowDangerousHtml: true }),
+    words,
+    han,
+    headings,
+  };
+}
+
+const relativeImage = (src: string) =>
+  !/^(?:[a-z][a-z\d+.-]*:|[/?#])/i.test(src);
+
+/** Both editions serve images from the English post's asset directory. */
+function resolveImages(tree: Root, assetPath: string) {
+  const resolve = (src: string) =>
+    relativeImage(src) ? `${assetPath}${src.replace(/^\.\//, "")}` : src;
+  visit(tree, "element", (node) => {
+    if (node.tagName === "img" && typeof node.properties.src === "string")
+      node.properties.src = resolve(node.properties.src);
+  });
+  visit(tree, "raw", (node) => {
+    if (!/<img\b/i.test(node.value)) return;
+    // Use the parser's attribute locations; preserve the rest of the trusted HTML.
+    const edits: { start: number; end: number; text: string }[] = [];
+    function findImages(node: DefaultTreeAdapterTypes.Node) {
+      if ("tagName" in node && node.tagName === "img") {
+        const src = node.attrs.find((attr) => attr.name === "src")?.value;
+        const location = node.sourceCodeLocation?.attrs?.src;
+        if (src && location && relativeImage(src))
+          edits.push({
+            start: location.startOffset,
+            end: location.endOffset,
+            text: `src="${esc(resolve(src))}"${node.attrs.some(({ name }) => name === "vite-ignore") ? "" : " vite-ignore"}`,
+          });
+      }
+      if ("childNodes" in node) node.childNodes.forEach(findImages);
+    }
+    findImages(parseFragment(node.value, { sourceCodeLocationInfo: true }));
+    for (const { start, end, text } of edits.reverse())
+      node.value = node.value.slice(0, start) + text + node.value.slice(end);
+  });
 }
 
 const el = (
@@ -66,13 +128,17 @@ function wrapTables(tree: Root) {
 }
 
 /** Section headings get GitHub's IDs and a link to themselves. */
-function linkHeadings(tree: Root) {
+function linkHeadings(
+  tree: Root,
+  locale: Locale,
+  canonicalHeadings?: Heading[],
+) {
   const slugger = new GithubSlugger();
   const headings: Heading[] = [];
   visit(tree, "element", (node) => {
     if (!/^h[23]$/.test(node.tagName) || node.properties.id) return;
     const title = text(node);
-    const id = slugger.slug(title);
+    const id = canonicalHeadings?.[headings.length]?.id ?? slugger.slug(title);
     node.properties.id = id;
     headings.push({ id, title, depth: node.tagName === "h2" ? 2 : 3 });
     node.children.push(
@@ -81,7 +147,7 @@ function linkHeadings(tree: Root) {
         {
           className: ["anchor"],
           href: `#${node.properties.id}`,
-          ariaLabel: "Section link",
+          ariaLabel: messages[locale].anchor,
         },
         [{ type: "text", value: "#" }],
       ),
@@ -91,7 +157,7 @@ function linkHeadings(tree: Root) {
 }
 
 /** Fenced code in the shared code palette, under a bar with its file name or language and a copy button. */
-async function highlightCode(tree: Root) {
+async function highlightCode(tree: Root, locale: Locale) {
   const blocks: { pre: Element; parent: Parents }[] = [];
   visit(tree, "element", (node, _index, parent) => {
     if (node.tagName === "pre" && parent) blocks.push({ pre: node, parent });
@@ -118,7 +184,7 @@ async function highlightCode(tree: Root) {
         el("div", { className: ["cb-head"] }, [
           el("span", {}, label ? [{ type: "text", value: label }] : []),
           el("button", { className: ["cb-copy"], type: "button" }, [
-            { type: "text", value: "Copy" },
+            { type: "text", value: messages[locale].copy },
           ]),
         ]),
         shiki,
@@ -154,7 +220,7 @@ async function placeFigures(tree: Root, dir: string) {
       const caption = image.properties.title;
       delete image.properties.title;
       let body: ElementContent = image;
-      if (!/^[a-z]+:/i.test(src) && src.endsWith(".svg")) {
+      if (relativeImage(src) && src.endsWith(".svg")) {
         const svg = await readFile(join(dir, src), "utf8");
         // narrow screens keep the drawing at its drawn width, so labels stay legible
         const width = /viewBox="[\d.-]+ [\d.-]+ ([\d.]+)/.exec(svg)?.[1];
@@ -171,8 +237,7 @@ async function placeFigures(tree: Root, dir: string) {
       }
       const children: ElementContent[] = [body];
       if (caption) {
-        // a leading "Figure 1." is the caption's label
-        const [, label, rest] = /^(Figure \d+\.)?\s*(.*)$/s.exec(
+        const [, label, rest] = /^((?:Figure|图) \d+\.)?\s*(.*)$/s.exec(
           String(caption),
         )!;
         children.push(

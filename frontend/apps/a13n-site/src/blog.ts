@@ -4,11 +4,14 @@ import { mountMarks } from "./mark";
 import { mountStars } from "./stars";
 import { mountBenchmarkInspectors } from "./benchmark";
 import { mountContents } from "./contents";
+import { mountBlogLocale } from "./blog-locale";
+import { messages } from "../blog/identity";
 
 const LABEL = 12; // px, a plate label on screen
 const LABEL_MAX = 16; // drawing units; larger labels collide with the drawing
 const CROP_PAD = 10; // drawing units around a cropped cover
 
+mountBlogLocale(window);
 mountMarks();
 mountStars();
 mountBenchmarkInspectors();
@@ -24,11 +27,13 @@ async function copy(value: string, done: () => void) {
   }
 }
 
+const { copy: copyLabel, copied } =
+  messages[document.documentElement.lang === "zh-CN" ? "zh-CN" : "en"];
 for (const button of $$(".cb-copy")) {
   button.addEventListener("click", () =>
     copy(button.closest(".codeblock")!.querySelector("pre")!.innerText, () => {
-      button.textContent = "Copied";
-      setTimeout(() => (button.textContent = "Copy"), 1200);
+      button.textContent = copied;
+      setTimeout(() => (button.textContent = copyLabel), 1200);
     }),
   );
 }

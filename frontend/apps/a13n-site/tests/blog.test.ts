@@ -58,7 +58,7 @@ describe("posts", () => {
         files: { "cover.svg": "<svg></svg>", "shot.png": "png" },
       },
     });
-    const posts = await loadPosts(dir);
+    const { en: posts } = await loadPosts(dir);
     expect(posts.map((p) => p.slug)).toEqual(["newer", "older"]);
     expect(posts[0]).toMatchObject({
       minutes: 3,
@@ -212,7 +212,7 @@ describe("pages", () => {
         body: "### First\n\n## Work & state\n\n### Résumé\n\n## Work & state",
       },
     });
-    const posts = await loadPosts(dir);
+    const { en: posts } = await loadPosts(dir);
     const page = postPage(posts[0], posts);
     expect(page.match(/aria-label="On this page"/g)).toHaveLength(2);
     expect(page.match(/class="toc-list"/g)).toHaveLength(2);
@@ -225,7 +225,7 @@ describe("pages", () => {
 
   test("posts without section headings have no empty navigation", async () => {
     const dir = await blogDir({ post: {} });
-    const posts = await loadPosts(dir);
+    const { en: posts } = await loadPosts(dir);
     expect(postPage(posts[0], posts)).not.toContain("data-toc");
   });
 
@@ -235,7 +235,7 @@ describe("pages", () => {
         front: { authors: JSON.stringify([REPORT.author, "Ada & team"]) },
       },
     });
-    const posts = await loadPosts(dir);
+    const { en: posts } = await loadPosts(dir);
     expect(posts[0].authors).toEqual([REPORT.author, "Ada & team"]);
     const page = postPage(posts[0], posts);
     expect(page).toContain(
@@ -270,7 +270,7 @@ describe("pages", () => {
         front: { authors: "[a13n team]", report: JSON.stringify(REPORT) },
       },
     });
-    const posts = await loadPosts(dir);
+    const { en: posts } = await loadPosts(dir);
     const page = postPage(posts[0], posts);
     expect(page).toContain(
       'class="author-link" href="https://example.com/researcher"',
@@ -305,7 +305,7 @@ describe("pages", () => {
     const dir = await blogDir(
       Object.fromEntries(["a", "b", "c", "d", "e"].map((slug) => [slug, {}])),
     );
-    const posts = await loadPosts(dir);
+    const { en: posts } = await loadPosts(dir);
     const linked = (page: string) =>
       [...page.split("Keep reading")[1].matchAll(/href="\/blog\/(\w+)\/"/g)]
         .map((match) => match[1])
@@ -323,7 +323,7 @@ describe("pages", () => {
     const dir = await blogDir({
       post: { front: { title: '"A </script> <b>title</b>"' } },
     });
-    const posts = await loadPosts(dir);
+    const { en: posts } = await loadPosts(dir);
     const page = postPage(posts[0], posts);
     expect(page.match(/rel="canonical"/g)).toHaveLength(1);
     expect(page).toContain(
@@ -343,4 +343,70 @@ describe("pages", () => {
       '<link rel="canonical" href="https://a13n.dev/blog/" />',
     );
   });
+});
+
+test("load a translation beside its English edition, with shared artwork and section IDs", async () => {
+  const units = "执行环境".repeat(200);
+  const dir = await blogDir({
+    paired: {
+      body: "## Run the process\n\n### Stdout\n\nSee ![shot](shot.png).",
+      files: {
+        "shot.png": "png",
+        "figure.svg": '<svg viewBox="0 0 24 24"><path d="M0 0L24 24"/></svg>',
+        "index.zh-CN.md": [
+          "---",
+          "title: 运行进程",
+          "description: 执行和输出",
+          'date: "2026-10-14"',
+          "authors: [Ada]",
+          "---",
+          "",
+          "## 启动进程",
+          "",
+          "### 标准输出",
+          "",
+          units,
+          "",
+          '![执行图](figure.svg "图 1. 进程。")',
+          "",
+          "参见 ![截图](shot.png)。",
+          "",
+          '<img src="./shot.png" alt="截图">',
+        ].join("\n"),
+      },
+    },
+    untranslated: {},
+  });
+  const posts = await loadPosts(dir);
+  const [english, untranslated] = posts.en;
+  const [chinese] = posts["zh-CN"];
+  expect(posts["zh-CN"]).toHaveLength(1);
+  expect(chinese).toMatchObject({
+    slug: english.slug,
+    title: "运行进程",
+    locale: "zh-CN",
+    minutes: 2,
+    hasTranslation: true,
+  });
+  expect(chinese.files).toEqual(english.files);
+  expect(chinese.files).not.toContain("index.zh-CN.md");
+  expect(chinese.headings).toEqual([
+    { id: "run-the-process", title: "启动进程", depth: 2 },
+    { id: "stdout", title: "标准输出", depth: 3 },
+  ]);
+  expect(chinese.html).toContain('aria-label="执行图"');
+  expect(chinese.html).toContain(
+    "<figcaption><b>图 1.</b> 进程。</figcaption>",
+  );
+  expect(chinese.html.match(/src="\/blog\/paired\/shot\.png"/g)).toHaveLength(
+    2,
+  );
+  expect(postPage(english, posts.en)).toContain(
+    'href="/blog/zh-CN/paired/" lang="zh-CN"',
+  );
+  const onlyEnglish = postPage(untranslated, posts.en);
+  expect(onlyEnglish).not.toContain("data-blog-locale");
+  expect(onlyEnglish).not.toContain("hreflang");
+  expect(onlyEnglish).not.toContain('property="og:locale:alternate"');
+  expect(indexPage(posts["zh-CN"], "zh-CN")).not.toContain("untranslated");
 });

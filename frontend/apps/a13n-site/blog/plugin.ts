@@ -1,13 +1,20 @@
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { Plugin } from "vite";
-import { BLOG_PATH, ogPath, postPath, RSS_PATH } from "./identity.ts";
+import {
+  BLOG_PATH,
+  blogPath,
+  locales,
+  ogPath,
+  postPath,
+  rssPath,
+} from "./identity.ts";
 import { blogOg, postOg } from "./og.ts";
 import { indexPage, postPage } from "./pages.ts";
 import { rssFeed } from "./rss.ts";
-import { loadPosts, POSTS_DIR, type Post } from "./posts.ts";
+import { loadPosts, POSTS_DIR, type Posts } from "./posts.ts";
 
-// The image types a post may serve beside its page
+// The image types a post may serve beside its page.
 const TYPES: Record<string, string> = {
   gif: "image/gif",
   jpg: "image/jpeg",
@@ -17,28 +24,11 @@ const TYPES: Record<string, string> = {
   webp: "image/webp",
 };
 
-/** Each blog page by its path under the site root, such as blog/index.html. */
-function pages(posts: Post[]) {
-  return new Map([
-    [`${BLOG_PATH.slice(1)}index.html`, indexPage(posts)],
-    ...posts.map(
-      (post) =>
-        [
-          `${postPath(post).slice(1)}index.html`,
-          postPage(post, posts),
-        ] as const,
-    ),
-  ]);
-}
-
-/**
- * Renders /blog/ and a page per post from the site's posts/ directory.
- * A build adds them as HTML entries; the dev server renders them on each request.
- */
+/** Builds localized pages as Vite entries and renders them on demand in development. */
 export function blog(): Plugin {
   let root = process.cwd();
-  let posts: Post[] = [];
-  let built = new Map<string, string>();
+  let posts: Posts;
+  const built = new Map<string, string>();
 
   return {
     name: "a13n:blog",
@@ -46,8 +36,19 @@ export function blog(): Plugin {
       root = resolve(config.root ?? root);
       if (command !== "build") return;
       posts = await loadPosts();
-      built = pages(posts);
-      // Vite appends these to the configured entries
+      for (const locale of locales) {
+        const list = posts[locale];
+        built.set(
+          `${blogPath(locale).slice(1)}index.html`,
+          indexPage(list, locale),
+        );
+        for (const post of list)
+          built.set(
+            `${postPath(post).slice(1)}index.html`,
+            postPage(post, list),
+          );
+      }
+      // Vite appends these to the configured entries.
       const input = [...built.keys()].map((path) => resolve(root, path));
       return { build: { rolldownOptions: { input } } };
     },
@@ -58,28 +59,23 @@ export function blog(): Plugin {
       return built.get(id.slice(root.length + 1));
     },
     async generateBundle() {
-      this.emitFile({
-        type: "asset",
-        fileName: RSS_PATH.slice(1),
-        source: rssFeed(posts),
-      });
-      this.emitFile({
-        type: "asset",
-        fileName: ogPath(BLOG_PATH).slice(1),
-        source: await blogOg(),
-      });
-      for (const post of posts) {
-        this.emitFile({
-          type: "asset",
-          fileName: ogPath(postPath(post)).slice(1),
-          source: await postOg(post),
-        });
-        for (const name of post.files)
-          this.emitFile({
-            type: "asset",
-            fileName: `blog/${post.slug}/${name}`,
-            source: await readFile(join(POSTS_DIR, post.slug, name)),
-          });
+      const emit = (path: string, source: string | Uint8Array) =>
+        this.emitFile({ type: "asset", fileName: path.slice(1), source });
+      for (const locale of locales) {
+        const list = posts[locale];
+        emit(rssPath(locale), rssFeed(list, locale));
+        emit(ogPath(blogPath(locale)), await blogOg(locale));
+        for (const post of list) {
+          const path = postPath(post);
+          emit(ogPath(path), await postOg(post));
+          // Both editions point to one copy of the artwork under the English slug.
+          if (locale === "en")
+            for (const name of post.files)
+              emit(
+                `${path}${name}`,
+                await readFile(join(POSTS_DIR, post.slug, name)),
+              );
+        }
       }
     },
     configureServer(server) {
@@ -87,38 +83,55 @@ export function blog(): Plugin {
         if (path.startsWith(POSTS_DIR)) server.ws.send({ type: "full-reload" });
       });
       server.middlewares.use(async (req, res, next) => {
-        const path = new URL(req.url ?? "/", "http://localhost").pathname;
-        if (!/^\/blog(\/|$)/.test(path)) return next();
+        const { pathname: path, search } = new URL(
+          req.url ?? "/",
+          "http://localhost",
+        );
+        if (path !== "/blog" && !path.startsWith(BLOG_PATH)) return next();
         try {
-          if (!path.endsWith("/") && !/\.[a-z0-9]+$/i.test(path)) {
-            res.writeHead(301, { Location: `${path}/` }).end();
+          let canonical = path.replace(/^\/blog\/zh-cn(?=\/|$)/, "/blog/zh-CN");
+          if (!canonical.endsWith("/") && !/\.[a-z0-9]+$/i.test(canonical))
+            canonical += "/";
+          if (canonical !== path) {
+            res.writeHead(301, { Location: canonical + search }).end();
             return;
           }
-          if (path === ogPath(BLOG_PATH)) {
+          const locale = path.startsWith(blogPath("zh-CN")) ? "zh-CN" : "en";
+          const index = blogPath(locale);
+          if (path === ogPath(index)) {
             res.setHeader("Content-Type", TYPES.png);
-            res.end(await blogOg());
+            res.end(await blogOg(locale));
             return;
           }
-          const fresh = await loadPosts();
-          if (path === RSS_PATH) {
+          const fresh = (await loadPosts())[locale];
+          if (path === rssPath(locale)) {
             res.setHeader("Content-Type", "application/rss+xml; charset=utf-8");
-            res.end(rssFeed(fresh));
+            res.end(rssFeed(fresh, locale));
             return;
           }
-          const file = /^\/blog\/([^/]+)\/([^/]+)$/.exec(path);
-          const post = file && fresh.find((p) => p.slug === file[1]);
+          const [slug, name] = path.slice(index.length).split("/");
+          const post = fresh.find((post) => post.slug === slug);
           if (post && path === ogPath(postPath(post))) {
             res.setHeader("Content-Type", TYPES.png);
             res.end(await postOg(post));
             return;
           }
-          if (file && post?.files.includes(file[2])) {
-            const type = TYPES[file[2].split(".").pop()!.toLowerCase()];
+          if (
+            locale === "en" &&
+            post?.files.includes(name) &&
+            path === `${postPath(post)}${name}`
+          ) {
+            const type = TYPES[name.split(".").pop()!.toLowerCase()];
             if (type) res.setHeader("Content-Type", type);
-            res.end(await readFile(join(POSTS_DIR, file[1], file[2])));
+            res.end(await readFile(join(POSTS_DIR, post.slug, name)));
             return;
           }
-          const html = pages(fresh).get(`${path.slice(1)}index.html`);
+          const html =
+            path === index
+              ? indexPage(fresh, locale)
+              : post && path === postPath(post)
+                ? postPage(post, fresh)
+                : null;
           if (!html) return next();
           res.setHeader("Content-Type", "text/html");
           res.end(await server.transformIndexHtml(path, html));

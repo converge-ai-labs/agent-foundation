@@ -1,6 +1,14 @@
 import { readFile } from "node:fs/promises";
 import { initWasm, Resvg, type ResvgRenderOptions } from "@resvg/resvg-wasm";
-import { day, esc, OG_HEIGHT, OG_WIDTH } from "./identity.ts";
+import {
+  day,
+  esc,
+  messages,
+  OG_HEIGHT,
+  OG_WIDTH,
+  readingTime,
+  type Locale,
+} from "./identity.ts";
 import type { Post } from "./posts.ts";
 
 const PAPER = "#fbfbfd";
@@ -13,6 +21,57 @@ const RULE = "#dddee6";
 const DISPLAY = "Space Grotesk Light";
 const MONO = "JetBrains Mono";
 const TEXT = "Inter";
+const CJK = "Noto Sans SC Thin";
+const EAST_ASIAN = /[\p{Script=Han}\u3000-\u303f\uff01-\uff60]/u;
+const OPEN = /[([{（［｛〈《「『【〔〖〘〚‘“]$/u;
+const CLOSE = /^[)\]}）］｝〉》」』】〕〗〙〛’”、。；：！？％，…,.!?;:%]/u;
+// Headline particles and short connectives read better with the preceding text.
+const ATTACHED_HAN = /^[的前后中内里上下时与和]/u;
+
+// Fontsource splits Noto Sans SC into unicode-range WOFF2 subsets. Load only
+// subsets used by the card text, and keep them out of the client bundle.
+const CJK_CSS = "@fontsource/noto-sans-sc/500.css";
+let subsets: ReturnType<typeof loadSubsets> | undefined;
+const subsetBuffers = new Map<string, Promise<Buffer>>();
+
+async function loadSubsets() {
+  const url = import.meta.resolve(CJK_CSS);
+  const css = await readFile(new URL(url), "utf8");
+  return [
+    ...css.matchAll(
+      /src:\s*url\(([^)]+\.woff2)\)[^;]+;\s*unicode-range:\s*([^;]+);/g,
+    ),
+  ].map(([, file, ranges]) => ({
+    url: new URL(file, url).href,
+    ranges: ranges.split(",").map((range) =>
+      range
+        .trim()
+        .slice(2)
+        .split("-")
+        .map((code) => parseInt(code, 16)),
+    ),
+  }));
+}
+
+async function cjkBuffers(value: string) {
+  const codes = new Set(
+    [...value]
+      .filter((ch) => EAST_ASIAN.test(ch))
+      .map((ch) => ch.codePointAt(0)!),
+  );
+  const files = (await (subsets ??= loadSubsets())).filter(({ ranges }) =>
+    ranges.some(([start, end = start]) =>
+      [...codes].some((code) => start <= code && code <= end),
+    ),
+  );
+  return Promise.all(
+    files.map(({ url }) => {
+      let buffer = subsetBuffers.get(url);
+      if (!buffer) subsetBuffers.set(url, (buffer = readFile(new URL(url))));
+      return buffer;
+    }),
+  );
+}
 
 const asset = (specifier: string) =>
   readFile(new URL(import.meta.resolve(specifier)));
@@ -87,7 +146,95 @@ function measure(font: ResvgRenderOptions["font"], style: TextStyle) {
   };
 }
 
-/** Wrap at word boundaries and shrink within the type scale; cap extreme input with an ellipsis. */
+const wordsZh = new Intl.Segmenter("zh-CN", { granularity: "word" });
+
+/** Keep Latin words, punctuation, and trailing particles together. Prefer Chinese word boundaries. */
+export function wrapCjk(
+  value: string,
+  width: number,
+  widthOf: (line: string) => number,
+) {
+  const chars = [...value];
+  const preferred = new Set(
+    [...wordsZh.segment(value)].map(({ index }) => index),
+  );
+  const breaks = [0];
+  for (let i = 1; i < chars.length; i++) {
+    const before = chars[i - 1];
+    const after = chars[i];
+    if (
+      after === " " ||
+      !(before === " " || EAST_ASIAN.test(before) || EAST_ASIAN.test(after))
+    )
+      continue;
+    if (
+      !OPEN.test(chars[i - (before === " " ? 2 : 1)] ?? "") &&
+      !CLOSE.test(after) &&
+      !ATTACHED_HAN.test(after)
+    )
+      breaks.push(i);
+  }
+  breaks.push(chars.length);
+  const text = (from: number, to: number) =>
+    chars.slice(from, to).join("").trim();
+  const natural = (point: number) =>
+    preferred.has(chars.slice(0, point).join("").length);
+  const lines: Array<[number, number]> = [];
+  let position = 0;
+  while (position < breaks.length - 1) {
+    const start = breaks[position];
+    let end = position + 1;
+    while (
+      end < breaks.length - 1 &&
+      widthOf(text(start, breaks[end + 1])) <= width
+    )
+      end++;
+    const limit = breaks[end];
+    // Prefer a whole word if it costs no more than one character of space.
+    if (
+      end < breaks.length - 1 &&
+      end > position + 1 &&
+      !natural(limit) &&
+      limit - breaks[end - 1] <= 1 &&
+      natural(breaks[end - 1])
+    )
+      end--;
+    lines.push([start, breaks[end]]);
+    position = end;
+  }
+  const last = lines.length - 1;
+  if (last > 0) {
+    const [start, prior] = lines[last - 1];
+    const [, end] = lines[last];
+    const upperWidth = widthOf(text(start, prior));
+    const lowerWidth = widthOf(text(prior, end));
+    if (lowerWidth < upperWidth * 0.65) {
+      const penalty = (point: number) => {
+        const trailing = chars[point - (chars[point - 1] === " " ? 2 : 1)];
+        // Prefer ending a phrase with its particle to breaking a word for balance.
+        return (
+          (natural(point) ? 0 : width * 0.25) -
+          (ATTACHED_HAN.test(trailing) ? width * 0.2 : 0)
+        );
+      };
+      let score = upperWidth - lowerWidth + penalty(prior);
+      for (const point of breaks.filter(
+        (point) => start < point && point < prior,
+      )) {
+        const upper = widthOf(text(start, point));
+        const lower = widthOf(text(point, end));
+        const gap = Math.abs(upper - lower) + penalty(point);
+        if (lower <= width && gap < score) {
+          score = gap;
+          lines.splice(last - 1, 2, [start, point], [point, end]);
+        }
+      }
+    }
+  }
+  return lines.map(([start, end]) => text(start, end));
+}
+
+/** Wrap and shrink within the type scale; cap extreme input with an ellipsis. */
 function fit(
   value: string,
   width: number,
@@ -96,8 +243,11 @@ function fit(
   maxLines: number,
   widthOf: ReturnType<typeof measure>,
 ) {
-  const words = value.trim().split(/\s+/u);
+  const normalized = value.trim().replace(/\s+/gu, " ");
+  const cjk = EAST_ASIAN.test(normalized);
+  const words = normalized.split(" ");
   function wrap(size: number) {
+    if (cjk) return wrapCjk(normalized, width, (line) => widthOf(line, size));
     const lines: string[] = [];
     let line = "";
     for (const word of words) {
@@ -120,6 +270,7 @@ function fit(
       // Move a word down when the last line would otherwise be a short widow.
       const split = prior?.lastIndexOf(" ") ?? -1;
       if (
+        !cjk &&
         split > 0 &&
         widthOf(lines[last], size) < widthOf(prior, size) * 0.65
       ) {
@@ -200,13 +351,36 @@ function coverPlate(cover: string) {
 
 interface Card {
   section: "BLOG" | "PROJECT";
+  locale?: Locale;
   title: string;
   footer: string;
   cover?: string | null;
 }
 
-async function renderCard({ section, title, footer, cover }: Card) {
-  const { font, mark } = await (resources ??= loadResources());
+async function renderCard({
+  section,
+  title,
+  footer,
+  cover,
+  locale = "en",
+}: Card) {
+  const { font: base, mark } = await (resources ??= loadResources());
+  const chinese = locale === "zh-CN";
+  const font = chinese
+    ? {
+        ...base,
+        fontBuffers: [
+          ...base.fontBuffers,
+          ...(await cjkBuffers(title + footer + messages[locale].title)),
+        ],
+      }
+    : base;
+  const titleStyle = chinese
+    ? { ...headline, family: `'${DISPLAY}', '${CJK}'`, tracking: -0.012 }
+    : headline;
+  const footerStyle = chinese
+    ? { ...monospace, family: `'${MONO}', '${CJK}'` }
+    : monospace;
   const home = section === "PROJECT";
   const width = cover ? 532 : home ? 775 : 1040;
   const { lines, size } = fit(
@@ -215,15 +389,15 @@ async function renderCard({ section, title, footer, cover }: Card) {
     cover ? 60 : home ? 86 : 94,
     cover ? 42 : 54,
     home ? 2 : 3,
-    measure(font, headline),
+    measure(font, titleStyle),
   );
-  const lineHeight = size * 1.07;
+  const lineHeight = size * (chinese ? 1.17 : 1.07);
   const firstBaseline =
     317 + size * 0.32 - (lineHeight * (lines.length - 1)) / 2;
   const {
     lines: [footerLine],
     size: footerSize,
-  } = fit(footer, 805, 22, 16, 1, measure(font, monospace));
+  } = fit(footer, chinese ? 795 : 805, 22, 16, 1, measure(font, footerStyle));
 
   const source = svg(`
     <rect width="1200" height="630" fill="${PAPER}" />
@@ -237,12 +411,12 @@ async function renderCard({ section, title, footer, cover }: Card) {
     ${placeSvg(mark, 62, 49, 47, 47)}
     ${text("a13n", 119, 85, 33, headline)}
     <path d="M213.5 59V87" stroke="${RULE}" />
-    ${text(section, 235, 80, 19, monospace, ACCENT)}
+    ${text(chinese ? messages[locale].title : section, 235, 80, 19, footerStyle, ACCENT)}
     <path d="M64 159h39" stroke="${INDIGO}" stroke-width="3" />
-    ${lines.map((line, index) => text(line, 61, firstBaseline + lineHeight * index, size, headline)).join("")}
+    ${lines.map((line, index) => text(line, 61, firstBaseline + lineHeight * index, size, titleStyle)).join("")}
     ${cover ? coverPlate(cover) : home ? placeSvg(mark, 839, 187, 256, 256) : ""}
-    ${text(footerLine, 64, 567, footerSize, monospace, MUTED)}
-    ${text(home ? "a13n.dev" : "a13n.dev/blog", home ? 1030 : 964, 567, 22, monospace, ACCENT)}
+    ${text(footerLine, 64, 567, footerSize, footerStyle, MUTED)}
+    ${text(home ? "a13n.dev" : chinese ? "a13n.dev/blog/zh-CN" : "a13n.dev/blog", home ? 1030 : chinese ? 885 : 964, 567, 22, monospace, ACCENT)}
   `);
   const renderer = new Resvg(source, { font });
   try {
@@ -263,17 +437,20 @@ export function postOg(post: Post) {
   );
   return renderCard({
     section: "BLOG",
+    locale: post.locale,
     title: post.title,
-    footer: `${day(post.date)} · ${post.minutes} min read · ${authors.join(", ")}`,
+    footer: `${day(post.date, post.locale)} · ${readingTime(post.minutes, post.locale)} · ${authors.join(", ")}`,
     cover: post.cover,
   });
 }
 
-export function blogOg() {
+export function blogOg(locale: Locale = "en") {
+  const m = messages[locale];
   return renderCard({
     section: "BLOG",
-    title: "Notes from the team building a13n.",
-    footer: "Engineering notes · Benchmarks",
+    locale,
+    title: `${m.tagline}${locale === "en" ? "." : ""}`,
+    footer: m.ogFooter,
   });
 }
 

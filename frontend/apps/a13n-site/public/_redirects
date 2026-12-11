@@ -39,6 +39,8 @@
 # Paths are case-sensitive, so the lowercase spelling of the Chinese locale goes to the same page.
 /docs/zh-cn /docs/zh-CN/ 301
 /docs/zh-cn/* /docs/zh-CN/:splat 301
+/blog/zh-cn /blog/zh-CN/ 301
+/blog/zh-cn/* /blog/zh-CN/:splat 301
 
 # Service API operations renamed since publication keep their old reference URLs.
 # Each pair is the same HTTP method and path in the OpenAPI document.

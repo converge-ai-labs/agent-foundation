@@ -13,6 +13,50 @@
   --text: "Helvetica Neue", Helvetica, Arial, sans-serif;
 }
 
+:root[lang="zh-CN"] {
+  --han: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --text: "Helvetica Neue", Helvetica, Arial, var(--han);
+  --display: "Space Grotesk Variable", var(--han);
+  --mono: "JetBrains Mono Variable", Menlo, Consolas, var(--han);
+  line-break: strict;
+}
+:lang(zh-CN) :is(.statement, .p-title, .l-title, .i-title) {
+  letter-spacing: -0.015em;
+  line-height: 1.2;
+}
+
+.blog-nav .nav-links {
+  align-items: center;
+  white-space: nowrap;
+}
+.blog-languages {
+  display: flex;
+  align-items: center;
+  padding-left: 9px;
+  border-left: 1px solid var(--rule-2);
+  color: var(--muted);
+  font: 500 12px/1 var(--text);
+}
+.blog-languages > :is(span, a) {
+  padding: 8px 6px;
+  font: inherit;
+}
+.blog-languages [aria-current] {
+  color: var(--ink);
+  font-weight: 650;
+}
+@media (max-width: 480px) {
+  .blog-nav .nav-links {
+    gap: clamp(8px, 3.2vw, 16px);
+  }
+  .blog-languages {
+    padding-left: 5px;
+  }
+  .blog-nav .stars {
+    display: none;
+  }
+}
+
 /* ---- blog index: the newest post leads with its plate; the rest follow in a grid ---- */
 .head {
   padding-top: clamp(150px, 15vw, 210px);
