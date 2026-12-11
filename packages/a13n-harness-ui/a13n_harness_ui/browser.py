@@ -1435,8 +1435,11 @@ class HostBrowsers:
                     await self.revoke()
                     if item.page is not None:
                         await self.focus(item.page)
+                    if isinstance(self.driver, A13nRuntimeDriver):
+                        await self.driver.take_control(CONTROL_LEASE_SECONDS)
                     # Keep the previous Thread as the target owner until its
-                    # native input is settled and the new window is focused.
+                    # native input is settled, the new window is focused, and
+                    # any remote control grant is confirmed.
                     self.human_thread = thread_id
                     if self.features.human_control == "remote_input" or (
                         self.features.viewer != "none" and self.features.viewport_resize != "unsupported"
@@ -1444,8 +1447,6 @@ class HostBrowsers:
                         self.control_token = secrets.token_urlsafe(24)
                     self.clear_lease()
                     self.control_deadline = time.monotonic() + CONTROL_LEASE_SECONDS
-                    if isinstance(self.driver, A13nRuntimeDriver):
-                        await self.driver.take_control(CONTROL_LEASE_SECONDS)
                     self.lease_task = asyncio.create_task(self.expire_control(self.control_episode))
                     if self.runtime:
                         for page in self.runtime.pages.values():
@@ -1461,6 +1462,12 @@ class HostBrowsers:
                         if not self.runtime_failed:
                             if reconnecting:
                                 await self.revoke()
+                                if self.control_expired():
+                                    await self.release()
+                                elif self.control_deadline is not None and (
+                                    self.lease_task is None or self.lease_task.done()
+                                ):
+                                    self.lease_task = asyncio.create_task(self.expire_control(self.control_episode))
                             else:
                                 await self.release()
                     except BaseException:

@@ -281,3 +281,49 @@ async def test_generic_browser_creation_does_not_request_a_native_window(tmp_pat
     )
     assert [tab.target for tab in await scope.tabs("new")] == [page.target]
     create.assert_awaited_once_with(new_window=False)
+
+
+async def test_failed_retake_preserves_control_lease_expiry(tmp_path, monkeypatch):
+    from a13n_harness.capabilities.browser.cdp import Chromium
+    from a13n_harness_ui import browser as module
+    from a13n_harness_ui.browser import Binding
+    from a13n_harness_ui.browser_drivers import A13nRuntimeDriver, BrowserAttachment
+
+    monkeypatch.setattr(module, "CONTROL_LEASE_SECONDS", 0.08)
+    config = BrowserConfiguration(
+        backend={
+            "kind": "a13n_runtime",
+            "base_url": "https://runtime.example.test",
+            "authentication": {"kind": "api_key", "env": "RUNTIME_KEY"},
+        }
+    )
+    host = HostBrowsers(root=tmp_path, available=True, authorize=AsyncMock(), configuration=config)
+    assert isinstance(host.driver, A13nRuntimeDriver)
+    runtime = Chromium(Mock())
+    runtime.send = AsyncMock(return_value={"targetInfos": []})
+    host.runtime = runtime
+    host.runtime_ready = True
+    host.attachment = BrowserAttachment(runtime, "inc-1", host.driver)
+    binding = host.bindings["thread-a"] = Binding(status="ready")
+    binding.scope = host.make_scope("thread-a", binding)
+
+    take_control = AsyncMock(side_effect=[None, BrowserError("runtime rejected lease")])
+    settle_input = AsyncMock()
+    monkeypatch.setattr(host.driver, "take_control", take_control)
+    monkeypatch.setattr(host.driver, "settle_input", settle_input)
+
+    await host.control("thread-a", binding.identity, human=True)
+    initial_task = host.lease_task
+    assert initial_task is not None and not initial_task.done()
+
+    with pytest.raises(BrowserError, match="runtime rejected lease"):
+        await host.control("thread-a", binding.identity, human=True)
+
+    assert not host.runtime_failed
+    assert host.human_thread == "thread-a"
+    assert host.lease_task is not None and not host.lease_task.done()
+    assert settle_input.await_count >= 2
+
+    await asyncio.wait_for(host.released.wait(), timeout=1.0)
+    assert host.human_thread == ""
+    assert host.state("thread-a").control == "agent"
