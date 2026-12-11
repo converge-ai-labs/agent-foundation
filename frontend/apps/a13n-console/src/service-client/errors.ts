@@ -22,6 +22,22 @@ export class ApiError extends Error {
   }
 }
 
+export class MissingCsrfToken extends Error {
+  constructor() {
+    super("Restore the browser CSRF token before mutating Service resources.");
+  }
+}
+
+export function isSessionCsrfError(error: unknown) {
+  return (
+    error instanceof MissingCsrfToken ||
+    (error instanceof ApiError &&
+      error.status === 403 &&
+      error.code === "forbidden" &&
+      error.details.reason === "csrf_mismatch")
+  );
+}
+
 export class ProtocolError extends Error {
   override readonly name = "ProtocolError";
 }

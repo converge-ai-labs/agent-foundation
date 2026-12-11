@@ -9,6 +9,7 @@ import { CreateWorkspace } from "./create-workspace";
 const http = vi.hoisted(() => ({ POST: vi.fn() }));
 vi.mock("../../auth/context", () => ({
   useClient: () => ({ http, workspace: () => http }),
+  useAuth: () => ({ data: { user: { value: { id: "usr_workspace" } } } }),
 }));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),

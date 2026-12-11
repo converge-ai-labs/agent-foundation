@@ -47,7 +47,7 @@ vi.mock("./workspace", () => {
     organizationCan: () => access.organizationAdmin,
     can: (permission: string) => permission !== access.denied,
   });
-  return { useWorkspace: useAccess, useAccess };
+  return { useWorkspace: useAccess, useOptionalAccess: useAccess, useAccess };
 });
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({

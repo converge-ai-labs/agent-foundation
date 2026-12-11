@@ -50,7 +50,7 @@ vi.mock("../layout/workspace", () => {
     organizationCan: () => state.organizationAdmin,
     basePath: `/workspace/${state.workspaceId}`,
   });
-  return { useAccess, useWorkspace: useAccess };
+  return { useAccess, useOptionalAccess: useAccess, useWorkspace: useAccess };
 });
 let cache: QueryClient;
 let requests: Request[];

@@ -22,7 +22,7 @@ import { useTranslation } from "react-i18next";
 import { appIcons } from "../../app-plugins/navigation-icons";
 import { workspacePath } from "../../shared/paths";
 import type { Schema } from "../../shared/api";
-import { useAccess } from "../../layout/workspace";
+import { useOptionalAccess } from "../../layout/workspace";
 import { useAppSettings } from "../../app-plugins/views";
 import { settingsKey } from "../../app-plugins/types";
 
@@ -211,7 +211,8 @@ export function resolveSection(
 
 export function useSettingsNavigation() {
   const { t } = useTranslation();
-  const { workspace, can, organizationCan } = useAccess();
+  const access = useOptionalAccess();
+  const workspace = access?.workspace;
   const localize = (section: SettingsSectionDefinition) => ({
     ...section,
     label: t(section.label),
@@ -244,14 +245,16 @@ export function useSettingsNavigation() {
             path: `${workspacePath(workspace)}/settings`,
             sections: [
               ...sections.workspace
-                .filter((item) => !item.permission || can(item.permission))
+                .filter(
+                  (item) => !item.permission || access.can(item.permission),
+                )
                 .map(localize),
               ...appSections(workspaceApps),
             ],
           },
         ]
       : []),
-    ...(organizationCan("admin")
+    ...(access?.organizationCan("admin")
       ? [
           {
             scope: "organization" as const,

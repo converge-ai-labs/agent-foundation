@@ -2489,6 +2489,7 @@
   "Archive skill": "Skill आर्काइव करें",
   "Unarchive skill": "Skill को आर्काइव से निकालें",
   "Archived skills keep their versions for agents that already use them, but cannot publish new versions or be added to agents.": "आर्काइव किए गए Skills के वर्शन उन Agents के लिए बने रहते हैं जो पहले से उनका उपयोग करते हैं, लेकिन इनके नए वर्शन प्रकाशित नहीं किए जा सकते और इन्हें Agents में जोड़ा नहीं जा सकता।",
+  "Your browser session changed. Try again.": "आपका ब्राउज़र सत्र बदल गया है। फिर से कोशिश करें।",
   "Changing your password signs out your other browser sessions. API keys remain active.": "पासवर्ड बदलने पर आप अपने दूसरे ब्राउज़र Sessions से लॉग आउट हो जाएँगे। API कुंजियाँ सक्रिय रहती हैं।",
   "Use at least 8 characters.": "कम से कम 8 वर्ण उपयोग करें।",
   "Use at least 8 characters for your new password.": "अपने नए पासवर्ड के लिए कम से कम 8 वर्ण उपयोग करें।",

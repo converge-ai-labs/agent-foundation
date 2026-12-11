@@ -11,6 +11,7 @@ import { useEffect, useId, useRef, type ReactNode } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { ApiError } from "../../service-client";
+import { isSessionCsrfError } from "../../service-client/errors";
 import styles from "./feedback.module.css";
 
 /**
@@ -88,10 +89,12 @@ function errorDetails(error: unknown, t: TFunction) {
       ? t(
           "Your draft is preserved. Reload the latest version before trying again.",
         )
-      : error instanceof Error
-        ? (error instanceof ApiError && reasonCopy(error, t)) ||
-          t(error.message)
-        : t("The request could not be completed."),
+      : isSessionCsrfError(error)
+        ? t("Your browser session changed. Try again.")
+        : error instanceof Error
+          ? (error instanceof ApiError && reasonCopy(error, t)) ||
+            t(error.message)
+          : t("The request could not be completed."),
     requestId:
       error instanceof ApiError && error.requestId
         ? error.requestId

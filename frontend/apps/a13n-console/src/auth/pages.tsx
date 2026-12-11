@@ -328,7 +328,13 @@ export function AuthPage() {
     reset: t("Reset password"),
     email: t("Confirm email"),
   };
-  if (mode === "login" && auth.data && !auth.anonymous)
+  if (
+    mode === "login" &&
+    auth.isSuccess &&
+    auth.data &&
+    !auth.anonymous &&
+    !auth.error
+  )
     return <Navigate to={returnTo} replace />;
   if (configuration.isPending) return <Loading />;
   function submit(event: FormEvent) {

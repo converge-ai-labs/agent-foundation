@@ -1,5 +1,6 @@
 """Credentials over real PostgreSQL/Redis: login sessions, CSRF/Origin, key confinement, re-checks, replacement."""
 
+from contextlib import AsyncExitStack
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -22,6 +23,8 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 from starlette.responses import Response
+
+from .test_tenancy import MEMBER_PASSWORD, join
 
 pytestmark = pytest.mark.anyio
 EMAIL, PASSWORD = "admin@example.com", "test-password-1234"
@@ -71,9 +74,7 @@ async def test_login_session_cookie_csrf_origin_and_logout(service) -> None:  # 
         assert (await client.get("/healthz", headers={"authorization": "Bearer invalid"})).status_code == 401
         logout = await client.post("/api/v1/auth/logout", headers={"x-csrf-token": csrf})
         assert logout.status_code == 204
-        # The request's own session renewal comes first, so the logout's expiry of the cookie is what stays.
-        sessions = [cookie for cookie in logout.headers.get_list("set-cookie") if cookie.startswith(HTTP_COOKIE_NAME)]
-        assert len(sessions) == 2 and "Max-Age=0" in sessions[-1]
+        assert_session_cookie_cleared(logout)
         assert (await client.get("/api/v1/users/me")).status_code == 401
         assert (await client.get("/api/v1/auth/session")).status_code == 401
         # Logout ends only the login session, not a separately issued API key.
@@ -84,6 +85,63 @@ async def test_login_session_cookie_csrf_origin_and_logout(service) -> None:  # 
         assert actions.count("login_session.create") == 2 and actions.count("login_session.revoke") == 1
         key = await session.scalar(select(ApiKeyRow))
         assert key is not None and key.secret_hash != created.json()["secret"]
+
+
+def assert_session_cookie_cleared(response: httpx2.Response) -> None:
+    assert response.headers["cache-control"] == "no-store"
+    [cookie] = [value for value in response.headers.get_list("set-cookie") if value.startswith(f"{HTTP_COOKIE_NAME}=")]
+    assert "Max-Age=0" in cookie
+
+
+@pytest.mark.parametrize("state", ["expired", "revoked"])
+async def test_invalid_session_rejects_mutations_before_csrf(service, state: str) -> None:  # type: ignore[no-untyped-def]
+    async with transaction(service.runtime.storage) as session:
+        timestamp = datetime.now(UTC) - timedelta(seconds=1)
+        field = "expires_at" if state == "expired" else "revoked_at"
+        await session.execute(update(TokenRow).where(TokenRow.kind == "session").values({field: timestamp}))
+    for headers in ({}, {"X-CSRF-Token": "stale"}):
+        # Use the existing cookie but omit the fixture client's correct default CSRF header.
+        request = service.client.build_request("POST", "/api/v1/auth/logout")
+        request.headers.pop("X-CSRF-Token")
+        request.headers.update(headers)
+        result = await service.client.send(request)
+        assert result.status_code == 401 and result.json()["error"]["code"] == "unauthenticated"
+        assert "set-cookie" not in result.headers
+
+    rejected = await service.client.post("/api/v1/auth/logout", headers={"Origin": "https://other.test"})
+    assert rejected.status_code == 403 and rejected.json()["error"]["message"] == "Request origin is not allowed"
+
+
+async def test_wrong_csrf_does_not_renew_a_live_session(service) -> None:  # type: ignore[no-untyped-def]
+    storage = service.runtime.storage
+    expires = datetime.now(UTC) + timedelta(seconds=30)
+    async with transaction(storage) as session:
+        await session.execute(update(TokenRow).where(TokenRow.kind == "session").values(expires_at=expires))
+    rejected = await service.client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": "stale"})
+    assert rejected.status_code == 403
+    assert rejected.json()["error"]["details"]["reason"] == "csrf_mismatch"
+    assert "set-cookie" not in rejected.headers
+    async with short_session(storage) as session:
+        assert await session.scalar(select(TokenRow.expires_at).where(TokenRow.kind == "session")) == expires
+
+
+async def test_revoking_current_session_clears_cookie(service) -> None:  # type: ignore[no-untyped-def]
+    client = service.client
+    sessions = await client.get("/api/v1/users/me/login-sessions")
+    current = next(item for item in sessions.json()["items"] if item["current"])
+    revoked = await client.delete(f"/api/v1/users/me/login-sessions/{current['id']}")
+    assert revoked.status_code == 204, revoked.text
+    assert_session_cookie_cleared(revoked)
+    assert (await client.get("/api/v1/auth/session")).status_code == 401
+
+
+async def test_disabling_own_account_clears_cookie(service) -> None:  # type: ignore[no-untyped-def]
+    async with AsyncExitStack() as stack:
+        member = await join(service, stack, "leaving@example.com", "builder")
+        disabled = await member.post("/api/v1/users/me/disable", json={"current_password": MEMBER_PASSWORD})
+        assert disabled.status_code == 204, disabled.text
+        assert_session_cookie_cleared(disabled)
+        assert (await member.get("/api/v1/auth/session")).status_code == 401
 
 
 async def test_login_is_rate_limited(service) -> None:  # type: ignore[no-untyped-def]

@@ -8,9 +8,12 @@ import { ApiError } from "../service-client";
 import { AuthPage } from "./pages";
 
 const http = vi.hoisted(() => ({ GET: vi.fn(), POST: vi.fn() }));
+const authState = vi.hoisted(() => ({
+  current: {} as Record<string, unknown>,
+}));
 vi.mock("./context", () => ({
   useClient: () => ({ http }),
-  useAuth: () => ({ anonymous: true }),
+  useAuth: () => ({ anonymous: true, ...authState.current }),
 }));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -18,6 +21,7 @@ vi.mock("react-i18next", () => ({
 afterEach(() => {
   cleanup();
   vi.resetAllMocks();
+  authState.current = {};
   window.location.hash = "";
 });
 
@@ -220,4 +224,15 @@ it("clarifies recovery eligibility and fallback steps after submitting forgot pa
       "If this email belongs to an active local-password account, a recovery link will arrive shortly. Check spam, use your identity provider if you sign in with SSO, or contact your organization administrator if it does not arrive.",
     ),
   ).toBeTruthy();
+});
+
+it("keeps sign-in available when the last identity refresh failed with cached data", async () => {
+  authState.current = {
+    data: { user: { value: { id: "usr_old" } } },
+    anonymous: false,
+    isSuccess: false,
+    error: new Error("offline"),
+  };
+  renderAt("/login", { email_delivery: false, password_enabled: true });
+  expect(await screen.findByLabelText("Password")).toBeTruthy();
 });

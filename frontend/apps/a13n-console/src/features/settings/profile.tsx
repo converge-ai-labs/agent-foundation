@@ -5,9 +5,9 @@ import { useId, useState, type FormEvent, type ReactNode } from "react";
 
 import { useTranslation } from "react-i18next";
 import { ImagePicker } from "../../shared/forms";
-import { useClient, type IdentityData } from "../../auth/context";
+import { useAuth, useClient, type IdentityData } from "../../auth/context";
 import { UserAvatar } from "../../layout/avatar";
-import { representation, type Schema } from "../../shared/api";
+import { representation, workspacesKey, type Schema } from "../../shared/api";
 import { CopyableId } from "../../shared/identity";
 import { ErrorNotice, Loading } from "../../shared/feedback";
 import { SaveBar } from "../../shared/page";
@@ -93,6 +93,7 @@ function ProfileForm({
   const { t } = useTranslation(),
     client = useClient(),
     cache = useQueryClient();
+  const identity = useAuth().data;
   const [name, setName] = useState(resource.value.name);
   const [current, setCurrent] = useState(resource);
   const save = useMutation({
@@ -132,7 +133,7 @@ function ProfileForm({
       if (target.kind === "workspace") {
         const value = result.value as Schema["Workspace"];
         cache.setQueryData<{ items: Schema["Workspace"][] }>(
-          ["workspaces", value.organization_id],
+          workspacesKey(identity?.user.value.id, value.organization_id),
           (previous) =>
             previous && {
               ...previous,
@@ -143,15 +144,15 @@ function ProfileForm({
         );
       } else if (target.kind === "organization") {
         const value = result.value as Schema["Organization"];
-        cache.setQueryData<IdentityData>(
-          ["identity"],
-          (previous) =>
-            previous && {
-              ...previous,
-              organizations: previous.organizations.map((item) =>
-                item.id === value.id ? value : item,
-              ),
-            },
+        cache.setQueryData<IdentityData>(["identity"], (previous) =>
+          previous?.sessionVersion === identity?.sessionVersion && previous
+            ? {
+                ...previous,
+                organizations: previous.organizations.map((item) =>
+                  item.id === value.id ? value : item,
+                ),
+              }
+            : previous,
         );
       }
       void cache.invalidateQueries();

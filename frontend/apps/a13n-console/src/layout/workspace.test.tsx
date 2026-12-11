@@ -1,20 +1,24 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router";
+import { MemoryRouter, Outlet, Route, Routes, useLocation } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
+import { PersonalSettings } from "../features/settings/personal";
+import { ApiError } from "../service-client";
+import { workspacesKey } from "../shared/api";
 import { WorkspaceProvider, useWorkspace } from "./workspace";
 
 const mocks = vi.hoisted(() => ({
   GET: vi.fn(),
   logout: vi.fn(),
   hasOrganization: true,
+  authError: null as Error | null,
   userId: "usr_test",
 }));
 vi.mock("../auth/context", () => ({
   useAuth: () => ({
     isPending: false,
-    error: null,
+    error: mocks.authError,
     logout: mocks.logout,
     data: {
       organizations: mocks.hasOrganization
@@ -30,6 +34,7 @@ vi.mock("../auth/context", () => ({
 }));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
+    i18n: { language: "en" },
     t: (key: string, values?: Record<string, string>) =>
       key.replace(/\{\{(\w+)\}\}/g, (_, name: string) => values?.[name] ?? ""),
   }),
@@ -38,6 +43,7 @@ afterEach(() => {
   cleanup();
   vi.resetAllMocks();
   mocks.hasOrganization = true;
+  mocks.authError = null;
 });
 
 function CurrentWorkspace() {
@@ -85,14 +91,18 @@ function mount(
         },
       };
     }
+    if (route === "/api/v1/users/me")
+      return {
+        data: { id: "usr_test", name: "Ada" },
+        response: new Response(),
+      };
     throw new Error(`Unexpected route: ${route}`);
   });
+  const cache = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   render(
-    <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
-    >
+    <QueryClientProvider client={cache}>
       <MemoryRouter initialEntries={[path]}>
         <Routes>
           <Route path="*" element={<h1>Not found</h1>} />
@@ -106,9 +116,15 @@ function mount(
             }
           />
           <Route
-            path="/settings/profile"
-            element={<WorkspaceProvider>{null}</WorkspaceProvider>}
-          />
+            path="/settings"
+            element={
+              <WorkspaceProvider>
+                <Outlet />
+              </WorkspaceProvider>
+            }
+          >
+            <Route path=":section" element={<PersonalSettings />} />
+          </Route>
           <Route
             path="/"
             element={
@@ -121,6 +137,7 @@ function mount(
       </MemoryRouter>
     </QueryClientProvider>,
   );
+  return cache;
 }
 
 it("selects the workspace named by its ID", async () => {
@@ -226,4 +243,81 @@ it("offers retry and personal settings when workspaces fail", async () => {
   const beforeRetry = workspaceCalls();
   await userEvent.click(screen.getByRole("button", { name: "Try again" }));
   await waitFor(() => expect(workspaceCalls()).toBeGreaterThan(beforeRetry));
+});
+
+it("waits for the authentication guard instead of showing an error for the workspace 401", async () => {
+  const error = new ApiError(
+    401,
+    "unauthenticated",
+    "Authentication is required",
+    {},
+    null,
+  );
+  const cache = mount("/workspace/ws_second/agents", {
+    workspacesError: error,
+  });
+  await waitFor(() =>
+    expect(
+      cache.getQueryState(workspacesKey("usr_test", "org_test"))?.error,
+    ).toBe(error),
+  );
+  expect(
+    screen.queryByRole("heading", {
+      name: /Workspace (unavailable|not found)|No organization/,
+    }),
+  ).toBeNull();
+});
+
+it("keeps the workspace mounted when refreshing its list fails", async () => {
+  const cache = mount("/workspace/ws_second/agents");
+  const shell = await screen.findByText(/agents\|ws_second\|/);
+  const error = new Error("Network unavailable");
+  mocks.GET.mockRejectedValue(error);
+  await act(() =>
+    cache.invalidateQueries({
+      queryKey: workspacesKey("usr_test", "org_test"),
+    }),
+  );
+  expect(
+    cache.getQueryState(workspacesKey("usr_test", "org_test"))?.error,
+  ).toBe(error);
+  expect(screen.getByText(/agents\|ws_second\|/)).toBe(shell);
+});
+
+it.each([true, false])(
+  "renders personal settings without workspace access (has organization: %s)",
+  async (hasOrganization) => {
+    mocks.hasOrganization = hasOrganization;
+    mount("/settings/profile", {
+      workspacesError: new Error("Network unavailable"),
+    });
+    expect(
+      await screen.findByRole("heading", { name: "Profile" }),
+    ).toBeTruthy();
+    expect(
+      (
+        await screen.findByRole<HTMLInputElement>("textbox", {
+          name: "Display name",
+        })
+      ).value,
+    ).toBe("Ada");
+  },
+);
+
+it("opens personal settings if a workspace 401 is followed by a transient identity error", async () => {
+  mocks.authError = new Error("Identity unavailable");
+  mount("/settings/profile", {
+    workspacesError: new ApiError(
+      401,
+      "unauthenticated",
+      "Authentication is required",
+      {},
+      null,
+    ),
+  });
+  expect(await screen.findByRole("heading", { name: "Profile" })).toBeTruthy();
+  expect(
+    await screen.findByRole("textbox", { name: "Display name" }),
+  ).toBeTruthy();
+  expect(screen.queryByText("Identity unavailable")).toBeNull();
 });

@@ -6,9 +6,9 @@ import { useNavigate } from "react-router";
 
 import { PlusIcon } from "@phosphor-icons/react";
 import { useTranslation } from "react-i18next";
-import { useClient } from "../../auth/context";
+import { useAuth, useClient } from "../../auth/context";
 import { workspacePath } from "../../shared/paths";
-import { data, type Schema } from "../../shared/api";
+import { data, workspacesKey, type Schema } from "../../shared/api";
 import { ErrorNotice } from "../../shared/feedback";
 import { FormActions } from "../../shared/forms/form";
 import styles from "../../shared/shared.module.css";
@@ -22,6 +22,7 @@ export function CreateWorkspace({
     { t } = useTranslation(),
     cache = useQueryClient(),
     navigate = useNavigate();
+  const queryKey = workspacesKey(useAuth().data?.user.value.id, organizationId);
   const [open, setOpen] = useState(false),
     [name, setName] = useState("");
   const create = useMutation({
@@ -34,12 +35,10 @@ export function CreateWorkspace({
         .then(data),
     onSuccess: (result) => {
       cache.setQueryData<{ items: Schema["Workspace"][] }>(
-        ["workspaces", organizationId],
+        queryKey,
         (previous) => ({ items: [...(previous?.items ?? []), result] }),
       );
-      void cache.invalidateQueries({
-        queryKey: ["workspaces", organizationId],
-      });
+      void cache.invalidateQueries({ queryKey });
       setOpen(false);
       setName("");
       navigate(`${workspacePath(result)}/settings`);

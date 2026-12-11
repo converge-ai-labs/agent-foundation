@@ -8,7 +8,7 @@ from starlette.responses import RedirectResponse
 from a13n_service.infra import images
 from a13n_service.infra.db import short_session
 from a13n_service.infra.errors import ServiceError
-from a13n_service.infra.http import IfMatch, PageLimit, tagged
+from a13n_service.infra.http import IfMatch, PageLimit, answer_headers, tagged
 from a13n_service.settings import Settings
 from a13n_service.tenancy import api_keys, oidc, users
 from a13n_service.tenancy.access import Authenticated, login_session_required, organization_count
@@ -16,6 +16,7 @@ from a13n_service.tenancy.audit import list_account_events
 from a13n_service.tenancy.authenticate import (
     Login,
     check_origin,
+    clear_session_cookie,
     login,
     session_cookie,
     session_csrf,
@@ -413,10 +414,14 @@ async def change_password(
 
 
 @router.post("/users/me/disable", status_code=204, tags=["tenancy"])
-async def disable_account(request: Request, body: AccountDisable, actor: Actor, runtime: CurrentRuntime) -> None:
+async def disable_account(
+    request: Request, body: AccountDisable, credential: Credential, runtime: CurrentRuntime
+) -> None:
     """Disable the caller's own account, proven by the current password; no route enables it again."""
-    await _limit_password_check(request, actor.id)
-    await users.disable_account(runtime.storage, runtime.access, actor, body)
+    await _limit_password_check(request, credential.principal.id)
+    await users.disable_account(runtime.storage, runtime.access, credential.principal, body)
+    if _session_id(credential) is not None:
+        clear_session_cookie(answer_headers(request), runtime.settings)
 
 
 @router.get("/users/me/login-sessions", response_model=LoginSessionPage, tags=["tenancy"])
@@ -433,8 +438,12 @@ async def list_login_sessions(
 
 
 @router.delete("/users/me/login-sessions/{session_id}", status_code=204, tags=["tenancy"])
-async def revoke_login_session(session_id: str, actor: Actor, runtime: CurrentRuntime) -> None:
-    await users.revoke_login_session(runtime.storage, actor, session_id)
+async def revoke_login_session(
+    request: Request, session_id: str, credential: Credential, runtime: CurrentRuntime
+) -> None:
+    await users.revoke_login_session(runtime.storage, credential.principal, session_id)
+    if session_id == _session_id(credential):
+        clear_session_cookie(answer_headers(request), runtime.settings)
 
 
 @router.get("/users/me/keys", response_model=ApiKeyPage, tags=["tenancy"])
