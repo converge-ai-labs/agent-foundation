@@ -63,7 +63,7 @@ def _skill(root: Path, name: str = "alpha", *, fields: str = "", body: str = "Re
     path = root / ".agents" / "skills" / name / "SKILL.md"
     path.parent.mkdir(parents=True)
     content = f"---\nname: {name}\ndescription: Use {name}.\n{fields}---\n{body}"
-    path.write_text(content)
+    path.write_text(content, encoding="utf-8", newline="\n")
     return content
 
 
@@ -488,7 +488,9 @@ async def test_resumed_read_receipt_requires_retained_text_and_same_document(tmp
     previous = result.state
     assert previous is not None
     if case == "modified":
-        (tmp_path / _SKILL_PATH.removeprefix("/workspace/")).write_text(text.replace("Review", "Revise"))
+        (tmp_path / _SKILL_PATH.removeprefix("/workspace/")).write_text(
+            text.replace("Review", "Revise"), encoding="utf-8", newline="\n"
+        )
     if case == "cold":
         timestamp = datetime.now(UTC) - timedelta(hours=2)
         history = previous.message_history
@@ -631,7 +633,7 @@ async def test_approval_override_uses_only_recorded_preflight(tmp_path: Path, sc
         ]
         target, override = "step-2-0", {"command": "printf beta"}
     else:
-        (tmp_path / "ordinary.txt").write_text("ordinary")
+        (tmp_path / "ordinary.txt").write_text("ordinary", encoding="utf-8", newline="\n")
         capabilities = (
             DynamicEnvironmentCapability(DynamicEnvironmentConfiguration()),
             ToolPermissionsCapability(ToolPermissions(rules={"filesystem.view": "ask"})),
@@ -670,7 +672,9 @@ async def test_retained_codeact_runner_keeps_its_original_decision(tmp_path: Pat
     release = asyncio.Event()
     runtime = ToolExecutionRuntime()
     _skill(tmp_path, fields="triggers:\n  - tool: tool/test-tools/act\n")
-    (tmp_path / "act.codeact.py").write_text("async def main(inputs):\n    return await act()\n")
+    (tmp_path / "act.codeact.py").write_text(
+        "async def main(inputs):\n    return await act()\n", encoding="utf-8", newline="\n"
+    )
 
     def act() -> str:
         pytest.fail("A retained runner must not use a later decision's read")
@@ -779,7 +783,9 @@ async def test_mid_run_edit_separates_page_revisions(tmp_path: Path, pinned: boo
         return "ran"
 
     def edit_skill() -> None:
-        (tmp_path / _SKILL_PATH.removeprefix("/workspace/")).write_text(text.replace("Review.", "Revise."))
+        (tmp_path / _SKILL_PATH.removeprefix("/workspace/")).write_text(
+            text.replace("Review.", "Revise."), encoding="utf-8", newline="\n"
+        )
 
     first = ("view", {"file_path": _SKILL_PATH, "line_limit": 800})
     rest = ("view", {"file_path": _SKILL_PATH, "line_offset": 800})
