@@ -20,7 +20,7 @@ description: 在 Service 工作空间中配置 Webhook 接收端点，校验 HMA
 5. 向符合条件的 agent 提交消息，让运行到达所选结果之一。
 6. 打开该 webhook 的**投递记录**，刷新列表并查看状态和载荷。在接收端确认同一个 `webhook-id` 已通过验证并被接收。
 
-通过**配置 → 编辑**修改地址、事件、匹配条件或签名密钥。密钥留空则保留当前值。也可以启用、停用或删除订阅。修改影响之后的通知；已排队的投递保留原地址、载荷和密钥。如果另一位管理员先修改了订阅，请加载最新版本，检查保留的修改后再保存。
+通过**配置 → 编辑**修改地址、事件、匹配条件或签名密钥。密钥留空则保留当前值。也可以启用、停用或删除订阅。编辑影响后续通知，已入队的投递保留原地址、载荷和密钥。删除订阅会丢弃待投递记录，已经发出的请求仍可能到达接收端。如果另一位管理员先修改了订阅，请加载最新版本，检查保留的修改后再保存。
 
 ### 通过 API 创建
 
@@ -101,7 +101,9 @@ Service 在状态变化的事务中持久暂存匹配的投递，并在有限的
 
 失败请求按指数退避重试，间隔最多为 2、4、8、… 秒，带 20% 抖动，上限一小时。尝试次数取 `outbox.by_kind.webhook.max_attempts`，未配置时取 `outbox.defaults.max_attempts`（默认 12）。次数耗尽后，投递变为 `dead`。
 
-通过 `GET /api/v1/subscriptions/{subscription_id}/deliveries` 或 Console 的**投递记录**检查结果。记录按从新到旧排列，包含状态（`pending`、`delivered`、`dead`）、尝试次数、最后一次错误和载荷。修复接收端问题后，对符合条件的 dead 投递选择**重新投递**，或调用 `POST /api/v1/subscriptions/{subscription_id}/deliveries/{delivery_id}/redeliver`。重新投递会重置尝试额度，保留原 ID、地址、载荷和密钥。投递请求入队后会在后台异步发送，你可以刷新投递历史查看目标端点的最终 HTTP 响应状态。
+通过 `GET /api/v1/subscriptions/{subscription_id}/deliveries` 或 Console 的**投递记录**查看结果。记录按时间倒序排列，包含状态（`pending`、`delivered`、`dead`）、尝试次数、最近一次错误和载荷。在列表路径末尾加上 `/{delivery_id}` 可查询单条记录。
+
+修复接收端问题后，对符合条件的 `dead` 投递选择**重新投递**，或调用 `POST /api/v1/subscriptions/{subscription_id}/deliveries/{delivery_id}/redeliver`。返回 `202` 表示重试已入队，尝试额度已重置，原 ID、地址、载荷和密钥不变。再次查询该记录即可查看投递结果。
 
 已结束的投递记录默认保留到成功后一天，或变为 dead 后十四天。这些期限由 webhook outbox 策略控制。
 

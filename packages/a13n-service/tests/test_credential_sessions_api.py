@@ -78,7 +78,7 @@ async def test_status_distinguishes_creation_pending_success_failure_and_idle(pr
         await notifications.subscribe(CHANNEL)
         await notifications.get_message(timeout=1)
         requested = await p.service.client.post(f"{path}/sync")
-        assert requested.status_code == 202, requested.text
+        assert requested.status_code == 200, requested.text
         assert requested.json() == current.json() and requested.headers["etag"] == current.headers["etag"]
         message = await notifications.get_message(ignore_subscribe_messages=True, timeout=1)
         assert message is not None

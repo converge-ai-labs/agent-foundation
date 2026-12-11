@@ -79,7 +79,7 @@ async def _asset(service, runs_kit, name: str, content_type: str, data: bytes) -
     upload = await service.client.post(
         f"{service.api}/uploads", files={"file": (name, data, content_type)}, headers=runs_kit.fresh_key()
     )
-    assert upload.status_code == 200, upload.text
+    assert upload.status_code == 201, upload.text
     asset = await service.client.post(
         f"{service.api}/assets", json={"upload_id": upload.json()["upload_id"], "name": name}
     )

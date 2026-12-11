@@ -97,8 +97,8 @@ function PermissionsForm({
             ];
       return client
         .workspace(workspace.id)
-        .PATCH("/api/v1/threads/{thread_id}/environments/{name}", {
-          params: { path: { thread_id: thread.id, name: mount.name } },
+        .PATCH("/api/v1/threads/{thread_id}/environments/{mount_name}", {
+          params: { path: { thread_id: thread.id, mount_name: mount.name } },
           headers: ifMatch(rowTag(thread)),
           body: { permission_ceiling: { operations } },
         })

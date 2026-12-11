@@ -106,15 +106,20 @@ async def test_versions_preview_and_archived_replay(service, scripted_model, run
         {"utc": "2026-10-20T01:00:00Z", "local": "2026-10-20T09:00:00+08:00"},
         {"utc": "2026-10-21T01:00:00Z", "local": "2026-10-21T09:00:00+08:00"},
     ]
-    assert (await service.client.delete(url, headers=runs_kit.if_match(cleared.json()))).status_code == 204
-    archived = (await service.client.get(url)).json()
-    assert archived["state"] == "archived"
-    assert (await service.client.delete(url, headers=runs_kit.if_match(archived))).status_code == 204
+    assert (await service.client.delete(url, headers=runs_kit.if_match(cleared.json()))).status_code == 404
+    result = await service.client.post(f"{url}/archive", headers=runs_kit.if_match(cleared.json()))
+    assert result.status_code == 200 and result.json()["state"] == "archived", result.text
+    archived = await service.client.get(url)
+    assert result.json() == archived.json() and result.headers["etag"] == archived.headers["etag"]
+    again = await service.client.post(f"{url}/archive", headers={"if-match": archived.headers["etag"]})
+    assert again.status_code == 200 and again.headers["etag"] == result.headers["etag"]
     assert (await service.client.get(base)).json()["items"] == []
     assert len((await service.client.get(base, params={"state": "archived"})).json()["items"]) == 1
     replay = await service.client.post(base, json=body, headers={"idempotency-key": "report"})
     assert replay.status_code == 200 and replay.json()["session_id"] == schedule["session_id"]
-    assert (await service.client.post(f"{url}/enable", json={}, headers=runs_kit.if_match(archived))).status_code == 409
+    assert (
+        await service.client.post(f"{url}/enable", json={}, headers={"if-match": archived.headers["etag"]})
+    ).status_code == 409
 
 
 async def test_input_validation_does_not_leave_sessions(service, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]

@@ -84,9 +84,9 @@ async def list_runs(storage: Storage, actor: Principal, workspace_id: str, filte
         if filters.created_before is not None:
             statement = statement.where(RunRow.created_at < filters.created_before)
         if filters.sealed_after is not None:
-            statement = statement.where(RunRow.sealed_at > filters.sealed_after)
+            statement = statement.where(RunRow.sealed_at >= filters.sealed_after)
         if filters.sealed_before is not None:
-            statement = statement.where(RunRow.sealed_at <= filters.sealed_before)
+            statement = statement.where(RunRow.sealed_at < filters.sealed_before)
         owner = cursors.query_owner(scope.workspace_id, filters.model_dump(mode="json", exclude=excluded))
         if match is not None:
             statement = statement.where(match)

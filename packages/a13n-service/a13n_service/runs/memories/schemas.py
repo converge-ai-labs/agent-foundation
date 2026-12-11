@@ -38,4 +38,3 @@ class MemoryMountUpdate(BaseModel):
 
 class MemoryMountPage(BaseModel):
     items: list[MemoryMount]
-    next_cursor: str | None = None

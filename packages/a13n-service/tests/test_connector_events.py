@@ -1352,6 +1352,84 @@ async def test_webhook_rotation_opens_adapter_once_before_claiming(source, monke
     rotate.assert_awaited_once_with(callback, "wh_fixture", rotate=True)
 
 
+async def test_webhook_clear_requires_current_provider_version_and_retired_triggers(source):
+    service = source.service
+    runtime = service.runtime
+    provider_path = f"{service.api}/connector-providers/{source.provider_id}"
+    path = provider_path + "/event-webhook"
+    tag = (await service.client.get(provider_path)).headers["etag"]
+    assert (await service.client.delete(path)).status_code == 428
+    assert (await service.client.delete(path, headers={"if-match": '"stale:1"'})).status_code == 412
+    trigger = await create(source)
+    await perform(runtime, trigger["id"])
+    trigger_path = f"{service.api}/connector-triggers/{trigger['id']}"
+    current = await service.client.get(trigger_path)
+    paused = await service.client.post(trigger_path + "/pause", headers={"if-match": current.headers["etag"]})
+    assert paused.status_code == 200, paused.text
+    await perform(runtime, trigger["id"])
+    blocked = await service.client.delete(path, headers={"if-match": tag})
+    assert blocked.status_code == 409, blocked.text
+    assert blocked.json()["error"]["details"]["reason"] == "event_webhook_in_use"
+
+    current = await service.client.get(trigger_path)
+    retired = await service.client.post(trigger_path + "/retire", headers={"if-match": current.headers["etag"]})
+    assert retired.status_code == 200 and retired.json()["state"] == "retired", retired.text
+    blocked = await service.client.delete(path, headers={"if-match": tag})
+    assert blocked.status_code == 409, blocked.text
+    assert blocked.json()["error"]["details"]["reason"] == "event_webhook_in_use"
+    await perform(runtime, trigger["id"])
+    upstream_calls = ComposioEvents.webhook.await_count
+    cleared = await service.client.delete(path, headers={"if-match": tag})
+    assert cleared.status_code == 204 and not cleared.content, cleared.text
+    assert cleared.headers["etag"] != tag
+    assert cleared.headers["etag"] == (await service.client.get(provider_path)).headers["etag"]
+    async with short_session(runtime.storage) as db:
+        row = await db.get_one(ConnectorProviderRow, source.provider_id)
+        assert (row.event_webhook_id, row.event_secret, row.event_config, row.event_operation) == (None,) * 4
+    assert ComposioEvents.webhook.await_count == upstream_calls
+
+
+@pytest.mark.parametrize("retain_unmatched", [False, True])
+async def test_clearing_webhook_allows_provider_deletion_unless_events_remain(service, runs_kit, retain_unmatched):
+    await runs_kit.pause_sweeps(service)
+    created = await service.client.post(
+        service.api + "/connector-providers",
+        json={"type": "composio", "name": "Unused", "credential": {"api_key": "fixture"}},
+    )
+    assert created.status_code == 201, created.text
+    provider_id = created.json()["id"]
+    provider_path = f"{service.api}/connector-providers/{provider_id}"
+    async with transaction(service.runtime.storage) as db:
+        row = await db.get_one(ConnectorProviderRow, provider_id)
+        row.event_webhook_id = "wh_unused"
+        row.event_secret = service.runtime.keys.protect(SECRET.encode(), location(row)).model_dump(mode="json")
+        row.event_config = {
+            "url": "https://events.example/api/v1/connector-webhooks/" + provider_id,
+            "secret_version": 1,
+        }
+        await db.flush()
+        version = row.version
+    if retain_unmatched:
+        unbound = SimpleNamespace(connection_id="unmatched_connector_user")
+        event_id = await ingress.accept(service.runtime, provider_id, version, event(unbound))
+        async with short_session(service.runtime.storage) as db:
+            accepted = await db.get_one(EventRow, event_id)
+            assert accepted.state == "unmatched" and accepted.trigger_id is None
+    tag = (await service.client.get(provider_path)).headers["etag"]
+    blocked = await service.client.delete(provider_path, headers={"if-match": tag})
+    assert blocked.status_code == 409, blocked.text
+    assert blocked.json()["error"]["details"]["reason"] == "event_webhook_in_use"
+    cleared = await service.client.delete(provider_path + "/event-webhook", headers={"if-match": tag})
+    assert cleared.status_code == 204, cleared.text
+    removed = await service.client.delete(provider_path, headers={"if-match": cleared.headers["etag"]})
+    if retain_unmatched:
+        assert removed.status_code == 409, removed.text
+        assert removed.json()["error"]["details"]["reason"] == "provider_in_use"
+    else:
+        assert removed.status_code == 204, removed.text
+        assert (await service.client.get(provider_path)).status_code == 404
+
+
 async def test_unsupported_event_webhook_never_claims_configuration(source, monkeypatch):
     service = source.service
     runtime = service.runtime

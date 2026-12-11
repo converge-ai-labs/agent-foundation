@@ -85,4 +85,3 @@ class TriggerPage(BaseModel):
 
 class EventTypePage(BaseModel):
     items: list[EventType]
-    next_cursor: None = None

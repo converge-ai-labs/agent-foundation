@@ -123,7 +123,8 @@ async def update_model(ctx: ToolContext, *, key: str, expected_version: str, bod
     """Change specified model fields against the version read; preserve all omitted settings.
 
     Supplied native settings, pricing, characteristics, headers and raw-body sections
-    replace those sections whole. Provider/API validation remains authoritative.
+    replace those sections whole. Set `pricing_mode` to `none` to turn off pricing or to `catalog`
+    to use catalog pricing. A null `pricing` without an explicit mode cannot clear a custom price.
     """
     values = body.model_dump(exclude_unset=True)
     if "pricing" in values:

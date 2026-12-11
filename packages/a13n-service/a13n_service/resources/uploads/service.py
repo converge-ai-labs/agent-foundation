@@ -45,9 +45,35 @@ async def stage(
     content_type: str,
     content: bytes,
 ) -> Upload:
+    """Stage an upload for the caller's workspace."""
+    upload, _ = await stage_with_status(
+        storage,
+        objects,
+        actor,
+        workspace_id,
+        request_key=request_key,
+        filename=filename,
+        content_type=content_type,
+        content=content,
+    )
+    return upload
+
+
+async def stage_with_status(
+    storage: Storage,
+    objects: ObjectStore,
+    actor: Principal,
+    workspace_id: str,
+    *,
+    request_key: str,
+    filename: str,
+    content_type: str,
+    content: bytes,
+) -> tuple[Upload, bool]:
+    """Stage an upload and report whether this request created it."""
     async with short_session(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "write")
-    return await store(
+    return await _store(
         storage,
         objects,
         scope,
@@ -70,7 +96,32 @@ async def store(
     content_type: str,
     content: bytes,
 ) -> Upload:
-    """Stage bytes for an already authorized writer; the same request key and bytes return the same upload."""
+    """Stage bytes for an already authorized writer."""
+    upload, _ = await _store(
+        storage,
+        objects,
+        scope,
+        principal_id,
+        request_key=request_key,
+        filename=filename,
+        content_type=content_type,
+        content=content,
+    )
+    return upload
+
+
+async def _store(
+    storage: Storage,
+    objects: ObjectStore,
+    scope: WorkspaceScope,
+    principal_id: str,
+    *,
+    request_key: str,
+    filename: str,
+    content_type: str,
+    content: bytes,
+) -> tuple[Upload, bool]:
+    """Return the same upload on replay, including concurrent requests with the same key and bytes."""
     try:
         filename, content_type = _FILE.validate_python((filename, content_type))
     except ValidationError:
@@ -102,7 +153,7 @@ async def store(
                 )
                 session.add(row)
                 await session.flush()
-                return _view(row)
+                return _view(row), True
         except IntegrityError as error:
             if violated_constraint(error) != "uq_uploads_workspace_id_created_by_id_request_key":
                 raise
@@ -111,7 +162,7 @@ async def store(
             found = (await session.scalars(known)).one()
     if (found.filename, found.content_type, found.size, found.digest) != request:
         raise conflict("upload", found.id, IDEMPOTENCY_KEY_REUSED)
-    return _view(found)
+    return _view(found), False
 
 
 async def find(session: AsyncSession, workspace_id: str, upload_id: str) -> UploadRow:

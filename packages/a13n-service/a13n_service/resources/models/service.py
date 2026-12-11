@@ -334,14 +334,24 @@ async def update_model(
         values = given(body, "name", "description", "enabled")
         if "description" in values and values["description"] is None:
             values["description"] = ""
-        if body.config is not MISSING and (config := body.config.model_dump(mode="json")) != row.config:
-            # The model spends its provider's credential.
-            provider = await find_row(session, actor, ModelProviderRow, scope, row.provider_id, "write")
-            model_settings(body.config, provider, {}, registry=registry, field="config")
-            values["config"] = config
+        provider_id = row.provider_id if body.provider_id is MISSING else body.provider_id
+        moving = provider_id != row.provider_id
+        config_updated = body.config is not MISSING and body.config.model_dump(mode="json") != row.config
+        if moving or config_updated:
+            # The model spends its provider's credential. Lock a new provider against disable/delete.
+            provider = await find_row(session, actor, ModelProviderRow, scope, provider_id, "write", lock=moving)
+            if moving and not provider.enabled:
+                raise disabled(provider.KIND, provider.id)
+            config = ModelConfig.model_validate(row.config) if body.config is MISSING else body.config
+            model_settings(config, provider, {}, registry=registry, field="config")
+            values["provider_id"] = provider.id
+            if config_updated:
+                values["config"] = config.model_dump(mode="json")
         mode = body.pricing_mode
         if mode is MISSING and body.pricing is not MISSING:
-            mode = "custom" if body.pricing is not None else "none"
+            if body.pricing is None:
+                raise invalid("pricing_mode", "Select catalog or none explicitly to clear custom pricing")
+            mode = "custom"
         if mode is not MISSING:
             values["pricing_mode"] = mode
             if mode == "custom":

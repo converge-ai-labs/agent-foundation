@@ -60,8 +60,8 @@ async def test_new_block_replaces_only_suppressed_registration(service, runs_kit
         thread = await runs_kit.get_thread(service, first.thread_id)
         binding = binding.model_copy(update={"tab_access": "global"})
         response = await service.client.put(
-            f"{service.api}/threads/{first.thread_id}/browser",
-            json=binding.model_dump(mode="json"),
+            f"{service.api}/threads/{first.thread_id}/browsers",
+            json={"items": [binding.model_dump(mode="json")]},
             headers=runs_kit.if_match(thread),
         )
         assert response.status_code == 200, response.text
@@ -195,8 +195,8 @@ async def test_ownership_write_and_rebind_keep_thread_first_lock_order(
         thread = await runs_kit.get_thread(service, lease.thread_id)
         rebind = asyncio.create_task(
             service.client.put(
-                f"{service.api}/threads/{lease.thread_id}/browser",
-                json=binding.model_dump(mode="json"),
+                f"{service.api}/threads/{lease.thread_id}/browsers",
+                json={"items": [binding.model_dump(mode="json")]},
                 headers=runs_kit.if_match(thread),
             ),
             name="rebind",

@@ -190,17 +190,17 @@
     "archive_schedule": {
       "idempotency_key": false,
       "if_match": "required",
-      "method": "DELETE",
+      "method": "POST",
       "node": [
         "schedules",
         "{schedule_id}"
       ],
       "pagination": "none",
-      "path": "/api/v1/schedules/{schedule_id}",
+      "path": "/api/v1/schedules/{schedule_id}/archive",
       "retry": "none",
-      "sdk_method": "delete",
+      "sdk_method": "archive",
       "success_statuses": [
-        204
+        200
       ],
       "workspace_scoped": true
     },
@@ -318,24 +318,6 @@
       "path": "/api/v1/model-providers/{provider_id}/authorize",
       "retry": "none",
       "sdk_method": "authorize",
-      "success_statuses": [
-        200
-      ],
-      "workspace_scoped": true
-    },
-    "bind_browser": {
-      "idempotency_key": false,
-      "if_match": "required",
-      "method": "PUT",
-      "node": [
-        "threads",
-        "{thread_id}",
-        "browser"
-      ],
-      "pagination": "none",
-      "path": "/api/v1/threads/{thread_id}/browser",
-      "retry": "none",
-      "sdk_method": "replace",
       "success_statuses": [
         200
       ],
@@ -787,6 +769,7 @@
       "retry": "none",
       "sdk_method": "create",
       "success_statuses": [
+        200,
         201
       ],
       "workspace_scoped": true
@@ -855,7 +838,7 @@
       "retry": "none",
       "sdk_method": "create",
       "success_statuses": [
-        200
+        201
       ],
       "workspace_scoped": true
     },
@@ -1333,6 +1316,7 @@
       "retry": "none",
       "sdk_method": "create",
       "success_statuses": [
+        200,
         201
       ],
       "workspace_scoped": true
@@ -1400,7 +1384,8 @@
       "retry": "idempotent_keyed_post",
       "sdk_method": "create",
       "success_statuses": [
-        200
+        200,
+        201
       ],
       "workspace_scoped": true
     },
@@ -1599,6 +1584,25 @@
       ],
       "pagination": "none",
       "path": "/api/v1/browser-providers/{provider_id}",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": true
+    },
+    "delete_connector_event_webhook": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "DELETE",
+      "node": [
+        "providers",
+        "connectors",
+        "{provider_id}",
+        "event_webhook"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connector-providers/{provider_id}/event-webhook",
       "retry": "none",
       "sdk_method": "delete",
       "success_statuses": [
@@ -2165,6 +2169,24 @@
       ],
       "workspace_scoped": true
     },
+    "enable_connector_trigger": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "connectors",
+        "triggers",
+        "{trigger_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connector-triggers/{trigger_id}/enable",
+      "retry": "none",
+      "sdk_method": "enable",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
     "enable_schedule": {
       "idempotency_key": false,
       "if_match": "required",
@@ -2302,24 +2324,6 @@
       ],
       "pagination": "none",
       "path": "/api/v1/assets/{asset_id}",
-      "retry": "safe_read",
-      "sdk_method": "get",
-      "success_statuses": [
-        200
-      ],
-      "workspace_scoped": true
-    },
-    "get_binding": {
-      "idempotency_key": false,
-      "if_match": "none",
-      "method": "GET",
-      "node": [
-        "threads",
-        "{thread_id}",
-        "browser"
-      ],
-      "pagination": "none",
-      "path": "/api/v1/threads/{thread_id}/browser",
       "retry": "safe_read",
       "sdk_method": "get",
       "success_statuses": [
@@ -2633,6 +2637,25 @@
       ],
       "pagination": "none",
       "path": "/api/v1/metrics-dashboards/preset",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_delivery": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "subscriptions",
+        "{subscription_id}",
+        "deliveries",
+        "{delivery_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/subscriptions/{subscription_id}/deliveries/{delivery_id}",
       "retry": "safe_read",
       "sdk_method": "get",
       "success_statuses": [
@@ -4065,7 +4088,7 @@
         "providers",
         "cloudflare_deployments"
       ],
-      "pagination": "none",
+      "pagination": "cursor",
       "path": "/api/v1/cloudflare-deployments",
       "retry": "safe_read",
       "sdk_method": "list",
@@ -5606,6 +5629,24 @@
       ],
       "workspace_scoped": false
     },
+    "pause_connector_trigger": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "connectors",
+        "triggers",
+        "{trigger_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connector-triggers/{trigger_id}/pause",
+      "retry": "none",
+      "sdk_method": "pause",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
     "pause_schedule": {
       "idempotency_key": false,
       "if_match": "required",
@@ -6059,6 +6100,24 @@
       ],
       "workspace_scoped": false
     },
+    "reconcile_connector_trigger": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "connectors",
+        "triggers",
+        "{trigger_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connector-triggers/{trigger_id}/reconcile",
+      "retry": "none",
+      "sdk_method": "reconcile",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
     "redeem_invite_link": {
       "idempotency_key": false,
       "if_match": "none",
@@ -6092,7 +6151,7 @@
       "retry": "none",
       "sdk_method": "redeliver",
       "success_statuses": [
-        200
+        202
       ],
       "workspace_scoped": true
     },
@@ -6157,10 +6216,10 @@
         "threads",
         "{thread_id}",
         "environments",
-        "{name}"
+        "{mount_name}"
       ],
       "pagination": "none",
-      "path": "/api/v1/threads/{thread_id}/environments/{name}",
+      "path": "/api/v1/threads/{thread_id}/environments/{mount_name}",
       "retry": "none",
       "sdk_method": "delete",
       "success_statuses": [
@@ -6447,15 +6506,15 @@
     "retire_asset": {
       "idempotency_key": false,
       "if_match": "required",
-      "method": "DELETE",
+      "method": "POST",
       "node": [
         "assets",
         "{asset_id}"
       ],
       "pagination": "none",
-      "path": "/api/v1/assets/{asset_id}",
+      "path": "/api/v1/assets/{asset_id}/retire",
       "retry": "none",
-      "sdk_method": "delete",
+      "sdk_method": "retire",
       "success_statuses": [
         200
       ],
@@ -6476,6 +6535,24 @@
       "sdk_method": "retire",
       "success_statuses": [
         202
+      ],
+      "workspace_scoped": true
+    },
+    "retire_connector_trigger": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "connectors",
+        "triggers",
+        "{trigger_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connector-triggers/{trigger_id}/retire",
+      "retry": "none",
+      "sdk_method": "retire",
+      "success_statuses": [
+        200
       ],
       "workspace_scoped": true
     },
@@ -7125,7 +7202,7 @@
       "retry": "none",
       "sdk_method": "sync",
       "success_statuses": [
-        202
+        200
       ],
       "workspace_scoped": true
     },
@@ -7301,25 +7378,6 @@
       "path": "/api/v1/threads/{thread_id}/stream",
       "retry": "none",
       "sdk_method": "stream",
-      "success_statuses": [
-        200
-      ],
-      "workspace_scoped": true
-    },
-    "transition_connector_trigger": {
-      "idempotency_key": false,
-      "if_match": "required",
-      "method": "POST",
-      "node": [
-        "connectors",
-        "triggers",
-        "{trigger_id}",
-        "{command}"
-      ],
-      "pagination": "none",
-      "path": "/api/v1/connector-triggers/{trigger_id}/{command}",
-      "retry": "none",
-      "sdk_method": "create",
       "success_statuses": [
         200
       ],
@@ -7563,10 +7621,10 @@
         "threads",
         "{thread_id}",
         "environments",
-        "{name}"
+        "{mount_name}"
       ],
       "pagination": "none",
-      "path": "/api/v1/threads/{thread_id}/environments/{name}",
+      "path": "/api/v1/threads/{thread_id}/environments/{mount_name}",
       "retry": "none",
       "sdk_method": "update",
       "success_statuses": [

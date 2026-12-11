@@ -147,7 +147,7 @@
     "effect": "write",
     "group": "models",
     "key": "update_model",
-    "summary": "Change specified model fields against the version read; preserve all omitted settings.\n\nSupplied native settings, pricing, characteristics, headers and raw-body sections\nreplace those sections whole. Provider/API validation remains authoritative."
+    "summary": "Change specified model fields against the version read; preserve all omitted settings.\n\nSupplied native settings, pricing, characteristics, headers and raw-body sections\nreplace those sections whole. Set `pricing_mode` to `none` to turn off pricing or to `catalog`\nto use catalog pricing. A null `pricing` without an explicit mode cannot clear a custom price."
   },
   {
     "effect": "write",

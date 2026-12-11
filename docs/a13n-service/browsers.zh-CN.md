@@ -44,13 +44,17 @@ docker_host = "unix:///var/run/docker.sock"
 ## 通过 API 创建、接入与绑定
 
 1. **创建托管浏览器：** 调用 `POST /api/v1/browsers` 传入 `{"provider_id": "...", "name": "Ops browser", "recipe": {}}`（或通过 `POST /api/v1/browsers/attach` 接入外部浏览器级 `ws(s)://` 端点）。
-2. **绑定到线程：** 在 `POST /api/v1/threads` 或 `PUT /api/v1/threads/{thread_id}/browser`（携带线程 `If-Match`；传 `null` 解绑）中设置 `browser_binding`：
+2. **绑定到线程：** 创建线程时，在 `POST /api/v1/threads` 中传入有序的 `browser_bindings` 数组。更新已有线程时，先用 `GET /api/v1/threads/{thread_id}/browsers` 读取绑定，再对同一路径发送 `PUT`，并在 `If-Match` 中传入读取时返回的 `ETag`。首项为默认浏览器；将 `items` 设为 `[]` 可清空绑定。
 
 ```json
 {
-  "browser_id": "browser_0123456789abcdef01234567",
-  "tab_access": "thread",
-  "preparation": "first_use"
+  "items": [
+    {
+      "browser_id": "browser_0123456789abcdef01234567",
+      "tab_access": "thread",
+      "preparation": "first_use"
+    }
+  ]
 }
 ```
 

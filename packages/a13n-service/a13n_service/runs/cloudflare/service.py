@@ -1,15 +1,18 @@
 """Workspace authorization and durable state transitions for managed gateways."""
 
 from datetime import timedelta
+from hashlib import sha256
 from secrets import token_hex, token_urlsafe
 from typing import cast
 from urllib.parse import urlsplit
 
 from packaging.version import Version
+from pydantic.experimental.missing_sentinel import MISSING
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from a13n_service.infra import cursors
 from a13n_service.infra.audit import record
 from a13n_service.infra.crypto import SecretLocation
 from a13n_service.infra.db import now, short_session, transaction
@@ -22,6 +25,7 @@ from a13n_service.resources.providers.tables import EnvironmentProviderRow
 from a13n_service.resources.rows import audit_row, record_update
 from a13n_service.runs.environments.provider_connections import _references
 from a13n_service.runs.runtime import Runtime
+from a13n_service.runs.schemas import canonical_json
 from a13n_service.tenancy.access import refuse_archived, workspace_scope
 from a13n_service.tenancy.authorize import Principal, WorkspaceScope
 from a13n_service.tenancy.cloudflare_deployments import DeploymentRow
@@ -57,6 +61,16 @@ def service_origin(runtime: Runtime) -> str | None:
 
 def image_envd_version(image: str) -> str | None:
     return None if "@" in image else image.rsplit(":", 1)[1].removesuffix("-slim")
+
+
+def target_fingerprint(runtime: Runtime) -> str:
+    target = (
+        runtime.settings.provisioning.cloudflare.image,
+        GATEWAY_REVISION,
+        current_worker_digest(),
+        service_origin(runtime),
+    )
+    return sha256(canonical_json(target)).hexdigest()
 
 
 def upgrade_availability(runtime: Runtime, row: DeploymentRow) -> tuple[bool, bool]:
@@ -102,6 +116,7 @@ def view(runtime: Runtime, row: DeploymentRow) -> Deployment:
         envd_update_available=available and envd,
         gateway_revision=row.gateway_revision,
         target_gateway_revision=GATEWAY_REVISION,
+        target_fingerprint=target_fingerprint(runtime),
         worker_update_available=available and worker,
         upgrade_target=cast(UpgradeTarget | None, row.upgrade_target),
         cancel_requested=row.cancel_requested,
@@ -135,16 +150,25 @@ def require_enabled(runtime: Runtime) -> None:
         raise ServiceError("unavailable", "Managed Cloudflare deployment is disabled on this Service")
 
 
-async def list_deployments(runtime: Runtime, actor: Principal, workspace_id: str) -> DeploymentList:
+async def list_deployments(
+    runtime: Runtime, actor: Principal, workspace_id: str, *, limit: int, cursor: str | None
+) -> DeploymentList:
     async with short_session(runtime.storage) as session:
         await workspace_scope(session, actor, workspace_id, "admin")
-        rows = await session.scalars(
-            select(DeploymentRow)
-            .where(DeploymentRow.workspace_id == workspace_id, DeploymentRow.status != "retired")
-            .order_by(DeploymentRow.created_at.desc(), DeploymentRow.id)
+        rows, next_cursor = await cursors.keyset_page(
+            session,
+            select(DeploymentRow).where(DeploymentRow.workspace_id == workspace_id, DeploymentRow.status != "retired"),
+            (DeploymentRow.created_at, DeploymentRow.id),
+            kind="cloudflare_deployments",
+            owner=workspace_id,
+            cursor=cursor,
+            limit=limit,
+            newest_first=True,
         )
         return DeploymentList(
-            available=runtime.settings.provisioning.cloudflare.enabled, items=[view(runtime, row) for row in rows]
+            available=runtime.settings.provisioning.cloudflare.enabled,
+            items=[view(runtime, row) for row in rows],
+            next_cursor=next_cursor,
         )
 
 
@@ -286,6 +310,8 @@ async def upgrade(
         require_match(if_match, row.id, row.version)
         if row.status != "ready":
             raise conflict(row.KIND, row.id, "deployment_in_progress")
+        if body.target_fingerprint is not MISSING and body.target_fingerprint != target_fingerprint(runtime):
+            raise conflict(row.KIND, row.id, "target_changed")
         worker, envd = upgrade_availability(runtime, row)
         if (body.target in {"worker", "all"} and not worker) or (body.target in {"envd", "all"} and not envd):
             raise conflict(row.KIND, row.id, "deployment_upgrade_unavailable")

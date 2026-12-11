@@ -5,7 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Query, Response
 
 from a13n_service.infra import images, reads
-from a13n_service.infra.http import IfMatch, PageLimit, download_headers, etag_responses, mcp_operation, tagged
+from a13n_service.infra.http import IfMatch, PageLimit, download_headers, etag, etag_responses, mcp_operation, tagged
 from a13n_service.infra.ids import ObjectId
 from a13n_service.resources import catalog_reads
 from a13n_service.resources.agents import composer, read_views, service
@@ -259,9 +259,13 @@ async def duplicate_agent(
     "/agents/{agent_id}/revisions",
     response_model=AgentRevision,
     status_code=201,
+    responses=etag_responses(
+        201, responses={200: {"model": AgentRevision, "description": "The unchanged default revision"}}
+    ),
     openapi_extra=mcp_operation("write"),
 )
 async def create_agent_revision(
+    response: Response,
     workspace_id: WorkspaceId,
     agent_id: str,
     body: AgentRevisionCreate,
@@ -270,7 +274,7 @@ async def create_agent_revision(
     if_match: IfMatch = None,
 ) -> AgentRevision:
     """A configuration that validates to the default revision's creates nothing and returns that revision."""
-    return await service.create_revision(
+    revision, created, head_version = await service.create_revision(
         runtime.storage,
         actor,
         workspace_id,
@@ -281,6 +285,9 @@ async def create_agent_revision(
         plugins=runtime.plugins,
         max_agent_skills=runtime.settings.control.max_agent_skills,
     )
+    response.status_code = 201 if created else 200
+    response.headers["ETag"] = etag(revision.agent_id, head_version)
+    return revision
 
 
 @router.get(

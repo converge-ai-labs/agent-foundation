@@ -116,12 +116,26 @@ async def list_deliveries(
     )
 
 
+@router.get(
+    "/{subscription_id}/deliveries/{delivery_id}", response_model=WebhookDelivery, openapi_extra=mcp_operation("read")
+)
+async def get_delivery(
+    workspace_id: WorkspaceId, subscription_id: str, delivery_id: str, actor: Actor, runtime: CurrentRuntime
+) -> WebhookDelivery:
+    """Read one delivery belonging to this subscription."""
+    return await service.get_delivery(
+        runtime.storage, runtime.access, actor, workspace_id, subscription_id, delivery_id
+    )
+
+
 @router.post(
     "/{subscription_id}/deliveries/{delivery_id}/redeliver",
+    status_code=202,
     response_model=WebhookDelivery,
     openapi_extra=mcp_operation("write"),
 )
 async def redeliver(
     workspace_id: WorkspaceId, subscription_id: str, delivery_id: str, actor: Actor, runtime: CurrentRuntime
 ) -> WebhookDelivery:
+    """Queue one dead delivery for retry with the same delivery ID."""
     return await service.redeliver(runtime.storage, runtime.access, actor, workspace_id, subscription_id, delivery_id)

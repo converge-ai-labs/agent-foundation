@@ -213,8 +213,8 @@ async def bound_run(
     started = await runs_kit.start_thread(service, agent, "work")
     thread = await runs_kit.get_thread(service, started["thread"]["id"])
     response = await service.client.put(
-        f"{service.api}/threads/{thread['id']}/browser",
-        json=binding.model_dump(mode="json"),
+        f"{service.api}/threads/{thread['id']}/browsers",
+        json={"items": [binding.model_dump(mode="json")]},
         headers=runs_kit.if_match(thread),
     )
     assert response.status_code == 200, response.text

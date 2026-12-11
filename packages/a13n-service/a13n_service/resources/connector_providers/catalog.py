@@ -131,7 +131,7 @@ async def list_actions(
     actions = await read_actions(
         provider, app, redis=redis, keys=keys, registry=registry, policy=policy, settings=settings
     )
-    return ConnectorActionPage(items=actions, next_cursor=None)
+    return ConnectorActionPage(items=actions)
 
 
 async def read_actions(

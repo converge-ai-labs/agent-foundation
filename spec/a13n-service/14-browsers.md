@@ -207,8 +207,6 @@ All paths below are relative to `/api/v1` and use [API scope and preconditions](
 | `POST /browsers/{id}/release`         | Workspace `write`, Browser `If-Match`; borrower-safe release                                                                 |
 | `GET /threads/{id}/browsers`          | Workspace `read`; ordered `items` and Thread `ETag`                                                                          |
 | `PUT /threads/{id}/browsers`          | Workspace `run`, Thread `If-Match`; atomically replace all `items`, returning the ordered bindings and updated Thread `ETag` |
-| `GET /threads/{id}/browser`           | Workspace `read`; desired binding or null, or `409 browser_multiple_bindings`                                                |
-| `PUT /threads/{id}/browser`           | Workspace `run`, Thread `If-Match`; set binding or detach with null, or `409 browser_multiple_bindings`                      |
 | `POST /browsers/{id}/takeover`        | Authorized browser control, Browser `If-Match`; optional body identifies viewport Thread                                     |
 | `POST /browsers/{id}/renew`           | Current controller with `run`; generation, episode and optional lease duration; DB-only keepalive, no `If-Match`             |
 | `POST /browsers/{id}/handback`        | Authorized browser control, Browser `If-Match`; explicit transition                                                          |
@@ -216,7 +214,7 @@ All paths below are relative to `/api/v1` and use [API scope and preconditions](
 | `POST /browsers/{id}/geometry`        | Change measured geometry during the current controller’s episode                                                             |
 | `WS /browsers/{id}/viewer/ws`         | Current self-hosted input grant and controller authority; same-origin binary relay                                           |
 
-An empty plural replacement unbinds all Browsers. Legacy singular routes direct callers to the plural routes when more than one binding exists. Binding, metadata and lifecycle management routes have explicit external MCP admission. Takeover, renewal, handback and viewer access remain direct HTTP control operations. Browser resources have no internal platform-operation admission. Provider accounts use the existing resource CRUD and credential rules under `/browser-providers`.
+An empty plural replacement unbinds all Browsers. Binding, metadata and lifecycle management routes have explicit external MCP admission. Takeover, renewal, handback and viewer access remain direct HTTP control operations. Browser resources have no internal platform-operation admission. Provider accounts use the existing resource CRUD and credential rules under `/browser-providers`.
 
 The control role performs bounded reconciliation for lifecycle, idle expiry, viewer revocation and control completion. Worker attempts borrow native clients; retained tool ownership keeps resources alive through late invocation completion. Existing outbox delivery and Thread advancement own notifications. No additional browser execution queue or Agent loop exists.
 

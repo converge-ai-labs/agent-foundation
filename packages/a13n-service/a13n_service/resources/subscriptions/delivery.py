@@ -24,8 +24,8 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from a13n_service.infra.crypto import Envelope, KeyRing
-from a13n_service.infra.db import Storage, transaction
+from a13n_service.infra.crypto import Envelope, KeyRing, secret_hash
+from a13n_service.infra.db import Storage, short_session, transaction
 from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.outbound import open_http
@@ -126,7 +126,7 @@ async def prepare_webhooks(
         ]
     )
     matches = (
-        select(SubscriptionRow, func.row_number().over(order_by=SubscriptionRow.id).label("match_no"))
+        select(SubscriptionRow)
         .where(
             SubscriptionRow.workspace_id == facts.c.workspace_id,
             SubscriptionRow.enabled,
@@ -138,14 +138,20 @@ async def prepare_webhooks(
         )
         .order_by(SubscriptionRow.id)
         .limit(limit + 1)
+        # A subscription cannot be deleted between copying its destination and committing the outbox rows.
+        .with_for_update(read=True, key_share=True)
         .lateral()
     )
     subscription = aliased(SubscriptionRow, matches)
     selected = await session.execute(
-        select(facts.c.ordinal, matches.c.match_no, subscription).select_from(facts.join(matches, true()))
+        select(
+            facts.c.ordinal,
+            func.row_number().over(partition_by=facts.c.ordinal, order_by=subscription.id),
+            subscription,
+        ).select_from(facts.join(matches, true()))
     )
     rows: list[OutboxRow] = []
-    # The per-subject rank identifies the overflow row without sorting the whole batch.
+    # The per-subject rank identifies the overflow row.
     # Outer query order is deliberately unspecified.
     for ordinal, match_no, matched in selected:
         transition = transitions[ordinal]
@@ -201,6 +207,17 @@ class WebhookSender:
     timeout: float  # bounds the whole POST; it stays below the outbox claim lease
 
     async def __call__(self, claim: Claim) -> None:
+        # A subscription deletion may revoke a claim already leased by this worker.
+        async with short_session(self.storage) as session:
+            if not await session.scalar(
+                select(OutboxRow.id).where(
+                    OutboxRow.id == claim.id,
+                    OutboxRow.status == "pending",
+                    OutboxRow.lease_token_hash == secret_hash(claim.token),
+                    OutboxRow.lease_expires_at > func.now(),
+                )
+            ):
+                return
         error = await self._post(claim)
         if error is not None:
             raise Undelivered(error)

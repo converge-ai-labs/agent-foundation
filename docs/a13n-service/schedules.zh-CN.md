@@ -109,14 +109,14 @@ curl -X POST "${A13N_SERVICE_URL%/}/api/v1/schedules/sched_abc123/dispatch" \
 
 常用管理接口：
 
-| 操作行为             | HTTP 请求方式与路径                               |
-| :------------------- | :------------------------------------------------ |
-| **查询计划详情**     | `GET /api/v1/schedules/{id}`                      |
-| **修改计划配置**     | `PATCH /api/v1/schedules/{id}`（需带 `If-Match`） |
-| **激活计划**         | `POST /api/v1/schedules/{id}/enable`              |
-| **暂停计划**         | `POST /api/v1/schedules/{id}/pause`               |
-| **归档计划**         | `DELETE /api/v1/schedules/{id}`                   |
-| **分页查询触发历史** | `GET /api/v1/schedules/{id}/occurrences`          |
+| 操作行为             | HTTP 请求方式与路径                                      |
+| :------------------- | :------------------------------------------------------- |
+| **查询计划详情**     | `GET /api/v1/schedules/{id}`                             |
+| **修改计划配置**     | `PATCH /api/v1/schedules/{id}`（需带 `If-Match`）        |
+| **激活计划**         | `POST /api/v1/schedules/{id}/enable`                     |
+| **暂停计划**         | `POST /api/v1/schedules/{id}/pause`                      |
+| **归档计划**         | `POST /api/v1/schedules/{id}/archive`（需带 `If-Match`） |
+| **分页查询触发历史** | `GET /api/v1/schedules/{id}/occurrences`                 |
 
 ### 在每次触发时复用环境和浏览器
 

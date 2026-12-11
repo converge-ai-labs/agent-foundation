@@ -1,11 +1,9 @@
 """Authenticated event management and the exact signature-authenticated callback route."""
 
-from typing import Literal
-
 from a13n_harness.providers.connector.events import EventType
 from fastapi import APIRouter, Request, Response
 
-from a13n_service.infra.http import IdempotencyKey, IfMatch, PageLimit, etag_responses, mcp_operation, tagged
+from a13n_service.infra.http import IdempotencyKey, IfMatch, PageLimit, etag, etag_responses, mcp_operation, tagged
 from a13n_service.infra.redis import rate_limit
 from a13n_service.resources.connector_providers import events, webhooks
 from a13n_service.runs.connector_events import ingress, service
@@ -74,6 +72,15 @@ async def configure_connector_event_webhook(
     return await webhooks.configure(runtime, actor, workspace_id, provider_id, if_match=if_match, rotate=rotate)
 
 
+@router.delete("/connector-providers/{provider_id}/event-webhook", status_code=204, responses=etag_responses(204))
+async def delete_connector_event_webhook(
+    provider_id: str, actor: Actor, workspace_id: WorkspaceId, runtime: CurrentRuntime, if_match: IfMatch = None
+) -> Response:
+    """Clear the local callback binding and signing secret without modifying the upstream project."""
+    version = await service.delete_webhook(runtime, actor, workspace_id, provider_id, if_match=if_match)
+    return Response(status_code=204, headers={"ETag": etag(provider_id, version)})
+
+
 @router.get("/connector-triggers", response_model=TriggerPage, openapi_extra=mcp_operation("read"))
 async def list_connector_triggers(
     actor: Actor,
@@ -127,22 +134,62 @@ async def update_connector_trigger(
     return tagged(response, await triggers.update(runtime, actor, workspace_id, trigger_id, body, if_match=if_match))
 
 
-@router.post("/connector-triggers/{trigger_id}/{command}", response_model=Trigger, responses=etag_responses())
-async def transition_connector_trigger(
+@router.post("/connector-triggers/{trigger_id}/enable", response_model=Trigger, responses=etag_responses())
+async def enable_connector_trigger(
     trigger_id: str,
-    command: Literal["enable", "pause", "retire", "reconcile"],
     actor: Actor,
     workspace_id: WorkspaceId,
     runtime: CurrentRuntime,
     response: Response,
     if_match: IfMatch = None,
 ) -> Trigger:
-    if command == "reconcile":
-        return tagged(response, await triggers.reconcile(runtime, actor, workspace_id, trigger_id, if_match=if_match))
-    state = {"enable": "enabled", "pause": "paused", "retire": "retired"}[command]
+    """Enable the trigger to accept matching provider events."""
     return tagged(
-        response, await triggers.transition(runtime, actor, workspace_id, trigger_id, state, if_match=if_match)
+        response, await triggers.transition(runtime, actor, workspace_id, trigger_id, "enabled", if_match=if_match)
     )
+
+
+@router.post("/connector-triggers/{trigger_id}/pause", response_model=Trigger, responses=etag_responses())
+async def pause_connector_trigger(
+    trigger_id: str,
+    actor: Actor,
+    workspace_id: WorkspaceId,
+    runtime: CurrentRuntime,
+    response: Response,
+    if_match: IfMatch = None,
+) -> Trigger:
+    """Pause future event acceptance without withdrawing accepted events."""
+    return tagged(
+        response, await triggers.transition(runtime, actor, workspace_id, trigger_id, "paused", if_match=if_match)
+    )
+
+
+@router.post("/connector-triggers/{trigger_id}/retire", response_model=Trigger, responses=etag_responses())
+async def retire_connector_trigger(
+    trigger_id: str,
+    actor: Actor,
+    workspace_id: WorkspaceId,
+    runtime: CurrentRuntime,
+    response: Response,
+    if_match: IfMatch = None,
+) -> Trigger:
+    """Retire the trigger and remove its remote subscription."""
+    return tagged(
+        response, await triggers.transition(runtime, actor, workspace_id, trigger_id, "retired", if_match=if_match)
+    )
+
+
+@router.post("/connector-triggers/{trigger_id}/reconcile", response_model=Trigger, responses=etag_responses())
+async def reconcile_connector_trigger(
+    trigger_id: str,
+    actor: Actor,
+    workspace_id: WorkspaceId,
+    runtime: CurrentRuntime,
+    response: Response,
+    if_match: IfMatch = None,
+) -> Trigger:
+    """Retry an eligible trigger reconciliation."""
+    return tagged(response, await triggers.reconcile(runtime, actor, workspace_id, trigger_id, if_match=if_match))
 
 
 @router.get("/connector-events", response_model=EventPage, openapi_extra=mcp_operation("read"))

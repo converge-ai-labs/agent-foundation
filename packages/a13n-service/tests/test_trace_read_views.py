@@ -94,7 +94,7 @@ async def test_selected_span_fragments_are_redacted_versioned_and_authorized(ser
     path = service.api + f"/traces/{TRACE}/spans/{backend.values[0].id}/content"
     first = await service.client.get(path, params={"section": "input", "limit": 100})
     assert first.status_code == 200 and "secret" not in first.text, first.text
-    fragment = first.json()["items"][0]
+    fragment = first.json()
     assert fragment["has_more"] and fragment["representation"] == "fragment"
     next_page = await service.client.get(
         path, params={"section": "input", "offset": fragment["next_offset"], "version": fragment["version"]}

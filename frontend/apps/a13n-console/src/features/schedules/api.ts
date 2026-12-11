@@ -147,7 +147,10 @@ export function scheduleCommands(
       api
         .POST("/api/v1/schedules/{schedule_id}/pause", { params, body: {} })
         .then(data),
-    archive: () => api.DELETE("/api/v1/schedules/{schedule_id}", { params }),
+    archive: () =>
+      api
+        .POST("/api/v1/schedules/{schedule_id}/archive", { params })
+        .then(data),
     dispatch: (key: string) =>
       api
         .POST("/api/v1/schedules/{schedule_id}/dispatch", {

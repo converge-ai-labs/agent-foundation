@@ -54,7 +54,7 @@ def test_seeded_state_verifies_after_a_restart_and_private_resources_apply_once(
         assert local_provider["type"] == "local" and local_provider["created_by_id"] is None
         assert local_template["provider_id"] == local_provider["id"]
         seeded = seed(api, instance)
-        assert "cloudflare" in {item["type"] for item in api.items("/api/v1/provider-types/environment")}
+        assert "cloudflare" in {item["type"] for item in api.get("/api/v1/provider-types/environment")["items"]}
         assert "cloudflare" not in {item["type"] for item in api.items("/api/v1/environment-providers")}
         modal = next(
             template
@@ -137,7 +137,7 @@ def test_provider_seed_uses_the_discovered_credential_and_model_contract() -> No
             dict(environment_type, type="docker", display_name="Docker"),
         ],
     }
-    api.items.side_effect = lambda path: discoveries.get(path, [])
+    api.get.side_effect = lambda path: {"items": discoveries.get(path, [])}
     api.post.side_effect = lambda path, body: dict(body, id=body.get("type") or body["key"])
     api.patch.side_effect = lambda path, resource, patch: resource | patch
 

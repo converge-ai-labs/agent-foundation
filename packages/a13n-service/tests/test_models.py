@@ -23,7 +23,7 @@ from a13n_service.tenancy.tables import WorkspaceRow
 from pydantic_ai.models.openai import OpenAIResponsesModel
 from sqlalchemy import select
 
-from .conftest import domain_http
+from .conftest import ScriptedModel, domain_http, listening
 
 pytestmark = pytest.mark.anyio
 
@@ -305,7 +305,7 @@ async def test_model_updates_validate_the_api_and_replace_pricing_and_catalog_re
 
     config["model_api"] = "openai.chat_completions"
     updated = await model_http.client.patch(
-        item, json={"config": config, "pricing": None}, headers={"if-match": etag(model)}
+        item, json={"config": config, "pricing_mode": "none", "pricing": None}, headers={"if-match": etag(model)}
     )
     assert updated.status_code == 200, updated.text
     assert updated.json()["config"]["model_api"] == "openai.chat_completions" and updated.json()["pricing"] is None
@@ -342,6 +342,69 @@ async def test_models_carry_a_description_and_may_start_disabled(model_http) -> 
     )
     assert too_long.status_code == 400
     assert (await post(model_http, "/models", manual(account["id"], "plain")))["description"] == ""
+
+
+async def test_move_requires_an_enabled_compatible_provider_in_the_same_workspace(model_http):
+    current = await provider(model_http)
+    model = await post(model_http, "/models", manual(current["id"], "move"))
+    elsewhere = await provider(model_http, await add_workspace(model_http))
+    incompatible = await provider(model_http, type="anthropic")
+    disabled = await provider(model_http, name="Disabled")
+    disabled_item = f"{model_http.api}/model-providers/{disabled['id']}"
+    paused = await model_http.client.patch(disabled_item, json={"enabled": False}, headers={"if-match": etag(disabled)})
+    assert paused.status_code == 200, paused.text
+
+    item = f"{model_http.api}/models/move"
+    for target, status, code in (
+        (elsewhere, 404, "not_found"),
+        (disabled, 422, "disabled"),
+        (incompatible, 400, "invalid_argument"),
+    ):
+        refused = await model_http.client.patch(
+            item, json={"provider_id": target["id"]}, headers={"if-match": etag(model)}
+        )
+        assert refused.status_code == status, refused.text
+        assert refused.json()["error"]["code"] == code
+    unchanged = await model_http.client.get(item)
+    assert unchanged.headers["etag"] == etag(model)
+    assert unchanged.json()["provider_id"] == current["id"]
+
+
+async def test_model_provider_move_affects_the_next_attempt_without_retargeting_an_in_flight_attempt(
+    executing, scripted_model, runs_kit
+):
+    old = await provider(executing, name="Original", config={"base_url": scripted_model.url})
+    model = await post(executing, "/models", {**manual(old["id"], "move"), "pricing": price("move")})
+    agent = await runs_kit.add_agent(executing, "provider move", model["key"])
+    replacement = ScriptedModel()
+    async with listening(replacement.app) as url:
+        new = await provider(executing, name="Replacement", config={"base_url": f"{url}/v1"})
+        gate = asyncio.Event()
+        scripted_model.say("Original endpoint", gate=gate)
+        first = (await runs_kit.start_thread(executing, agent, "Before move"))["run"]["id"]
+        try:
+            await scripted_model.request()
+            item = f"{executing.api}/models/{model['key']}"
+            moved = await executing.client.patch(
+                item, json={"provider_id": new["id"]}, headers={"if-match": etag(model)}
+            )
+            assert moved.status_code == 200, moved.text
+            updated = moved.json()
+            assert (updated["key"], updated["provider_id"]) == (model["key"], new["id"])
+            assert moved.headers["etag"] == etag(updated) != etag(model)
+            assert updated["config"] == model["config"] and updated["pricing"] == model["pricing"]
+            deleted = await executing.client.delete(
+                f"{executing.api}/model-providers/{old['id']}", headers={"if-match": etag(old)}
+            )
+            assert deleted.status_code == 204, deleted.text
+        finally:
+            gate.set()
+        sealed = await runs_kit.sealed(executing, first)
+        assert (sealed["status"], sealed["output"]) == ("completed", "Original endpoint"), sealed
+        replacement.say("Replacement endpoint")
+        second = (await runs_kit.start_thread(executing, agent, "After move"))["run"]["id"]
+        sealed = await runs_kit.sealed(executing, second)
+        assert (sealed["status"], sealed["output"]) == ("completed", "Replacement endpoint"), sealed
 
 
 async def test_calls_are_attributed_to_the_model_they_select_whatever_upstream_model_answers(
@@ -729,8 +792,9 @@ async def test_pricing_modes_and_legacy_http_fields(model_http):
     await patch({"pricing_mode": "none", "pricing": override}, status=400)
     switched = await patch({"pricing_mode": "catalog"})
     assert (switched["pricing_mode"], switched["pricing"]) == ("catalog", None)
-    legacy_off = await patch({"pricing": None})
-    assert (legacy_off["pricing_mode"], legacy_off["pricing"]) == ("none", None)
+    await patch({"pricing": None}, status=400)
+    off = await patch({"pricing_mode": "none", "pricing": None})
+    assert (off["pricing_mode"], off["pricing"]) == ("none", None)
 
 
 async def test_pricing_reads_are_page_scoped_and_keep_model_etags_pure(model_http, monkeypatch):

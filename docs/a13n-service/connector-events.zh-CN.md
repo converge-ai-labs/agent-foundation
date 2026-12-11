@@ -62,17 +62,20 @@ public_url = "https://events.example.com"
 
 使用工作区 API key 和常规的工作区选择方式。下列路径均以 `/api/v1` 开头，列表接口支持游标分页。
 
-| 操作               | 方法与路径                                                              |
-| ------------------ | ----------------------------------------------------------------------- |
-| 发现事件类型       | `GET /connector-providers/{provider_id}/apps/{app}/event-types`         |
-| 查看或配置共享回调 | `GET` / `POST /connector-providers/{provider_id}/event-webhook`         |
-| 列出或创建订阅     | `GET` / `POST /connector-triggers`                                      |
-| 读取或编辑目标     | `GET` / `PATCH /connector-triggers/{trigger_id}`                        |
-| 修改订阅状态       | `POST /connector-triggers/{trigger_id}/{enable,pause,retire,reconcile}` |
-| 查看事件           | `GET /connector-events?trigger_id={trigger_id}`                         |
-| 重试投递           | `POST /connector-events/{event_id}/retry`                               |
+| 操作               | 方法与路径                                                      |
+| ------------------ | --------------------------------------------------------------- |
+| 发现事件类型       | `GET /connector-providers/{provider_id}/apps/{app}/event-types` |
+| 查看或配置共享回调 | `GET` / `POST /connector-providers/{provider_id}/event-webhook` |
+| 列出或创建订阅     | `GET` / `POST /connector-triggers`                              |
+| 读取或编辑目标     | `GET` / `PATCH /connector-triggers/{trigger_id}`                |
+| 启用订阅           | `POST /connector-triggers/{trigger_id}/enable`                  |
+| 暂停订阅           | `POST /connector-triggers/{trigger_id}/pause`                   |
+| 停用订阅           | `POST /connector-triggers/{trigger_id}/retire`                  |
+| 同步订阅状态       | `POST /connector-triggers/{trigger_id}/reconcile`               |
+| 查看事件           | `GET /connector-events?trigger_id={trigger_id}`                 |
+| 重试投递           | `POST /connector-events/{event_id}/retry`                       |
 
-创建订阅需要 `Idempotency-Key`；更新和命令需要通过 `If-Match` 提交当前 ETag；配置回调使用 Provider 的 ETag。请求结构见 [API 参考](api-reference/index.md)。签名回调返回 HTTP 204 表示事件已经保存；执行结果通过事件上的 Inbox/Thread 引用查询。
+创建订阅需要 `Idempotency-Key`；更新和命令需要通过 `If-Match` 提交当前 ETag；配置回调使用 Provider 的 ETag。所有触发器均已完成停用后，管理员可调用 `DELETE /connector-providers/{provider_id}/event-webhook`，并在 `If-Match` 中传入 Provider 当前的 ETag，以清除共享回调。请求结构见 [API 参考](api-reference/index.md)。签名回调返回 HTTP 204 表示事件已经保存；执行结果通过事件上的 Inbox/Thread 引用查询。
 
 创建期间暂停或停用同样以本地数据库的状态更新时间为准：此前收到的事件继续处理，此后收到的事件在关联订阅时标记为 `ignored`，不等待远端暂停完成。
 

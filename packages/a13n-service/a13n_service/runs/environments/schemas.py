@@ -293,7 +293,6 @@ class MountView(BaseModel):
 
 class MountPage(BaseModel):
     items: list[MountView]
-    next_cursor: str | None = None
 
 
 class ComputerCheck(BaseModel):

@@ -311,6 +311,7 @@ const deployment = {
   envd_update_available: true,
   gateway_revision: 1,
   target_gateway_revision: 2,
+  target_fingerprint: "a".repeat(64),
   worker_update_available: true,
   created_at: new Date().toISOString(),
   updated_at: new Date().toISOString(),
@@ -318,8 +319,12 @@ const deployment = {
   max_attempts: 6,
 };
 
-function mockCloudflare(items: object[], providers = [managedProvider]) {
-  state.GET.mockImplementation(async (path) => {
+function mockCloudflare(
+  items: object[],
+  providers = [managedProvider],
+  firstPage?: object[],
+) {
+  state.GET.mockImplementation(async (path, options) => {
     switch (path) {
       case "/api/v1/provider-types/{kind}":
         return {
@@ -337,7 +342,12 @@ function mockCloudflare(items: object[], providers = [managedProvider]) {
           },
         };
       case "/api/v1/cloudflare-deployments":
-        return { data: { available: true, items } };
+        return {
+          data:
+            firstPage && !options?.params?.query?.cursor
+              ? { available: true, items: firstPage, next_cursor: "page-2" }
+              : { available: true, items, next_cursor: null },
+        };
       case "/api/v1/environment-providers/{provider_id}":
         return {
           data: managedProvider,
@@ -402,14 +412,22 @@ it("lets a workspace writer edit and test a managed provider without loading dep
   );
 });
 
-it("keeps ready deployments in the table and gives admins reference-aware removal and versioned upgrades", async () => {
-  mockCloudflare([deployment]);
+it("finds ready deployments across pages and gives admins reference-aware removal and versioned upgrades", async () => {
+  mockCloudflare(
+    [deployment],
+    [managedProvider],
+    [{ ...deployment, id: "cfd_other", provider_id: "ep_other" }],
+  );
   state.POST.mockResolvedValue({
     data: { ...deployment, status: "upgrading" },
   });
   const user = userEvent.setup();
   mount("category=environments");
   await screen.findByText("Update available");
+  expect(state.GET).toHaveBeenCalledWith(
+    "/api/v1/cloudflare-deployments",
+    expect.objectContaining({ params: { query: { cursor: "page-2" } } }),
+  );
   expect(
     screen.queryByRole("region", { name: "Cloudflare deployments" }),
   ).toBeNull();
@@ -440,7 +458,10 @@ it("keeps ready deployments in the table and gives admins reference-aware remova
     {
       params: { path: { deployment_id: deployment.id } },
       headers: { "If-Match": '"cfd_fixture:7"' },
-      body: { target: "all" },
+      body: {
+        target: "all",
+        target_fingerprint: deployment.target_fingerprint,
+      },
     },
   );
 });

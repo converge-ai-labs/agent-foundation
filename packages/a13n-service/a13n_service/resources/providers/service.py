@@ -392,9 +392,7 @@ async def _resolve_row(session: AsyncSession, row: ProviderRow) -> ResolvedProvi
 
 
 def list_provider_types(registry: Registry, kind: ProviderKind) -> ProviderTypePage:
-    return ProviderTypePage(
-        items=[_describe(registry, definition) for definition in registry.types(kind)], next_cursor=None
-    )
+    return ProviderTypePage(items=[_describe(registry, definition) for definition in registry.types(kind)])
 
 
 def _validated_config(

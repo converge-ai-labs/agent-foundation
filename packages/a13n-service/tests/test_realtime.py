@@ -678,7 +678,7 @@ async def test_realtime_image_assets_use_the_worker_and_keep_rejected_calls_open
         staged = await client.post(
             f"{api}/uploads", files={"file": (name, content, mime)}, headers={**scope, **runs_kit.fresh_key()}
         )
-        assert staged.status_code == 200, staged.text
+        assert staged.status_code == 201, staged.text
         promoted = await client.post(
             f"{api}/assets", json={"upload_id": staged.json()["upload_id"], "name": name}, headers=scope
         )

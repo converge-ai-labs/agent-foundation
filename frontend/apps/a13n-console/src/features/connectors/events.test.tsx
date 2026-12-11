@@ -121,10 +121,10 @@ it("pauses with the observed version and explains accepted-event behavior", asyn
     .click(await screen.findByRole("button", { name: "Pause" }));
   await waitFor(() =>
     expect(http.POST).toHaveBeenCalledWith(
-      "/api/v1/connector-triggers/{trigger_id}/{command}",
+      "/api/v1/connector-triggers/{trigger_id}/pause",
       {
         params: {
-          path: { trigger_id: "ctrig_fixture", command: "pause" },
+          path: { trigger_id: "ctrig_fixture" },
           header: { "If-Match": '"ctrig_fixture:3"' },
         },
       },
@@ -250,10 +250,10 @@ it("offers subscription recovery from server eligibility even without a failure 
     );
   await waitFor(() =>
     expect(http.POST).toHaveBeenCalledWith(
-      "/api/v1/connector-triggers/{trigger_id}/{command}",
+      "/api/v1/connector-triggers/{trigger_id}/reconcile",
       {
         params: {
-          path: { trigger_id: "ctrig_fixture", command: "reconcile" },
+          path: { trigger_id: "ctrig_fixture" },
           header: { "If-Match": '\"ctrig_fixture:3\"' },
         },
       },

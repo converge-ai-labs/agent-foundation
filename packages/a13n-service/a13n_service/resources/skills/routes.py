@@ -4,7 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query, Request, Response
 
-from a13n_service.infra.http import IfMatch, PageLimit, download_headers, etag_responses, mcp_operation, tagged
+from a13n_service.infra.http import IfMatch, PageLimit, download_headers, etag, etag_responses, mcp_operation, tagged
 from a13n_service.resources.requests import CurrentRuntime
 from a13n_service.resources.revisions import Search
 from a13n_service.resources.skills import content, service
@@ -160,9 +160,13 @@ async def unarchive_skill(
     "/{skill_id}/revisions",
     response_model=SkillRevision,
     status_code=201,
+    responses=etag_responses(
+        201, responses={200: {"model": SkillRevision, "description": "The unchanged default revision"}}
+    ),
     openapi_extra=mcp_operation("write"),
 )
 async def create_skill_revision(
+    response: Response,
     request: Request,
     workspace_id: WorkspaceId,
     skill_id: str,
@@ -173,9 +177,12 @@ async def create_skill_revision(
 ) -> SkillRevision:
     """A package whose manifest equals the default revision's creates nothing and returns that revision."""
     github = await package_importer(request, actor, runtime, body.source)
-    return await service.create_revision(
+    result = await service.change_source(
         runtime.storage, runtime.objects, github, actor, workspace_id, skill_id, body, if_match=if_match
     )
+    response.status_code = 201 if result.status == "created" else 200
+    response.headers["ETag"] = etag(result.skill.id, result.skill.version)
+    return result.revision
 
 
 @router.get("/{skill_id}/revisions", response_model=SkillRevisionPage, openapi_extra=mcp_operation("read"))

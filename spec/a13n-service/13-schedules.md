@@ -108,7 +108,7 @@ A Run platform credential creates the Schedule as its authenticated principal, w
 | `PATCH /schedules/{id}`                        | If-Match; partial configuration update                            |
 | `POST /schedules/{id}/enable`                  | If-Match; empty object                                            |
 | `POST /schedules/{id}/pause`                   | If-Match; empty object                                            |
-| `DELETE /schedules/{id}`                       | If-Match; soft archive, 204                                       |
+| `POST /schedules/{id}/archive`                 | If-Match; 200 with archived Schedule and ETag                     |
 | `POST /schedules/preview`                      | Time rule, aware `after`, count 1–10 (default 5)                  |
 | `POST /schedules/{id}/dispatch`                | Idempotency-Key and If-Match; empty object; first 202, replay 200 |
 | `GET /schedules/{id}/status`                   | Progress, pending/latest IDs and unfinished work                  |

@@ -233,9 +233,9 @@ it.each(["observation", "interaction"])(
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(mocks.PATCH).toHaveBeenCalledWith(
-        "/api/v1/threads/{thread_id}/environments/{name}",
+        "/api/v1/threads/{thread_id}/environments/{mount_name}",
         expect.objectContaining({
-          params: { path: { thread_id: "thr_1", name: "workspace" } },
+          params: { path: { thread_id: "thr_1", mount_name: "workspace" } },
           headers: { "If-Match": '"thr_1:4"' },
           body: {
             permission_ceiling: {

@@ -14,7 +14,7 @@ from a13n_service.tenancy.requests import Actor, WorkspaceId
 router = APIRouter(prefix="/api/v1/client-environments/pairings", tags=["client-environments"])
 
 
-@router.post("", response_model=pairing.PairingCreated, openapi_extra=LOGIN_SESSION_ONLY)
+@router.post("", response_model=pairing.PairingCreated, openapi_extra=LOGIN_SESSION_ONLY, status_code=201)
 async def create_client_pairing(response: Response, actor: Actor, workspace_id: WorkspaceId, runtime: CurrentRuntime):
     response.headers["Cache-Control"] = "no-store"
     return await pairing.create(runtime, actor, workspace_id)

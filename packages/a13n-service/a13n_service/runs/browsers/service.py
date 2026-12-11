@@ -220,14 +220,6 @@ async def desired_bindings(session: AsyncSession, thread_id: str) -> list[Browse
     return [BrowserBinding.model_validate(row) for row in rows]
 
 
-def single_binding(thread_id: str, selected: Sequence[BrowserBinding]) -> BrowserBinding | None:
-    if len(selected) > 1:
-        raise conflict(
-            "thread", thread_id, "browser_multiple_bindings", endpoint=f"/api/v1/threads/{thread_id}/browsers"
-        )
-    return selected[0] if selected else None
-
-
 async def bindings(
     runtime: Runtime, actor: Principal, workspace_id: str, thread_id: str
 ) -> tuple[list[BrowserBinding], int]:
@@ -300,15 +292,12 @@ async def bind(
     items: list[BrowserBinding],
     *,
     if_match: str | None,
-    singular: bool = False,
 ) -> int:
     async with transaction(runtime.storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "run")
         thread = await get_thread(session, workspace_id, thread_id, lock="acceptance", history=False)
         require_open(thread)
         previous = await desired_bindings(session, thread.id)
-        if singular:
-            single_binding(thread.id, previous)
         require_match(if_match, thread.id, thread.version)
         await replace_binding(session, actor, scope, thread, items, previous=previous)
         return thread.version

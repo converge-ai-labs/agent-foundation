@@ -257,10 +257,10 @@ async def create_revision(
     registry: Registry,
     plugins: HarnessPluginFactoryCatalog,
     max_agent_skills: int = DEFAULT_MAX_AGENT_SKILLS,
-) -> AgentRevision:
+) -> tuple[AgentRevision, bool, int]:
     """The new revision, or the default one when the validated configuration equals it."""
     async with transaction(storage) as session:
-        return await publish_revision(
+        return await _publish_for_actor(
             session,
             actor,
             workspace_id,
@@ -290,12 +290,39 @@ async def publish_revision(
     The caller commits or rolls back and must end the transaction without external I/O or long waits;
     the Agent head lock is held until then. Exceptions must abort the caller's transaction.
     """
+    revision, _, _ = await _publish_for_actor(
+        session,
+        actor,
+        workspace_id,
+        agent_id,
+        body,
+        if_match=if_match,
+        registry=registry,
+        plugins=plugins,
+        max_agent_skills=max_agent_skills,
+    )
+    return revision
+
+
+async def _publish_for_actor(
+    session: AsyncSession,
+    actor: Principal,
+    workspace_id: str,
+    agent_id: str,
+    body: AgentRevisionCreate,
+    *,
+    if_match: str | None,
+    registry: Registry,
+    plugins: HarnessPluginFactoryCatalog,
+    max_agent_skills: int,
+) -> tuple[AgentRevision, bool, int]:
     scope = await workspace_scope(session, actor, workspace_id, "write")
     head = await resolve_agent(session, scope.workspace_id, agent_id, lock=True)
     preset_edits.require_editable(head, if_match)
-    return await _publish_revision(
+    revision, created = await _publish_revision(
         session, actor, scope, head, body, registry=registry, plugins=plugins, max_agent_skills=max_agent_skills
     )
+    return revision, created, head.version
 
 
 async def _publish_revision(
@@ -307,8 +334,8 @@ async def _publish_revision(
     *,
     registry: Registry,
     plugins: HarnessPluginFactoryCatalog,
-    max_agent_skills: int = DEFAULT_MAX_AGENT_SKILLS,
-) -> AgentRevision:
+    max_agent_skills: int,
+) -> tuple[AgentRevision, bool]:
     await preset_edits.validate_edit(session, head, body.config)
     config = await validate_config(
         session,
@@ -333,7 +360,7 @@ async def _publish_revision(
         audit_row(session, actor, head, "revision.create", {"revision_id": revision.id})
         await session.flush()
         await session.refresh(revision)
-    return _revision_view(head, revision)
+    return _revision_view(head, revision), created
 
 
 @dataclass(frozen=True)
@@ -387,7 +414,7 @@ async def change_configuration(
             sorted(name for name in changes.model_fields_set if getattr(previous, name) != getattr(config, name))
         )
         previous_version = head.version
-        revision = await _publish_revision(
+        revision, _ = await _publish_revision(
             session,
             actor,
             scope,

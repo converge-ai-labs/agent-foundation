@@ -106,7 +106,7 @@ async def revoke_egress_credential(
     )
 
 
-@router.post("/{credential_id}/sync", responses=etag_responses(202), response_model=Credential, status_code=202)
+@router.post("/{credential_id}/sync", responses=etag_responses(), response_model=Credential)
 async def sync_egress_credential(
     response: Response, workspace_id: WorkspaceId, credential_id: str, actor: Actor, runtime: CurrentRuntime
 ) -> Credential:

@@ -62,14 +62,6 @@ class SpanReadPage(BaseModel):
     next_cursor: str | None
 
 
-class SpanContentPage(BaseModel):
-    """A matching span's selected content, or no items when the trace has no such span."""
-
-    items: list[reads.TextRead]
-    # Always null: the span is selected directly. Kept so earlier clients that followed it still terminate.
-    next_cursor: str | None
-
-
 class Selection(BaseModel):
     view: Literal["detailed", "compact", "overview"] = "detailed"
     status: Literal["ok", "error"] | None = None

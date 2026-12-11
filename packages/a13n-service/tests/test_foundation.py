@@ -134,6 +134,10 @@ def test_contract_declares_returned_etags(contract: dict) -> None:
         ("/api/v1/models/{key}", "get", ("200",)),
         ("/api/v1/threads", "post", ("200", "201")),
         ("/api/v1/runs/{run_id}/resume", "post", ("200", "201")),
+        ("/api/v1/agents/{agent_id}/revisions", "post", ("200", "201")),
+        ("/api/v1/skills/{skill_id}/revisions", "post", ("200", "201")),
+        ("/api/v1/schedules/{schedule_id}/archive", "post", ("200",)),
+        ("/api/v1/assets/{asset_id}/retire", "post", ("200",)),
     )
     for path, method, statuses in cases:
         for status in statuses:
@@ -146,8 +150,6 @@ def test_contract_declares_returned_etags(contract: dict) -> None:
         if op.get("delete", {}).get("operationId") == "remove_environment_mount"
     )
     assert "ETag" in mount_removal["headers"] and "content" not in mount_removal
-    revision = paths["/api/v1/agents/{agent_id}/revisions"]["post"]["responses"]["201"]
-    assert "ETag" not in revision.get("headers", {})
 
 
 def test_route_field_errors_preserve_structured_details_without_copying_prose() -> None:

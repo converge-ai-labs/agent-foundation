@@ -128,4 +128,3 @@ class ProviderType(BaseModel):
 
 class ProviderTypePage(BaseModel):
     items: list[ProviderType]
-    next_cursor: str | None

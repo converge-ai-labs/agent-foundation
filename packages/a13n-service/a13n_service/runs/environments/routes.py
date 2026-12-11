@@ -317,7 +317,7 @@ async def add_environment_mount(
 
 
 @router.delete(
-    "/threads/{thread_id}/environments/{name}",
+    "/threads/{thread_id}/environments/{mount_name}",
     responses=etag_responses(204),
     status_code=204,
     openapi_extra=mcp_operation("write"),
@@ -326,16 +326,16 @@ async def remove_environment_mount(
     runtime: CurrentRuntime,
     workspace_id: WorkspaceId,
     thread_id: str,
-    name: str,
+    mount_name: str,
     actor: Actor,
     if_match: IfMatch = None,
 ) -> Response:
-    version = await mounts.remove_mount(runtime.storage, actor, workspace_id, thread_id, name, if_match=if_match)
+    version = await mounts.remove_mount(runtime.storage, actor, workspace_id, thread_id, mount_name, if_match=if_match)
     return Response(status_code=204, headers={"ETag": etag(thread_id, version)})
 
 
 @router.patch(
-    "/threads/{thread_id}/environments/{name}",
+    "/threads/{thread_id}/environments/{mount_name}",
     responses=etag_responses(),
     response_model=MountView,
     openapi_extra=mcp_operation("write"),
@@ -345,13 +345,13 @@ async def update_environment_mount(
     response: Response,
     workspace_id: WorkspaceId,
     thread_id: str,
-    name: str,
+    mount_name: str,
     body: MountUpdate,
     actor: Actor,
     if_match: IfMatch = None,
 ) -> MountView:
     mount, version = await mounts.update_mount(
-        runtime.storage, actor, workspace_id, thread_id, name, body, if_match=if_match
+        runtime.storage, actor, workspace_id, thread_id, mount_name, body, if_match=if_match
     )
     response.headers["ETag"] = etag(thread_id, version)
     return mount

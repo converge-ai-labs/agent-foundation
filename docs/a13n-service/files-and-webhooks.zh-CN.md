@@ -22,7 +22,7 @@ curl -sS -X POST "${A13N_SERVICE_URL%/}/api/v1/uploads" \
 
 保存响应中的 `upload_id`，供下一步使用。响应还包含文件名、内容类型、大小和 SHA-256 `digest`。上传将字节暂存到工作空间，后续可转为资产或 [skill 包](skills.md#add-a-skill)。
 
-调用者、工作空间、key、字节、文件名和内容类型均相同的重试会返回同一次上传。在同一 key 下改变文件或元数据会返回 `409 conflict`，原因为 `idempotency_key_reused`。上传还计入按主体计算的额度：每 `objects.upload_window_seconds` 最多 `objects.upload_limit` 次请求。
+首次上传返回 `201`。调用者、工作空间、幂等键、文件字节、文件名和内容类型均相同时，重试返回 `200` 及原上传记录。在同一 key 下改变文件或元数据会返回 `409 conflict`，原因为 `idempotency_key_reused`。上传还计入按主体计算的额度：每 `objects.upload_window_seconds` 最多 `objects.upload_limit` 次请求。
 
 ## 资产
 
@@ -50,14 +50,14 @@ curl -sS -X POST "${A13N_SERVICE_URL%/}/api/v1/assets" \
 
 读取或停用资产时使用以下接口：
 
-| 任务               | 请求                                                  |
-| ------------------ | ----------------------------------------------------- |
-| 列出资产           | `GET /api/v1/assets`                                  |
-| 读取元数据及 ETag  | `GET /api/v1/assets/{asset_id}`                       |
-| 以附件形式下载字节 | `GET /api/v1/assets/{asset_id}/content`               |
-| 停用资产           | `DELETE /api/v1/assets/{asset_id}`，携带其 `If-Match` |
+| 任务               | 请求                                                       |
+| ------------------ | ---------------------------------------------------------- |
+| 列出资产           | `GET /api/v1/assets`                                       |
+| 读取元数据及 ETag  | `GET /api/v1/assets/{asset_id}`                            |
+| 以附件形式下载字节 | `GET /api/v1/assets/{asset_id}/content`                    |
+| 停用资产           | `POST /api/v1/assets/{asset_id}/retire`，携带其 `If-Match` |
 
-停用后，新消息不能再附加该资产；已有历史仍可读取其内容。
+停用返回 `200`、已停用的资产及新的 `ETag`。新消息不能再附加该资产，已有历史仍可读取其内容。
 
 对于 agent 生成的文件，启用 `assets` 工具集，并为 agent 提供包含该文件的环境。agent 调用 `publish_asset`；返回的资产在 `source` 中记录生成它的运行、执行尝试和工具调用。发布文件的大小受 `objects.max_bytes` 限制。
 
@@ -67,4 +67,4 @@ curl -sS -X POST "${A13N_SERVICE_URL%/}/api/v1/assets" \
 
 <span id="manage-in-console"></span> <span id="create-through-the-api"></span> <span id="payload-and-signature"></span> <span id="delivery-and-retries"></span>
 
-- [接收生命周期 webhook](webhooks.md)
+通过 `GET /api/v1/subscriptions/{subscription_id}/deliveries/{delivery_id}` 查询单条投递记录。在该路径末尾加上 `/redeliver` 并发送 `POST`，可重试符合条件的已终止投递；`202` 表示重试已入队。配置和重试细节见[接收生命周期 webhook](webhooks.md#delivery-and-retries)。

@@ -143,12 +143,18 @@ async def pause_schedule(
     )
 
 
-@router.delete("/{schedule_id}", status_code=204, openapi_extra=mcp_operation("write"))
+@router.post("/{schedule_id}/archive", openapi_extra=mcp_operation("write"), responses=etag_responses())
 async def archive_schedule(
-    workspace_id: WorkspaceId, schedule_id: str, actor: Actor, runtime: CurrentRuntime, if_match: IfMatch = None
-) -> Response:
-    await service.transition(runtime, actor, workspace_id, schedule_id, "archive", if_match=if_match)
-    return Response(status_code=204)
+    response: Response,
+    workspace_id: WorkspaceId,
+    schedule_id: str,
+    actor: Actor,
+    runtime: CurrentRuntime,
+    if_match: IfMatch = None,
+) -> Schedule:
+    """Archive the schedule and return its retained configuration."""
+    result = await service.transition(runtime, actor, workspace_id, schedule_id, "archive", if_match=if_match)
+    return context_response(tagged(response, result))
 
 
 @router.get("/{schedule_id}/status", response_model=ScheduleStatus, openapi_extra=mcp_operation("read"))

@@ -22,13 +22,13 @@ def etag(resource: dict) -> str:
     return f'"{resource["id"]}:{resource["version"]}"'
 
 
-async def upload(service, content: bytes, key: str, filename: str = "notes.txt") -> dict:  # type: ignore[no-untyped-def]
+async def upload(service, content: bytes, key: str, filename: str = "notes.txt", *, status: int = 201) -> dict:  # type: ignore[no-untyped-def]
     response = await service.client.post(
         f"{service.api}/uploads",
         files={"file": (filename, content, "text/plain")},
         headers={"idempotency-key": key},
     )
-    assert response.status_code == 200, response.text
+    assert response.status_code == status, response.text
     return response.json()
 
 
@@ -36,7 +36,7 @@ async def test_asset_lifecycle_from_upload_to_retirement(service) -> None:  # ty
     staged = await upload(service, b"hello", "upload-1")
     assert staged["size"] == 5 and staged["content_type"] == "text/plain"
     # The same request key and bytes name the same upload; different bytes under that key are refused.
-    assert (await upload(service, b"hello", "upload-1"))["upload_id"] == staged["upload_id"]
+    assert (await upload(service, b"hello", "upload-1", status=200))["upload_id"] == staged["upload_id"]
     reused = await service.client.post(
         f"{service.api}/uploads",
         files={"file": ("notes.txt", b"other", "text/plain")},
@@ -64,10 +64,13 @@ async def test_asset_lifecycle_from_upload_to_retirement(service) -> None:  # ty
     assert content.headers["content-disposition"] == "attachment; filename*=UTF-8''notes.txt"
 
     item = f"{assets}/{asset['id']}"
-    assert (await service.client.delete(item)).status_code == 428
-    assert (await service.client.delete(item, headers={"if-match": '"stale:1"'})).status_code == 412
-    retired = await service.client.delete(item, headers={"if-match": etag(asset)})
+    assert (await service.client.delete(item)).status_code == 404
+    assert (await service.client.post(f"{item}/retire")).status_code == 428
+    assert (await service.client.post(f"{item}/retire", headers={"if-match": '"stale:1"'})).status_code == 412
+    retired = await service.client.post(f"{item}/retire", headers={"if-match": etag(asset)})
     assert retired.status_code == 200 and retired.json()["retired_at"] is not None
+    fetched = await service.client.get(item)
+    assert fetched.json() == retired.json() and fetched.headers["etag"] == retired.headers["etag"]
     # Retired content stays readable; new input may not name it.
     assert (await service.client.get(f"{item}/content")).content == b"hello"
     async with short_session(service.runtime.storage) as session:
@@ -121,7 +124,7 @@ async def test_upload_bounds_and_workspace_binding(service) -> None:  # type: ig
         files={"file": ("a.txt", b"a", "text/plain")},
         headers={"idempotency-key": "elsewhere", "x-workspace-id": other},
     )
-    assert elsewhere.status_code == 200, elsewhere.text
+    assert elsewhere.status_code == 201, elsewhere.text
     borrowed = await service.client.post(
         f"{service.api}/assets", json={"upload_id": elsewhere.json()["upload_id"], "name": "a.txt"}
     )
@@ -172,8 +175,8 @@ async def test_workspace_storage_counts_tracked_bytes_once_by_creator(service) -
         assert created.status_code == 201, created.text
         if name == "retired.txt":
             asset = created.json()
-            retired = await service.client.delete(
-                f"{service.api}/assets/{asset['id']}", headers={"if-match": etag(asset)}
+            retired = await service.client.post(
+                f"{service.api}/assets/{asset['id']}/retire", headers={"if-match": etag(asset)}
             )
             assert retired.status_code == 200, retired.text
     response = await service.client.get(workspace)
@@ -232,7 +235,7 @@ async def test_asset_filters_cover_the_full_collection(service) -> None:  # type
         assert response.status_code == 201, response.text
         if "%" in name:
             asset = response.json()
-            retired = await service.client.delete(f"{assets}/{asset['id']}", headers={"if-match": etag(asset)})
+            retired = await service.client.post(f"{assets}/{asset['id']}/retire", headers={"if-match": etag(asset)})
             assert retired.status_code == 200, retired.text
     params = {"query": "REPORT", "source_kind": "user_upload", "created_by_id": service.tenant.principal_id, "limit": 1}
     first = (await service.client.get(assets, params=params)).json()

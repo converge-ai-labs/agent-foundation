@@ -21,7 +21,7 @@ from a13n_service.resources.egress_credentials.tables import CredentialRow
 from a13n_service.resources.environment_instances.access import lock_environments
 from a13n_service.resources.environment_instances.session_configuration import EgressConfiguration
 from a13n_service.runs.browsers.schemas import BrowserBindingsUpdate
-from a13n_service.runs.browsers.service import desired_bindings, replace_binding, single_binding
+from a13n_service.runs.browsers.service import desired_bindings, replace_binding
 from a13n_service.runs.environments import bindings, mounts
 from a13n_service.runs.environments.access import audit
 from a13n_service.runs.environments.desktop.delivery import suppress
@@ -209,7 +209,10 @@ async def update_thread_resources(
     selected_browsers = previous_browsers
     if not isinstance(browser_ids, _Omitted) or not isinstance(browser_id, _Omitted):
         if isinstance(browser_ids, _Omitted):
-            single_binding(root.id, previous_browsers)
+            if len(previous_browsers) > 1:
+                raise conflict(
+                    "thread", root.id, "browser_multiple_bindings", endpoint=f"/api/v1/threads/{root.id}/browsers"
+                )
             browser_ids = [browser_id] if isinstance(browser_id, str) else []
         try:
             selected_browsers = BrowserBindingsUpdate.model_validate({"items": list(browser_ids)}).items

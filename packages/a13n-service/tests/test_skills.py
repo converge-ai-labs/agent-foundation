@@ -79,7 +79,7 @@ async def stage(service, data: bytes, request_key: str) -> str:  # type: ignore[
         files={"file": ("skill.zip", data, "application/zip")},
         headers={"idempotency-key": request_key},
     )
-    assert response.status_code == 200, response.text
+    assert response.status_code == 201, response.text
     return response.json()["upload_id"]
 
 
@@ -160,7 +160,8 @@ async def test_skill_revisions_and_package_content(service) -> None:  # type: ig
     # A package whose manifest equals the default revision's is that revision: nothing is created or stamped.
     same = {"source": first_revision["config"]["source"]}
     republished = await service.client.post(f"{item}/revisions", json=same, headers={"if-match": etag(current)})
-    assert republished.status_code == 201 and republished.json()["id"] == first_revision["id"], republished.text
+    assert republished.status_code == 200 and republished.json()["id"] == first_revision["id"], republished.text
+    assert created.headers["etag"] == republished.headers["etag"] == etag(current)
     assert (await service.client.get(item)).json()["version"] == current["version"]
 
     page = (await service.client.get(f"{item}/revisions", params={"limit": 1})).json()
@@ -543,6 +544,7 @@ async def test_skill_lists_filter_and_summarize_the_default_revision(service) ->
     )
     assert second.status_code == 201, second.text
     current = (await service.client.get(item)).json()
+    assert second.headers["etag"] == etag(current)
     assert current["default_revision"] == {
         "id": second.json()["id"],
         "number": 2,

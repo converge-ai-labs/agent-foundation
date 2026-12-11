@@ -109,14 +109,14 @@ curl -X POST "${A13N_SERVICE_URL%/}/api/v1/schedules/sched_abc123/dispatch" \
 
 Common schedule management endpoints:
 
-| Action                   | HTTP Request                                         |
-| :----------------------- | :--------------------------------------------------- |
-| **Get schedule details** | `GET /api/v1/schedules/{id}`                         |
-| **Update configuration** | `PATCH /api/v1/schedules/{id}` (requires `If-Match`) |
-| **Enable schedule**      | `POST /api/v1/schedules/{id}/enable`                 |
-| **Pause schedule**       | `POST /api/v1/schedules/{id}/pause`                  |
-| **Archive schedule**     | `DELETE /api/v1/schedules/{id}`                      |
-| **List occurrences**     | `GET /api/v1/schedules/{id}/occurrences`             |
+| Action                   | HTTP Request                                                |
+| :----------------------- | :---------------------------------------------------------- |
+| **Get schedule details** | `GET /api/v1/schedules/{id}`                                |
+| **Update configuration** | `PATCH /api/v1/schedules/{id}` (requires `If-Match`)        |
+| **Enable schedule**      | `POST /api/v1/schedules/{id}/enable`                        |
+| **Pause schedule**       | `POST /api/v1/schedules/{id}/pause`                         |
+| **Archive schedule**     | `POST /api/v1/schedules/{id}/archive` (requires `If-Match`) |
+| **List occurrences**     | `GET /api/v1/schedules/{id}/occurrences`                    |
 
 ### Reuse an environment and browser across firings
 

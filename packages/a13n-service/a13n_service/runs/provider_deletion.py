@@ -23,6 +23,8 @@ from a13n_service.resources.providers.tables import (
 )
 from a13n_service.resources.rows import audit_row, find_row
 from a13n_service.runs.browsers.tables import BrowserRow
+from a13n_service.runs.connector_events.tables import EventRow
+from a13n_service.runs.connector_events.triggers.tables import TriggerRow
 from a13n_service.runs.schedules.tables import ScheduleRow
 from a13n_service.runs.tables import InboxEntryRow, RunRow
 from a13n_service.tenancy.access import workspace_scope
@@ -42,10 +44,16 @@ async def delete_provider(
         scope = await workspace_scope(session, actor, workspace_id, "read")
         row = await find_row(session, actor, row_type, scope, provider_id, "write", lock=True)
         require_match(if_match, row.id, row.version)
-        if isinstance(row, ConnectorProviderRow) and (
-            row.event_webhook_id is not None or row.event_operation is not None
-        ):
-            raise conflict(row.KIND, row.id, "event_webhook_in_use")
+        if isinstance(row, ConnectorProviderRow):
+            if row.event_webhook_id is not None or row.event_operation is not None:
+                raise conflict(row.KIND, row.id, "event_webhook_in_use")
+            for owner in (EventRow, TriggerRow):
+                if await session.scalar(
+                    select(owner.id)
+                    .where(owner.workspace_id == workspace_id, owner.provider_id == provider_id)
+                    .limit(1)
+                ):
+                    raise conflict(row.KIND, row.id, "provider_in_use")
         if row_type is WebProviderRow:
             # Overrides can nest subagents. Match provider IDs at any depth across
             # canonical ordered backend routes and legacy single-provider revisions,

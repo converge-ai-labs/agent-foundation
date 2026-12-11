@@ -114,7 +114,7 @@ async def test_retained_call_completes_between_voice_sessions(executing, runs_ki
                 files={"file": ("notice.png", image, "image/png")},
                 headers=runs_kit.fresh_key(),
             )
-            assert staged.status_code == 200, staged.text
+            assert staged.status_code == 201, staged.text
             asset = await service.client.post(
                 f"{service.api}/assets",
                 json={"upload_id": staged.json()["upload_id"], "name": "notice.png"},

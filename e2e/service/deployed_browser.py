@@ -82,16 +82,13 @@ async def journey(api: Workspace, model: ScriptedModel, namespace: str, model_ke
         thread_id = initial["thread"]["id"]
         initial_run = await api.sealed(initial["run"]["id"], timeout=90)
         assert initial_run["status"] == "completed", initial_run["failure"]
-        thread = await client.get(f"/api/v1/threads/{thread_id}")
+        bindings = f"/api/v1/threads/{thread_id}/browsers"
+        current = await client.get(bindings)
         expect(
             await client.put(
-                f"/api/v1/threads/{thread_id}/browser",
-                headers={"If-Match": thread.headers["etag"]},
-                json={
-                    "browser_id": browser["id"],
-                    "preparation": "first_use",
-                    "tab_access": "thread",
-                },
+                bindings,
+                headers={"If-Match": current.headers["etag"]},
+                json={"items": [{"browser_id": browser["id"], "preparation": "first_use", "tab_access": "thread"}]},
             ),
             200,
         )

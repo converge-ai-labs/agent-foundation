@@ -151,7 +151,7 @@ def apply(api: Api, resources: Resources, applied: Applied) -> Counter[str]:
     # The seeded state holds several workspaces; resources go to the one bootstrap created.
     api.workspace_id = api.first_workspace()["id"]
     counts: Counter[str] = Counter()
-    model_apis = {item["type"]: item["model_apis"] for item in api.items("/api/v1/provider-types/model")}
+    model_apis = {item["type"]: item["model_apis"] for item in api.get("/api/v1/provider-types/model")["items"]}
     models = {model["key"]: model for model in api.items("/api/v1/models")}
     for entry in resources.model_providers:
         if filled(entry.credential):

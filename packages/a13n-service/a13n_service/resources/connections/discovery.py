@@ -94,7 +94,7 @@ async def list_tools(
             policy=policy,
             settings=settings,
         )
-        return ToolPage(items=actions, next_cursor=None)
+        return ToolPage(items=actions)
     tools = await cached_tools(redis, connection)
     if tools is None:
         try:
@@ -108,7 +108,7 @@ async def list_tools(
             )
             raise unavailable(f"connection:{connection.type}", error) from None
         await cache_tools(redis, connection, tools, ttl=settings.discovery_ttl)
-    return ToolPage(items=tools, next_cursor=None)
+    return ToolPage(items=tools)
 
 
 async def test_connection(
