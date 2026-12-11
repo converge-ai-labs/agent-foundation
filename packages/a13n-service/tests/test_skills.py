@@ -19,7 +19,9 @@ from a13n_service.infra import cursors
 from a13n_service.infra.db import short_session, transaction
 from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.ids import new_object_id
+from a13n_service.resources.agents.schemas import SkillSelection
 from a13n_service.resources.agents.tables import AgentRevisionRow, AgentRow
+from a13n_service.resources.agents.validation import _pin_skills
 from a13n_service.resources.skills import content, package, pins
 from a13n_service.resources.skills.github import GitHub
 from a13n_service.resources.skills.schemas import (
@@ -87,6 +89,35 @@ async def create(service, data: bytes, request_key: str, **body: object) -> dict
     )
     assert response.status_code == 201, response.text
     return response.json()
+
+
+async def test_package_frontmatter_policy_is_frozen_and_invalid_input_is_rejected(service) -> None:
+    valid = DOCUMENT.replace(
+        b"---\n# Review", b"expose-in-instructions: false\ntriggers:\n  - shell: lark-cli calendar\n---\n# Review"
+    )
+    upload_id = await stage(service, archive({"SKILL.md": valid}), "skill-policy-valid")
+    body = {"source": {"kind": "upload", "upload_id": upload_id}}
+    checked = await service.client.post(f"{service.api}/skills/validate", json=body)
+    assert checked.status_code == 200, checked.text
+    expected = [{"kind": "shell_command", "executable": "lark-cli", "subcommands": ["calendar"]}]
+    assert checked.json()["triggers"] == expected
+    assert checked.json()["expose_in_instructions"] is False
+    created = await service.client.post(f"{service.api}/skills", json=body)
+    assert created.status_code == 201, created.text
+    skill = created.json()
+    revisions = await service.client.get(f"{service.api}/skills/{skill['id']}/revisions")
+    assert revisions.json()["items"][0]["config"]["triggers"] == expected
+    assert revisions.json()["items"][0]["config"]["expose_in_instructions"] is False
+
+    invalid = valid.replace(b"lark-cli calendar", b"bash")
+    upload_id = await stage(service, archive({"SKILL.md": invalid}), "skill-policy-invalid")
+    body["source"]["upload_id"] = upload_id
+    for path in ("validate", "", f"{skill['id']}/revisions"):
+        refused = await service.client.post(
+            f"{service.api}/skills/{path}".rstrip("/"), json=body, headers={"if-match": etag(skill)}
+        )
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["error"]["code"] == "invalid_skill_policy"
 
 
 async def test_skill_revisions_and_package_content(service) -> None:  # type: ignore[no-untyped-def]
@@ -645,6 +676,33 @@ async def test_pins_and_the_agents_pinning_a_skill(service) -> None:  # type: ig
         with pytest.raises(ServiceError) as archived:
             await pins.require_pins(session, workspace_id, {"skills.0": pin})
     assert archived.value.details["reason"] == "archived"
+    held = SkillSelection(skill_id=skill["id"], revision_id=revision_id)
+    edited = SkillSelection(skill_id=skill["id"], revision_id=revision_id, expose_in_instructions=False)
+    async with short_session(storage) as session:
+        assert await _pin_skills(session, workspace_id, [edited], [held], builtin_names=[]) == (edited,)
+
+
+async def test_pinning_validates_appended_triggers_against_the_revision(service) -> None:
+    frontmatter = b"triggers:\n" + b"".join(f"  - tool: sample.tool{index}\n".encode() for index in range(16))
+    doc = DOCUMENT.replace(b"---\n# Review", frontmatter + b"---\n# Review")
+    skill = await create(service, archive({"SKILL.md": doc}), "trigger-limit")
+    workspace = service.tenant.workspace_id
+
+    def selection(tool_id: str) -> SkillSelection:
+        return SkillSelection.model_validate(
+            {
+                "skill_id": skill["id"],
+                "trigger_override": {"mode": "append", "rules": [{"kind": "tool", "tool_id": tool_id}]},
+            }
+        )
+
+    async with short_session(service.runtime.storage) as session:
+        accepted = await _pin_skills(session, workspace, [selection("sample.tool0")], [], builtin_names=[])
+        assert accepted[0].revision_id == skill["default_revision_id"]
+        with pytest.raises(ServiceError) as exc:
+            await _pin_skills(session, workspace, [selection("sample.extra")], [], builtin_names=[])
+        assert exc.value.details["field"] == "skills.0.trigger_override"
+        assert "merged limit of 16" in exc.value.message
 
 
 async def _skilled_run(service, runs_kit, scripted_model, tmp_path, mode="shared", **options) -> tuple[dict, Path]:  # type: ignore[no-untyped-def]

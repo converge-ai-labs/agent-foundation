@@ -13,7 +13,16 @@ from dataclasses import dataclass
 from uuid import uuid4
 
 import anyio
-from a13n_harness.capabilities import SkillCatalogItem, SkillManager, SkillsCapability, SkillsPolicy
+from a13n_harness.capabilities import (
+    SkillCatalogExposure,
+    SkillCatalogItem,
+    SkillGatePolicy,
+    SkillManager,
+    SkillOverride,
+    SkillsCapability,
+    SkillsPolicy,
+    SkillTrigger,
+)
 from a13n_harness.capabilities.skills import ManifestSkillSource, SkillSource
 from a13n_harness.environment.archives import FileArchive
 from a13n_harness.environment.files import FileMetadata, FileOperator, FileStatOperation
@@ -24,7 +33,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.infra.concurrency import map_concurrently
 from a13n_service.infra.errors import ServiceError, invalid, not_found
-from a13n_service.resources.agents.schemas import IsolatedSkillSync, SharedSkillSync, SkillSelection, SkillSync
+from a13n_service.resources.agents.schemas import (
+    IsolatedSkillSync,
+    SharedSkillSync,
+    SkillPolicy,
+    SkillSelection,
+    SkillSync,
+)
 from a13n_service.resources.skills.content import load_packages
 from a13n_service.resources.skills.package import validate_name
 from a13n_service.resources.skills.schemas import SkillManifest
@@ -53,6 +68,9 @@ class SkillPackage:
     digest: str
     name: str
     description: str
+    expose_in_instructions: bool | None = None
+    triggers: tuple[SkillTrigger, ...] = ()
+    override: SkillOverride | None = None
 
     @property
     def package_directory(self) -> str:
@@ -90,7 +108,23 @@ async def resolve_skills(
         manifest = SkillManifest.model_validate(row.config)
         # Validate the name before using it as a directory component.
         validate_name(manifest.name)
-        pinned.append(SkillPackage(row.id, manifest.package_digest, manifest.name, manifest.description))
+        override = None
+        if selection.expose_in_instructions is not None or selection.trigger_override is not None:
+            override = SkillOverride(
+                expose_in_instructions=selection.expose_in_instructions,
+                trigger_override=selection.trigger_override,
+            )
+        pinned.append(
+            SkillPackage(
+                row.id,
+                manifest.package_digest,
+                manifest.name,
+                manifest.description,
+                manifest.expose_in_instructions,
+                manifest.triggers,
+                override,
+            )
+        )
     return tuple(pinned)
 
 
@@ -103,6 +137,7 @@ def skills_capability(
     cache: Cache,
     sync: SkillSync = _DEFAULT_SYNC,
     builtin: SkillSource | None = None,
+    skill_policy: SkillPolicy | None = None,
     defer_materialization: Callable[[Callable[..., Awaitable[None]]], None] | None = None,
 ) -> SkillsCapability:
     """Freeze pinned manifests independently of the execution that publishes their files."""
@@ -117,7 +152,17 @@ def skills_capability(
             sources.append(ManifestSkillSource(pinned.source_id, pinned.roots, pinned.manifests()))
             defer_materialization(pinned.materialize)
     policy = SkillsPolicy(conflict="error", max_skills=max(1, len(skills) + int(builtin is not None)))
-    return SkillsCapability(SkillManager(sources, materializers=materializers, policy=policy))
+    overrides: dict[str, SkillOverride] = {skill.name: skill.override for skill in skills if skill.override is not None}
+    if skill_policy is not None:
+        overrides.update(skill_policy.builtin_overrides.items())
+    return SkillsCapability(
+        SkillManager(sources, materializers=materializers, policy=policy),
+        exposure=SkillCatalogExposure(mode=skill_policy.instruction_catalog) if skill_policy is not None else None,
+        gate=SkillGatePolicy(delivery=skill_policy.gate_mode, max_inline_bytes=skill_policy.max_inline_bytes)
+        if skill_policy is not None
+        else None,
+        overrides=overrides,
+    )
 
 
 class _SkillPackages:
@@ -148,6 +193,9 @@ class _SkillPackages:
             SkillCatalogItem(
                 name=skill.name,
                 description=skill.description,
+                expose_in_instructions=skill.expose_in_instructions,
+                triggers=skill.triggers,
+                document_digest=skill.digest if isinstance(self.sync, IsolatedSkillSync) else None,
                 path=skill.cached_directory if isinstance(self.sync, IsolatedSkillSync) else skill.directory,
             )
             for skill in self.skills

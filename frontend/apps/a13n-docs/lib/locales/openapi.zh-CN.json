@@ -790,5 +790,10 @@
   "Preview Model Catalog Pricing": "预览模型目录定价",
   "Preview the catalog price on the provider's exact channel for a proposed model.": "在提供商对应的目录渠道预览指定模型的费率。",
   "Current price policy projection. It does not participate in Model versioning.": "当前定价策略的查询结果，独立于模型版本。",
-  "Pricing Status By Key": "按模型键索引的定价状态"
+  "Pricing Status By Key": "按模型键索引的定价状态",
+  "Match a logical path or a glob anchored by a literal component.": "匹配逻辑路径，或以字面路径段开头的 glob 模式。",
+  "Match the executable basename and an optional literal argument prefix.": "匹配可执行文件的基本名称，以及可选的字面参数前缀。",
+  "Instruction catalog and review delivery for the Agent's bound skills.": "配置 Agent 已绑定 Skill 的指令目录和审阅提示方式。",
+  "Inherit, clear, replace, or append to a skill's declared triggers.": "继承、清除、替换 Skill 声明的触发规则，或在其后追加规则。",
+  "Match an exact stable tool ID or an explicit namespace prefix.": "精确匹配稳定的工具 ID，或匹配显式指定的命名空间前缀。"
 }

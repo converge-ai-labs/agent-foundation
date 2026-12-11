@@ -193,6 +193,8 @@ Owned phases and operations carry meaningful local decisions, not timing alone. 
 
 `standard` and `full` additionally expose these local results as bounded observation output through the same 8 KiB projection as Run output. `none` omits every such output body. Skill result lists contain at most 16 entries with total and omitted counts. A rejected unknown-name selection can have a rejection output; scan or revision failure never fabricates a selected catalog. Phases set `a13n.phase.status` and operations set `a13n.operation.status` to `completed`, `failed`, or `cancelled` at their own boundary. Operation completion means the local operation returned normally, not that its child or enclosing Run succeeded. Escaping failures record only exception class and ERROR status; cancellation alone is not ERROR. No generic placeholder output is synthesized for work without a local result.
 
+When skill preflight pauses a call, the `context` extension event `skill_gate_blocked` identifies the tool call and stable tool ID. It carries up to eight skill names, an omitted count, and whether the checkpoint prepared inline guidance. The event omits tool arguments and Skill text. The actual model-facing checkpoint is the settled tool result.
+
 ### Harness Operation Observations
 
 When tracing is enabled, a focused Harness child span uses the stable name `harness.operation` and one bounded `a13n.operation.kind`. The initial kinds are `recovery`, `delegation`, `handoff`, and `compaction`. Delegation covers only the independently authorized child-binding phase; the nested child `harness.run` remains the execution owner.

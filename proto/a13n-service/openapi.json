@@ -380,6 +380,16 @@
               }
             ]
           },
+          "skill_policy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SkillPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "skill_sync": {
             "discriminator": {
               "mapping": {
@@ -636,6 +646,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/AgentReviewer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "skill_policy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SkillPolicy"
               },
               {
                 "type": "null"
@@ -1013,6 +1033,16 @@
               }
             ]
           },
+          "skill_policy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SkillPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "skill_sync": {
             "anyOf": [
               {
@@ -1263,6 +1293,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/AgentReviewer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "skill_policy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SkillPolicy"
               },
               {
                 "type": "null"
@@ -5551,6 +5591,7 @@
           "toolsets",
           "skills",
           "skill_sync",
+          "skill_policy",
           "connection_tools",
           "tool_search",
           "builtin_skills",
@@ -11067,6 +11108,7 @@
       "ErrorCode": {
         "enum": [
           "invalid_argument",
+          "invalid_skill_policy",
           "invalid_cursor",
           "unauthenticated",
           "forbidden",
@@ -12239,6 +12281,29 @@
           "id"
         ],
         "title": "FileMemoryTarget",
+        "type": "object"
+      },
+      "FilePathTrigger": {
+        "additionalProperties": false,
+        "description": "Match a logical path or a glob anchored by a literal component.",
+        "properties": {
+          "kind": {
+            "const": "file_path",
+            "title": "Kind",
+            "type": "string"
+          },
+          "path": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "path"
+        ],
+        "title": "FilePathTrigger",
         "type": "object"
       },
       "FileUnderstandingPolicy": {
@@ -28068,6 +28133,36 @@
         "title": "SharedSkillSync",
         "type": "object"
       },
+      "ShellCommandTrigger": {
+        "additionalProperties": false,
+        "description": "Match the executable basename and an optional literal argument prefix.",
+        "properties": {
+          "executable": {
+            "title": "Executable",
+            "type": "string"
+          },
+          "kind": {
+            "const": "shell_command",
+            "title": "Kind",
+            "type": "string"
+          },
+          "subcommands": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 4,
+            "title": "Subcommands",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "executable"
+        ],
+        "title": "ShellCommandTrigger",
+        "type": "object"
+      },
       "ShellPreview": {
         "properties": {
           "status": {
@@ -28351,6 +28446,17 @@
             "title": "Description",
             "type": "string"
           },
+          "expose_in_instructions": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expose In Instructions"
+          },
           "files": {
             "items": {
               "$ref": "#/components/schemas/SkillFile"
@@ -28398,6 +28504,15 @@
               }
             ],
             "title": "Source"
+          },
+          "triggers": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/SkillTrigger"
+            },
+            "maxItems": 16,
+            "title": "Triggers",
+            "type": "array"
           }
         },
         "required": [
@@ -28411,6 +28526,34 @@
           "source"
         ],
         "title": "SkillManifest",
+        "type": "object"
+      },
+      "SkillOverride": {
+        "additionalProperties": false,
+        "properties": {
+          "expose_in_instructions": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expose In Instructions"
+          },
+          "trigger_override": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SkillTriggerOverride"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "SkillOverride",
         "type": "object"
       },
       "SkillPage": {
@@ -28439,6 +28582,57 @@
           "next_cursor"
         ],
         "title": "SkillPage",
+        "type": "object"
+      },
+      "SkillPolicy": {
+        "additionalProperties": false,
+        "description": "Instruction catalog and review delivery for the Agent's bound skills.",
+        "properties": {
+          "builtin_overrides": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SkillOverride"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/BuiltinSkillName"
+            },
+            "title": "Builtin Overrides",
+            "type": "object"
+          },
+          "gate_mode": {
+            "default": "reject",
+            "enum": [
+              "off",
+              "reject",
+              "reject_and_inline"
+            ],
+            "title": "Gate Mode",
+            "type": "string"
+          },
+          "instruction_catalog": {
+            "anyOf": [
+              {
+                "enum": [
+                  "all",
+                  "none",
+                  "untriggered"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instruction Catalog"
+          },
+          "max_inline_bytes": {
+            "default": 8192,
+            "exclusiveMinimum": 0.0,
+            "maximum": 20000.0,
+            "title": "Max Inline Bytes",
+            "type": "integer"
+          }
+        },
+        "title": "SkillPolicy",
         "type": "object"
       },
       "SkillRevision": {
@@ -28615,6 +28809,17 @@
       "SkillSelection": {
         "additionalProperties": false,
         "properties": {
+          "expose_in_instructions": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expose In Instructions"
+          },
           "revision_id": {
             "anyOf": [
               {
@@ -28633,12 +28838,71 @@
             "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
             "title": "Skill Id",
             "type": "string"
+          },
+          "trigger_override": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SkillTriggerOverride"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
           "skill_id"
         ],
         "title": "SkillSelection",
+        "type": "object"
+      },
+      "SkillTrigger": {
+        "discriminator": {
+          "mapping": {
+            "file_path": "#/components/schemas/FilePathTrigger",
+            "shell_command": "#/components/schemas/ShellCommandTrigger",
+            "tool": "#/components/schemas/ToolTrigger"
+          },
+          "propertyName": "kind"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ShellCommandTrigger"
+          },
+          {
+            "$ref": "#/components/schemas/FilePathTrigger"
+          },
+          {
+            "$ref": "#/components/schemas/ToolTrigger"
+          }
+        ]
+      },
+      "SkillTriggerOverride": {
+        "additionalProperties": false,
+        "description": "Inherit, clear, replace, or append to a skill's declared triggers.",
+        "properties": {
+          "mode": {
+            "default": "inherit",
+            "enum": [
+              "inherit",
+              "none",
+              "replace",
+              "append"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "rules": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/SkillTrigger"
+            },
+            "maxItems": 16,
+            "title": "Rules",
+            "type": "array"
+          }
+        },
+        "title": "SkillTriggerOverride",
         "type": "object"
       },
       "SkillUpdate": {
@@ -32379,6 +32643,27 @@
         "title": "ToolSelection",
         "type": "object"
       },
+      "ToolTrigger": {
+        "additionalProperties": false,
+        "description": "Match an exact stable tool ID or an explicit namespace prefix.",
+        "properties": {
+          "kind": {
+            "const": "tool",
+            "title": "Kind",
+            "type": "string"
+          },
+          "tool_id": {
+            "title": "Tool Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "tool_id"
+        ],
+        "title": "ToolTrigger",
+        "type": "object"
+      },
       "ToolsetCatalog": {
         "additionalProperties": false,
         "properties": {
@@ -36002,6 +36287,7 @@
                 "toolsets",
                 "skills",
                 "skill_sync",
+                "skill_policy",
                 "connection_tools",
                 "tool_search",
                 "builtin_skills",
@@ -58845,6 +59131,7 @@
                 "toolsets",
                 "skills",
                 "skill_sync",
+                "skill_policy",
                 "connection_tools",
                 "tool_search",
                 "builtin_skills",

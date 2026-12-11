@@ -2,7 +2,7 @@
 
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
-from pydantic_ai.messages import AgentStreamEvent, FunctionToolResultEvent
+from pydantic_ai.messages import AgentStreamEvent, FunctionToolResultEvent, ToolReturnPart
 
 from a13n_harness.capabilities.input import InputCapability
 from a13n_harness.context import AgentContext
@@ -22,6 +22,10 @@ class ProducerCaptureCapability(AbstractCapability[AgentContext]):
 
     async def on_event(self, ctx: RunContext[AgentContext], *, event: AgentStreamEvent) -> None:
         if ctx.run_id == self.attempt_id:
-            self.emitter.observe(event)
             if isinstance(event, FunctionToolResultEvent):
+                if isinstance(event.part, ToolReturnPart) and ctx.deps._run_capability("a13n.skills") is not None:
+                    from a13n_harness.capabilities.skills import _settle_skill_checkpoint
+
+                    _settle_skill_checkpoint(ctx.deps, event.part)
                 ctx.deps._tool_executions.observed_returns.add(event.part.tool_call_id)
+            self.emitter.observe(event)

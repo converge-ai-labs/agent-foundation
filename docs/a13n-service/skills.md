@@ -106,6 +106,21 @@ An agent configuration selects `{"skill_id": "sk_...", "revision_id": "rev_..."}
 
 Skill lists support `label`, `q`, `archived` and `source` filters; `source` describes the default revision. Archive a skill to stop new agent revisions from selecting it. Existing pins continue working; unarchive restores editing and selection. Different workspace skills may declare the same name, but one agent's selected skill revisions must declare distinct names.
 
+## Configure catalog visibility and review
+
+[Add triggers to `SKILL.md`](../a13n-harness/skills.md#show-skills-on-demand) when the agent should review instructions before a matching tool invocation. The revision records those defaults when you import it. On an Agent configuration, this example lists only skills without effective triggers and includes short guidance in review checkpoints:
+
+```json
+{
+  "skill_policy": {
+    "instruction_catalog": "untriggered",
+    "gate_mode": "reject_and_inline"
+  }
+}
+```
+
+Set `expose_in_instructions` or `trigger_override` on a workspace `skills` entry to override its pinned defaults. For built-in skills, put those same fields under `skill_policy.builtin_overrides` keyed by the selected skill name. Trigger overrides can `inherit`, clear with `none`, `replace`, or `append`. A Run can replace the whole `skill_policy` through `options.overrides`. Checkpoints report `skill_review_required` and confirm the tool did not execute; the agent can review the guidance and then retry the invocation.
+
 ## Runtime synchronization
 
 <span id="shared-directories"></span> <span id="isolated-packages"></span> <span id="override-one-run"></span> <span id="publication-and-cleanup"></span>

@@ -267,3 +267,22 @@ async def test_failed_preparation_leaves_no_shared_candidates(sync_root, monkeyp
         await source.materialize(files=files)
     assert [item.name for item in root.parent.iterdir()] == ["skills"]
     assert not list(root.iterdir())
+
+
+@pytest.mark.parametrize("sync", [SharedSkillSync(overwrite=False), IsolatedSkillSync()])
+def test_only_content_addressed_manifest_publishes_a_document_digest(sync) -> None:
+    async def prove():
+        pass
+
+    [manifest] = skills._SkillPackages(
+        (skills.SkillPackage("revision", "digest", "review", "description"),),
+        SimpleNamespace(storage=None, objects=None),
+        "workspace",
+        prove,
+        cache=Cache(),
+        sync=sync,
+    ).manifests()
+    if isinstance(sync, IsolatedSkillSync):
+        assert manifest.document_digest == "digest" and "/skill-cache/digest/" in manifest.path
+    else:
+        assert manifest.document_digest is None and manifest.path.endswith("/skills/review")

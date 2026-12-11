@@ -31,6 +31,8 @@ from pydantic_monty import (
 
 from a13n_harness._handoff import HANDOFF_TOOL_METADATA_KEY
 from a13n_harness._review_context import record_approval_denials
+from a13n_harness.capabilities._skill_checkpoint import _SkillReviewDelivery, _SkillReviewRequired
+from a13n_harness.capabilities._skill_reads import _SkillPage, page_metadata, visible_pages
 from a13n_harness.codeact.config import CodeActConfig
 from a13n_harness.codeact.executor import OutputCall, is_sandbox_panic
 from a13n_harness.codeact.programs import (
@@ -223,6 +225,8 @@ class _ExecutionBudget:
     records: list[_CallRecord] = field(default_factory=list)
     supplemental: list[tuple[int, list[UserContent]]] = field(default_factory=list)
     nested_errors: list[dict[str, Any]] = field(default_factory=list)
+    skill_checkpoints: dict[int, _SkillReviewDelivery] = field(default_factory=dict)
+    skill_pages: list[_SkillPage] = field(default_factory=list)
 
     def note_error(
         self, ordinal: int, boundary: str, exc: Exception | ToolDenied, message: str, *, hint: str | None = None
@@ -387,12 +391,15 @@ class CodeActToolset(WrapperToolset[AgentContext]):
         ctx: RunContext[AgentContext],
         tool: ToolsetTool[AgentContext],
     ) -> Any:
-        if name == _RUN_CODE:
-            result = await self._run_code(ctx, **tool_args)
-        elif name == _RUN_PROGRAM:
-            result = await self._run_program(ctx, **tool_args)
-        else:
+        if name not in {_RUN_CODE, _RUN_PROGRAM}:
             return await self.wrapped.call_tool(name, tool_args, ctx, tool)
+        from a13n_harness.capabilities.skills import _skill_decision_scope, _skill_decision_visibility
+
+        with _skill_decision_scope(ctx.deps, _skill_decision_visibility(ctx)):
+            if name == _RUN_CODE:
+                result = await self._run_code(ctx, **tool_args)
+            else:
+                result = await self._run_program(ctx, **tool_args)
         if isinstance(result, _FinalOutput):
             await ctx.submit_output(result.tool_name, result.arguments)
             return ToolReturn(return_value="Final output submitted.", content=result.supplemental or None)
@@ -478,6 +485,9 @@ class CodeActToolset(WrapperToolset[AgentContext]):
         started_at = time.monotonic()
         status = "failed"
         error_type: str | None = None
+        from a13n_harness.capabilities.skills import _skill_decision_scope, _skill_decision_visibility
+
+        visible_skills = _skill_decision_visibility(ctx)
         budget = _ExecutionBudget(self.config)
         await _emit(
             ctx,
@@ -568,13 +578,14 @@ class CodeActToolset(WrapperToolset[AgentContext]):
             nested_boundary = "tool_execution"
             nested_token = _NESTED_TOOL_EXECUTION.set(True)
             try:
-                result = await manager.handle_call(
-                    call,
-                    wrap_validation_errors=False,
-                    on_validate=on_validate,
-                    on_deferred_requests=on_deferred if catalog.output_names else None,
-                    on_inline_deferred=partial(record_approval_denials, context=ctx.deps),
-                )
+                with _skill_decision_scope(ctx.deps, visible_skills):
+                    result = await manager.handle_call(
+                        call,
+                        wrap_validation_errors=False,
+                        on_validate=on_validate,
+                        on_deferred_requests=on_deferred if catalog.output_names else None,
+                        on_inline_deferred=partial(record_approval_denials, context=ctx.deps),
+                    )
                 if isinstance(result, ToolDenied):
                     denial = result
                     record.outcome = "deferred"
@@ -587,6 +598,16 @@ class CodeActToolset(WrapperToolset[AgentContext]):
                     record.result_bytes = result_bytes
                     record.outcome = "completed"
                     return result
+            except _SkillReviewRequired as exc:
+                from a13n_harness.capabilities.skills import _take_skill_checkpoint
+
+                _take_skill_checkpoint(ctx.deps, call_id)
+                record.outcome = "failed"
+                record.error_type = "skill_review_required"
+                budget.skill_checkpoints[ordinal] = exc.delivery
+                # This is advisory control flow, not a completed nested result.
+                # Account for the checkpoint once, in the model-facing envelope.
+                return exc.delivery.value(inline=False)
             except ValidationError as exc:
                 if nested_started is None:
                     message = _format_validation_error(exc, prepared.tool_def.parameters_json_schema)
@@ -698,6 +719,10 @@ class CodeActToolset(WrapperToolset[AgentContext]):
             status = "completed"
             return result
         except OutputCall as call:
+            if budget.skill_checkpoints:
+                error = RuntimeError("Review the skill checkpoint before submitting final output")
+                error_type = type(error).__name__
+                return fail(error, str(error))
             if budget.failed_deferral:
                 error = RuntimeError("CodeAct cannot submit final output after a failed deferred call")
                 error_type = type(error).__name__
@@ -756,9 +781,29 @@ class CodeActToolset(WrapperToolset[AgentContext]):
             value = {"output": execution.printed}
         else:
             value = output
-        size = bounded_json_size(value, self.config.max_output_bytes)
-        await budget.add_bytes(size, label="final output")
-        return ToolReturn(return_value=value, content=budget.ordered_supplemental() or None)
+        pages = budget.skill_pages.copy()
+        preserve = False
+        if budget.skill_checkpoints:
+            from a13n_harness.tools._output import FINAL_TOOL_OUTPUT_HARD_CHARS
+
+            ceiling = min(self.config.max_output_bytes - budget.cumulative_bytes, FINAL_TOOL_OUTPUT_HARD_CHARS)
+            value, inline_pages = _settle_skill_reviews(
+                budget, {"result": value}, {"result_omitted": True}, ceiling=ceiling, inline=True
+            )
+            pages.extend(inline_pages)
+            preserve = bool(inline_pages)
+            if _fits_skill_output(value, ceiling):
+                await budget.add_bytes(bounded_json_size(value, ceiling), label="final output")
+        else:
+            size = bounded_json_size(value, self.config.max_output_bytes)
+            await budget.add_bytes(size, label="final output")
+        metadata = page_metadata(pages, preserve=preserve) if pages else None
+        retained = visible_pages(metadata, value)
+        return ToolReturn(
+            return_value=value,
+            content=budget.ordered_supplemental() or None,
+            metadata=page_metadata(retained, preserve=preserve) if retained else None,
+        )
 
     @staticmethod
     def _fail_execution(
@@ -786,7 +831,10 @@ class CodeActToolset(WrapperToolset[AgentContext]):
             "type": _truncate_utf8(type(exc).__name__, 128),
             "message": _truncate_utf8(message, 256),
         }
-        payload = {"codeact": metadata, "error": error}
+        payload: dict[str, Any] = {"codeact": metadata, "error": error}
+        diagnostic_cap = _MAX_DIAGNOSTIC_BYTES
+        if budget.skill_checkpoints:
+            payload, _ = _settle_skill_reviews(budget, payload, payload, ceiling=diagnostic_cap, inline=False)
         details: dict[str, Any] = {"boundary": boundary}
         if inline_state is not None:
             details["inline_state"] = inline_state
@@ -800,7 +848,7 @@ class CodeActToolset(WrapperToolset[AgentContext]):
         for key, value in details.items():
             error[key] = value
             candidate = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-            if len(candidate.encode("utf-8")) > 3072:
+            if len(candidate.encode("utf-8")) > min(3072, diagnostic_cap):
                 del error[key]
             else:
                 encoded = candidate
@@ -809,7 +857,7 @@ class CodeActToolset(WrapperToolset[AgentContext]):
             observed.append(item)
             error["nested_errors"] = observed
             candidate = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-            if len(candidate.encode("utf-8")) > 3072:
+            if len(candidate.encode("utf-8")) > min(3072, diagnostic_cap):
                 observed.pop()
                 break
             encoded = candidate
@@ -824,7 +872,7 @@ class CodeActToolset(WrapperToolset[AgentContext]):
             )
             metadata["omitted_call_count"] = budget.started - len(calls)
             candidate = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-            if len(candidate.encode("utf-8")) > _MAX_DIAGNOSTIC_BYTES:
+            if len(candidate.encode("utf-8")) > diagnostic_cap:
                 break
             encoded = candidate
         raise ToolFailed(encoded) from None
@@ -960,9 +1008,61 @@ def _sanitize_name(name: str) -> str:
     return value or "_"
 
 
+def _settle_skill_reviews(
+    budget: _ExecutionBudget,
+    payload: dict[str, Any],
+    fallback: dict[str, Any],
+    *,
+    ceiling: int,
+    inline: bool,
+) -> tuple[dict[str, Any], list[_SkillPage]]:
+    reviews: list[dict[str, Any]] = []
+    pages: list[_SkillPage] = []
+    envelope = {**payload, "skill_reviews": reviews}
+    for _, delivery in sorted(budget.skill_checkpoints.items()):
+        candidates = (delivery.value(), delivery.value(inline=False)) if inline else (delivery.value(inline=False),)
+        reviews.append(candidates[-1])
+        if len(reviews) == 1 and not _fits_skill_output(envelope, ceiling):
+            envelope = {**fallback, "skill_reviews": reviews}
+        for value in candidates:
+            reviews[-1] = value
+            if _fits_skill_output(envelope, ceiling):
+                if "content" in value and delivery.page is not None:
+                    pages.append(delivery.page)
+                break
+        else:
+            reviews.pop()
+            break
+    if not reviews:
+        # Like other runner diagnostics, deliver one actionable non-inline
+        # review even when prior arguments used the ordinary result budget.
+        delivery = budget.skill_checkpoints[min(budget.skill_checkpoints)]
+        reviews.append(delivery.value(inline=False))
+        envelope = {**fallback, "skill_reviews": reviews}
+        if not _fits_skill_output(envelope, _MAX_DIAGNOSTIC_BYTES):
+            reviews[0] = {
+                "code": "skill_review_required",
+                "executed": False,
+                "message": "Read this skill's SKILL.md and review the invocation before reissuing.",
+                "skills": [{"name": delivery.checkpoint.skills[0].name}],
+            }
+    return envelope, pages
+
+
+def _fits_skill_output(value: Any, ceiling: int) -> bool:
+    if ceiling <= 0:
+        return False
+    try:
+        bounded_json_size(value, ceiling)
+    except ValueError:
+        return False
+    return True
+
+
 async def _unwrap_tool_return(result: Any, *, ordinal: int, budget: _ExecutionBudget) -> Any:
     if not isinstance(result, ToolReturn):
         return result
+    budget.skill_pages.extend(visible_pages(result.metadata, result.return_value))
     if result.content is not None:
         if isinstance(result.content, str):
             content: list[UserContent] = [result.content]

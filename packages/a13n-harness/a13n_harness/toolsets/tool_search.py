@@ -469,6 +469,12 @@ class ToolSearchSurfaceToolset(WrapperToolset[AgentContext]):
                 replace(exc.tool_retry, tool_name=ctx.tool_name, tool_call_id=ctx.tool_call_id)
             ) from exc
         except ToolFailedError as exc:
+            if exc.tool_failed.tool_call_id is not None and ctx.deps._run_capability("a13n.skills") is not None:
+                from a13n_harness.capabilities.skills import _take_skill_checkpoint
+
+                delivery = _take_skill_checkpoint(ctx.deps, exc.tool_failed.tool_call_id)
+                if delivery is not None:
+                    return delivery.tool_return()
             raise ToolFailedError(
                 replace(
                     exc.tool_failed, tool_name=ctx.tool_name or self.config.call_name, tool_call_id=ctx.tool_call_id

@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 import yaml
-from a13n_harness.capabilities.skills import SkillCatalogItem
+from a13n_harness.capabilities.skills import SkillCatalogItem, SkillTrigger, parse_skill_frontmatter_policy
 from pydantic import ValidationError
 
 from a13n_service.infra.errors import ServiceError, invalid
@@ -39,6 +39,8 @@ class Package:
     description: str
     root: str
     files: dict[str, bytes]
+    expose_in_instructions: bool | None = None
+    triggers: tuple[SkillTrigger, ...] = ()
 
 
 def read_package(archive: bytes) -> Package:
@@ -46,8 +48,8 @@ def read_package(archive: bytes) -> Package:
     with _open(archive) as source:
         root = _root(source)
         files = _read(source, root)
-    name, description = _frontmatter(files[DOCUMENT])
-    return Package(name=name, description=description, root=root, files=files)
+    item = _frontmatter(files[DOCUMENT])
+    return Package(item.name, item.description, root, files, item.expose_in_instructions, item.triggers)
 
 
 def read_directory(archive: bytes, directory: str) -> dict[str, bytes]:
@@ -147,7 +149,7 @@ def _checked_path(info: zipfile.ZipInfo, prefix: str) -> str:
     return path
 
 
-def _frontmatter(document: bytes) -> tuple[str, str]:
+def _frontmatter(document: bytes) -> SkillCatalogItem:
     if len(document) > MAX_DOCUMENT_BYTES:
         raise _too_large("SKILL.md size", MAX_DOCUMENT_BYTES)
     try:
@@ -173,7 +175,14 @@ def _frontmatter(document: bytes) -> tuple[str, str]:
     except ValidationError:
         raise invalid("package", "SKILL.md frontmatter needs a valid name and description") from None
     validate_name(item.name)
-    return item.name, item.description
+    try:
+        policy = parse_skill_frontmatter_policy(value)
+    except ValueError as exc:
+        reason = exc.errors(include_input=False)[0]["msg"] if isinstance(exc, ValidationError) else str(exc)
+        raise ServiceError(
+            "invalid_skill_policy", f"Invalid SKILL.md skill policy: {reason}", {"field": "package"}
+        ) from None
+    return item.model_copy(update=dict(policy))
 
 
 def validate_name(name: str) -> None:

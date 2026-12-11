@@ -60,6 +60,8 @@ class FileMetadata(BaseModel):
     kind: FileKind
     size: int | None = Field(default=None, ge=0)
     writable: bool
+    # Optional opaque change token for a regular file, local to its backing.
+    revision: str | None = Field(default=None, exclude=True)
 
 
 class FileDocumentRequest(BaseModel):

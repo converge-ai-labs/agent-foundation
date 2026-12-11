@@ -114,6 +114,10 @@ Acceptance normalizes and freezes the configuration in `Run.options` alongside t
 
 A steer may omit configuration or match the active Run’s frozen value. `next_run` selects a new snapshot. Canonical request idempotency includes normalized configuration; the other-options steering digest excludes it and steering compares configuration separately.
 
+### Skill policy
+
+Service compiles [Skill catalog policy](04-resources.md#skill-catalog-policy) from each Run's effective Agent configuration. A Run override replaces the `skill_policy` section as a whole. Root Runs, named child Runs, and inline children each use their own effective Skill selection and policy. A dynamic child inherits the parent's policy with overrides restricted to its selected Skills. Catalog visibility resolves independently of materialization; a gate that inlines a Skill reads it through its bound file route, including the builtin text-only Host mount.
+
 ### Execution policy
 
 Agent `config.execution`, Thread `execution`, and message `options.execution` share optional command `environment` defaults and three independently optional control leaves: `tools.mode` (`inline` or `auto`), `tools.foreground_wait_seconds` (0–300 seconds), and `steering` (`boundary` or `immediate`). Each leaf resolves at acceptance in order: message override, Thread override, selected Agent revision, Host default. Service defaults are `auto`, the deployment's `tool_executions.foreground_wait_seconds` (5 seconds by default), and `immediate`.

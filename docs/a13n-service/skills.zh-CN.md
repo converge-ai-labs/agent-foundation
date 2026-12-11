@@ -106,6 +106,21 @@ Agent 配置在 `skills` 中用 `{"skill_id": "sk_...", "revision_id": "rev_..."
 
 Skill 列表支持 `label`、`q`、`archived` 和 `source` 筛选；`source` 描述默认修订版本。归档 skill 会阻止新的 agent 修订版本选择它，已有固定引用仍可运行。取消归档后恢复编辑和选择。不同工作空间 skill 可以声明相同名称，但同一 agent 选中的 skill 修订版本必须声明不同名称。
 
+## 配置目录展示和执行前检查
+
+如果需要 Agent 在匹配的工具调用前先查看操作说明，可以[为 `SKILL.md` 添加触发规则](../a13n-harness/skills.md#show-skills-on-demand)。导入时，这些默认设置会写入技能修订版。下面的 Agent 配置只展示没有生效规则的技能，并在检查提示中附上较短的技能正文：
+
+```json
+{
+  "skill_policy": {
+    "instruction_catalog": "untriggered",
+    "gate_mode": "reject_and_inline"
+  }
+}
+```
+
+对工作空间技能，可以在 `skills` 对应条目中设置 `expose_in_instructions` 或 `trigger_override`。对内置技能，则在 `skill_policy.builtin_overrides` 下按已选技能名称填写相同字段。触发规则可以用 `inherit` 继承、用 `none` 清除，也可以 `replace` 替换或 `append` 追加。单次 Run 可以通过 `options.overrides` 替换整个 `skill_policy`。检查提示会返回 `skill_review_required`，表示工具尚未执行；Agent 可查看说明后重新调用。
+
 ## 运行时同步
 
 <span id="shared-directories"></span> <span id="isolated-packages"></span> <span id="override-one-run"></span> <span id="publication-and-cleanup"></span>

@@ -23,7 +23,7 @@ description: Review a code change for correctness and maintainability.
 Report findings with file paths.
 ```
 
-Attach `SkillsCapability()` and `DynamicEnvironmentCapability(...)` when building the Agent, and optionally restrict which discovered skills are exposed on a Run via `RunBindings.skill_selection`:
+Attach `SkillsCapability()` and `DynamicEnvironmentCapability(...)` when building the Agent, and optionally restrict which discovered skills are bound to a Run via `RunBindings.skill_selection`:
 
 ```python
 from a13n_harness import AgentSpec, HarnessBuilder, RunBindings
@@ -46,11 +46,11 @@ result = await agent.run(
 )
 ```
 
-| `RunBindings.skill_selection` | Catalog exposed to the Model                                 |
+| `RunBindings.skill_selection` | Bound catalog                                                |
 | ----------------------------- | ------------------------------------------------------------ |
 | `None` (default)              | All discovered skills after duplicate resolution             |
 | Non-empty `frozenset`         | Only the named skills (`skill_selection_unknown` if missing) |
-| `frozenset()`                 | No skill instructions or paths                               |
+| `frozenset()`                 | No bound skills                                              |
 
 ## Add organization sources and materializers
 
@@ -73,3 +73,32 @@ Later sources win duplicate skill names by default (pass `SkillsPolicy(conflict=
 
 - **Direct `FileOperator`:** `await manager.scan(files=files)` returns `tuple[SkillCatalogItem, ...]`.
 - **Entered `BoundEnvironment`:** `catalog = await manager.scan_environment(environment=env)` returns a `BoundSkillCatalog`; call `catalog.require_current(env)` before reusing resolved paths after async work.
+
+## Show skills on demand
+
+Add `expose-in-instructions: false` and one or more alternative triggers to the front matter:
+
+```yaml
+name: docs-release
+description: Check documentation changes before release.
+expose-in-instructions: false
+triggers:
+  - path: docs/**
+  - shell: [site-cli, publish]
+  - tool: mcp/linear/*
+```
+
+When a tool invocation matches, Harness pauses it and asks the model to read the relevant `SKILL.md` and review the call before continuing. A hidden skill keeps its normal read path. For a long file, `view` can read successive pages until EOF.
+
+Set catalog and delivery defaults in Python:
+
+```python
+from a13n_harness.capabilities import SkillCatalogExposure, SkillGatePolicy, SkillsCapability
+
+capability = SkillsCapability(
+    exposure=SkillCatalogExposure(mode="untriggered"),
+    gate=SkillGatePolicy(delivery="reject_and_inline"),
+)
+```
+
+`untriggered` lists only skills without effective triggers. Use `all`, `none`, or `selected` for an explicit projection, and `overrides` to customize visibility and triggers by skill name. `reject_and_inline` supplies the full `SKILL.md` when one skill matches and its text fits; `reject` (the default) supplies read targets. The advisory review gate applies to request/response runs. Live realtime sessions use the same skill catalog and read tools without trigger pauses. Tool execution permissions remain separate from skill review.

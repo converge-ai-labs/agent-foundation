@@ -618,6 +618,64 @@ async def test_an_async_subagent_runs_as_a_child_run_and_reports_back(executing,
     assert "42" in str(runs_kit.user_texts(received[-1]))
 
 
+@pytest.mark.parametrize("mode", ["inline", "async"])
+async def test_named_subagent_uses_its_own_skill_exposure_and_review_gate(executing, scripted_model, runs_kit, mode):
+    skill = "platform-operations"
+    catalog_path = "/platform-instance/catalog.json"
+    agent = await runs_kit.delegating(
+        executing,
+        scripted_model,
+        mode,
+        builtin_skills=[skill],
+        skill_policy={"instruction_catalog": "all", "gate_mode": "off"},
+        worker={
+            "builtin_skills": [skill],
+            "skill_policy": {
+                "instruction_catalog": "none",
+                "gate_mode": "reject_and_inline",
+                "builtin_overrides": {
+                    skill: {
+                        "trigger_override": {
+                            "mode": "append",
+                            "rules": [{"kind": "file_path", "path": catalog_path}],
+                        }
+                    }
+                },
+            },
+        },
+    )
+    delegate_key = "subagent" if mode == "inline" else "subagent_name"
+    scripted_model.call(
+        "delegate", {delegate_key: "helper", "prompt": "read the catalog"}, call_id="delegated", to="coordinator"
+    )
+    scripted_model.say("Parent complete", to="coordinator")
+    for call_id in ("worker-first", "worker-reviewed"):
+        scripted_model.call("view", {"file_path": catalog_path}, call_id=call_id, to="worker")
+    scripted_model.say("Worker complete", to="worker")
+    if mode == "async":
+        scripted_model.say("Child result received", to="coordinator")
+    submitted = await runs_kit.start_thread(executing, agent, "Ask the helper")
+    parent = await runs_kit.sealed(executing, submitted["run"]["id"])
+    assert parent["status"] == "completed" and parent["output"] == "Parent complete", parent
+    if mode == "async":
+        async with transaction(executing.runtime.storage) as session:
+            child_thread = await session.scalar(select(ThreadRow).where(ThreadRow.origin_run_id == parent["id"]))
+        assert child_thread is not None and child_thread.current_run_id is not None
+        child = await runs_kit.sealed(executing, child_thread.current_run_id)
+        assert child["status"] == "completed" and child["output"] == "Worker complete", child
+    requests = []
+    while not scripted_model.requests.empty():
+        requests.append(json.dumps(scripted_model.requests.get_nowait()))
+    assert "<available-skills>" in requests[0]
+    worker_requests = [
+        request for request in requests if "Role: worker" in request and "Role: coordinator" not in request
+    ]
+    assert len(worker_requests) == 3
+    assert "<available-skills>" not in worker_requests[0]
+    assert "skill_review_required" in worker_requests[1] and "# Platform operations" in worker_requests[1]
+    assert "line_offset" in worker_requests[2]
+
+
 async def test_the_agent_composer_creates_an_agent_once_approved(service, scripted_model, runs_kit, listen) -> None:  # type: ignore[no-untyped-def]
     await runs_kit.pause_sweeps(service)
     async with listen(service.app) as url:

@@ -289,6 +289,12 @@ The model sees a skill by the `name` its pinned revision's `SKILL.md` declares; 
 - `PATCH` changes `name`, `description` and `labels`.
 - Revisions: `POST` with a source and `If-Match`, list, get, `set-default`, `GET …/revisions/{rev}/content` (the zip) and `GET …/revisions/{rev}/files/{path}` (one file of the package). Both reads serve the bytes as an attachment ([10](10-api.md#representations)).
 
+### Skill catalog policy
+
+Skill package validation freezes the optional `expose-in-instructions` and `triggers` frontmatter fields as `expose_in_instructions` and `triggers` in the manifest. Validate, create, and revision creation share the [Harness frontmatter rules](../a13n-harness/09-context-and-memory.md#catalog-exposure-and-review-triggers). Invalid policy fields return `422 invalid_skill_policy`. Omitted fields do not change an existing manifest's revision digest.
+
+The Agent's optional `skill_policy` sets `instruction_catalog` to `all`, `none`, or `untriggered`; omission respects each Skill's declaration. `gate_mode` defaults to `reject` and also accepts `off` and `reject_and_inline`; `max_inline_bytes` defaults to 8192 and accepts up to 20,000 bytes. A workspace `skills[]` entry may set `expose_in_instructions` or a `trigger_override` alongside its revision pin. `skill_policy.builtin_overrides` applies the same overrides by name to selected builtin Skills. An existing archived Skill pin keeps its identity when only these policy fields change. Omitted policy fields preserve existing Agent revision digests and default catalog behavior.
+
 ### Skill materialization
 
 For a conversation root, pinned revision manifests provide the catalog before inference without opening the primary Environment. Shared synchronization and isolated package placement run when that mount opens, before the first operation uses it. An inline child synchronizes its own selection in the parent's shared Environment.

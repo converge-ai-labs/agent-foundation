@@ -6306,6 +6306,7 @@ export interface components {
       respect_mcp_annotations?: boolean;
       retries?: components["schemas"]["RetryConfig"] | null;
       reviewer?: components["schemas"]["AgentReviewer"] | null;
+      skill_policy?: components["schemas"]["SkillPolicy"] | null;
       /** Skill Sync */
       skill_sync?:
         | components["schemas"]["SharedSkillSync"]
@@ -6405,6 +6406,7 @@ export interface components {
       respect_mcp_annotations?: boolean;
       retries?: components["schemas"]["RetryConfig"] | null;
       reviewer?: components["schemas"]["AgentReviewer"] | null;
+      skill_policy?: components["schemas"]["SkillPolicy"] | null;
       /** Skill Sync */
       skill_sync?:
         | components["schemas"]["SharedSkillSync"]
@@ -6520,6 +6522,7 @@ export interface components {
       plugins?: components["schemas"]["PluginSelection"][] | null;
       retries?: components["schemas"]["RetryOverride"] | null;
       reviewer?: components["schemas"]["AgentReviewer"] | null;
+      skill_policy?: components["schemas"]["SkillPolicy"] | null;
       /** Skill Sync */
       skill_sync?:
         | (
@@ -6573,6 +6576,7 @@ export interface components {
       plugins?: components["schemas"]["PluginSelection"][] | null;
       retries?: components["schemas"]["RetryOverride"] | null;
       reviewer?: components["schemas"]["AgentReviewer"] | null;
+      skill_policy?: components["schemas"]["SkillPolicy"] | null;
       /** Skill Sync */
       skill_sync?:
         | (
@@ -8092,6 +8096,7 @@ export interface components {
       | "toolsets"
       | "skills"
       | "skill_sync"
+      | "skill_policy"
       | "connection_tools"
       | "tool_search"
       | "builtin_skills"
@@ -10091,6 +10096,7 @@ export interface components {
     /** @enum {string} */
     ErrorCode:
       | "invalid_argument"
+      | "invalid_skill_policy"
       | "invalid_cursor"
       | "unauthenticated"
       | "forbidden"
@@ -10585,6 +10591,19 @@ export interface components {
        * @enum {string}
        */
       kind: "memory";
+    };
+    /**
+     * FilePathTrigger
+     * @description Match a logical path or a glob anchored by a literal component.
+     */
+    FilePathTrigger: {
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: "file_path";
+      /** Path */
+      path: string;
     };
     /**
      * FileUnderstandingPolicy
@@ -15988,6 +16007,24 @@ export interface components {
        */
       overwrite?: boolean;
     };
+    /**
+     * ShellCommandTrigger
+     * @description Match the executable basename and an optional literal argument prefix.
+     */
+    ShellCommandTrigger: {
+      /** Executable */
+      executable: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: "shell_command";
+      /**
+       * Subcommands
+       * @default []
+       */
+      subcommands?: string[];
+    };
     /** ShellPreview */
     ShellPreview: {
       status: components["schemas"]["ProcessStatusProjection"];
@@ -16077,6 +16114,8 @@ export interface components {
     SkillManifest: {
       /** Description */
       description: string;
+      /** Expose In Instructions */
+      expose_in_instructions?: boolean | null;
       /** Files */
       files: components["schemas"]["SkillFile"][];
       /** Name */
@@ -16099,6 +16138,17 @@ export interface components {
       source:
         | components["schemas"]["UploadSource"]
         | components["schemas"]["GitHubSource"];
+      /**
+       * Triggers
+       * @default []
+       */
+      triggers?: components["schemas"]["SkillTrigger"][];
+    };
+    /** SkillOverride */
+    SkillOverride: {
+      /** Expose In Instructions */
+      expose_in_instructions?: boolean | null;
+      trigger_override?: components["schemas"]["SkillTriggerOverride"] | null;
     };
     /** SkillPage */
     SkillPage: {
@@ -16106,6 +16156,29 @@ export interface components {
       items: components["schemas"]["Skill"][];
       /** Next Cursor */
       next_cursor: string | null;
+    };
+    /**
+     * SkillPolicy
+     * @description Instruction catalog and review delivery for the Agent's bound skills.
+     */
+    SkillPolicy: {
+      /** Builtin Overrides */
+      builtin_overrides?: {
+        [key: string]: components["schemas"]["SkillOverride"];
+      };
+      /**
+       * Gate Mode
+       * @default reject
+       * @enum {string}
+       */
+      gate_mode?: "off" | "reject" | "reject_and_inline";
+      /** Instruction Catalog */
+      instruction_catalog?: ("all" | "none" | "untriggered") | null;
+      /**
+       * Max Inline Bytes
+       * @default 8192
+       */
+      max_inline_bytes?: number;
     };
     /** SkillRevision */
     SkillRevision: {
@@ -16167,10 +16240,34 @@ export interface components {
     };
     /** SkillSelection */
     SkillSelection: {
+      /** Expose In Instructions */
+      expose_in_instructions?: boolean | null;
       /** Revision Id */
       revision_id?: string | null;
       /** Skill Id */
       skill_id: string;
+      trigger_override?: components["schemas"]["SkillTriggerOverride"] | null;
+    };
+    SkillTrigger:
+      | components["schemas"]["ShellCommandTrigger"]
+      | components["schemas"]["FilePathTrigger"]
+      | components["schemas"]["ToolTrigger"];
+    /**
+     * SkillTriggerOverride
+     * @description Inherit, clear, replace, or append to a skill's declared triggers.
+     */
+    SkillTriggerOverride: {
+      /**
+       * Mode
+       * @default inherit
+       * @enum {string}
+       */
+      mode?: "inherit" | "none" | "replace" | "append";
+      /**
+       * Rules
+       * @default []
+       */
+      rules?: components["schemas"]["SkillTrigger"][];
     };
     /** SkillUpdate */
     SkillUpdate: {
@@ -17413,6 +17510,19 @@ export interface components {
       enabled?: boolean;
       /** @default inherit */
       permission?: components["schemas"]["ToolPermissionSetting"];
+    };
+    /**
+     * ToolTrigger
+     * @description Match an exact stable tool ID or an explicit namespace prefix.
+     */
+    ToolTrigger: {
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: "tool";
+      /** Tool Id */
+      tool_id: string;
     };
     /** ToolsetCatalog */
     ToolsetCatalog: {
@@ -18707,6 +18817,7 @@ export interface operations {
           | "toolsets"
           | "skills"
           | "skill_sync"
+          | "skill_policy"
           | "connection_tools"
           | "tool_search"
           | "builtin_skills"
@@ -26787,6 +26898,7 @@ export interface operations {
           | "toolsets"
           | "skills"
           | "skill_sync"
+          | "skill_policy"
           | "connection_tools"
           | "tool_search"
           | "builtin_skills"

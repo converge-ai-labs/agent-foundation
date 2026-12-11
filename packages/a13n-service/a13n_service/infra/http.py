@@ -54,6 +54,7 @@ _UNLOGGED_ROUTES = frozenset({"/healthz", "/readyz"})
 
 _STATUS: dict[ErrorCode, int] = {
     "invalid_argument": 400,
+    "invalid_skill_policy": 422,
     "invalid_cursor": 400,
     "unauthenticated": 401,
     "forbidden": 403,
