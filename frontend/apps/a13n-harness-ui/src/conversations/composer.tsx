@@ -354,6 +354,7 @@ export function Composer({
   onReviewOutcome,
   controls,
   leadingControls,
+  secondaryAction,
   renderHeader,
   threadId,
   activity,
@@ -414,6 +415,7 @@ export function Composer({
   onReviewOutcome?: () => void;
   controls?: () => ReactNode;
   leadingControls?: ReactNode;
+  secondaryAction?: ReactNode;
   renderHeader?: (identity: ReactNode) => ReactNode;
 }) {
   const canRun = !runBlock;
@@ -1963,6 +1965,7 @@ export function Composer({
                 }}
               />
             )}
+            {!transport.shareId && !queuedInput && secondaryAction}
             {!transport.shareId &&
               canChooseCoordinator &&
               coordinatorRequested && (

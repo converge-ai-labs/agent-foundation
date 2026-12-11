@@ -34,7 +34,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { Folder, NotePencil } from "@phosphor-icons/react";
+import { Folder, NotePencil, Trash } from "@phosphor-icons/react";
 import { Button, SearchPicker } from "a13n-ui";
 import {
   useProjects,
@@ -795,28 +795,6 @@ function NewConversation({
                 ]}
               />
             </div>
-            {session.materialized && !convertedId && (
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={choicesDisabled}
-                onClick={() =>
-                  discard.mutate(threadId, {
-                    onSuccess: () => {
-                      if (!active.current) return;
-                      void navigate(newConversationPath(defaults.project_id), {
-                        replace: true,
-                      });
-                    },
-                    onError: (failure) => {
-                      void session.reconcileConflict(failure);
-                    },
-                  })
-                }
-              >
-                {t("Discard draft")}
-              </Button>
-            )}
           </fieldset>
           {!session.materialized && legacyRecovery && (
             <div className={styles.draftStrip}>
@@ -964,6 +942,38 @@ function NewConversation({
             onPreparing={setPreparing}
             onSubmitted={openConversation}
             onReviewOutcome={() => openConversation(convertedId)}
+            secondaryAction={
+              session.materialized &&
+              !convertedId && (
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  className={styles.discardAction}
+                  aria-label={t("Discard draft")}
+                  title={t("Discard draft")}
+                  loading={discard.isPending}
+                  disabled={choicesDisabled}
+                  onClick={() =>
+                    discard.mutate(threadId, {
+                      onSuccess: () => {
+                        if (!active.current) return;
+                        void navigate(
+                          newConversationPath(defaults.project_id),
+                          {
+                            replace: true,
+                          },
+                        );
+                      },
+                      onError: (failure) => {
+                        void session.reconcileConflict(failure);
+                      },
+                    })
+                  }
+                >
+                  <Trash aria-hidden="true" />
+                </Button>
+              )
+            }
             leadingControls={
               <RunEnvironments
                 catalog={selectors.data}

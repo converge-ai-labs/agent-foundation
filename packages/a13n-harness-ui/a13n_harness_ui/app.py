@@ -3843,7 +3843,9 @@ class HarnessUiApp:
 
     async def prune_thread_files(self) -> tuple[str, ...]:
         async with self._operation():
-            return await self._prune_scratch()
+            removed = await self._prune_scratch()
+            await self._prune_draft_scratch()
+            return removed
 
     async def _prune_scratch(self) -> tuple[str, ...]:
         retained = frozenset(thread_id for thread_id, _, _ in await self._store.drafts.unsent()) | frozenset(
@@ -3851,12 +3853,13 @@ class HarnessUiApp:
             for thread_id, draft in self._shared_drafts.items()
             if draft.participants and draft.unsent_since is not None
         )
-        removed = await self._thread_files.prune(retained=retained)
+        return await self._thread_files.prune(retained=retained)
+
+    async def _prune_draft_scratch(self) -> tuple[str, ...]:
         retained_drafts = frozenset(await self._store.new_drafts.active_ids()) | frozenset(
             draft_id for draft_id, draft in self._new_shared_drafts.items() if draft.participants
         )
-        await self._draft_files.prune(retained=retained_drafts)
-        return removed
+        return await self._draft_files.prune(retained=retained_drafts)
 
     async def _prune_drafts(self) -> None:
         async with self._shared_drafts_lock:
@@ -3904,6 +3907,7 @@ class HarnessUiApp:
         for kind, prune in (
             ("draft", self._prune_drafts),
             ("scratch", self._prune_scratch),
+            ("draft_scratch", self._prune_draft_scratch),
             ("object_library", self._prune_object_library),
             ("compaction", self._prune_compactions),
             ("checkpoint", self._store.checkpoints.prune),

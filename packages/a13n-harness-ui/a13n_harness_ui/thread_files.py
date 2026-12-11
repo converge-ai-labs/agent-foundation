@@ -336,8 +336,22 @@ class ThreadFiles:
                 try:
                     self._stage(directory, attachment, data, staging_name=staging)
                     name = attachment.attachment_id
+                    target = parent / name
+                    try:
+                        existing = os.lstat(name, dir_fd=descriptor) if descriptor is not None else os.lstat(target)
+                    except FileNotFoundError:
+                        existing = None
+                    if existing is not None:
+                        if stat.S_ISLNK(existing.st_mode):
+                            raise ValueError("Refusing to follow symbolic links in thread storage.")
+                        if stat.S_ISDIR(existing.st_mode):
+                            shutil.rmtree(target)
+                        elif descriptor is not None:
+                            os.unlink(name, dir_fd=descriptor)
+                        else:
+                            os.unlink(target)
                     if descriptor is None:
-                        os.replace(parent / staging, parent / name)
+                        os.replace(parent / staging, target)
                     else:
                         os.replace(staging, name, src_dir_fd=descriptor, dst_dir_fd=descriptor)
                 finally:

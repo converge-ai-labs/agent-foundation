@@ -27,7 +27,7 @@ async def _resolve(self, context, model_id):
     return FunctionModel(stream_function=model)
 
 
-@pytest.mark.parametrize("failed", ["scratch", "compaction", "checkpoint"])
+@pytest.mark.parametrize("failed", ["scratch", "draft_scratch", "compaction", "checkpoint"])
 async def test_failure_is_isolated_and_next_pass_and_app_lifecycle_work(tmp_path, monkeypatch, failed, caplog):
     monkeypatch.setattr(HarnessUiModelResolver, "__call__", _resolve)
     seen, finished = [], asyncio.Event()
@@ -35,10 +35,11 @@ async def test_failure_is_isolated_and_next_pass_and_app_lifecycle_work(tmp_path
 
     def pruner(kind):
         async def prune(self, *args, **kwargs):
-            seen.append(kind)
-            if kind == "checkpoint":
+            actual = "draft_scratch" if kind == "scratch" and self.root.name == "drafts" else kind
+            seen.append(actual)
+            if actual == "checkpoint":
                 finished.set()
-            if kind == failed and fail:
+            if actual == failed and fail:
                 raise OSError("private storage path must not be logged")
 
         return prune
@@ -50,14 +51,14 @@ async def test_failure_is_isolated_and_next_pass_and_app_lifecycle_work(tmp_path
         _settings(tmp_path / "state"), configuration_path=_write_configuration(tmp_path)
     ) as app:
         await asyncio.wait_for(finished.wait(), 5)
-        assert seen == ["scratch", "compaction", "checkpoint"]
+        assert seen == ["scratch", "draft_scratch", "compaction", "checkpoint"]
         assert app.state is AppState.ready
         thread = await app.create_thread()
         receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="still works")
         assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
         fail = False
         await app._prune_storage()
-        assert seen == ["scratch", "compaction", "checkpoint"] * 2
+        assert seen == ["scratch", "draft_scratch", "compaction", "checkpoint"] * 2
     assert app.state is AppState.closed
     assert "Storage pruning failed" in caplog.text
     assert "private storage path" not in caplog.text

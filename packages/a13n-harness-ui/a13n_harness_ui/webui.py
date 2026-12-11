@@ -3630,10 +3630,11 @@ def create_webui(
             "settings/diagnostics",
             "settings/apps",
             "archived",
+            "drafts",
             "inbox",
             "memory",
             "usage",
-        } or (len(segments) == 2 and segments[0] in {"threads", "projects"} and bool(segments[1]))
+        } or (len(segments) == 2 and segments[0] in {"threads", "projects", "drafts"} and bool(segments[1]))
         recognized = recognized or (
             len(segments) >= 3 and all(segments[:3]) and (segments[0] == "apps" or segments[:2] == ["settings", "apps"])
         )

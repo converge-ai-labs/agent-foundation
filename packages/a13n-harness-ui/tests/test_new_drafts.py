@@ -507,3 +507,16 @@ async def test_initial_prediction_and_caller_thread_identity_are_rejected(tmp_pa
             response = await api.post(f"/api/new-drafts/{draft_id}/promote", json={"thread_id": existing.thread_id})
             assert response.status_code == 400
             assert (await app.get_new_draft(draft_id)).converted_thread_id is None
+
+
+async def test_draft_webui_routes_are_recognized_for_direct_loads(tmp_path: Path) -> None:
+    async with listener_with_app(tmp_path, configuration_path=_write_configuration(tmp_path)) as (http, _, _):
+        async with httpx.AsyncClient(base_url=http) as client:
+            for path in ("/drafts", f"/drafts/draft_{'7' * 32}"):
+                response = await client.get(path)
+                assert response.status_code in {200, 503}
+                if response.status_code == 503:
+                    assert response.json()["error"]["code"] == "assets_unavailable"
+            unknown = await client.get("/drafts/a/extra")
+            assert unknown.status_code == 404
+            assert unknown.json()["error"]["code"] == "not_found"

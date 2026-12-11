@@ -113,6 +113,7 @@ def older_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path
                 "bot_note",
                 "deleted_thread",
                 "webui_draft",
+                "webui_new_draft",
                 "usage_model",
                 "thread_usage",
                 "thread_usage_entry",

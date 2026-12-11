@@ -57,8 +57,9 @@ async def test_attachment_copy_publishes_only_complete_directories(tmp_path: Pat
     assert list(uploads.iterdir()) == []
     assert (await files.read(source, attachment.attachment_id))[1] == b"draft"
 
-    # An empty leftover directory is not proof that this handle was copied.
+    # Empty or half-written leftover directories are not proof that this handle was copied.
     destination.mkdir()
+    (destination / "content.txt").write_bytes(b"partial")
     for _ in range(2):
         await files.copy_attachments_from(files, source, target, [attachment.attachment_id])
         assert (await files.read(target, attachment.attachment_id))[1] == b"draft"

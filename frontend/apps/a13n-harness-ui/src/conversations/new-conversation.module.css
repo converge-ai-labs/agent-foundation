@@ -128,9 +128,12 @@
   align-items: center;
   gap: 8px;
 }
-.context > button {
-  flex: none;
+.discardAction {
   color: var(--a13n-secondary);
+}
+.discardAction:enabled:hover,
+.discardAction:enabled:focus-visible {
+  color: var(--destructive);
 }
 .recoveryStatus {
   width: min(var(--harness-reading-width), 100% - 84px);
