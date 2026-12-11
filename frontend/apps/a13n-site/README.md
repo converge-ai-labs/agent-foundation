@@ -28,6 +28,12 @@ make site-build
 
 `index.html` preloads the two faces above the fold, and `public/_headers` lets browsers cache hashed assets for a year. Reduced-motion preferences stop the loops and make transitions instant. The `Site` workflow checks, tests, builds, and deploys the site to the `a13n-site` Cloudflare Pages project.
 
+## Social previews and RSS
+
+The build renders 1200 × 630 PNG previews at `/blog/og.png` and `/blog/<slug>/og.png`. Post cards use the title, date, reading time, authors, and optional `cover.svg`. Vite serves them on demand in development. The renderer uses the site's bundled fonts and does not need Chromium or system fonts. To refresh the landing page and documentation preview, run `pnpm --dir frontend --filter a13n-site run generate:social-preview`.
+
+The RSS 2.0 feed at `/blog/rss.xml` lists all posts newest first. The landing page, blog index, and posts advertise the feed in their HTML head.
+
 ## Sitemaps
 
 `https://a13n.dev/sitemap.xml` lists every indexable page across the landing application, the blog, and the English and Chinese documentation. `public/robots.txt` declares this single entry point. After assembling both applications, `make site-build` reads canonical URLs from their HTML with [`parse5`](https://github.com/inikulin/parse5) and generates XML with the MIT-licensed [`sitemap`](https://github.com/ekalinin/sitemap.js) package. No URL lists or XML files are maintained by hand. Pages marked `noindex` and HTML redirects are excluded. Modification dates are omitted because the build does not track each page's content modification time.

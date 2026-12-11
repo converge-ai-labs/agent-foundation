@@ -6,6 +6,14 @@ import "@/app/global.css";
 import type { ReactNode } from "react";
 import { type Locale } from "@/lib/i18n";
 
+const socialImage = {
+  url: `${site.website}social-preview.png`,
+  type: "image/png",
+  width: 1200,
+  height: 630,
+  alt: "a13n: Open-source managed AI agents",
+};
+
 export const baseMetadata: Metadata = {
   metadataBase: new URL(site.url),
   title: { default: site.name, template: `%s | ${site.name}` },
@@ -14,14 +22,11 @@ export const baseMetadata: Metadata = {
   openGraph: {
     siteName: site.name,
     type: "website",
-    images: [
-      {
-        url: `${site.website}social-preview.png`,
-        width: 1200,
-        height: 630,
-        alt: `${site.name} logo`,
-      },
-    ],
+    images: [socialImage],
+  },
+  twitter: {
+    card: "summary_large_image",
+    images: [socialImage],
   },
 };
 

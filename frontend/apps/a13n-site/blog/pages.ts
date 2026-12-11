@@ -1,60 +1,104 @@
 import type { AuthorProfile, Post } from "./posts.ts";
 import type { Heading } from "./markdown.ts";
 
-const ORIGIN = "https://a13n.dev";
+import {
+  BLOG,
+  BLOG_DESCRIPTION,
+  BLOG_PATH,
+  day,
+  esc,
+  OG_HEIGHT,
+  OG_WIDTH,
+  ogPath,
+  ORIGIN,
+  postPath,
+  RSS_PATH,
+  SOCIAL_IMAGE,
+} from "./identity.ts";
+
 const GITHUB = "https://github.com/converge-ai-labs/agent-foundation";
-const SOCIAL_IMAGE = `${ORIGIN}/social-preview.png`;
-const BLOG = "a13n blog";
+const blogUrl = `${ORIGIN}${BLOG_PATH}`;
 
-const esc = (value: string) =>
-  value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const image = (path: string) => ({
+  "@type": "ImageObject",
+  url: `${ORIGIN}${ogPath(path)}`,
+  width: OG_WIDTH,
+  height: OG_HEIGHT,
+});
 
-const day = (date: string, month: "short" | "long" = "short") =>
-  new Date(`${date}T00:00:00Z`).toLocaleDateString("en-US", {
-    year: "numeric",
-    month,
-    day: "numeric",
-    timeZone: "UTC",
-  });
-
-export const postPath = (post: Post) => `/blog/${post.slug}/`;
+function breadcrumbs(post?: Post) {
+  const crumbs = [
+    { name: "Home", item: `${ORIGIN}/` },
+    { name: "Blog", item: blogUrl },
+  ];
+  if (post)
+    crumbs.push({ name: post.title, item: `${ORIGIN}${postPath(post)}` });
+  return {
+    "@type": "BreadcrumbList",
+    itemListElement: crumbs.map((crumb, index) => ({
+      "@type": "ListItem",
+      position: index + 1,
+      ...crumb,
+    })),
+  };
+}
 
 interface Head {
   title: string;
   description: string;
-  path: string;
-  type: "website" | "article";
   data: object;
+  post?: Post;
 }
 
-function htmlPage(head: Head, body: string, current: "page" | "true") {
-  const url = `${ORIGIN}${head.path}`;
-  // "<" is escaped so a title can never close the script element
-  const data = JSON.stringify({
+function htmlPage({ title, description, data, post }: Head, body: string) {
+  const path = post ? postPath(post) : BLOG_PATH;
+  const url = `${ORIGIN}${path}`;
+  const social = image(path);
+  const alt = post
+    ? `a13n blog: ${post.title}`
+    : "a13n blog: Notes from the team building a13n";
+  const articleMeta = post
+    ? [
+        `    <meta property="article:published_time" content="${esc(post.date)}" />`,
+        ...post.authors.map(
+          (author) =>
+            `    <meta property="article:author" content="${esc(typeof author === "string" ? author : author.url)}" />`,
+        ),
+      ].join("\n") + "\n"
+    : "";
+  // "<" is escaped so a title can never close the script element.
+  const structured = JSON.stringify({
     "@context": "https://schema.org",
-    ...head.data,
+    "@graph": [data, breadcrumbs(post)],
   }).replace(/</g, "\\u003c");
   return `<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>${esc(head.title)}</title>
-    <meta name="description" content="${esc(head.description)}" />
+    <title>${esc(title)}</title>
+    <meta name="description" content="${esc(description)}" />
     <meta name="theme-color" content="#fbfbfd" />
     <link rel="canonical" href="${url}" />
-    <script type="application/ld+json">${data}</script>
+    <link rel="alternate" type="application/rss+xml" title="${BLOG}" href="${ORIGIN}${RSS_PATH}" />
+    <script type="application/ld+json">${structured}</script>
     <meta property="og:site_name" content="a13n" />
-    <meta property="og:type" content="${head.type}" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:type" content="${post ? "article" : "website"}" />
     <meta property="og:url" content="${url}" />
-    <meta property="og:title" content="${esc(head.title)}" />
-    <meta property="og:description" content="${esc(head.description)}" />
-    <meta property="og:image" content="${SOCIAL_IMAGE}" />
-    <meta property="og:image:width" content="1200" />
-    <meta property="og:image:height" content="630" />
+    <meta property="og:title" content="${esc(title)}" />
+    <meta property="og:description" content="${esc(description)}" />
+    <meta property="og:image" content="${social.url}" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="${social.width}" />
+    <meta property="og:image:height" content="${social.height}" />
+    <meta property="og:image:alt" content="${esc(alt)}" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:image" content="${SOCIAL_IMAGE}" />
-    <link rel="icon" type="image/svg+xml" href="/node_modules/a13n-ui/src/brand/a13n-logo.svg" />
+    <meta name="twitter:title" content="${esc(title)}" />
+    <meta name="twitter:description" content="${esc(description)}" />
+    <meta name="twitter:image" content="${social.url}" />
+    <meta name="twitter:image:alt" content="${esc(alt)}" />
+${articleMeta}    <link rel="icon" type="image/svg+xml" href="/node_modules/a13n-ui/src/brand/a13n-logo.svg" />
     <link rel="preload" as="font" type="font/woff2" crossorigin href="/node_modules/@fontsource-variable/space-grotesk/files/space-grotesk-latin-wght-normal.woff2" />
     <script type="module" src="/src/blog.ts"></script>
   </head>
@@ -66,7 +110,7 @@ function htmlPage(head: Head, body: string, current: "page" | "true") {
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="/docs/">Docs</a>
-        <a href="/blog/" aria-current="${current}">Blog</a>
+        <a href="/blog/" aria-current="${post ? "true" : "page"}">Blog</a>
         <a href="${GITHUB}" data-stars>GitHub</a>
       </nav>
     </header>
@@ -117,8 +161,6 @@ export function indexPage(posts: Post[]) {
   const [lead, ...rest] = posts;
   // the nav links every page to /blog/, so the index needs a post to lead
   if (!lead) throw new Error("posts/ has no posts");
-  const description =
-    "Notes from the team building a13n, the open-source managed agent service.";
   const body = `    <main>
       <header class="wrap head">
         <h1 class="statement">Blog. <span class="dim">Notes from the team building a13n.</span></h1>
@@ -144,18 +186,23 @@ export function indexPage(posts: Post[]) {
   return htmlPage(
     {
       title: "Blog — a13n",
-      description,
-      path: "/blog/",
-      type: "website",
+      description: BLOG_DESCRIPTION,
       data: {
         "@type": "Blog",
         name: BLOG,
-        description,
-        url: `${ORIGIN}/blog/`,
+        description: BLOG_DESCRIPTION,
+        url: blogUrl,
+        image: image(BLOG_PATH),
+        blogPost: posts.map((post) => ({
+          "@type": "BlogPosting",
+          headline: post.title,
+          url: `${ORIGIN}${postPath(post)}`,
+          datePublished: post.date,
+          image: image(postPath(post)),
+        })),
       },
     },
     body,
-    "page",
   );
 }
 
@@ -223,12 +270,13 @@ ${post.html}
           : ""
       }
     </main>`;
+  const path = postPath(post);
+  const url = `${ORIGIN}${path}`;
   return htmlPage(
     {
       title: `${post.title} — a13n`,
       description: post.description,
-      path: postPath(post),
-      type: "article",
+      post,
       data: {
         "@type": "BlogPosting",
         headline: post.title,
@@ -261,12 +309,19 @@ ${post.html}
               },
             }
           : {}),
-        image: SOCIAL_IMAGE,
-        url: `${ORIGIN}${postPath(post)}`,
-        isPartOf: { "@type": "Blog", name: BLOG, url: `${ORIGIN}/blog/` },
+        image: image(path),
+        url,
+        wordCount: post.wordCount,
+        mainEntityOfPage: { "@type": "WebPage", "@id": url },
+        publisher: {
+          "@type": "Organization",
+          name: "a13n",
+          url: ORIGIN,
+          logo: { "@type": "ImageObject", url: SOCIAL_IMAGE },
+        },
+        isPartOf: { "@type": "Blog", name: BLOG, url: blogUrl },
       },
     },
     body,
-    "true",
   );
 }

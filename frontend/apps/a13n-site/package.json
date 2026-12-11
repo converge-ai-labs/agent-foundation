@@ -13,6 +13,7 @@
     "check:sitemap": "node scripts/sitemap.mjs --check",
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "dev": "vite",
+    "generate:social-preview": "node scripts/social-preview.mjs",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
@@ -24,6 +25,8 @@
     "a13n-ui": "workspace:*"
   },
   "devDependencies": {
+    "@fontsource/space-grotesk": "^5.3.1",
+    "@resvg/resvg-wasm": "^2.6.2",
     "@types/hast": "^3.0.4",
     "github-slugger": "^2.0.0",
     "hast-util-to-html": "^9.0.5",
