@@ -1211,6 +1211,7 @@
   "Enable follow-ups": "启用后续跟进",
   "Restore chat": "恢复对话",
   "Archive chat": "归档对话",
+  "Archive chat: {{name}}": "归档对话：{{name}}",
   "Delete chat": "删除对话",
   "Delete chat?": "删除对话？",
   "Cancel deletion": "取消删除",

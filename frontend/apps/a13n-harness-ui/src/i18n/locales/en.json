@@ -1214,6 +1214,7 @@
   "Enable follow-ups": "Enable follow-ups",
   "Restore chat": "Restore chat",
   "Archive chat": "Archive chat",
+  "Archive chat: {{name}}": "Archive chat: {{name}}",
   "Delete chat": "Delete chat",
   "Delete chat?": "Delete chat?",
   "Cancel deletion": "Cancel deletion",

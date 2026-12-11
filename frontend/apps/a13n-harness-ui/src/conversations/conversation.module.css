@@ -191,8 +191,7 @@
   inset-inline-end: 4px;
   top: 0;
 }
-.groupActions button,
-.threadActions {
+.groupActions button {
   width: 24px;
   height: 30px;
 }
@@ -344,10 +343,13 @@
   color: var(--a13n-text);
 }
 .threadRow {
+  --thread-action-width: 24px;
+  --thread-action-height: 30px;
+  --thread-action-inset: 4px;
+  --thread-title-inset: var(--thread-label-inset, 32px);
   position: relative;
   display: flex;
-  align-items: center;
-  min-height: 30px;
+  align-items: flex-start;
   margin-bottom: 2px;
   border-radius: 8px;
   transition: background-color 120ms ease-out;
@@ -364,7 +366,7 @@
   justify-content: center;
   flex: 0 0 16px;
   width: 16px;
-  height: 30px;
+  height: var(--thread-action-height);
   margin-inline-start: 8px;
   padding: 0;
   border: 0;
@@ -381,9 +383,13 @@
   color: var(--a13n-tertiary);
   pointer-events: none;
 }
-.threadRow:has(.threadDisclosure) .threadContent,
-.threadRow:has(.threadPinIcon) .threadContent {
-  padding-inline-start: 8px;
+.threadRow:has(> :is(.threadDisclosure, .threadPinIcon)) {
+  /* 8px outer inset + 16px glyph column + 8px gap to the title. */
+  --thread-title-inset: 32px;
+
+  & .threadContent {
+    padding-inline-start: 8px;
+  }
 }
 .threadDisclosure:focus-visible {
   outline: 2px solid var(--ring);
@@ -394,21 +400,38 @@
   height: 12px;
   transition: transform 120ms ease;
 }
-.threadRow:hover,
-.threadRow:has([data-popup-open]) {
+.threadRow:where(:hover, :has(:not(.quickArchive)[data-popup-open])) {
   background: var(--a13n-hover);
 }
 .threadRow:has(.selected) {
   background: var(--a13n-selected);
 }
 .threadActions {
-  position: relative;
+  position: absolute;
   z-index: 1;
-  flex-shrink: 0;
-  margin-top: 0;
-  margin-inline-end: 4px;
+  display: flex;
+  inset-block-start: 0;
+  inset-inline-end: var(--thread-action-inset);
+}
+.threadActions > button {
+  width: var(--thread-action-width);
+  height: var(--thread-action-height);
   color: var(--a13n-secondary);
   background: transparent;
+  scale: none;
+}
+.threadActions > button[aria-disabled="true"] {
+  opacity: 0.64;
+  cursor: default;
+}
+.threadActions > .quickArchive {
+  display: none;
+}
+@media (hover: none), (pointer: coarse) {
+  .threadRow {
+    --thread-action-width: 44px;
+    --thread-action-height: 44px;
+  }
 }
 .threadStar {
   display: inline-flex;
@@ -420,39 +443,65 @@
   color: var(--a13n-tertiary);
 }
 @media (hover: hover) and (pointer: fine) {
+  .threadRow:has(.quickArchive) {
+    container-type: inline-size;
+  }
+  .threadActions > .quickArchive {
+    display: inline-flex;
+  }
   .threadActions,
   .groupActions {
     opacity: 0;
   }
-  .threadRow {
+  .threadActions {
+    pointer-events: none;
+  }
+  .threadRow:where(
+    :hover,
+    :focus-within,
+    :has(.threadActions [aria-haspopup="menu"][data-popup-open]),
+    :has(.threadActions [aria-busy="true"])
+  ) {
     & .threadActions {
-      position: absolute;
-      top: 50%;
-      translate: 0 -50%;
-      inset-inline-end: 0;
+      opacity: 1;
+      pointer-events: auto;
     }
-    &:is(:hover, :focus-within, :has(.threadActions[data-popup-open]))
-      :is(
-        .threadStar,
-        .coordinatorActivity,
-        .threadStatus,
-        .draftMarker,
-        .resultDot
-      ) {
+    & .threadActions > button:disabled {
+      pointer-events: auto;
+      cursor: default;
+    }
+    & .threadMarkers {
       opacity: 0;
     }
+    &:has(.quickArchive) .threadLink > strong {
+      /* Measure from the title start to the actions, independent of the marks. */
+      --thread-title-fade-end: calc(
+        100cqi - var(--thread-title-inset) - var(--thread-action-inset) - 2 *
+          var(--thread-action-width) - 2px
+      );
+      mask-image: linear-gradient(
+        var(--thread-title-fade-direction, to right),
+        #000 calc(var(--thread-title-fade-end) - 12px),
+        transparent var(--thread-title-fade-end)
+      );
+
+      &:dir(rtl) {
+        --thread-title-fade-direction: to left;
+      }
+    }
   }
-  .threadRow:hover .threadActions,
-  .threadRow:focus-within .threadActions,
-  .threadActions[data-popup-open],
   .groupHeading:hover .groupActions,
   .groupHeading:focus-within .groupActions,
   .groupActions:has([data-popup-open]) {
     opacity: 1;
   }
 }
-.threadActions:hover,
-.threadActions[data-popup-open],
+.threadActions
+  > button:not(:disabled, [aria-disabled="true"]):is(
+    :hover,
+    :active,
+    [data-popup-open]
+  ),
 .groupActions button:hover,
 .groupActions button[data-popup-open] {
   color: var(--a13n-text);
@@ -463,11 +512,10 @@
   min-width: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(var(--thread-action-height), auto);
   align-items: center;
   column-gap: 8px;
-  min-height: 30px;
-  padding: 4px 8px;
-  padding-inline-start: var(--thread-label-inset, 32px);
+  padding-inline: var(--thread-title-inset) 8px;
   color: var(--a13n-text);
   font-size: var(--harness-nav-font);
   line-height: 20px;
@@ -483,7 +531,7 @@
   color: inherit;
   text-decoration: none;
 }
-/* The chat link covers the row; the bookmark, disclosure and menu sit above it. */
+/* The chat link covers the row; metadata links, disclosure and actions sit above it. */
 .threadLink::after {
   content: "";
   position: absolute;
@@ -500,10 +548,16 @@
 .threadMarkers {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
+  /* The action inset is inside the row; the content already has 8px padding. */
+  padding-inline-end: calc(
+    var(--thread-action-width) + var(--thread-action-inset) - 8px
+  );
 }
 @media (hover: hover) and (pointer: fine) {
   .threadMarkers {
-    min-width: 16px;
+    min-inline-size: 16px;
+    padding-inline-end: 0;
   }
 }
 .threadStatus,
@@ -520,20 +574,8 @@
   width: 14px;
   height: 14px;
 }
-.threadRow[data-metadata] {
-  align-items: flex-start;
-}
-.threadRow[data-metadata] .threadActions {
-  position: absolute;
-  top: 15px;
-  inset-inline-end: 0;
-  translate: 0 -50%;
-}
-@media (hover: none), (pointer: coarse), (pointer: none) {
-  /* The always-visible menu reserves room on the title line only. */
-  .threadRow[data-metadata] .threadMarkers {
-    padding-inline-end: 28px;
-  }
+.threadRow[data-metadata] .threadContent {
+  padding-block-end: 2px;
 }
 .threadMetadata {
   grid-column: 1 / -1;
@@ -1072,13 +1114,10 @@
   opacity: 1;
 }
 @media (pointer: coarse) {
-  .groupToggle,
-  .threadContent {
+  .groupToggle {
     min-height: 44px;
   }
-  .groupActions button,
-  .threadActions,
-  .threadDisclosure {
+  .groupActions button {
     height: 44px;
   }
   .messageActions button {
@@ -2813,8 +2852,12 @@ div:has(+ .execution) > .assistantMessage {
 .threadGroups[data-nav-dragging] .threadActions {
   visibility: hidden;
 }
-.threadGroups[data-nav-dragging] .groupToggle {
+.threadGroups[data-nav-dragging] .groupToggle,
+.threadGroups[data-nav-dragging] .threadRow .threadLink > strong {
   mask-image: none;
+}
+.threadGroups[data-nav-dragging] .threadMarkers {
+  opacity: 1;
 }
 .threadGroups[data-nav-dragging] .groupHeading:hover,
 .threadGroups[data-nav-dragging] .threadRow:hover {

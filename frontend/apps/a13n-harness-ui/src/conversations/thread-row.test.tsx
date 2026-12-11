@@ -175,28 +175,151 @@ function mount({
       rendered.rerender(view(current, workers)),
   };
 }
-it("archives directly from the menu with its observed version and opens the New draft", async () => {
+it.each(["quick action", "menu"])(
+  "archives directly from the %s with its observed version and opens the New draft",
+  async (entry) => {
+    mount();
+    const user = userEvent.setup();
+    const menu = screen.getByRole("button", { name: "Actions for Example" });
+    if (entry === "quick action") {
+      const quickArchive = screen.getByRole("button", {
+        name: "Archive chat: Example",
+      });
+      expect(quickArchive.nextElementSibling).toBe(menu);
+      await user.hover(quickArchive);
+      expect(
+        await screen.findByText("Archive chat", {
+          selector: '[data-slot="tooltip-popup"]',
+        }),
+      ).toBeTruthy();
+      await user.click(quickArchive);
+    } else {
+      await user.click(menu);
+      await user.click(
+        await screen.findByRole("menuitem", { name: "Archive chat" }),
+      );
+    }
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0].method).toBe("PATCH");
+    expect(await requests[0].json()).toEqual({
+      expected_version: 3,
+      patch: { archived: true },
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() =>
+      expect(screen.getByLabelText("Location").textContent).toBe("/new"),
+    );
+  },
+);
+
+function holdNextRequest() {
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const respond = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementationOnce(async (request) => {
+    await pending;
+    return respond(request);
+  });
+  return finish;
+}
+
+it("keeps quick archive focusable and ignores repeated activation while pending", async () => {
+  const finishPatch = holdNextRequest();
   mount();
+  const user = userEvent.setup();
+  const quickArchive = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Archive chat: Example",
+  });
+  try {
+    await user.click(quickArchive);
+    await waitFor(() =>
+      expect(quickArchive.getAttribute("aria-busy")).toBe("true"),
+    );
+    expect(quickArchive.disabled).toBe(false);
+    expect(quickArchive.getAttribute("aria-disabled")).toBe("true");
+    await user.click(quickArchive);
+    expect(document.activeElement).toBe(quickArchive);
+    await user.keyboard("{Enter}[Space]");
+    await user.click(
+      screen.getByRole("button", { name: "Actions for Example" }),
+    );
+    expect(
+      (
+        await screen.findByRole("menuitem", { name: "Archive chat" })
+      ).getAttribute("aria-disabled"),
+    ).toBe("true");
+  } finally {
+    finishPatch();
+  }
+  await waitFor(() =>
+    expect(quickArchive.hasAttribute("aria-busy")).toBe(false),
+  );
+  expect(quickArchive.hasAttribute("aria-disabled")).toBe(false);
+  expect(requests.map((request) => request.method)).toEqual(["PATCH"]);
+});
+
+it.each([
+  { scenario: "focus stays on quick archive", moveFocusAway: false },
+  { scenario: "another control receives and loses focus", moveFocusAway: true },
+])(
+  "leaves keyboard focus unchanged after a conflict when $scenario",
+  async ({ moveFocusAway }) => {
+    fail = true;
+    const finishPatch = holdNextRequest();
+    mount({ selected: false, secondRow: moveFocusAway });
+    const user = userEvent.setup();
+    const quickArchive = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Archive chat: Example",
+    });
+    screen.getByRole("link", { name: "Example" }).focus();
+    await user.tab();
+    expect(document.activeElement).toBe(quickArchive);
+    const expectedFocus = moveFocusAway ? document.body : quickArchive;
+    try {
+      await user.keyboard("{Enter}");
+      await waitFor(() =>
+        expect(quickArchive.getAttribute("aria-busy")).toBe("true"),
+      );
+      expect(document.activeElement).toBe(quickArchive);
+      if (moveFocusAway) {
+        await user.tab();
+        await user.tab();
+        const anotherChat = screen.getByRole("link", { name: "Another chat" });
+        expect(document.activeElement).toBe(anotherChat);
+        anotherChat.blur();
+        expect(document.activeElement).toBe(document.body);
+      }
+    } finally {
+      finishPatch();
+    }
+    await screen.findByText("Chat changed. Try again after refreshing.");
+    expect(quickArchive.hasAttribute("aria-busy")).toBe(false);
+    expect(quickArchive.hasAttribute("aria-disabled")).toBe(false);
+    expect(document.activeElement).toBe(expectedFocus);
+    expect(screen.getByLabelText("Location").textContent).toBe("/settings");
+    expect(requests).toHaveLength(1);
+  },
+);
+
+it("omits archive actions on Live rows", async () => {
+  mount({ live: true });
+  expect(
+    screen.queryByRole("button", { name: "Archive chat: Example" }),
+  ).toBeNull();
   await userEvent.click(
     screen.getByRole("button", { name: "Actions for Example" }),
   );
-  await userEvent.click(
-    await screen.findByRole("menuitem", { name: "Archive chat" }),
-  );
-  await waitFor(() => expect(requests).toHaveLength(1));
-  expect(requests[0].method).toBe("PATCH");
-  expect(await requests[0].json()).toEqual({
-    expected_version: 3,
-    patch: { archived: true },
-  });
-  expect(screen.queryByRole("dialog")).toBeNull();
-  await waitFor(() =>
-    expect(screen.getByLabelText("Location").textContent).toBe("/new"),
-  );
+  await screen.findByRole("menuitem", { name: "Chat details" });
+  expect(screen.queryByRole("menuitem", { name: "Archive chat" })).toBeNull();
 });
 
 it("restores an archived chat directly from the same menu", async () => {
   mount({ archived: true });
+  expect(
+    screen.queryByRole("button", { name: "Archive chat: Example" }),
+  ).toBeNull();
   await userEvent.click(
     screen.getByRole("button", { name: "Actions for Example" }),
   );
@@ -213,7 +336,15 @@ it("restores an archived chat directly from the same menu", async () => {
   );
 });
 it("does not archive an active operation or silently retry a metadata conflict", async () => {
-  mount({ running: true });
+  mount({ running: true, selected: false });
+  const quickArchive = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Archive chat: Example",
+  });
+  expect(quickArchive.disabled).toBe(true);
+  expect(quickArchive.title).toBe("Archive chat");
+  await userEvent.click(quickArchive);
+  expect(requests).toHaveLength(0);
+  expect(screen.getByLabelText("Location").textContent).toBe("/settings");
   await userEvent.click(
     screen.getByRole("button", { name: "Actions for Example" }),
   );
@@ -611,6 +742,11 @@ it("resumes automatic reading after reopen but keeps the open chat's manual mark
 
 it("disables archiving an unarchived Coordinator with active workers while keeping Restore available", async () => {
   mount({ coordinator: true, activeWorkerCount: 1 });
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", {
+      name: "Archive chat: Example",
+    }).disabled,
+  ).toBe(true);
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "Actions for Example" }));
   expect(
