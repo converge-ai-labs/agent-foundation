@@ -402,7 +402,7 @@ export function buildDraftConfig(
     if (!validSpaceSelection(draft.memory))
       throw new Error(
         t(
-          "Use unique mount names: lowercase letters, digits and hyphens, starting with a letter.",
+          "Use unique mount names with lowercase letters, digits, hyphens, underscores, and dots. Start and end with a letter or digit.",
         ),
       );
     return {

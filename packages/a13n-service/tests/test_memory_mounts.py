@@ -63,18 +63,21 @@ async def test_thread_mounts_are_edited_under_the_thread_version(service, script
     ]
     version = listing.headers["etag"]
 
-    body = mount("notes", notes, "read")
+    alias = "2026_notes.v2"
+    body = mount(alias, notes, "read")
     assert (await client.post(mounts, json=body)).status_code == 428
-    assert (await client.post(mounts, json={**body, "name": "Notes"}, headers={"if-match": version})).status_code == 400
+    assert (
+        await client.post(mounts, json={**body, "name": "notes-"}, headers={"if-match": version})
+    ).status_code == 400
     added = await client.post(mounts, json=body, headers={"if-match": version})
     assert added.status_code == 201 and added.json() == {**body, "recall": True} and added.headers["etag"] != version
     assert (await client.post(mounts, json=body, headers={"if-match": version})).status_code == 412
     # Access and recall change in place, under the thread version like every mount edit.
     change = {"access": "write", "recall": False}
-    assert (await client.patch(f"{mounts}/notes", json=change)).status_code == 428
-    stale = await client.patch(f"{mounts}/notes", json=change, headers={"if-match": version})
+    assert (await client.patch(f"{mounts}/{alias}", json=change)).status_code == 428
+    stale = await client.patch(f"{mounts}/{alias}", json=change, headers={"if-match": version})
     assert stale.status_code == 412
-    changed = await client.patch(f"{mounts}/notes", json=change, headers={"if-match": added.headers["etag"]})
+    changed = await client.patch(f"{mounts}/{alias}", json=change, headers={"if-match": added.headers["etag"]})
     assert changed.status_code == 200 and changed.json() == {**body, **change}, changed.text
     assert changed.headers["etag"] not in {version, added.headers["etag"]}
     unknown = await client.patch(f"{mounts}/other", json=change, headers={"if-match": changed.headers["etag"]})
@@ -86,9 +89,9 @@ async def test_thread_mounts_are_edited_under_the_thread_version(service, script
     assert twice.status_code == 409 and reason(twice) == "already_mounted", twice.text
     missing = await client.post(mounts, json={**body, "name": "gone", "memory_id": "mem_" + "0" * 20}, headers=current)
     assert missing.status_code == 404, missing.text
-    removed = await client.delete(f"{mounts}/notes", headers=current)
+    removed = await client.delete(f"{mounts}/{alias}", headers=current)
     assert removed.status_code == 204
-    assert (await client.delete(f"{mounts}/notes", headers={"if-match": removed.headers["etag"]})).status_code == 404
+    assert (await client.delete(f"{mounts}/{alias}", headers={"if-match": removed.headers["etag"]})).status_code == 404
 
     # The accepted run keeps the set frozen at its acceptance, which nothing changes afterwards.
     assert (await runs_kit.get_run(service, run["id"]))["memory_mounts"] == run["memory_mounts"]

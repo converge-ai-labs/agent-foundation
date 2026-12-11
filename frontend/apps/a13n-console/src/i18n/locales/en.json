@@ -844,7 +844,7 @@
   "Add Space": "Add space",
   "Read only": "Read only",
   "Read and write": "Read and write",
-  "Use unique mount names: lowercase letters, digits and hyphens, starting with a letter.": "Use unique mount names: lowercase letters, digits and hyphens, starting with a letter.",
+  "Use unique mount names with lowercase letters, digits, hyphens, underscores, and dots. Start and end with a letter or digit.": "Use unique mount names with lowercase letters, digits, hyphens, underscores, and dots. Start and end with a letter or digit.",
   "Choose shared Spaces for this session. Changes apply to new runs.": "Choose shared Spaces for this session. Changes apply to new runs.",
   "New sessions inherit this Space selection. Apps can replace it for each session.": "New sessions inherit this Space selection. Apps can replace it for each session.",
   "Automatic organization": "Automatic organization",

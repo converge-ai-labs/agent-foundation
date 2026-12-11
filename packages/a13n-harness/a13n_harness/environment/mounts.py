@@ -14,8 +14,8 @@ from a13n_harness.environment.models import (
     EnvironmentOperationFamily,
     EnvironmentPermissionSet,
 )
+from a13n_harness.mount_names import MOUNT_NAME_PATTERN, valid_mount_name
 
-_MOUNT_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
 _ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 
 
@@ -32,8 +32,8 @@ def _positive_finite(value: float, name: str) -> float:
 
 
 def _require_mount_name(value: str) -> str:
-    if not _MOUNT_NAME_PATTERN.fullmatch(value):
-        raise ValueError("mount name must match ^[a-z][a-z0-9-]{0,62}$")
+    if not valid_mount_name(value):
+        raise ValueError(f"mount name must match {MOUNT_NAME_PATTERN}")
     return value
 
 

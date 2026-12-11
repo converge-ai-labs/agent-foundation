@@ -9,6 +9,7 @@ from a13n_harness.environment.models import (
     EnvironmentPermissionSet,
     EnvironmentState,
 )
+from a13n_harness.mount_names import MOUNT_NAME_PATTERN
 from a13n_harness.providers.environment.boxd.shared import BoxdVolumes
 from a13n_harness.providers.environment.daytona.shared import DaytonaVolumes
 from a13n_harness.providers.environment.e2b.configuration import VolumeMounts
@@ -36,7 +37,8 @@ from a13n_service.resources.metrics_data_sources.schemas import Labels
 MAX_MOUNTS = 32
 DEFAULT_MOUNT_PERMISSIONS = EnvironmentPermissionSet(operations=FILE_EXECUTION_ACTIONS)
 # The Harness mount-name rule; `workspace` is the primary mount.
-MountName = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,62}$")]
+MountName = Annotated[str, StringConstraints(pattern=MOUNT_NAME_PATTERN)]
+SessionBindingName = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,62}$")]
 
 
 def _canonical_directory(value: str) -> str:
@@ -263,7 +265,7 @@ class MountCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", json_schema_mode_override="validation")
     name: MountName
     environment_id: ObjectId
-    session_binding: MountName = "default"
+    session_binding: SessionBindingName = "default"
     # Omission selects the existing binding, or creates it with Device defaults.
     session_configuration: SessionConfiguration | None = None
     # The mount's default directory inside the environment and the root of its route.

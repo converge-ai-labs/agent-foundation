@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import { useClient } from "../../auth/context";
 import { useWorkspace } from "../../layout/workspace";
 import { allPages, data, ifMatch, rowTag, type Schema } from "../../shared/api";
+import { MOUNT_NAME_PATTERN } from "../../shared/mount-name";
 import { ListRow, ListRows, ListRowsEmpty } from "../../shared/collection";
 import { ErrorNotice, Loading } from "../../shared/feedback";
 import { FormActions } from "../../shared/forms";
@@ -196,7 +197,7 @@ function AddMountForm({
           required
           value={name}
           onChange={(event) => setName(event.target.value)}
-          pattern="[a-z][a-z0-9-]{0,62}"
+          pattern={MOUNT_NAME_PATTERN}
           maxLength={63}
         />
       </FormField>

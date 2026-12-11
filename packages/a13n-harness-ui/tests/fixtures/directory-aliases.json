@@ -12,7 +12,7 @@
       "path": "D:\\CODE\\My_repo\\My__Tool\\\\",
       "used": [],
       "options": {},
-      "expected": "my-tool"
+      "expected": "my__tool"
     },
     {
       "name": "POSIX root",
@@ -40,7 +40,100 @@
       "path": "/work/2026-notes",
       "used": [],
       "options": {},
-      "expected": "dir-2026-notes"
+      "expected": "2026-notes"
+    },
+    {
+      "name": "underscores",
+      "path": "/work/my_service",
+      "used": [],
+      "options": {},
+      "expected": "my_service"
+    },
+    {
+      "name": "internal dots",
+      "path": "/work/a13n.dev",
+      "used": [],
+      "options": {},
+      "expected": "a13n.dev"
+    },
+    {
+      "name": "version directory",
+      "path": "/work/v2.0",
+      "used": [],
+      "options": {},
+      "expected": "v2.0"
+    },
+    {
+      "name": "leading digit and underscore",
+      "path": "/work/3d_engine",
+      "used": [],
+      "options": {},
+      "expected": "3d_engine"
+    },
+    {
+      "name": "dot directory name",
+      "path": "/work/.a13n-harness-ui",
+      "used": [],
+      "options": {},
+      "expected": "a13n-harness-ui"
+    },
+    {
+      "name": "trailing separators",
+      "path": "/work/foo._",
+      "used": [],
+      "options": {},
+      "expected": "foo"
+    },
+    {
+      "name": "collapse consecutive dots and hyphens",
+      "path": "/work/v2...0---notes",
+      "used": [],
+      "options": {},
+      "expected": "v2.0-notes"
+    },
+    {
+      "name": "dot marker falls back",
+      "path": ".",
+      "used": [],
+      "options": {},
+      "expected": "dir"
+    },
+    {
+      "name": "double-dot marker falls back",
+      "path": "..",
+      "used": [],
+      "options": {},
+      "expected": "dir"
+    },
+    {
+      "name": "one digit",
+      "path": "/work/7",
+      "used": [],
+      "options": {},
+      "expected": "7"
+    },
+    {
+      "name": "truncation trims dot",
+      "path": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.0",
+      "used": [],
+      "options": {},
+      "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "name": "truncation trims underscore before suffix",
+      "path": "/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb_xyz",
+      "used": [
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb_xy"
+      ],
+      "options": {},
+      "expected": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-2"
+    },
+    {
+      "name": "maximum length",
+      "path": "/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+      "used": [],
+      "options": {},
+      "expected": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
     },
     {
       "name": "non-ASCII fallback",
@@ -54,7 +147,7 @@
       "path": "/work/__Product---_.  Tool-",
       "used": [],
       "options": {},
-      "expected": "product-tool"
+      "expected": "product-_.-tool"
     },
     {
       "name": "local leaf collision prefers parent",
@@ -262,6 +355,29 @@
       "options": {},
       "expected": "app-2"
     }
+  ],
+  "invalid": [
+    "",
+    ".",
+    "..",
+    "-foo",
+    "_foo",
+    ".foo",
+    "foo-",
+    "foo_",
+    "foo.",
+    "Foo",
+    "foo bar",
+    "foo/bar",
+    "foo\\bar",
+    "foo:bar",
+    "foo\n",
+    "foo\u0000",
+    "\u00e9",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "workspace",
+    "workspace-2",
+    "content-plugin-1"
   ],
   "local": [
     {

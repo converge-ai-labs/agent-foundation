@@ -781,6 +781,7 @@ async def test_direct_file_results_return_reusable_mount_paths() -> None:
             )
 
     for root, provider_root in (
+        ("/environment/3d_engine.v2", "/"),
         ("/Users/example/project", "/"),
         ("/Users/example/project", "/Users/example/project"),
         ("/", "/"),
@@ -796,7 +797,7 @@ async def test_direct_file_results_return_reusable_mount_paths() -> None:
         )
         runtime = create_environment_runtime(
             mounts={
-                "workspace": _runtime_mount(
+                "3d_engine.v2": _runtime_mount(
                     provider,
                     mount_path=root,
                     provider_root=provider_root,
@@ -804,7 +805,7 @@ async def test_direct_file_results_return_reusable_mount_paths() -> None:
                     permissions=frozenset({EnvironmentAction.FILE_LIST, EnvironmentAction.FILE_STAT}),
                 )
             },
-            default_mount="workspace",
+            default_mount="3d_engine.v2",
         )
         async with runtime.bind(
             thread_id="thread-1",
@@ -813,7 +814,7 @@ async def test_direct_file_results_return_reusable_mount_paths() -> None:
             host_refs={},
         ) as environment:
             assert environment.resolve_path(root).path == provider_root
-            assert environment.resolve_path(".").path == provider_root
+            assert environment.resolve_path(".", alias="3d_engine.v2").path == provider_root
             for directory in ("", "src"):
                 aggregate_directory = f"{root.rstrip('/')}/{directory}" if directory else root
                 result = await environment.files.list(aggregate_directory)

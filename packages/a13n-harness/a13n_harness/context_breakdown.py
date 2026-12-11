@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -39,6 +38,7 @@ from pydantic_ai.models import ModelRequestParameters, _instruction_parts_of
 
 from a13n_harness._json import dump_json_text
 from a13n_harness.content import ContentMetadata, prompt_content
+from a13n_harness.mount_names import valid_mount_name
 
 type ContextGroupName = Literal[
     "system", "tools", "skills", "memory", "environment_context", "runtime_state", "conversation", "tool_calls", "other"
@@ -280,7 +280,7 @@ def measure_context(
                     (tool_name in FILE_READ_TOOL_NAMES or tool_name in RECORD_READ_TOOL_NAMES)
                     and part.outcome == "success"
                     and isinstance(mount, str)
-                    and re.fullmatch(r"[a-z][a-z0-9-]{0,62}", mount)
+                    and valid_mount_name(mount)
                 ):
                     totals["memory"] += size
                     details["memory"][mount] += size

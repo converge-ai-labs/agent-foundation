@@ -6,7 +6,7 @@ export type EnvironmentBinding = Schema<"EnvironmentBindingSelection">;
 
 export const FULL_CONTROL_PROFILE_ID = "environment-native";
 
-const aliasPattern = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+const aliasPattern = /^[a-z0-9](?:[a-z0-9._-]{0,61}[a-z0-9])?$/;
 const hostAliases = new Set([
   "workspace",
   "thread-files",
@@ -23,12 +23,7 @@ function reservedAlias(alias: string) {
 }
 
 export function validDirectoryAlias(alias: string) {
-  return (
-    alias.length <= 63 &&
-    alias.trim() === alias &&
-    aliasPattern.test(alias) &&
-    !reservedAlias(alias)
-  );
+  return aliasPattern.test(alias) && !reservedAlias(alias);
 }
 
 function directorySegments(path: string) {
@@ -38,15 +33,16 @@ function directorySegments(path: string) {
 }
 
 function aliasSlug(value: string) {
-  const slug = value
-    .replace(/[^A-Za-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .toLowerCase();
-  return /^[0-9]/.test(slug) ? `dir-${slug}` : slug;
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/\.{2,}/g, ".")
+    .replace(/-{2,}/g, "-")
+    .replace(/^[._-]+|[._-]+$/g, "");
 }
 
 function boundAlias(value: string, suffix = "") {
-  return value.slice(0, 63 - suffix.length).replace(/-+$/, "") + suffix;
+  return value.slice(0, 63 - suffix.length).replace(/[._-]+$/, "") + suffix;
 }
 
 export function suggestAlias(

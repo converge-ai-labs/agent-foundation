@@ -97,7 +97,12 @@ it("builds minimal patches and preserves explicit clearing semantics", () => {
     }),
   ).toBe(false);
   expect(validSpaceSelection({ enabled: true, spaces: [] })).toBe(true);
-  const binding = { name: "team", space_id: space.id, access: "read" as const };
+  const binding = {
+    name: "3d_team.v2",
+    space_id: space.id,
+    access: "read" as const,
+  };
+  expect(validSpaceSelection({ enabled: true, spaces: [binding] })).toBe(true);
   expect(
     validSpaceSelection({
       enabled: true,
@@ -107,7 +112,7 @@ it("builds minimal patches and preserves explicit clearing semantics", () => {
   expect(
     validSpaceSelection({
       enabled: true,
-      spaces: [{ ...binding, name: "Invalid alias" }],
+      spaces: [{ ...binding, name: "team-" }],
     }),
   ).toBe(false);
 });

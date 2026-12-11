@@ -22,14 +22,14 @@ def test_measure_only_retained_visible_input_and_attribute_each_character_once()
     hidden = ToolDefinition(name="hidden", defer_loading=True)
     proxy = ToolDefinition(name="invoke", metadata={"a13n.tool_search.control": "call"})
     call = ToolCallPart("invoke", {"group": "fs", "tool": "read", "arguments": {"path": "SKILL.md"}}, "c1")
-    memory = ToolReturnPart("memory_file_view", {"memory": "personal", "text": "private content"}, "c2")
+    memory = ToolReturnPart("memory_file_view", {"memory": "3d_prefs.v2", "text": "private content"}, "c2")
     request = input_request(
         ["你好", ContentItem("outline", ContentMetadata(display=False, source_id="a13n.workspace-outline"))]
     )
     breakdown = measure_context(
         [
             request,
-            ModelResponse(parts=[call, ToolCallPart("memory_file_view", {"memory": "personal"}, "c2")]),
+            ModelResponse(parts=[call, ToolCallPart("memory_file_view", {"memory": "3d_prefs.v2"}, "c2")]),
             ModelRequest(parts=[ToolReturnPart("invoke", "skill body", "c1"), memory]),
         ],
         ModelRequestParameters(function_tools=[visible, hidden, proxy]),
@@ -44,7 +44,7 @@ def test_measure_only_retained_visible_input_and_attribute_each_character_once()
     assert item.calls == 1 and item.argument_characters == len(call.args_as_json_str())
     assert item.result_characters == len("skill body")
     assert g["tool_calls"].items["memory_file_view"].result_characters == 0
-    assert g["memory"].items["personal"].characters == len(memory.model_response_str())
+    assert g["memory"].items["3d_prefs.v2"].characters == len(memory.model_response_str())
     assert "private content" not in breakdown.model_dump_json()
 
 

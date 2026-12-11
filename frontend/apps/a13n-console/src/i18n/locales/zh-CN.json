@@ -1100,7 +1100,7 @@
   "Add Space": "添加空间",
   "Read only": "只读",
   "Read and write": "读写",
-  "Use unique mount names: lowercase letters, digits and hyphens, starting with a letter.": "挂载名称不能重复，请使用小写字母、数字和连字符，并以字母开头。",
+  "Use unique mount names with lowercase letters, digits, hyphens, underscores, and dots. Start and end with a letter or digit.": "请使用唯一的挂载名称。允许使用小写英文字母、数字、连字符、下划线和点，且首尾必须为字母或数字。",
   "Choose shared Spaces for this session. Changes apply to new runs.": "为当前会话选择共享记忆空间，变更对后续运行生效。",
   "New sessions inherit this Space selection. Apps can replace it for each session.": "新会话默认继承此空间选择，应用可按会话覆盖。",
   "Automatic organization": "自动整理",

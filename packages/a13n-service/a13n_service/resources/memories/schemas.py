@@ -4,6 +4,7 @@ agent defaults and runs share."""
 from datetime import datetime
 from typing import Annotated, Literal
 
+from a13n_harness.mount_names import MOUNT_NAME_PATTERN
 from a13n_harness.providers.memory import MemoryAccess
 from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
@@ -39,7 +40,7 @@ Namespace = Annotated[
 # The byte bound is `memory.record_chars`; mem0 accepts at most 8000 characters.
 RecordText = Annotated[str, StringConstraints(min_length=1, max_length=8000)]
 # The Harness mount-name rule: the model addresses a memory by it.
-MountName = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,62}$")]
+MountName = Annotated[str, StringConstraints(pattern=MOUNT_NAME_PATTERN)]
 # Memories one mount list holds at most; `memory.mounts_per_thread` bounds a thread's.
 MAX_MOUNTS = 32
 

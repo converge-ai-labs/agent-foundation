@@ -16,6 +16,7 @@ import { Link } from "react-router";
 import { useClient } from "../../auth/context";
 import { useWorkspace } from "../../layout/workspace";
 import type { Schema } from "../../shared/api";
+import { MOUNT_NAME_PATTERN } from "../../shared/mount-name";
 import { spaceQueries } from "./spaces-api";
 import { validSpaceSelection } from "./space-form";
 export { validSpaceSelection, defaultSessionMemory } from "./space-form";
@@ -163,7 +164,7 @@ export function SessionMemoryFields({
                           value={binding.name}
                           disabled={disabled}
                           required
-                          pattern="[a-z][a-z0-9-]{0,62}"
+                          pattern={MOUNT_NAME_PATTERN}
                           onChange={(event) =>
                             onChange(
                               {
@@ -248,7 +249,7 @@ export function SessionMemoryFields({
           {!validSpaceSelection(value) && (
             <p role="alert" className="text-destructive text-xs">
               {t(
-                "Use unique mount names: lowercase letters, digits and hyphens, starting with a letter.",
+                "Use unique mount names with lowercase letters, digits, hyphens, underscores, and dots. Start and end with a letter or digit.",
               )}
             </p>
           )}

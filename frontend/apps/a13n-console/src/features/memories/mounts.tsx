@@ -11,6 +11,7 @@ import { Link } from "react-router";
 import { useClient } from "../../auth/context";
 import { useWorkspace } from "../../layout/workspace";
 import type { Schema } from "../../shared/api";
+import { MOUNT_NAME_PATTERN } from "../../shared/mount-name";
 import { ListRow, ListRows, ListRowsEmpty } from "../../shared/collection";
 import { ErrorNotice, InlineLoading } from "../../shared/feedback";
 import { FormActions, SwitchField, useSuggestedName } from "../../shared/forms";
@@ -19,18 +20,15 @@ import { memoryQueries } from "./api";
 type Mount = Schema["MemoryMount"];
 type Access = Schema["MemoryAccess"];
 
-/** The model addresses a mounted memory by this name. */
-export const MOUNT_NAME_PATTERN = "[a-z][a-z0-9-]{0,62}";
-
 /** A mount name suggested from a memory name, such as `team-handbook`. */
 export function mountName(name: string): string {
   return (
     name
       .toLowerCase()
-      .replace(/[^a-z0-9-]+/g, "-")
-      .replace(/^[^a-z]+/, "")
+      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/^[._-]+/, "")
       .slice(0, 63)
-      .replace(/-+$/, "") || "memory"
+      .replace(/[._-]+$/, "") || "memory"
   );
 }
 

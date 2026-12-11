@@ -845,7 +845,7 @@
   "Add Space": "स्पेस जोड़ें",
   "Read only": "केवल पढ़ने के लिए",
   "Read and write": "पढ़ना और लिखना",
-  "Use unique mount names: lowercase letters, digits and hyphens, starting with a letter.": "अलग-अलग माउंट नाम उपयोग करें: छोटे अक्षर, अंक और हाइफ़न, शुरुआत किसी अक्षर से हो।",
+  "Use unique mount names with lowercase letters, digits, hyphens, underscores, and dots. Start and end with a letter or digit.": "अलग-अलग माउंट नाम चुनें। छोटे अंग्रेज़ी अक्षर, अंक, हाइफ़न, अंडरस्कोर और बिंदु इस्तेमाल करें। शुरुआत और अंत अक्षर या अंक से करें।",
   "Choose shared Spaces for this session. Changes apply to new runs.": "इस Session के लिए साझा स्पेस चुनें। बदलाव नए Runs पर लागू होते हैं।",
   "New sessions inherit this Space selection. Apps can replace it for each session.": "नए Sessions यह स्पेस चयन अपनाते हैं। Apps हर Session के लिए इसे बदल सकते हैं।",
   "Automatic organization": "अपने-आप व्यवस्थित करना",

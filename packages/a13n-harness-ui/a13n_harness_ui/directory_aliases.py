@@ -49,12 +49,13 @@ def _directory_segments(path: str) -> list[str]:
 
 
 def _alias_slug(value: str) -> str:
-    slug = re.sub(r"[^A-Za-z0-9]+", "-", value).strip("-").lower()
-    return f"dir-{slug}" if slug and slug[0].isdigit() else slug
+    slug = re.sub(r"[^a-z0-9._-]+", "-", value.lower())
+    slug = re.sub(r"\.{2,}", ".", slug)
+    return re.sub(r"-{2,}", "-", slug).strip("._-")
 
 
 def _bound_alias(value: str, suffix: str = "") -> str:
-    return value[: _ALIAS_MAX_LENGTH - len(suffix)].rstrip("-") + suffix
+    return value[: _ALIAS_MAX_LENGTH - len(suffix)].rstrip("._-") + suffix
 
 
 def suggest_directory_alias(

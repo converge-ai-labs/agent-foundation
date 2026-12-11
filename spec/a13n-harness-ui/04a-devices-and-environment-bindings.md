@@ -40,9 +40,9 @@ A working directory supplies relative-path and omitted-cwd defaults. File operat
 
 ## Directory Aliases
 
-A directory alias starts with a lowercase ASCII letter, uses ASCII lowercase letters and digits with single hyphen separators, and is at most 63 characters. The Host reserves `workspace`, `thread-files`, `configuration`, `builtin-skills`, `builtin-coordinator-skills`, `user-skills`, and the indexed `workspace-N` and `content-plugin-N` namespaces. Stored remote aliases are unique. The WebUI rejects new or renamed remote aliases that would shadow another selected directory.
+A directory alias follows the [Harness mount-name rule](../a13n-harness/08-environment-integration.md#identity-and-core-values). The Host reserves `workspace`, `thread-files`, `configuration`, `builtin-skills`, `builtin-coordinator-skills`, `user-skills`, and the indexed `workspace-N` and `content-plugin-N` namespaces. Stored remote aliases are unique. The WebUI rejects new or renamed remote aliases that would shadow another selected directory.
 
-Generated aliases prefer the final path segment on POSIX and Windows. Generation lowercases ASCII, replaces runs of other characters with hyphens and trims the ends. Leading digits receive `dir-`; unusable names fall back to `dir` and filesystem roots to `root`. Aliases stay within the length limit, without a trailing separator.
+Generated aliases prefer the final path segment on POSIX and Windows. Generation lowercases the segment, keeps letters, digits, underscores, dots and hyphens, and replaces runs of other characters with a hyphen. It collapses consecutive dots and consecutive hyphens and trims separators from both ends. Unusable names fall back to `dir` and filesystem roots to `root`. Truncation preserves the length limit and an alphanumeric ending.
 
 When the leaf alias is taken or reserved, local roots try the parent and leaf. Remote views prefer the parent first for same-Device collisions, or the Device display name first for other collisions. They try the other context and then both together when available. A final numeric suffix resolves remaining collisions without using the reserved indexed namespaces.
 
