@@ -127,24 +127,35 @@ export function projectNavigationOwners(
         observedAt: ownersUpdatedAt,
       });
   }
-  // Use the same reconciled observations for grouping and activity summaries.
-  // Worker disclosure queries are lazy and must not reset these counts.
+  // Root pages project the complete count; observed workers can supply a
+  // lower bound when an owner's activity row is missing or older.
   const activeWorkerCounts = new Map<string, number>();
+  const observedActiveCounts = new Map<string, number>();
   const ownersWithObservedWorkers = new Set<string>();
-  for (const { thread, observedAt } of observed.values()) {
+  for (const { thread, observedAt, active_worker_count } of observed.values()) {
+    if (active_worker_count)
+      activeWorkerCounts.set(thread.thread_id, active_worker_count);
     const owner = thread.coordinator_thread_id;
     if (thread.archived || thread.role !== "worker" || !owner) continue;
-    if (thread.root_activity.state !== "inactive")
-      activeWorkerCounts.set(owner, (activeWorkerCounts.get(owner) ?? 0) + 1);
-    // A newer active or selected worker can precede its owner's refreshed
-    // count. A fresh zero remains authoritative over earlier worker evidence.
     const ownerRow = observed.get(owner);
+    const newer = (observedAt ?? 0) > (ownerRow?.observedAt ?? 0);
     if (
-      ownerRow?.thread.unarchived_worker_count == null ||
-      (observedAt ?? 0) > (ownerRow.observedAt ?? 0)
+      thread.root_activity.state !== "inactive" &&
+      (ownerRow?.active_worker_count == null || newer)
     )
+      observedActiveCounts.set(
+        owner,
+        (observedActiveCounts.get(owner) ?? 0) + 1,
+      );
+    // A fresh zero remains authoritative over earlier worker evidence.
+    if (ownerRow?.thread.unarchived_worker_count == null || newer)
       ownersWithObservedWorkers.add(owner);
   }
+  for (const [owner, count] of observedActiveCounts)
+    activeWorkerCounts.set(
+      owner,
+      Math.max(count, activeWorkerCounts.get(owner) ?? 0),
+    );
   return { activeWorkerCounts, ownersWithObservedWorkers };
 }
 
@@ -159,14 +170,17 @@ export function groupProjectNavigationRows(
   const recentRows: NavigationRow[] = [];
   let unreadCount = 0;
   for (const row of observed) {
-    if (row.thread.archived && !anchoredOwnerIds.has(row.thread.thread_id))
-      continue;
     if (row.thread.role === "worker") continue;
+    const hasActiveWorkers = activeWorkerCounts.has(row.thread.thread_id);
+    if (
+      row.thread.archived &&
+      !hasActiveWorkers &&
+      !anchoredOwnerIds.has(row.thread.thread_id)
+    )
+      continue;
     const unread = !row.thread.archived && isUnread(row.thread.thread_id);
     if (unread) unreadCount++;
-    (row.thread.root_activity.state !== "inactive" ||
-    (row.thread.role === "coordinator" &&
-      activeWorkerCounts.has(row.thread.thread_id))
+    (row.thread.root_activity.state !== "inactive" || hasActiveWorkers
       ? activeRows
       : unread
         ? unreadRows

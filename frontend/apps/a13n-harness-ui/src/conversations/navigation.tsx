@@ -88,6 +88,7 @@ import {
 } from "../shell/workbench-shortcuts";
 import { RecentNavigation } from "./recent-navigation";
 import {
+  navigationPagination,
   useNavigationObservations,
   type NavigationRow,
 } from "./navigation-observations";
@@ -271,6 +272,7 @@ export function ConversationNavigation({
         }),
     [pinnedObservations.observed],
   );
+  const pinnedPagination = navigationPagination(pinnedList, pinnedRows);
   const pinnedIds = useMemo(() => {
     const ids = new Set(pinnedRows.map((row) => row.thread.thread_id));
     if (selectedOwnerIsPinned && selectedOwner)
@@ -566,16 +568,14 @@ export function ConversationNavigation({
                     list={pinnedList}
                     initialMessage={t("Couldn't load pinned chats.")}
                   />
-                  {pinnedList.hasNextPage && (
+                  {pinnedPagination.hasMore && (
                     <Button
                       variant="ghost"
                       size="xs"
                       className={styles.showMore}
                       loading={pinnedList.isFetchingNextPage}
                       disabled={pinnedList.isFetching}
-                      onClick={() =>
-                        void pinnedList.fetchNextPage({ cancelRefetch: false })
-                      }
+                      onClick={() => void pinnedPagination.loadMore()}
                       aria-label={t("Show more pinned chats")}
                     >
                       {t("Show more")}
@@ -821,6 +821,7 @@ function ProjectGroup({
     sidebar: true,
     includeActive: true,
     includeStarred: true,
+    independentOnly: true,
     pinned: false,
   });
   const {
@@ -870,9 +871,10 @@ function ProjectGroup({
   const activeSet = new Set(activeRows);
   const unreadSet = new Set(unreadRows);
   const hasHiddenRows = rows.some((row, index) => !isVisible(row, index));
+  const pagination = navigationPagination(list, rows);
   const showMore = () => {
     setShowAll(true);
-    if (!hasHiddenRows) void list.fetchNextPage({ cancelRefetch: false });
+    if (!hasHiddenRows) void pagination.loadMore();
   };
   const markAllRead = async () => {
     if (!tracker || markingRead) return;
@@ -1175,7 +1177,7 @@ function ProjectGroup({
             list={list}
             initialMessage={t("Couldn't load chats.")}
           />
-          {(hasHiddenRows || list.hasNextPage) && (
+          {(hasHiddenRows || pagination.hasMore) && (
             <Button
               variant="ghost"
               size="xs"

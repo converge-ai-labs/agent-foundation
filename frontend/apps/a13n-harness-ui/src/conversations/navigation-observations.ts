@@ -10,8 +10,52 @@ import {
 import {
   reconcileNavigationRows,
   projectNavigationOwners,
+  type NavigationRow,
 } from "./navigation-projection";
 export type { NavigationRow } from "./navigation-projection";
+
+export function navigationPagination(
+  list: Pick<
+    ReturnType<typeof useThreads>,
+    "data" | "hasNextPage" | "fetchNextPage"
+  >,
+  rows: NavigationRow[],
+) {
+  const known = new Set(
+    rows
+      .filter(({ thread }) => !thread.archived)
+      .map(({ thread }) => thread.thread_id),
+  );
+  const last = list.data?.pages.at(-1);
+  return {
+    hasMore: list.hasNextPage && last !== undefined && known.size < last.total,
+    async loadMore() {
+      // Selected and unread observations can already show rows beyond the
+      // cursor. Walk past pages containing only those same rows in one click.
+      let pages = list.data?.pages.length ?? 0;
+      for (;;) {
+        const result = await list.fetchNextPage({ cancelRefetch: false });
+        const fetched = result.data?.pages;
+        if (
+          !result.hasNextPage ||
+          result.isError ||
+          !fetched ||
+          fetched.length <= pages
+        )
+          return;
+        if (
+          fetched
+            .slice(pages)
+            .some((page) =>
+              page.rows.some(({ thread }) => !known.has(thread.thread_id)),
+            )
+        )
+          return;
+        pages = fetched.length;
+      }
+    },
+  };
+}
 
 // Project and chronological navigation share observation freshness and ownership.
 export function useNavigationObservations({
@@ -50,6 +94,7 @@ export function useNavigationObservations({
         (item) =>
           item &&
           item.thread.thread_id !== "thread_bot" &&
+          !item.thread.hidden &&
           !item.thread.archived &&
           item.thread.unread &&
           item.thread.role !== "worker" &&
@@ -59,7 +104,7 @@ export function useNavigationObservations({
   );
   const results = useResultObservations(matches);
   const included = (thread: Schema<"ThreadSummary">) =>
-    thread.thread_id !== "thread_bot" && belongs(thread);
+    thread.thread_id !== "thread_bot" && !thread.hidden && belongs(thread);
   const { observed, ownerIds, anchoredOwnerIds } = reconcileNavigationRows(
     list.data?.pages ?? [],
     results,

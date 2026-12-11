@@ -12,6 +12,7 @@ import { ThreadRow } from "./thread-row";
 import styles from "./conversation.module.css";
 
 import {
+  navigationPagination,
   useNavigationObservations,
   type NavigationRow,
 } from "./navigation-observations";
@@ -47,7 +48,7 @@ export function RecentNavigation({
     sidebar: true,
     includeActive: true,
     includePending: status,
-    independentOnly: status,
+    independentOnly: true,
     pinned: false,
   });
   const {
@@ -85,7 +86,9 @@ export function RecentNavigation({
         thread.role !== "worker" &&
         !thread.pinned &&
         (!thread.archived ||
-          (!status && anchoredOwnerIds.has(thread.thread_id))),
+          (!status &&
+            (activeWorkerCounts.has(thread.thread_id) ||
+              anchoredOwnerIds.has(thread.thread_id)))),
     )
     .sort((left, right) => {
       const a = left.thread.touched_at ?? left.thread.created_at ?? "";
@@ -95,16 +98,13 @@ export function RecentNavigation({
         right.thread.thread_id.localeCompare(left.thread.thread_id)
       );
     });
+  const pagination = navigationPagination(list, rows);
   const renderRow = (row: NavigationRow) =>
     row.thread.role === "coordinator" ? (
       <CoordinatorEntry
         key={row.thread.thread_id}
         row={row}
-        activeWorkerCount={
-          status
-            ? (row.active_worker_count ?? 0)
-            : (activeWorkerCounts.get(row.thread.thread_id) ?? 0)
-        }
+        activeWorkerCount={activeWorkerCounts.get(row.thread.thread_id) ?? 0}
         hasObservedWorker={ownersWithObservedWorkers.has(row.thread.thread_id)}
         enabled={enabled}
         selected={selected}
@@ -132,14 +132,14 @@ export function RecentNavigation({
       initialMessage={t("Couldn't load chats.")}
     />
   );
-  const showMore = list.hasNextPage && (
+  const showMore = pagination.hasMore && (
     <Button
       variant="ghost"
       size="xs"
       className={styles.showMore}
       loading={list.isFetchingNextPage}
       disabled={list.isFetching}
-      onClick={() => void list.fetchNextPage({ cancelRefetch: false })}
+      onClick={() => void pagination.loadMore()}
       aria-label={
         status ? t("Show more completed chats") : t("Show more recent chats")
       }
@@ -192,7 +192,7 @@ export function RecentNavigation({
   ] as const;
   const visibleSections = sections.filter(
     ([group]) =>
-      groups[group].length > 0 || (group === "completed" && list.hasNextPage),
+      groups[group].length > 0 || (group === "completed" && pagination.hasMore),
   );
   return (
     <>
