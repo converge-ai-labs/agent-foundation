@@ -118,6 +118,10 @@ test("disambiguates context-sensitive Chinese labels without changing English te
     ["Order", "sequence", "排序", "顺序"],
     ["Response", "model", "回应", "响应"],
     ["Raw", "json", "源码", "原始数据"],
+    ["Dismiss", "question", "关闭", "跳过"],
+    ["Attempts", "count", "执行尝试", "尝试次数"],
+    ["Key", "map", "标识键", "键"],
+    ["Active", "storage", "有效", "使用中"],
   ];
   await i18n.changeLanguage("zh-CN");
   for (const [key, context, baseZh, contextZh] of cases) {

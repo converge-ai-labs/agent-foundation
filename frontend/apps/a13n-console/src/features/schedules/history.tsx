@@ -136,7 +136,7 @@ export function ScheduleHistory({ scheduleId }: { scheduleId: string }) {
                 render: (item) => <Execution occurrence={item} />,
               },
               {
-                label: t("Attempts"),
+                label: t("Attempts", { context: "count" }),
                 tone: "muted",
                 render: (item) => (
                   <>
