@@ -40,7 +40,8 @@ export function useAcpOptions(
     enabled: enabled && !active,
     retry: false,
     refetchOnWindowFocus: false,
-    staleTime: ({ state }) => (acpModelOption(state.data) ? Infinity : 0),
+    staleTime: ({ state }) =>
+      hasSelectableAcpModel(state.data) ? Infinity : 0,
     queryFn: ({ signal }) =>
       result(
         client.GET("/api/threads/{thread_id}/acp-options", {
@@ -122,6 +123,8 @@ export function acpRunBlock({
   agentName,
   hasData,
   hasModel,
+  modelOption,
+  preset,
   isFetching,
   isError,
   error,
@@ -137,6 +140,8 @@ export function acpRunBlock({
   agentName: string;
   hasData: boolean;
   hasModel: boolean;
+  modelOption: Schema<"AcpOption"> | undefined;
+  preset: string | null | undefined;
   isFetching: boolean;
   isError: boolean;
   error: unknown;
@@ -238,12 +243,37 @@ export function acpRunBlock({
       action: { label: t("Retry"), onClick: onRetryLoad },
     };
   }
+  if (!hasModel && (modelOption || preset === "antigravity"))
+    return {
+      kind: "action_required",
+      message: modelOption?.choices?.some((choice) => choice.value.trim())
+        ? t("Choose a model for {{agent}} before sending.", {
+            agent: agentName,
+          })
+        : t("No model is available for {{agent}}. Retry loading options.", {
+            agent: agentName,
+          }),
+      showWhenEmpty: true,
+      action: { label: t("Retry"), onClick: onRetryLoad },
+    };
   return null;
 }
 
 export function acpModelOption(options?: Schema<"AcpOption">[]) {
   return options?.find(
     (option) => option.category === "model" || option.id === "model",
+  );
+}
+
+export function acpBoundModelId(options?: Schema<"AcpOption">[]) {
+  const value = acpModelOption(options)?.value;
+  return typeof value === "string" ? value.trim() || undefined : undefined;
+}
+
+export function hasSelectableAcpModel(options?: Schema<"AcpOption">[]) {
+  return Boolean(
+    acpBoundModelId(options) ||
+    acpModelOption(options)?.choices?.some((choice) => choice.value.trim()),
   );
 }
 
@@ -334,7 +364,7 @@ export function AcpOptions({
       loading={
         select.isPending ||
         (options.isFetching &&
-          (options.isError || !acpModelOption(options.data)))
+          (options.isError || !hasSelectableAcpModel(options.data)))
       }
       disabled={active || select.isPending}
       error={select.error ?? options.error}

@@ -36,6 +36,19 @@ def restart_peer(journal: RestartJournal, transport: str, behavior: str):
         "options": [{"value": "chat", "name": "Chat"}, {"value": "plan", "name": "Plan"}],
     }
 
+    opening_options = [mode]
+    if behavior == "model-missing":
+        opening_options.append(
+            {
+                "id": "model",
+                "type": "select",
+                "name": "Model",
+                "category": "model",
+                "currentValue": "fixture-model",
+                "options": [{"value": "fixture-model", "name": "Fixture Model"}],
+            }
+        )
+
     def handle(message: dict[str, Any]) -> list[dict[str, Any]]:
         nonlocal pending
         replies = []
@@ -60,7 +73,7 @@ def restart_peer(journal: RestartJournal, transport: str, behavior: str):
                 capabilities["sessionCapabilities"] = {"resume": {}}
             send(id=request_id, result={"protocolVersion": 1, "agentCapabilities": capabilities})
         elif method == "session/new":
-            send(id=request_id, result={"sessionId": session_id, "configOptions": [mode]})
+            send(id=request_id, result={"sessionId": session_id, "configOptions": opening_options})
         elif method in {"session/resume", "session/load"}:
             assert params["sessionId"] == session_id
             if behavior == "resume-error":

@@ -273,6 +273,8 @@ For chats with remote Device bindings, the ordinary chat header offers the [Envi
 
 Chat configuration follows the selected agent, including an unsaved selection. For a local ACP agent, the Harness default model and plugins are unavailable. The composer’s **Agent & Model** selects ACP models and options. Switching a chat to ACP clears its Harness model override and keeps its saved plugin selection for native agents. Local folders, MCP servers, and environment run extensions remain editable. The current Run retains its captured settings; direct peer option changes apply only to an idle session.
 
+New chat and saved-chat owner composers follow [ACP model readiness](../14-agent-client-protocol.md#discovery-authentication-and-options). If a required model is unbound, Send is disabled and the draft remains editable. Choose an offered model in **Agent & Model** or use the inline **Retry** to refresh options when the model catalog is unavailable. If the actual Thread session rejects an accepted send with `acp_model_unavailable`, the submitting browser can retry that exact input after recovery without consuming a newer draft. The retry input is browser-local and lasts for that submission.
+
 Local ACP agents require **Full Control** without remote Device bindings. When the existing configuration is incompatible, the editor offers an explicit switch to Full Control and removal of any remote selections before saving. An incompatible Project-defaults preview cannot be applied. Captured ACP run settings omit the Harness model, thinking, and reasoning controls.
 
 ### Inherited lists and applying Project defaults

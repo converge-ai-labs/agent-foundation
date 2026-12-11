@@ -41,6 +41,7 @@ from pydantic_ai.messages import ModelRequest, TextContent, UserPromptPart
 from pydantic_ai.toolsets import FunctionToolset
 
 from .acp_test_support import FramePeer, script_local_peer
+from .fixtures.acp_model_script import model_peer
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
@@ -283,8 +284,11 @@ class PreviewRuntime:
                 current_value=current,
                 options=[schema.SessionConfigSelectOption(value=value, name=value) for value in choices],
             )
-            for category, current, choices in (("model", "", ("a", "b")), ("mode", "chat", ("chat", "plan")))
-            if category != "model" or self.model_ready
+            for category, current, choices in (
+                ("model", "", () if "empty-model" in self.flags and not self.model_ready else ("a", "b")),
+                ("mode", "chat", ("chat", "plan")),
+            )
+            if category != "model" or self.model_ready or "empty-model" in self.flags
         )
 
     async def wait_for_model_option(self, grace: float) -> None:
@@ -342,6 +346,25 @@ class NotifyingLock(asyncio.Lock):
         if self.locked():
             self.queued.set()
         return await super().acquire()
+
+
+async def test_acp_preview_retires_empty_model_catalog_and_preserves_saved_choice(tmp_path, scripted_preview):
+    sessions = AcpSessions()
+    methods, runtimes, release_model = scripted_preview
+    resource = _preview_resource("wait-for-model", "empty-model")
+    cwd = str(tmp_path)
+    try:
+        preview = await sessions.preview_options(resource, cwd)
+        request = AcpOptionPreviewChange(selection=_selection(preview.scope, model="b"))
+        incomplete = await sessions.preview_options(resource, cwd, request)
+        assert not incomplete.selections and not runtimes[-1].connected
+        assert next(option for option in incomplete.options if option.is_model).choices == ()
+        release_model.set()
+        recovered = await sessions.preview_options(resource, cwd, request)
+        assert recovered.selections == {"model": "b"}
+        assert methods.count("initialize") == 3
+    finally:
+        await sessions.close()
 
 
 async def test_acp_preview_reuses_connection_and_resets_dropped_or_partial_choices(
@@ -666,6 +689,107 @@ async def test_acp_default_options_only_seed_fresh_sessions_across_configuration
         fresh = await app.create_thread()
         await prompt(fresh.thread_id)
         assert (await saved(fresh.thread_id)).options == {"model": "a", "reasoning_effort": "low", "mode": "chat"}
+
+
+@pytest.mark.parametrize("case", ["cold", "prewarmed", "explicit", "explicit-empty"])
+async def test_antigravity_missing_model_blocks_prompt_and_recovers(tmp_path, monkeypatch, case):
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+
+    config = _ui_peer_config(tmp_path)
+    definition = tmp_path / "acp_agents" / "fixture.yaml"
+    resource = AcpAgentResource.model_validate_json(definition.read_text()).model_copy(update={"preset": "antigravity"})
+    definition.write_text(resource.model_dump_json(exclude_none=True))
+    unavailable = "empty-model" if case == "explicit-empty" else "mode-only"
+    modes = iter(("standard", unavailable, "standard", unavailable, "legacy"))
+    calls: list[str] = []
+
+    def open_peer():
+        handler, _ = model_peer(next(modes))
+
+        def record(frame):
+            calls.append(frame["method"])
+            return handler(frame)
+
+        return FramePeer(record)
+
+    monkeypatch.setattr("a13n_harness_ui.acp_execution.MODEL_OPTION_GRACE_SECONDS", 0)
+    script_local_peer(monkeypatch, resource.args, open_peer)
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    async with open_harness_ui_app(settings, configuration_path=config, instrumentation=None) as app:
+        preview = await app.acp_agent_options("acp-fixture", None)
+        assert any(option.is_model and option.value == "fixture-model" for option in preview.options)
+        selection = _selection(preview.scope, model="fixture-model") if case.startswith("explicit") else None
+        thread = await app.create_thread(acp_options=selection)
+        thread_id = thread.thread_id
+        initial = await app._store.threads.acp_state(thread_id)
+        if case == "prewarmed":
+            assert {option.id: option.value for option in await app.acp_options(thread_id)} == {"mode": "default"}
+            assert (await app.acp_options(thread_id))[0].value == "fixture-model"
+        else:
+            receipt = await app.submit_thread(thread_id=thread_id, prompt="First message")
+            result = await app.wait_root_operation(receipt.receipt_id)
+            assert result.status == "failed"
+            assert result.failure is not None and result.failure.code == "acp_model_unavailable"
+            assert "session/prompt" not in calls
+            assert await app._store.threads.acp_state(thread_id) == initial
+            if initial is not None:
+                assert not AcpSessionState.model_validate_json(initial).prompted
+            assert app._acp_sessions.live_options(thread_id) is None
+        receipt = await app.submit_thread(thread_id=thread_id, prompt="First message")
+        assert (await app.wait_root_operation(receipt.receipt_id)).status == "completed"
+        assert calls.count("session/prompt") == 1
+        raw = await app._store.threads.acp_state(thread_id)
+        assert raw is not None and AcpSessionState.model_validate_json(raw).prompted
+
+        # Losing the model on a reopened, previously prompted session neither sends
+        # a second prompt nor replaces the saved session used to retry recovery.
+        await app._acp_sessions.retire(thread_id)
+        receipt = await app.submit_thread(thread_id=thread_id, prompt="Continue")
+        result = await app.wait_root_operation(receipt.receipt_id)
+        assert result.failure is not None and result.failure.code == "acp_model_unavailable"
+        assert "session/resume" in calls
+        assert calls.count("session/prompt") == 1
+        assert await app._store.threads.acp_state(thread_id) == raw
+        assert app._acp_sessions.live_options(thread_id) is None
+        receipt = await app.submit_thread(thread_id=thread_id, prompt="Continue")
+        assert (await app.wait_root_operation(receipt.receipt_id)).status == "completed"
+        assert calls.count("session/prompt") == 2
+
+
+@pytest.mark.parametrize("mode", ["mode-only", "unselected"])
+async def test_acp_model_optional_unless_advertised(tmp_path, monkeypatch, mode):
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+
+    config = _ui_peer_config(tmp_path)
+    calls: list[str] = []
+
+    def open_peer():
+        handler, _ = model_peer(mode)
+
+        def record(frame):
+            calls.append(frame["method"])
+            return handler(frame)
+
+        return FramePeer(record)
+
+    script_local_peer(monkeypatch, (str(_PEER), "ui", "use-http"), open_peer)
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    async with open_harness_ui_app(settings, configuration_path=config, instrumentation=None) as app:
+        thread = await app.create_thread()
+        if mode == "unselected":
+            receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Choose a model first")
+            result = await app.wait_root_operation(receipt.receipt_id)
+            assert result.failure is not None and result.failure.code == "acp_model_unavailable"
+            assert "session/prompt" not in calls
+            options = await app.acp_options(thread.thread_id)
+            model = next(option for option in options if option.is_model)
+            assert model.value == "" and model.choices[0].value == "fixture-model"
+            await app.acp_options(thread.thread_id, AcpOptionChange(id=model.id, value=model.choices[0].value))
+        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Ready")
+        assert (await app.wait_root_operation(receipt.receipt_id)).status == "completed"
+        assert calls.count("session/prompt") == 1
 
 
 async def test_acp_prewarm_does_not_discard_an_explicit_choice_the_peer_rejects(tmp_path: Path) -> None:
@@ -1362,7 +1486,12 @@ async def test_acp_thread_fork_branch_and_bidirectional_agent_switching(
     (acp_dir / "fixture.yaml").write_text(
         json.dumps(
             _resource()
-            .model_copy(update={"args": (str(_PEER), "ui", "unique-session", "null-model")})
+            .model_copy(
+                update={
+                    "args": (str(_PEER), "ui", "unique-session", "null-model"),
+                    "default_options": {"model": "a"},
+                }
+            )
             .model_dump(mode="json", exclude_none=True)
         )
     )
@@ -1520,7 +1649,12 @@ async def test_acp_peer_updates_preserve_order_when_title_save_fails(
     (acp_dir / "fixture.yaml").write_text(
         json.dumps(
             _resource()
-            .model_copy(update={"args": (str(_PEER), "ui", "unique-session", "null-model")})
+            .model_copy(
+                update={
+                    "args": (str(_PEER), "ui", "unique-session", "null-model"),
+                    "default_options": {"model": "a"},
+                }
+            )
             .model_dump(mode="json", exclude_none=True)
         )
     )
@@ -1864,7 +1998,7 @@ async def test_file_memory_is_reprojected_when_switching_between_native_and_the_
 
     monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve_native)
     _write_configuration(tmp_path)
-    config = _ui_peer_config(tmp_path, "unique-session", "null-model")
+    config = _ui_peer_config(tmp_path, "unique-session", "null-model", default_options={"model": "a"})
     memory = tmp_path / "memory" / "global"
     memory.mkdir(parents=True)
     (memory / "MEMORY.md").write_text("First file memory edition.\n")

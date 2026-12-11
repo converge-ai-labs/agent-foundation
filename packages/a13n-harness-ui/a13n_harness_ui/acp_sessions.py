@@ -19,6 +19,7 @@ from a13n_harness.acp import (
     AcpHostToolBridge,
     AcpSessionRuntime,
     AcpSessionSetup,
+    ConfigOption,
     LocalStdioTransport,
 )
 from a13n_logging import get_logger
@@ -328,13 +329,40 @@ async def acp_session_deadline(*, enabled: bool = True) -> AsyncIterator[None]:
         ) from exc
 
 
+def _model_config_option(runtime: AcpSessionRuntime) -> ConfigOption | None:
+    # config_options includes the runtime's fallback for legacy models state.
+    return next(
+        (option for option in runtime.config_options if option.category == "model" or option.id == "model"), None
+    )
+
+
+def _model_id(value: str | bool) -> str | None:
+    return (value.strip() or None) if isinstance(value, str) else None
+
+
 def acp_current_model_id(runtime: AcpSessionRuntime) -> str | None:
-    # The runtime normalizes the legacy models state into config_options as a fallback.
-    for option in runtime.config_options:
-        if option.category == "model" or option.id == "model":
-            value = option.current_value
-            return (value.strip() or None) if isinstance(value, str) else None
-    return None
+    option = _model_config_option(runtime)
+    return _model_id(option.current_value) if option is not None else None
+
+
+def require_acp_model(runtime: AcpSessionRuntime, preset: AcpAgentPreset) -> None:
+    model = _model_config_option(runtime)
+    if (model is not None or preset == "antigravity") and (model is None or _model_id(model.current_value) is None):
+        raise AcpError(
+            "acp_model_unavailable",
+            "The ACP Agent has no model selected. Refresh its options or choose a model, then retry.",
+        )
+
+
+def _has_model_catalog(options: Sequence[AcpOption]) -> bool:
+    model = next((option for option in options if option.is_model), None)
+    return model is not None and (
+        _model_id(model.value) is not None or any(_model_id(choice.value) for choice in model.choices)
+    )
+
+
+def acp_model_needs_discovery(options: Sequence[AcpOption], preset: AcpAgentPreset) -> bool:
+    return (preset == "antigravity" or any(option.is_model for option in options)) and not _has_model_catalog(options)
 
 
 def acp_display_option_ids(options: Sequence[AcpOption]) -> dict[Literal["model", "thinking"], str]:
@@ -561,14 +589,14 @@ class AcpSessions:
                         continue
                     try:
                         result = await self._read_preview(entry, scope, resource, setup, target, change)
-                        if not any(option.is_model for option in result.options):
+                        if not _has_model_catalog(result.options):
                             await entry.retire()
                     except AcpError as exc:
                         resident = entry.resident
                         if (
                             exc.code != "acp_option_invalid"
                             or resident is None
-                            or not any(option.is_model for option in acp_options(resident.runtime))
+                            or not _has_model_catalog(acp_options(resident.runtime))
                         ):
                             await entry.retire()
                         raise
@@ -650,12 +678,11 @@ class AcpSessions:
                     except AcpError as exc:
                         # A cold catalog may still be discovering a saved option.
                         options = acp_options(runtime)
-                        if (
-                            exc.code != "acp_option_invalid"
-                            or change is not None
-                            or any(option.is_model for option in options)
-                            or target.keys() <= {option.id for option in options}
-                        ):
+                        incomplete = acp_model_needs_discovery(options, resource.preset) or (
+                            not any(option.is_model for option in options)
+                            and not target.keys() <= {option.id for option in options}
+                        )
+                        if exc.code != "acp_option_invalid" or change is not None or not incomplete:
                             raise
                 if not runtime.connected:
                     raise ConnectionError("The ACP preview connection closed.")
@@ -852,14 +879,20 @@ class AcpSessions:
             and resident.runtime.session_id == session_id
         )
 
-    def options(self, thread_id: str, *, scope: str | None = None) -> tuple[AcpOption, ...]:
+    def live_options(self, thread_id: str, *, scope: str | None = None) -> tuple[AcpOption, ...] | None:
+        """Return the authoritative live catalog, including an empty catalog."""
         entry = self._threads.get(thread_id)
         resident = entry.resident if entry is not None else None
-        if resident is None or (
-            scope is not None and (scope != resident.options_scope or not resident.runtime.connected)
+        if (
+            resident is None
+            or not resident.runtime.connected
+            or (scope is not None and scope != resident.options_scope)
         ):
-            return ()
+            return None
         return acp_options(resident.runtime)
+
+    def options(self, thread_id: str, *, scope: str | None = None) -> tuple[AcpOption, ...]:
+        return self.live_options(thread_id, scope=scope) or ()
 
     def commands(self, thread_id: str, *, scope: str) -> tuple[AcpCommand, ...] | None:
         entry = self._threads.get(thread_id)

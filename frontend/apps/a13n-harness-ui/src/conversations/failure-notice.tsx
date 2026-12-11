@@ -65,6 +65,31 @@ export function FailureNotice({
   );
 }
 
+export function rootFailureState(
+  current: Schema<"RootOperationView"> | null | undefined,
+  durable: Schema<"ThreadExecution"> | null | undefined,
+) {
+  // A cached observation may precede or follow the Thread detail's last execution.
+  const differentAttempt =
+    durable && current && durable.execution_id !== current.receipt.receipt_id;
+  const newerOperation =
+    differentAttempt &&
+    Date.parse(current.receipt.submitted_at) > Date.parse(durable.submitted_at);
+  const superseded = differentAttempt && !newerOperation;
+  const settled =
+    !superseded && current?.status === "failed" ? current : undefined;
+  const savedFailure =
+    settled?.failure ??
+    settled?.outcome?.execution.failure ??
+    settled?.outcome?.continuation.failure;
+  const retained = newerOperation ? undefined : durable;
+  const retainedFailure =
+    retained?.status === "failed" || retained?.status === "unknown"
+      ? retained
+      : undefined;
+  return { superseded, settled, savedFailure, retainedFailure };
+}
+
 export function RootFailureNotice({
   threadId,
   receipt,
@@ -94,28 +119,11 @@ export function RootFailureNotice({
     (snapshot?.receipt.receipt_id === receipt ? snapshot : undefined);
   const durable =
     lastExecution ?? display.snapshot?.thread.thread.last_execution;
-  // Receipts are process-local and can lag a newer attempt from another App.
-  // Conversely, a newly admitted operation can precede the Thread query refresh.
-  const differentAttempt =
-    durable && current && durable.execution_id !== current.receipt.receipt_id;
-  const newerOperation =
-    differentAttempt &&
-    Date.parse(current.receipt.submitted_at) > Date.parse(durable.submitted_at);
-  const retained = newerOperation ? undefined : durable;
-  const superseded = differentAttempt && !newerOperation;
+  const { superseded, settled, savedFailure, retainedFailure } =
+    rootFailureState(current, durable);
   const live =
     !superseded && display.runId && current?.run_id === display.runId
       ? display.terminalFailure
-      : undefined;
-  const settled =
-    !superseded && current?.status === "failed" ? current : undefined;
-  const savedFailure =
-    settled?.failure ??
-    settled?.outcome?.execution.failure ??
-    settled?.outcome?.continuation.failure;
-  const retainedFailure =
-    retained?.status === "failed" || retained?.status === "unknown"
-      ? retained
       : undefined;
   // A failure can leave either its own checkpoint or the previous completed
   // result selected. Neither is retry authority after context clearing.
@@ -127,10 +135,18 @@ export function RootFailureNotice({
     savedFailure?.code ??
     retainedFailure?.error_code ??
     (live ? display.terminalFailureCode : undefined);
+  // Model setup can fail before producing an operation outcome, even when
+  // preparation selected an empty checkpoint. The caller supplies replay
+  // only for the browser's exact failed receipt. Clearing context removes it.
+  const mayRetry =
+    failureCode === "acp_model_unavailable"
+      ? continuationId != null && (!current?.outcome || !contextChanged)
+      : !contextChanged &&
+        (current?.status === "failed" || failureCode === "acp_auth_required");
   return (
     <FailureNotice
       title={
-        retained?.status === "unknown"
+        retainedFailure?.status === "unknown"
           ? t("Execution outcome unknown")
           : undefined
       }
@@ -158,19 +174,11 @@ export function RootFailureNotice({
               {t("Open Agent authentication")}
             </Button>
           )}
-          {!superseded &&
-            (current?.status === "failed" ||
-              failureCode === "acp_auth_required") &&
-            retry &&
-            !contextChanged && (
-              <Button
-                variant="outline"
-                disabled={retryDisabled}
-                onClick={retry}
-              >
-                {t("Retry")}
-              </Button>
-            )}
+          {!superseded && mayRetry && retry && (
+            <Button variant="outline" disabled={retryDisabled} onClick={retry}>
+              {t("Retry")}
+            </Button>
+          )}
         </>
       }
     />

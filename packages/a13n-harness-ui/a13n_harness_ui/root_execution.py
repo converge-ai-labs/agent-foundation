@@ -68,6 +68,7 @@ from a13n_harness_ui.acp_sessions import (
     AcpSessions,
     AcpSessionState,
     acp_display_option_ids,
+    acp_model_needs_discovery,
     acp_option_labels,
     acp_options_scope,
     acp_session_digest,
@@ -691,7 +692,17 @@ class RootRunExecutor:
             return ()
         saved = await self._read_acp_state(thread_id)
         turn = self._acp_turn(composition, source, saved)
-        if saved is None or not self.acp_sessions.matches(thread_id, turn.digest, saved.session_id):
+        matching = saved is not None and self.acp_sessions.matches(thread_id, turn.digest, saved.session_id)
+        if (
+            matching
+            and change is None
+            and acp_model_needs_discovery(self.acp_sessions.options(thread_id), turn.resource.preset)
+        ):
+            # A new setup can recover a catalog the peer never published. Keep residents
+            # with selectable models so an unselected option can be set in place.
+            await self.acp_sessions.retire(thread_id)
+            matching = False
+        if not matching:
             # Reuse the ACP middleware for discovery only. There is no root
             # admission, prompt, live publication, or tool-call authority.
             turn.prewarm = True

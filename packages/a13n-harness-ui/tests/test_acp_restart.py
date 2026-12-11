@@ -57,6 +57,7 @@ def configure(tmp_path, monkeypatch, transport="resume", behavior="interrupt", s
         kind="acp_agent",
         id="acp-restart",
         name="Restart Fixture",
+        preset="antigravity" if behavior == "model-missing" else "custom",
         instructions=_GUIDANCE,
         command=sys.executable,
         args=args,
@@ -273,7 +274,7 @@ async def test_acp_user_stop_excludes_restart(tmp_path, monkeypatch, race):
     assert await saved_batch(settings) is None
 
 
-@pytest.mark.parametrize("case", ["unsupported", "resume-error", "options-error"])
+@pytest.mark.parametrize("case", ["unsupported", "resume-error", "options-error", "model-missing"])
 async def test_acp_restart_exclusion_or_failure_does_not_block_native_family(tmp_path, monkeypatch, case):
     unsupported = case == "unsupported"
     settings, config, journal = configure(tmp_path, monkeypatch, "none" if unsupported else "resume", case)
@@ -318,6 +319,10 @@ async def test_acp_restart_exclusion_or_failure_does_not_block_native_family(tmp
         assert {item.thread_id: item.state for item in batch.results} == (
             {native.thread_id: "restored"} if unsupported else {native.thread_id: "restored", acp.thread_id: "blocked"}
         )
+        if case == "model-missing":
+            restored_acp = await app._root_runs.latest(acp.thread_id)
+            assert restored_acp is not None and restored_acp.failure is not None
+            assert restored_acp.failure.code == "acp_model_unavailable"
         restored_native = await app._root_runs.active(native.thread_id) or await app._root_runs.latest(native.thread_id)
         assert restored_native is not None
         assert (

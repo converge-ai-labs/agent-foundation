@@ -1348,6 +1348,8 @@
   "Sign in to {{agent}} before sending.": "Sign in to {{agent}} before sending.",
   "The selected ACP agent is no longer available. Choose another agent or check Settings.": "The selected ACP agent is no longer available. Choose another agent or check Settings.",
   "Could not load {{agent}} options.": "Could not load {{agent}} options.",
+  "Choose a model for {{agent}} before sending.": "Choose a model for {{agent}} before sending.",
+  "No model is available for {{agent}}. Retry loading options.": "No model is available for {{agent}}. Retry loading options.",
   "Checking coordinator status…": "Checking coordinator status…",
   "Remove assignment": "Remove assignment",
   "Could not load model settings.": "Could not load model settings.",

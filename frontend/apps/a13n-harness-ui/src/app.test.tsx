@@ -339,7 +339,12 @@ it("refreshes incomplete ACP options on opening Agent & Model in a saved chat", 
     if (path === "/api/selectors")
       return json({
         agents: [
-          { agent_id: "external", name: "Fixture Agent", kind: "acp_agent" },
+          {
+            agent_id: "external",
+            name: "Fixture Agent",
+            kind: "acp_agent",
+            preset: "antigravity",
+          },
         ],
         environments: [],
         models: [],
@@ -397,6 +402,9 @@ it("refreshes incomplete ACP options on opening Agent & Model in a saved chat", 
     );
     await waitFor(() => expect(reads).toBe(1));
     expect(panel.textContent).not.toContain("Fixture Model A");
+    await screen.findByText(
+      "No model is available for Fixture Agent. Retry loading options.",
+    );
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     await user.click(panel);
     const row = await screen.findByRole("button", { name: "Model" });
@@ -438,13 +446,15 @@ it("refreshes incomplete ACP options on opening Agent & Model in a saved chat", 
     const send = screen.getByRole<HTMLButtonElement>("button", {
       name: "Send",
     });
-    await waitFor(() => expect(send.disabled).toBe(false));
+    await screen.findByText("Choose a model for Fixture Agent before sending.");
+    expect(send.disabled).toBe(true);
     invalidateOptions(2);
     await waitFor(() => expect(reads).toBe(3));
-    expect(panel.querySelector("[data-acp-loading]")).toBeNull();
-    expect(send.disabled).toBe(false);
+    expect(panel.querySelector("[data-acp-loading]")).toBeTruthy();
+    expect(send.disabled).toBe(true);
     await act(async () => finishBackgroundRead());
     await waitFor(() => expect(panel.textContent).toContain("Fixture Model B"));
+    expect(send.disabled).toBe(false);
     await user.click(panel);
     await user.click(await screen.findByRole("button", { name: "Model" }));
     await user.click(screen.getByRole("button", { name: "Fixture Model A" }));

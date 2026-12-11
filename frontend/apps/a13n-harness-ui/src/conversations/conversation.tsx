@@ -62,11 +62,13 @@ import { currentGoal } from "./goal-status";
 import { RunActivity } from "./run-activity";
 import {
   AcpOptions,
+  acpBoundModelId,
   acpModelOption,
   acpOptionLabel,
   acpOptionsKey,
   acpRunBlock,
   acpThinkingOption,
+  hasSelectableAcpModel,
   useAcpOptionChange,
   useAcpOptions,
 } from "./acp-options";
@@ -85,7 +87,7 @@ import {
   CoordinatorSettings,
 } from "./coordinator-settings";
 import { WorkInspector } from "./work-inspector";
-import { RootFailureNotice } from "./failure-notice";
+import { RootFailureNotice, rootFailureState } from "./failure-notice";
 import {
   refreshThreadLists,
   rewindHistory,
@@ -1092,10 +1094,28 @@ function ConversationContent({
   const [acpPickerScope, setAcpPickerScope] = useState<string>();
   useEffect(() => setAcpPickerScope(undefined), [acpOptionsScope]);
   const acpPickerOpened = acpPickerScope === acpOptionsScope;
+  const snapshotOperation = display.snapshot?.root_operation;
+  const { savedFailure, settled, retainedFailure } = rootFailureState(
+    observedOperation.data ??
+      (snapshotOperation?.receipt.receipt_id === receipt
+        ? snapshotOperation
+        : undefined),
+    thread?.last_execution ?? display.snapshot?.thread.thread.last_execution,
+  );
+  const failureCode = savedFailure?.code ?? retainedFailure?.error_code;
+  const acpAuthFailure = failureCode === "acp_auth_required";
+  const acpModelFailure = failureCode === "acp_model_unavailable";
+  const acpSetupFailure = acpAuthFailure || acpModelFailure;
+  const acpFailureReceipt = acpSetupFailure
+    ? savedFailure
+      ? settled?.receipt.receipt_id
+      : retainedFailure?.execution_id
+    : undefined;
   const acpOptionsFetchEnabled =
     acpOptionsEnabled &&
     !acpActive &&
     (!savedExternalModel ||
+      acpModelFailure ||
       acpPickerOpened ||
       queries.getQueryData(optionsKey) !== undefined);
   const acpOptions = useAcpOptions(
@@ -1111,15 +1131,17 @@ function ConversationContent({
   const selectedAgent = selectors.data?.agents.find(
     (item) => item.agent_id === thread?.configuration.agent_source.id,
   );
-  const acpPreset = acpAgent ? selectedAgent?.preset : undefined;
+  const acpPreset = acpAgent
+    ? (detail.data?.model_display?.model_identity ?? selectedAgent?.preset)
+    : undefined;
   const antigravityAgentId =
     ownerCanCompose && acpAgent && acpPreset === "antigravity"
       ? acpAgent
       : undefined;
   const effectiveExternalModelId =
-    (modelOption && modelOption.value !== ""
-      ? String(modelOption.value)
-      : undefined) ?? savedExternalModelId;
+    acpOptions.data !== undefined
+      ? acpBoundModelId(acpOptions.data)
+      : savedExternalModelId;
   const acpQuotaAlert = useAcpQuotaAlert(
     antigravityAgentId,
     effectiveExternalModelId,
@@ -1328,16 +1350,18 @@ function ConversationContent({
         </Link>
       </div>
     );
-  const acpAuthFailure =
-    thread?.last_execution?.error_code === "acp_auth_required" ||
-    observedOperation.data?.outcome?.continuation.failure?.code ===
-      "acp_auth_required";
+  const retrySetupInput =
+    draft.submission.kind === "accepted" &&
+    draft.submission.receipt === acpFailureReceipt
+      ? draft.submission.retryParts
+      : undefined;
   const retryInput = acpAuthFailure
     ? draft.localInputs.findLast(
         (input) => input.state === "accepted" && input.action === "send",
       )
     : undefined;
   const retryParts =
+    retrySetupInput ??
     retryInput?.parts.flatMap<string | { attachment_id: string }>((part) => {
       const raw = part.metadata?.harness_ui;
       const attachment =
@@ -1352,7 +1376,8 @@ function ConversationContent({
       )
         return [{ attachment_id: attachment.attachment_id }];
       return part.text && part.text !== "[Attachment]" ? [part.text] : [];
-    }) ?? [];
+    }) ??
+    [];
   const acpBlock = acpOptionsFetchEnabled
     ? acpRunBlock({
         agentName:
@@ -1361,7 +1386,11 @@ function ConversationContent({
           acpAgent ??
           "",
         hasData: !!savedExternalModel || acpOptions.data !== undefined,
-        hasModel: !!savedExternalModel || !!modelOption,
+        hasModel:
+          !!effectiveExternalModelId &&
+          (!acpModelFailure || acpOptions.data !== undefined),
+        modelOption,
+        preset: acpPreset,
         isFetching: acpOptions.isFetching,
         isError: acpOptions.isError,
         error: acpOptions.error,
@@ -1422,7 +1451,7 @@ function ConversationContent({
       lastExecution={thread?.last_execution}
       acpAuthPath={acpAuthPath}
       threadId={threadId}
-      receipt={receipt}
+      receipt={acpFailureReceipt ?? receipt}
       display={display}
       continuationId={detail.data?.continuation_id}
       completedContinuationId={thread?.completion?.continuation_id}
@@ -1431,7 +1460,7 @@ function ConversationContent({
         guest ||
         readOnly ||
         thread?.archived ||
-        (acpAuthFailure && !retryParts.length)
+        (acpSetupFailure && !retryParts.length)
           ? undefined
           : () => {
               if (!canSubmitNow()) return;
@@ -1441,7 +1470,7 @@ function ConversationContent({
                 threadId,
                 undefined,
                 () => appContexts?.capture(threadId) ?? [],
-                acpAuthFailure ? retryParts : undefined,
+                acpSetupFailure ? retryParts : undefined,
               ).finally(reconcile);
             }
       }
@@ -1452,7 +1481,7 @@ function ConversationContent({
         draft.submission.kind === "pending" ||
         draft.submission.kind === "unknown" ||
         (draft.submission.kind === "accepted" &&
-          draft.submission.receipt !== receipt)
+          draft.submission.receipt !== (acpFailureReceipt ?? receipt))
       }
     />
   );
@@ -1973,18 +2002,23 @@ function ConversationContent({
                     if (
                       acpOptionsFetchEnabled &&
                       !acpChange.isPending &&
-                      (!modelOption || acpOptions.isStale || acpOptions.isError)
+                      (!hasSelectableAcpModel(acpOptions.data) ||
+                        acpOptions.isStale ||
+                        acpOptions.isError)
                     )
                       void acpOptions.refetch({ cancelRefetch: false });
                   }}
                   externalLoading={acpBlock?.kind === "loading"}
                   externalModel={
-                    acpOptionLabel(modelOption, t("No model selected")) ??
-                    savedExternalModel
+                    acpOptions.data !== undefined
+                      ? acpOptionLabel(modelOption, t("No model selected"))
+                      : savedExternalModel
                   }
                   externalModelId={effectiveExternalModelId}
                   externalThinking={
-                    acpOptionLabel(thinkingOption) ?? savedExternalThinking
+                    acpOptions.data !== undefined
+                      ? acpOptionLabel(thinkingOption)
+                      : savedExternalThinking
                   }
                   quotaAlert={acpQuotaAlert ?? codexQuotaAlert}
                   quota={
