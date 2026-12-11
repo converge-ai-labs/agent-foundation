@@ -194,13 +194,21 @@ class TerminalProjectionService:
             unavailable = tuple(sorted(set(recency) - source.projects.keys()))
         active_ids = await self._root_runs.active_thread_ids() if include_active or include_pending else ()
         waiting_ids: tuple[str, ...] = ()
-        partition_active_ids = active_ids
         if include_pending and pinned is not True:
             waiting_roots = set(await self._store.threads.waiting_root_ids())
             waiting_owners = await self._store.threads.unarchived_worker_owners(waiting_roots.difference(active_ids))
             waiting_ids = tuple(waiting_roots | waiting_owners)
-            active_owners = await self._store.threads.unarchived_worker_owners(active_ids)
-            partition_active_ids = (*active_ids, *active_owners.difference(waiting_ids))
+        active_owners = (
+            await self._store.threads.unarchived_worker_owners(active_ids)
+            if pinned is not True and (include_pending or independent_only)
+            else set()
+        )
+        partition_active_ids = (*active_ids, *active_owners.difference(waiting_ids))
+        # Project/Recent navigation keeps an archived owner as an anchor for
+        # active workers without adding it to history or the unarchived total.
+        archived_anchors = (
+            independent_only and include_active and not include_pending and pinned is False and bool(active_owners)
+        )
         list_records = partial(
             self._threads.list_thread_records,
             query=query,
@@ -209,6 +217,7 @@ class TerminalProjectionService:
             project_ids=unavailable,
             coordinator_thread_id=coordinator_thread_id,
             independent_only=independent_only,
+            exclude_bot=independent_only or pinned is True,
             include_archived=include_archived,
             archived_only=archived_only,
             pinned=pinned,
@@ -225,13 +234,18 @@ class TerminalProjectionService:
             while True:
                 page = await list_records(
                     active_only=active,
+                    include_archived=include_archived or (active is True and archived_anchors),
                     pending_only=pending,
                     starred=starred,
                     cursor=partition_cursor,
                     limit=100,
                     count="none",
                 )
-                threads.extend(page.threads)
+                threads.extend(
+                    thread
+                    for thread in page.threads
+                    if include_archived or archived_only or not thread.archived or thread.thread_id in active_owners
+                )
                 partition_cursor = page.next_cursor
                 if partition_cursor is None:
                     return threads
@@ -310,10 +324,7 @@ class TerminalProjectionService:
         active_child_ids = await self._children.active_execution_ids()
         active_worker_counts: dict[str, int] = {}
         waiting_worker_owners: set[str] = set()
-        if any(
-            thread.role == "coordinator" and not thread.archived and (thread.unarchived_worker_count or 0) > 0
-            for thread in threads
-        ):
+        if any(thread.role == "coordinator" and (thread.unarchived_worker_count or 0) > 0 for thread in threads):
             active_ids = set(await self._root_runs.active_thread_ids())
             active_worker_counts = await self._store.threads.unarchived_worker_counts(active_ids)
             waiting_ids = set(await self._store.threads.waiting_root_ids()).difference(active_ids)

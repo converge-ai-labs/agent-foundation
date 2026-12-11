@@ -1337,6 +1337,7 @@ class ThreadRepository:
         pending_only: bool | None = None,
         waiting_ids: tuple[str, ...] = (),
         include_hidden: bool = False,
+        exclude_bot: bool = False,
         exclude_app_threads: bool = False,
         app_id: str | None = None,
         coordinator_thread_id: str | None = None,
@@ -1403,6 +1404,8 @@ class ThreadRepository:
             predicates: list[ColumnElement[bool]] = []
             if not include_hidden:
                 predicates.append(ThreadRecord.hidden.is_(False))
+            if exclude_bot:
+                predicates.append(ThreadRecord.thread_id != BOT_THREAD_ID)
             if exclude_app_threads:
                 predicates.append(ThreadRecord.app_id.is_(None))
             if app_id is not None:

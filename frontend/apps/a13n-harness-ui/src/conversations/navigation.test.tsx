@@ -103,6 +103,7 @@ function page(
         (item) => item.configuration.project_id === project && !item.pinned,
       )
       .map((item) => ({
+        ...metadataRows[item.thread_id],
         thread: withWorkerCount(item),
         project_name: project ?? "No project",
       })),
@@ -520,11 +521,6 @@ beforeEach(async () => {
               503,
             );
           const result = page(["Older one", "Older two"]);
-          result.rows.push(
-            ...workerThreads
-              .slice(1)
-              .map((item) => ({ thread: item, project_name: "One" })),
-          );
           return json(result);
         }
         if (url.searchParams.get("project_id") === "project-one") {
@@ -533,15 +529,38 @@ beforeEach(async () => {
             [recentTitle, "Recent 2", "Recent 3", "Recent 4", "Recent 5"],
             "one-next",
           );
-          result.rows = [
-            ...coordinators.filter(
+          result.active_rows = result.active_rows.filter(
+            ({ thread }) => thread.role !== "worker",
+          );
+          for (const lead of coordinators) {
+            if (lead.pinned) continue;
+            const active_worker_count = activeThreads.filter(
+              (worker) => worker.coordinator_thread_id === lead.thread_id,
+            ).length;
+            if (active_worker_count || lead.root_activity.state !== "inactive")
+              result.active_rows.push({
+                thread: withWorkerCount(lead),
+                project_name: "One",
+                active_worker_count,
+              });
+          }
+          result.total +=
+            result.starred_rows.length +
+            result.active_rows.filter(
+              ({ thread }) => !thread.archived && thread.role !== "coordinator",
+            ).length +
+            coordinators.filter((lead) => !lead.archived && !lead.pinned)
+              .length;
+          result.rows = coordinators
+            .filter(
               (item) =>
                 !item.archived &&
                 !item.pinned &&
-                !offPageOwners.has(item.thread_id),
-            ),
-            ...workerThreads.slice(0, 1),
-          ]
+                !offPageOwners.has(item.thread_id) &&
+                !result.active_rows.some(
+                  ({ thread }) => thread.thread_id === item.thread_id,
+                ),
+            )
             .map((item) => ({
               thread: withWorkerCount(item),
               project_name: "One",
@@ -1129,7 +1148,7 @@ it("keeps workers collapsed on direct navigation and pages them separately from 
     activity
       .find((url) => url.searchParams.get("project_id") === "project-one")
       ?.searchParams.get("independent_only"),
-  ).toBe("false");
+  ).toBe("true");
   const route = screen.getByLabelText("Current route");
   fireEvent.click(
     screen.getByRole("button", { name: "Expand workers for coordinator-one" }),
@@ -1164,6 +1183,31 @@ it("keeps workers collapsed on direct navigation and pages them separately from 
   expect(screen.getByRole("link", { name: "Recent 1" })).toBeTruthy();
   expect(writes).toHaveLength(0);
 });
+
+it.each([false, true])(
+  "anchors an off-page selected worker's owner (archived=%s)",
+  async (archived) => {
+    coordinators = [
+      { ...thread("Off-page owner"), role: "coordinator", archived },
+    ];
+    offPageOwners.add("Off-page owner");
+    workerThreads = [
+      {
+        ...thread("selected-worker"),
+        role: "worker",
+        coordinator_thread_id: "Off-page owner",
+      },
+    ];
+    mount("/threads/selected-worker");
+    await screen.findByRole("link", { name: /Off-page owner.*Coordinator/ });
+    expect(lookups.some((ids) => ids.includes("Off-page owner"))).toBe(true);
+    expect(screen.queryByRole("link", { name: "selected-worker" })).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Expand workers for Off-page owner" }),
+    );
+    await screen.findByRole("link", { name: "selected-worker" });
+  },
+);
 
 it("keeps loaded workers mounted and retries their failed refresh at the top of navigation", async () => {
   coordinators = [
@@ -1391,6 +1435,140 @@ it("immediately hides an archived Coordinator with idle workers without redundan
   vi.restoreAllMocks();
 });
 
+it.each(["projects", "recent"])(
+  "paginates visible roots in %s without counting workers",
+  async (view) => {
+    localStorage.setItem("a13n-harness-ui.navigation-view", view);
+    const working = {
+      ...thread("Working lead"),
+      role: "coordinator" as const,
+      unarchived_worker_count: 3,
+    };
+    const starred = ["First starred", "Second starred"].map((id) => ({
+      thread: {
+        ...thread(id),
+        role: "coordinator" as const,
+        starred: true,
+        unarchived_worker_count: 1,
+      },
+    }));
+    const unread = {
+      ...thread("Unread chat"),
+      unread: true,
+      read_state_version: 1,
+    };
+    const results = new ResultTracker(testTransport());
+    results.observe(unread as Schema<"ThreadSummary">);
+    const original = fetch;
+    const mocked = vi.fn(async (request: Request) => {
+      const url = new URL(request.url);
+      if (
+        url.pathname !== "/api/threads/activity" ||
+        url.searchParams.get("pinned") !== "false"
+      )
+        return original(request);
+      const rootsOnly = url.searchParams.get("independent_only") === "true";
+      return json({
+        active_rows: [{ thread: working, active_worker_count: 1 }],
+        starred_rows: view === "projects" ? starred : [],
+        rows: [{ thread: unread }, ...(view === "recent" ? starred : [])],
+        total: rootsOnly ? 4 : 9,
+        next_cursor: rootsOnly ? null : "workers-only",
+      });
+    });
+    vi.stubGlobal("fetch", mocked);
+    mount("/", false, results);
+    if (view === "projects")
+      fireEvent.click(await screen.findByRole("button", { name: /^One/ }));
+    const group = await screen.findByRole("region", {
+      name: view === "projects" ? "One" : "Recent chats",
+    });
+    await within(group).findByRole("link", {
+      name: /Working lead.*1 worker active/,
+    });
+    expect(within(group).getAllByRole("link")).toHaveLength(4);
+    expect(
+      within(group).getByRole("button", {
+        name: "Expand workers for Working lead",
+      }),
+    ).toBeTruthy();
+    expect(
+      within(group).queryByRole("button", { name: /Show more/ }),
+    ).toBeNull();
+  },
+);
+
+it.each([false, true])(
+  "handles an unread root already shown beyond the Project cursor (older root=%s)",
+  async (hasOlderRoot) => {
+    const results = new ResultTracker(testTransport());
+    const unread = {
+      ...thread("Already visible"),
+      unread: true,
+      read_state_version: 1,
+    };
+    results.observe(unread as Schema<"ThreadSummary">);
+    results.observe({
+      ...unread,
+      thread_id: "hidden-app",
+      title: "Hidden App chat",
+      app_id: "fixture",
+      hidden: true,
+    } as Schema<"ThreadSummary">);
+    const cursors: (string | null)[] = [];
+    const original = fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (request: Request) => {
+        const url = new URL(request.url);
+        if (
+          url.pathname !== "/api/threads/activity" ||
+          url.searchParams.get("project_id") !== "project-one"
+        )
+          return original(request);
+        const cursor = url.searchParams.get("cursor");
+        cursors.push(cursor);
+        return json({
+          rows: [
+            {
+              thread:
+                cursor === "next"
+                  ? unread
+                  : thread(cursor === "older" ? "Older root" : "Recent root"),
+            },
+          ],
+          total: hasOlderRoot ? 3 : 2,
+          next_cursor: !cursor
+            ? "next"
+            : cursor === "next" && hasOlderRoot
+              ? "older"
+              : null,
+        });
+      }),
+    );
+    mount("/", false, results);
+    fireEvent.click(await screen.findByRole("button", { name: /^One/ }));
+    await screen.findByRole("link", { name: "Recent root" });
+    expect(screen.getByRole("link", { name: /Already visible/ })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /Hidden App chat/ })).toBeNull();
+    if (hasOlderRoot) {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Show more chats in One" }),
+      );
+      await screen.findByRole("link", { name: "Older root" });
+      expect(cursors).toEqual([null, "next", "older"]);
+      expect(
+        screen.getAllByRole("link", { name: /Already visible/ }),
+      ).toHaveLength(1);
+    } else {
+      expect(cursors).toEqual([null]);
+    }
+    expect(
+      screen.queryByRole("button", { name: "Show more chats in One" }),
+    ).toBeNull();
+  },
+);
+
 it("keeps all project stars above ordinary recent rows across More and shared updates", async () => {
   starredThreads = Array.from({ length: 7 }, (_, index) => ({
     ...thread(`Reference ${index}`),
@@ -1513,7 +1691,7 @@ it("retains Coordinator summaries during delayed refresh and failed worker disco
     coordinator_thread_id: "owner",
     root_activity: { state: "running" },
   }));
-  // Duplicate in history and a deliberately incomplete disclosure snapshot.
+  // A deliberately incomplete disclosure snapshot.
   workerThreads = [activeThreads[0]];
   unsentDrafts = [
     {

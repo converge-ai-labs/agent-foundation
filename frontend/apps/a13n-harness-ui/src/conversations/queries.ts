@@ -193,7 +193,12 @@ export function useThreads(
       (pinned === undefined ? true : Boolean(row.thread.pinned) === pinned);
     // Global pinned queries carry active workers of pinned Coordinators in active_rows.
     const keepActive = (row: Schema<"ThreadActivityView">) =>
-      keepArchived(row) &&
+      (keepArchived(row) ||
+        (!archivedOnly &&
+          independentOnly &&
+          !includePending &&
+          pinned === false &&
+          (row.active_worker_count ?? 0) > 0)) &&
       (pinned === true
         ? Boolean(row.thread.pinned) || row.thread.role === "worker"
         : pinned === false
@@ -217,7 +222,7 @@ export function useThreads(
         })),
       }
     );
-  }, [data, archived, archivedOnly, pinned]);
+  }, [data, archived, archivedOnly, independentOnly, includePending, pinned]);
   return {
     data: filtered,
     error: list.error,

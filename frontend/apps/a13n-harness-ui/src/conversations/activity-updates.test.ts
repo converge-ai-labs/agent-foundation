@@ -245,6 +245,53 @@ it("reconciles pinned and unpinned queries when a remote pin state changes", asy
   client.clear();
 });
 
+it.each([false, true])(
+  "reconciles Project active partitions when only a Coordinator's workers change (owner archived=%s)",
+  async (archived) => {
+    vi.useFakeTimers();
+    const client = new QueryClient();
+    const rootsKey = (project: string, status = false) => [
+      ...key(project),
+      undefined,
+      true,
+      false,
+      true,
+      status,
+    ];
+    const project = rootsKey("one");
+    const other = rootsKey("two");
+    const status = rootsKey("one", true);
+    const owner: Row = {
+      ...row("owner"),
+      thread: { ...row("owner").thread, role: "coordinator", archived },
+      active_worker_count: 0,
+    };
+    const initial = page(archived ? [] : [owner]);
+    client.setQueryData(project, initial);
+    client.setQueryData(status, initial);
+    client.setQueryData(other, page([]));
+
+    const active = { ...owner, active_worker_count: 1 };
+    applyActivityUpdates(client, [active], ["owner"]);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(client.getQueryState(project)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(other)?.isInvalidated).toBe(false);
+    expect(client.getQueryState(status)?.isInvalidated).toBe(!archived);
+
+    client.setQueryData(project, {
+      ...initial,
+      pages: [{ ...initial.pages[0], rows: [], active_rows: [active] }],
+    });
+    applyActivityUpdates(client, [owner], ["owner"]);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(client.getQueryState(project)?.isInvalidated).toBe(true);
+    expect(
+      client.getQueryData<InfiniteData<Page>>(project)?.pages[0].active_rows,
+    ).toEqual(archived ? [] : [{ ...owner, observedAt: expect.any(Number) }]);
+    client.clear();
+  },
+);
+
 it("reconciles the pinned query when a worker owned by a pinned Coordinator starts running", async () => {
   vi.useFakeTimers();
   const client = new QueryClient();

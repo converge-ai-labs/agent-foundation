@@ -161,6 +161,7 @@ class _ThreadCursor(SurfaceModel):
     independent_only: bool = False
     visible_thread_ids: tuple[str, ...] | None = None
     include_hidden: bool = False
+    exclude_bot: bool = False
     exclude_app_threads: bool = False
     app_id: str | None = None
     sort: Literal["updated", "activity", "touched", "pinned"] = "updated"
@@ -264,6 +265,7 @@ class ThreadProjectionService:
         independent_only: bool = False,
         visible_thread_ids: tuple[str, ...] | None = None,
         include_hidden: bool = False,
+        exclude_bot: bool = False,
         exclude_app_threads: bool = False,
         app_id: str | None = None,
         sort: Literal["updated", "activity", "touched", "pinned"] = "updated",
@@ -309,6 +311,7 @@ class ThreadProjectionService:
                 or decoded.independent_only != independent_only
                 or decoded.visible_thread_ids != visible_thread_ids
                 or decoded.include_hidden is not include_hidden
+                or decoded.exclude_bot is not exclude_bot
                 or decoded.exclude_app_threads is not exclude_app_threads
                 or decoded.app_id != app_id
                 or decoded.sort != sort
@@ -340,6 +343,7 @@ class ThreadProjectionService:
             pending_only=pending_only,
             waiting_ids=waiting_ids,
             include_hidden=include_hidden,
+            exclude_bot=exclude_bot,
             exclude_app_threads=exclude_app_threads,
             app_id=app_id,
             before=before,
@@ -375,6 +379,7 @@ class ThreadProjectionService:
                     independent_only=independent_only,
                     visible_thread_ids=visible_thread_ids,
                     include_hidden=include_hidden,
+                    exclude_bot=exclude_bot,
                     exclude_app_threads=exclude_app_threads,
                     app_id=app_id,
                     sort=sort,

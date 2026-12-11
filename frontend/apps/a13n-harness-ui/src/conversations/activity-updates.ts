@@ -29,14 +29,44 @@ type Pending = {
 const pending = new WeakMap<QueryClient, Pending>();
 
 function belongs(query: Query, row: Row, client: QueryClient) {
-  const [, , projectId, archived, scope, , archivedOnly] = query.queryKey;
-  const [, , , , , , , , , coordinatorId, independentOnly, pinned] =
+  const [, , projectId, archived, scope, , archivedOnly, includeActive] =
     query.queryKey;
+  const [
+    ,
+    ,
+    ,
+    ,
+    ,
+    ,
+    ,
+    ,
+    ,
+    coordinatorId,
+    independentOnly,
+    pinned,
+    ,
+    includePending,
+  ] = query.queryKey;
   const thread = row.thread;
   if (coordinatorId && thread.coordinator_thread_id !== coordinatorId)
     return false;
   if (independentOnly && thread.role === "worker") return false;
-  if (archivedOnly ? !thread.archived : !archived && thread.archived)
+  if (
+    thread.hidden ||
+    (thread.thread_id === "thread_bot" && (independentOnly || pinned === true))
+  )
+    return false;
+  const archivedAnchor =
+    includeActive &&
+    independentOnly &&
+    pinned === false &&
+    !includePending &&
+    (row.active_worker_count ?? 0) > 0;
+  if (
+    archivedOnly
+      ? !thread.archived
+      : !archived && thread.archived && !archivedAnchor
+  )
     return false;
   if (pinned === true) {
     if (!thread.pinned) {
@@ -132,6 +162,10 @@ export function applyActivityUpdates(
     const reconcile: string[] = [];
     const affected: string[] = [];
     const statusMode = query.queryKey[13] === true;
+    const partitionActiveOwners =
+      query.queryKey[7] === true &&
+      query.queryKey[10] === true &&
+      query.queryKey[11] !== true;
     for (const id of ids) {
       const old = existing.get(id);
       const next = updates.get(id);
@@ -159,6 +193,9 @@ export function applyActivityUpdates(
               next.thread.excerpt?.latest_reply)) ||
         (statusMode &&
           navigationStatus(old).group !== navigationStatus(next).group) ||
+        (partitionActiveOwners &&
+          (old.active_worker_count ?? 0) > 0 !==
+            (next.active_worker_count ?? 0) > 0) ||
         old.thread.touched_at !== next.thread.touched_at ||
         old.thread.archived !== next.thread.archived ||
         old.thread.starred !== next.thread.starred ||

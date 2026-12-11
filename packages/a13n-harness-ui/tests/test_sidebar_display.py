@@ -14,7 +14,7 @@ from a13n_harness_ui.storage.contracts import (
     ThreadConfigurationPatch,
     ThreadExecution,
 )
-from a13n_harness_ui.surfaces import NewThreadDefaults
+from a13n_harness_ui.surfaces import NewThreadDefaults, ThreadMetadataMutation, ThreadMetadataPatch
 from a13n_harness_ui.thread_link_models import WorktreeLink
 
 from .protocol_test_support import listener_with_app
@@ -106,6 +106,84 @@ async def test_status_partitions_off_page_attention_and_coordinator_workers(tmp_
         assert unread.thread_id not in changed
         assert decision.thread_id in changed and not changed[decision.thread_id]["thread"]["unread"]
         assert failed.thread_id in changed
+
+
+async def test_root_sidebar_pages_exclude_workers_and_preserve_active_owner_anchors(tmp_path, monkeypatch):
+    configuration = _write_configuration(tmp_path)
+    async with (
+        listener_with_app(tmp_path, configuration_path=configuration) as (http, _, app),
+        httpx.AsyncClient(base_url=http, headers=HEADERS, trust_env=False) as client,
+    ):
+        working = await app.create_thread(coordinator=True)
+        archived = await app.create_thread(coordinator=True)
+        archived_worker = await app.create_thread(coordinator_thread_id=archived.thread_id)
+        await app.update_thread_metadata(
+            thread_id=archived.thread_id,
+            mutation=ThreadMetadataMutation(
+                expected_version=archived.metadata_version, patch=ThreadMetadataPatch(archived=True)
+            ),
+        )
+        starred = [await app.create_thread(coordinator=True) for _ in range(2)]
+        for lead in starred:
+            await app.update_thread_metadata(
+                thread_id=lead.thread_id,
+                mutation=ThreadMetadataMutation(
+                    expected_version=lead.metadata_version, patch=ThreadMetadataPatch(starred=True)
+                ),
+            )
+        app_chat = await app.create_thread(defaults=NewThreadDefaults(project_id="project-main"), app_id="fixture")
+        await app.mark_thread_unread(app_chat.thread_id)
+        await app.create_thread(defaults=NewThreadDefaults(project_id="project-main"), app_id="fixture", hidden=True)
+        workers = [await app.create_thread(coordinator_thread_id=working.thread_id) for _ in range(7)]
+        for lead in starred:
+            await app.create_thread(coordinator_thread_id=lead.thread_id)
+        projectless = await app.create_thread(defaults=NewThreadDefaults(project_id=None))
+        await app._threads.bot_thread()
+
+        async def active_ids():
+            return workers[0].thread_id, archived_worker.thread_id
+
+        monkeypatch.setattr(app._root_runs, "active_thread_ids", active_ids)
+
+        async def activity(**params):
+            response = await client.get("/api/threads/activity", params=params)
+            assert response.is_success, response.text
+            return response.json()
+
+        def ids(page, key):
+            return [row["thread"]["thread_id"] for row in page[key]]
+
+        scope = {"independent_only": True, "pinned": False, "include_active": True}
+        project = await activity(**scope, project_id="project-main", include_starred=True, limit=5)
+        assert project["total"] == 4
+        assert set(ids(project, "active_rows")) == {working.thread_id, archived.thread_id}
+        for row in project["active_rows"]:
+            assert row["thread"]["root_activity"]["state"] == "inactive"
+            assert row["active_worker_count"] == 1
+        assert set(ids(project, "starred_rows")) == {lead.thread_id for lead in starred}
+        assert ids(project, "rows") == [app_chat.thread_id]
+        assert project["next_cursor"] is None
+
+        first = await activity(**scope, limit=3)
+        assert first["total"] == 5
+        assert ids(first, "rows") == [projectless.thread_id, app_chat.thread_id, starred[1].thread_id]
+        older = await activity(**scope, limit=3, cursor=first["next_cursor"])
+        assert ids(older, "rows") == [starred[0].thread_id]
+        assert older["active_rows"] == [] and older["next_cursor"] is None
+        assert (await activity(**scope, project_scope="projectless", limit=1))["next_cursor"] is None
+        assert ids(await activity(**scope, include_pending=True), "active_rows") == [working.thread_id]
+
+        await app.update_thread_metadata(
+            thread_id=working.thread_id,
+            mutation=ThreadMetadataMutation(
+                expected_version=working.metadata_version, patch=ThreadMetadataPatch(pinned=True)
+            ),
+        )
+        pinned = await activity(pinned=True, include_active=True, limit=1)
+        assert ids(pinned, "rows") == [working.thread_id]
+        assert pinned["rows"][0]["active_worker_count"] == 1
+        assert pinned["total"] == 1 and pinned["next_cursor"] is None
+        assert ids(await activity(**scope), "active_rows") == [archived.thread_id]
 
 
 async def test_branch_snapshot_precedence_updates_outside_activity_reads(tmp_path, monkeypatch):
