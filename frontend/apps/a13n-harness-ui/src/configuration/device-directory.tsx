@@ -68,7 +68,7 @@ export function DeviceDirectory({
         value={value}
         onChange={onChange}
         description={t(
-          "Enter a full path on the device. This folder does not restrict access to other files.",
+          "Enter a full path on the device. Choosing a directory does not restrict access to other files.",
         )}
       />
       <div className="flex flex-wrap gap-2">
@@ -98,7 +98,7 @@ export function DeviceDirectory({
         <div>
           <p role="status">
             {t(
-              "Device offline. Keep or enter a folder path, or remove it from the selection.",
+              "Device offline. Keep or enter a directory path, or remove the directory.",
             )}
           </p>
           <Button
@@ -113,7 +113,9 @@ export function DeviceDirectory({
         </div>
       )}
       {info.data?.available && !info.data.directory_discovery && (
-        <p>{t("Folder browsing is off. Use the default or enter a path.")}</p>
+        <p>
+          {t("Directory browsing is off. Use the default or enter a path.")}
+        </p>
       )}
       <ErrorNotice error={info.error} retry={() => void info.refetch()} />
       {location && (
@@ -158,7 +160,7 @@ export function DeviceDirectory({
                     setLocation(undefined);
                   }}
                 >
-                  {t("Choose folder")}
+                  {t("Choose a directory")}
                 </Button>
               </div>
               <ScrollArea autoHeight scrollbarGutter className="max-h-64">

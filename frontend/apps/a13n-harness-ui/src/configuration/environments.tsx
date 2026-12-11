@@ -26,13 +26,34 @@ import {
   directoryCount,
   FULL_CONTROL_PROFILE_ID,
   selectedWorkingDirectory,
-  localAlias,
+  localAliases,
   type EnvironmentSelection,
 } from "./environment-selection";
 export {
   invalidEnvironments,
   type EnvironmentSelection,
 } from "./environment-selection";
+
+type EnvironmentProfile =
+  Schema<"ThreadSelectorCatalog">["environments"][number];
+
+function profileLabel(
+  profile: EnvironmentProfile,
+  t: ReturnType<typeof useTranslation>["t"],
+) {
+  switch (profile.profile_id) {
+    case "environment-native":
+      return t("Full Control");
+    case "environment-sandbox":
+      return t("Sandbox");
+    case "environment-envd":
+      return t("Full Control · envd");
+    case "environment-desktop":
+      return t("Full Control · envd + Computer Use");
+    default:
+      return profile.name;
+  }
+}
 
 /** Controlled draft only: the enclosing Project, Thread or Composer owns saving. */
 export function EnvironmentsEditor({
@@ -64,9 +85,9 @@ export function EnvironmentsEditor({
   const roots = value.local_roots ?? [];
   const profileId = value.environment_profile_id ?? inheritedProfile;
   const profile = profiles.find((item) => item.profile_id === profileId);
-  const inheritedName = profiles.find(
+  const inherited = profiles.find(
     (item) => item.profile_id === inheritedProfile,
-  )?.name;
+  );
   const selected = selectedWorkingDirectory(value);
   const bindings = value.environment_bindings ?? [];
   const isFullControl = profileId === FULL_CONTROL_PROFILE_ID;
@@ -90,9 +111,10 @@ export function EnvironmentsEditor({
         <LocalFolders
           roots={roots}
           allowEmpty={!requireWorkspace || !!bindings.length}
-          defaultIndex={roots.findIndex(
-            (_, index) => localAlias(index) === selected,
-          )}
+          defaultIndex={localAliases(
+            roots,
+            bindings.map((item) => item.alias),
+          ).indexOf(selected)}
           readiness={readiness}
           onChange={(next) => onChange(changeLocalRoots(value, next))}
         />
@@ -107,7 +129,9 @@ export function EnvironmentsEditor({
               {isFullControl
                 ? t("Full Control")
                 : t("{{name}} - Unavailable", {
-                    name: profile?.name ?? profileId ?? t("Default mode"),
+                    name: profile
+                      ? profileLabel(profile, t)
+                      : (profileId ?? t("Default mode")),
                   })}
             </span>
           </SettingsRow>
@@ -130,13 +154,15 @@ export function EnvironmentsEditor({
                 value: "",
                 label:
                   inheritLabel ??
-                  (inheritedName
-                    ? t("Use default ({{name}})", { name: inheritedName })
+                  (inherited
+                    ? t("Use default ({{name}})", {
+                        name: profileLabel(inherited, t),
+                      })
                     : t("Use default")),
               },
               ...profiles.map((item) => ({
                 value: item.profile_id,
-                label: item.name,
+                label: profileLabel(item, t),
               })),
               ...(value.environment_profile_id &&
               !profiles.some(
@@ -213,8 +239,8 @@ export function EnvironmentsEditor({
             }
           >
             {isFullControl
-              ? t("Remove remote selections")
-              : t("Use Full Control and remove remote selections")}
+              ? t("Remove remote environments")
+              : t("Use Full Control and remove remote environments")}
           </Button>
         </div>
       )}
@@ -303,13 +329,15 @@ function LocalFolders({
                   </strong>
                   {readiness.profileId === "environment-native" ? (
                     <p>
-                      {t("Folder access was not checked: {{path}}", {
+                      {t("Directory access was not checked: {{path}}", {
                         path: readiness.path,
                       })}
                     </p>
                   ) : (
                     <p>
-                      {t("Checked folder: {{path}}", { path: readiness.path })}
+                      {t("Checked directory: {{path}}", {
+                        path: readiness.path,
+                      })}
                     </p>
                   )}
                   <p>{check.data.message}</p>
@@ -347,12 +375,16 @@ export function EnvironmentsSummary({
     (item) => item.profile_id === value.environment_profile_id,
   );
   const selected = selectedWorkingDirectory(value);
+  const aliases = localAliases(
+    value.local_roots ?? [],
+    value.environment_bindings?.map((item) => item.alias),
+  );
   return (
     <div className={styles.summary}>
       <section className={styles.summaryEnvironment}>
         <p className="font-medium">{t("Local - Harness server")}</p>
         <p className="text-muted-foreground">
-          {`${profile?.name ?? value.environment_profile_id ?? t("Default mode")} - `}
+          {`${profile ? profileLabel(profile, t) : (value.environment_profile_id ?? t("Default mode"))} - `}
           {value.local_roots?.length
             ? directoryCount(value.local_roots.length)
             : t("Chat files only")}
@@ -360,7 +392,7 @@ export function EnvironmentsSummary({
         {(value.local_roots ?? []).map((path, index) => (
           <p key={path} className={styles.summaryPath}>
             {path}
-            {localAlias(index) === selected && (
+            {aliases[index] === selected && (
               <span className="ml-2 text-muted-foreground">{t("Default")}</span>
             )}
           </p>

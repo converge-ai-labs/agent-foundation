@@ -349,6 +349,7 @@ class RunCompositionService:
             root=root,
             project_id=parent.project_id,
             project_roots=parent.project_roots,
+            admitted_project_roots=parent.admitted_project_roots,
             environment_profile=profile,
             environment_bindings=parent.environment_bindings,
             default_environment=parent.default_environment,

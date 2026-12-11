@@ -31,7 +31,9 @@ pytestmark = pytest.mark.usefixtures("migrated_databases")
 async def test_cross_directory_resume_reassigns_thread_without_retargeting_projects(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, custom_remote: bool
 ) -> None:
-    path = await _seed(tmp_path, monkeypatch)
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    path = await _seed(project_root, monkeypatch)
     if custom_remote:
         directory = path.parent / "devices"
         directory.mkdir()
@@ -46,7 +48,7 @@ async def test_cross_directory_resume_reassigns_thread_without_retargeting_proje
         assert first == second
         assert first != "project-local"
         configuration = await app.current_configuration()
-        assert configuration.projects["project-local"].roots[0].path == str(tmp_path)
+        assert configuration.projects["project-local"].roots[0].path == str(project_root)
         assert configuration.projects[first].roots[0].path == str(nested)
         backend = SessionBackend(app, CliRequest(), nested, Status())
         thread_id = await backend.ensure_session()
@@ -63,14 +65,14 @@ async def test_cross_directory_resume_reassigns_thread_without_retargeting_proje
             assert (await same.working_directories_status()).endswith("(custom)")
             assert (await app.get_thread(thread_id)).thread.configuration.default_environment == "build"
         before = await app.get_thread(thread_id)
-        other = SessionBackend(app, CliRequest(thread_id=thread_id), tmp_path, Status())
+        other = SessionBackend(app, CliRequest(thread_id=thread_id), project_root, Status())
         assert await other.initialize()
         after = await app.get_thread(thread_id)
         assert after.thread.configuration.project_id == "project-local"
-        assert after.thread.configuration.local_roots == (str(tmp_path),)
+        assert after.thread.configuration.local_roots == (str(project_root),)
         assert after.thread.configuration.working_directory_mode == ("custom" if custom_remote else "project")
         if custom_remote:
-            assert after.thread.configuration.default_environment == "workspace"
+            assert after.thread.configuration.default_environment == "project"
         assert after.thread.configuration.version == before.thread.configuration.version + 1
         assert after.thread.configuration.model_dump(
             exclude={"project_id", "version", "local_roots", "default_environment", "working_directories_available"}

@@ -247,17 +247,16 @@ it("connects inline, waits for the approved resource ID, and saves a remote-only
   expect(
     screen.getByRole("combobox", { name: "Allowed actions" }).textContent,
   ).toContain("Full control");
-  await user.click(screen.getByRole("button", { name: "Use environment" }));
+  await user.click(screen.getByRole("button", { name: "Add environment" }));
   await waitFor(() =>
     expect(
       screen.queryByRole("dialog", { name: "Add environment" }),
     ).toBeNull(),
   );
   expect(savedContent).toBeUndefined();
-  await user.click(screen.getByRole("combobox", { name: "Default folder" }));
-  await user.click(
-    await screen.findByRole("option", { name: "My workstation - /work" }),
-  );
+  expect(
+    screen.getByRole("combobox", { name: "Default directory" }).textContent,
+  ).toBe("My workstation - /work");
   await user.click(screen.getByRole("button", { name: "Add project" }));
   await waitFor(() => expect(created).toHaveBeenCalled());
   expect(parse(savedContent!)).toMatchObject({
@@ -267,11 +266,11 @@ it("connects inline, waits for the approved resource ID, and saves a remote-only
       environment_bindings: [
         {
           device_id: "device-one",
-          alias: "my-workstation",
+          alias: "work",
           working_directory: "/work",
         },
       ],
-      default_environment: "my-workstation",
+      default_environment: "work",
     },
   });
 });

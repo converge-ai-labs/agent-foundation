@@ -19,8 +19,13 @@ pytestmark = pytest.mark.anyio
 
 
 def project_schema(publish):
+    async def device_names():
+        return {"device-build": "Build Machine"}
+
     capability = ThreadCollaborationCapability(
-        controller=SimpleNamespace(create_project=publish, read_project_memory=None, bot=None),
+        controller=SimpleNamespace(
+            create_project=publish, project_device_names=device_names, read_project_memory=None, bot=None
+        ),
         source_thread_id=BOT_THREAD_ID,
     )
     return capability.get_toolset().tools["create_project"].function_schema
@@ -80,10 +85,10 @@ async def test_local_creation_generates_metadata_and_preserves_omitted_defaults(
 @pytest.mark.parametrize(
     "local,selected,expected",
     [
-        (False, None, "remote-1"),
-        (False, "remote-2", "remote-2"),
-        (True, None, "workspace"),
-        (True, "remote-2", "remote-2"),
+        (False, None, "work"),
+        (False, "notes", "notes"),
+        (True, None, "app"),
+        (True, "build-machine-notes", "build-machine-notes"),
         (True, "workspace-2", "workspace-2"),
     ],
 )
@@ -110,8 +115,8 @@ async def test_remote_and_mixed_creation_assigns_aliases_and_resolves_defaults(
     bindings = project.defaults.environment_bindings
     assert bindings is not None
     assert [(item.alias, item.device_id, item.working_directory) for item in bindings] == [
-        ("remote-1", "device-build", "/C:/work"),
-        ("remote-2", "device-build", "/C:/notes"),
+        ("work", "device-build", "/C:/work"),
+        ("build-machine-notes" if local else "notes", "device-build", "/C:/notes"),
     ]
     assert all(item.session.model_dump(exclude_none=True) == {} for item in bindings)
     assert all(item.expected_boundary is None for item in bindings)

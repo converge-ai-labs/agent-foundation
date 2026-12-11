@@ -21,7 +21,7 @@ pytestmark = pytest.mark.anyio
 
 
 def _projectless_configuration(root: Path) -> Path:
-    path = _write_configuration(root)
+    path = _write_configuration(root, workspace_name="project")
     path.write_text(path.read_text().replace("  project: project-main\n", ""))
     agent = root / "agents/assistant.yaml"
     agent.write_text(agent.read_text() + "capabilities:\n  - capability: skills\n")
@@ -112,8 +112,8 @@ async def test_scratch_cwd_and_selected_configuration_file_mount(tmp_path: Path,
         if not with_project:
             assert not any(".agents/skills" in root for root in skills.manager.roots)
         plan = await executor._environments.prepare(composition)
-        assert plan.default_environment == ("workspace" if with_project else "thread-files")
-        assert ("workspace" in plan.environments) is with_project
+        assert plan.default_environment == ("project" if with_project else "thread-files")
+        assert ("project" in plan.environments) is with_project
         config_mount = next(mount for mount in plan._mounts if mount.alias == "configuration")
         assert config_mount.permission_ceiling.operations == FILE_ACTIONS
         async with plan.runtime.bind(

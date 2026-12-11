@@ -22,7 +22,11 @@ from pydantic_ai.tools import DeferredToolResults
 
 from a13n_harness_ui.conversation import ConversationExcerpt
 from a13n_harness_ui.display_history import DisplayHistory, saved_display_history
-from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection, LocalRoots, validate_binding_aliases
+from a13n_harness_ui.environment_bindings import (
+    EnvironmentBindingSelection,
+    LocalRoots,
+    validate_environment_bindings,
+)
 from a13n_harness_ui.goal import GoalView
 from a13n_harness_ui.model_accounts.models import MainAccountSelection
 from a13n_harness_ui.model_controls import ModelControlSelection
@@ -144,7 +148,7 @@ class ResolvedThreadConfiguration(WorkingDirectories):
 
     @model_validator(mode="after")
     def _unique_lists(self) -> Self:
-        validate_binding_aliases(self.environment_bindings)
+        validate_environment_bindings(self.environment_bindings)
         for values in (
             self.harness_plugin_ids,
             self.environment_run_extension_ids,
@@ -193,6 +197,7 @@ class ThreadConfigurationPatch(StoredContract):
                 raise ValueError(f"{name} cannot be null when supplied")
         if self.working_directory_mode in {"project", "coordinator"} and self.model_fields_set & DIRECTORY_FIELDS:
             raise ValueError("Choose either inherited or custom working directories")
+        validate_environment_bindings(self.environment_bindings or ())
         return self
 
     @property

@@ -95,10 +95,12 @@ fi
     "environment_profile_id": "environment-sandbox",
     "local_roots": ["/absolute/path/to/code"],
     "environment_bindings": [],
-    "default_environment": "workspace"
+    "default_environment": "code"
   }
 }
 ```
+
+`default_environment` 填写目录别名。`/absolute/path/to/code` 的别名是 `code`；已保存的 `workspace` 和 `workspace-N` 仍可按顺序选择本地目录。
 
 `/submit` 同时支持单次覆盖 `model_id`、`thinking`、`fast` 与 `reasoning_mode`。
 

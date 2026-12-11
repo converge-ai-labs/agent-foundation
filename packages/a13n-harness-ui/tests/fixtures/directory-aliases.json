@@ -1,0 +1,327 @@
+{
+  "cases": [
+    {
+      "name": "readable POSIX leaf",
+      "path": "/Users/zsji/code/agent-foundation///",
+      "used": [],
+      "options": {},
+      "expected": "agent-foundation"
+    },
+    {
+      "name": "Windows drive and separators",
+      "path": "D:\\CODE\\My_repo\\My__Tool\\\\",
+      "used": [],
+      "options": {},
+      "expected": "my-tool"
+    },
+    {
+      "name": "POSIX root",
+      "path": "/",
+      "used": [],
+      "options": {},
+      "expected": "root"
+    },
+    {
+      "name": "Windows root",
+      "path": "C:\\",
+      "used": [],
+      "options": {},
+      "expected": "root"
+    },
+    {
+      "name": "EIP Windows root",
+      "path": "/C:/",
+      "used": [],
+      "options": {},
+      "expected": "root"
+    },
+    {
+      "name": "numeric prefix",
+      "path": "/work/2026-notes",
+      "used": [],
+      "options": {},
+      "expected": "dir-2026-notes"
+    },
+    {
+      "name": "non-ASCII fallback",
+      "path": "/work/目录",
+      "used": [],
+      "options": {},
+      "expected": "dir"
+    },
+    {
+      "name": "punctuation and separator runs",
+      "path": "/work/__Product---_.  Tool-",
+      "used": [],
+      "options": {},
+      "expected": "product-tool"
+    },
+    {
+      "name": "local leaf collision prefers parent",
+      "path": "/work/backend/app",
+      "used": [
+        "app"
+      ],
+      "options": {},
+      "expected": "backend-app"
+    },
+    {
+      "name": "local reserved leaf uses parent",
+      "path": "/work/my/workspace",
+      "used": [],
+      "options": {},
+      "expected": "my-workspace"
+    },
+    {
+      "name": "reserved leaf without parent terminates",
+      "path": "/workspace",
+      "used": [
+        "workspace-dir",
+        "workspace-dir-2"
+      ],
+      "options": {},
+      "expected": "workspace-dir-3"
+    },
+    {
+      "name": "reserved indexed workspace",
+      "path": "/workspace-12",
+      "used": [],
+      "options": {},
+      "expected": "workspace-12-dir"
+    },
+    {
+      "name": "reserved indexed plugin",
+      "path": "/content-plugin-2",
+      "used": [],
+      "options": {},
+      "expected": "content-plugin-2-dir"
+    },
+    {
+      "name": "plugin namespace fallback terminates",
+      "path": "/content-plugin",
+      "used": [
+        "content-plugin",
+        "content-plugin-dir"
+      ],
+      "options": {},
+      "expected": "content-plugin-dir-2"
+    },
+    {
+      "name": "truncation preserves the numeric suffix",
+      "path": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-notes",
+      "used": [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "options": {},
+      "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-2"
+    },
+    {
+      "name": "reserved stem respects the length bound",
+      "path": "/workspace-0000000000000000000000000000000000000000000000000000",
+      "used": [],
+      "options": {},
+      "expected": "workspace-0000000000000000000000000000000000000000000000000-dir"
+    },
+    {
+      "name": "remote leaf does not prefix a Device until necessary",
+      "path": "/work/app",
+      "used": [],
+      "options": {
+        "deviceId": "device-build",
+        "deviceLabel": "Build Machine"
+      },
+      "expected": "app"
+    },
+    {
+      "name": "remote colliding with local or other Device prefers Device name",
+      "path": "/backend/app",
+      "used": [
+        "app"
+      ],
+      "options": {
+        "deviceId": "device-build",
+        "deviceLabel": "Build Machine"
+      },
+      "expected": "build-machine-app"
+    },
+    {
+      "name": "remote same-Device leaf collision prefers parent",
+      "path": "/backend/app",
+      "used": [
+        "app"
+      ],
+      "options": {
+        "deviceId": "device-build",
+        "deviceLabel": "Build Machine",
+        "bindings": [
+          {
+            "device_id": "device-build",
+            "alias": "old-name",
+            "working_directory": "/frontend/app"
+          }
+        ]
+      },
+      "expected": "backend-app"
+    },
+    {
+      "name": "remote no Device label still uses parent",
+      "path": "/backend/app",
+      "used": [
+        "app"
+      ],
+      "options": {
+        "deviceId": "device-build"
+      },
+      "expected": "backend-app"
+    },
+    {
+      "name": "remote same-Device prefix falls back to Device name",
+      "path": "/backend/app",
+      "used": [
+        "app",
+        "backend-app"
+      ],
+      "options": {
+        "deviceId": "device-build",
+        "deviceLabel": "Build Machine",
+        "bindings": [
+          {
+            "device_id": "device-build",
+            "alias": "old-name",
+            "working_directory": "/frontend/app"
+          }
+        ]
+      },
+      "expected": "build-machine-app"
+    },
+    {
+      "name": "remote combination follows both short contexts",
+      "path": "/backend/app",
+      "used": [
+        "app",
+        "backend-app",
+        "build-machine-app"
+      ],
+      "options": {
+        "deviceId": "device-build",
+        "deviceLabel": "Build Machine",
+        "bindings": [
+          {
+            "device_id": "device-build",
+            "alias": "old-name",
+            "working_directory": "/frontend/app"
+          }
+        ]
+      },
+      "expected": "build-machine-backend-app"
+    },
+    {
+      "name": "remote falls back to numbers after contexts",
+      "path": "/backend/app",
+      "used": [
+        "app",
+        "backend-app",
+        "build-machine-app",
+        "build-machine-backend-app",
+        "app-2"
+      ],
+      "options": {
+        "deviceId": "device-build",
+        "deviceLabel": "Build Machine"
+      },
+      "expected": "app-3"
+    },
+    {
+      "name": "remote reserved uses Device before parent",
+      "path": "/code/workspace",
+      "used": [],
+      "options": {
+        "deviceId": "device-build",
+        "deviceLabel": "Build Machine"
+      },
+      "expected": "build-machine-workspace"
+    },
+    {
+      "name": "skip redundant Device label",
+      "path": "/code/app",
+      "used": [
+        "app"
+      ],
+      "options": {
+        "deviceId": "device-build",
+        "deviceLabel": "App"
+      },
+      "expected": "code-app"
+    },
+    {
+      "name": "collision without a useful parent",
+      "path": "/C:/app",
+      "used": [
+        "app"
+      ],
+      "options": {},
+      "expected": "app-2"
+    }
+  ],
+  "local": [
+    {
+      "roots": [
+        "/work/frontend/app",
+        "/work/backend/app",
+        "/home/u/code/infra"
+      ],
+      "expected": [
+        "app",
+        "backend-app",
+        "infra"
+      ]
+    },
+    {
+      "roots": [
+        "/work/frontend/app",
+        "/home/u/code/infra"
+      ],
+      "expected": [
+        "app",
+        "infra"
+      ]
+    },
+    {
+      "roots": [
+        "/home/u/code/infra",
+        "/work/frontend/app"
+      ],
+      "expected": [
+        "infra",
+        "app"
+      ]
+    },
+    {
+      "roots": [
+        "/work/frontend/app",
+        "/work/backend/app",
+        "/other/backend/app"
+      ],
+      "expected": [
+        "app",
+        "backend-app",
+        "app-2"
+      ]
+    },
+    {
+      "roots": [
+        "/",
+        "C:\\"
+      ],
+      "expected": [
+        "root",
+        "root-2"
+      ]
+    },
+    {
+      "roots": ["/home/me/build", "/local/runtime"],
+      "reserved": ["build", "runtime"],
+      "expected": ["me-build", "local-runtime"]
+    }
+  ]
+}

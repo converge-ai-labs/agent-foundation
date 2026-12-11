@@ -3,6 +3,7 @@ import {
   appTabSearch,
   readAppTab,
   emptyTabs,
+  defaultLocalWorkspace,
   reanchorWorkspaceTabs,
   terminalDirectory,
   workspaceTabs,
@@ -235,4 +236,12 @@ it("opens a new terminal in the browsed local root, falling back to the local de
   expect(terminalDirectory(roots, "/browsing", "/default")).toBe("/browsing");
   expect(terminalDirectory(roots, "/removed", "/default")).toBe("/default");
   expect(terminalDirectory([], "/removed", "")).toBe("");
+});
+
+it("selects the same Workbench directory for readable and legacy local aliases", () => {
+  const roots = ["/projects/client-app", "/projects/infra"];
+  expect(defaultLocalWorkspace(roots, "infra")).toBe(roots[1]);
+  expect(defaultLocalWorkspace(roots, "workspace-2")).toBe(roots[1]);
+  expect(defaultLocalWorkspace(roots, "workspace")).toBe(roots[0]);
+  expect(defaultLocalWorkspace(roots, "remote")).toBe(roots[0]);
 });

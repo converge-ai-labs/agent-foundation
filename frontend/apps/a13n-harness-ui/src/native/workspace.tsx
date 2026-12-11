@@ -258,7 +258,14 @@ export function NativeWorkspace({
   const selectedDefault = threadId
     ? thread.data?.thread.configuration.default_environment
     : resolvedProject?.defaults?.default_environment;
-  const preferredRoot = defaultLocalWorkspace(localRoots, selectedDefault);
+  const selectedBindings = threadId
+    ? thread.data?.thread.configuration.environment_bindings
+    : resolvedProject?.defaults?.environment_bindings;
+  const preferredRoot = defaultLocalWorkspace(
+    localRoots,
+    selectedDefault,
+    selectedBindings?.map((item) => item.alias),
+  );
   const retainedDefaultRoot = useRef(preferredRoot);
   if (hasWorkspaceContext && !projectLoading)
     retainedDefaultRoot.current = preferredRoot;

@@ -174,8 +174,8 @@ async def test_bot_recovery_uses_captured_target_alias_and_original_session_only
         )
         target = next(item for item in captured.environment_targets if item.target_id == "project-recovery")
         twin = next(item for item in captured.environment_targets if item.target_id == "project-twin")
-        alias = target_mount_aliases(target)["workspace-2"]
-        twin_alias = target_mount_aliases(twin)["workspace"]
+        alias = target_mount_aliases(target)["retained"]
+        twin_alias = target_mount_aliases(twin)["retained"]
         instance = AgentInstanceContext(
             identity=AgentIdentityRef(issuer="test", subject=BOT_THREAD_ID), agent_instance_id="agent-target-recovery"
         )

@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
 from html import escape
 from itertools import count
-from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Literal, Protocol
 from uuid import uuid4
 
@@ -45,7 +44,12 @@ from a13n_harness_ui.configuration.models import (
     ResourceId,
 )
 from a13n_harness_ui.configuration_inspection import ThreadConfigurationInspection
-from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection
+from a13n_harness_ui.environment_bindings import (
+    EnvironmentBindingSelection,
+    directory_name,
+    local_root_aliases,
+    suggest_directory_alias,
+)
 from a13n_harness_ui.errors import ConfigurationError, HarnessUiError, ThreadError
 from a13n_harness_ui.inbox import InboxController
 from a13n_harness_ui.inbox_models import InboxItem, InboxKind, InboxMessage, InboxTitle
@@ -120,35 +124,45 @@ async def create_project_from_roots(
     remote_roots: Annotated[list[RemoteProjectRoot], Field(max_length=64)] | None = None,
     default_environment: str | None = None,
     environment_profile_id: str | None = None,
+    device_names: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     if publish is None:
         raise ThreadError("Project creation is unavailable.", code="configuration_unavailable")
     try:
         local = tuple(ProjectRoot(path=path) for path in roots or ())
-        remote = tuple(
-            EnvironmentBindingSelection(
+        local_aliases = local_root_aliases(tuple(root.path for root in local))
+        used = set(local_aliases)
+        remote: list[EnvironmentBindingSelection] = []
+        for root in remote_roots or ():
+            alias = suggest_directory_alias(
+                root.working_directory,
+                used,
                 device_id=root.device_id,
-                working_directory=root.working_directory,
-                alias=f"remote-{index}",
+                device_label=device_names.get(root.device_id, "") if device_names else "",
+                bindings=remote,
             )
-            for index, root in enumerate(remote_roots or (), start=1)
-        )
+            remote.append(
+                EnvironmentBindingSelection(
+                    device_id=root.device_id, working_directory=root.working_directory, alias=alias
+                )
+            )
+            used.add(alias)
         if not local and not remote:
             raise ThreadError("A Project requires at least one working directory.", code="project_roots_required")
-        first = Path(local[0].path) if local else PurePosixPath(remote[0].working_directory)
+        first_path = local[0].path if local else remote[0].working_directory
         selected_default = default_environment
         if selected_default is None and remote:
-            selected_default = "workspace" if local else "remote-1"
+            selected_default = local_aliases[0] if local_aliases else remote[0].alias
         defaults = ProjectDefaults(
             environment_profile=environment_profile_id,
-            environment_bindings=remote or None,
+            environment_bindings=tuple(remote) or None,
             default_environment=selected_default,
         )
         project = ProjectResource(
             schema_version="1",
             kind="project",
             id=f"project-{uuid4()}",
-            name=name if name is not None else first.name or str(first),
+            name=name if name is not None else directory_name(first_path),
             roots=local,
             defaults=defaults,
         )
@@ -239,6 +253,10 @@ class ThreadToolController:
         ):
             raise ThreadError("Use an ordinary, Coordinator, or Bot Thread.", code="inbox_thread_ineligible")
         return await self.inbox.post_from_mcp(thread_id=thread_id, kind=kind, title=title, message=message)
+
+    async def project_device_names(self) -> dict[str, str]:
+        source = await self._configurations.current()
+        return {} if source is None else {device.id: device.name for device in source.devices.values()}
 
     async def resources(
         self,
@@ -1237,8 +1255,9 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
     ) -> dict[str, Any]:
         """Create a Project from absolute local roots and/or remote Device directories.
 
-        Name defaults to the first directory's name. Remote aliases are remote-1, remote-2, etc.
-        Default is workspace with local roots, otherwise remote-1; default_environment overrides it.
+        Names and aliases derive from directory names. A collision adds distinguishing context.
+        The first local directory, or the first remote directory if none are local, is the default
+        unless default_environment selects another mount.
         Optional environment_profile_id selects the local execution mode; other defaults inherit.
         Discover Projects first; inspect before retrying uncertain creation. Creates no Thread or Run.
         """
@@ -1250,6 +1269,7 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
             remote_roots=remote_roots,
             default_environment=default_environment,
             environment_profile_id=environment_profile_id,
+            device_names=await self.controller.project_device_names() if remote_roots else None,
         )
 
     async def read_project_memory(

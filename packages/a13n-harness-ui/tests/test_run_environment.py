@@ -394,8 +394,18 @@ async def test_captured_full_control_browser_survives_next_run_default_changes(
         assert len(used) == 2 and used[0][0].target == used[1][0].target == "tab"
 
 
-@pytest.mark.parametrize("alias", ["workspace-2", "thread-files"])
-@pytest.mark.parametrize("profile", ["environment-native", pytest.param("environment-envd", marks=requires_envd)])
+@pytest.mark.parametrize(
+    ("alias", "profile"),
+    [
+        ("workspace-2", "environment-native"),
+        ("retained", "environment-native"),
+        ("thread-files", "environment-native"),
+        pytest.param("workspace-2", "environment-envd", marks=requires_envd),
+        pytest.param("retained", "environment-envd", marks=requires_envd),
+        pytest.param("thread-files", "environment-envd", marks=requires_envd),
+        pytest.param("checkout", "environment-envd", marks=requires_envd),
+    ],
+)
 async def test_recovery_prepares_only_captured_target_without_unrelated_roots(tmp_path, monkeypatch, alias, profile):
     from a13n_harness import AgentIdentityRef, AgentInstanceContext
     from a13n_harness.environment.models import EnvironmentAction
@@ -418,10 +428,21 @@ async def test_recovery_prepares_only_captured_target_without_unrelated_roots(tm
         (thread_root / "evidence.txt").write_text("original target")
         removed = tmp_path / "removed-root"
         removed.mkdir()
+        root = target
+        if alias == "checkout":
+            root = tmp_path / "checkout"
+            root.symlink_to(target, target_is_directory=True)
         service = executor._environments
         composition = await service.admit(
-            published.value.model_copy(update={"project_roots": (str(removed), str(target))})
+            published.value.model_copy(update={"project_roots": (str(removed), str(root))})
         )
+        if root != target:
+            assert composition.admitted_project_roots == (str(removed.resolve()), str(target.resolve()))
+            moved = tmp_path / "replacement"
+            moved.mkdir()
+            (moved / "evidence.txt").write_text("replacement target")
+            root.unlink()
+            root.symlink_to(moved, target_is_directory=True)
         instance = AgentInstanceContext(
             identity=AgentIdentityRef(issuer="test", subject=thread.thread_id), agent_instance_id="agent-recovery"
         )
@@ -431,7 +452,7 @@ async def test_recovery_prepares_only_captured_target_without_unrelated_roots(tm
             async with plan.runtime.bind(
                 thread_id=thread.thread_id, run_id="run-original", instance=instance, host_refs={}
             ) as bound:
-                await bound.files.read_text(str(target / "evidence.txt"))
+                assert (await bound.files.read_text(str(target / "evidence.txt"))).text == "original target"
             head = await app._store.envd_sessions.get(thread.thread_id, "local")
             assert head is not None and head.session is not None
             original_session_id = head.session.descriptor.session_id

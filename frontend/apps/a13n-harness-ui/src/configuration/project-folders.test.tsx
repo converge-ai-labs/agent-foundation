@@ -119,7 +119,7 @@ function mount() {
 }
 async function clickAdd() {
   const button = screen.getByRole("button", {
-    name: "Add folder",
+    name: "Add directory",
   }) as HTMLButtonElement;
   await waitFor(() => expect(button.disabled).toBe(false));
   fireEvent.click(button);
@@ -134,8 +134,11 @@ it("adds a native selection to the draft and leaves it intact on cancellation", 
   await clickAdd();
   await waitFor(() =>
     expect(
-      (screen.getByRole("button", { name: "Add folder" }) as HTMLButtonElement)
-        .disabled,
+      (
+        screen.getByRole("button", {
+          name: "Add directory",
+        }) as HTMLButtonElement
+      ).disabled,
     ).toBe(false),
   );
   expect(screen.getByLabelText("Roots").textContent).toBe(
@@ -150,9 +153,9 @@ it("browses a level at a time, paginates with a revision, follows links, and sel
   expect(screen.queryByRole("button", { name: "readme.md" })).toBeNull();
   expect(screen.getByLabelText("Roots").textContent).toBe('[{"path":""}]');
   fireEvent.click(screen.getByRole("button", { name: "code" }));
-  await screen.findByText("No subfolders.");
+  await screen.findByText("No subdirectories.");
   expect(reads.at(-1)?.searchParams.get("path")).toBe("/srv/code");
-  fireEvent.click(screen.getByRole("button", { name: "Parent folder" }));
+  fireEvent.click(screen.getByRole("button", { name: "Parent directory" }));
   await screen.findByRole("button", { name: "code" });
   fireEvent.click(screen.getByRole("button", { name: "Load more entries" }));
   await waitFor(() =>

@@ -237,7 +237,7 @@ it("keeps Project environment axes unspecified until explicitly edited", async (
   renderFields(initial);
   expect(screen.getByTestId("source").textContent).toBe(initial);
   const user = userEvent.setup({ pointerEventsCheck: 0 });
-  await user.click(screen.getByRole("combobox", { name: "Default folder" }));
+  await user.click(screen.getByRole("combobox", { name: "Default directory" }));
   await user.click(
     await screen.findByRole("option", { name: "Local - Chat files" }),
   );
@@ -315,21 +315,21 @@ it("removes a missing Device offline and saves its replacement default with the 
   expect(
     (
       screen.getByRole("button", {
-        name: "Remove selection",
+        name: "Remove",
       }) as HTMLButtonElement
     ).disabled,
   ).toBe(true);
   await user.click(
-    screen.getByRole("combobox", { name: "Replacement default" }),
+    screen.getByRole("combobox", { name: "New default directory" }),
   );
   await user.click(await screen.findByRole("option", { name: "Local - /one" }));
-  await user.click(screen.getByRole("button", { name: "Remove selection" }));
+  await user.click(screen.getByRole("button", { name: "Remove" }));
   expect(
     parse(screen.getByTestId("source").textContent ?? "").defaults,
   ).toEqual({
     agent: "agent-main",
     environment_bindings: [],
-    default_environment: "workspace",
+    default_environment: "one",
   });
   expect(
     get.mock.calls.every(([path]) => !path.startsWith("/api/devices/")),

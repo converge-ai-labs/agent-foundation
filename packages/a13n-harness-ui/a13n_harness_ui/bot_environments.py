@@ -17,6 +17,7 @@ from pydantic_ai import RunContext
 from pydantic_ai.toolsets import FunctionToolset
 
 from a13n_harness_ui.composition import ResolvedRunComposition
+from a13n_harness_ui.environment_bindings import local_root_aliases, resolve_default_environment
 from a13n_harness_ui.environment_runtime import EnvironmentRunService, target_mount_aliases
 from a13n_harness_ui.errors import HarnessUiError
 
@@ -141,6 +142,14 @@ class BotEnvironmentsCapability(AbstractModelContextCapability):
                 {"source_alias": local, "alias": alias, "path": f"/environment/{alias}"}
                 for local, alias in aliases.items()
             ],
-            "preferred_alias": aliases.get(target.default_environment or next(iter(aliases), "")),
+            "preferred_alias": aliases.get(
+                resolve_default_environment(
+                    local_root_aliases(
+                        target.project_roots,
+                        reserved=(binding.selection.alias for binding in target.environment_bindings),
+                    ),
+                    target.default_environment,
+                )
+            ),
             "default_unchanged": True,
         }

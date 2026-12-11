@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated, Self
@@ -13,15 +12,26 @@ from a13n_harness.environment.envd_policy import EnvdBoundaryRequirement, EnvdSe
 from a13n_harness.environment.models import FILE_EXECUTION_ACTIONS, EnvironmentPermissionSet
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
-_HOST_ALIASES = frozenset(
-    {
-        "workspace",
-        "thread-files",
-        "configuration",
-        "builtin-skills",
-        "builtin-coordinator-skills",
-        "user-skills",
-    }
+from a13n_harness_ui.directory_aliases import (
+    default_local_root as default_local_root,
+)
+from a13n_harness_ui.directory_aliases import (
+    directory_name as directory_name,
+)
+from a13n_harness_ui.directory_aliases import (
+    is_reserved_directory_alias,
+)
+from a13n_harness_ui.directory_aliases import (
+    local_root_aliases as local_root_aliases,
+)
+from a13n_harness_ui.directory_aliases import (
+    local_root_index as local_root_index,
+)
+from a13n_harness_ui.directory_aliases import (
+    resolve_default_environment as resolve_default_environment,
+)
+from a13n_harness_ui.directory_aliases import (
+    suggest_directory_alias as suggest_directory_alias,
 )
 
 
@@ -37,20 +47,6 @@ def validate_local_roots(roots: tuple[str, ...]) -> tuple[str, ...]:
 type LocalRoots = Annotated[tuple[str, ...], Field(max_length=64), AfterValidator(validate_local_roots)]
 
 
-def default_local_root(roots: tuple[str, ...], default_environment: str | None) -> str | None:
-    if not roots:
-        return None
-    if default_environment is None or default_environment == "workspace":
-        return roots[0]
-    if default_environment.startswith("workspace-"):
-        suffix = default_environment.removeprefix("workspace-")
-        if suffix.isdigit():
-            index = int(suffix) - 1
-            if 1 <= index < len(roots):
-                return roots[index]
-    return None
-
-
 class EnvironmentBindingSelection(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -58,7 +54,7 @@ class EnvironmentBindingSelection(BaseModel):
     working_directory: AbsoluteEIPPath
     session: EnvdSessionConfiguration = Field(default_factory=EnvdSessionConfiguration)
     expected_boundary: EnvdBoundaryRequirement | None = None
-    alias: str = Field(min_length=1, max_length=63, pattern=r"^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*$")
+    alias: str = Field(min_length=1, max_length=63, pattern=r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
     permission_ceiling: EnvironmentPermissionSet = Field(
         default_factory=lambda: EnvironmentPermissionSet(operations=FILE_EXECUTION_ACTIONS)
     )
@@ -75,7 +71,7 @@ class EnvironmentBindingSelection(BaseModel):
     @field_validator("alias")
     @classmethod
     def _not_host_alias(cls, value: str) -> str:
-        if value in _HOST_ALIASES or re.fullmatch(r"(?:workspace|content-plugin)-[0-9]+", value):
+        if is_reserved_directory_alias(value):
             raise ValueError("Environment alias is reserved for Host mounts")
         return value
 
@@ -95,27 +91,35 @@ class EnvironmentSelectionPatch(BaseModel):
         for name, value in self.model_dump(exclude_unset=True).items():
             if name != "default_environment" and value is None:
                 raise ValueError(f"{name} cannot be null when supplied")
-        validate_binding_aliases(self.environment_bindings or ())
+        validate_environment_bindings(self.environment_bindings or ())
         return self
 
 
-def validate_binding_aliases(bindings: Sequence[EnvironmentBindingSelection]) -> None:
-    aliases = [binding.alias for binding in bindings]
-    if len(aliases) != len(set(aliases)):
+def validate_environment_bindings(bindings: Sequence[EnvironmentBindingSelection]) -> None:
+    aliases = {binding.alias for binding in bindings}
+    if len(aliases) != len(bindings):
         raise ValueError("Environment binding aliases must be unique")
+    policies = {}
+    for binding in bindings:
+        policy = (binding.session, binding.expected_boundary)
+        if policies.setdefault(binding.device_id, policy) != policy:
+            raise ValueError(
+                "Directory views of one Device must select the same Session configuration and expected boundary"
+            )
 
 
 def validate_environment_selection(
-    bindings: Sequence[EnvironmentBindingSelection], default: str | None, *, local_root_count: int
+    bindings: Sequence[EnvironmentBindingSelection], default: str | None, *, local_roots: Sequence[str]
 ) -> None:
     """Validate the selected working mounts without consulting either filesystem."""
-    validate_binding_aliases(bindings)
+    validate_environment_bindings(bindings)
+    local_aliases = local_root_aliases(local_roots, reserved=(binding.alias for binding in bindings))
     if bindings and default is None:
         raise ValueError("Added Environment bindings require an explicit default_environment")
-    aliases = {binding.alias for binding in bindings}
-    aliases.add("thread-files")
-    if local_root_count:
-        aliases.add("workspace")
-        aliases.update(f"workspace-{index}" for index in range(2, local_root_count + 1))
-    if default is not None and default not in aliases:
+    selected = resolve_default_environment(local_aliases, default)
+    if (
+        selected not in local_aliases
+        and selected != "thread-files"
+        and not any(selected == binding.alias for binding in bindings)
+    ):
         raise ValueError("default_environment must select an available working mount alias")

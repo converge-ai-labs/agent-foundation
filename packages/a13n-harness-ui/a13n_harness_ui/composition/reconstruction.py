@@ -459,6 +459,7 @@ class AgentReconstructor:
             path_layout = EnvironmentPathLayout.resolve(
                 canonical_host_paths=environment_adapter.preserves_host_paths,
                 project_roots=composition.project_roots,
+                resolved_project_roots=composition.admitted_project_roots,
                 device_bindings=tuple(
                     (item.selection.alias, item.selection.working_directory)
                     for item in composition.environment_bindings

@@ -59,7 +59,14 @@ beforeEach(() => {
       if (url.pathname === "/api/devices")
         return json([
           { id: "device-build", name: "Build machine", transport: "http" },
+          { id: "device-other", name: "Second machine", transport: "http" },
         ]);
+      if (url.pathname === "/api/devices/device-other")
+        return json({
+          id: "device-other",
+          available: false,
+          directory_discovery: false,
+        });
       if (url.pathname === "/api/devices/device-build")
         return json({
           id: "device-build",
@@ -120,15 +127,25 @@ function mount(component: React.ReactNode) {
     </MemoryRouter>,
   );
 }
-function Fields({ initial = [] }: { initial?: EnvironmentBinding[] }) {
+function Fields({
+  initial = [],
+  localRoots = ["/local"],
+  initialDefault,
+}: {
+  initial?: EnvironmentBinding[];
+  localRoots?: string[];
+  initialDefault?: string | null;
+}) {
   const [bindings, setBindings] = useState(initial);
-  const [defaultEnvironment, setDefault] = useState<string | null>("workspace");
+  const [defaultEnvironment, setDefault] = useState<string | null | undefined>(
+    localRoots.length ? "workspace" : initialDefault,
+  );
   return (
     <>
       <EnvironmentBindings
         bindings={bindings}
         defaultEnvironment={defaultEnvironment}
-        localRoots={["/local"]}
+        localRoots={localRoots}
         onChange={(next, value) => {
           setBindings(next);
           setDefault(value);
@@ -140,7 +157,7 @@ function Fields({ initial = [] }: { initial?: EnvironmentBinding[] }) {
     </>
   );
 }
-async function chooseDevice() {
+async function chooseDevice(alias = "build") {
   const user = userEvent.setup();
   await user.click(
     screen.getByRole("button", { name: "Add remote environment" }),
@@ -149,11 +166,13 @@ async function chooseDevice() {
   await user.click(
     await screen.findByRole("option", { name: "Build machine" }),
   );
-  await user.click(screen.getByText("Advanced routing"));
-  await user.type(
-    screen.getByRole("textbox", { name: "Directory alias" }),
-    "build",
-  );
+  if (alias) {
+    await user.click(screen.getByText("Advanced routing"));
+    await user.type(
+      screen.getByRole("textbox", { name: "Directory alias" }),
+      alias,
+    );
+  }
   return user;
 }
 it("selects an explicit Device directory and preserves it when reopening", async () => {
@@ -171,8 +190,8 @@ it("selects an explicit Device directory and preserves it when reopening", async
       }) as HTMLInputElement
     ).value,
   ).toBe("");
-  await user.click(screen.getByRole("button", { name: "Choose folder" }));
-  await user.click(screen.getByRole("button", { name: "Use environment" }));
+  await user.click(screen.getByRole("button", { name: "Choose a directory" }));
+  await user.click(screen.getByRole("button", { name: "Add environment" }));
   expect(JSON.parse(screen.getByTestId("selection").textContent!)).toEqual({
     bindings: [
       {
@@ -212,7 +231,7 @@ it("retains manual paths offline, retries observations, and respects disabled di
   available = true;
   discovery = false;
   await user.click(screen.getByRole("button", { name: "Retry connection" }));
-  await screen.findByText(/Folder browsing is off/);
+  await screen.findByText(/Directory browsing is off/);
   expect(
     (
       screen.getByRole("textbox", {
@@ -228,7 +247,7 @@ it("retains manual paths offline, retries observations, and respects disabled di
       }) as HTMLInputElement
     ).value,
   ).toBe("/work");
-  await user.click(screen.getByRole("button", { name: "Use environment" }));
+  await user.click(screen.getByRole("button", { name: "Add environment" }));
   expect(
     JSON.parse(screen.getByTestId("selection").textContent!).bindings,
   ).toEqual([{ ...binding, permission_ceiling: { operations: fullControl } }]);
@@ -246,7 +265,7 @@ it("defaults to full control and can save and reopen read-only access", async ()
   await user.click(
     await screen.findByRole("button", { name: "Use Device default" }),
   );
-  await user.click(screen.getByRole("button", { name: "Use environment" }));
+  await user.click(screen.getByRole("button", { name: "Add environment" }));
   expect(
     JSON.parse(screen.getByTestId("selection").textContent!).bindings,
   ).toEqual([{ ...binding, permission_ceiling: { operations: readOnly } }]);
@@ -260,7 +279,7 @@ it("defaults to full control and can save and reopen read-only access", async ()
   ).toBe("Read only");
   await user.click(screen.getByRole("combobox", { name: "Allowed actions" }));
   await user.click(await screen.findByRole("option", { name: "Full control" }));
-  await user.click(screen.getByRole("button", { name: "Use environment" }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
   expect(
     JSON.parse(screen.getByTestId("selection").textContent!).bindings,
   ).toEqual([{ ...binding, permission_ceiling: { operations: fullControl } }]);
@@ -306,7 +325,7 @@ it.each([
       screen.getByRole("textbox", { name: "Working directory" }),
       "/other",
     );
-    await user.click(screen.getByRole("button", { name: "Use environment" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
     expect(
       JSON.parse(screen.getByTestId("selection").textContent!).bindings,
     ).toEqual([{ ...initial, working_directory: "/other" }]);
@@ -364,11 +383,11 @@ it("adds directories inside an existing environment and applies access changes t
     screen.getByRole("textbox", { name: "Working directory 2" }),
     "/notes",
   );
-  await user.click(screen.getByRole("button", { name: "Use environment" }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
   const saved = JSON.parse(screen.getByTestId("selection").textContent!);
   expect(saved.bindings).toEqual([
     initial,
-    { ...initial, alias: "build-machine", working_directory: "/notes" },
+    { ...initial, alias: "notes", working_directory: "/notes" },
   ]);
   expect(
     screen.getAllByRole("region", { name: "Build machine environment" }),
@@ -379,7 +398,7 @@ it("adds directories inside an existing environment and applies access changes t
   );
   await user.click(screen.getByRole("combobox", { name: "Allowed actions" }));
   await user.click(await screen.findByRole("option", { name: "Full control" }));
-  await user.click(screen.getByRole("button", { name: "Use environment" }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
   expect(
     JSON.parse(screen.getByTestId("selection").textContent!).bindings,
   ).toEqual(
@@ -400,4 +419,117 @@ it("adds directories inside an existing environment and applies access changes t
   expect(
     JSON.parse(screen.getByTestId("selection").textContent!).bindings,
   ).toHaveLength(2);
+});
+
+it.each([
+  [undefined, "work"],
+  [null, "work"],
+  ["thread-files", "thread-files"],
+] as const)(
+  "sets the first remote default without overriding %s",
+  async (initialDefault, expected) => {
+    mount(<Fields localRoots={[]} initialDefault={initialDefault} />);
+    const user = await chooseDevice("");
+    await user.click(
+      await screen.findByRole("button", { name: "Use Device default" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Add environment" }));
+    expect(
+      JSON.parse(screen.getByTestId("selection").textContent!),
+    ).toMatchObject({
+      bindings: [{ alias: "work" }],
+      defaultEnvironment: expected,
+    });
+  },
+);
+
+it("inherits the same Device Session and boundary when adding a distinct action ceiling", async () => {
+  const initial: EnvironmentBinding = {
+    ...binding,
+    session: { commands: false },
+    expected_boundary: { sandbox: { mode: "disabled" }, egress: "inherit" },
+    permission_ceiling: { operations: readOnly },
+  };
+  mount(<Fields initial={[initial]} />);
+  const user = await chooseDevice("");
+  await user.type(
+    screen.getByRole("textbox", { name: "Working directory" }),
+    "/notes",
+  );
+  await user.click(screen.getByRole("button", { name: "Add environment" }));
+  const saved = JSON.parse(screen.getByTestId("selection").textContent!);
+  expect(saved.bindings).toEqual([
+    initial,
+    {
+      ...initial,
+      alias: "notes",
+      working_directory: "/notes",
+      permission_ceiling: { operations: fullControl },
+    },
+  ]);
+  expect(
+    screen.getAllByRole("region", { name: "Build machine environment" }),
+  ).toHaveLength(2);
+});
+
+it("blocks a Device switch that would discard a restricted card policy", async () => {
+  const restricted: EnvironmentBinding = {
+    ...binding,
+    session: { commands: false, sandbox: { mode: "restricted" } },
+    expected_boundary: { sandbox: { mode: "restricted" }, egress: "inherit" },
+  };
+  const other = { ...binding, alias: "second", device_id: "device-other" };
+  mount(<Fields initial={[restricted, other]} />);
+  const user = userEvent.setup();
+  await user.click(
+    await screen.findByRole("button", {
+      name: "Edit Build machine environment",
+    }),
+  );
+  await user.click(screen.getByRole("combobox", { name: "Device" }));
+  await user.click(
+    await screen.findByRole("option", { name: "Second machine" }),
+  );
+  expect(await screen.findByRole("alert")).toHaveProperty(
+    "textContent",
+    "This device already uses a different session configuration or expected boundary.",
+  );
+  expect(screen.getByRole("button", { name: "Save" })).toHaveProperty(
+    "disabled",
+    true,
+  );
+  const saved = () =>
+    JSON.parse(screen.getByTestId("selection").textContent!).bindings;
+  expect(saved()).toEqual([restricted, other]);
+  await user.click(screen.getByRole("combobox", { name: "Device" }));
+  await user.click(
+    await screen.findByRole("option", { name: "Build machine" }),
+  );
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(saved()).toEqual([restricted, other]);
+});
+
+it("edits a persisted colliding alias but rejects a new alias shadowing its local directory", async () => {
+  mount(<Fields initial={[binding]} localRoots={["/home/me/build"]} />);
+  const user = userEvent.setup();
+  await user.click(
+    await screen.findByRole("button", {
+      name: "Edit Build machine environment",
+    }),
+  );
+  await user.click(screen.getByText("Advanced routing"));
+  const alias = screen.getByRole("textbox", { name: "Directory alias" });
+  await user.clear(alias);
+  await user.type(alias, "me-build");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(
+    await screen.findByText(/local directory aliases are reserved/),
+  ).toBeTruthy();
+  await user.clear(alias);
+  await user.type(alias, "build");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(screen.queryByRole("dialog", { name: "Edit environment" })).toBeNull();
+  expect(
+    JSON.parse(screen.getByTestId("selection").textContent!).bindings,
+  ).toEqual([binding]);
 });

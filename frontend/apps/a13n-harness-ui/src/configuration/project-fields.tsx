@@ -12,6 +12,7 @@ import { useSelectors, useTransport } from "../transport/context";
 import { result } from "../transport/client";
 import { readDocument, updateDocument } from "./documents";
 import { EnvironmentsEditor, type EnvironmentSelection } from "./environments";
+import { selectedLocalDirectory } from "./environment-selection";
 import { CopyableValue } from "./resource-editor-shell";
 import { ResourceChoice } from "./resource-choice";
 import { acpProfileSummary } from "./acp-profile-summary";
@@ -238,7 +239,11 @@ export function ProjectFields({
                     if (
                       mode === "keep" &&
                       defaultEnvironment &&
-                      !/^workspace(?:-\d+)?$/.test(defaultEnvironment) &&
+                      selectedLocalDirectory(
+                        roots,
+                        defaultEnvironment,
+                        bindings.map((item) => item.alias),
+                      ) === undefined &&
                       defaultEnvironment !== "thread-files"
                     )
                       next = updateDocument(
@@ -254,7 +259,7 @@ export function ProjectFields({
             onChange={setEnvironment}
           />
         ) : (
-          <p>{t("Fix the folder list in YAML first.")}</p>
+          <p>{t("Fix the directory list in YAML first.")}</p>
         )}
       </SettingsSection>
       <SettingsSection

@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from a13n_harness_ui.directory_aliases import local_root_aliases
+
 # Package resources keep one logical route independently of Project path presentation.
 BUILTIN_SKILLS_PATH = "/environment/builtin-skills"
 BUILTIN_SKILLS_ROOT = Path(__file__).parent / "assets" / "builtin_skills"
@@ -32,7 +34,7 @@ def acp_skill_host_path(logical_path: str) -> str:
 class EnvironmentPathLayout:
     """Model-facing paths for one admitted Harness UI Environment profile."""
 
-    project_mounts: tuple[str, ...]
+    project_mounts: tuple[tuple[str, str], ...]
     user_skills: str
     device_working_directories: tuple[tuple[str, str], ...] = ()
     content_plugin_roots: tuple[tuple[str, str], ...] = ()
@@ -43,17 +45,21 @@ class EnvironmentPathLayout:
         cls,
         *,
         canonical_host_paths: bool,
-        project_roots: tuple[str | Path, ...],
+        project_roots: tuple[str, ...],
+        resolved_project_roots: tuple[str | Path, ...] | None = None,
         user_skills_root: Path | None = None,
         content_plugins: tuple[tuple[str, str, str | None], ...] = (),
         device_bindings: tuple[tuple[str, str], ...] = (),
     ) -> EnvironmentPathLayout:
         device_directories = tuple((alias, f"/environment/{alias}{cwd.rstrip('/')}") for alias, cwd in device_bindings)
+        aliases = local_root_aliases(project_roots, reserved=(alias for alias, _ in device_bindings))
         if canonical_host_paths:
-            project_mounts = tuple(Path(root).as_posix() for root in project_roots)
+            roots = project_roots if resolved_project_roots is None else resolved_project_roots
             skills_root = (user_skills_root or Path.home() / ".agents" / "skills").expanduser().resolve(strict=False)
             return cls(
-                project_mounts=project_mounts,
+                project_mounts=tuple(
+                    (alias, Path(root).as_posix()) for alias, root in zip(aliases, roots, strict=True)
+                ),
                 device_working_directories=device_directories,
                 user_skills=skills_root.as_posix(),
                 content_plugin_roots=tuple(
@@ -66,10 +72,7 @@ class EnvironmentPathLayout:
                 ),
             )
         return cls(
-            project_mounts=tuple(
-                "/workspace" if index == 1 else f"/environment/workspace-{index}"
-                for index in range(1, len(project_roots) + 1)
-            ),
+            project_mounts=tuple((alias, f"/environment/{alias}") for alias in aliases),
             user_skills="/environment/user-skills",
             device_working_directories=device_directories,
             content_plugin_roots=tuple(

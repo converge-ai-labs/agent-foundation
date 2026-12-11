@@ -796,13 +796,15 @@ it("uses the existing validated source publication to add a project without crea
   fireEvent.click(screen.getByRole("button", { name: "Add project" }));
   const dialog = await screen.findByRole("dialog");
   expect(
-    within(dialog).queryByRole("combobox", { name: "Default folder" }),
+    within(dialog).queryByRole("combobox", { name: "Default directory" }),
   ).toBeNull();
   fireEvent.change(
     within(dialog).getByRole("textbox", { name: "Project name" }),
     { target: { value: "Example: workspace" } },
   );
-  const addFolder = within(dialog).getByRole("button", { name: "Add folder" });
+  const addFolder = within(dialog).getByRole("button", {
+    name: "Add directory",
+  });
   await waitFor(() => expect(addFolder).toHaveProperty("disabled", false));
   fireEvent.click(addFolder);
   const folder = within(dialog).getByRole("textbox", {
@@ -811,7 +813,7 @@ it("uses the existing validated source publication to add a project without crea
   fireEvent.change(folder, { target: { value: "/srv/my project" } });
   fireEvent.keyDown(folder, { key: "Enter" });
   expect(
-    within(dialog).getByRole("combobox", { name: "Default folder" })
+    within(dialog).getByRole("combobox", { name: "Default directory" })
       .textContent,
   ).toContain("/srv/my project");
   failSave = true;

@@ -539,17 +539,17 @@ def test_skills_capability_builds_deterministic_multi_mount_sources() -> None:
                 "skills",
                 {
                     "roots": [
-                        "/workspace/team-skills",
-                        "/environment/workspace-2/product-skills",
+                        "/environment/main/team-skills",
+                        "/environment/product/product-skills",
                     ]
                 },
             ),
         ),
         path_layout=EnvironmentPathLayout(
             project_mounts=(
-                "/workspace",
-                "/environment/workspace-2",
-                "/environment/workspace-3",
+                ("main", "/environment/main"),
+                ("product", "/environment/product"),
+                ("docs", "/environment/docs"),
             ),
             user_skills="/environment/user-skills",
             content_plugin_skills=(
@@ -565,11 +565,11 @@ def test_skills_capability_builds_deterministic_multi_mount_sources() -> None:
         "/environment/user-skills",
         "/environment/content-plugin-1",
         "/environment/content-plugin-2",
-        "/environment/workspace-3/.agents/skills",
-        "/environment/workspace-2/.agents/skills",
-        "/workspace/.agents/skills",
-        "/workspace/team-skills",
-        "/environment/workspace-2/product-skills",
+        "/environment/docs/.agents/skills",
+        "/environment/product/.agents/skills",
+        "/environment/main/.agents/skills",
+        "/environment/main/team-skills",
+        "/environment/product/product-skills",
     )
     assert selected.capability.manager.policy.conflict == "prefer_later"
 
@@ -578,7 +578,7 @@ def test_skills_capability_accepts_windows_native_mount_paths() -> None:
     selected = HarnessUiExtensionCatalog().capabilities(
         (("skills", {}),),
         path_layout=EnvironmentPathLayout(
-            project_mounts=("D:/work/project", "//server/share/shared"),
+            project_mounts=(("project", "D:/work/project"), ("shared", "//server/share/shared")),
             user_skills="C:/Users/example/.agents/skills",
         ),
     )[0]

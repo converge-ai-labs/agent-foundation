@@ -1,4 +1,4 @@
-import { localAlias } from "../configuration/environment-selection";
+import { selectedLocalDirectory } from "../configuration/environment-selection";
 import type { AppTabTarget } from "../app-plugins/contract";
 import type { BackgroundTarget } from "../conversations/background-work";
 import type { DiffSelection } from "./changes";
@@ -53,9 +53,10 @@ export function emptyTabs(id: string): WorkspaceTabs {
 export function defaultLocalWorkspace(
   roots: readonly string[],
   defaultEnvironment?: string | null,
+  reserved?: Iterable<string>,
 ) {
   return (
-    roots.find((_, index) => localAlias(index) === defaultEnvironment) ??
+    selectedLocalDirectory(roots, defaultEnvironment, reserved) ??
     roots[0] ??
     ""
   );

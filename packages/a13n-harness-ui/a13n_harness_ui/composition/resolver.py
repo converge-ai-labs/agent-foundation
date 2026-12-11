@@ -662,7 +662,7 @@ class AgentCompositionResolver:
             validate_environment_selection(
                 selection.environment_bindings,
                 selection.default_environment,
-                local_root_count=len(selection.local_roots),
+                local_roots=selection.local_roots,
             )
         except ValueError as error:
             raise CompositionError(str(error), code="environment_selection_invalid") from error

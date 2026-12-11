@@ -1419,7 +1419,7 @@ def _validate_configuration(
         validate_environment_selection(
             value.environment_bindings,
             value.default_environment,
-            local_root_count=len(value.local_roots),
+            local_roots=value.local_roots,
         )
     except ValueError as error:
         raise ThreadError(str(error), code="thread_environment_invalid") from error
