@@ -226,7 +226,12 @@ async def start(
 async def _previous_success(session: AsyncSession, scope: WorkspaceScope, body: AnalysisCreate) -> AnalysisRow | None:
     if body.trace_id is not None:
         return None
-    # Same broad investigation scope, without the historical window bounds.
+    # Same broad investigation scope, without the historical window bounds. Containment in
+    # both directions compares sets, including selections stored before this rule.
+    sessions = func.coalesce(AnalysisRow.selection["session_ids"], type_coerce([], JSONB))
+    attributes = func.coalesce(AnalysisRow.selection["attribute"], type_coerce([], JSONB))
+    session_ids = type_coerce(body.session_ids, JSONB)
+    selectors = type_coerce(body.attribute, JSONB)
     return await session.scalar(
         select(AnalysisRow)
         .join(RunRow, RunRow.id == AnalysisRow.run_id)
@@ -235,10 +240,10 @@ async def _previous_success(session: AsyncSession, scope: WorkspaceScope, body: 
             AnalysisRow.agent_id.is_not_distinct_from(body.agent_id),
             AnalysisRow.selection["trace_id"].astext.is_(None),
             RunRow.status == "completed",
-            func.coalesce(AnalysisRow.selection["session_ids"], type_coerce([], JSONB))
-            == type_coerce(body.session_ids, JSONB),
-            func.coalesce(AnalysisRow.selection["attribute"], type_coerce([], JSONB))
-            == type_coerce(body.attribute, JSONB),
+            sessions.contains(session_ids),
+            sessions.contained_by(session_ids),
+            attributes.contains(selectors),
+            attributes.contained_by(selectors),
         )
         .order_by(AnalysisRow.created_at.desc(), AnalysisRow.id.desc())
         .limit(1)

@@ -51,6 +51,8 @@ async def test_instance_files_require_owner_and_registration_permissions(service
     identity = registered.json()["client"]["environment"]["id"]
     url = f"{service.api}/environments/{identity}/files"
     assert (await service.client.post(url, json=body)).status_code == 400
+    oversized = await service.client.post(url, json={**body, "environment_id": identity, "offset": 2**100})
+    assert oversized.status_code == 400 and oversized.json()["error"]["code"] == "invalid_argument"
     for action in ["list", "read"]:
         denied = await service.client.post(url, json={**body, "action": action, "environment_id": identity})
         assert denied.status_code == 403, denied.text

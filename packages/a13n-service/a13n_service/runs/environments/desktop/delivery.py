@@ -23,8 +23,12 @@ from a13n_service.tenancy.access import principal_for
 from a13n_service.tenancy.authorize import ExecutionAuthority, WorkspaceScope, authorize
 
 
-async def suppress(session: AsyncSession, thread_id: str, *, mount_name: str | None = None) -> None:
+async def suppress(
+    session: AsyncSession, thread_id: str, *, mount_name: str | None = None, run_id: str | None = None
+) -> None:
     query = update(DesktopBlockedRow).where(DesktopBlockedRow.thread_id == thread_id)
+    if run_id is not None:
+        query = query.where(DesktopBlockedRow.run_id == run_id)
     if mount_name is not None:
         query = query.where(DesktopBlockedRow.mount["name"].astext == mount_name)
     await session.execute(query.values(suppressed=True))

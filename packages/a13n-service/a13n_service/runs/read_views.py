@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from a13n_service.infra.reads import Preview, UnavailableConfiguration, bounded, preview
 from a13n_service.runs.schemas import (
+    EntryKind,
     EntryStatus,
     EntryView,
     RunContent,
@@ -99,7 +100,7 @@ class EntrySummary(BaseModel):
     view: Literal["compact"] = "compact"
     id: str
     thread_id: str
-    kind: Literal["message", "child_result", "child_message"]
+    kind: EntryKind
     delivery: Literal["steer", "next_run"]
     status: EntryStatus
     position: int

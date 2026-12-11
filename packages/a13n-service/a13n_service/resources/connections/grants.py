@@ -116,10 +116,8 @@ async def set_access(
         await lock_service_account(session, scope, account_id)
         connection = await find_row(session, actor, ConnectionRow, scope, connection_id, "read", lock=True)
         row = await session.get(AccountConnectionRow, (account_id, connection_id))
-        configured = runtime.settings.providers.direct_tool_grants.get(account_id, {}).get(connection_id, ())
-        before = _mode(row.allowed if row else None, configured)
         after = _mode(allowed, ())
-        if before != after:
+        if row is None or row.allowed != allowed:
             if row is None:
                 session.add(AccountConnectionRow(account_id=account_id, connection_id=connection_id, allowed=allowed))
             else:

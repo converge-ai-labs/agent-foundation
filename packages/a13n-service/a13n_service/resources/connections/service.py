@@ -369,9 +369,9 @@ def _unauthorized_status(auth: ConnectionAuth) -> ConnectionStatus:
     return "ready" if auth == "none" else "pending"
 
 
-def authorized(session: AsyncSession, row: ConnectionRow, initiator: Principal) -> None:
+def authorized(session: AsyncSession, row: ConnectionRow, initiator: Principal, *, operation_id: str) -> None:
     """A credential an authorization obtained replaced any pending flow; the change is its initiator's."""
     drop_flow(row)
     row.status = "ready"
     row.updated_by_id = initiator.id
-    audit_row(session, initiator, row, "authorization.complete")
+    audit_row(session, initiator, row, "authorization.complete", {"operation_id": operation_id})

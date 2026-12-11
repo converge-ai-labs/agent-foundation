@@ -101,7 +101,7 @@ class Langfuse:
         owner = query.page_owner(owner)
         position = (
             SearchPosition.read(cursors.decode(query.cursor, "langfuse-search-keyset", owner), query)
-            if query.cursor
+            if query.cursor is not None
             else None
         )
         collected_at = datetime.now(UTC)

@@ -18,14 +18,11 @@ from a13n_service.tenancy.access import principal_for
 from a13n_service.tenancy.authorize import ExecutionAuthority, WorkspaceScope, authorize
 
 
-async def suppress(session: AsyncSession, thread_id: str) -> None:
-    await session.execute(
-        update(BrowserBlockedRow)
-        .where(
-            BrowserBlockedRow.thread_id == thread_id,
-        )
-        .values(suppressed=True)
-    )
+async def suppress(session: AsyncSession, thread_id: str, *, run_id: str | None = None) -> None:
+    query = update(BrowserBlockedRow).where(BrowserBlockedRow.thread_id == thread_id)
+    if run_id is not None:
+        query = query.where(BrowserBlockedRow.run_id == run_id)
+    await session.execute(query.values(suppressed=True))
 
 
 async def eligible(session: AsyncSession, runtime: Runtime, registration: BrowserBlockedRow) -> RunRow | None:

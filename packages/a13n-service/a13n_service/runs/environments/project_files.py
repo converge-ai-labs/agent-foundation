@@ -77,7 +77,7 @@ class Location(BaseModel):
 
 class Browse(Location):
     action: Literal["list"]
-    offset: int = Field(default=0, ge=0)
+    offset: int = Field(default=0, ge=0, le=2**63 - 1)
 
 
 class Locate(Location):

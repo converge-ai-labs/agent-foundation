@@ -1132,3 +1132,40 @@ async def test_business_label_filter_uses_provider_and_independent_scope_checks(
         assert any(f.get("key") == "attributes.run.label.order_id" and f["value"] == "order:123" for f in filters)
     else:
         assert "attributes->>'run.label.order_id' = 'order:123'" in json.loads(backend.requests[0].content)["sql"]
+
+
+async def test_attempt_trace_continues_a_window_longer_than_global_search(trace_http, backend, monkeypatch):
+    from a13n_service.infra import cursors
+
+    class Future(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(days=40)
+
+    api = trace_http
+    run_id, attempt_id = await started_attempt(api)
+    monkeypatch.setattr(traces, "datetime", Future)
+    own = scope(api, run_id=run_id, run_attempt_id=attempt_id)
+    backend.answer(
+        httpx2.Response(200, json={"data": [], "meta": {"cursor": "next"}}),
+        httpx2.Response(200, json={"data": [langfuse_row("last", {"attributes": own})], "meta": {}}),
+    )
+    query_through(api, backend.langfuse())
+    path = f"{api.api}/runs/{run_id}/attempts/{attempt_id}/trace"
+    first = await api.client.get(path)
+    assert first.status_code == 200, first.text
+    cursor = first.json()["next_cursor"]
+    assert cursor
+    owner = cursors.query_owner(sorted(own.items()), None, False, (None, None))
+    position, after, before = cursors.decode(cursor, "spans", owner)
+    assert datetime.fromisoformat(before) - datetime.fromisoformat(after) > timedelta(days=31)
+    invalid = await api.client.get(
+        path,
+        params={
+            "cursor": cursors.encode("spans", owner, position, after, (Future.now(UTC) + timedelta(days=1)).isoformat())
+        },
+    )
+    assert invalid.status_code == 400 and invalid.json()["error"]["code"] == "invalid_cursor"
+    second = await api.client.get(path, params={"cursor": cursor})
+    assert second.status_code == 200 and [item["id"] for item in second.json()["items"]] == ["last"]
+    assert len(backend.requests) == 2

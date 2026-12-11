@@ -62,6 +62,9 @@ type Trigger = Literal[
     "spawned",
 ]
 type Lineage = Literal["root", "continue", "fork"]
+type EntryKind = Literal[
+    "message", "child_result", "child_message", "tool_result", "browser_handback", "desktop_handback"
+]
 type EntryStatus = Literal["pending", "assigned", "consumed", "failed", "withdrawn"]
 type Delivery = Literal["steer", "next_run"]
 type WaitReason = Literal["approval", "call", "multiple", "desktop_control"]
@@ -652,7 +655,7 @@ class EntryView(BaseModel):
     app_id: str | None = Field(default=None, json_schema_extra={"readOnly": True})
     id: str
     thread_id: str
-    kind: Literal["message", "child_result", "child_message", "tool_result", "browser_handback", "desktop_handback"]
+    kind: EntryKind
     delivery: Delivery
     position: int
     status: EntryStatus

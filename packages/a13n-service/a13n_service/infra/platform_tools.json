@@ -807,7 +807,7 @@
     "effect": "read",
     "group": "usage",
     "key": "usage_overview",
-    "summary": "Read totals and daily usage in an explicit bounded window and timezone. Consumption follows first ingestion; Run metrics follow start time."
+    "summary": "Read full-window totals and the latest 14 daily buckets (4 when grouped); use a narrower window for earlier days."
   },
   {
     "effect": "write",

@@ -35,6 +35,7 @@ from a13n_service.runs.requests import CurrentRuntime
 from a13n_service.runs.schemas import (
     Attempts,
     AttemptView,
+    EntryKind,
     EntryPage,
     EntryStatus,
     EntryUpdate,
@@ -367,7 +368,7 @@ async def list_inbox(
     actor: Actor,
     status: Annotated[list[EntryStatus] | None, Query()] = None,
     view: reads.View = "detailed",
-    kind: Literal["message", "child_result", "child_message"] | None = None,
+    kind: EntryKind | None = None,
     limit: Annotated[int | None, Query(ge=1, le=100)] = None,
     cursor: str | None = None,
 ) -> EntryPage | read_views.EntrySummaryPage:

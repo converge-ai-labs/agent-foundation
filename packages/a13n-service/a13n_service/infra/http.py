@@ -419,6 +419,8 @@ def _etag_owner(path: str) -> str:
             return "service_account"
         case "media-understanding-defaults", _:
             return "workspace"
+        case "environments", "desktop-control":
+            return "desktop_control"
         case "client-environments", _:
             return "environment"
         case _:

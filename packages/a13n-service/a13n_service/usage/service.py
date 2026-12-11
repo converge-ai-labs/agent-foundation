@@ -543,7 +543,7 @@ async def run_usage(storage: Storage, actor: Principal, workspace_id: str, where
         page = query.with_only_columns(
             RunRow.created_at, RunRow.id, RunRow.thread_id, maintain_column_froms=True
         ).group_by(RunRow.created_at, RunRow.id, RunRow.thread_id)
-        if where.cursor:
+        if where.cursor is not None:
             page = page.where(
                 tuple_(RunRow.created_at, RunRow.id) > cursors.time_position(where.cursor, "run-usage", owner)
             )

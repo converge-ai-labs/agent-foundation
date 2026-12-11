@@ -827,6 +827,8 @@ async def test_totals_and_run_pages_preserve_numbers_and_whole_model_groups(serv
     totals = await service.client.get(f"{service.api}/usage", params=scope)
     assert totals.status_code == 200, totals.text
     assert set(totals.json()) == {"models"}
+    empty = await service.client.get(f"{service.api}/usage/runs", params={**scope, "cursor": ""})
+    assert empty.status_code == 400 and empty.json()["error"]["code"] == "invalid_cursor"
     first = await service.client.get(f"{service.api}/usage/runs", params={**scope, "limit": 1})
     assert first.status_code == 200, first.text
     page = first.json()
@@ -1241,3 +1243,21 @@ async def test_app_model_usage_uses_the_resource_principal_without_granting_nati
                 url = f"{service.api}/usage/{endpoint}"
                 assert (await client.get(url, params=WINDOW)).status_code == 200
                 assert (await client.get(url, params={**WINDOW, "principal_id": app_principal_id})).status_code == 403
+
+
+@pytest.mark.parametrize("group", [None, "models"])
+async def test_platform_overview_bounds_daily_detail_without_changing_totals(service, scripted_model, runs_kit, group):
+    from a13n_service.usage.platform_tools import usage_overview
+    from a13n_service.usage.schemas import OverviewQuery
+
+    from .test_platform_execution import context
+
+    agent = await runs_kit.create_agent(service, scripted_model)
+    end = START + timedelta(days=366)
+    await observed_run(service, runs_kit, agent, records=[("scripted", 2, 3, 0, Decimal("0.4"), START)])
+    overview = await usage_overview(context(service), filters=OverviewQuery(start=START, end=end, group_by=group))
+    expected = 4 if group else 14
+    assert len(overview.daily) == expected and overview.omitted_days == 366 - expected
+    assert overview.usage.input_tokens == 2 and overview.usage.output_tokens == 3
+    assert all(len(series.daily) <= expected for series in overview.series)
+    assert len(overview.model_dump_json().encode()) <= 8000

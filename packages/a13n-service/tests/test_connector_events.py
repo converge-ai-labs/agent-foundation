@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hmac
 import json
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -1200,3 +1201,179 @@ async def test_unexpected_event_failure_stops_automatic_retry(source, runs_kit, 
         row = await db.get_one(EventRow, event_id)
         assert row.state == "failed" and row.failure == "internal" and row.attempts == 1
         assert row.inbox_id is None
+
+
+@pytest.mark.parametrize("blocked", ["provider", "connection"])
+async def test_ingress_and_late_remote_creation_check_current_authority(source, monkeypatch, blocked):
+    runtime = source.service.runtime
+    trigger = await create(source)
+
+    async def became_unusable(*args):
+        async with transaction(runtime.storage) as db:
+            if blocked == "provider":
+                row = await db.get_one(ConnectorProviderRow, source.provider_id)
+                row.enabled = False
+            else:
+                row = await db.get_one(ConnectionRow, source.connection_id)
+                row.status = "pending"
+                row.credential = None
+        return []
+
+    monkeypatch.setattr(ComposioEvents, "instances", became_unusable)
+    await perform(runtime, trigger["id"])
+    ComposioEvents.upsert.assert_not_awaited()
+    async with short_session(runtime.storage) as db:
+        provider = await db.get_one(ConnectorProviderRow, source.provider_id)
+        saved = await db.get_one(TriggerRow, trigger["id"])
+        assert saved.failure == ("provider_disabled" if blocked == "provider" else "connection_changed")
+        version = provider.version
+    with pytest.raises(ServiceError) as rejected:
+        await ingress.accept(runtime, source.provider_id, version, event(source))
+    assert rejected.value.code == ("disabled" if blocked == "provider" else "conflict")
+    async with short_session(runtime.storage) as db:
+        assert await db.scalar(select(func.count()).select_from(EventRow)) == 0
+
+
+async def test_blocked_remote_enable_preserves_concurrent_pause(source, monkeypatch):
+    service = source.service
+    runtime = service.runtime
+    trigger = await create(source)
+    trigger_id = trigger["id"]
+    path = f"{service.api}/connector-triggers/{trigger_id}"
+
+    async def transition(action):
+        current = await service.client.get(path)
+        response = await service.client.post(path + "/" + action, headers={"If-Match": current.headers["etag"]})
+        assert response.status_code == 200, response.text
+
+    await perform(runtime, trigger_id)
+    await transition("pause")
+    await perform(runtime, trigger_id)
+    ComposioEvents.transition.reset_mock()
+    await transition("enable")
+
+    webhook = ComposioEvents.webhook
+
+    async def disable_during_preflight(*args):
+        async with transaction(runtime.storage) as db:
+            provider = await db.get_one(ConnectorProviderRow, source.provider_id)
+            provider.enabled = False
+        await transition("pause")
+        return await webhook(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ComposioEvents, "webhook", disable_during_preflight)
+        await perform(runtime, trigger_id)
+    ComposioEvents.transition.assert_not_awaited()
+    await perform(runtime, trigger_id)
+    ComposioEvents.transition.assert_awaited_once_with("ti_fixture", "paused")
+    current = (await service.client.get(path)).json()
+    assert current["state"] == "paused" and current["operation_kind"] is None
+
+
+async def test_paused_unprovisioned_trigger_cannot_enable_without_a_remote_subscription(source):
+    service, runtime = source.service, source.service.runtime
+    trigger = await create(source)
+    trigger_id = trigger["id"]
+    path = f"{service.api}/connector-triggers/{trigger_id}"
+    async with transaction(runtime.storage) as db:
+        provider = await db.get_one(ConnectorProviderRow, source.provider_id)
+        provider.enabled = False
+    await perform(runtime, trigger_id)
+    current = await service.client.get(path)
+    assert current.json()["failure"] == "provider_disabled"
+    paused = await service.client.post(path + "/pause", headers={"if-match": current.headers["etag"]})
+    assert paused.status_code == 200, paused.text
+    await perform(runtime, trigger_id)
+    async with transaction(runtime.storage) as db:
+        provider = await db.get_one(ConnectorProviderRow, source.provider_id)
+        provider.enabled = True
+    current = await service.client.get(path)
+    enabled = await service.client.post(path + "/enable", headers={"if-match": current.headers["etag"]})
+    assert enabled.status_code == 409, enabled.text
+    details = enabled.json()["error"]["details"]
+    assert (details["reason"], details["next_action"]) == ("subscription_not_provisioned", "retire_and_recreate")
+    await perform(runtime, trigger_id)
+    ComposioEvents.upsert.assert_not_awaited()
+    ComposioEvents.transition.assert_not_awaited()
+    async with short_session(runtime.storage) as db:
+        row = await db.get_one(TriggerRow, trigger_id)
+        assert row.state == "paused" and row.operation_id is None and row.remote_id is None
+        assert row.provisioning_stopped_at is not None
+
+    retired = await service.client.post(path + "/retire", headers={"if-match": current.headers["etag"]})
+    assert retired.status_code == 200, retired.text
+    await perform(runtime, trigger_id)
+    replacement = await create(source, key="replacement")
+    await perform(runtime, replacement["id"])
+    ComposioEvents.upsert.assert_awaited_once()
+    async with short_session(runtime.storage) as db:
+        row = await db.get_one(TriggerRow, replacement["id"])
+        assert row.state == "enabled" and row.remote_id == "ti_fixture" and row.operation_id is None
+
+
+async def test_webhook_rotation_opens_adapter_once_before_claiming(source, monkeypatch):
+    from a13n_service.resources.connector_providers import webhooks
+
+    service, runtime = source.service, source.service.runtime
+    config = runtime.settings.connector_events.model_copy(update={"public_url": "https://events.example"})
+    service.app.state.runtime = replace(
+        runtime, settings=runtime.settings.model_copy(update={"connector_events": config})
+    )
+    open_events = webhooks.open_events
+    opens = 0
+
+    @asynccontextmanager
+    async def open_once(*args):
+        nonlocal opens
+        opens += 1
+        if opens != 2:
+            raise TimeoutError("adapter initialization failed")
+        async with open_events(*args) as adapter:
+            yield adapter
+
+    path = f"{service.api}/connector-providers/{source.provider_id}/event-webhook"
+    callback = f"https://events.example/api/v1/connector-webhooks/{source.provider_id}"
+    rotate = AsyncMock(return_value=EventWebhook(id="wh_fixture", url=callback, secret=SecretStr("rotated")))
+    monkeypatch.setattr(webhooks, "open_events", open_once)
+    monkeypatch.setattr(ComposioEvents, "configure_webhook", rotate)
+    headers = {"if-match": f'"{source.provider_id}:{source.provider_version}"'}
+    failed = await service.client.post(path, params={"rotate": "true"}, headers=headers)
+    assert failed.status_code == 503, failed.text
+    rotate.assert_not_awaited()
+    async with short_session(runtime.storage) as db:
+        row = await db.get_one(ConnectorProviderRow, source.provider_id)
+        assert row.event_operation is None and row.version == source.provider_version
+        assert row.event_config["secret_version"] == 1 and secret(runtime, row) == SECRET
+
+    configured = await service.client.post(path, params={"rotate": "true"}, headers=headers)
+    assert configured.status_code == 200, configured.text
+    assert opens == 2 and configured.json()["secret_version"] == 2
+    rotate.assert_awaited_once_with(callback, "wh_fixture", rotate=True)
+
+
+async def test_unsupported_event_webhook_never_claims_configuration(source, monkeypatch):
+    service = source.service
+    runtime = service.runtime
+    config = runtime.settings.connector_events.model_copy(update={"public_url": "https://events.example"})
+    service.app.state.runtime = replace(
+        runtime, settings=runtime.settings.model_copy(update={"connector_events": config})
+    )
+    lookup = runtime.registry.get
+    monkeypatch.setattr(
+        type(runtime.registry),
+        "get",
+        lambda self, kind, key: (
+            replace(lookup(kind, key), verify_event=None) if kind == "connector" else lookup(kind, key)
+        ),
+    )
+    response = await service.client.post(
+        f"{service.api}/connector-providers/{source.provider_id}/event-webhook",
+        headers={"If-Match": f'"{source.provider_id}:{source.provider_version}"'},
+    )
+    assert response.status_code == 409 and response.json()["error"]["details"]["reason"] == "events_unsupported", (
+        response.text
+    )
+    async with short_session(runtime.storage) as db:
+        row = await db.get_one(ConnectorProviderRow, source.provider_id)
+        assert row.event_operation is None and row.version == source.provider_version

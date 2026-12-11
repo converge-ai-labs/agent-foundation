@@ -93,7 +93,7 @@ class Logfire:
         # SQL performs aggregation, selection, ranking and pagination. No Redis dependency on this path.
         owner = query.page_owner(owner)
         collected_at, position = datetime.now(UTC), None
-        if query.cursor:
+        if query.cursor is not None:
             values = cursors.decode(query.cursor, "logfire-search-keyset", owner)
             try:
                 if len(values) != 4 or not isinstance(values[0], str):

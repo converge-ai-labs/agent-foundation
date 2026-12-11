@@ -43,7 +43,9 @@ class DirectResult(BaseModel):
     reason: str | None = None
 
 
-async def _authorized(runtime: Runtime, actor: Principal, ws: str, cid: str, tool: str) -> ResolvedConnection:
+async def _authorized(
+    runtime: Runtime, actor: Principal, ws: str, cid: str, tool: str, *, expected_version: int | None = None
+) -> ResolvedConnection:
     async with short_session(runtime.storage) as session:
         if not await grants.permits(session, runtime, actor.id, cid, tool):
             raise ServiceError("forbidden", "Direct execution is not granted for this connection tool")
@@ -52,6 +54,8 @@ async def _authorized(runtime: Runtime, actor: Principal, ws: str, cid: str, too
         connection = await resolve_connection(session, actor, scope, cid, verb="run")
     if connection.status != "ready":
         raise conflict("connection", cid, connection.status)
+    if expected_version is not None and connection.version != expected_version:
+        raise conflict("connection", cid, "connection_changed")
     exposed = exposed_tools(connection.config)
     if exposed is not None and tool not in exposed:
         raise ServiceError("forbidden", "This connection does not expose the tool")
@@ -150,9 +154,7 @@ async def execute(
 
         async def check(_: ToolDispatch) -> None:
             nonlocal dispatched
-            current = await _authorized(runtime, actor, ws, cid, tool)
-            if current.version != connection.version:
-                raise conflict("connection", cid, "connection_changed")
+            await _authorized(runtime, actor, ws, cid, tool, expected_version=connection.version)
             dispatched = True
 
         try:
@@ -167,9 +169,7 @@ async def execute(
             result.status = "outcome_unknown" if dispatched else "failed"
             result.reason = "provider_unavailable"
         if result.result is not None:
-            current = await _authorized(runtime, actor, ws, cid, tool)
-            if current.version != connection.version:
-                raise conflict("connection", cid, "connection_changed")
+            await _authorized(runtime, actor, ws, cid, tool, expected_version=connection.version)
             if len(json.dumps(result.result, ensure_ascii=False).encode()) > 8 * 1024 * 1024:
                 result.result = None
                 result.reason = "result_too_large"

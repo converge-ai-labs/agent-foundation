@@ -189,7 +189,7 @@ async def complete(
         if row.credential is not None:
             replaced.append(reveal(keys, row.organization_id, row.id, "credential", row.credential, AccountSecret))
         row.credential = protect(keys, row.organization_id, row.id, "credential", account)
-        authorized(session, row, initiator)
+        authorized(session, row, initiator, operation_id=operation.id)
 
     await perform(storage, operation, send, publish, seconds=settings.operation_seconds)
     for account in replaced:

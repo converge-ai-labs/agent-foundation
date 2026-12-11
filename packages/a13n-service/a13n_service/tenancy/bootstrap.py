@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 
 from a13n_service.app_plugins import AppCatalog, AppPolicy
@@ -18,6 +18,8 @@ from a13n_service.tenancy.workspaces import WorkspaceCreated, insert_workspace
 
 
 class BootstrapInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     email: Email
     password: NewPassword
 

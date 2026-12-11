@@ -3671,6 +3671,7 @@
         "type": "object"
       },
       "BootstrapInput": {
+        "additionalProperties": false,
         "properties": {
           "email": {
             "format": "email",
@@ -3747,6 +3748,7 @@
           },
           "offset": {
             "default": 0,
+            "maximum": 9223372036854775807,
             "minimum": 0.0,
             "title": "Offset",
             "type": "integer"
@@ -6204,6 +6206,7 @@
         "type": "object"
       },
       "ConnectionSelection": {
+        "additionalProperties": false,
         "description": "An agent's selected tools and permissions.",
         "properties": {
           "connection_id": {
@@ -9709,6 +9712,17 @@
         "title": "Entry",
         "type": "object"
       },
+      "EntryKind": {
+        "enum": [
+          "message",
+          "child_result",
+          "child_message",
+          "tool_result",
+          "browser_handback",
+          "desktop_handback"
+        ],
+        "type": "string"
+      },
       "EntryPage": {
         "properties": {
           "items": {
@@ -9866,13 +9880,7 @@
             "$ref": "#/components/schemas/Preview"
           },
           "kind": {
-            "enum": [
-              "message",
-              "child_result",
-              "child_message"
-            ],
-            "title": "Kind",
-            "type": "string"
+            "$ref": "#/components/schemas/EntryKind"
           },
           "omitted_sections": {
             "default": [
@@ -10147,16 +10155,7 @@
             "type": "object"
           },
           "kind": {
-            "enum": [
-              "message",
-              "child_result",
-              "child_message",
-              "tool_result",
-              "browser_handback",
-              "desktop_handback"
-            ],
-            "title": "Kind",
-            "type": "string"
+            "$ref": "#/components/schemas/EntryKind"
           },
           "options": {
             "$ref": "#/components/schemas/RunOptions-Output"
@@ -47586,7 +47585,7 @@
           "environments"
         ],
         "x-a13n-if-match": {
-          "owner": "environment",
+          "owner": "desktop_control",
           "required": true
         },
         "x-a13n-mcp": false
@@ -47766,7 +47765,7 @@
           "environments"
         ],
         "x-a13n-if-match": {
-          "owner": "environment",
+          "owner": "desktop_control",
           "required": true
         },
         "x-a13n-mcp": false
@@ -67468,12 +67467,7 @@
             "schema": {
               "anyOf": [
                 {
-                  "enum": [
-                    "message",
-                    "child_result",
-                    "child_message"
-                  ],
-                  "type": "string"
+                  "$ref": "#/components/schemas/EntryKind"
                 },
                 {
                   "type": "null"

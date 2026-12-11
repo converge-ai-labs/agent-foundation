@@ -9645,6 +9645,14 @@ export interface components {
       /** Name */
       name: string;
     };
+    /** @enum {string} */
+    EntryKind:
+      | "message"
+      | "child_result"
+      | "child_message"
+      | "tool_result"
+      | "browser_handback"
+      | "desktop_handback";
     /** EntryPage */
     EntryPage: {
       /** Items */
@@ -9686,11 +9694,7 @@ export interface components {
       /** Id */
       id: string;
       input: components["schemas"]["Preview"];
-      /**
-       * Kind
-       * @enum {string}
-       */
-      kind: "message" | "child_result" | "child_message";
+      kind: components["schemas"]["EntryKind"];
       /**
        * Omitted Sections
        * @default [
@@ -9766,17 +9770,7 @@ export interface components {
       input: {
         [key: string]: components["schemas"]["JsonValue"];
       };
-      /**
-       * Kind
-       * @enum {string}
-       */
-      kind:
-        | "message"
-        | "child_result"
-        | "child_message"
-        | "tool_result"
-        | "browser_handback"
-        | "desktop_handback";
+      kind: components["schemas"]["EntryKind"];
       options: components["schemas"]["RunOptions-Output"];
       /** Origin Run Id */
       origin_run_id: string | null;
@@ -29655,7 +29649,7 @@ export interface operations {
         status?: components["schemas"]["EntryStatus"][] | null;
         /** @description Use compact for discovery; detailed preserves the original response. */
         view?: components["schemas"]["ReadView"];
-        kind?: ("message" | "child_result" | "child_message") | null;
+        kind?: components["schemas"]["EntryKind"] | null;
         limit?: number | null;
         cursor?: string | null;
       };

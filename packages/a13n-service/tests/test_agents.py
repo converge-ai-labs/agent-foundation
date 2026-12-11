@@ -187,13 +187,12 @@ def test_permissions_compile_from_each_selection() -> None:
         ConnectionSelection.model_validate({"connection_id": GITHUB, "tools": ["issues"], "permissions": {"x": "deny"}})
 
 
-def test_connection_selection_ignores_unknown_fields() -> None:
-    known = {"connection_id": MCP, "tools": ["echo"], "permission": "ask", "permissions": {}}
-    value = {**known, "unknown": {"value": True}}
-    selected = ConnectionSelection.model_validate(value)
-    assert selected.model_dump(mode="json") == known
-    assert config(connection_tools=[value]).connection_tools == (selected,)
-    assert AgentOverride.model_validate({"connection_tools": [value]}).connection_tools == (selected,)
+def test_connection_selection_rejects_unknown_write_fields() -> None:
+    value = {"connection_id": MCP, "tools": ["echo"], "unknown": {"value": True}}
+    with pytest.raises(ValidationError, match="extra_forbidden"):
+        config(connection_tools=[value])
+    with pytest.raises(ValidationError, match="extra_forbidden"):
+        AgentOverride.model_validate({"connection_tools": [value]})
 
 
 def test_output_schemas_inline_their_references() -> None:
@@ -1108,6 +1107,11 @@ async def test_heads_duplicate_archive_and_offer_toolsets(service) -> None:  # t
     tools = (await service.client.get(agents, params={"label": "team:tools"})).json()["items"]
     assert [item["id"] for item in tools] == [agent["id"]]
     assert (await service.client.get(agents, params={"label": "team:platform"})).json()["items"] == []
+    for labels in (["team:platform", "team:tools"], ["team:tools", "team:platform"]):
+        response = await service.client.get(agents, params={"label": labels})
+        assert response.status_code == 200 and response.json()["items"] == []
+    repeated = await service.client.get(agents, params={"label": ["team:tools", "team:tools"]})
+    assert repeated.json()["items"] == tools
     # A cursor continues only the query that issued it.
     first = (await service.client.get(agents, params={"limit": 1})).json()
     rest = await service.client.get(agents, params={"limit": 1, "cursor": first["next_cursor"]})

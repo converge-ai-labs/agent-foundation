@@ -6,14 +6,15 @@ from a13n_harness.providers.connector.contracts import ConnectorProviderError
 from a13n_harness.providers.connector.events import EventType
 from a13n_logging import get_logger
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.infra.db import advisory_lock, now, short_session, transaction
 from a13n_service.infra.ids import new_object_id
-from a13n_service.resources.connections.credentials import AccountSecret, reveal
 from a13n_service.resources.connections.tables import ConnectionRow
 from a13n_service.resources.connector_providers.events import open_events
 from a13n_service.resources.providers.service import read_provider
 from a13n_service.resources.providers.tables import ConnectorProviderRow
+from a13n_service.runs.connector_events.triggers.service import binding_usable
 from a13n_service.runs.connector_events.triggers.tables import TriggerRow
 from a13n_service.runs.runtime import Runtime
 
@@ -37,6 +38,17 @@ async def maintain(runtime: Runtime) -> None:
         )
     for trigger_id in ids:
         await perform(runtime, trigger_id)
+
+
+async def _require_active(session: AsyncSession, runtime: Runtime, row: TriggerRow, provider_version: int) -> None:
+    provider = await session.get_one(ConnectorProviderRow, row.provider_id)
+    if not provider.enabled:
+        raise ConnectorProviderError("provider_disabled")
+    if provider.version != provider_version:
+        raise ConnectorProviderError("provider_changed", retryable=True)
+    connection = await session.get(ConnectionRow, row.connection_id)
+    if not binding_usable(runtime, row, connection):
+        raise ConnectorProviderError("connection_changed")
 
 
 async def perform(runtime: Runtime, trigger_id: str) -> None:
@@ -81,6 +93,9 @@ async def perform(runtime: Runtime, trigger_id: str) -> None:
         url = (provider_row.event_config or {}).get("url")
     creation_rejected = False
     try:
+        if kind in {"create", "enabled"}:
+            async with short_session(runtime.storage) as session:
+                await _require_active(session, runtime, row, provider.version)
         async with open_events(runtime, provider) as adapter:
             webhook = await adapter.webhook()
             if webhook is None or webhook.id != webhook_id or webhook.url != url:
@@ -99,6 +114,7 @@ async def perform(runtime: Runtime, trigger_id: str) -> None:
                     row = await session.scalar(select(TriggerRow).where(TriggerRow.id == trigger_id).with_for_update())
                     if row is None or row.operation_id != claim:
                         return
+                    await _require_active(session, runtime, row, provider.version)
                     row.operation_kind = "create_unconfirmed"
                     row.operation_due_at = await now(session) + timedelta(
                         seconds=2 * runtime.settings.providers.tool_call_seconds
@@ -109,6 +125,12 @@ async def perform(runtime: Runtime, trigger_id: str) -> None:
                     creation_rejected = not error.outcome_unknown
                     raise
             elif remote_id is not None:
+                if kind == "enabled":
+                    async with short_session(runtime.storage) as session:
+                        current_row = await session.get(TriggerRow, trigger_id)
+                        if current_row is None or current_row.operation_id != claim:
+                            return
+                        await _require_active(session, runtime, current_row, provider.version)
                 await adapter.transition(remote_id, kind or "paused")
         async with transaction(runtime.storage) as session:
             # Receipt timestamps precede mapping publication for every unmatched callback.
@@ -141,6 +163,15 @@ async def perform(runtime: Runtime, trigger_id: str) -> None:
                     row.operation_kind = "create"
                 else:
                     reason = "subscription_creation_unconfirmed"
+            if (
+                kind in {"create", "enabled"}
+                and reason in {"provider_disabled", "connection_changed"}
+                and row.state != "enabled"
+            ):
+                # The requested write was blocked before dispatch; preserve concurrent cleanup.
+                row.operation_id, row.operation_kind = new_object_id("ctop"), row.state
+                row.operation_due_at, row.operation_attempts = await now(session), 0
+                return
             row.failure = reason
             delay: float = min(300, 2 ** min(attempt, 8))
             if isinstance(error, ConnectorProviderError) and error.retry_after_seconds is not None:
@@ -181,27 +212,7 @@ async def check_bindings(runtime: Runtime) -> None:
         }
         for row in rows:
             connection = connections.get(row.connection_id)
-            valid = (
-                connection is not None
-                and connection.enabled
-                and connection.status == "ready"
-                and connection.credential is not None
-            )
-            if valid:
-                assert connection is not None and connection.credential is not None
-                bound = reveal(
-                    runtime.keys,
-                    row.organization_id,
-                    row.connection_id,
-                    "credential",
-                    connection.credential,
-                    AccountSecret,
-                )
-                valid = (connection.connector_provider_id, bound.account_ref, bound.correlation) == (
-                    row.provider_id,
-                    row.account_id,
-                    row.user_id,
-                )
+            valid = binding_usable(runtime, row, connection)
             row.binding_check_at = current + timedelta(seconds=60)
             if not valid:
                 row.state, row.failure = "paused", "connection_changed"

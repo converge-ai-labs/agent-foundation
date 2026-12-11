@@ -200,9 +200,10 @@ async def test_two_replicas_route_reads_and_fence_owner_takeover(service, monkey
         assert snapshot.observation.sample is not None
         config = owner.config
         owner.config = config.model_copy(update={"query_bytes": 1024})
-        with pytest.raises(ServiceError) as error:
-            await reader.query(selection, query().model_copy(update={"include_snapshot": True}))
-        assert error.value.code == "payload_too_large"
+        for replica in (owner, reader):
+            with pytest.raises(ServiceError) as error:
+                await replica.query(selection, query().model_copy(update={"include_snapshot": True}))
+            assert error.value.code == "payload_too_large"
         owner.config = config
         assert (await reader.query(selection, query())).history.series
         old = owner.entries[environment]

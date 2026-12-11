@@ -163,7 +163,7 @@ async def open_connections(
         capabilities: list[AbstractCapability[AgentContext]] = []
         for selected in connections:
             connection = selected.connection
-            checked = _checked(storage, connection.id, check)
+            checked = _checked(storage, connection.id, connection.version, check)
             if isinstance(connection, McpConnection):
                 capabilities.append(
                     mcp_capability(
@@ -208,16 +208,19 @@ async def open_connections(
         yield tuple(capabilities)
 
 
-def _checked(storage: Storage, connection_id: str, check: DispatchCheck) -> DispatchCheck:
+def _checked(storage: Storage, connection_id: str, version: int, check: DispatchCheck) -> DispatchCheck:
     async def live(dispatch: ToolDispatch) -> None:
         async with short_session(storage) as session:
             usable = await session.scalar(
                 select(ConnectionRow.id).where(
-                    ConnectionRow.id == connection_id, ConnectionRow.enabled, ConnectionRow.status == "ready"
+                    ConnectionRow.id == connection_id,
+                    ConnectionRow.version == version,
+                    ConnectionRow.enabled,
+                    ConnectionRow.status == "ready",
                 )
             )
         if usable is None:
-            raise ToolFailed("The connection was disabled or needs reauthorization; the call was not sent.")
+            raise ToolFailed("The connection changed, was disabled, or needs reauthorization; the call was not sent.")
         await check(dispatch)
 
     return live

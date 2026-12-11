@@ -1724,20 +1724,32 @@ async def test_missed_sealed_receipt_recovers_via_http(settings, serve, service_
             assert eligibility.json()["can_start"]
 
 
-async def test_unavailable_bridge_refuses_redemption_without_starting_a_run(service, realtime_agent, monkeypatch):
+@pytest.mark.parametrize("code, status", [("unavailable", 503), ("forbidden", 403)])
+async def test_handshake_refusal_preserves_error_envelope_without_starting_a_run(
+    service, realtime_agent, monkeypatch, code, status
+):
     from redis.exceptions import ConnectionError as RedisConnectionError
 
     response = await service.client.post(f"{service.api}/realtime/sessions", json={"agent_id": realtime_agent["id"]})
+    assert response.status_code == 201 and response.headers["cache-control"] == "no-store"
     ticket = response.json()
-    monkeypatch.setattr(service.runtime.realtime_bridge.redis, "ping", AsyncMock(side_effect=RedisConnectionError()))
+    if code == "forbidden":
+        monkeypatch.setattr(
+            realtime, "_connection_principal", AsyncMock(side_effect=ServiceError(code, "Access revoked"))
+        )
+    else:
+        monkeypatch.setattr(
+            service.runtime.realtime_bridge.redis, "ping", AsyncMock(side_effect=RedisConnectionError())
+        )
     async with serve_http(service.app, lifespan="off") as url:
         with pytest.raises(InvalidStatus) as denied:
             async with connect(
                 url.replace("http://", "ws://") + ticket["websocket_path"],
                 subprotocols=[ticket["subprotocol"], ticket["ticket"]],
             ):
-                pytest.fail("Redis failure must refuse redemption")
-    assert denied.value.response.status_code == 503
+                pytest.fail("The handshake must refuse redemption")
+    assert denied.value.response.status_code == status
+    assert json.loads(denied.value.response.body)["error"]["code"] == code
     async with short_session(service.runtime.storage) as session:
         assert await session.get(RunRow, ticket["run_id"]) is None
 

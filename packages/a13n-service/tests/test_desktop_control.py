@@ -1354,3 +1354,10 @@ async def test_explicit_notify_requires_computer_mount_permission(service, deskt
         await register_handback(service.runtime, lease, mount.name, state)
     async with transaction(service.runtime.storage) as session:
         assert not list(await session.scalars(select(DesktopBlockedRow)))
+
+
+def test_openapi_desktop_mutations_use_the_control_etag(service_app, settings):
+    paths = service_app(role="control", settings=settings).openapi()["paths"]
+    for action in ("takeover", "handback"):
+        operation = paths[f"/api/v1/environments/{{environment_id}}/desktop-control/{action}"]["post"]
+        assert operation["x-a13n-if-match"] == {"owner": "desktop_control", "required": True}

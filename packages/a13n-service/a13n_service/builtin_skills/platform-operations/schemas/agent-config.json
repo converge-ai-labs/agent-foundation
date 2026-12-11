@@ -405,6 +405,7 @@
       "type": "object"
     },
     "ConnectionSelection": {
+      "additionalProperties": false,
       "description": "An agent's selected tools and permissions.",
       "properties": {
         "connection_id": {

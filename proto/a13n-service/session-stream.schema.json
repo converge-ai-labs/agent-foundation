@@ -908,6 +908,7 @@
       "type": "object"
     },
     "ConnectionSelection": {
+      "additionalProperties": false,
       "description": "An agent's selected tools and permissions.",
       "properties": {
         "connection_id": {
@@ -1250,6 +1251,17 @@
       "title": "EgressMode",
       "type": "string"
     },
+    "EntryKind": {
+      "enum": [
+        "message",
+        "child_result",
+        "child_message",
+        "tool_result",
+        "browser_handback",
+        "desktop_handback"
+      ],
+      "type": "string"
+    },
     "EntryStatus": {
       "enum": [
         "pending",
@@ -1384,16 +1396,7 @@
           "type": "object"
         },
         "kind": {
-          "enum": [
-            "message",
-            "child_result",
-            "child_message",
-            "tool_result",
-            "browser_handback",
-            "desktop_handback"
-          ],
-          "title": "Kind",
-          "type": "string"
+          "$ref": "#/$defs/EntryKind"
         },
         "options": {
           "$ref": "#/$defs/RunOptions"

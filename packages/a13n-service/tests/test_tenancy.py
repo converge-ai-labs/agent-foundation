@@ -350,6 +350,34 @@ async def test_role_changes_replace_the_grant(tenancy_http) -> None:  # type: ig
     assert demoted.status_code == 409 and demoted.json()["error"]["details"]["reason"] == "last_organization_admin"
 
 
+async def test_service_account_etag_tracks_workspace_grant_mutations(tenancy_http) -> None:  # type: ignore[no-untyped-def]
+    service = tenancy_http
+    client = service.client
+    accounts, grants = f"{service.workspace}/service-accounts", f"{service.workspace}/grants"
+    account = (await client.post(accounts, json={"name": "ci", "role": "viewer"})).json()
+    path = f"{accounts}/{account['id']}"
+    disabled = await client.patch(path, headers=if_match(account), json={"status": "disabled"})
+    original = await client.get(path)
+    assert original.headers["etag"] == disabled.headers["etag"]
+    grant = next(g for g in (await client.get(grants)).json()["items"] if g["principal"]["id"] == account["id"])
+
+    changed = await client.patch(f"{grants}/{grant['id']}", json={"role": "builder"})
+    assert changed.status_code == 200, changed.text
+    stale = await client.patch(path, headers={"if-match": original.headers["etag"]}, json={"role": "viewer"})
+    assert stale.status_code == 412, stale.text
+    current = (await client.get(path)).json()
+    assert current["role"] == "builder" and current["version"] == original.json()["version"] + 1
+
+    removed = await client.delete(f"{grants}/{changed.json()['id']}")
+    assert removed.status_code == 204, removed.text
+    missing = (await client.get(path)).json()
+    assert missing["role"] is None and missing["version"] == current["version"] + 1
+    added = await client.post(grants, json={"principal_id": account["id"], "role": "viewer"})
+    assert added.status_code == 201, added.text
+    restored = (await client.get(path)).json()
+    assert restored["role"] == "viewer" and restored["version"] == missing["version"] + 1
+
+
 async def test_organization_members(tenancy_http) -> None:  # type: ignore[no-untyped-def]
     service = tenancy_http
     client, members = service.client, f"{service.organization}/members"
@@ -721,7 +749,11 @@ async def test_service_accounts_and_workspace_keys(tenancy_http) -> None:  # typ
         )
     ).status_code == 404
 
-    promoted = await client.patch(path, headers=if_match(account), json={"role": "builder", "name": "ci-bot"})
+    promoted = await client.patch(path, headers=if_match(account), json={"role": "builder"})
+    assert promoted.json()["version"] == account["version"] + 1
+    stale = await client.patch(path, headers=if_match(account), json={"role": "viewer"})
+    assert stale.status_code == 412, stale.text
+    promoted = await client.patch(path, headers=if_match(promoted.json()), json={"name": "ci-bot"})
     assert promoted.status_code == 200 and (promoted.json()["role"], promoted.json()["name"]) == ("builder", "ci-bot")
     assert (await client.get(service.workspace, headers=bearer)).json()["permissions"] == ["read", "run", "write"]
     paused = await client.patch(path, headers=if_match(promoted.json()), json={"status": "disabled"})

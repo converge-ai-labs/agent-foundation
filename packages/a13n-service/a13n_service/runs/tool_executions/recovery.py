@@ -171,7 +171,7 @@ async def restore(runtime: Runtime, state: HarnessState, *, thread_id: str, orig
                     value["message"] = (
                         "The original invocation was admitted. Its retained result has expired; do not reissue it."
                     )
-                elif record.terminal and row.first_delivered_at is None:
+                elif row.worker_id is not None and record.terminal and row.first_delivered_at is None:
                     await notify(session, row)
                 returns.append(ToolReturnPart(call.tool_name, value, call.tool_call_id))
                 pending.pop(call.tool_call_id)

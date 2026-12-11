@@ -118,8 +118,9 @@ async def list_attempt_spans(
         scope.organization_id, scope.workspace_id, run_id=run.id, run_attempt_id=attempt.id
     )
     ended = attempt.finished_at or datetime.now(UTC)
-    query = SpanQuery(correlation, attempt.created_at - CLOCK_SKEW, ended + CLOCK_SKEW, limit)
-    return await _read(_available(traces), query, cursor=cursor, selection=selection)
+    window = (attempt.created_at - CLOCK_SKEW, ended + CLOCK_SKEW)
+    query = SpanQuery(correlation, *window, limit)
+    return await _read(_available(traces), query, cursor=cursor, selection=selection, attempt_window=window)
 
 
 @overload
@@ -389,6 +390,7 @@ async def _read(
     *,
     cursor: str | None,
     requested: tuple[datetime | None, datetime | None] = (None, None),
+    attempt_window: tuple[datetime, datetime] | None = None,
     selection: trace_reads.Selection | None = None,
 ) -> SpanPage | trace_reads.SpanReadPage:
     """One page of matching spans; the cursor keeps the backend's position and the first page's resolved window.
@@ -399,7 +401,7 @@ async def _read(
     if selection is not None:
         owner = cursors.query_owner(owner, selection.model_dump())
     if cursor is not None:
-        position, after, before = _decode(cursor, owner)
+        position, after, before = _decode(cursor, owner, attempt_window=attempt_window)
         query = replace(query, cursor=position, started_after=after, started_before=before)
     values: list[trace_reads.SpanSummary | trace_reads.SpanOverview | Span] = []
     if selection is not None and selection.view == "overview":
@@ -428,7 +430,9 @@ async def _read(
     return SpanPage(items=items, next_cursor=next_cursor)
 
 
-def _decode(cursor: str, owner: str) -> tuple[str, datetime, datetime]:
+def _decode(
+    cursor: str, owner: str, *, attempt_window: tuple[datetime, datetime] | None = None
+) -> tuple[str, datetime, datetime]:
     match cursors.decode(cursor, "spans", owner):
         case [str(position), str(after), str(before)]:
             try:
@@ -436,8 +440,12 @@ def _decode(cursor: str, owner: str) -> tuple[str, datetime, datetime]:
             except ValueError:
                 pass
             else:
-                if start.tzinfo and end.tzinfo and timedelta(0) < end - start <= MAX_WINDOW:
-                    return position, start, end
+                if start.tzinfo and end.tzinfo and start < end:
+                    if attempt_window is not None:
+                        if start == attempt_window[0] and end <= attempt_window[1]:
+                            return position, start, end
+                    elif end - start <= MAX_WINDOW:
+                        return position, start, end
     raise ServiceError("invalid_cursor", "Invalid collection cursor")
 
 
