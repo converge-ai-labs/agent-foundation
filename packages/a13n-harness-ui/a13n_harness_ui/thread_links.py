@@ -305,7 +305,7 @@ class ThreadLinks:
         artifact = observation.visible()
         if (
             not observation.cleared
-            and (artifact is None or artifact.status is None)
+            and not observation.fetched
             and not self._link_status.snapshot_clearing(link.url, link.status_scope)
         ):
             # Cold/static reads and transient failures preserve the last successful snapshot.
@@ -347,8 +347,8 @@ class ThreadLinks:
                 # The clear callback already applies revocation using each durable row's own scope.
                 if (
                     not observation.cleared
+                    and observation.fetched
                     and (artifact := observation.artifact) is not None
-                    and artifact.status is not None
                     and (artifact != link.status_snapshot or observation.snapshot_scope != link.status_scope)
                 ):
                     updates.append((link, artifact, observation.snapshot_scope))

@@ -66,6 +66,7 @@ class LinkObservation:
     binding: _Binding | None = None
     generation: int = 0
     redacted: bool = False
+    fetched: bool = False
     expires: float = field(default_factory=lambda: monotonic() + _TTL)
     publication: _Publication | None = None
     revision: int = 0
@@ -158,7 +159,7 @@ class LinkStatus:
 
     def latest_observation(self, url: str, result: LinkObservation | None) -> LinkObservation:
         current = self.cached_observation(url)
-        if current.cleared or (current.artifact is not None and current.artifact.status is not None):
+        if current.cleared or current.fetched:
             return current
         if result is not None and result.current and (result.artifact is not None or result.cleared):
             return result
@@ -264,7 +265,7 @@ class LinkStatus:
             pass
         else:
             if binding is None or binding.generation == generation:
-                return LinkObservation(artifact, binding, generation)
+                return LinkObservation(artifact, binding, generation, fetched=True)
 
         if binding is not None and binding.generation != generation:
             return replace(unobserved, redacted=True)

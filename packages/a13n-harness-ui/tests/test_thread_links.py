@@ -404,6 +404,71 @@ async def test_provider_errors_update_retained_sidebar_snapshots(tmp_path, monke
                 assert sidebar[view.url] == view.artifact.model_dump()
 
 
+async def test_successful_refresh_replaces_retained_gitlab_title_and_unmapped_state(tmp_path, monkeypatch):
+    import httpx2
+    from a13n_harness_ui import gitlab_link_status as gitlab
+    from a13n_harness_ui import link_status
+    from a13n_harness_ui.host_git import HostGit
+    from a13n_harness_ui.thread_links import ThreadLinks
+
+    monkeypatch.setenv("GITLAB_TOKEN", "gitlab-fixture")
+    monkeypatch.delenv("GITLAB_HOST", raising=False)
+    monkeypatch.delenv("GITLAB_SUBFOLDER", raising=False)
+    now = 0.0
+    monkeypatch.setattr(link_status, "monotonic", lambda: now)
+    replies = iter(
+        [
+            (200, {"title": "Original title", "state": "opened"}),
+            (200, {"title": "Renamed title", "state": "locked"}),
+            (429, None),
+            (429, None),
+            ("network", None),
+        ]
+    )
+    requests = []
+
+    def handle(request):
+        code, data = next(replies)
+        requests.append(code)
+        if code == "network":
+            raise httpx2.ConnectError("offline", request=request)
+        return httpx2.Response(code, json=data)
+
+    fetch = gitlab.fetch
+    async with (
+        httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as provider,
+        shared_server(tmp_path) as (_, app, _),
+    ):
+
+        async def fetch_fixture(_client, target):
+            return await fetch(provider, target)
+
+        monkeypatch.setattr(gitlab, "fetch", fetch_fixture)
+        repo = app._store.threads
+        thread_id = (await app.create_thread()).thread_id
+        url = "https://gitlab.com/group/project/-/merge_requests/12"
+        await repo.link(thread_id, "url", url, None)
+        await app.thread_links(thread_id)
+        retained = (await repo.url_links_for_threads((thread_id,)))[thread_id][0].status_snapshot
+        assert retained is not None and (retained.title, retained.status) == ("Original title", "open")
+
+        now = 61.0
+        refreshed = (await app.thread_links(thread_id)).urls[0].artifact
+        assert refreshed is not None and (refreshed.title, refreshed.status) == ("Renamed title", None)
+        cold = ThreadLinks(repo, HostGit(enabled=False), changed=lambda _: None)
+        assert (await cold.read_activity_urls((thread_id,)))[thread_id][0].artifact == refreshed
+
+        now = 122.0
+        assert (await app.thread_links(thread_id)).urls[0].artifact == refreshed
+        assert app._thread_links._link_status.cached_observation(url).fetched
+        for _ in (429, "network"):
+            cold = ThreadLinks(repo, HostGit(enabled=False), changed=lambda _: None)
+            assert (await cold.view(thread_id)).urls[0].artifact == refreshed
+            assert not cold._link_status.cached_observation(url).fetched
+        assert (await repo.url_links_for_threads((thread_id,)))[thread_id][0].status_snapshot == refreshed
+        assert requests == [200, 200, 429, 429, "network"]
+
+
 async def test_unavailable_snapshot_cannot_return_from_an_older_batch_after_eviction(tmp_path, monkeypatch):
     import httpx2
     from a13n_harness_ui import gitlab_link_status as gitlab
