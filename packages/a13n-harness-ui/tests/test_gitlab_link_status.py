@@ -789,6 +789,19 @@ async def test_glab_rejects_insecure_config_modes(monkeypatch, tmp_path, mode):
             assert_static(await statuses.status(client, f"https://{host}/org/proj/-/issues/7"), "org/proj")
 
 
+def test_glab_reads_config_after_in_place_edit(tmp_path):
+    path = write_config(tmp_path, "hosts: {}\n")
+    initial = gitlab._read_config_text(path)
+    assert initial is not None
+    updated = "hosts: {code.example: {use_keyring: true}}\n"
+    path.write_text(updated, encoding="utf-8")
+    # Keep creation time intact while changing the file's metadata and contents.
+    os.utime(path, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    result = gitlab._read_config_text(path)
+    assert result is not None and result[0] == updated
+    assert result[1] == gitlab._config_revision(path) != initial[1]
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX FIFO and open file replacement")
 @pytest.mark.parametrize("replacement", ["fifo", "regular"])
 async def test_glab_rejects_nonregular_configs_and_path_swaps(monkeypatch, tmp_path, replacement):
