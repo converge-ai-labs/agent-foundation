@@ -383,3 +383,9 @@ Keep the returned `binding` with the project and send it on subsequent calls. Us
 External tools can still write independently between the revision check and Envd's atomic replacement.
 
 This endpoint opens a short-lived, command-disabled Envd session confined to the mount directory. It requires a ready HTTP or reverse WebSocket Envd target and the mount's file permissions. Native-only providers and mounts with custom session policies such as VM isolation are refused. The endpoint never starts an instance or a model run.
+
+### Access a paired device without a thread
+
+The device registration's owner can call `POST /api/v1/environments/{environment_id}/files` with `run` permission in the registration's workspace. Use the same `list`, `locate`, `read` and `write` bodies and responses as for thread files. The body’s `environment_id` must match the URL. Paths start at the registered default working directory. For writes, use the binding and revision returned by this endpoint, not those from a thread mount. A credential rotation invalidates the binding; browse or read again to obtain a new one.
+
+The device must be ready and connected through its dedicated credential. Service checks each operation against the registered permission ceiling and any declared capabilities. Each request opens a command-disabled Envd session confined to that directory, with a read-only grant unless the action is `write`. No thread, mount or run is created.

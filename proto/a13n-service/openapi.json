@@ -47628,6 +47628,109 @@
         "x-a13n-mcp": false
       }
     },
+    "/api/v1/environments/{environment_id}/files": {
+      "post": {
+        "operationId": "access_instance_files",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "environment_id",
+            "required": true,
+            "schema": {
+              "title": "Environment Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 41,
+                  "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+              "title": "X-Workspace-Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Browse"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Locate"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Read"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Write"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Directory"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Document"
+                    },
+                    {
+                      "$ref": "#/components/schemas/FileLocation"
+                    }
+                  ],
+                  "title": "Response Access Instance Files"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "csrf": [],
+            "loginSession": []
+          }
+        ],
+        "summary": "Access Instance Files",
+        "tags": [
+          "environments"
+        ],
+        "x-a13n-mcp": false
+      }
+    },
     "/api/v1/environments/{environment_id}/kubernetes/diagnostics": {
       "get": {
         "operationId": "get_kubernetes_environment_diagnostics",

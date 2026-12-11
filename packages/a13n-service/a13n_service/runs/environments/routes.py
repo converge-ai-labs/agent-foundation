@@ -427,6 +427,18 @@ async def get_environment_desktop_preview(
     )
 
 
+@router.post("/environments/{environment_id}/files", openapi_extra={"x-a13n-mcp": False})
+async def access_instance_files(
+    runtime: CurrentRuntime,
+    workspace_id: WorkspaceId,
+    actor: Actor,
+    environment_id: str,
+    body: project_files.Browse | project_files.Locate | project_files.Read | project_files.Write,
+) -> project_files.Directory | project_files.Document | project_files.FileLocation:
+    source = project_files.instance_files(runtime, actor, workspace_id, environment_id, body)
+    return await project_files.operate(runtime, environment_id, body, source)
+
+
 @router.post("/threads/{thread_id}/environments/{mount_name}/files", openapi_extra={"x-a13n-mcp": False})
 async def access_mounted_files(
     runtime: CurrentRuntime,
@@ -436,4 +448,5 @@ async def access_mounted_files(
     mount_name: str,
     body: project_files.Browse | project_files.Locate | project_files.Read | project_files.Write,
 ) -> project_files.Directory | project_files.Document | project_files.FileLocation:
-    return await project_files.operate(runtime, actor, workspace_id, thread_id, mount_name, body)
+    source = project_files.mounted_files(runtime, actor, workspace_id, thread_id, mount_name, body)
+    return await project_files.operate(runtime, mount_name, body, source)
