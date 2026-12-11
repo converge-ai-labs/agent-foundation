@@ -254,7 +254,10 @@
   .groupHeading:has(.groupActions) .groupToggle {
     padding-inline-end: 8px;
   }
-  .groupHeading:is(:hover, :focus-within, :has([data-popup-open]))
+  .groupHeading:is(
+      :hover,
+      :has(.groupActions :is(:focus-visible, [data-popup-open]))
+    )
     .groupToggle {
     mask-image: linear-gradient(
       to right,
@@ -431,7 +434,7 @@
       translate: 0 -50%;
       inset-inline-end: 0;
     }
-    &:is(:hover, :focus-within, :has(.threadActions[data-popup-open]))
+    &:is(:hover, :has(.threadActions:is(:focus-visible, [data-popup-open])))
       :is(
         .threadStar,
         .coordinatorActivity,
@@ -443,11 +446,9 @@
     }
   }
   .threadRow:hover .threadActions,
-  .threadRow:focus-within .threadActions,
-  .threadActions[data-popup-open],
+  .threadActions:is(:focus-visible, [data-popup-open]),
   .groupHeading:hover .groupActions,
-  .groupHeading:focus-within .groupActions,
-  .groupActions:has([data-popup-open]) {
+  .groupActions:has(:is(:focus-visible, [data-popup-open])) {
     opacity: 1;
   }
 }

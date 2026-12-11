@@ -1,4 +1,4 @@
-"""Directory browsing and bounded, version-checked document edits on a thread mount."""
+"""Directory browsing and bounded, version-checked edits on mounts and paired devices."""
 
 from __future__ import annotations
 
@@ -27,18 +27,22 @@ from a13n_service.infra.errors import ErrorCode, ServiceError, conflict, invalid
 from a13n_service.resources.providers.service import resolve_provider
 from a13n_service.resources.providers.tables import EnvironmentProviderRow
 from a13n_service.runs.environments import connection, external, outbound
+from a13n_service.runs.environments.access import find
 from a13n_service.runs.environments.adapters import Target, execution_connector, managed_target, provider_identity
-from a13n_service.runs.environments.clients.routing import FileCaller
+from a13n_service.runs.environments.clients.routing import FileCaller, InstanceFileCaller, MountedFileCaller
 from a13n_service.runs.environments.clients.tables import ClientSettingsRow
 from a13n_service.runs.environments.clients.worker import Target as ClientTarget
 from a13n_service.runs.environments.mounts import interactive_mounts, require_usable
 from a13n_service.runs.environments.schemas import Handle
 from a13n_service.runs.environments.tables import EnvironmentRow
+from a13n_service.runs.schemas import EnvironmentMount
 from a13n_service.runs.threads import get_thread, require_open
 from a13n_service.tenancy.access import principal_for, workspace_scope
 from a13n_service.tenancy.authorize import Principal, WorkspaceScope
 
 if TYPE_CHECKING:
+    from contextlib import AbstractAsyncContextManager
+
     from a13n_envd_client import EIPDeviceConnection, EIPSession
     from a13n_harness.environment.envd_policy import EnvdBoundaryRequirement
     from a13n_harness.environment.session_recovery import SessionConfigurationSource
@@ -46,9 +50,22 @@ if TYPE_CHECKING:
 
     from a13n_service.runs.environments.clients.routing import Request
     from a13n_service.runs.runtime import Runtime
-    from a13n_service.runs.schemas import EnvironmentMount
 
 LIMIT = 16 * 1024 * 1024
+
+
+def required_actions(action: str) -> frozenset[Action]:
+    actions = {Action.FILE_STAT, Action.FILE_LIST if action == "list" else Action.FILE_READ_BYTES}
+    if action == "write":
+        actions.add(Action.FILE_WRITE_BYTES)
+    return frozenset(actions)
+
+
+def client_permissions(config: ClientSettingsRow) -> frozenset[Action]:
+    allowed = EnvironmentPermissionSet.model_validate(config.permission_ceiling).operations
+    if config.declared_capabilities is not None:
+        allowed &= EnvironmentPermissionSet.model_validate(config.declared_capabilities).operations
+    return allowed
 
 
 class Location(BaseModel):
@@ -191,12 +208,46 @@ async def selection(
         if config is None:
             raise not_found("environment", environment.id)
         directory = directory or config.default_working_directory
-        allowed &= EnvironmentPermissionSet.model_validate(config.permission_ceiling).operations
-        if config.declared_capabilities is not None:
-            allowed &= EnvironmentPermissionSet.model_validate(config.declared_capabilities).operations
+        allowed &= client_permissions(config)
     if not actions <= allowed:
         raise ServiceError("forbidden", "File access exceeds the mount permissions")
     return scope, mount.model_copy(update={"working_directory": directory})
+
+
+async def instance_selection(
+    session: AsyncSession, actor: Principal, scope: WorkspaceScope, environment: EnvironmentRow, action: str
+) -> EnvironmentMount:
+    if (
+        environment.kind != "external"
+        or environment.owner_principal_id != actor.id
+        or (environment.organization_id, environment.workspace_id) != (scope.organization_id, scope.workspace_id)
+    ):
+        raise not_found("environment", environment.id)
+    require_usable(environment, actor.id)
+    config = await session.get(ClientSettingsRow, environment.id)
+    if environment.status != "ready" or not environment.device_id or config is None or not config.token_hash:
+        raise conflict("environment", environment.id, "client_environment_unavailable")
+    actions = required_actions(action)
+    if not actions <= client_permissions(config):
+        raise ServiceError("forbidden", "File access exceeds the device permissions")
+    root = config.default_working_directory
+    identity = [
+        "instance_files",
+        scope.organization_id,
+        scope.workspace_id,
+        actor.id,
+        environment.id,
+        environment.device_id,
+        config.credential_version,
+        root,
+    ]
+    return EnvironmentMount(
+        name="instance-files",
+        environment_id=environment.id,
+        working_directory=root,
+        session_binding=hashlib.sha256(json.dumps(identity).encode()).hexdigest(),
+        permission_ceiling=EnvironmentPermissionSet(operations=actions),
+    )
 
 
 async def authorize_client(
@@ -204,10 +255,7 @@ async def authorize_client(
 ) -> EnvironmentMount:
     caller = request.caller
     assert isinstance(caller, FileCaller)
-    allowed = {Action.FILE_STAT, Action.FILE_LIST, Action.FILE_READ_BYTES}
-    if caller.writable:
-        allowed.add(Action.FILE_WRITE_BYTES)
-    if request.thread_id != caller.thread_id or not actions <= allowed:
+    if request.thread_id != caller.thread_id:
         raise ServiceError("forbidden", "Invalid file request")
     actor = await principal_for(
         session,
@@ -215,14 +263,53 @@ async def authorize_client(
         caller.principal_id,
         confinement=WorkspaceScope(environment.organization_id, caller.workspace_id),
     )
-    _, mount = await selection(
-        session, actor, caller.workspace_id, caller.thread_id, environment, request.mount_name, actions
-    )
+    if isinstance(caller, InstanceFileCaller):
+        scope = await workspace_scope(session, actor, caller.workspace_id, "run")
+        mount = await instance_selection(session, actor, scope, environment, caller.action)
+        if (
+            request.mount_name != mount.name
+            or not actions <= mount.permission_ceiling.operations
+            or request.method.startswith("computer.")
+        ):
+            raise ServiceError("forbidden", "Invalid instance file operation")
+    else:
+        allowed = {Action.FILE_STAT, Action.FILE_LIST, Action.FILE_READ_BYTES}
+        if caller.writable:
+            allowed.add(Action.FILE_WRITE_BYTES)
+        if not actions <= allowed:
+            raise ServiceError("forbidden", "Invalid file request")
+        _, mount = await selection(
+            session, actor, caller.workspace_id, caller.thread_id, environment, request.mount_name, actions
+        )
     if mount.session_binding != caller.binding or (
         mount.working_directory and mount.working_directory != caller.directory
     ):
         raise conflict("mount", mount.name, "mount_changed")
     return mount
+
+
+@asynccontextmanager
+async def instance_files(
+    runtime: Runtime, actor: Principal, workspace_id: str, environment_id: str, body: Browse | Read | Locate | Write
+) -> AsyncIterator[tuple[FileOperator, str, str]]:
+    if environment_id != body.environment_id:
+        raise invalid("environment_id", "must match the environment in the URL")
+    async with short_session(runtime.storage) as session:
+        scope = await workspace_scope(session, actor, workspace_id, "run")
+        env = await find(session, scope, environment_id)
+        mount = await instance_selection(session, actor, scope, env, body.action)
+        root, binding = mount.working_directory, mount.session_binding
+        assert root and env.device_id
+        if body.binding is not None and binding != body.binding:
+            raise conflict("environment", environment_id, "mount_changed")
+        target = ClientTarget(environment_id, env.device_id, root, mount.name)
+    caller = InstanceFileCaller(
+        principal_id=actor.id, workspace_id=workspace_id, action=body.action, directory=root, binding=binding
+    )
+    async with await target.connector(runtime, caller, None).open() as execution:
+        if execution.operations.files is None:
+            raise conflict("environment", environment_id, "file_access_unavailable")
+        yield execution.operations.files, root, binding
 
 
 @asynccontextmanager
@@ -235,11 +322,7 @@ async def mounted_files(
     body: Browse | Read | Locate | Write,
 ) -> AsyncIterator[tuple[FileOperator, str, str]]:
     writing = isinstance(body, Write)
-    actions = (
-        {Action.FILE_STAT, Action.FILE_LIST} if isinstance(body, Browse) else {Action.FILE_STAT, Action.FILE_READ_BYTES}
-    )
-    if writing:
-        actions.add(Action.FILE_WRITE_BYTES)
+    actions = required_actions(body.action)
     async with short_session(runtime.storage) as session:
         env = await session.get(EnvironmentRow, body.environment_id)
         if env is None:
@@ -271,7 +354,7 @@ async def mounted_files(
                 raise conflict("environment", env.id, "file_access_requires_envd")
     file_session = FileSession(directory, writing)
     if client is not None:
-        caller = FileCaller(
+        caller = MountedFileCaller(
             principal_id=actor.id,
             workspace_id=workspace_id,
             thread_id=thread_id,
@@ -349,16 +432,14 @@ async def document(
 
 async def operate(
     runtime: Runtime,
-    actor: Principal,
-    workspace_id: str,
-    thread_id: str,
     name: str,
     body: Browse | Read | Locate | Write,
+    source: AbstractAsyncContextManager[tuple[FileOperator, str, str]],
 ) -> Directory | Document | FileLocation:
     parts(body.path)
     try:
         with anyio.fail_after(40):
-            async with mounted_files(runtime, actor, workspace_id, thread_id, name, body) as (files, root, binding):
+            async with source as (files, root, binding):
                 if isinstance(body, Write):
                     identity = json.dumps([body.environment_id, posixpath.join(root, body.path)]).encode()
                     key = "a13n:mounted-file-write:" + hashlib.sha256(identity).hexdigest()

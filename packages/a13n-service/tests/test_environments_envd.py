@@ -2401,8 +2401,9 @@ async def test_same_project_folder_on_two_mounted_devices(service, daemons, scri
             assert (devices["second"].workspace / loc["path"]).read_text() == "second"
 
 
+@pytest.mark.parametrize("instance", [False, True], ids=["thread", "instance"])
 async def test_project_files_on_reverse_connected_device(
-    service, tmp_path, scripted_model, runs_kit, monkeypatch, listen
+    service, tmp_path, scripted_model, runs_kit, monkeypatch, listen, instance
 ):
     directory = (tmp_path / "project").resolve()
     directory.mkdir()
@@ -2421,11 +2422,14 @@ async def test_project_files_on_reverse_connected_device(
     token_file = tmp_path / "token"
     token_file.write_text(registration["token"])
     token_file.chmod(0o600)
-    agent = await runs_kit.create_agent(service, scripted_model)
-    thread = await runs_kit.start_thread(
-        service, agent, "Review", environments=[{"name": "workspace", "environment_id": identity}]
-    )
-    url = f"{service.api}/threads/{thread['thread']['id']}/environments/workspace/files"
+    if instance:
+        url = f"{service.api}/environments/{identity}/files"
+    else:
+        agent = await runs_kit.create_agent(service, scripted_model)
+        thread = await runs_kit.start_thread(
+            service, agent, "Review", environments=[{"name": "workspace", "environment_id": identity}]
+        )
+        url = f"{service.api}/threads/{thread['thread']['id']}/environments/workspace/files"
     settings = service.runtime.settings
     monkeypatch.setitem(
         settings.__dict__,
@@ -2455,6 +2459,12 @@ async def test_project_files_on_reverse_connected_device(
                     assert process.returncode is None
                     await asyncio.sleep(0.02)
             loc = {"environment_id": identity, "path": "index.html"}
+            page = await service.client.post(url, json={**loc, "action": "list", "path": ""})
+            assert page.status_code == 200, page.text
+            assert page.json()["entries"] == [{"kind": "file", "name": "index.html"}]
+            loc["binding"] = page.json()["binding"]
+            location = await service.client.post(url, json={**loc, "action": "locate"})
+            assert location.json() == {"binding": loc["binding"], "path": str(directory / "index.html")}
             read = await service.client.post(url, json={**loc, "action": "read"})
             assert read.status_code == 200, read.text
             assert read.json()["content"] == "reverse"
@@ -2469,6 +2479,11 @@ async def test_project_files_on_reverse_connected_device(
                 },
             )
             assert write.status_code == 200, write.text
+            assert (directory / "index.html").read_text() == "changed"
+            stale = await service.client.post(
+                url, json={**loc, "action": "write", "revision": read.json()["revision"], "content": "stale"}
+            )
+            assert stale.status_code == 412, stale.text
             assert (directory / "index.html").read_text() == "changed"
             assert not service.runtime.client_sessions.scopes
         finally:

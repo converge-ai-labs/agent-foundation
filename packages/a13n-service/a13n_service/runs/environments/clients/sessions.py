@@ -81,7 +81,7 @@ def _caller_key(caller: ScopeCaller) -> tuple[str, str, str | None]:
     if isinstance(caller, LifecycleCaller):
         return caller.operation_id, "lifecycle", None
     if isinstance(caller, FileCaller):
-        return caller.principal_id, caller.thread_id, None
+        return caller.principal_id, caller.thread_id or caller.binding, None
     return caller.attempt_id, caller.worker_id, caller.execution_id
 
 

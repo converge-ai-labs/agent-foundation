@@ -74,23 +74,37 @@ class LifecycleCaller(BaseModel):
         return None
 
 
-class FileCaller(BaseModel):
-    """One authenticated mounted-file request, created by the Service control plane."""
+class _FileCaller(BaseModel):
+    """One authenticated file request, created by the Service control plane."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
-    kind: Literal["mounted_files"] = "mounted_files"
     principal_id: str
     workspace_id: str
-    thread_id: str
     binding: str
     directory: str
-    writable: bool
 
     @property
     def execution_id(self) -> None:
         return None
 
 
+class MountedFileCaller(_FileCaller):
+    kind: Literal["mounted_files"] = "mounted_files"
+    thread_id: str
+    writable: bool
+
+
+class InstanceFileCaller(_FileCaller):
+    kind: Literal["instance_files"] = "instance_files"
+    thread_id: None = None
+    action: Literal["list", "locate", "read", "write"]
+
+    @property
+    def writable(self) -> bool:
+        return self.action == "write"
+
+
+FileCaller = MountedFileCaller | InstanceFileCaller
 type ScopeCaller = Caller | LifecycleCaller | FileCaller
 
 
@@ -111,9 +125,9 @@ class Request(BaseModel):
 
     @model_validator(mode="after")
     def validate_owner(self) -> Request:
-        if isinstance(self.caller, LifecycleCaller):
+        if isinstance(self.caller, (InstanceFileCaller, LifecycleCaller)):
             if self.thread_id is not None or self.cleanup:
-                raise ValueError("Lifecycle scopes cannot use Run authority")
+                raise ValueError("Instance scopes cannot use Run authority")
         elif self.thread_id is None:
             raise ValueError("Run scopes require a Thread")
         return self

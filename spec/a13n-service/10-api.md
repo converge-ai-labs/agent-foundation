@@ -436,6 +436,7 @@ Clients redeem the ticket at `/api/v1/workspaces/{workspace_id}/realtime`. WebSo
 | `/environments/{environment}`                                                                                  | GET, PATCH, DELETE | [06](06-environments.md#stop-start-and-delete), [external targets](06-environments.md#external-targets)   |
 | `/environments/{environment}/stop`                                                                             | POST               | [06](06-environments.md#stop-start-and-delete)                                                            |
 | `/environments/{environment}/start`                                                                            | POST               | [06](06-environments.md#stop-start-and-delete)                                                            |
+| `/environments/{environment}/files`                                                                            | POST               | [Paired device files](06-environments.md#instance-file-access)                                            |
 | `/threads/{thread}/environments`                                                                               | GET, POST          | [06](06-environments.md#mounts)                                                                           |
 | `/threads/{thread}/environments/{name}`                                                                        | PATCH, DELETE      | [06](06-environments.md#mounts)                                                                           |
 
