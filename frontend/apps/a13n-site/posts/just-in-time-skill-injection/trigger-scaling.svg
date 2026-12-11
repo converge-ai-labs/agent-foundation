@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 518">
+  <text class="pt ink" x="24" y="34" style="font-size: 20px">Matching time per call</text>
+  <text class="pt" x="24" y="57" style="font-size: 13px">Log scale · one match in each catalog</text>
+  <circle class="fa" cx="468" cy="51" r="4"/>
+  <text class="pt acc" x="480" y="56" style="font-size: 13px">Frozen index</text>
+  <rect class="fi" x="594" y="47" width="8" height="8"/>
+  <text class="pt ink" x="610" y="56" style="font-size: 13px">Linear scan</text>
+  <path class="pf" d="M24 72H696M154 112V365H682M242 112V365M330 112V365M418 112V365M506 112V365M594 112V178M594 203V269M594 294V365M682 112V178M682 203V269M682 294V365"/>
+
+  <text class="pt ink" x="24" y="104" style="font-size: 14px">Exact tool ID</text>
+  <text class="pt acc" x="694" y="104" text-anchor="end" style="font-size: 13px">3,810× at 5,000</text>
+  <g class="pt" text-anchor="end" style="font-size: 13px">
+    <text x="138" y="127">1,000</text><text x="138" y="149">2,000</text><text x="138" y="171">5,000</text>
+  </g>
+  <path class="pf" d="M192 123H441M189 145H469M189 167H505"/>
+  <circle class="fa" cx="192" cy="123" r="4"/><rect class="fi" x="437" y="119" width="8" height="8"/>
+  <circle class="fa" cx="189" cy="145" r="4"/><rect class="fi" x="465" y="141" width="8" height="8"/>
+  <circle class="fa" cx="189" cy="167" r="4"/><rect class="fi" x="501" y="163" width="8" height="8"/>
+
+  <text class="pt ink" x="24" y="195" style="font-size: 14px">Shell</text>
+  <text class="pt acc" x="694" y="195" text-anchor="end" style="font-size: 13px">857× at 5,000</text>
+  <g class="pt" text-anchor="end" style="font-size: 13px">
+    <text x="138" y="218">1,000</text><text x="138" y="240">2,000</text><text x="138" y="262">5,000</text>
+  </g>
+  <path class="pf" d="M244 214H441M245 236H469M248 258H506"/>
+  <circle class="fa" cx="244" cy="214" r="4"/><rect class="fi" x="437" y="210" width="8" height="8"/>
+  <circle class="fa" cx="245" cy="236" r="4"/><rect class="fi" x="465" y="232" width="8" height="8"/>
+  <circle class="fa" cx="248" cy="258" r="4"/><rect class="fi" x="502" y="254" width="8" height="8"/>
+
+  <text class="pt ink" x="24" y="286" style="font-size: 14px">File path</text>
+  <text class="pt acc" x="694" y="286" text-anchor="end" style="font-size: 13px">191× at 5,000</text>
+  <g class="pt" text-anchor="end" style="font-size: 13px">
+    <text x="138" y="309">1,000</text><text x="138" y="331">2,000</text><text x="138" y="353">5,000</text>
+  </g>
+  <path class="pf" d="M392 305H587M415 327H614M452 349H652"/>
+  <circle class="fa" cx="392" cy="305" r="4"/><rect class="fi" x="583" y="301" width="8" height="8"/>
+  <circle class="fa" cx="415" cy="327" r="4"/><rect class="fi" x="610" y="323" width="8" height="8"/>
+  <circle class="fa" cx="452" cy="349" r="4"/><rect class="fi" x="648" y="345" width="8" height="8"/>
+  <g class="pt" text-anchor="middle" style="font-size: 13px">
+    <text x="154" y="385">1 µs</text><text x="242" y="385">10 µs</text><text x="330" y="385">100 µs</text><text x="418" y="385">1 ms</text><text x="506" y="385">10 ms</text><text x="594" y="385">100 ms</text><text x="682" y="385">1 s</text>
+  </g>
+
+  <rect class="band" x="24" y="406" width="672" height="91" rx="3"/>
+  <text class="pt ink" x="42" y="433" style="font-size: 15px">First model request · 5,000 skills</text>
+  <text class="pt" x="42" y="468" style="font-size: 13px">Eager</text>
+  <text class="pt ink" x="102" y="469" style="font-size: 18px">2,090.9 ms</text>
+  <path class="pa thin" d="M244 462H418M411 457L418 462L411 467"/>
+  <text class="pt" x="443" y="468" style="font-size: 13px">Background</text>
+  <text class="pt acc" x="543" y="469" style="font-size: 18px">11.4 ms</text>
+</svg>
