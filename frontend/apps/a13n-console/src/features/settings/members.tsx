@@ -13,7 +13,7 @@ import {
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactElement, type ReactNode } from "react";
-import { PageActions, useTabParam } from "../../shared/page";
+import { PageActions, Section, useTabParam } from "../../shared/page";
 
 import { ApiError, type Client } from "../../service-client";
 import {
@@ -44,6 +44,7 @@ import { FormActions, SecretReveal } from "../../shared/forms";
 import styles from "../../shared/shared.module.css";
 import settings from "./settings.module.css";
 import { InvitationEditor, Invitations } from "./invitations";
+import { InviteLinks } from "./invite-links";
 import {
   roles,
   rolesIncluding,
@@ -93,12 +94,16 @@ export function MemberSettings({ scope }: { scope: MembershipScope }) {
         </TabsList>
       </Tabs>
       {tab === "invitations" ? (
-        <Invitations
-          key={`${scope.kind}:${scope.id}`}
-          scope={scope}
-          emptyAction={invite}
-          canResend={canAdd && passwords}
-        />
+        <div className={styles.stack} key={`${scope.kind}:${scope.id}`}>
+          <Section title={t("Email invitations")}>
+            <Invitations
+              scope={scope}
+              emptyAction={invite}
+              canResend={canAdd && passwords}
+            />
+          </Section>
+          <InviteLinks scope={scope} canCreate={canAdd} />
+        </div>
       ) : (
         <Members
           key={`${scope.kind}:${scope.id}`}

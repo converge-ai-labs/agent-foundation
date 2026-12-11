@@ -157,6 +157,24 @@ class InvitationRow(Stamped, Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class InviteLinkRow(Stamped, Base):
+    __tablename__ = "invite_links"
+    __table_args__ = (
+        ForeignKeyConstraint(["organization_id", "workspace_id"], ["workspaces.organization_id", "workspaces.id"]),
+        Index("ix_invite_links_scope", "organization_id", "workspace_id"),
+        Index("ix_invite_links_expires_at", "expires_at"),
+        rules(identity_guarded("invite_links")),
+    )
+    id: Mapped[str] = mapped_column(String(72), primary_key=True)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"))
+    workspace_id: Mapped[str | None] = mapped_column(String(72))
+    role: Mapped[str]
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    created_by_id: Mapped[str] = mapped_column(ForeignKey("principals.id"))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class PasswordRow(Base):
     __tablename__ = "passwords"
     principal_id: Mapped[str] = mapped_column(ForeignKey("principals.id"), primary_key=True)

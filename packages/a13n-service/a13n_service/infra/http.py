@@ -411,6 +411,8 @@ def _etag_owner(path: str) -> str:
             return "memory"
         case "organizations" | "workspaces", "invitations":
             return "invitation"
+        case "organizations" | "workspaces", "invite-links":
+            return "invite_link"
         case "users" | "workspaces", "keys":
             return "api_key"
         case "workspaces", "service-accounts":

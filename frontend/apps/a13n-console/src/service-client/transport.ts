@@ -129,7 +129,8 @@ export class Transport {
     const protectedSession =
       auth.type === "session" &&
       !publicMutations.has(path) &&
-      !/^\/api\/v1\/invitations\/[^/]+\/accept$/.test(path);
+      !/^\/api\/v1\/invitations\/[^/]+\/accept$/.test(path) &&
+      !/^\/api\/v1\/invite-links\/[^/]+\/register$/.test(path);
     const observesSession = notifySessionInvalidation && protectedSession;
     const signals = [input.signal, this.shutdown.signal];
     if (observesSession) signals.push(this.sessionRequests.signal);

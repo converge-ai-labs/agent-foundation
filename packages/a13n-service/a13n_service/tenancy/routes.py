@@ -10,7 +10,7 @@ from a13n_service.infra.db import short_session
 from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.http import IfMatch, PageLimit, answer_headers, tagged
 from a13n_service.settings import Settings
-from a13n_service.tenancy import api_keys, oidc, users
+from a13n_service.tenancy import api_keys, invite_links, oidc, users
 from a13n_service.tenancy.access import Authenticated, login_session_required, organization_count
 from a13n_service.tenancy.audit import list_account_events
 from a13n_service.tenancy.authenticate import (
@@ -41,6 +41,9 @@ from a13n_service.tenancy.schemas import (
     AuthConfiguration,
     EmailChangeConfirm,
     InvitationAccept,
+    InviteLinkRedeem,
+    InviteLinkRedeemResult,
+    InviteLinkRegister,
     IssuedKey,
     LoginInput,
     LoginOutput,
@@ -352,6 +355,25 @@ async def accept(
     await limit_guessing(request, "invitation_accept", f"invitation:{invitation_id}")
     result = await accept_invitation(runtime.storage, runtime.access, runtime.settings, invitation_id, body)
     return _signed_in(response, result, runtime.settings)
+
+
+@router.post("/invite-links/{link_id}/register", response_model=LoginOutput)
+async def register_with_invite_link(
+    request: Request, response: Response, link_id: str, body: InviteLinkRegister, runtime: CurrentRuntime
+) -> LoginOutput:
+    answer_headers(request).headers["Cache-Control"] = "no-store"
+    check_origin(request, runtime.settings)
+    _require_passwords(runtime.settings)
+    await limit_guessing(request, "invite_link_register", f"email:{body.email}")
+    result = await invite_links.register(runtime.storage, runtime.access, runtime.settings, link_id, body)
+    return _signed_in(response, result, runtime.settings)
+
+
+@router.post("/invite-links/{link_id}/redeem", response_model=InviteLinkRedeemResult)
+async def redeem_invite_link(
+    link_id: str, body: InviteLinkRedeem, actor: Actor, runtime: CurrentRuntime
+) -> InviteLinkRedeemResult:
+    return await invite_links.redeem(runtime.storage, runtime.access, actor, link_id, body.token)
 
 
 @router.get("/users/me", response_model=Profile, tags=["tenancy"])

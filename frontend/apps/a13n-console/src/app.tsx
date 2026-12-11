@@ -15,6 +15,7 @@ import "./app.css";
 import { AuthProvider, useAuth } from "./auth/context";
 import { AppPluginsProvider } from "./app-plugins/registry";
 import { AppRoute, WorkspaceHome } from "./app-plugins/views";
+import { JoinPage } from "./auth/join";
 import { AuthPage } from "./auth/pages";
 import { ConnectionAuthorizationCallback } from "./features/connections/callback";
 import { AppearanceProvider } from "./layout/appearance";
@@ -319,6 +320,7 @@ function AppContent() {
                       element={<AuthPage key={path} />}
                     />
                   ))}
+                  <Route path="/join/:inviteLinkId" element={<JoinPage />} />
                   <Route element={<Authenticated />}>
                     <Route
                       path="/workspace/:workspaceId"

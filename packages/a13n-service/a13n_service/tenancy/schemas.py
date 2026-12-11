@@ -165,6 +165,50 @@ class InvitationPage(BaseModel):
     next_cursor: str | None
 
 
+class InviteLink(_View):
+    id: str
+    organization_id: str
+    workspace_id: str | None
+    role: str
+    created_by_id: str
+    expires_at: datetime
+    revoked_at: datetime | None
+    version: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class InviteLinkCreate(_Input):
+    role: RoleName
+
+
+class InviteLinkReceipt(BaseModel):
+    invite_link: InviteLink
+    invite_url: str
+
+
+class InviteLinkPage(BaseModel):
+    items: list[InviteLink]
+    next_cursor: str | None
+
+
+class InviteLinkRedeem(_Input):
+    token: Annotated[SecretStr, Field(max_length=512)] | None = None
+
+
+class InviteLinkRegister(InviteLinkRedeem):
+    email: Email
+    password: NewPassword
+    name: Name | None = None
+
+
+class InviteLinkRedeemResult(BaseModel):
+    organization_id: str
+    workspace_id: str | None
+    role: str
+    status: Literal["joined", "already_member"]
+
+
 class ServiceAccount(_View):
     id: str
     organization_id: str

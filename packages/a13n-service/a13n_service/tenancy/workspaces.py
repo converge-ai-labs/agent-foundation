@@ -30,7 +30,7 @@ from a13n_service.tenancy.authorize import Principal, Scope, Verb, allowed_verbs
 from a13n_service.tenancy.cloudflare_deployments import DeploymentRow
 from a13n_service.tenancy.organizations import store_icon
 from a13n_service.tenancy.schemas import Workspace, WorkspaceCreate, WorkspacePage, WorkspaceUpdate
-from a13n_service.tenancy.tables import InvitationRow, WorkspaceRow
+from a13n_service.tenancy.tables import InvitationRow, InviteLinkRow, WorkspaceRow
 
 type WorkspaceCreated = Callable[[str], Awaitable[None]]
 
@@ -161,7 +161,7 @@ async def archive_workspace(
     storage: Storage, access: Access, actor: Principal, workspace_id: str, *, if_match: str | None
 ) -> Workspace:
     """Archiving is organization administration; the workspace refuses every verb but read afterwards, and its
-    pending invitations are revoked."""
+    pending invitations and invite links are revoked."""
     async with short_session(storage) as session:
         target = await resolve_workspace(session, actor, workspace_id)
     path = OrganizationPath(target.organization_id)
@@ -186,6 +186,12 @@ async def archive_workspace(
             .values(revoked_at=row.archived_at)
             .returning(InvitationRow.id)
         )
+        revoked_links = await session.scalars(
+            update(InviteLinkRow)
+            .where(InviteLinkRow.workspace_id == row.id, InviteLinkRow.revoked_at.is_(None))
+            .values(revoked_at=row.archived_at)
+            .returning(InviteLinkRow.id)
+        )
         await session.flush()
         record(
             session,
@@ -194,7 +200,7 @@ async def archive_workspace(
             action="workspace.archive",
             target_kind="workspace",
             target_id=row.id,
-            details={"revoked_invitations": len(revoked.all())},
+            details={"revoked_invitations": len(revoked.all()), "revoked_invite_links": len(revoked_links.all())},
         )
         return workspace_view(row, actor)
 

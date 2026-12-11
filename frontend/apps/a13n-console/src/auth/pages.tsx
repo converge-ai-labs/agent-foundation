@@ -143,7 +143,7 @@ function invalidFields(
   return errors;
 }
 
-function Notice({
+export function AuthNotice({
   tone = "error",
   children,
   action,
@@ -162,6 +162,15 @@ function Notice({
       <AlertDescription>{children}</AlertDescription>
       {action && <AlertAction>{action}</AlertAction>}
     </Alert>
+  );
+}
+
+export function AuthBrand() {
+  return (
+    <div className={styles.brand}>
+      <Logo alt="" width={26} height={26} />
+      <Wordmark />
+    </div>
   );
 }
 
@@ -393,10 +402,7 @@ export function AuthPage() {
   return (
     <main className={styles.screen}>
       <div className={styles.column}>
-        <div className={styles.brand}>
-          <Logo alt="" width={26} height={26} />
-          <Wordmark />
-        </div>
+        <AuthBrand />
         <h1 className={styles.title}>{titles[mode]}</h1>
         {!withoutDelivery && !linkUnavailable && !needsBootstrap && (
           <p className={styles.description}>{descriptions[mode]}</p>
@@ -404,11 +410,11 @@ export function AuthPage() {
         {hasProviders && (
           <div className={styles.providers}>
             {oidcFailed && (
-              <Notice>
+              <AuthNotice>
                 {t(
                   "Sign-in didn’t complete. Try again or contact your administrator.",
                 )}
-              </Notice>
+              </AuthNotice>
             )}
             {providers.map((provider) => {
               return (
@@ -455,7 +461,7 @@ export function AuthPage() {
         )}
         {!configuration.data ? (
           <div className={styles.form}>
-            <Notice
+            <AuthNotice
               action={
                 <Button
                   size="sm"
@@ -468,7 +474,7 @@ export function AuthPage() {
               }
             >
               {t("Couldn’t load sign-in options.")}
-            </Notice>
+            </AuthNotice>
           </div>
         ) : needsBootstrap ? (
           <p className={styles.unavailable}>
@@ -573,15 +579,15 @@ export function AuthPage() {
               </FormField>
             )}
             {missingToken && (
-              <Notice>
+              <AuthNotice>
                 {t(
                   "The link is missing its verification token. Open the complete link from your email.",
                 )}
-              </Notice>
+              </AuthNotice>
             )}
             {mode === "email" && auth.isPending && <Loading />}
             {mode === "email" && auth.anonymous && (
-              <Notice
+              <AuthNotice
                 tone="info"
                 action={
                   <Button
@@ -597,9 +603,9 @@ export function AuthPage() {
                 {t(
                   "Sign in in another tab, then return here to confirm your email.",
                 )}
-              </Notice>
+              </AuthNotice>
             )}
-            {noticeMessage && <Notice>{noticeMessage}</Notice>}
+            {noticeMessage && <AuthNotice>{noticeMessage}</AuthNotice>}
             <Button
               className={styles.submit}
               type="submit"
