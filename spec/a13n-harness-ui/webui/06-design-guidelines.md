@@ -103,7 +103,7 @@ Content fades continuously toward the header and composer. No hard seam, ghosted
 
 Chat headers use the same compact height without a bottom divider in single-column and split layouts. Saved ordinary empty chats have no central instructional hero; the New draft retains its entry heading and Project selector. Coordinator introductions follow their behavior contract.
 
-The chat header's **Activity** button keeps its quiet running count and adds compact worktree and link icons with counts when the open owner chat has references, keeping the sidebar free of worktree or link indicators. Inside the **Activity** floating card, **Worktrees** and **Links** follow **Tasks** and **Notes** and show every linked item. In the card and supporting tabs, rows lead with the resource name, keep branch or artifact status secondary, keep open actions beside their worktree, and keep the unlink affordance quiet.
+The chat header's **Activity** button keeps its quiet running count and adds compact worktree and link icons with counts when the open owner chat has references, keeping the default sidebar free of worktree or link indicators. Inside the **Activity** floating card, **Worktrees** and **Links** follow **Tasks** and **Notes** and show every linked item. In the card and supporting tabs, rows lead with the resource name, keep branch or artifact status secondary, keep open actions beside their worktree, and keep the unlink affordance quiet.
 
 ## Background Work
 

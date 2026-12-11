@@ -2609,11 +2609,16 @@ it("shows persistent opt-in metadata on Project, pinned, and expanded worker row
 
   const multi = pinned.getByRole("button", { name: /#2225.*\+1/ });
   expect(chatLink.contains(multi)).toBe(false);
-  multi.focus();
-  await user.keyboard("{Enter}");
-  const preview = within(
-    await screen.findByRole("dialog", { name: "Linked URLs" }),
+  await user.hover(multi);
+  const hoverPreview = await screen.findByRole("dialog", {
+    name: "Linked URLs",
+  });
+  // Clicking right after hover opens should keep the popover open (stickIfOpen).
+  await user.click(multi);
+  expect(screen.getByRole("dialog", { name: "Linked URLs" })).toBe(
+    hoverPreview,
   );
+  const preview = within(hoverPreview);
   expect(
     preview.getAllByRole("link").map((link) => link.getAttribute("href")),
   ).toEqual([pr.url, docs.url]);

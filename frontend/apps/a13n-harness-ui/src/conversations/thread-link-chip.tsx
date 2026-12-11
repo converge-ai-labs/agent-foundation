@@ -40,10 +40,12 @@ export function ThreadLinkChip({
       open={open}
       triggerId={id}
       onOpenChange={(next, details) => {
-        if (details.reason === "trigger-press") {
-          if (single) details.cancel();
-          else setOpen(!open);
-        } else setOpen(next);
+        if (single && details.reason === "trigger-press") {
+          if (open) setOpen(false);
+          else details.cancel();
+          return;
+        }
+        setOpen(next);
       }}
     >
       <PopoverTrigger
@@ -77,7 +79,9 @@ export function ThreadLinkChip({
         <UrlIcon artifact={primary.github} />
         <span className={styles.metadataValue}>{label}</span>
         {!single && (
-          <span>+{t("{{count, number}}", { count: others.length })}</span>
+          <span className={styles.threadLinkCount}>
+            +{t("{{count, number}}", { count: others.length })}
+          </span>
         )}
       </PopoverTrigger>
       <PopoverPopup
@@ -99,12 +103,20 @@ export function ThreadLinkChip({
                 href={link.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                title={link.github?.title || link.url}
+                title={link.url}
               >
                 <UrlIcon artifact={link.github} />
                 <span className={styles.threadLinkPreviewName}>
-                  {compactUrlLabel(link)}
-                  {link.github?.title ? ` ${link.github.title}` : ""}
+                  {link.github?.title ? (
+                    <>
+                      <span className={styles.threadLinkPreviewRef}>
+                        {compactUrlLabel(link)}
+                      </span>{" "}
+                      {link.github.title}
+                    </>
+                  ) : (
+                    compactUrlLabel(link)
+                  )}
                 </span>{" "}
                 <UrlStatusBadge artifact={link.github} />
               </a>

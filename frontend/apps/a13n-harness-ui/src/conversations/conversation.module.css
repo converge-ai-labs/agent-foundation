@@ -431,7 +431,7 @@
       translate: 0 -50%;
       inset-inline-end: 0;
     }
-    &:is(:hover, :focus-within, :has([data-popup-open]))
+    &:is(:hover, :focus-within, :has(.threadActions[data-popup-open]))
       :is(
         .threadStar,
         .coordinatorActivity,
@@ -539,7 +539,7 @@
   grid-column: 1 / -1;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   width: max-content;
   max-width: 100%;
   min-width: 0;
@@ -558,6 +558,8 @@
   flex-shrink: 0;
   width: 11px;
   height: 11px;
+}
+:where(.metadataItem > svg) {
   color: var(--a13n-tertiary);
 }
 .metadataValue {
@@ -607,12 +609,17 @@
   outline-offset: 2px;
   border-radius: 2px;
 }
+.threadLinkCount {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
 .threadLinkPreview {
   width: 288px;
   max-width: var(--available-width);
 }
 .threadLinkPreview [data-slot="popover-viewport"] {
   --viewport-inline-padding: 6px;
+  max-height: min(320px, var(--available-height));
   padding-block: 6px;
 }
 .threadLinkPreviewTitle {
@@ -624,14 +631,18 @@
 .threadLinkPreviewList {
   display: grid;
   gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 .threadLinkPreviewList a {
   display: flex;
   gap: 6px;
-  align-items: center;
+  align-items: flex-start;
   padding: 5px 6px;
   border-radius: 6px;
   color: inherit;
+  text-decoration: none;
   font-size: var(--a13n-text-sm);
   line-height: 17px;
 }
@@ -641,12 +652,17 @@
 .threadLinkPreviewList a > svg {
   width: 14px;
   height: 14px;
+  margin-top: 1.5px;
   flex-shrink: 0;
 }
 .threadLinkPreviewName {
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+.threadLinkPreviewRef {
+  color: var(--a13n-secondary);
+  font-variant-numeric: tabular-nums;
 }
 .threadContent .coordinatorActivity {
   min-width: 18px;
