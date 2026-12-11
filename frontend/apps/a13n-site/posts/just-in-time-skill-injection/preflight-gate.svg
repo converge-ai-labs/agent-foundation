@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 526">
+  <text class="pt ink" x="24" y="34" style="font-size: 21px">Where the skill review gate runs</text>
+  <path class="pf" d="M24 50H696"/>
+
+  <rect class="pl" x="24" y="72" width="188" height="70" rx="3"/>
+  <text class="pt ink" x="42" y="102" style="font-size: 16px">Bound catalog</text>
+  <text class="pt" x="42" y="124" style="font-size: 13px">All selected skills</text>
+  <path class="pl" d="M212 107H271M264 102L271 107L264 112"/>
+  <rect class="pf" x="271" y="72" width="425" height="70" rx="3"/>
+  <text class="pt ink" x="289" y="102" style="font-size: 16px">Instruction catalog</text>
+  <text class="pt" x="289" y="124" style="font-size: 13px">Visible subset goes to the model prompt</text>
+
+  <path class="pa thin" d="M118 142V175H216M209 170L216 175L209 180"/>
+  <rect class="band" x="216" y="155" width="288" height="40" rx="3"/>
+  <text class="pt acc" x="360" y="180" text-anchor="middle" style="font-size: 13px">shell · path · tool · tool_group</text>
+  <path class="pa thin" d="M360 195V219M355 213L360 219L365 213"/>
+  <rect class="pl" x="24" y="219" width="188" height="66" rx="3"/>
+  <text class="pt" x="42" y="244" style="font-size: 12px">TOOL CALL</text>
+  <text class="pt ink" x="42" y="268" style="font-size: 15px">Validate arguments</text>
+  <path class="pl" d="M212 252H267M260 247L267 252L260 257"/>
+  <rect class="band" x="267" y="219" width="186" height="66" rx="3"/>
+  <rect class="pa" x="267" y="219" width="186" height="66" rx="3"/>
+  <text class="pt acc" x="360" y="246" text-anchor="middle" style="font-size: 17px">Preflight gate</text>
+  <text class="pt" x="360" y="268" text-anchor="middle" style="font-size: 13px">Unread match?</text>
+  <path class="pl" d="M453 252H508M501 247L508 252L501 257"/>
+  <text class="pt" x="480" y="240" text-anchor="middle" style="font-size: 12px">No</text>
+  <rect class="pl" x="508" y="219" width="188" height="66" rx="3"/>
+  <text class="pt ink" x="525" y="246" style="font-size: 14px">Policy and approval</text>
+  <text class="pt" x="525" y="268" style="font-size: 13px">Execute if authorized</text>
+
+  <path class="pa thin" d="M360 285V326M355 319L360 326L365 319"/>
+  <text class="pt acc" x="373" y="310" style="font-size: 12px">Yes</text>
+  <rect class="pl" x="96" y="326" width="528" height="102" rx="3"/>
+  <path class="pf" d="M96 360H624M360 360V428"/>
+  <text class="pt ink" x="360" y="348" text-anchor="middle" style="font-size: 14px">skill_review_required · executed: false</text>
+  <text class="pt ink" x="116" y="385" style="font-size: 15px">reject</text>
+  <text class="pt" x="116" y="410" style="font-size: 13px">Return SKILL.md read targets</text>
+  <text class="pt acc" x="380" y="385" style="font-size: 15px">reject_and_inline</text>
+  <text class="pt" x="380" y="410" style="font-size: 13px">Include one short SKILL.md</text>
+
+  <path class="pa thin" d="M360 428V450M355 443L360 450L365 443"/>
+  <rect class="pf" x="96" y="450" width="528" height="53" rx="3"/>
+  <text class="pt ink" x="360" y="473" text-anchor="middle" style="font-size: 13px">Next model decision: visible SHA-256 receipts, 0 to EOF</text>
+  <text class="pt" x="360" y="491" text-anchor="middle" style="font-size: 12px">Compaction that drops the text re-arms review</text>
+  <path class="pf dash" d="M96 476H47V299H122V285"/>
+</svg>

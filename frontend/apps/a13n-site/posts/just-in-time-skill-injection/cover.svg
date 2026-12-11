@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 360" role="img" aria-label="A single runbook from the hidden skill catalog joins the tool call at preflight.">
+  <path class="pf" d="M42 43H678M42 313H678"/>
+  <text class="pt" x="58" y="67">OUTSIDE THE PROMPT</text>
+  <rect class="pf" x="134" y="91" width="194" height="100" rx="3"/>
+  <rect class="pf" x="122" y="102" width="194" height="100" rx="3"/>
+  <rect class="pl" x="110" y="113" width="194" height="100" rx="3"/>
+  <path class="pf" d="M110 138H304M128 153H284M128 165H284M128 189H284M128 201H284"/>
+  <circle class="fi" cx="125" cy="126" r="2"/>
+  <circle class="ff" cx="134" cy="126" r="2"/>
+  <circle class="ff" cx="143" cy="126" r="2"/>
+  <rect class="band" x="119" y="171" width="175" height="12" rx="2"/>
+  <path class="pa thin" d="M128 177H284M294 177H390M489 177H518V231M512 224L518 231L524 224"/>
+  <circle class="fa" cx="294" cy="177" r="3"/>
+  <rect class="band" x="390" y="142" width="99" height="61" rx="3"/>
+  <rect class="pa thin" x="390" y="142" width="99" height="61" rx="3"/>
+  <path class="pa thin" d="M403 157H476M403 169H467M403 181H474M403 193H446"/>
+  <text class="pt acc" x="440" y="128" text-anchor="middle">matching skill</text>
+  <text class="pt ink" x="208" y="234" text-anchor="middle">bound catalog</text>
+  <path class="pl" d="M76 260H485M551 260H650M643 254L650 260L643 266"/>
+  <path class="pf dash" d="M518 290V312"/>
+  <rect class="band" x="485" y="231" width="66" height="59" rx="3"/>
+  <rect class="pa" x="485" y="231" width="66" height="59" rx="3"/>
+  <path class="pa" d="M508 260L515 267L528 253"/>
+  <circle class="fi" cx="76" cy="260" r="3"/>
+  <text class="pt ink" x="76" y="286">tool call</text>
+  <text class="pt ink" x="649" y="286" text-anchor="end">dispatch</text>
+  <text class="pt acc" x="518" y="337" text-anchor="middle">preflight</text>
+</svg>
