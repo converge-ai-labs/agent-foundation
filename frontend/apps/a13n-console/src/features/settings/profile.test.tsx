@@ -8,6 +8,9 @@ import { Profile } from "./profile";
 const http = vi.hoisted(() => ({ GET: vi.fn(), PUT: vi.fn(), PATCH: vi.fn() }));
 vi.mock("../../auth/context", () => ({
   useClient: () => ({ http, workspace: () => http }),
+  useAuth: () => ({
+    data: { user: { value: { id: "usr_profile" } }, sessionVersion: 1 },
+  }),
 }));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -91,7 +94,7 @@ it("renames a workspace by name alone and refreshes the workspace list", async (
     organization_id: "org_preview",
     name: "Research",
   };
-  cache.setQueryData(["workspaces", "org_preview"], {
+  cache.setQueryData(["workspaces", "usr_profile", "org_preview"], {
     items: [{ id: "ws_preview", name: "Product workspace" }],
   });
   http.PATCH.mockResolvedValue({
@@ -113,7 +116,9 @@ it("renames a workspace by name alone and refreshes the workspace list", async (
       path: { workspace_id: "ws_preview" },
     },
   });
-  expect(cache.getQueryData(["workspaces", "org_preview"])).toEqual({
+  expect(
+    cache.getQueryData(["workspaces", "usr_profile", "org_preview"]),
+  ).toEqual({
     items: [renamed],
   });
 });
@@ -121,7 +126,8 @@ it("renames a workspace by name alone and refreshes the workspace list", async (
 it("renames an organization in the signed-in identity", async () => {
   const { cache, user } = setup(true, "organization");
   const identity = {
-    user: { value: { id: "usr_preview", name: "Ada" } },
+    user: { value: { id: "usr_profile", name: "Ada" } },
+    sessionVersion: 1,
     organizations: [{ id: "org_preview", name: "Product workspace" }],
   };
   cache.setQueryData(["identity"], identity);

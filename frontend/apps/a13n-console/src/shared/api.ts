@@ -6,6 +6,9 @@ import {
   type components,
 } from "../service-client";
 export type Schema = components["schemas"];
+
+export const workspacesKey = (userId?: string, organizationId?: string) =>
+  ["workspaces", userId, organizationId] as const;
 /** Console consumers use complete responses; the generic client still supports every read view. */
 export function data<T>(result: { data?: T; response: Response }): Detailed<T> {
   return requireDetailed(responseData(result));

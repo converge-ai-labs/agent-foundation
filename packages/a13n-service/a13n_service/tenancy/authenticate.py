@@ -21,6 +21,7 @@ from a13n_service.infra.audit import record
 from a13n_service.infra.crypto import secret_hash
 from a13n_service.infra.db import Storage, lock, now, short_session, transaction
 from a13n_service.infra.errors import ServiceError
+from a13n_service.infra.http import answer_headers
 from a13n_service.settings import Authentication, OIDCProvider, Settings
 from a13n_service.tenancy.access import Access, Authenticated, login_session_required, principal_for, unauthenticated
 from a13n_service.tenancy.authorize import Principal, WorkspaceScope
@@ -68,6 +69,17 @@ def set_session_cookie(response: Response, secret: str, settings: Settings, *, s
         samesite="strict",
         path="/",
     )
+
+
+def clear_session_cookie(response: Response, settings: Settings) -> None:
+    name = session_cookie(settings)
+    # Authentication may have queued a rolling renewal on this answer.
+    prefix = f"{name}=".encode()
+    response.headers.raw[:] = [
+        (key, value) for key, value in response.headers.raw if key != b"set-cookie" or not value.startswith(prefix)
+    ]
+    response.delete_cookie(name, secure=settings.server.https, httponly=True, samesite="strict", path="/")
+    response.headers["Cache-Control"] = "no-store"
 
 
 async def _live_credential(
@@ -168,6 +180,7 @@ async def authenticate_secret(
     *,
     session_seconds: int,
     auth: Authentication | None = None,
+    touch: bool = True,
 ) -> Authenticated:
     if not secret or len(secret) > 512:
         raise unauthenticated()
@@ -195,9 +208,13 @@ async def authenticate_secret(
                     ):
                         raise unauthenticated()
                     provider_id = name
-            if rolling and credential.expires_at < current + timedelta(seconds=session_seconds) - _TOUCH_INTERVAL:
+            if (
+                touch
+                and rolling
+                and credential.expires_at < current + timedelta(seconds=session_seconds) - _TOUCH_INTERVAL
+            ):
                 await _touch_credential(session, credential, session_seconds=session_seconds)
-        elif credential.last_used_at is None or credential.last_used_at <= current - _TOUCH_INTERVAL:
+        elif touch and (credential.last_used_at is None or credential.last_used_at <= current - _TOUCH_INTERVAL):
             await _touch_credential(session, credential, session_seconds=session_seconds)
         return Authenticated(principal, credential.id, kind, rolling_session=rolling, oidc_provider_id=provider_id)
 
@@ -219,14 +236,23 @@ class LocalAuthenticator:
         secret = request.cookies.get(session_cookie(runtime.settings))
         if secret is None:
             return None
-        if request.method not in SAFE_METHODS:
+        safe = request.method in SAFE_METHODS
+        if not safe:
             check_origin(request, runtime.settings)
-            presented = request.headers.get(CSRF_HEADER, "")
-            if not hmac.compare_digest(session_csrf(secret).encode(), presented.encode()):
-                raise ServiceError("forbidden", "CSRF validation failed")
-        credential = await authenticate_secret(
-            runtime.storage, runtime.access, secret, "session", session_seconds=seconds, auth=runtime.settings.auth
+        csrf_ok = safe or hmac.compare_digest(
+            session_csrf(secret).encode(), request.headers.get(CSRF_HEADER, "").encode()
         )
+        credential = await authenticate_secret(
+            runtime.storage,
+            runtime.access,
+            secret,
+            "session",
+            session_seconds=seconds,
+            auth=runtime.settings.auth,
+            touch=csrf_ok,
+        )
+        if not csrf_ok:
+            raise ServiceError("forbidden", "CSRF validation failed", {"reason": "csrf_mismatch"})
         # Rolling expiry: the server extends the session, the browser keeps the cookie as long.
         if credential.rolling_session:
             set_session_cookie(response, secret, runtime.settings)
@@ -240,13 +266,7 @@ class LocalAuthenticator:
             raise login_session_required()
         runtime = await current_runtime(request)
         await revoke_login_session(runtime.storage, credential.principal, credential.credential_id)
-        response.delete_cookie(
-            session_cookie(runtime.settings),
-            secure=runtime.settings.server.https,
-            httponly=True,
-            samesite="strict",
-            path="/",
-        )
+        clear_session_cookie(answer_headers(request), runtime.settings)
 
 
 @dataclass(frozen=True, slots=True)

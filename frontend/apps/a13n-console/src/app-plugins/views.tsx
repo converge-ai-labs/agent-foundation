@@ -2,7 +2,11 @@ import { Button } from "a13n-ui";
 import { Component, Suspense, type ComponentType, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, Navigate, useLocation, useParams } from "react-router";
-import { useAccess, useWorkspace } from "../layout/workspace";
+import {
+  useAccess,
+  useOptionalAccess,
+  useWorkspace,
+} from "../layout/workspace";
 import { ErrorPage, Loading, NotFoundPage } from "../shared/feedback";
 import { AppContext } from "./context";
 import { useAppCatalog, useAppPlugins } from "./registry";
@@ -164,8 +168,10 @@ export function WorkspaceHome() {
 }
 export function useAppSettings(scope: AppSettings["scope"]) {
   const { apps } = useAppPlugins();
-  const { can, organizationCan } = useAccess();
+  const access = useOptionalAccess();
   const { i18n } = useTranslation();
+  if (!access) return [];
+  const { can, organizationCan } = access;
   const language = i18n.resolvedLanguage ?? i18n.language;
   return apps.flatMap(({ app, contribution }) =>
     (contribution?.settings ?? [])

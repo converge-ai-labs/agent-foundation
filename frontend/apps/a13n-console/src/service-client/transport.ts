@@ -1,8 +1,15 @@
-import { requireSuccess } from "./errors.js";
+import {
+  ApiError,
+  isSessionCsrfError,
+  MissingCsrfToken,
+  requireSuccess,
+} from "./errors.js";
 
 export type Authentication =
   | { type: "session"; csrfToken?: string }
   | { type: "bearer"; token: string | (() => string | Promise<string>) };
+
+export type SessionInvalidation = "unauthorized" | "csrf";
 
 export interface ClientOptions {
   /** Origin, optionally with a reverse-proxy prefix. */
@@ -10,6 +17,8 @@ export interface ClientOptions {
   auth: Authentication;
   fetch?: typeof globalThis.fetch;
   maxReadRetries?: number;
+  /** A protected session request needs the browser's identity and CSRF token rechecked. */
+  onSessionInvalidated?: (reason: SessionInvalidation) => void;
 }
 
 /** A login session names the workspace of each business request; management routes take none. */
@@ -46,6 +55,7 @@ export function delay(
 export class Transport {
   readonly baseUrl: string;
   private readonly shutdown = new AbortController();
+  private sessionRequests = new AbortController();
   private readonly fetcher: typeof globalThis.fetch;
   private csrfToken: string | undefined;
   private readonly retries: number;
@@ -72,10 +82,11 @@ export class Transport {
       throw new RangeError("maxReadRetries must be 0–5.");
   }
 
-  httpOptions(baseUrl = this.baseUrl) {
+  httpOptions(notifySessionInvalidation = true) {
     return {
-      baseUrl,
-      fetch: this.fetch,
+      baseUrl: this.baseUrl,
+      fetch: (request: Request) =>
+        this.fetch(request, notifySessionInvalidation),
       bodySerializer: (body: unknown) =>
         body instanceof Blob || body instanceof ReadableStream
           ? body
@@ -83,8 +94,15 @@ export class Transport {
     };
   }
 
-  setCsrfToken(token: string | undefined): void {
+  setCsrfToken(token: string | undefined): boolean {
+    const changed = this.csrfToken !== token;
     this.csrfToken = token;
+    return changed;
+  }
+  abortSessionRequests(): void {
+    const previous = this.sessionRequests;
+    this.sessionRequests = new AbortController();
+    previous.abort();
   }
   get signal(): AbortSignal {
     return this.shutdown.signal;
@@ -94,7 +112,10 @@ export class Transport {
     this.shutdown.abort();
   }
 
-  fetch = async (input: Request): Promise<Response> => {
+  fetch = async (
+    input: Request,
+    notifySessionInvalidation = true,
+  ): Promise<Response> => {
     const target = new URL(input.url);
     const base = new URL(this.baseUrl);
     if (
@@ -103,28 +124,33 @@ export class Transport {
     ) {
       throw new TypeError("Requests must target the configured Service API.");
     }
-    const signal = AbortSignal.any([input.signal, this.shutdown.signal]);
+    const auth = this.options.auth;
+    const path = target.pathname.slice(base.pathname.replace(/\/$/, "").length);
+    const protectedSession =
+      auth.type === "session" &&
+      !publicMutations.has(path) &&
+      !/^\/api\/v1\/invitations\/[^/]+\/accept$/.test(path);
+    const observesSession = notifySessionInvalidation && protectedSession;
+    const signals = [input.signal, this.shutdown.signal];
+    if (observesSession) signals.push(this.sessionRequests.signal);
+    const signal = AbortSignal.any(signals);
     signal.throwIfAborted();
     const headers = new Headers(input.headers);
-    const auth = this.options.auth;
-    const path = new URL(input.url).pathname.slice(
-      new URL(this.baseUrl).pathname.replace(/\/$/, "").length,
-    );
+    const notify = (reason: SessionInvalidation) => {
+      if (observesSession && !signal.aborted)
+        this.options.onSessionInvalidated?.(reason);
+    };
     const mutation = !["GET", "HEAD", "OPTIONS"].includes(input.method);
     if (auth.type === "bearer") {
       headers.set(
         "Authorization",
         `Bearer ${typeof auth.token === "function" ? await auth.token() : auth.token}`,
       );
-    } else if (
-      mutation &&
-      !publicMutations.has(path) &&
-      !/^\/api\/v1\/invitations\/[^/]+\/accept$/.test(path)
-    ) {
-      if (!this.csrfToken)
-        throw new Error(
-          "Restore the browser CSRF token before mutating Service resources.",
-        );
+    } else if (mutation && protectedSession) {
+      if (!this.csrfToken) {
+        notify("csrf");
+        throw new MissingCsrfToken();
+      }
       headers.set("X-CSRF-Token", this.csrfToken);
     }
     const request = new Request(input, {
@@ -144,6 +170,7 @@ export class Transport {
         await delay(250 * 2 ** attempt, signal);
         continue;
       }
+      signal.throwIfAborted();
       if ([429, 502, 503, 504].includes(response.status) && attempt < retries) {
         const retryAfter = response.headers.get("Retry-After");
         const seconds = retryAfter === null ? NaN : Number(retryAfter);
@@ -158,7 +185,16 @@ export class Transport {
           continue;
         }
       }
-      await requireSuccess(response);
+      try {
+        await requireSuccess(response);
+      } catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof ApiError && error.status === 401)
+          notify("unauthorized");
+        else if (isSessionCsrfError(error)) notify("csrf");
+        throw error;
+      }
+      signal.throwIfAborted();
       return response;
     }
   };

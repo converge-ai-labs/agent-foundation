@@ -2489,6 +2489,7 @@
   "Archive skill": "Archive skill",
   "Unarchive skill": "Unarchive skill",
   "Archived skills keep their versions for agents that already use them, but cannot publish new versions or be added to agents.": "Archived skills keep their versions for agents that already use them, but cannot publish new versions or be added to agents.",
+  "Your browser session changed. Try again.": "Your browser session changed. Try again.",
   "Changing your password signs out your other browser sessions. API keys remain active.": "Changing your password signs out your other browser sessions. API keys remain active.",
   "Use at least 8 characters.": "Use at least 8 characters.",
   "Use at least 8 characters for your new password.": "Use at least 8 characters for your new password.",

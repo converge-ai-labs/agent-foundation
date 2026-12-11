@@ -16,6 +16,8 @@ export function createClient(options: ClientOptions) {
   return {
     /** Routes outside a workspace: auth, users, organizations and workspace administration. */
     http: createFetchClient<paths>(transport.httpOptions()),
+    /** Session lifecycle requests handle their own outcome without starting another identity check. */
+    session: createFetchClient<paths>(transport.httpOptions(false)),
     /** Business routes, acting in the named workspace. */
     workspace: (workspaceId: string) =>
       createFetchClient<paths>({
@@ -40,6 +42,7 @@ export function createClient(options: ClientOptions) {
     request: (path: string, init: RequestInit = {}) =>
       transport.fetch(new Request(`${transport.baseUrl}${path}`, init)),
     setCsrfToken: (token: string | undefined) => transport.setCsrfToken(token),
+    abortSessionRequests: () => transport.abortSessionRequests(),
     streamSession: (
       workspaceId: string,
       sessionId: string,

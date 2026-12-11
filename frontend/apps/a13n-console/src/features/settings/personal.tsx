@@ -1,10 +1,11 @@
 import { MenuItem } from "a13n-ui";
 
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "react-router";
 import { MonitorIcon, SignOutIcon } from "@phosphor-icons/react";
 
 import { useTranslation } from "react-i18next";
-import { useClient } from "../../auth/context";
+import { useAuth, useClient } from "../../auth/context";
 import { allPages, data } from "../../shared/api";
 import {
   CollectionFooter,
@@ -48,8 +49,12 @@ export function PersonalSettings() {
 function BrowserSessions() {
   const { t, i18n } = useTranslation(),
     client = useClient();
+  const { forgetSession } = useAuth();
+  const navigate = useNavigate();
+  const cache = useQueryClient();
+  const sessionsKey = ["browser-sessions"];
   const sessions = useQuery({
-    queryKey: ["browser-sessions"],
+    queryKey: sessionsKey,
     queryFn: ({ signal }) =>
       allPages((cursor) =>
         client.http
@@ -116,6 +121,14 @@ function BrowserSessions() {
                 { params: { path: { session_id: item.id } } },
               )
             }
+            onSuccess={() => {
+              if (item.current) {
+                navigate("/login", { replace: true });
+                forgetSession();
+              } else {
+                void cache.invalidateQueries({ queryKey: sessionsKey });
+              }
+            }}
           />
         )}
         columns={[

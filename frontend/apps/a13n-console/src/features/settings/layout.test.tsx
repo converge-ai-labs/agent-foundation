@@ -13,7 +13,7 @@ vi.mock("../../layout/workspace", () => {
     organizationCan: () => true,
     can: () => true,
   });
-  return { useWorkspace: useAccess, useAccess };
+  return { useWorkspace: useAccess, useOptionalAccess: useAccess, useAccess };
 });
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({

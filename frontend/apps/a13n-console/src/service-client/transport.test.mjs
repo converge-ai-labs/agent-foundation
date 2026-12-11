@@ -476,3 +476,79 @@ test("runtime App requests share workspace, CSRF, cancellation and logout shutdo
   });
   assert.equal(requests.length, 1);
 });
+
+test.each([baseUrl, `${baseUrl}/service`])(
+  "reports protected session failures at %s without replaying mutations",
+  async (serviceUrl) => {
+    let calls = 0;
+    let notifications = 0;
+    let status = 401;
+    let reason;
+    const client = createClient({
+      baseUrl: serviceUrl,
+      auth: { type: "session" },
+      onSessionInvalidated: () => notifications++,
+      fetch: async () => {
+        calls++;
+        return Response.json(
+          { error: { code: "forbidden", details: { reason } } },
+          { status },
+        );
+      },
+    });
+    await assert.rejects(client.request("/api/v1/apps/example/collection"), {
+      status: 401,
+    });
+    assert.equal(notifications, 1);
+    await assert.rejects(client.session.GET("/api/v1/auth/session"), {
+      status: 401,
+    });
+    assert.equal(notifications, 1);
+    await assert.rejects(
+      client.http.POST("/api/v1/auth/login", {
+        body: { email: "user@example.com", password: "wrong-password" },
+      }),
+      { status: 401 },
+    );
+    await assert.rejects(
+      client.request("/api/v1/invitations/inv_example/accept", {
+        method: "POST",
+      }),
+      { status: 401 },
+    );
+    assert.equal(notifications, 1);
+    await assert.rejects(
+      client.request("/api/v1/apps/example/collection", { method: "POST" }),
+      /CSRF/,
+    );
+    assert.equal(notifications, 2);
+    assert.equal(calls, 4);
+    client.setCsrfToken("stale");
+    status = 403;
+    reason = "csrf_mismatch";
+    await assert.rejects(
+      client.request("/api/v1/apps/example/collection", { method: "POST" }),
+      { status: 403 },
+    );
+    assert.equal(notifications, 3);
+    assert.equal(calls, 5);
+    reason = "insufficient_permissions";
+    await assert.rejects(
+      client.request("/api/v1/apps/example/collection", { method: "POST" }),
+      { status: 403 },
+    );
+    assert.equal(notifications, 3);
+  },
+);
+
+test("does not report bearer 401s as invalid browser sessions", async () => {
+  let notifications = 0;
+  const client = createClient({
+    baseUrl,
+    auth: { type: "bearer", token: "test-key" },
+    onSessionInvalidated: () => notifications++,
+    fetch: async () => new Response(null, { status: 401 }),
+  });
+  await assert.rejects(client.http.GET("/api/v1/users/me"), { status: 401 });
+  assert.equal(notifications, 0);
+});

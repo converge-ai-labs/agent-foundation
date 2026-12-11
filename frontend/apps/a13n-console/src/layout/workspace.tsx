@@ -10,7 +10,13 @@ import { useSignOut } from "../auth/sign-out";
 import { AppPluginsProvider } from "../app-plugins/registry";
 import { CreateWorkspace } from "../features/settings/create-workspace";
 import { workspacePath } from "../shared/paths";
-import { allPages, data, type Schema } from "../shared/api";
+import {
+  allPages,
+  data,
+  isUnauthorized,
+  workspacesKey,
+  type Schema,
+} from "../shared/api";
 import { Empty } from "../shared/collection";
 import {
   ErrorPage,
@@ -61,8 +67,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const organization = auth.data?.organizations[0];
   const userId = auth.data?.user.value.id;
   const workspaces = useQuery({
-    queryKey: ["workspaces", organization?.id],
-    enabled: !!organization,
+    queryKey: workspacesKey(userId, organization?.id),
+    enabled: !!organization && !auth.anonymous,
     queryFn: async ({ signal }) => ({
       items: await allPages((cursor) =>
         client.http
@@ -89,8 +95,21 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (userId && selected) rememberWorkspace(userId, selected);
   }, [userId, selected]);
-  if (!auth.isPending && !organization) return <NoOrganization />;
-  if (auth.isPending || workspaces.isPending) return <Loading page />;
+  if (auth.isPending || auth.anonymous || isUnauthorized(auth.error))
+    return <Loading page />;
+  const workspaceUnauthorized = isUnauthorized(workspaces.error);
+  // A second workspace 401 can survive the replay even with a verified live session.
+  const confirmedSession =
+    auth.isSuccess && auth.dataUpdatedAt >= workspaces.errorUpdatedAt;
+  if (
+    workspaceUnauthorized &&
+    (auth.isFetching ||
+      workspaces.isFetching ||
+      (!auth.error && !confirmedSession))
+  )
+    return <Loading page />;
+  if (!organization) return <NoOrganization />;
+  if (workspaces.isPending) return <Loading page />;
   if (workspaceId && workspaces.isSuccess && !selected)
     return (
       <NotFoundPage
@@ -101,25 +120,34 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         actions={<WorkspaceRecoveryActions workspaces={items} />}
       />
     );
-  if (organization && workspaces.data?.items.length === 0)
-    return <NoWorkspace organization={organization} />;
-  const error = auth.error ?? workspaces.error;
-  if (error && isPersonalSettings(location.pathname)) return <Outlet />;
-  if (error)
+  const workspaceError = workspaceUnauthorized
+    ? (auth.error ?? workspaces.error)
+    : !workspace
+      ? workspaces.error
+      : null;
+  if (workspaceError && isPersonalSettings(location.pathname))
+    return <Outlet />;
+  if (workspaceError)
     return (
       <ErrorPage
         title={t("Workspace unavailable")}
-        error={error}
+        error={workspaceError}
         actions={
           <WorkspaceRecoveryActions
             workspaces={items}
             currentWorkspaceId={selected}
-            retry={() => void workspaces.refetch()}
+            retry={async () => {
+              if (workspaceUnauthorized && !(await auth.refetch()).isSuccess)
+                return;
+              await workspaces.refetch();
+            }}
           />
         }
       />
     );
-  if (!organization || !workspace)
+  if (workspaces.data?.items.length === 0)
+    return <NoWorkspace organization={organization} />;
+  if (!workspace)
     return (
       <ErrorPage
         title={t("Workspace unavailable")}
@@ -177,8 +205,11 @@ function WorkspaceRecoveryActions({
     </>
   );
 }
+export function useOptionalAccess() {
+  return useContext(Context);
+}
 export function useAccess() {
-  const access = useContext(Context);
+  const access = useOptionalAccess();
   if (!access) throw new Error("Missing access provider");
   return access;
 }

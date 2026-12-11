@@ -212,7 +212,7 @@ const RunPage = lazy(() =>
   })),
 );
 
-function Authenticated() {
+export function Authenticated() {
   const auth = useAuth();
   const { pathname, search, hash } = useLocation();
   const { t } = useTranslation();
@@ -222,10 +222,14 @@ function Authenticated() {
       <Navigate
         to="/login"
         replace
-        state={{ returnTo: { pathname, search, hash } }}
+        state={
+          auth.explicitlySignedOut
+            ? null
+            : { returnTo: { pathname, search, hash } }
+        }
       />
     );
-  if (auth.error)
+  if (auth.error && !auth.data)
     return (
       <ErrorPage
         error={auth.error}
@@ -234,7 +238,7 @@ function Authenticated() {
         }
       />
     );
-  return <Outlet />;
+  return <Outlet key={auth.data?.sessionVersion} />;
 }
 function WorkspaceShell() {
   return (
