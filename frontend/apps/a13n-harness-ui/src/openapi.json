@@ -15119,7 +15119,14 @@
             "title": "Control"
           },
           "password": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Password"
           }
         },
@@ -15132,7 +15139,35 @@
         ],
         "title": "BrowserAccess"
       },
-      "BrowserConfiguration": {
+      "BrowserBackendSummary": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "local",
+              "external_cdp",
+              "a13n_runtime"
+            ],
+            "title": "Kind",
+            "default": "local"
+          },
+          "endpoint_display": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Endpoint Display"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "BrowserBackendSummary"
+      },
+      "BrowserConfigurationSummary": {
         "properties": {
           "mode": {
             "type": "string",
@@ -15143,12 +15178,13 @@
             "title": "Mode",
             "default": "auto"
           },
+          "backend": {
+            "$ref": "#/components/schemas/BrowserBackendSummary"
+          },
           "executable": {
             "anyOf": [
               {
-                "type": "string",
-                "maxLength": 4096,
-                "minLength": 1
+                "type": "string"
               },
               {
                 "type": "null"
@@ -15159,9 +15195,7 @@
           "vnc_executable": {
             "anyOf": [
               {
-                "type": "string",
-                "maxLength": 4096,
-                "minLength": 1
+                "type": "string"
               },
               {
                 "type": "null"
@@ -15180,12 +15214,9 @@
             ]
           }
         },
-        "additionalProperties": {
-          "$ref": "#/components/schemas/JsonValue"
-        },
+        "additionalProperties": false,
         "type": "object",
-        "title": "BrowserConfiguration",
-        "description": "Host browser policy captured at App startup; never install dependencies."
+        "title": "BrowserConfigurationSummary"
       },
       "BrowserControl": {
         "properties": {
@@ -15232,6 +15263,76 @@
           "source"
         ],
         "title": "BrowserExecutable"
+      },
+      "BrowserFeatures": {
+        "additionalProperties": false,
+        "properties": {
+          "viewer": {
+            "default": "none",
+            "enum": [
+              "none",
+              "jpeg",
+              "vnc"
+            ],
+            "title": "Viewer",
+            "type": "string"
+          },
+          "human_control": {
+            "default": "none",
+            "enum": [
+              "none",
+              "pause",
+              "remote_input"
+            ],
+            "title": "Human Control",
+            "type": "string"
+          },
+          "clipboard": {
+            "default": "none",
+            "enum": [
+              "none",
+              "text",
+              "unicode_text"
+            ],
+            "title": "Clipboard",
+            "type": "string"
+          },
+          "desktop_resize": {
+            "default": false,
+            "title": "Desktop Resize",
+            "type": "boolean"
+          },
+          "viewport_resize": {
+            "default": "unsupported",
+            "enum": [
+              "native",
+              "unsupported",
+              "unknown"
+            ],
+            "title": "Viewport Resize",
+            "type": "string"
+          },
+          "host_files": {
+            "default": false,
+            "title": "Host Files",
+            "type": "boolean"
+          },
+          "settings_action": {
+            "anyOf": [
+              {
+                "const": "screen_recording",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Settings Action"
+          }
+        },
+        "title": "BrowserFeatures",
+        "type": "object"
       },
       "BrowserGeometryChange": {
         "properties": {
@@ -15383,11 +15484,19 @@
             "default": "disabled"
           },
           "configuration": {
-            "$ref": "#/components/schemas/BrowserConfiguration"
+            "$ref": "#/components/schemas/BrowserConfigurationSummary"
+          },
+          "features": {
+            "$ref": "#/components/schemas/BrowserFeatures"
           },
           "available": {
             "type": "boolean",
             "title": "Available",
+            "default": false
+          },
+          "restart_required": {
+            "type": "boolean",
+            "title": "Restart Required",
             "default": false
           },
           "error": {
@@ -15600,6 +15709,9 @@
             ],
             "default": null,
             "title": "Error"
+          },
+          "features": {
+            "$ref": "#/components/schemas/BrowserFeatures"
           },
           "resize_available": {
             "default": true,
@@ -22616,6 +22728,16 @@
             "type": "boolean",
             "title": "Browser",
             "default": false
+          },
+          "browser_viewer": {
+            "type": "string",
+            "enum": [
+              "none",
+              "jpeg",
+              "vnc"
+            ],
+            "title": "Browser Viewer",
+            "default": "none"
           }
         },
         "additionalProperties": false,
@@ -36362,6 +36484,156 @@
         ],
         "title": "AppDecision",
         "type": "object"
+      },
+      "A13nRuntimeBrowserBackend": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "a13n_runtime",
+            "title": "Kind"
+          },
+          "base_url": {
+            "type": "string",
+            "title": "Base Url"
+          },
+          "authentication": {
+            "$ref": "#/components/schemas/ApiKeyAuthentication"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "base_url",
+          "authentication"
+        ],
+        "title": "A13nRuntimeBrowserBackend"
+      },
+      "BrowserBackendConfiguration": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/LocalBrowserBackend"
+          },
+          {
+            "$ref": "#/components/schemas/ExternalCdpBrowserBackend"
+          },
+          {
+            "$ref": "#/components/schemas/A13nRuntimeBrowserBackend"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": {
+            "a13n_runtime": "#/components/schemas/A13nRuntimeBrowserBackend",
+            "external_cdp": "#/components/schemas/ExternalCdpBrowserBackend",
+            "local": "#/components/schemas/LocalBrowserBackend"
+          }
+        }
+      },
+      "ExternalCdpBrowserBackend": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "external_cdp",
+            "title": "Kind"
+          },
+          "endpoint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/CredentialFieldSource"
+              }
+            ],
+            "title": "Endpoint"
+          },
+          "headers": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CredentialFieldSource"
+            },
+            "type": "object",
+            "title": "Headers"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "endpoint"
+        ],
+        "title": "ExternalCdpBrowserBackend"
+      },
+      "LocalBrowserBackend": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "local",
+            "title": "Kind",
+            "default": "local"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "LocalBrowserBackend"
+      },
+      "BrowserConfiguration": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "disabled"
+            ],
+            "title": "Mode",
+            "default": "auto"
+          },
+          "backend": {
+            "$ref": "#/components/schemas/BrowserBackendConfiguration"
+          },
+          "executable": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4096,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Executable"
+          },
+          "vnc_executable": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4096,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vnc Executable"
+          },
+          "default_display_size": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DisplaySize"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/components/schemas/JsonValue"
+        },
+        "type": "object",
+        "title": "BrowserConfiguration",
+        "description": "Host browser policy captured at App startup; never install dependencies."
       },
       "BrowserCommand": {
         "additionalProperties": false,

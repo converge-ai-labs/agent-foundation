@@ -5,15 +5,22 @@ address pinning. Native transports and operator-configured proxies own resolutio
 The URL and TLS identity are never rewritten.
 """
 
-import re
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field, replace
-from hashlib import sha256
-from urllib.parse import SplitResult, unquote, urlsplit
+from dataclasses import replace
+from functools import partial
+from urllib.parse import urlsplit
 
 import anyio
 import httpx2
+from a13n_harness.capabilities.browser.discovery import (
+    CdpEndpoint as CdpEndpoint,
+)
+from a13n_harness.capabilities.browser.discovery import (
+    discovery_url,
+    fetch_cdp_discovery,
+    parse_cdp_url,
+)
 from a13n_harness.http import outbound_tls_verify
 from a13n_harness.providers.endpoint_policy import EndpointPolicy, EndpointPolicyError
 from a13n_harness.providers.http_transport import EnvironmentProxyClient
@@ -41,43 +48,18 @@ async def validate_ws_endpoint(policy: EndpointPolicy, endpoint: str, *, allow_q
     await replace(policy, require_https=True).validate(destination)
 
 
-def _cdp_url(endpoint: str) -> SplitResult:
-    if (
-        len(endpoint) > 16384
-        or "#" in endpoint
-        or "\\" in endpoint
-        or any(character.isspace() or ord(character) < 32 or character == "\x7f" for character in endpoint)
-    ):
-        raise ValueError
-    parsed = urlsplit(endpoint)
-    if parsed.scheme not in {"http", "https", "ws", "wss"} or not parsed.hostname or parsed.username is not None:
-        raise ValueError
-    if "/devtools/page/" in unquote(parsed.path) + "/":
-        raise ValueError
-    return parsed
-
-
 async def validate_cdp_endpoint(policy: EndpointPolicy, endpoint: str) -> str:
     """Authorize a direct CDP URL or normalize an HTTP(S) discovery URL, with encrypted queries."""
     try:
-        parsed = _cdp_url(endpoint)
+        parsed = parse_cdp_url(endpoint)
         if parsed.scheme in {"ws", "wss"}:
             await validate_ws_endpoint(policy, endpoint, allow_query=True)
             return endpoint
-        path = parsed.path.rstrip("/")
-        if not path.endswith("/json/version"):
-            path += "/json/version"
-        discovery = parsed._replace(path=path)
+        discovery = discovery_url(parsed)
         await replace(policy, require_https=True).validate(discovery._replace(query="").geturl())
         return discovery.geturl()
     except ValueError:
         raise EndpointPolicyError("CDP destination is not permitted") from None
-
-
-@dataclass(frozen=True, slots=True)
-class CdpEndpoint:
-    url: str = field(repr=False)
-    runtime_id: str | None = None
 
 
 async def discover_cdp_endpoint(
@@ -90,37 +72,11 @@ async def discover_cdp_endpoint(
     try:
         with anyio.fail_after(timeout):
             async with _http_client(timeout=timeout) as client:
-                discovery_headers = {key: value for key, value in headers.items() if key.lower() != "accept-encoding"}
-                discovery_headers["accept-encoding"] = "identity"
-                request = client.build_request("GET", endpoint, headers=discovery_headers)
-                # Verify the transport's parsed destination too. Neither the query nor auth headers are logged.
-                await validate_cdp_endpoint(policy, str(request.url))
-                response = await client.send_private(request)
-                try:
-                    if not 200 <= response.status_code < 300:
-                        raise ValueError
-                    bound_response(response, 64 * 1024)
-                    await response.aread()
-                    advertised = response.json()["webSocketDebuggerUrl"]
-                finally:
-                    await response.aclose()
-        if not isinstance(advertised, str):
-            raise ValueError
-        address = _cdp_url(advertised)
-        path = unquote(address.path)
-        match = re.fullmatch(r"(?:/[^/]+)*/devtools/browser(?:/([A-Za-z0-9_-]+))?", path)
-        if address.scheme not in {"ws", "wss"} or match is None or any(part in {".", ".."} for part in path.split("/")):
-            raise ValueError
-        prefix = origin.path.removesuffix("/json/version")
-        ws_path = address.path
-        if prefix and not ws_path.startswith(f"{prefix}/devtools/browser"):
-            ws_path = prefix + ws_path
-        endpoint = origin._replace(
-            scheme="wss" if origin.scheme == "https" else "ws", path=ws_path, query=address.query
-        ).geturl()
-        await validate_cdp_endpoint(policy, endpoint)
-        guid = match[1]
-        return CdpEndpoint(endpoint, f"cdp:{sha256(guid.encode()).hexdigest()}" if guid else None)
+                discovered = await fetch_cdp_discovery(
+                    client, origin, headers, authorize=partial(validate_cdp_endpoint, policy)
+                )
+        await validate_cdp_endpoint(policy, discovered.url)
+        return discovered
     except Exception:
         raise EndpointPolicyError("CDP discovery did not return a usable browser endpoint") from None
 

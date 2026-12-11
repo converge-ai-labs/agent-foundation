@@ -30,6 +30,15 @@ def window_ids(pid: int) -> set[int]:
 class WindowPreview:
     """One capture worker and its bounded, latest-frame delivery queue."""
 
+    accepts_input = False
+    initial_password: str | None = None
+
+    async def read(self, size: int) -> bytes:
+        return await self.receive()
+
+    async def send(self, data: bytes) -> None:
+        self.close()
+
     def __init__(self, process: asyncio.subprocess.Process) -> None:
         self.process = process
         self.frames: asyncio.Queue[bytes | HarnessUiError] = asyncio.Queue(maxsize=1)

@@ -12,6 +12,7 @@ import ctypes
 import fcntl
 import importlib.util
 import json
+import logging
 import os
 import secrets
 import shutil
@@ -22,10 +23,17 @@ from contextlib import asynccontextmanager
 from functools import partial
 from http import HTTPStatus
 from pathlib import Path
+from urllib.parse import urlencode
 
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed, WebSocketException
+from websockets.typing import Subprotocol
+
+
+class LoopbackWebSocket(connect):
+    def process_redirect(self, exc: Exception) -> Exception | str:
+        return RuntimeError("Browser upstream may not redirect")
 
 
 def desktop_module(path: Path):
@@ -75,6 +83,13 @@ class Runtime:
         self.nonce = secrets.token_hex(16)
         self.chromium: asyncio.subprocess.Process | None = None
         self.cdp_url: str | None = None
+        self.attached = args.access_mode == "attached"
+        self.owner_id: str | None = None
+        self.owner_epoch = 0
+        self.phase = "detached"
+        self.detaching: tuple[int, str] | None = None
+        self.transitions = asyncio.Lock()
+        self.relays: set[asyncio.Task] = set()
 
     async def spawn(self, *command: str, **kwargs) -> asyncio.subprocess.Process:
         process = await asyncio.create_subprocess_exec(
@@ -162,6 +177,96 @@ class Runtime:
             "desktop_resize_available": can_resize,
         }
 
+    async def attached_guest(self, info: dict, operation: str, **values) -> dict:
+        # Only the gateway supplies the guest's generation and epoch.
+        return await self.guest.call(
+            self.root / "desktop",
+            {**values, "protocol_version": 2, "generation": info["viewer_generation"], "operation": operation},
+        )
+
+    def owner_matches(self, epoch, identity) -> bool:
+        return (
+            self.phase == "ready"
+            and self.owner_id is not None
+            and type(epoch) is int
+            and (epoch, identity) == (self.owner_epoch, self.owner_id)
+        )
+
+    def attachment_state(self) -> dict:
+        return {"runtime_id": self.nonce, "owner_epoch": self.owner_epoch, "phase": self.phase}
+
+    async def attached_control(self, request: dict, info: dict) -> dict:
+        operation = request.get("operation")
+        if request == {"operation": "describe"}:
+            size = None
+            try:
+                async with asyncio.timeout(2):
+                    reply = await self.attached_guest(info, "describe")
+                    size = reply.get("result", {}).get("display_size")
+            except (OSError, ValueError, TimeoutError):
+                pass
+            return {
+                **self.attachment_state(),
+                "protocol_version": 1,
+                "viewer_generation": info["viewer_generation"],
+                "display_size": size,
+                "capabilities": {
+                    "observer": True,
+                    "clipboard": "none",
+                    "desktop_resize": info["desktop_resize_available"],
+                    "viewer_path": "/viewer",
+                },
+            }
+        if request.get("runtime_id") != self.nonce:
+            return {"error": "owner_fenced"}
+        identity, epoch = request.get("owner_id"), request.get("owner_epoch")
+        if (
+            not isinstance(identity, str)
+            or not 1 <= len(identity) <= 128
+            or not all(c.isascii() and (c.isalnum() or c in "-_") for c in identity)
+        ):
+            return {"error": "invalid_owner"}
+        async with self.transitions:
+            if operation == "attach":
+                expected = request.get("expected_owner_epoch")
+                if self.owner_id != identity:
+                    if type(expected) is not int or expected != self.owner_epoch:
+                        return {"error": "owner_conflict"}
+                    self.owner_id, self.owner_epoch = identity, self.owner_epoch + 1
+                    self.phase, self.detaching = "settling", None
+            elif operation == "detach":
+                if type(epoch) is int and (epoch, identity) == (self.owner_epoch, self.owner_id):
+                    self.detaching = (self.owner_epoch, identity)
+                    self.owner_id, self.owner_epoch = None, self.owner_epoch + 1
+                    self.phase = "settling"
+                elif type(epoch) is not int or self.detaching != (epoch, identity):
+                    return {"error": "owner_fenced"}
+            else:
+                if not self.owner_matches(epoch, identity):
+                    return {"error": "owner_fenced"}
+                if operation not in ("ensure_viewer", "revoke_viewer", "geometry"):
+                    return {"error": "unsupported_operation"}
+                editable = {k: request[k] for k in ("mode", "seq", "expires_at", "size") if k in request}
+                try:
+                    return await self.attached_guest(info, operation, owner_epoch=self.owner_epoch, **editable)
+                except (OSError, TimeoutError, ValueError):
+                    return {"error": "guest_unavailable"}
+            if self.phase == "settling":
+                # Pending upgrades register only after checking the live fence. Drain already registered relays.
+                relays = tuple(self.relays)
+                for task in relays:
+                    task.cancel()
+                if relays:
+                    await asyncio.gather(*relays, return_exceptions=True)
+                try:
+                    reply = await self.attached_guest(info, "settle_owner", owner_epoch=self.owner_epoch)
+                except (OSError, TimeoutError, ValueError):
+                    return {"error": "input_cleanup_unconfirmed"}
+                if reply.get("result", {}).get("input_cleanup_complete") is not True:
+                    return {"error": "input_cleanup_unconfirmed"}
+                self.phase = "ready" if self.owner_id is not None else "detached"
+            return self.attachment_state()
+
     @asynccontextmanager
     async def gateway(self, port: int, info: dict):
         if self.args.credential_file is None:
@@ -180,25 +285,103 @@ class Runtime:
         if len(token) < 32:
             raise RuntimeError("Invalid Browser runtime credential")
 
-        def authorize(connection, request):
+        attached = getattr(self, "attached", False)
+        cdp_path = f"/cdp/{self.nonce}"
+        # Handshake debug logs would expose the credential or the private grant URL.
+        transport_logger = logging.Logger(__name__ + ".attachment_transport")
+        transport_logger.disabled = True
+
+        def header(request, name: str) -> str:
+            values = request.headers.get_all(name)
+            return values[0] if len(values) == 1 else ""
+
+        def owner_headers(request) -> tuple[int | None, str]:
+            epoch = header(request, "X-A13n-Owner-Epoch")
+            return (int(epoch) if len(epoch) <= 19 and epoch.isascii() and epoch.isdecimal() else None), header(
+                request, "X-A13n-Owner-Id"
+            )
+
+        async def authorize(connection, request):
             if request.path == "/ready":
+                if attached and self.phase == "settling":
+                    return connection.respond(HTTPStatus.SERVICE_UNAVAILABLE, "settling\n")
                 return connection.respond(HTTPStatus.OK, "ready\n")
-            value = request.headers.get("Authorization", "")
+            value = header(request, "Authorization")
             if not secrets.compare_digest(value.encode(), f"Bearer {token}".encode()):
                 return connection.respond(HTTPStatus.UNAUTHORIZED, "Unauthorized\n")
-            if request.path not in {"/control", f"/cdp/{self.nonce}"}:
+            viewer = attached and request.path == "/viewer"
+            if request.path not in {"/control", cdp_path} and not viewer:
                 return connection.respond(HTTPStatus.NOT_FOUND, "Not found\n")
+            if attached and request.path != "/control":
+                epoch, identity = owner_headers(request)
+                if not self.owner_matches(epoch, identity):
+                    return connection.respond(HTTPStatus.FORBIDDEN, "owner_fenced\n")
+                if viewer:
+                    grant = header(request, "X-A13n-Viewer-Grant")
+                    try:
+                        async with asyncio.timeout(5):
+                            result = await self.attached_guest(info, "verify_viewer", owner_epoch=epoch, token=grant)
+                    except (OSError, ValueError, TimeoutError):
+                        result = {}
+                    if not self.owner_matches(epoch, identity):
+                        return connection.respond(HTTPStatus.FORBIDDEN, "owner_fenced\n")
+                    if result.get("result", {}).get("active") is not True:
+                        return connection.respond(HTTPStatus.FORBIDDEN, "grant_not_active\n")
+                    if "binary" not in [
+                        name.strip()
+                        for offered in request.headers.get_all("Sec-WebSocket-Protocol")
+                        for name in offered.split(",")
+                    ]:
+                        return connection.respond(HTTPStatus.BAD_REQUEST, "binary subprotocol required\n")
             return None
 
-        async def relay(source, destination):
+        def select_subprotocol(connection, offered):
+            if connection.request.path == "/viewer" and "binary" in offered:
+                return "binary"
+            return None
+
+        async def relay(source, destination, *, binary: bool):
             async for message in source:
+                if binary and not isinstance(message, bytes):
+                    await source.close(1003, "binary frames required")
+                    return
                 await destination.send(message)
+
+        async def relay_pair(connection, address: str, *, viewer: bool) -> None:
+            try:
+                async with LoopbackWebSocket(
+                    address,
+                    proxy=None,
+                    max_size=64 * 1024 * 1024,
+                    open_timeout=5,
+                    close_timeout=1,
+                    subprotocols=[Subprotocol("binary")] if viewer else None,
+                    logger=transport_logger if attached else None,
+                ) as upstream:
+                    if viewer and upstream.subprotocol != "binary":
+                        await connection.close(1002, "upstream protocol unavailable")
+                        return
+                    tasks = [
+                        asyncio.create_task(relay(connection, upstream, binary=viewer)),
+                        asyncio.create_task(relay(upstream, connection, binary=viewer)),
+                    ]
+                    try:
+                        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                    finally:
+                        for task in tasks:
+                            task.cancel()
+                        await asyncio.gather(*tasks, return_exceptions=True)
+            except (OSError, RuntimeError, TimeoutError, WebSocketException):
+                # The private viewer URL carries a grant; never include transport exceptions in logs.
+                await connection.close(1011, "upstream unavailable")
 
         async def handle(connection):
             if connection.request.path == "/control":
                 try:
                     request = json.loads(await asyncio.wait_for(connection.recv(), 5))
-                    if request == {"operation": "describe"}:
+                    if attached and isinstance(request, dict):
+                        result = await self.attached_control(request, info)
+                    elif request == {"operation": "describe"}:
                         result = await self.describe(info)
                     elif (
                         isinstance(request, dict)
@@ -215,25 +398,38 @@ class Runtime:
                     await connection.close(1011)
                 return
             assert self.cdp_url is not None
-            async with connect(self.cdp_url, proxy=None, max_size=64 * 1024 * 1024) as upstream:
-                tasks = [
-                    asyncio.create_task(relay(connection, upstream)),
-                    asyncio.create_task(relay(upstream, connection)),
-                ]
-                try:
-                    await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-                finally:
-                    for task in tasks:
-                        task.cancel()
-                    await asyncio.gather(*tasks, return_exceptions=True)
+            viewer = connection.request.path == "/viewer"
+            address = self.cdp_url
+            if viewer:
+                query = urlencode({"token": header(connection.request, "X-A13n-Viewer-Grant")})
+                address = f"ws://127.0.0.1:{self.args.viewer_port}/?{query}"
+            if not attached:
+                await relay_pair(connection, address, viewer=False)
+                return
+            if not self.owner_matches(*owner_headers(connection.request)):
+                await connection.close(4003, "owner_fenced")
+                return
+            task = asyncio.current_task()
+            assert task is not None
+            self.relays.add(task)
+            try:
+                await relay_pair(connection, address, viewer=viewer)
+            except asyncio.CancelledError:
+                await connection.close(4003, "owner_fenced")
+                raise
+            finally:
+                self.relays.discard(task)
 
         async with serve(
             handle,
             self.args.listen,
             self.args.cdp_port,
             process_request=authorize,
+            subprotocols=[Subprotocol("binary")] if attached else None,
+            select_subprotocol=select_subprotocol if attached else None,
             max_size=64 * 1024 * 1024,
             close_timeout=2,
+            logger=transport_logger if attached else None,
         ) as server:
             yield next(iter(server.sockets)).getsockname()[1]
 
@@ -374,6 +570,7 @@ class Runtime:
             str(self.args.viewer_port),
             *(["--randr-path", str(randr_path)] if xrandr else []),
             *(["--xrandr-resize"] if tiger else []),
+            *(["--attached"] if self.attached else []),
             env=environment,
         )
         endpoint = self.root / "profile" / "DevToolsActivePort"
@@ -431,10 +628,13 @@ def main() -> None:
     parser.add_argument("--height", type=int, default=800)
     parser.add_argument("--randr-path")
     parser.add_argument("--credential-file")
+    parser.add_argument("--access-mode", choices=("service", "attached"), default="service")
     parser.add_argument("--parent", type=int)
     parser.add_argument("--gate-fd", type=int)
     parser.add_argument("--no-sandbox", action="store_true")
     args = parser.parse_args()
+    if args.access_mode == "attached" and args.credential_file is None:
+        parser.error("--access-mode attached requires --credential-file")
     if args.gate_fd is not None:
         try:
             if os.read(args.gate_fd, 1) != b"1":

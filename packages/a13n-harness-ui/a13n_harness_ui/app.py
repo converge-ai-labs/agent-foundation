@@ -3181,13 +3181,22 @@ class HarnessUiApp:
         async with self._operation():
             if self._browsers is None:
                 return BrowserRuntimeState(error="Host browser is unavailable.")
-            return self._browsers.runtime_state()
+            return await self._browser_runtime_state(self._browsers)
+
+    async def _browser_runtime_state(self, browsers: HostBrowsers) -> BrowserRuntimeState:
+        state = browsers.runtime_state()
+        saved = await self._configurations.current()
+        return state.model_copy(
+            update={
+                "restart_required": saved is not None and saved.document.browser != browsers.configuration,
+            }
+        )
 
     async def prepare_browser(self) -> BrowserRuntimeState:
         async with self._operation():
             browsers = self.browsers()
             await browsers.prepare(retry=True)
-            return browsers.runtime_state()
+            return await self._browser_runtime_state(browsers)
 
     async def browser_state(self, thread_id: str) -> BrowserState:
         async with self._operation():
@@ -5695,6 +5704,7 @@ async def open_harness_ui_app(
                 authorize=authorize_browser,
                 no_sandbox=browser_no_sandbox,
                 configuration=None if runtime_configuration is None else runtime_configuration.document.browser,
+                api_keys=ApiKeyStore(store.layout.root / "auth.json"),
             )
             resources.push_async_callback(browsers.close)
             work = ThreadWorkService(store, summary_hub, operator.active_execution_ids)

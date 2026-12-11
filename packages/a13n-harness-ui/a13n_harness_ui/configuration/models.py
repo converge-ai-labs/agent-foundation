@@ -13,6 +13,7 @@ from unicodedata import category
 from urllib.parse import unquote_plus, urlsplit
 
 from a13n_harness import RunConfiguration, ToolExecutionConfig
+from a13n_harness.capabilities.browser.discovery import parse_cdp_url, validate_cdp_header
 from a13n_harness.capabilities.browser.geometry import DisplaySize
 from a13n_harness.compaction import BackgroundCompactionPolicy
 from a13n_harness.models.codex_live import CodexLiveVoice
@@ -544,10 +545,104 @@ class EnvdConfiguration(StrictModel):
         return value
 
 
+class EnvironmentVariableSource(StrictModel):
+    env: str = Field(min_length=1, max_length=256)
+
+    @field_validator("env")
+    @classmethod
+    def _valid_environment_name(cls, value: str) -> str:
+        if not _ENV_NAME.fullmatch(value):
+            raise ValueError("env must be a valid environment variable name")
+        return value
+
+
+class CredentialReferenceSource(StrictModel):
+    credential_ref: ResourceId
+
+
+type CredentialFieldSource = EnvironmentVariableSource | CredentialReferenceSource
+
+
+class ApiKeyAuthentication(StrictModel):
+    kind: Literal["api_key"]
+    env: str | None = Field(default=None, min_length=1, max_length=256)
+    credential_ref: ResourceId | None = None
+
+    @field_validator("env")
+    @classmethod
+    def _valid_environment_name(cls, value: str | None) -> str | None:
+        if value is not None and not _ENV_NAME.fullmatch(value):
+            raise ValueError("env must be a valid environment variable name")
+        return value
+
+    @model_validator(mode="after")
+    def _one_source(self) -> Self:
+        if (self.env is None) == (self.credential_ref is None):
+            raise ValueError("API key authentication requires exactly one of env or credential_ref")
+        return self
+
+
+class LocalBrowserBackend(StrictModel):
+    kind: Literal["local"] = "local"
+
+
+class ExternalCdpBrowserBackend(StrictModel):
+    kind: Literal["external_cdp"]
+    endpoint: str | CredentialFieldSource
+    headers: dict[str, CredentialFieldSource] = Field(default_factory=dict, repr=False)
+
+    @field_validator("endpoint")
+    @classmethod
+    def _endpoint(cls, value: str | CredentialFieldSource) -> str | CredentialFieldSource:
+        if isinstance(value, str):
+            try:
+                parse_cdp_url(value)
+                if "?" in value:
+                    raise ValueError
+            except ValueError:
+                raise ValueError(
+                    "endpoint must be a browser-level HTTP(S) or WS(S) URL without userinfo or query; "
+                    "configure secret URLs through a credential source"
+                ) from None
+        return value
+
+    @field_validator("headers")
+    @classmethod
+    def _headers(cls, value: dict[str, CredentialFieldSource]) -> dict[str, CredentialFieldSource]:
+        names = [validate_cdp_header(name) for name in value]
+        if len(set(names)) != len(names):
+            raise ValueError("CDP header names must be unique regardless of case")
+        return value
+
+
+class A13nRuntimeBrowserBackend(StrictModel):
+    kind: Literal["a13n_runtime"]
+    base_url: str
+    authentication: ApiKeyAuthentication
+
+    @field_validator("base_url")
+    @classmethod
+    def _base_url(cls, value: str) -> str:
+        try:
+            parsed = parse_cdp_url(value)
+            if parsed.scheme not in {"http", "https"} or "?" in value:
+                raise ValueError
+        except ValueError:
+            raise ValueError("base_url must be an HTTP(S) base URL without userinfo, query or fragment") from None
+        return value.rstrip("/")
+
+
+type BrowserBackendConfiguration = Annotated[
+    LocalBrowserBackend | ExternalCdpBrowserBackend | A13nRuntimeBrowserBackend,
+    Field(discriminator="kind"),
+]
+
+
 class BrowserConfiguration(ConfigurationModel):
     """Host browser policy captured at App startup; never install dependencies."""
 
     mode: Literal["auto", "disabled"] = "auto"
+    backend: BrowserBackendConfiguration = Field(default_factory=LocalBrowserBackend)
     executable: str | None = Field(default=None, min_length=1, max_length=4096)
     vnc_executable: str | None = Field(default=None, min_length=1, max_length=4096)
     default_display_size: DisplaySize | None = None
@@ -560,6 +655,14 @@ class BrowserConfiguration(ConfigurationModel):
                 raise ValueError("browser paths must be absolute Host paths")
             return str(Path(value).expanduser().resolve(strict=False))
         return None
+
+    @model_validator(mode="after")
+    def _backend_fields(self) -> Self:
+        if not isinstance(self.backend, LocalBrowserBackend):
+            for name in ("executable", "vnc_executable", "default_display_size"):
+                if getattr(self, name) is not None:
+                    raise ValueError(f"browser.{name} is local-only; remove it when selecting {self.backend.kind}")
+        return self
 
 
 class InputPredictionConfiguration(ConfigurationModel):
@@ -657,24 +760,6 @@ class HarnessUiDocument(ConfigurationModel):
         return value
 
 
-class EnvironmentVariableSource(StrictModel):
-    env: str = Field(min_length=1, max_length=256)
-
-    @field_validator("env")
-    @classmethod
-    def _valid_environment_name(cls, value: str) -> str:
-        if not _ENV_NAME.fullmatch(value):
-            raise ValueError("env must be a valid environment variable name")
-        return value
-
-
-class CredentialReferenceSource(StrictModel):
-    credential_ref: ResourceId
-
-
-type CredentialFieldSource = EnvironmentVariableSource | CredentialReferenceSource
-
-
 class WebProviderResource(ConfigurationModel):
     """Configured Web account with ordinary inputs and credential references only."""
 
@@ -689,25 +774,6 @@ class WebProviderResource(ConfigurationModel):
     @model_validator(mode="after")
     def _valid_resource(self) -> Self:
         _require_id_prefix(self.id, "web-provider-")
-        return self
-
-
-class ApiKeyAuthentication(StrictModel):
-    kind: Literal["api_key"]
-    env: str | None = Field(default=None, min_length=1, max_length=256)
-    credential_ref: ResourceId | None = None
-
-    @field_validator("env")
-    @classmethod
-    def _valid_environment_name(cls, value: str | None) -> str | None:
-        if value is not None and not _ENV_NAME.fullmatch(value):
-            raise ValueError("env must be a valid environment variable name")
-        return value
-
-    @model_validator(mode="after")
-    def _one_source(self) -> Self:
-        if (self.env is None) == (self.credential_ref is None):
-            raise ValueError("API key authentication requires exactly one of env or credential_ref")
         return self
 
 

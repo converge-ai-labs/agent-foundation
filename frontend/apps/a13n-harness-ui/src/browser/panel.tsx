@@ -278,7 +278,9 @@ export function BrowserPanel({
         <p>{t("Use a Full Control conversation.")}</p>
       </div>
     );
-  const ready = session?.status === "ready" && !!session.page_count;
+  const controlsOnly = session?.features?.viewer === "none";
+  const ready =
+    session?.status === "ready" && (!!session.page_count || controlsOnly);
   const preparing = busy || state.isLoading || session?.status === "starting";
   const disabled = session?.status === "disabled";
   const needsHelp =
@@ -299,11 +301,12 @@ export function BrowserPanel({
         : t("Auto handback in {{time}}", {
             time: `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`,
           });
-  const mac = session?.platform === "macos";
-  const transfer = human && !mac && !controlToken;
+  const nativePreview = session?.features?.viewer === "jpeg";
+  const pauseOnly = session?.features?.human_control === "pause";
+  const transfer = human && !pauseOnly && !controlToken;
   const handback = human && !transfer;
   const controlLabel = t(
-    mac
+    pauseOnly
       ? human
         ? "Resume automation"
         : "Pause automation"
@@ -333,7 +336,7 @@ export function BrowserPanel({
         disabled={busy}
         onClick={() => void command(handback ? "handback" : "take-control")}
       >
-        {mac ? (
+        {pauseOnly ? (
           human ? (
             <Play />
           ) : (
@@ -345,12 +348,12 @@ export function BrowserPanel({
           <HandArrowDown />
         )}
         {pending === "take-control"
-          ? mac
+          ? pauseOnly
             ? t("Pausing…")
             : t("Taking control…")
           : pending === "handback"
             ? t("Handing back…")
-            : handback && !mac
+            : handback && !pauseOnly
               ? t("Hand back")
               : controlLabel}
       </Button>
@@ -376,20 +379,25 @@ export function BrowserPanel({
       >
         <ArrowClockwise />
       </Button>
-      <BrowserDisplay
-        t={t}
-        panel={displayPanel}
-        episode={activeDisplayEpisode}
-        painted={displayPainted}
-        desktop={session.display_size}
-        viewport={session.page_viewport}
-        canResizeDesktop={!!session.resize_available}
-        canResizeViewport={!!session.viewport_resize_available}
-        scale={scale}
-        onScale={setScale}
-        onResize={changeGeometry}
-        describeError={(cause) => errorMessage(cause, t)}
-      />
+      {!controlsOnly && (
+        <BrowserDisplay
+          t={t}
+          panel={displayPanel}
+          episode={activeDisplayEpisode}
+          painted={displayPainted}
+          desktop={session.display_size}
+          viewport={session.page_viewport}
+          canResizeDesktop={!!session.features?.desktop_resize}
+          canResizeViewport={
+            session.features?.viewport_resize !== "unsupported" &&
+            !!session.page_count
+          }
+          scale={scale}
+          onScale={setScale}
+          onResize={changeGeometry}
+          describeError={(cause) => errorMessage(cause, t)}
+        />
+      )}
       <Menu>
         <MenuTrigger
           render={<Button size="icon-sm" variant="ghost" />}
@@ -425,7 +433,7 @@ export function BrowserPanel({
               {leaseLabel}
             </p>
           )}
-          {session.platform === "macos" && (
+          {nativePreview && (
             <p className={styles.notice}>
               {human
                 ? t(
@@ -436,28 +444,50 @@ export function BrowserPanel({
                   )}
             </p>
           )}
-          <Desktop
-            key={session.session_id}
-            threadId={threadId}
-            session={session}
-            controlToken={human ? controlToken : ""}
-            busy={busy}
-            activity={
-              pending === "take-control"
-                ? "take-control"
-                : pending === "handback"
-                  ? "handback"
-                  : busy
-                    ? "updating"
-                    : ""
-            }
-            onReconnectControl={() => void command("take-control")}
-            onControlActivity={renewControl}
-            panel={displayPanel}
-            onControlPainted={setDisplayPainted}
-            scale={scale}
-            actions={actions}
-          />
+          {controlsOnly ? (
+            <div className={styles.empty}>
+              <Monitor size={28} aria-hidden="true" />
+              <strong>
+                {t(human ? "Browser automation paused" : "CDP browser ready")}
+              </strong>
+              <p>
+                {t("Conversation tabs: {{count}}", {
+                  count: session.page_count ?? 0,
+                })}
+              </p>
+              <p>
+                {t(
+                  "This connection provides automation controls without a live viewer.",
+                )}
+              </p>
+              <div className="flex flex-wrap justify-center gap-2">
+                {actions}
+              </div>
+            </div>
+          ) : (
+            <Desktop
+              key={session.session_id}
+              threadId={threadId}
+              session={session}
+              controlToken={human ? controlToken : ""}
+              busy={busy}
+              activity={
+                pending === "take-control"
+                  ? "take-control"
+                  : pending === "handback"
+                    ? "handback"
+                    : busy
+                      ? "updating"
+                      : ""
+              }
+              onReconnectControl={() => void command("take-control")}
+              onControlActivity={renewControl}
+              panel={displayPanel}
+              onControlPainted={setDisplayPainted}
+              scale={scale}
+              actions={actions}
+            />
+          )}
         </>
       ) : human && session?.session_id ? (
         <div className={styles.empty}>
@@ -465,14 +495,16 @@ export function BrowserPanel({
           <strong>{t("Browser automation paused")}</strong>
           <p>{t("Hand back to resume browser tools in all conversations.")}</p>
           <Button
-            aria-label={mac ? t("Resume automation") : t("Hand back to Agent")}
+            aria-label={
+              pauseOnly ? t("Resume automation") : t("Hand back to Agent")
+            }
             disabled={busy}
             onClick={() => void command("handback")}
           >
-            {mac ? <Play /> : <HandArrowUp />}
+            {pauseOnly ? <Play /> : <HandArrowUp />}
             {pending === "handback"
               ? t("Handing back…")
-              : mac
+              : pauseOnly
                 ? t("Resume automation")
                 : t("Hand back")}
           </Button>
@@ -517,9 +549,13 @@ export function BrowserPanel({
               ? t("Preparing the shared Host browser.")
               : disabled
                 ? t("Enable automatic browsing in browser settings.")
-                : t(
-                    "Your Agent opens pages as needed. You can also open a window to sign in. Login sessions are shared across conversations.",
-                  )}
+                : controlsOnly
+                  ? t(
+                      "Your Agent opens tabs as needed. Open a tab here to start or manage automation.",
+                    )
+                  : t(
+                      "Your Agent opens pages as needed. You can also open a window to sign in. Login sessions are shared across conversations.",
+                    )}
           </p>
           {disabled ? (
             <Link to="/settings/environments?tab=browser">

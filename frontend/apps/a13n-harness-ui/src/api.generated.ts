@@ -5119,26 +5119,33 @@ export interface components {
             /** Control */
             control: boolean;
             /** Password */
-            password: string;
+            password: string | null;
         };
-        /**
-         * BrowserConfiguration
-         * @description Host browser policy captured at App startup; never install dependencies.
-         */
-        BrowserConfiguration: {
+        /** BrowserBackendSummary */
+        BrowserBackendSummary: {
+            /**
+             * Kind
+             * @default local
+             * @enum {string}
+             */
+            kind?: "local" | "external_cdp" | "a13n_runtime";
+            /** Endpoint Display */
+            endpoint_display?: string | null;
+        };
+        /** BrowserConfigurationSummary */
+        BrowserConfigurationSummary: {
             /**
              * Mode
              * @default auto
              * @enum {string}
              */
             mode?: "auto" | "disabled";
+            backend?: components["schemas"]["BrowserBackendSummary"];
             /** Executable */
             executable?: string | null;
             /** Vnc Executable */
             vnc_executable?: string | null;
             default_display_size?: components["schemas"]["DisplaySize"] | null;
-        } & {
-            [key: string]: components["schemas"]["JsonValue"];
         };
         /** BrowserControl */
         BrowserControl: {
@@ -5157,6 +5164,48 @@ export interface components {
              * @enum {string}
              */
             source: "system" | "custom";
+        };
+        /** BrowserFeatures */
+        BrowserFeatures: {
+            /**
+             * Viewer
+             * @default none
+             * @enum {string}
+             */
+            viewer?: "none" | "jpeg" | "vnc";
+            /**
+             * Human Control
+             * @default none
+             * @enum {string}
+             */
+            human_control?: "none" | "pause" | "remote_input";
+            /**
+             * Clipboard
+             * @default none
+             * @enum {string}
+             */
+            clipboard?: "none" | "text" | "unicode_text";
+            /**
+             * Desktop Resize
+             * @default false
+             */
+            desktop_resize?: boolean;
+            /**
+             * Viewport Resize
+             * @default unsupported
+             * @enum {string}
+             */
+            viewport_resize?: "native" | "unsupported" | "unknown";
+            /**
+             * Host Files
+             * @default false
+             */
+            host_files?: boolean;
+            /**
+             * Settings Action
+             * @default null
+             */
+            settings_action?: "screen_recording" | null;
         };
         /** BrowserGeometryChange */
         BrowserGeometryChange: {
@@ -5221,12 +5270,18 @@ export interface components {
              * @enum {string}
              */
             status?: "disabled" | "starting" | "ready" | "failed";
-            configuration?: components["schemas"]["BrowserConfiguration"];
+            configuration?: components["schemas"]["BrowserConfigurationSummary"];
+            features?: components["schemas"]["BrowserFeatures"];
             /**
              * Available
              * @default false
              */
             available?: boolean;
+            /**
+             * Restart Required
+             * @default false
+             */
+            restart_required?: boolean;
             /** Error */
             error?: string | null;
         };
@@ -5324,6 +5379,7 @@ export interface components {
              * @default null
              */
             error?: string | null;
+            features?: components["schemas"]["BrowserFeatures"];
             /**
              * Resize Available
              * @default true
@@ -7688,6 +7744,12 @@ export interface components {
              * @default false
              */
             browser?: boolean;
+            /**
+             * Browser Viewer
+             * @default none
+             * @enum {string}
+             */
+            browser_viewer?: "none" | "jpeg" | "vnc";
         };
         /** ListenerStatus */
         ListenerStatus: {
@@ -12835,6 +12897,60 @@ export interface components {
         AppDecision: {
             /** Approve */
             approve: boolean;
+        };
+        /** A13nRuntimeBrowserBackend */
+        A13nRuntimeBrowserBackend: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "a13n_runtime";
+            /** Base Url */
+            base_url: string;
+            authentication: components["schemas"]["ApiKeyAuthentication"];
+        };
+        BrowserBackendConfiguration: components["schemas"]["LocalBrowserBackend"] | components["schemas"]["ExternalCdpBrowserBackend"] | components["schemas"]["A13nRuntimeBrowserBackend"];
+        /** ExternalCdpBrowserBackend */
+        ExternalCdpBrowserBackend: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "external_cdp";
+            /** Endpoint */
+            endpoint: string | components["schemas"]["CredentialFieldSource"];
+            /** Headers */
+            headers?: {
+                [key: string]: components["schemas"]["CredentialFieldSource"];
+            };
+        };
+        /** LocalBrowserBackend */
+        LocalBrowserBackend: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "local";
+        };
+        /**
+         * BrowserConfiguration
+         * @description Host browser policy captured at App startup; never install dependencies.
+         */
+        BrowserConfiguration: {
+            /**
+             * Mode
+             * @default auto
+             * @enum {string}
+             */
+            mode?: "auto" | "disabled";
+            backend?: components["schemas"]["BrowserBackendConfiguration"];
+            /** Executable */
+            executable?: string | null;
+            /** Vnc Executable */
+            vnc_executable?: string | null;
+            default_display_size?: components["schemas"]["DisplaySize"] | null;
+        } & {
+            [key: string]: components["schemas"]["JsonValue"];
         };
         /** BrowserCommand */
         BrowserCommand: {

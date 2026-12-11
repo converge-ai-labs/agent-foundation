@@ -75,9 +75,31 @@ function show({
   pageCount = 1,
   threadId = "thread-a",
   fullControl = true,
+  controlsOnly = false,
 } = {}) {
   let state = {
     platform,
+    features: controlsOnly
+      ? {
+          viewer: "none",
+          human_control: "pause",
+          clipboard: "none",
+          viewport_resize: "unknown",
+        }
+      : platform === "macos"
+        ? {
+            viewer: "jpeg",
+            human_control: "pause",
+            clipboard: "none",
+            viewport_resize: "native",
+          }
+        : {
+            viewer: "vnc",
+            human_control: "remote_input",
+            clipboard: "text",
+            desktop_resize: resizeAvailable,
+            viewport_resize: resizeAvailable ? "native" : "unsupported",
+          },
     session_id: status === "disabled" ? "" : "binding-a",
     status,
     page_count: status === "ready" ? pageCount : 0,
@@ -616,4 +638,21 @@ it("clears cached control on hide and reconnects as a viewer without handing bac
   } finally {
     state.mockRestore();
   }
+});
+
+it("renders a controls-only CDP drawer without mounting a viewer", async () => {
+  const { client } = show({ controlsOnly: true, pageCount: 0 });
+  expect(await screen.findByText("CDP browser ready")).toBeTruthy();
+  expect(screen.getByText("Conversation tabs: 0")).toBeTruthy();
+  expect(screen.queryByTestId("stream")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Display" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Pause automation" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Resume automation" }),
+  );
+  await screen.findByRole("button", { name: "Pause automation" });
+  expect(client.POST.mock.calls.map(([path]) => path)).toEqual([
+    "/api/threads/{thread_id}/browser/take-control",
+    "/api/threads/{thread_id}/browser/handback",
+  ]);
 });

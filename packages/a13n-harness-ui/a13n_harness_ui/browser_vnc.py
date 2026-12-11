@@ -8,6 +8,9 @@ import asyncio
 class VncConnection:
     """A single revocable viewer transport. Linux enforces input authority natively."""
 
+    accepts_input = True
+    initial_password: str | None = None
+
     def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         self.reader, self.writer = reader, writer
 

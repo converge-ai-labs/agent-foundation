@@ -26,7 +26,7 @@ const configuration = {
 };
 function show(
   state: components["schemas"]["BrowserRuntimeState"],
-  savedSource = "{}",
+  source = "{}",
 ) {
   const client = {
     GET: vi.fn(async () => ({ data: state })),
@@ -41,23 +41,14 @@ function show(
   const queries = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  const view = (source: string, saved: string) => (
+  render(
     <QueryClientProvider client={queries}>
       <TransportContext value={{ client } as unknown as Transport}>
-        <BrowserConfigurationFields
-          source={source}
-          savedSource={saved}
-          onChange={vi.fn()}
-        />
+        <BrowserConfigurationFields source={source} onChange={vi.fn()} />
       </TransportContext>
-    </QueryClientProvider>
+    </QueryClientProvider>,
   );
-  const rendered = render(view(savedSource, savedSource));
-  return {
-    client,
-    rerender: (source: string, saved: string) =>
-      rendered.rerender(view(source, saved)),
-  };
+  return { client };
 }
 
 it("reads runtime status and retries explicitly without allocating a Thread", async () => {
@@ -108,4 +99,25 @@ it("keeps disabled sharing read-only without scanning or starting the browser", 
       .hasAttribute("disabled"),
   ).toBe(true);
   expect(screen.queryByRole("button", { name: "Scan" })).toBeNull();
+});
+
+it("uses the listener restart flag for a same-kind remote edit", async () => {
+  show(
+    {
+      status: "ready",
+      available: true,
+      restart_required: true,
+      configuration: {
+        ...configuration,
+        backend: {
+          kind: "external_cdp",
+          endpoint_display: "https://cdp.example.test",
+        },
+      },
+    },
+    "browser: { backend: { kind: external_cdp, endpoint: 'https://cdp.example.test/updated' } }",
+  );
+  expect(
+    await screen.findByText(/Saved browser settings require an App restart/),
+  ).toBeTruthy();
 });

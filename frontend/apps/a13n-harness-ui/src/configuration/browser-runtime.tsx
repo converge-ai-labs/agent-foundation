@@ -12,17 +12,14 @@ import { useTransport } from "../transport/context";
 import { result } from "../transport/client";
 import { ErrorNotice } from "../shell/ui";
 import { SettingsRow, SettingsSection } from "../shell/settings";
-import { BrowserFields } from "./browser-fields";
-import { readDocument } from "./documents";
+import { BrowserFields, browserBackendLabels } from "./browser-fields";
 import layout from "./settings.module.css";
 
 export function BrowserConfigurationFields({
   source,
-  savedSource,
   onChange,
 }: {
   source: string;
-  savedSource: string;
   onChange: (value: string) => void;
 }) {
   const { t } = useTranslation();
@@ -41,19 +38,8 @@ export function BrowserConfigurationFields({
     },
   });
   const state = runtime.data;
-  const saved = readDocument(savedSource);
   const effective = state?.configuration;
-  const restartRequired =
-    effective &&
-    ((saved?.getIn(["browser", "mode"]) ?? "auto") !== effective.mode ||
-      (saved?.getIn(["browser", "executable"]) ?? null) !==
-        effective.executable ||
-      (saved?.getIn(["browser", "vnc_executable"]) ?? null) !==
-        effective.vnc_executable ||
-      saved?.getIn(["browser", "default_display_size", "width"]) !==
-        effective.default_display_size?.width ||
-      saved?.getIn(["browser", "default_display_size", "height"]) !==
-        effective.default_display_size?.height);
+  const restartRequired = state?.restart_required;
   const labels = {
     disabled: "Disabled",
     starting: "Starting…",
@@ -121,9 +107,20 @@ export function BrowserConfigurationFields({
               <SettingsRow label={t("Browser mode")}>
                 {t(effective.mode === "auto" ? "Auto" : "Disabled")}
               </SettingsRow>
-              <SettingsRow label={t("Browser executable")}>
-                {effective.executable || t("Automatic")}
+              <SettingsRow label={t("Browser backend")}>
+                {t(browserBackendLabels[effective.backend?.kind ?? "local"])}
               </SettingsRow>
+              {effective.backend?.endpoint_display && (
+                <SettingsRow label={t("Destination")}>
+                  {effective.backend.endpoint_display}
+                </SettingsRow>
+              )}
+              {(!effective.backend?.kind ||
+                effective.backend.kind === "local") && (
+                <SettingsRow label={t("Browser executable")}>
+                  {effective.executable || t("Automatic")}
+                </SettingsRow>
+              )}
               {state?.platform === "linux" &&
                 effective.default_display_size && (
                   <SettingsRow label={t("Startup display size")}>
@@ -131,11 +128,13 @@ export function BrowserConfigurationFields({
                     {effective.default_display_size.height} px
                   </SettingsRow>
                 )}
-              {state?.platform === "linux" && (
-                <SettingsRow label={t("VNC executable")}>
-                  {effective.vnc_executable || t("Automatic")}
-                </SettingsRow>
-              )}
+              {state?.platform === "linux" &&
+                (!effective.backend?.kind ||
+                  effective.backend.kind === "local") && (
+                  <SettingsRow label={t("VNC executable")}>
+                    {effective.vnc_executable || t("Automatic")}
+                  </SettingsRow>
+                )}
             </div>
           </details>
         )}
