@@ -19,6 +19,7 @@ from a13n_service.resources.models.schemas import ModelConfig
 from a13n_service.resources.models.service import resolve_model
 from a13n_service.resources.models.tables import ModelRow
 from a13n_service.resources.rows import audit_row
+from a13n_service.settings import DEFAULT_MAX_AGENT_SKILLS
 from a13n_service.tenancy.access import workspace_scope
 from a13n_service.tenancy.authorize import Principal, WorkspaceScope
 from a13n_service.tenancy.tables import WorkspaceRow
@@ -36,7 +37,7 @@ async def prepare(
     preferred: Sequence[str],
     registry: Registry,
     plugins: HarnessPluginFactoryCatalog,
-    max_agent_skills: int,
+    max_agent_skills: int = DEFAULT_MAX_AGENT_SKILLS,
 ) -> Agent:
     async with transaction(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "write")
@@ -67,7 +68,7 @@ async def prepare_in_session(
     preferred: Sequence[str],
     registry: Registry,
     plugins: HarnessPluginFactoryCatalog,
-    max_agent_skills: int,
+    max_agent_skills: int = DEFAULT_MAX_AGENT_SKILLS,
 ) -> Agent:
     """Prepare within the caller's transaction, including atomic analysis acceptance."""
     # Serialize first creation without blocking rows that only reference the workspace.

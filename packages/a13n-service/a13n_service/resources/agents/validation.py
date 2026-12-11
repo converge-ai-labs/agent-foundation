@@ -45,6 +45,7 @@ from a13n_service.resources.rows import find_row
 from a13n_service.resources.skills.pins import require_pins, validate_pin_manifests
 from a13n_service.resources.skills.schemas import SkillPin
 from a13n_service.resources.skills.tables import SkillRow
+from a13n_service.settings import DEFAULT_MAX_AGENT_SKILLS
 from a13n_service.tenancy.authorize import ExecutionAuthority, Principal, Verb, WorkspaceScope
 
 MAX_SUBAGENT_DEPTH = 16
@@ -60,7 +61,7 @@ async def validate_config(
     *,
     registry: Registry,
     plugins: HarnessPluginFactoryCatalog,
-    max_agent_skills: int,
+    max_agent_skills: int = DEFAULT_MAX_AGENT_SKILLS,
     verb: Verb = "read",
     authority: ExecutionAuthority | None = None,
     held: AgentConfig | None = None,
