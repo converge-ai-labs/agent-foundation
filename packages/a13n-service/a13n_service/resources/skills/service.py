@@ -78,6 +78,8 @@ async def _read(
         package_digest=hashlib.sha256(archive).hexdigest(),
         package_size=len(archive),
         source=recorded,
+        expose_in_instructions=contents.expose_in_instructions,
+        triggers=contents.triggers,
     )
     return manifest, archive
 

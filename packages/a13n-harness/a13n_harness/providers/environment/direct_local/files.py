@@ -224,8 +224,8 @@ class LocalFileOperator:
     def _read_document(self, path: str, request: FileDocumentRequest) -> FileDocument | None:
         try:
             native = self._resolve(path)
-            mode = native.stat().st_mode
-            if not stat_module.S_ISREG(mode):
+            before = native.lstat()
+            if not stat_module.S_ISREG(before.st_mode):
                 return None
         except OSError as exc:
             error = _environment_error_from_os(exc, action="probe a document")
@@ -248,8 +248,19 @@ class LocalFileOperator:
                     request.max_line_length,
                     min(self._policy.max_value_bytes, request.max_bytes or self._policy.max_value_bytes),
                 )
+                # stat() uses path metadata; descriptor timestamps can differ on Windows.
+                after = native.lstat()
+            revision = _regular_file_revision(before)
             return FileDocumentText(
-                FileMetadata(path=path, kind="file", size=metadata.st_size, writable=native != self._root),
+                FileMetadata(
+                    path=path,
+                    kind="file",
+                    size=metadata.st_size,
+                    writable=native != self._root,
+                    revision=revision
+                    if stat_module.S_ISREG(after.st_mode) and revision == _regular_file_revision(after)
+                    else None,
+                ),
                 FileTextResult(
                     path=path, text=text, line_offset=0, lines_read=lines, has_more=more, truncated_lines=clipped
                 ),
@@ -650,6 +661,7 @@ class LocalFileOperator:
             kind=kind,
             size=metadata.st_size if kind == "file" else None,
             writable=native != self._root,
+            revision=_regular_file_revision(metadata) if kind == "file" else None,
         )
 
     async def list(
@@ -1240,6 +1252,10 @@ def _native_kind(path: Path) -> str:
     if path.is_dir():
         return "directory"
     return "other"
+
+
+def _regular_file_revision(metadata: os.stat_result) -> str:
+    return f"{metadata.st_dev}:{metadata.st_ino}:{metadata.st_size}:{metadata.st_mtime_ns}:{metadata.st_ctime_ns}"
 
 
 def _regular_search_file_metadata(path: Path) -> os.stat_result | None:

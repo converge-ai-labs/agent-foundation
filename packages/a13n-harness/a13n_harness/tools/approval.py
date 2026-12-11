@@ -135,6 +135,6 @@ def approval_required(
     metadata: dict[str, JsonValue] | None = None,
 ) -> ApprovalRequired:
     """Suspend with display context; metadata is not an approval grant."""
-    request_metadata = dict(metadata or {})
+    request_metadata = {**ctx.deps._tool_pending_approvals.get(approval.tool_call_id, {}), **(metadata or {})}
     ctx.deps._tool_pending_approvals[approval.tool_call_id] = request_metadata
     return ApprovalRequired(metadata=request_metadata)

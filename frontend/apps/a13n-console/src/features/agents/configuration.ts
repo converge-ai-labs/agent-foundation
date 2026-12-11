@@ -22,7 +22,7 @@ export function preparationMode(
 const sectionFields = {
   model: ["model", "model_settings", "media_understanding"],
   instructions: ["instructions"],
-  skills: ["skills", "builtin_skills"],
+  skills: ["skills", "builtin_skills", "skill_policy"],
   connections: ["connection_tools"],
   plugins: ["plugins"],
   subagents: ["subagents"],
@@ -83,6 +83,7 @@ export function buildConfig(
     | "instructions"
     | "skills"
     | "builtin_skills"
+    | "skill_policy"
     | "connection_tools"
     | "plugins"
     | "subagents"
@@ -105,9 +106,13 @@ export function buildConfig(
   for (const key of Object.keys(extra))
     if (commonFields.has(key))
       throw new Error(`Edit ${key} through its dedicated field.`);
+  const { skill_policy: commonSkillPolicy, ...restCommon } = common;
   const value = {
     ...extra,
-    ...common,
+    ...restCommon,
+    ...(commonSkillPolicy === undefined
+      ? {}
+      : { skill_policy: commonSkillPolicy }),
     plugins: common.plugins ?? original.plugins,
     ...(original.lazy_environment === undefined &&
     common.lazy_environment === undefined

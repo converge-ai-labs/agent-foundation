@@ -226,6 +226,17 @@
           ],
           "default": null
         },
+        "skill_policy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "skill_sync": {
           "anyOf": [
             {
@@ -1851,6 +1862,29 @@
         "message"
       ],
       "title": "Failure",
+      "type": "object"
+    },
+    "FilePathTrigger": {
+      "additionalProperties": false,
+      "description": "Match a logical path or a glob anchored by a literal component.",
+      "properties": {
+        "kind": {
+          "const": "file_path",
+          "title": "Kind",
+          "type": "string"
+        },
+        "path": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "path"
+      ],
+      "title": "FilePathTrigger",
       "type": "object"
     },
     "FilesystemSandbox": {
@@ -4412,9 +4446,133 @@
       "title": "SharedSkillSync",
       "type": "object"
     },
+    "ShellCommandTrigger": {
+      "additionalProperties": false,
+      "description": "Match the executable basename and an optional literal argument prefix.",
+      "properties": {
+        "executable": {
+          "title": "Executable",
+          "type": "string"
+        },
+        "kind": {
+          "const": "shell_command",
+          "title": "Kind",
+          "type": "string"
+        },
+        "subcommands": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 4,
+          "title": "Subcommands",
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "executable"
+      ],
+      "title": "ShellCommandTrigger",
+      "type": "object"
+    },
+    "SkillOverride": {
+      "additionalProperties": false,
+      "properties": {
+        "expose_in_instructions": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expose In Instructions"
+        },
+        "trigger_override": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillTriggerOverride"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "SkillOverride",
+      "type": "object"
+    },
+    "SkillPolicy": {
+      "additionalProperties": false,
+      "description": "Instruction catalog and review delivery for the Agent's bound skills.",
+      "properties": {
+        "builtin_overrides": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SkillOverride"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/BuiltinSkillName"
+          },
+          "title": "Builtin Overrides",
+          "type": "object"
+        },
+        "gate_mode": {
+          "default": "reject",
+          "enum": [
+            "off",
+            "reject",
+            "reject_and_inline"
+          ],
+          "title": "Gate Mode",
+          "type": "string"
+        },
+        "instruction_catalog": {
+          "anyOf": [
+            {
+              "enum": [
+                "all",
+                "none",
+                "untriggered"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Instruction Catalog"
+        },
+        "max_inline_bytes": {
+          "default": 8192,
+          "exclusiveMinimum": 0,
+          "maximum": 20000,
+          "title": "Max Inline Bytes",
+          "type": "integer"
+        }
+      },
+      "title": "SkillPolicy",
+      "type": "object"
+    },
     "SkillSelection": {
       "additionalProperties": false,
       "properties": {
+        "expose_in_instructions": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expose In Instructions"
+        },
         "revision_id": {
           "anyOf": [
             {
@@ -4434,12 +4592,72 @@
           "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
           "title": "Skill Id",
           "type": "string"
+        },
+        "trigger_override": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillTriggerOverride"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
         "skill_id"
       ],
       "title": "SkillSelection",
+      "type": "object"
+    },
+    "SkillTrigger": {
+      "discriminator": {
+        "mapping": {
+          "file_path": "#/$defs/FilePathTrigger",
+          "shell_command": "#/$defs/ShellCommandTrigger",
+          "tool": "#/$defs/ToolTrigger"
+        },
+        "propertyName": "kind"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ShellCommandTrigger"
+        },
+        {
+          "$ref": "#/$defs/FilePathTrigger"
+        },
+        {
+          "$ref": "#/$defs/ToolTrigger"
+        }
+      ]
+    },
+    "SkillTriggerOverride": {
+      "additionalProperties": false,
+      "description": "Inherit, clear, replace, or append to a skill's declared triggers.",
+      "properties": {
+        "mode": {
+          "default": "inherit",
+          "enum": [
+            "inherit",
+            "none",
+            "replace",
+            "append"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "rules": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SkillTrigger"
+          },
+          "maxItems": 16,
+          "title": "Rules",
+          "type": "array"
+        }
+      },
+      "title": "SkillTriggerOverride",
       "type": "object"
     },
     "Steering": {
@@ -5122,6 +5340,27 @@
         }
       },
       "title": "ToolSelection",
+      "type": "object"
+    },
+    "ToolTrigger": {
+      "additionalProperties": false,
+      "description": "Match an exact stable tool ID or an explicit namespace prefix.",
+      "properties": {
+        "kind": {
+          "const": "tool",
+          "title": "Kind",
+          "type": "string"
+        },
+        "tool_id": {
+          "title": "Tool Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "tool_id"
+      ],
+      "title": "ToolTrigger",
       "type": "object"
     },
     "ToolsetKey": {

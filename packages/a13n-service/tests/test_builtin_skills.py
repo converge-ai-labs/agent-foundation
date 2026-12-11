@@ -160,6 +160,38 @@ async def test_custom_agent_reads_host_skills_without_primary_environment(servic
     assert "# Platform operations" in json.dumps(await scripted_model.request())
 
 
+async def test_builtin_review_checkpoint_reads_the_text_only_host_mount(service, scripted_model, runs_kit):
+    await runs_kit.pause_sweeps(service)
+    agent = await runs_kit.create_agent(
+        service,
+        scripted_model,
+        builtin_skills=[NAME],
+        skill_policy={
+            "instruction_catalog": "none",
+            "gate_mode": "reject_and_inline",
+            "builtin_overrides": {
+                NAME: {
+                    "trigger_override": {
+                        "mode": "append",
+                        "rules": [{"kind": "file_path", "path": "/platform-instance/catalog.json"}],
+                    }
+                }
+            },
+        },
+    )
+    for call_id in ("first", "again"):
+        scripted_model.call("view", {"file_path": "/platform-instance/catalog.json", "line_limit": 10}, call_id=call_id)
+    scripted_model.say("Reviewed")
+    submitted = await runs_kit.start_thread(service, agent, "Check the catalog")
+    await (await runs_kit.attempt(service))
+    run = await runs_kit.get_run(service, submitted["run"]["id"])
+    assert run["status"] == "completed" and run["environment_mounts"] == [], run
+    initial, checkpoint, followup = [json.dumps(await scripted_model.request()) for _ in range(3)]
+    assert "<available-skills>" not in initial
+    assert "skill_review_required" in checkpoint and "# Platform operations" in checkpoint
+    assert "line_offset" in followup
+
+
 async def test_composer_and_custom_copy_share_host_skill_mounts(service, scripted_model, runs_kit):
     await runs_kit.pause_sweeps(service)
     await runs_kit.create_model(service, scripted_model)

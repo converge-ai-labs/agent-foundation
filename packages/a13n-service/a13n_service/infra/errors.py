@@ -10,6 +10,7 @@ IDEMPOTENCY_KEY_REUSED = "idempotency_key_reused"
 
 type ErrorCode = Literal[
     "invalid_argument",
+    "invalid_skill_policy",
     "invalid_cursor",
     "unauthenticated",
     "forbidden",

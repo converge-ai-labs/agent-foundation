@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from a13n_harness.environment.files import FileDocumentRequest, FileDocumentText
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.providers.environment.direct_local import files as local_files
 from a13n_harness.providers.environment.direct_local.configuration import (
@@ -29,6 +30,39 @@ def _files(root: Path, budget: int = 1024) -> LocalFileOperator:
         execution_id="workspace",
         generation="test",
     )
+
+
+@pytest.mark.parametrize("different_descriptor_ctime", [False, True])
+async def test_document_discovery_matches_stat_revision(tmp_path, monkeypatch, different_descriptor_ctime):
+    path = tmp_path / "SKILL.md"
+    path.write_bytes(b"---\nname: example\n---\n")
+    files = _files(tmp_path)
+    if different_descriptor_ctime:
+        fstat = os.fstat
+        with path.open("rb") as file:
+            expected = fstat(file.fileno())
+
+        def descriptor_stat(fd):
+            info = fstat(fd)
+            if (info.st_dev, info.st_ino) != (expected.st_dev, expected.st_ino):
+                return info
+            return SimpleNamespace(
+                st_mode=info.st_mode,
+                st_dev=info.st_dev,
+                st_ino=info.st_ino,
+                st_size=info.st_size,
+                st_mtime_ns=info.st_mtime_ns,
+                st_ctime_ns=path.lstat().st_ctime_ns - 1,
+            )
+
+        # Exercise differing descriptor and path timestamps on all platforms.
+        monkeypatch.setattr(local_files.os, "fstat", descriptor_stat)
+
+    request = FileDocumentRequest(root="/", basename=path.name)
+    (document,) = [result async for result in files.discover_documents(request)]
+    assert isinstance(document, FileDocumentText)
+    assert document.info.revision is not None
+    assert document.info.revision == (await files.stat(f"/{path.name}")).revision
 
 
 @pytest.mark.parametrize("invalid_line", ["!", "trailing\\"])

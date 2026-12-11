@@ -10,9 +10,10 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlsplit
 
 from a13n_logging import get_logger
-from pydantic import AnyUrl, BaseModel, ConfigDict, JsonValue
+from pydantic import AnyUrl, JsonValue
 from pydantic_ai import RunContext
 
+from a13n_harness.capabilities._skill_policy import _SkillFrontmatterPolicy, parse_skill_frontmatter_policy
 from a13n_harness.context import AgentContext
 from a13n_harness.errors import DefinitionError
 
@@ -31,10 +32,8 @@ class _MCPSkillReadError(Exception):
     """A bounded model-facing read failure."""
 
 
-class MCPSkillCatalogItem(BaseModel):
+class MCPSkillCatalogItem(_SkillFrontmatterPolicy):
     """Detached metadata for a selected remote skill; its URI is not a read capability."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     name: str
     description: str
@@ -87,12 +86,15 @@ def _bind_skill(skill: Skill, source_id: str, client: Client[Any]) -> _MCPSkill 
         if path in files:
             raise ValueError("MCP skill manifest contains ambiguous file paths")
         files[path] = resource
+    policy = parse_skill_frontmatter_policy(skill.frontmatter.root)
     return _MCPSkill(
         MCPSkillCatalogItem(
             name=skill.frontmatter.name,
             description=skill.frontmatter.description,
             source_id=source_id,
             uri=skill.uri,
+            expose_in_instructions=policy.expose_in_instructions,
+            triggers=policy.triggers,
         ),
         client,
         files,

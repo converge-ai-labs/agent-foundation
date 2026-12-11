@@ -9,7 +9,7 @@ from datetime import datetime
 from typing import Annotated, Literal, Self
 
 from a13n_harness import FileUnderstandingPolicy
-from a13n_harness.capabilities import ToolReviewConfig
+from a13n_harness.capabilities import SkillOverride, SkillTriggerOverride, ToolReviewConfig
 from a13n_harness.compaction import BackgroundCompactionPolicy
 from a13n_harness.tools.client import ClientToolDefinition
 from a13n_harness.tools.identity import source_tool_id, source_tool_prefix
@@ -19,6 +19,7 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
+    StrictBool,
     StringConstraints,
     ValidationInfo,
     field_serializer,
@@ -82,6 +83,17 @@ class AgentModelCharacteristics(_Frozen):
 class SkillSelection(_Frozen):
     skill_id: ObjectId
     revision_id: ObjectId | None = None
+    expose_in_instructions: StrictBool | None = Field(default=None, exclude_if=lambda value: value is None)
+    trigger_override: SkillTriggerOverride | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class SkillPolicy(_Frozen):
+    """Instruction catalog and review delivery for the Agent's bound skills."""
+
+    instruction_catalog: Literal["all", "none", "untriggered"] | None = None
+    gate_mode: Literal["off", "reject", "reject_and_inline"] = "reject"
+    max_inline_bytes: int = Field(default=8192, strict=True, gt=0, le=20_000)
+    builtin_overrides: dict[BuiltinSkillName, SkillOverride] = Field(default_factory=dict)
 
 
 class SharedSkillSync(_Frozen):
@@ -301,6 +313,7 @@ class AgentConfig(_Frozen):
     toolsets: Toolsets = Field(default_factory=default_toolsets)
     skills: tuple[SkillSelection, ...] = Field(default=(), max_length=512)
     skill_sync: SkillSync = Field(default_factory=SharedSkillSync)
+    skill_policy: SkillPolicy | None = Field(default=None, exclude_if=lambda value: value is None)
     connection_tools: tuple[ConnectionSelection, ...] = Field(default=(), max_length=128)
     respect_mcp_annotations: bool = False
     tool_search: ToolSearch | NativeToolSearch | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -334,6 +347,8 @@ class AgentConfig(_Frozen):
     def unique_selections(self, info: ValidationInfo) -> Self:
         if self.default_environment_id is not None and self.default_environment_template_id is not None:
             raise ValueError("Choose either a default environment or a default environment template")
+        if self.skill_policy is not None and self.skill_policy.builtin_overrides.keys() - self.builtin_skills:
+            raise ValueError("Skill policy builtin_overrides must name selected builtin_skills")
         for label, values in (
             ("Skills", [item.skill_id for item in self.skills]),
             ("Connections", [item.connection_id for item in self.connection_tools]),
@@ -384,6 +399,7 @@ class AgentConfigurationChanges(_Frozen):
     toolsets: Toolsets | MISSING = Field(default=MISSING)
     skills: tuple[SkillSelection, ...] | MISSING = Field(default=MISSING, max_length=512)
     skill_sync: SkillSync | MISSING = Field(default=MISSING)
+    skill_policy: SkillPolicy | MISSING | None = Field(default=MISSING)
     connection_tools: tuple[ConnectionSelection, ...] | MISSING = Field(default=MISSING, max_length=128)
     respect_mcp_annotations: bool | MISSING = Field(default=MISSING)
     tool_search: ToolSearch | NativeToolSearch | MISSING | None = Field(default=MISSING)
@@ -440,6 +456,7 @@ class AgentOverride(_Frozen):
     plugins: tuple[PluginSelection, ...] | None = Field(default=None, max_length=128)
     skills: tuple[SkillSelection, ...] | None = Field(default=None, max_length=512)
     skill_sync: SkillSync | None = None
+    skill_policy: SkillPolicy | None = Field(default=None, exclude_if=lambda value: value is None)
     connection_tools: tuple[ConnectionSelection, ...] | None = Field(default=None, max_length=128)
     tool_search: ToolSearch | NativeToolSearch | None = None
     builtin_skills: frozenset[BuiltinSkillName] | None = None
@@ -460,6 +477,7 @@ _REPLACED = (
     "plugins",
     "skills",
     "skill_sync",
+    "skill_policy",
     "connection_tools",
     "tool_search",
     "builtin_skills",

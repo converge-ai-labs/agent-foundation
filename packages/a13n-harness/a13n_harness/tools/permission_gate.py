@@ -372,6 +372,10 @@ def gate_tool(tool: ToolsetTool[AgentContext]) -> ToolsetTool[AgentContext]:
                 ctx.deps._tool_executions.unblock_handoff(call_id)
 
     async def validate_authorized(ctx: RunContext[AgentContext], /, **args: Any) -> None:
+        if ctx.deps._run_capability("a13n.skills") is not None:
+            from a13n_harness.capabilities.skills import _preflight_skill_gate
+
+            await _preflight_skill_gate(ctx, tool.tool_def, args)
         check = await check_permission(ctx, tool.tool_def, args)
         ctx = replace(ctx, tool_call_approved=check.approval.approved)
         with tool_approval_scope(ctx.deps, check.approval), tool_call_source_scope(ctx):
@@ -392,10 +396,10 @@ def gate_tool(tool: ToolsetTool[AgentContext]) -> ToolsetTool[AgentContext]:
                         },
                     ) from exc
             if tool.tool_def.kind == "unapproved" and not ctx.tool_call_approved:
-                ctx.deps._tool_pending_approvals[check.approval.tool_call_id] = {
-                    APPROVAL_PRESENTATION_KEY: approval_presentation(
-                        args, tool_id=check.approval.tool_id, risk=tool_annotation_risk(tool.tool_def)
-                    ),
-                }
+                ctx.deps._tool_pending_approvals.setdefault(check.approval.tool_call_id, {})[
+                    APPROVAL_PRESENTATION_KEY
+                ] = approval_presentation(
+                    args, tool_id=check.approval.tool_id, risk=tool_annotation_risk(tool.tool_def)
+                )
 
     return replace(tool, args_validator_func=validate)

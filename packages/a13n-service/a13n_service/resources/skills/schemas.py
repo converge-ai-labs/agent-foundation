@@ -3,7 +3,8 @@
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from a13n_harness.capabilities import SkillTrigger
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, field_validator
 
 from a13n_service.infra.ids import ObjectId
 from a13n_service.infra.labels import Labels
@@ -80,6 +81,8 @@ class SkillManifest(BaseModel):
     package_digest: Digest
     package_size: int
     source: PackageSource
+    expose_in_instructions: StrictBool | None = Field(default=None, exclude_if=lambda value: value is None)
+    triggers: tuple[SkillTrigger, ...] = Field(default=(), max_length=16, exclude_if=lambda value: not value)
 
 
 class SkillPin(BaseModel):

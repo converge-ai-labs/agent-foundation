@@ -106,6 +106,53 @@ An agent configuration selects `{"skill_id": "sk_...", "revision_id": "rev_..."}
 
 Skill lists support `label`, `q`, `archived` and `source` filters; `source` describes the default revision. Archive a skill to stop new agent revisions from selecting it. Existing pins continue working; unarchive restores editing and selection. Different workspace skills may declare the same name, but one agent's selected skill revisions must declare distinct names.
 
+## Configure catalog visibility and review
+
+When an agent uses many specialized skills, keep tool- or CLI-bound skills out of the initial prompt and trigger a review checkpoint when a matching call occurs.
+
+### Configure in Console
+
+Open an agent's **Skills** section to manage both agent-wide policy and per-skill triggers without writing raw tool IDs:
+
+1. Expand **Prompt visibility & review** to choose the catalog projection (`Follow each skill`, `Show all skills`, `Hide triggered skills`, or `Hide all skills`) and review delivery (`Pause and link SKILL.md`, `Pause and inline short SKILL.md` with max size, or `Off`).
+2. Click **Configure** on any workspace or built-in skill row to override its prompt visibility and trigger rules (`Use skill defaults`, `Disable triggers`, `Add to skill defaults`, or `Replace skill defaults`).
+3. Add rules visually by **Tool** (pick an attached MCP/connector connection or built-in toolset—either all tools or one tool), **Command** (executable plus optional subcommands, add multiple rows for several subcommands), or **File path** (`docs/**`).
+
+### Pair skills with CLI binaries and MCP connections
+
+[Add `expose-in-instructions` and `triggers` to `SKILL.md`](../a13n-harness/skills.md#show-skills-on-demand) for portable defaults such as CLI commands (`- shell: [site-cli, publish]`, `- shell: [site-cli, build]`) or repository paths (`- path: docs/**`). Service records those defaults in the immutable skill revision manifest on import.
+
+In Service, attached MCP connections identify their tools by workspace `connection_id` (`mcp/<connection_id>/*` for MCP servers, `tool/<connection_id>/*` for connectors), independent of display prefixes or Tool Search proxy mode. Keep shared `SKILL.md` packages connection-agnostic, then bind the workspace connection on the agent's `skills` entry with `trigger_override`:
+
+```json
+{
+  "connection_tools": [
+    {"connection_id": "conn_01JLINEAR"}
+  ],
+  "skill_policy": {
+    "instruction_catalog": "untriggered",
+    "gate_mode": "reject_and_inline",
+    "max_inline_bytes": 12000
+  },
+  "skills": [
+    {
+      "skill_id": "sk_01JRELEASE",
+      "expose_in_instructions": false,
+      "trigger_override": {
+        "mode": "append",
+        "rules": [
+          {"kind": "tool", "tool_id": "mcp/conn_01JLINEAR/*"}
+        ]
+      }
+    }
+  ]
+}
+```
+
+With `"mode": "append"`, the agent keeps the package's declared CLI and path triggers and adds the workspace's Linear MCP connection on top. Use `"inherit"` to follow the package defaults, `"none"` to disable triggers for this agent, or `"replace"` to supply an explicit rule list.
+
+For built-in skills, place `expose_in_instructions` and `trigger_override` under `skill_policy.builtin_overrides` keyed by the selected skill name. A single Run can replace `skill_policy` through `options.overrides`. Review checkpoints return `skill_review_required` with `executed: false` before tool approval and execution, letting the agent inspect the guidance and decide whether to reissue or adjust its call.
+
 ## Runtime synchronization
 
 <span id="shared-directories"></span> <span id="isolated-packages"></span> <span id="override-one-run"></span> <span id="publication-and-cleanup"></span>

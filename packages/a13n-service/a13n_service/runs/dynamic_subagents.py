@@ -131,6 +131,16 @@ async def derive(
     instructions = "\n\n".join(part for part in (parent.instructions, request.instructions) if part)
     if len(instructions) > 256 * 1024:
         raise invalid("instructions", "Combined parent and task instructions exceed 262144 characters")
+
+    skill_policy = parent.skill_policy
+    if skill_policy is not None:
+        skill_policy = skill_policy.model_copy(
+            update={
+                "builtin_overrides": {
+                    name: override for name, override in skill_policy.builtin_overrides.items() if name in builtins
+                }
+            }
+        )
     config = AgentConfig.model_validate(
         {
             **dict(parent),
@@ -142,6 +152,7 @@ async def derive(
             "connection_tools": tuple(connections.values()),
             "skills": tuple(skills.values()),
             "builtin_skills": frozenset(builtins),
+            "skill_policy": skill_policy,
             "client_tools": tuple(client_tools.values()),
             "plugins": tuple(plugins.values()),
             "tool_search": search,

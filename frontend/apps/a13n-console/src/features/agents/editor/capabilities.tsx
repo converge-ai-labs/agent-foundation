@@ -1,13 +1,15 @@
 import {
   Button,
+  ChoiceField,
   Collapsible,
   CollapsibleTrigger,
   CollapsiblePanel,
+  DisclosureSection,
   SettingsSection,
 } from "a13n-ui";
 import { CaretRightIcon, XIcon } from "@phosphor-icons/react";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useClient } from "../../../auth/context";
 import { useWorkspace } from "../../../layout/workspace";
@@ -17,6 +19,9 @@ import {
   ListRowsEmpty,
   ResourcePicker,
 } from "../../../shared/collection";
+import { useResourceRows } from "../../../shared/dialogs";
+import { ByteSizeField, FieldHelp } from "../../../shared/forms";
+import formStyles from "../../../shared/forms/forms.module.css";
 import { Section } from "../../../shared/page";
 import {
   mediaDefaultsQuery,
@@ -41,6 +46,17 @@ import type { AgentDraft } from "./draft";
 import { enableConnectionDiscovery, usesToolDiscovery } from "../tool-search";
 import { useToolsetCatalog } from "../toolsets";
 import { BuiltinSkillRows } from "./builtin-skills";
+import { SkillSettings } from "./skill-settings";
+import {
+  DEFAULT_MAX_INLINE_BYTES,
+  MAX_INLINE_BYTES,
+  normalizeSkillPolicy,
+  skillRowSummary,
+  type GateMode,
+  type InstructionCatalogMode,
+  type SkillOverride,
+  type SkillTrigger,
+} from "./skill-triggers";
 import {
   MediaUnderstandingFields,
   useWorkspaceMediaDefault,
@@ -63,12 +79,50 @@ export function SkillsSection({
   const client = useClient();
   const { workspace, basePath } = useWorkspace();
   const items = choices.data?.skills ?? [];
+  const connections = choices.data?.connections ?? [];
+  const toolsets = useToolsetCatalog();
+  const [policyExpanded, setPolicyExpanded] = useState(false);
+  const skillEditor = useResourceRows<
+    | {
+        kind: "workspace";
+        skillId: string;
+        skillName: string;
+        declaredExpose?: boolean | null;
+        declaredTriggers: readonly SkillTrigger[];
+        initial?: SkillOverride | null;
+      }
+    | {
+        kind: "builtin";
+        name: string;
+        initial?: SkillOverride | null;
+      }
+  >();
   const selected = new Set(draft.skills.map((item) => item.skill_id));
   const revisions = useQueries({
     queries: draft.skills.map((item) =>
       revisionsQuery(client, workspace.id, item.skill_id),
     ),
   });
+  const activePolicy = draft.skillPolicy;
+  const catalogChoice = activePolicy.instruction_catalog ?? "default";
+  const gateChoice: GateMode = activePolicy.gate_mode ?? "reject";
+  const maxInlineBytes =
+    activePolicy.max_inline_bytes ?? DEFAULT_MAX_INLINE_BYTES;
+  const hasSkillsOrPolicy =
+    draft.skills.length > 0 ||
+    draft.builtinSkills.length > 0 ||
+    normalizeSkillPolicy(activePolicy, draft.builtinSkills) !== undefined;
+  const catalogLabels: Record<string, string> = {
+    default: t("Follow each skill"),
+    all: t("Show all skills"),
+    untriggered: t("Hide triggered skills"),
+    none: t("Hide all skills"),
+  };
+  const gateLabels: Record<GateMode, string> = {
+    reject: t("Pause and link SKILL.md"),
+    reject_and_inline: t("Pause and inline short SKILL.md"),
+    off: t("Off"),
+  };
   return (
     <Section
       title={t("Skills")}
@@ -126,10 +180,58 @@ export function SkillsSection({
     >
       {draft.skills.length || draft.builtinSkills.length ? (
         <ListRows>
-          <BuiltinSkillRows names={draft.builtinSkills} />
+          <BuiltinSkillRows
+            names={draft.builtinSkills}
+            readOnly={readOnly}
+            summarize={(name) =>
+              skillRowSummary({
+                override: activePolicy.builtin_overrides?.[name],
+                policy: activePolicy,
+                t,
+              })
+            }
+            onConfigure={(name, trigger) =>
+              skillEditor.activate(
+                {
+                  kind: "builtin",
+                  name,
+                  initial: activePolicy.builtin_overrides?.[name],
+                },
+                trigger,
+              )
+            }
+          />
           {draft.skills.map((selection, index) => {
             const skill = items.find((item) => item.id === selection.skill_id);
             const versions = revisions[index]?.data?.items ?? [];
+            const activeRevision =
+              (selection.revision_id
+                ? versions.find((rev) => rev.id === selection.revision_id)
+                : versions[0]) ?? versions[0];
+            const declaredExpose =
+              activeRevision?.config?.expose_in_instructions;
+            const declaredTriggers = activeRevision?.config?.triggers ?? [];
+            const selectionOverride: SkillOverride | undefined =
+              selection.expose_in_instructions != null ||
+              selection.trigger_override != null
+                ? {
+                    expose_in_instructions: selection.expose_in_instructions,
+                    trigger_override: selection.trigger_override,
+                  }
+                : undefined;
+            const summary = skillRowSummary({
+              declaredExpose,
+              declaredTriggers,
+              override: selectionOverride,
+              policy: activePolicy,
+              t,
+            });
+            const baseSecondary = skill
+              ? skill.description
+              : t("Not in this workspace");
+            const secondary = [summary, baseSecondary]
+              .filter(Boolean)
+              .join(" · ");
             return (
               <ListRow
                 key={selection.skill_id}
@@ -141,9 +243,7 @@ export function SkillsSection({
                   />
                 }
                 name={skill?.name ?? selection.skill_id}
-                secondary={
-                  skill ? skill.description : t("Not in this workspace")
-                }
+                secondary={secondary}
                 control={
                   <label className={styles.rowSelect}>
                     {t("Version")}
@@ -181,25 +281,52 @@ export function SkillsSection({
                   </label>
                 }
                 actions={
-                  !readOnly && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label={t("Remove {{name}}", {
-                        name: skill?.name ?? selection.skill_id,
-                      })}
-                      onClick={() =>
-                        draft.setSkills((previous) =>
-                          previous.filter(
-                            (item) => item.skill_id !== selection.skill_id,
-                          ),
-                        )
-                      }
-                    >
-                      <XIcon />
-                    </Button>
-                  )
+                  <>
+                    {(!readOnly || summary) && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        aria-label={t("Configure {{name}}", {
+                          name: skill?.name ?? selection.skill_id,
+                        })}
+                        onClick={(event) =>
+                          skillEditor.activate(
+                            {
+                              kind: "workspace",
+                              skillId: selection.skill_id,
+                              skillName: skill?.name ?? selection.skill_id,
+                              declaredExpose,
+                              declaredTriggers,
+                              initial: selectionOverride,
+                            },
+                            event.currentTarget,
+                          )
+                        }
+                      >
+                        {readOnly ? t("View") : t("Configure")}
+                      </Button>
+                    )}
+                    {!readOnly && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={t("Remove {{name}}", {
+                          name: skill?.name ?? selection.skill_id,
+                        })}
+                        onClick={() =>
+                          draft.setSkills((previous) =>
+                            previous.filter(
+                              (item) => item.skill_id !== selection.skill_id,
+                            ),
+                          )
+                        }
+                      >
+                        <XIcon />
+                      </Button>
+                    )}
+                  </>
                 }
               />
             );
@@ -211,6 +338,173 @@ export function SkillsSection({
         !draft.builtinSkills.length && (
           <ListRowsEmpty>{t("No skills attached.")}</ListRowsEmpty>
         )
+      )}
+
+      {hasSkillsOrPolicy && (
+        <DisclosureSection
+          className={`${agentStyles.outlinedDisclosure} ${styles.skillPolicy}`}
+          title={t("Prompt visibility & review")}
+          summary={
+            policyExpanded
+              ? undefined
+              : `${catalogLabels[catalogChoice]} · ${gateLabels[gateChoice]}`
+          }
+          open={policyExpanded}
+          onOpenChange={setPolicyExpanded}
+        >
+          <div className={styles.skillPolicyFields}>
+            <ChoiceField
+              popupClassName={formStyles.compactChoicePopup}
+              label={t("Prompt catalog")}
+              readOnly={readOnly}
+              value={catalogChoice}
+              labelAction={
+                <FieldHelp label={t("About prompt catalog")}>
+                  <p>
+                    {t(
+                      "Choose which selected skills appear in the agent's initial prompt. Hidden skills remain readable when triggered or referenced.",
+                    )}
+                  </p>
+                </FieldHelp>
+              }
+              options={[
+                { value: "default", label: catalogLabels.default },
+                { value: "all", label: catalogLabels.all },
+                { value: "untriggered", label: catalogLabels.untriggered },
+                { value: "none", label: catalogLabels.none },
+              ]}
+              onValueChange={(value) =>
+                draft.setSkillPolicy((current) => ({
+                  ...current,
+                  instruction_catalog:
+                    value === "default"
+                      ? null
+                      : (value as InstructionCatalogMode),
+                }))
+              }
+            />
+            <ChoiceField
+              popupClassName={formStyles.compactChoicePopup}
+              label={t("When a trigger matches")}
+              readOnly={readOnly}
+              value={gateChoice}
+              labelAction={
+                <FieldHelp label={t("About review checkpoints")}>
+                  <p>
+                    {t(
+                      "Pause a matching tool or command before execution so the model reviews SKILL.md first, then reissues or adjusts its call.",
+                    )}
+                  </p>
+                </FieldHelp>
+              }
+              options={[
+                { value: "reject", label: gateLabels.reject },
+                {
+                  value: "reject_and_inline",
+                  label: gateLabels.reject_and_inline,
+                },
+                { value: "off", label: gateLabels.off },
+              ]}
+              onValueChange={(value) =>
+                draft.setSkillPolicy((current) => ({
+                  ...current,
+                  gate_mode: value as GateMode,
+                }))
+              }
+            />
+            {gateChoice === "reject_and_inline" && (
+              <ByteSizeField
+                label={t("Max inline size")}
+                description={t(
+                  "Single-match SKILL.md files up to this size are included directly in the review checkpoint (at most 20,000 B).",
+                )}
+                readOnly={readOnly}
+                value={maxInlineBytes}
+                min={1}
+                max={MAX_INLINE_BYTES}
+                defaultUnit="B"
+                onValueChange={(value) =>
+                  draft.setSkillPolicy((current) => ({
+                    ...current,
+                    max_inline_bytes: value ?? DEFAULT_MAX_INLINE_BYTES,
+                  }))
+                }
+              />
+            )}
+          </div>
+        </DisclosureSection>
+      )}
+
+      {skillEditor.selected && (
+        <SkillSettings
+          key={
+            skillEditor.selected.kind === "workspace"
+              ? `ws:${skillEditor.selected.skillId}`
+              : `builtin:${skillEditor.selected.name}`
+          }
+          skillName={
+            skillEditor.selected.kind === "workspace"
+              ? skillEditor.selected.skillName
+              : skillEditor.selected.name
+          }
+          declaredExpose={
+            skillEditor.selected.kind === "workspace"
+              ? skillEditor.selected.declaredExpose
+              : undefined
+          }
+          declaredTriggers={
+            skillEditor.selected.kind === "workspace"
+              ? skillEditor.selected.declaredTriggers
+              : []
+          }
+          initial={skillEditor.selected.initial}
+          attachedConnectionIds={draft.connections.map(
+            (item) => item.connection_id,
+          )}
+          connections={connections}
+          toolsets={toolsets.data?.items ?? []}
+          readOnly={readOnly}
+          control={skillEditor.control}
+          onApply={(override) => {
+            const currentSelection = skillEditor.selected;
+            if (!currentSelection) return;
+            if (currentSelection.kind === "workspace") {
+              const targetId = currentSelection.skillId;
+              draft.setSkills((previous) =>
+                previous.map((item) => {
+                  if (item.skill_id !== targetId) return item;
+                  const next = { ...item };
+                  if (override?.expose_in_instructions !== undefined) {
+                    next.expose_in_instructions =
+                      override.expose_in_instructions;
+                  } else {
+                    delete next.expose_in_instructions;
+                  }
+                  if (override?.trigger_override !== undefined) {
+                    next.trigger_override = override.trigger_override;
+                  } else {
+                    delete next.trigger_override;
+                  }
+                  return next;
+                }),
+              );
+            } else {
+              const targetName = currentSelection.name;
+              draft.setSkillPolicy((current) => {
+                const nextBuiltins = { ...(current.builtin_overrides ?? {}) };
+                if (override) {
+                  nextBuiltins[targetName] = override;
+                } else {
+                  delete nextBuiltins[targetName];
+                }
+                return {
+                  ...current,
+                  builtin_overrides: nextBuiltins,
+                };
+              });
+            }
+          }}
+        />
       )}
     </Section>
   );

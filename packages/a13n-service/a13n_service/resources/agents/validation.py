@@ -42,7 +42,7 @@ from a13n_service.resources.models.tables import ModelRow
 from a13n_service.resources.providers.service import resolve_provider
 from a13n_service.resources.providers.tables import WebProviderRow
 from a13n_service.resources.rows import find_row
-from a13n_service.resources.skills.pins import require_distinct_names, require_pins
+from a13n_service.resources.skills.pins import require_pins, validate_pin_manifests
 from a13n_service.resources.skills.schemas import SkillPin
 from a13n_service.resources.skills.tables import SkillRow
 from a13n_service.tenancy.authorize import ExecutionAuthority, Principal, Verb, WorkspaceScope
@@ -298,6 +298,7 @@ async def _pin_skills(
         .tuples()
         .all()
     )
+    held_pins = {(skill.skill_id, skill.revision_id) for skill in held}
     pinned: list[SkillSelection] = []
     checked: dict[str, SkillPin] = {}
     for index, skill in enumerate(skills):
@@ -306,15 +307,20 @@ async def _pin_skills(
             with at_field(f"skills.{index}"):
                 raise not_found(SkillRow.KIND, skill.skill_id)
         selection = skill.model_copy(update={"revision_id": revision_id})
-        if selection not in held:
+        if (skill.skill_id, revision_id) not in held_pins:
             checked[f"skills.{index}"] = SkillPin(skill_id=skill.skill_id, revision_id=revision_id)
         pinned.append(selection)
     await require_pins(session, workspace_id, checked)
-    await require_distinct_names(
+    await validate_pin_manifests(
         session,
         workspace_id,
         {f"skills.{index}": skill.revision_id or "" for index, skill in enumerate(pinned)},
         reserved=builtin_names,
+        append_overrides={
+            f"skills.{index}": override
+            for index, skill in enumerate(pinned)
+            if (override := skill.trigger_override) is not None and override.mode == "append"
+        },
     )
     return tuple(pinned)
 

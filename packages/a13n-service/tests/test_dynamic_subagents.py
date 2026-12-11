@@ -220,7 +220,15 @@ async def test_spawn_tool_client_tool_wait_resume_and_leaf_boundary(service, scr
 async def test_spawn_rejects_capability_expansion_and_preserves_parent_overrides(service, scripted_model, runs_kit):  # type: ignore[no-untyped-def]
     await runs_kit.pause_sweeps(service)
     parent = await runs_kit.create_agent(
-        service, scripted_model, subagents={"dynamic": {"enabled": True}}, instructions="Original"
+        service,
+        scripted_model,
+        subagents={"dynamic": {"enabled": True}},
+        instructions="Original",
+        builtin_skills=["platform-operations"],
+        skill_policy={
+            "gate_mode": "off",
+            "builtin_overrides": {"platform-operations": {"expose_in_instructions": False}},
+        },
     )
     await runs_kit.start_thread(
         service,
@@ -239,11 +247,23 @@ async def test_spawn_rejects_capability_expansion_and_preserves_parent_overrides
             await operator.spawn(
                 Spawn(name="worker", instructions="Task role", prompt="Work", **values), "call-refused"
             )
-    accepted = await operator.spawn(Spawn(name="worker", instructions="Task role", prompt="Work"), "call-refused")
+    accepted = await operator.spawn(
+        Spawn(
+            name="worker",
+            instructions="Task role",
+            prompt="Work",
+            selection={
+                "builtin_skills": [],
+            },
+        ),
+        "call-refused",
+    )
     async with short_session(service.runtime.storage) as session:
         thread = await session.get_one(ThreadRow, accepted.thread_id)
         assert thread.agent_snapshot["config"]["instructions"] == "Frozen override\n\nTask role"
         assert thread.agent_snapshot["config"]["model_settings"]["thinking"] is False
+        assert thread.agent_snapshot["config"]["skill_policy"]["builtin_overrides"] == {}
+        assert thread.agent_snapshot["config"]["skill_policy"]["gate_mode"] == "off"
     (child_lease,) = await claim(service.runtime, worker_id="child", worker_build="test", limit=1)
     with pytest.raises(ToolFailed):
         await ChildRuns(service.runtime, child_lease, AttemptControl(), {}).spawn(

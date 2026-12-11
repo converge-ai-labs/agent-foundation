@@ -2,6 +2,8 @@
 
 from collections.abc import Collection, Mapping
 
+from a13n_harness.capabilities import SkillTrigger, SkillTriggerOverride
+from pydantic import TypeAdapter
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -35,26 +37,37 @@ async def require_pins(session: AsyncSession, workspace_id: str, pins: Mapping[s
                 raise conflict(SkillRow.KIND, pin.skill_id, "archived")
 
 
-async def require_distinct_names(
-    session: AsyncSession, workspace_id: str, revisions: Mapping[str, str], *, reserved: Collection[str] = ()
+_DECLARED_TRIGGERS = TypeAdapter(tuple[SkillTrigger, ...])
+
+
+async def validate_pin_manifests(
+    session: AsyncSession,
+    workspace_id: str,
+    revisions: Mapping[str, str],
+    *,
+    reserved: Collection[str] = (),
+    append_overrides: Mapping[str, SkillTriggerOverride] | None = None,
 ) -> None:
-    """Pinned revisions, by the field path a failure names, declare distinct SKILL.md names: the model sees each
-    skill of an agent by its name."""
-    names = dict(
-        (
-            await session.execute(
-                select(SkillRevisionRow.id, SkillRevisionRow.config["name"].astext).where(
-                    SkillRevisionRow.workspace_id == workspace_id, SkillRevisionRow.id.in_(set(revisions.values()))
-                )
-            )
+    """Check model-facing names and validate appended rules against their pinned defaults."""
+    rows = (
+        await session.execute(
+            select(
+                SkillRevisionRow.id, SkillRevisionRow.config["name"].astext, SkillRevisionRow.config["triggers"]
+            ).where(SkillRevisionRow.workspace_id == workspace_id, SkillRevisionRow.id.in_(set(revisions.values())))
         )
-        .tuples()
-        .all()
-    )
+    ).tuples()
+    manifests = {revision: (name, triggers) for revision, name, triggers in rows}
     seen: set[str] = set(reserved)
     for path, revision_id in revisions.items():
-        if (name := names.get(revision_id)) is None:
+        name, triggers = manifests.get(revision_id, (None, None))
+        if name is None:
             continue
         if name in seen:
             raise invalid(path, f"another skill of the agent is named {name}")
         seen.add(name)
+        if append_overrides is not None and (override := append_overrides.get(path)) is not None:
+            declared = _DECLARED_TRIGGERS.validate_python(triggers or [])
+            try:
+                override.apply(declared)
+            except ValueError as exc:
+                raise invalid(f"{path}.trigger_override", str(exc)) from None

@@ -122,17 +122,22 @@ async def forward_tool_call(ctx: RunContext[AgentContext], name: str, arguments:
     state.calls[model_call.tool_call_id] = DeferredToolCall(
         deepcopy(model_call), deepcopy(target), tool_identity(manager.tools[name].tool_def).tool_id
     )
+    from a13n_harness.capabilities.skills import _skill_decision_scope, _skill_decision_visibility
+
     try:
-        # Like native approvals, overrides affect validation/execution without
-        # rewriting the originally requested call or its history association.
-        return await manager.handle_call(
-            replace(target, args=override_args) if override_args is not None else target,
-            approved=approved,
-            metadata=metadata,
-            on_inline_deferred=partial(record_approval_denials, context=ctx.deps),
-        )
+        # Overrides affect validation/execution without rewriting the original call.
+        with _skill_decision_scope(ctx.deps, _skill_decision_visibility(ctx)):
+            return await manager.handle_call(
+                replace(target, args=override_args) if override_args is not None else target,
+                approved=approved,
+                metadata=metadata,
+                on_inline_deferred=partial(record_approval_denials, context=ctx.deps),
+            )
     except (ApprovalRequired, CallDeferred) as exc:
         # The native graph suspends the original call. The Host-facing batch uses
         # the captured target and the same native approval/external-result category.
-        state.record_metadata(target.tool_call_id, exc.metadata or {})
+        state.record_metadata(
+            target.tool_call_id,
+            {**ctx.deps._tool_pending_approvals.get(target.tool_call_id, {}), **(exc.metadata or {})},
+        )
         raise

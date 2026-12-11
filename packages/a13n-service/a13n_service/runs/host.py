@@ -216,6 +216,7 @@ class Host:
                     skills,
                     cache=self.skill_cache,
                     builtin=SOURCE if parts.host_skills else None,
+                    skill_policy=agent.config.skill_policy,
                     sync=sync,
                     runtime=self.runtime,
                     workspace_id=self.lease.workspace_id,

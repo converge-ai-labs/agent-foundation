@@ -23,6 +23,7 @@ type ConfigSection = Literal[
     "toolsets",
     "skills",
     "skill_sync",
+    "skill_policy",
     "connection_tools",
     "tool_search",
     "builtin_skills",

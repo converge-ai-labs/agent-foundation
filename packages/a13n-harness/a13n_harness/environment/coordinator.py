@@ -324,6 +324,7 @@ class CompositeBoundEnvironment(BoundEnvironment):
             ),
             observed_generation=route.entered.public.descriptor.generation,
             mount_path=route.mount_path,
+            backing_identity=route.entered.public.descriptor.backing_identity,
         )
 
     @asynccontextmanager
