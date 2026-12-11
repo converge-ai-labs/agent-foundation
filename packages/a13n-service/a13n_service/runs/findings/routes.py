@@ -45,6 +45,7 @@ async def prepare_finding_agent(
         preferred=(),
         registry=runtime.registry,
         plugins=runtime.plugins,
+        max_agent_skills=runtime.settings.control.max_agent_skills,
     )
     return tagged(response, result)
 

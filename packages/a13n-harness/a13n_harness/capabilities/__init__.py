@@ -60,6 +60,7 @@ if TYPE_CHECKING:
     from .native_image_generation import NativeImageGenerationCapability, NativeImageSaver
     from .object_store import ObjectRefToolset, ObjectStoreCapability, ObjectStoreConfiguration
     from .skills import (
+        MAX_SKILL_TRIGGERS,
         BoundSkillCatalog,
         BoundSkillCatalogItem,
         FileSkillSource,
@@ -233,6 +234,7 @@ _EXPORTS = {
         "NativeImageSaver",
     ),
     "a13n_harness.capabilities.skills": (
+        "MAX_SKILL_TRIGGERS",
         "BoundSkillCatalog",
         "BoundSkillCatalogItem",
         "FileSkillSource",
@@ -251,6 +253,7 @@ _EXPORTS = {
         "SkillOverride",
         "SkillTrigger",
         "SkillTriggerOverride",
+        "ToolGroupTrigger",
         "ToolTrigger",
     ),
     "a13n_harness.capabilities.subagents": (

@@ -19,6 +19,7 @@ from a13n_service.resources.models.schemas import ModelConfig
 from a13n_service.resources.models.service import resolve_model
 from a13n_service.resources.models.tables import ModelRow
 from a13n_service.resources.rows import audit_row
+from a13n_service.settings import DEFAULT_MAX_AGENT_SKILLS
 from a13n_service.tenancy.access import workspace_scope
 from a13n_service.tenancy.authorize import Principal, WorkspaceScope
 from a13n_service.tenancy.tables import WorkspaceRow
@@ -36,6 +37,7 @@ async def prepare(
     preferred: Sequence[str],
     registry: Registry,
     plugins: HarnessPluginFactoryCatalog,
+    max_agent_skills: int = DEFAULT_MAX_AGENT_SKILLS,
 ) -> Agent:
     async with transaction(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "write")
@@ -50,6 +52,7 @@ async def prepare(
             preferred=preferred,
             registry=registry,
             plugins=plugins,
+            max_agent_skills=max_agent_skills,
         )
 
 
@@ -65,6 +68,7 @@ async def prepare_in_session(
     preferred: Sequence[str],
     registry: Registry,
     plugins: HarnessPluginFactoryCatalog,
+    max_agent_skills: int = DEFAULT_MAX_AGENT_SKILLS,
 ) -> Agent:
     """Prepare within the caller's transaction, including atomic analysis acceptance."""
     # Serialize first creation without blocking rows that only reference the workspace.
@@ -80,7 +84,15 @@ async def prepare_in_session(
         model = await _model(session, actor, scope, None, preferred)
         body = AgentCreate(name=name, description=description, config=configuration(model))
         head = await insert_head(
-            session, actor, scope, body, source="builtin", preset_kind=kind, registry=registry, plugins=plugins
+            session,
+            actor,
+            scope,
+            body,
+            source="builtin",
+            preset_kind=kind,
+            registry=registry,
+            plugins=plugins,
+            max_agent_skills=max_agent_skills,
         )
         audit_row(session, actor, head, f"{kind}.prepare")
         return agent_view(head)
@@ -106,7 +118,16 @@ async def prepare_in_session(
         if config == held:
             return agent_view(head)
         try:
-            config = await validate_config(session, actor, scope, head.id, config, registry=registry, plugins=plugins)
+            config = await validate_config(
+                session,
+                actor,
+                scope,
+                head.id,
+                config,
+                registry=registry,
+                plugins=plugins,
+                max_agent_skills=max_agent_skills,
+            )
         except ServiceError as error:
             # A stale workspace default can postpone an official update. Users must still be able to run without it.
             if kind == "composer" and error.details.get("field") in {
@@ -146,7 +167,14 @@ async def prepare_in_session(
         return agent_view(head)
     model = await _model(session, actor, scope, current, preferred)
     config = await validate_config(
-        session, actor, scope, head.id, configuration(model), registry=registry, plugins=plugins
+        session,
+        actor,
+        scope,
+        head.id,
+        configuration(model),
+        registry=registry,
+        plugins=plugins,
+        max_agent_skills=max_agent_skills,
     )
     revision, created = await revisions.publish(session, head, AgentRevisionRow, config, actor=actor, note=None)
     if created:

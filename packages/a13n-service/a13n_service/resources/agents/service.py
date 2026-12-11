@@ -46,6 +46,7 @@ from a13n_service.resources.agents.tables import AgentRevisionRow, AgentRow, Pre
 from a13n_service.resources.agents.validation import connection_info, validate_config
 from a13n_service.resources.builtin_skills import BuiltinPackage, BuiltinSkillCatalog, BuiltinSkillName
 from a13n_service.resources.rows import audit_row, given
+from a13n_service.settings import DEFAULT_MAX_AGENT_SKILLS
 from a13n_service.tenancy.access import workspace_scope
 from a13n_service.tenancy.authorize import ExecutionAuthority, Principal, WorkspaceScope
 
@@ -83,10 +84,13 @@ async def create_agent(
     *,
     registry: Registry,
     plugins: HarnessPluginFactoryCatalog,
+    max_agent_skills: int = DEFAULT_MAX_AGENT_SKILLS,
 ) -> Agent:
     async with transaction(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "write")
-        head = await insert_head(session, actor, scope, body, registry=registry, plugins=plugins)
+        head = await insert_head(
+            session, actor, scope, body, registry=registry, plugins=plugins, max_agent_skills=max_agent_skills
+        )
         audit_row(session, actor, head, "create")
         return agent_view(head)
 
@@ -100,6 +104,7 @@ async def duplicate_agent(
     *,
     registry: Registry,
     plugins: HarnessPluginFactoryCatalog,
+    max_agent_skills: int = DEFAULT_MAX_AGENT_SKILLS,
 ) -> Agent:
     """A new custom head whose first revision copies one revision of the source, revalidated as the actor's."""
     async with transaction(storage) as session:
@@ -118,7 +123,9 @@ async def duplicate_agent(
                 config, instructions.for_preset(source.preset_kind) if source.builtin else None
             ),
         )
-        head = await insert_head(session, actor, scope, copy, registry=registry, plugins=plugins)
+        head = await insert_head(
+            session, actor, scope, copy, registry=registry, plugins=plugins, max_agent_skills=max_agent_skills
+        )
         audit_row(session, actor, head, "duplicate", {"source_revision_id": revision.id})
         return agent_view(head)
 
@@ -133,6 +140,7 @@ async def insert_head(
     preset_kind: PresetKind | None = None,
     registry: Registry,
     plugins: HarnessPluginFactoryCatalog,
+    max_agent_skills: int = DEFAULT_MAX_AGENT_SKILLS,
 ) -> AgentRow:
     head = AgentRow(
         id=new_object_id("ap"),
@@ -146,7 +154,16 @@ async def insert_head(
         created_by_id=actor.id,
         updated_by_id=actor.id,
     )
-    config = await validate_config(session, actor, scope, head.id, body.config, registry=registry, plugins=plugins)
+    config = await validate_config(
+        session,
+        actor,
+        scope,
+        head.id,
+        body.config,
+        registry=registry,
+        plugins=plugins,
+        max_agent_skills=max_agent_skills,
+    )
     session.add(head)
     await session.flush()
     await revisions.publish(
@@ -236,11 +253,20 @@ async def create_revision(
     if_match: str | None,
     registry: Registry,
     plugins: HarnessPluginFactoryCatalog,
+    max_agent_skills: int = DEFAULT_MAX_AGENT_SKILLS,
 ) -> AgentRevision:
     """The new revision, or the default one when the validated configuration equals it."""
     async with transaction(storage) as session:
         return await publish_revision(
-            session, actor, workspace_id, agent_id, body, if_match=if_match, registry=registry, plugins=plugins
+            session,
+            actor,
+            workspace_id,
+            agent_id,
+            body,
+            if_match=if_match,
+            registry=registry,
+            plugins=plugins,
+            max_agent_skills=max_agent_skills,
         )
 
 
@@ -254,6 +280,7 @@ async def publish_revision(
     if_match: str | None,
     registry: Registry,
     plugins: HarnessPluginFactoryCatalog,
+    max_agent_skills: int = DEFAULT_MAX_AGENT_SKILLS,
 ) -> AgentRevision:
     """Publish under native authorization in the caller's transaction.
 
@@ -263,7 +290,9 @@ async def publish_revision(
     scope = await workspace_scope(session, actor, workspace_id, "write")
     head = await resolve_agent(session, scope.workspace_id, agent_id, lock=True)
     preset_edits.require_editable(head, if_match)
-    return await _publish_revision(session, actor, scope, head, body, registry=registry, plugins=plugins)
+    return await _publish_revision(
+        session, actor, scope, head, body, registry=registry, plugins=plugins, max_agent_skills=max_agent_skills
+    )
 
 
 async def _publish_revision(
@@ -275,9 +304,19 @@ async def _publish_revision(
     *,
     registry: Registry,
     plugins: HarnessPluginFactoryCatalog,
+    max_agent_skills: int = DEFAULT_MAX_AGENT_SKILLS,
 ) -> AgentRevision:
     await preset_edits.validate_edit(session, head, body.config)
-    config = await validate_config(session, actor, scope, head.id, body.config, registry=registry, plugins=plugins)
+    config = await validate_config(
+        session,
+        actor,
+        scope,
+        head.id,
+        body.config,
+        registry=registry,
+        plugins=plugins,
+        max_agent_skills=max_agent_skills,
+    )
     revision, created = await revisions.publish(
         session,
         head,
@@ -312,6 +351,7 @@ async def change_configuration(
     expected_version: str,
     registry: Registry,
     plugins: HarnessPluginFactoryCatalog,
+    max_agent_skills: int = DEFAULT_MAX_AGENT_SKILLS,
     base_revision_id: str | None = None,
     make_default: bool | None = None,
     note: str | None = None,
@@ -352,6 +392,7 @@ async def change_configuration(
             AgentRevisionCreate(config=config, note=note, make_default=True if make_default is None else make_default),
             registry=registry,
             plugins=plugins,
+            max_agent_skills=max_agent_skills,
         )
         return ConfigurationChange(
             agent=agent_view(head),
@@ -369,6 +410,7 @@ async def validate_revision(
     *,
     registry: Registry,
     plugins: HarnessPluginFactoryCatalog,
+    max_agent_skills: int = DEFAULT_MAX_AGENT_SKILLS,
 ) -> None:
     """Check `body.config` as creating a revision checks it, in a session that writes nothing."""
     async with short_session(storage) as session:
@@ -385,6 +427,7 @@ async def validate_revision(
             body.config,
             registry=registry,
             plugins=plugins,
+            max_agent_skills=max_agent_skills,
         )
 
 
@@ -530,6 +573,7 @@ async def set_default(
     if_match: str | None,
     registry: Registry,
     plugins: HarnessPluginFactoryCatalog,
+    max_agent_skills: int = DEFAULT_MAX_AGENT_SKILLS,
 ) -> Agent:
     """Making a revision the default publishes it again, so its configuration is validated again."""
     async with transaction(storage) as session:
@@ -538,7 +582,16 @@ async def set_default(
         preset_edits.require_editable(head, if_match)
         revision = await _revision(session, head, revision_id)
         config = stored.require(AgentConfig, revision.config, kind="agent_revision", id=revision.id)
-        await validate_config(session, actor, scope, head.id, config, registry=registry, plugins=plugins)
+        await validate_config(
+            session,
+            actor,
+            scope,
+            head.id,
+            config,
+            registry=registry,
+            plugins=plugins,
+            max_agent_skills=max_agent_skills,
+        )
         if revisions.set_default(head, revision, actor=actor):
             audit_row(session, actor, head, "revision.set_default", {"revision_id": revision.id})
         await session.flush()
@@ -642,6 +695,7 @@ async def validate_override(
     authority: ExecutionAuthority,
     registry: Registry,
     plugins: HarnessPluginFactoryCatalog,
+    max_agent_skills: int = DEFAULT_MAX_AGENT_SKILLS,
 ) -> AgentOverride:
     """The override as a run freezes it, once the configuration it produces passes revision validation.
 
@@ -662,6 +716,7 @@ async def validate_override(
         config,
         registry=registry,
         plugins=plugins,
+        max_agent_skills=max_agent_skills,
         verb="run",
         authority=authority,
         held=revision.config,

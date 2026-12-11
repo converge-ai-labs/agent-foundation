@@ -27,7 +27,7 @@ This configuration fragment selects a skill and makes the defaults explicit. Rep
 }
 ```
 
-Before the first model request, Service publishes each selected package at `/workspace/.agents/skills/<name>`. With `overwrite: true`, it replaces the whole directory and removes obsolete files. Set `overwrite: false` to preserve an existing directory, even if it differs from the selected revision.
+When the primary Environment connection opens, Service publishes each selected package at `/workspace/.agents/skills/<name>`. With `overwrite: true`, it replaces the whole directory and removes obsolete files. Set `overwrite: false` to check directories in batches and preserve existing ones without fetching their archives, even if their contents differ from the selected revisions.
 
 Leave `cleanup: false` when independent agents share the environment. Enabling cleanup removes unselected entries from the shared root; an empty selection clears it, including skills another agent is using. Shared mode uses no package cache.
 
@@ -41,7 +41,7 @@ Set this fragment to keep different package versions side by side:
 {"skill_sync": {"mode": "isolated", "cache_count": 128}}
 ```
 
-The catalog points to `/workspace/.agents/skill-cache/<package-digest>/<name>`. Identical archives reuse one directory; distinct versions use distinct paths. `cache_count` is a soft package-count budget. Each agent removes idle packages according to its budget while preserving active ones, so the cache can exceed the limit. Set `0` to disable trimming.
+The catalog points to `/workspace/.agents/skill-cache/<package-digest>/<name>`. Identical archives reuse one directory; distinct versions use distinct paths. `cache_count` is a soft package-count budget. Each agent trims idle packages to a budget of at least its current selection size. Active packages stay protected, so the cache can exceed the budget. Set `0` to disable trimming.
 
 Shared cleanup leaves this cache untouched. Service does not overwrite published isolated packages, though authorized file and shell operations can modify them. Isolated publication separates versions; it does not make files read-only.
 

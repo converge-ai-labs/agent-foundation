@@ -110,6 +110,7 @@ async def validate_invocation(
             revision.config,
             registry=runtime.registry,
             plugins=runtime.plugins,
+            max_agent_skills=runtime.settings.control.max_agent_skills,
             verb="run",
             authority=authority,
             held=revision.config,

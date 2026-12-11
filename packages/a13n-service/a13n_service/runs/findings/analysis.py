@@ -291,6 +291,7 @@ async def admit(
         preferred=(),
         registry=runtime.registry,
         plugins=runtime.plugins,
+        max_agent_skills=runtime.settings.control.max_agent_skills,
     )
     message = Message(
         agent_id=finder.id,

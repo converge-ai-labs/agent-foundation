@@ -116,7 +116,7 @@ Open an agent's **Skills** section to manage both agent-wide policy and per-skil
 
 1. Expand **Prompt visibility & review** to choose the catalog projection (`Follow each skill`, `Show all skills`, `Hide triggered skills`, or `Hide all skills`) and review delivery (`Pause and link SKILL.md`, `Pause and inline short SKILL.md` with max size, or `Off`).
 2. Click **Configure** on any workspace or built-in skill row to override its prompt visibility and trigger rules (`Use skill defaults`, `Disable triggers`, `Add to skill defaults`, or `Replace skill defaults`).
-3. Add rules visually by **Tool** (pick an attached MCP/connector connection or built-in toolset—either all tools or one tool), **Command** (executable plus optional subcommands, add multiple rows for several subcommands), or **File path** (`docs/**`).
+3. Add rules by **Tool** (a tool, toolset, connection, or configured proxy group under **Tool Search groups**), **Command** (executable plus optional literal subcommands), or **File path** (`docs/**`).
 
 ### Pair skills with CLI binaries and MCP connections
 
@@ -151,10 +151,16 @@ In Service, attached MCP connections identify their tools by workspace `connecti
 
 With `"mode": "append"`, the agent keeps the package's declared CLI and path triggers and adds the workspace's Linear MCP connection on top. Use `"inherit"` to follow the package defaults, `"none"` to disable triggers for this agent, or `"replace"` to supply an explicit rule list.
 
-For built-in skills, place `expose_in_instructions` and `trigger_override` under `skill_policy.builtin_overrides` keyed by the selected skill name. A single Run can replace `skill_policy` through `options.overrides`. Review checkpoints return `skill_review_required` with `executed: false` before tool approval and execution, letting the agent inspect the guidance and decide whether to reissue or adjust its call.
+To cover several related tools in one rule, define a custom Tool Search proxy group and use `{"kind": "tool_group", "group": "site-release"}`. If you reuse the same group name across installations, put `- tool_group: site-release` alongside your `shell` rules in the package. A narrow group usually matches one or two skills per call; a single short match can be inlined without another read. Binding dozens of skills to the same group adds review rounds and can exceed the checkpoint's read-target budget.
+
+Each skill supports up to 128 effective triggers. Use `skill_policy.max_blocks_per_skill` (default 4) or `skill_policy.max_skills_per_checkpoint` (default 8) to tune review; both accept integers from 1 through 32. For built-in skills, place `expose_in_instructions` and `trigger_override` under `skill_policy.builtin_overrides` keyed by the selected skill name. A single Run can replace `skill_policy` through `options.overrides`. Review checkpoints return `skill_review_required` with `executed: false` before tool approval and execution, letting the agent inspect the guidance and decide whether to reissue or adjust its call.
 
 ## Runtime synchronization
 
 <span id="shared-directories"></span> <span id="isolated-packages"></span> <span id="override-one-run"></span> <span id="publication-and-cleanup"></span>
 
-- [Skill publication reference](skill-publication.md)
+Service admits up to 2,048 workspace and built-in skills combined per Agent by default. Set `A13N_CONTROL__MAX_AGENT_SKILLS` to raise that limit (up to 10,000). Use `instruction_catalog: "untriggered"` or `"none"` to keep the initial prompt small.
+
+For a large, stable catalog, bake packages into the primary Environment image or mount a prepared volume at the shared skill root. Set `skill_sync` to `{"mode": "shared", "overwrite": false, "cleanup": false}` so Service checks directories in batches and fetches archives only for missing skills. Use a persistent volume with `{"mode": "isolated"}` when Agents need exact revisions side by side; a warm cache reuses the selected packages. See [Skill publication](skill-publication.md) for paths and cache settings.
+
+Service builds the root conversation's catalog from revision manifests before inference. `environment_preparation: "warmup"` can overlap starting the Environment instance with model inference; the first dependent operation opens its connection and waits for skill publication. Pre-baking or warming the package cache reduces that first-use cost.

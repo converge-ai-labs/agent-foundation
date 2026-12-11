@@ -90,6 +90,7 @@ triggers:
   - shell: [site-cli, build]
   - path: docs/**
   - tool: mcp/linear/*
+  - tool_group: site-release
 ---
 
 # Site release
@@ -129,7 +130,7 @@ Run preflight checks before publishing and link the release issue in Linear.
 - **带前缀或重命名的 MCP 工具**：用 `PrefixedToolset` 或 `RenamedToolset` 包装后，模型看到的名称会变化（如 `lin_create_issue`），但 Harness 解析 `tool_id` 时会自动剥离这些标准包装，`- tool: mcp/linear/*` 依然生效。如果使用自定义 `WrapperToolset` 改名，请在改名前先套一层 `ToolIdentityToolset` 固定原始标识；若上游 MCP 服务端在 `tools/list` 中直接返回带前缀的名称，则按服务端返回名匹配或直接使用 `mcp/<source_id>/*`。
 - **Tool Search 代理模式（`ToolSearchCapability`）**：规则直接填写目标工具自身的 `tool_id`（如 `mcp/linear/*`），无需填写外层代理入口 `call_tool`。只读发现调用（`discover_tools`、`describe_tool`）不受影响；当模型通过 `call_tool` 调用目标工具时，Harness 在目标工具边界执行审阅门控，并将结构化审阅结果直接透传回 `call_tool`。`CodeActCapability` 内部调用同样适用此边界。
 
-由于 MCP 工具 schema 和 Tool Search 本身已承担能力发现职责，将 MCP 业务规范技能设为隐藏（`expose-in-instructions: false` 或 `mode="untriggered"`）既节省首轮 prompt，又不影响工具发现。
+使用 `- tool_group: site-release` 匹配 [Tool Search](tool-search.md) 代理组中名为 `site-release` 的所有目标工具。组名区分大小写，须以 ASCII 字母开头，共 1–32 个 ASCII 字母、数字、下划线或连字符，且不能包含 `__`。可以用一个小组涵盖同一流程的函数工具或 MCP 工具，再用独立的 `shell` 规则覆盖相关 CLI 命令。尽量让一次调用只匹配一两个技能：只匹配一个短技能时，`reject_and_inline` 可省去一次读取。过宽的分组可能匹配几十个技能，增加审阅轮次，并超出检查点可列出的读取目标数。
 
 ### 在 Python 中配置展示与交付策略
 
@@ -143,6 +144,7 @@ from a13n_harness.capabilities import (
     SkillOverride,
     SkillsCapability,
     SkillTriggerOverride,
+    ToolGroupTrigger,
     ToolTrigger,
 )
 
@@ -151,12 +153,10 @@ capability = SkillsCapability(
     gate=SkillGatePolicy(delivery="reject_and_inline", max_inline_bytes=12_000),
     overrides={
         "site-release": SkillOverride(
-            trigger_override=SkillTriggerOverride(
-                mode="append",
-                rules=(
-                    ShellCommandTrigger(kind="shell_command", executable="site-cli", subcommands=("preview",)),
-                    ToolTrigger(kind="tool", tool_id="mcp/linear/*"),
-                ),
+            trigger_override=SkillTriggerOverride.append(
+                ShellCommandTrigger.command("site-cli preview"),
+                ToolTrigger(tool_id="mcp/linear/*"),
+                ToolGroupTrigger(group="site-release"),
             ),
         ),
     },
@@ -165,6 +165,33 @@ capability = SkillsCapability(
 
 - **展示模式（`exposure`）**：省略 `mode`（`None`）时遵循各技能的 `expose-in-instructions` 声明；`untriggered` 仅列出没有生效规则的技能；也可用 `all`、`none` 或 `selected`（配合 `names=...`）显式指定展示范围。
 - **交付模式（`gate.delivery`）**：默认 `reject` 暂停调用并返回 `SKILL.md` 路径供 `view`/`read_skill` 读取；`reject_and_inline` 在只匹配单个技能且全文不超过 `max_inline_bytes`（上限 `20,000` 字节）时直接内联正文；`off` 关闭触发暂停。
-- **按技能覆盖（`overrides`）**：`trigger_override.mode` 支持 `inherit`（默认继承）、`none`（清空规则）、`replace`（替换）与 `append`（追加并去重，单技能最多 16 条）。
+- **按技能覆盖（`overrides`）**：`trigger_override.mode` 支持 `inherit`（默认继承）、`none`（清空规则）、`replace`（替换）与 `append`（追加并去重，单技能最多 128 条）。`SkillGatePolicy` 还可设置单次运行中每个技能触发暂停的次数（`max_blocks_per_skill`，默认 4）和每个检查点列出的读取目标数（`max_skills_per_checkpoint`，默认 8）。
 
 审阅检查点返回 `code: "skill_review_required"` 且 `executed: false`，提醒模型暂停仅用于对照文档核对调用及按需补读配套资料，核对后可直接重发或调整参数。触发暂停适用于请求—响应式运行；Live 实时会话保留技能目录与读取工具，不会触发暂停。工具执行权限独立于技能审阅，仅在技能审阅通过后生效。
+
+## 扩展技能目录
+
+`SkillsPolicy.max_skills` 默认为 2,048，上限为 10,000。`SkillManager.default(policy=...)` 将同一限制用于工作空间根目录的扫描，且至少允许 256 个条目，为 `README.md` 等文件留出空间。可以用 `SkillCatalogExposure(mode="untriggered")` 精简提示词，也可以只展示明确选择的少量技能。如果宿主已校验技能包清单，可通过 `ManifestSkillSource` 复用目录条目，并在挂载打开时准备好文件：
+
+```python
+from a13n_harness.capabilities import SkillCatalogExposure, SkillsCapability, SkillsPolicy
+from a13n_harness.capabilities.skills import ManifestSkillSource, SkillCatalogItem, SkillManager
+
+source = ManifestSkillSource(
+    source_id="organization",
+    roots=("/workspace/org-skills",),
+    items=(
+        SkillCatalogItem(
+            name="site-release",
+            description="Release the documentation site.",
+            path="/workspace/org-skills/site-release",
+        ),
+    ),
+)
+capability = SkillsCapability(
+    manager=SkillManager((source,), policy=SkillsPolicy(max_skills=5_000)),
+    exposure=SkillCatalogExposure(mode="untriggered"),
+)
+```
+
+对于完全隐藏技能目录、从环境读取技能的 Agent，可设置 `SkillsPolicy(max_skills=5_000, preparation="background")` 和 `SkillCatalogExposure(mode="none")`，并且不设置显式展示技能的覆盖项或 MCP 技能服务器。扫描和触发器准备与首轮模型请求并行；首个工具调用会等待准备完成，准备失败时工具不会执行。纯文本响应可以直接结束，无需等待目录。如果要在提示词中展示技能，或需要在推理前发现准备错误，请保留默认的 `eager` 模式。

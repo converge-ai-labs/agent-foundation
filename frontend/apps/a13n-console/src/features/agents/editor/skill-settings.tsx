@@ -26,6 +26,7 @@ import {
   triggerKey,
   validateFilePathTrigger,
   validateShellTrigger,
+  validateToolGroupTrigger,
   validateToolTrigger,
   type SkillOverride,
   type SkillTrigger,
@@ -34,6 +35,7 @@ import {
 import styles from "./skill-settings.module.css";
 
 const CUSTOM_TOOL_VALUE = "__custom__";
+const GROUP_VALUE_PREFIX = "@group:"; // @ is outside the tool ID alphabet.
 
 type BuilderKind = "tool" | "shell_command" | "file_path";
 type VisibilityChoice = "inherit" | "show" | "hide";
@@ -58,6 +60,7 @@ export function SkillSettings({
   attachedConnectionIds,
   connections,
   toolsets,
+  toolSearchGroupNames,
   readOnly,
   control,
   onApply,
@@ -69,6 +72,7 @@ export function SkillSettings({
   attachedConnectionIds: readonly string[];
   connections: readonly Schema["Connection"][];
   toolsets: readonly Schema["ToolsetDefinition"][];
+  toolSearchGroupNames: readonly string[];
   readOnly: boolean;
   control: ResourceEditorControl;
   onApply: (override: SkillOverride | undefined) => void;
@@ -132,7 +136,11 @@ export function SkillSettings({
     if (builderKind === "tool") {
       const value =
         selectedTool === CUSTOM_TOOL_VALUE ? customToolId : selectedTool;
-      parsed = validateToolTrigger(value);
+      parsed = selectedTool.startsWith(GROUP_VALUE_PREFIX)
+        ? validateToolGroupTrigger(
+            selectedTool.slice(GROUP_VALUE_PREFIX.length),
+          )
+        : validateToolTrigger(value);
     } else if (builderKind === "shell_command") {
       parsed = validateShellTrigger(command, subcommands);
     } else {
@@ -383,6 +391,18 @@ export function SkillSettings({
                         }}
                       >
                         <option value="">{t("Select a tool…")}</option>
+                        {toolSearchGroupNames.length > 0 && (
+                          <optgroup label={t("Tool Search groups")}>
+                            {toolSearchGroupNames.map((group) => (
+                              <option
+                                key={group}
+                                value={`${GROUP_VALUE_PREFIX}${group}`}
+                              >
+                                {t("{{group}} · All tools in group", { group })}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
                         {attachedConnections.map((connection, index) => {
                           const tools =
                             connectionToolQueries[index]?.data ?? [];

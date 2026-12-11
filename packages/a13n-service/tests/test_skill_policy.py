@@ -32,6 +32,15 @@ def test_legacy_skill_and_agent_revision_digests() -> None:
         config_digest(agent.model_dump(mode="json"))
         == "ceebb8afe083821ee5f143f394683aac5ac59c7ac9c74c949d56eb7ddea13c53"
     )
+    legacy_policy = {
+        "instruction_catalog": "untriggered",
+        "gate_mode": "reject_and_inline",
+        "max_inline_bytes": 4096,
+    }
+    configured = AgentConfig.model_validate({**_LEGACY_AGENT, "skill_policy": legacy_policy})
+    value = configured.model_dump(mode="json")
+    assert value["skill_policy"] == {**legacy_policy, "builtin_overrides": {}}
+    assert config_digest(value) == "9a2cd8a7b5c9301cfadeca7ebbf8ea62e5cd528c82444a9770f0e8764d6822a2"
     manifest = SkillManifest.model_validate(
         {
             "name": "code-review",
@@ -115,6 +124,7 @@ def test_skill_selection_policy_round_trip(mode, expected) -> None:
         ("shell_command", {"executable": "printf"}),
         ("file_path", {"path": "docs/**"}),
         ("tool", {"tool_id": "git.status"}),
+        ("tool_group", {"group": "git-ops"}),
     ],
 )
 def test_exported_agent_schema_requires_trigger_kind(kind, fields) -> None:
@@ -130,6 +140,10 @@ def test_exported_agent_schema_requires_trigger_kind(kind, fields) -> None:
     rules[0]["kind"] = kind
     assert validator.is_valid(config)
     AgentConfig.model_validate(config)
+    if kind == "tool_group":
+        rules[0]["group"] = "git__ops"
+        with pytest.raises(ValidationError, match="ToolSearch group"):
+            AgentConfig.model_validate(config)
 
 
 @pytest.mark.parametrize("policy", [SkillGatePolicy, SkillPolicy])

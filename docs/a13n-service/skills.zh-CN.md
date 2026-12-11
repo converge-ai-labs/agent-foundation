@@ -116,7 +116,7 @@ Skill 列表支持 `label`、`q`、`archived` 和 `source` 筛选；`source` 描
 
 1. 展开**提示词可见性与审阅**，选择目录展示方式（`遵循各技能设置`、`展示全部技能`、`隐藏已配置触发器的技能` 或 `隐藏全部技能`）以及触发后的交付方式（`暂停并附 SKILL.md 路径`、`暂停并内联短 SKILL.md` 及其字节上限，或 `关闭`）。
 2. 点击任意工作空间技能或内置技能行上的**配置**，按技能覆盖提示词可见性与触发规则模式（`使用技能默认规则`、`关闭触发`、`在默认规则上追加` 或 `替换默认规则`）。
-3. 按类型添加触发条件：**工具**（直接选择已挂载的 MCP/连接器连接或内置工具集，支持全部工具或单个工具）、**命令**（填写命令与可选子命令，添加多条即可覆盖多个子命令）或**文件路径**（如 `docs/**`）。
+3. 按类型添加触发条件：**工具**（选择单个工具、工具集、连接，或在 **Tool Search 分组**中选择已配置的代理组）、**命令**（填写可执行文件名及可选的字面子命令）或**文件路径**（如 `docs/**`）。
 
 ### 组合使用 CLI 命令与 MCP 连接
 
@@ -151,10 +151,16 @@ Skill 列表支持 `label`、`q`、`archived` 和 `source` 筛选；`source` 描
 
 使用 `"mode": "append"` 时，Agent 会保留技能包原本声明的 CLI 与路径触发规则，并在其上追加当前工作空间的 Linear MCP 连接。其他模式包括 `inherit`（继承技能包默认规则）、`none`（对此 Agent 关闭触发）以及 `replace`（替换为显式规则列表）。
 
-对内置技能，可在 `skill_policy.builtin_overrides` 下按已选技能名称填写相同的 `expose_in_instructions` 与 `trigger_override`。单次 Run 可通过 `options.overrides` 替换整个 `skill_policy`。审阅检查点在工具审批和执行前返回 `skill_review_required` 且 `executed: false`，方便 Agent 对照文档核对后决定重发或调整调用。
+如果多个相关工具共用同一流程，可创建自定义 Tool Search 代理组，用 `{"kind": "tool_group", "group": "site-release"}` 一次匹配整组。若各环境使用相同组名，也可将 `- tool_group: site-release` 与 `shell` 规则一并写入技能包。尽量让一次调用只匹配一两个技能；只匹配一个短技能时可直接内联，省去一次读取。把几十个技能绑到同一组会增加审阅轮次，也可能超出检查点可列出的读取目标数。
+
+每个技能最多有 128 条生效规则。可通过 `skill_policy.max_blocks_per_skill`（默认 4）和 `skill_policy.max_skills_per_checkpoint`（默认 8）调整审阅预算，两者均接受 1 到 32 的整数。对内置技能，可在 `skill_policy.builtin_overrides` 下按已选技能名称填写相同的 `expose_in_instructions` 与 `trigger_override`。单次 Run 可通过 `options.overrides` 替换整个 `skill_policy`。审阅检查点在工具审批和执行前返回 `skill_review_required` 且 `executed: false`，方便 Agent 对照文档核对后决定重发或调整调用。
 
 ## 运行时同步
 
 <span id="shared-directories"></span> <span id="isolated-packages"></span> <span id="override-one-run"></span> <span id="publication-and-cleanup"></span>
 
-- [Skill 发布参考](skill-publication.md)
+默认每个 Agent 可选 2,048 个技能，工作空间技能和内置技能合计。用 `A13N_CONTROL__MAX_AGENT_SKILLS` 可将上限提高到 10,000。将 `instruction_catalog` 设为 `"untriggered"` 或 `"none"`，可缩短首轮提示词。
+
+对于规模大且变动少的目录，可将技能包预装到主环境镜像，或将准备好的数据卷挂载到共享技能根目录。将 `skill_sync` 设为 `{"mode": "shared", "overwrite": false, "cleanup": false}`，Service 会分批检查目录，只下载缺失的技能包。如果多个 Agent 需要同时使用不同的精确修订版，可在持久卷上使用 `{"mode": "isolated"}`，让后续运行复用已缓存的包。路径和缓存设置见[技能发布](skill-publication.md)。
+
+Service 在推理前用修订版清单生成根会话的技能目录。设置 `environment_preparation: "warmup"` 后，环境实例启动可与模型推理并行；首个依赖该环境的操作会打开连接，并等待技能发布完成。预装技能或复用热缓存，可以降低这一步的耗时。

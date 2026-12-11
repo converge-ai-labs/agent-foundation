@@ -41,7 +41,13 @@ async def create_agent(
     response: Response, workspace_id: WorkspaceId, body: AgentCreate, actor: Actor, runtime: CurrentRuntime
 ) -> Agent:
     created = await service.create_agent(
-        runtime.storage, actor, workspace_id, body, registry=runtime.registry, plugins=runtime.plugins
+        runtime.storage,
+        actor,
+        workspace_id,
+        body,
+        registry=runtime.registry,
+        plugins=runtime.plugins,
+        max_agent_skills=runtime.settings.control.max_agent_skills,
     )
     return tagged(response, created)
 
@@ -51,7 +57,13 @@ async def validate_agent(workspace_id: WorkspaceId, body: AgentValidate, actor: 
     """No content when creating a revision of the configuration would accept it, else the same `invalid_argument`
     error with the field's path relative to `config`; nothing is stored."""
     await service.validate_revision(
-        runtime.storage, actor, workspace_id, body, registry=runtime.registry, plugins=runtime.plugins
+        runtime.storage,
+        actor,
+        workspace_id,
+        body,
+        registry=runtime.registry,
+        plugins=runtime.plugins,
+        max_agent_skills=runtime.settings.control.max_agent_skills,
     )
 
 
@@ -70,6 +82,7 @@ async def prepare_composer(
         preferred=runtime.settings.composer.models,
         registry=runtime.registry,
         plugins=runtime.plugins,
+        max_agent_skills=runtime.settings.control.max_agent_skills,
     )
     return tagged(response, prepared)
 
@@ -211,7 +224,14 @@ async def duplicate_agent(
     runtime: CurrentRuntime,
 ) -> Agent:
     created = await service.duplicate_agent(
-        runtime.storage, actor, workspace_id, agent_id, body, registry=runtime.registry, plugins=runtime.plugins
+        runtime.storage,
+        actor,
+        workspace_id,
+        agent_id,
+        body,
+        registry=runtime.registry,
+        plugins=runtime.plugins,
+        max_agent_skills=runtime.settings.control.max_agent_skills,
     )
     return tagged(response, created)
 
@@ -240,6 +260,7 @@ async def create_agent_revision(
         if_match=if_match,
         registry=runtime.registry,
         plugins=runtime.plugins,
+        max_agent_skills=runtime.settings.control.max_agent_skills,
     )
 
 
@@ -327,6 +348,7 @@ async def set_default_agent_revision(
         if_match=if_match,
         registry=runtime.registry,
         plugins=runtime.plugins,
+        max_agent_skills=runtime.settings.control.max_agent_skills,
     )
     return tagged(response, updated)
 

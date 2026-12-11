@@ -413,7 +413,7 @@
             "items": {
               "$ref": "#/components/schemas/SkillSelection"
             },
-            "maxItems": 512,
+            "maxItems": 10000,
             "title": "Skills",
             "type": "array"
           },
@@ -685,7 +685,7 @@
             "items": {
               "$ref": "#/components/schemas/SkillSelection"
             },
-            "maxItems": 512,
+            "maxItems": 10000,
             "title": "Skills",
             "type": "array"
           },
@@ -1074,7 +1074,7 @@
                 "items": {
                   "$ref": "#/components/schemas/SkillSelection"
                 },
-                "maxItems": 512,
+                "maxItems": 10000,
                 "type": "array"
               },
               {
@@ -1340,7 +1340,7 @@
                 "items": {
                   "$ref": "#/components/schemas/SkillSelection"
                 },
-                "maxItems": 512,
+                "maxItems": 10000,
                 "type": "array"
               },
               {
@@ -28510,7 +28510,7 @@
             "items": {
               "$ref": "#/components/schemas/SkillTrigger"
             },
-            "maxItems": 16,
+            "maxItems": 128,
             "title": "Triggers",
             "type": "array"
           }
@@ -28624,11 +28624,25 @@
             ],
             "title": "Instruction Catalog"
           },
+          "max_blocks_per_skill": {
+            "default": 4,
+            "exclusiveMinimum": 0.0,
+            "maximum": 32.0,
+            "title": "Max Blocks Per Skill",
+            "type": "integer"
+          },
           "max_inline_bytes": {
             "default": 8192,
             "exclusiveMinimum": 0.0,
             "maximum": 20000.0,
             "title": "Max Inline Bytes",
+            "type": "integer"
+          },
+          "max_skills_per_checkpoint": {
+            "default": 8,
+            "exclusiveMinimum": 0.0,
+            "maximum": 32.0,
+            "title": "Max Skills Per Checkpoint",
             "type": "integer"
           }
         },
@@ -28861,7 +28875,8 @@
           "mapping": {
             "file_path": "#/components/schemas/FilePathTrigger",
             "shell_command": "#/components/schemas/ShellCommandTrigger",
-            "tool": "#/components/schemas/ToolTrigger"
+            "tool": "#/components/schemas/ToolTrigger",
+            "tool_group": "#/components/schemas/ToolGroupTrigger"
           },
           "propertyName": "kind"
         },
@@ -28874,6 +28889,9 @@
           },
           {
             "$ref": "#/components/schemas/ToolTrigger"
+          },
+          {
+            "$ref": "#/components/schemas/ToolGroupTrigger"
           }
         ]
       },
@@ -28897,7 +28915,7 @@
             "items": {
               "$ref": "#/components/schemas/SkillTrigger"
             },
-            "maxItems": 16,
+            "maxItems": 128,
             "title": "Rules",
             "type": "array"
           }
@@ -32307,6 +32325,27 @@
           }
         },
         "title": "ToolExecutionOverride",
+        "type": "object"
+      },
+      "ToolGroupTrigger": {
+        "additionalProperties": false,
+        "description": "Match a prepared tool's ToolSearch group membership.",
+        "properties": {
+          "group": {
+            "title": "Group",
+            "type": "string"
+          },
+          "kind": {
+            "const": "tool_group",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "group"
+        ],
+        "title": "ToolGroupTrigger",
         "type": "object"
       },
       "ToolInfo": {

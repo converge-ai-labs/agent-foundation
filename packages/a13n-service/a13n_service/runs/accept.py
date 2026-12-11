@@ -129,6 +129,7 @@ async def run_revision(
             authority=authority,
             registry=runtime.registry,
             plugins=runtime.plugins,
+            max_agent_skills=runtime.settings.control.max_agent_skills,
         )
     return revision, overrides
 

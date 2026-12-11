@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterable, AsyncIterator, Callable, Hashable, Iterator, Mapping, Sequence
+import asyncio
+from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Hashable, Iterator, Mapping, Sequence
 from contextlib import AsyncExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -13,6 +14,7 @@ from weakref import ReferenceType, ref
 
 import yaml
 from a13n_logging import get_logger
+from anyio import CancelScope
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr, field_validator, model_validator
 from pydantic_ai import RunContext, ToolApproved, ToolReturn
 from pydantic_ai.capabilities import AbstractCapability, ValidatedToolArgs, WrapToolExecuteHandler
@@ -38,8 +40,9 @@ from a13n_harness.capabilities._skill_checkpoint import (
     _SkillReviewRequired,
     _SkillReviewTarget,
 )
-from a13n_harness.capabilities._skill_matching import file_path_key, file_read_path, matching_skills
+from a13n_harness.capabilities._skill_matching import _SkillTriggerIndex, file_path_key, file_read_path
 from a13n_harness.capabilities._skill_policy import (
+    MAX_SKILL_TRIGGERS,
     FilePathTrigger,
     ShellCommandTrigger,
     SkillCatalogExposure,
@@ -47,6 +50,7 @@ from a13n_harness.capabilities._skill_policy import (
     SkillOverride,
     SkillTrigger,
     SkillTriggerOverride,
+    ToolGroupTrigger,
     ToolTrigger,
     _SkillFrontmatterPolicy,
     parse_skill_frontmatter_policy,
@@ -96,6 +100,7 @@ from a13n_harness.observation import (
 from a13n_harness.tools._output import FINAL_TOOL_OUTPUT_HARD_CHARS
 from a13n_harness.tools.identity import tool_identity
 from a13n_harness.tools.metadata import HARNESS_TOOL_METADATA_KEY, normalize_harness_tool_metadata
+from a13n_harness.tools.tool_search import proxy_membership
 
 if TYPE_CHECKING:
     from a13n_harness.mcp import MCPServer
@@ -108,6 +113,7 @@ _DEFAULT_ENVIRONMENT_SKILL_ROOT = "/workspace/.agents/skills"
 _OPTIONAL_SOURCE_UNAVAILABLE_CODES = frozenset(
     {"environment_not_found", "environment_selection_invalid", "environment_unsupported"}
 )
+_DEFAULT_MAX_SKILLS = 2048
 _MAX_SKILL_SELECTION = 10_000
 _LOGGER = get_logger(__name__)
 _SKILL_ROUTING_POLICY = """At the start of a task or when its scope changes materially, consider the available
@@ -316,8 +322,8 @@ class FileSkillSource:
         *,
         required: bool = True,
         skip_invalid: bool = True,
-        max_entries_per_root: int = 256,
-        max_frontmatter_lines: int = 256,
+        max_entries_per_root: int = _DEFAULT_MAX_SKILLS,
+        max_frontmatter_lines: int = 1024,
         max_line_length: int = 16 * 1024,
     ) -> None:
         self._source_id = _validate_identifier(source_id, "source_id")
@@ -605,7 +611,8 @@ class SkillsPolicy(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     conflict: Literal["error", "prefer_earlier", "prefer_later"] = "prefer_later"
-    max_skills: int = Field(default=512, gt=0, le=_MAX_SKILL_SELECTION)
+    max_skills: int = Field(default=_DEFAULT_MAX_SKILLS, gt=0, le=_MAX_SKILL_SELECTION)
+    preparation: Literal["eager", "background"] = "eager"
     max_file_bytes: int = Field(default=256 * 1024, gt=0, le=MAX_MCP_SKILL_BYTES)
 
 
@@ -678,12 +685,14 @@ class SkillManager:
         policy: SkillsPolicy | None = None,
     ) -> SkillManager:
         """Use the optional workspace skill root before explicit Host additions."""
+        policy = policy or SkillsPolicy()
         return cls(
             (
                 FileSkillSource(
                     "workspace",
                     (_DEFAULT_ENVIRONMENT_SKILL_ROOT,),
                     required=False,
+                    max_entries_per_root=max(256, policy.max_skills),
                 ),
                 *tuple(additional_sources),
             ),
@@ -895,6 +904,14 @@ class SkillsCapability(AbstractCapability[AgentContext]):
         self._exposure = exposure or SkillCatalogExposure()
         self._gate = gate or SkillGatePolicy()
         self._overrides = MappingProxyType(dict(overrides or {}))
+        if self.manager.policy.preparation == "background" and (
+            self._exposure.mode != "none"
+            or self._mcp_servers
+            or any(override.expose_in_instructions is True for override in self._overrides.values())
+        ):
+            raise ValueError(
+                'Background skill preparation requires exposure mode "none", no exposed overrides, and no MCP skill servers.'
+            )
         if len({server.id for server in self._mcp_servers}) != len(self._mcp_servers):
             raise ValueError("MCP skill server IDs must be unique")
 
@@ -938,6 +955,18 @@ class SkillsCapability(AbstractCapability[AgentContext]):
             raise DefinitionError(
                 "SkillsCapability must originate from the Agent definition.", code="capability_scope_invalid"
             )
+        replacement = _SkillsRunCapability(self, context=ctx.deps)
+        # Live and ACP prepare capabilities outside the native request/response wrap_run lifecycle.
+        attempt = ctx.deps._model_recovery.attempt_id
+        eager = self.manager.policy.preparation == "eager" or ctx.realtime or attempt is None or ctx.run_id != attempt
+        if eager:
+            await self._prepare_catalog(ctx, replacement)
+        ctx.deps._record_run_capability(SKILLS_CAPABILITY_ID, replacement)
+        if eager:
+            await replacement._publish_catalog(ctx)
+        return replacement
+
+    async def _prepare_catalog(self, ctx: RunContext[AgentContext], replacement: _SkillsRunCapability) -> None:
         with observe_phase("skills.resolve") as span:
             selected_names = _resolve_skill_selection(ctx)
             record_span_metadata(
@@ -1000,17 +1029,81 @@ class SkillsCapability(AbstractCapability[AgentContext]):
                 },
                 status="resolved",
             )
-        replacement = _SkillsRunCapability(
-            catalog,
-            context=ctx.deps,
-            manager=self.manager,
-            remote_skills=remote_skills,
-            exposure=self._exposure,
-            gate=self._gate,
-            overrides=self._overrides,
+        replacement._freeze_catalog(catalog, remote_skills)
+
+
+@dataclass(init=False)
+class _SkillsRunCapability(SkillsCapability):
+    def __init__(self, source: SkillsCapability, *, context: AgentContext) -> None:
+        self.manager = source.manager
+        self._source = source
+        self._context = context
+        self._gate = source._gate
+        self._max_file_bytes = self.manager.policy.max_file_bytes
+        self._resolved = False
+        self._resolution_task: asyncio.Task[None] | None = None
+        self._tool_requested = asyncio.Event()
+        self._remote_skills: dict[str, _MCPSkill] = {}
+        self.catalog_measurement: InstructionCatalog | None = None
+        self._decision_reads: dict[str, frozenset[str]] = {}
+        self._blocks: dict[str, int] = {}
+        self._checkpoints: dict[str, _SkillReviewDelivery] = {}
+
+    def _freeze_catalog(self, catalog: BoundSkillCatalog, remote_skills: dict[str, _MCPSkill]) -> None:
+        self._catalog = catalog.model_copy(deep=True)
+        self._remote_skills = remote_skills
+        self._local_skills = {item.name: item for item in self._catalog.items}
+        items = (*self._catalog.items, *self._catalog.mcp_items)
+        triggers: dict[str, tuple[SkillTrigger, ...]] = {}
+        exposed: list[BoundSkillCatalogItem | MCPSkillCatalogItem] = []
+        for item in items:
+            override = self._source._overrides.get(item.name)
+            rules = item.triggers
+            if override is not None and override.trigger_override is not None:
+                try:
+                    rules = override.trigger_override.apply(rules)
+                except ValueError as exc:
+                    raise DefinitionError(str(exc), code="skill_catalog_invalid", details={"skill": item.name}) from exc
+            if rules and self._gate.delivery != "off":
+                triggers[item.name] = rules
+            explicit = override.expose_in_instructions if override is not None else None
+            if (
+                explicit
+                if explicit is not None
+                else self._source._exposure.exposes(item.name, item.expose_in_instructions, bool(rules))
+            ):
+                exposed.append(item)
+        self._trigger_index = _SkillTriggerIndex.build(triggers, self._context.environment)
+        self.catalog_measurement = self._render_catalog(exposed)
+        keys: dict[tuple[str, str], BoundSkillCatalogItem] = {}
+        for item in self._catalog.items:
+            selection = self._context.environment.select_files(_join_logical_path(item.path, _SKILL_FILE_NAME))
+            keys[(item.document.mount_id, file_path_key(item.document.path, selection.mount_path))] = item
+        self._access_keys = MappingProxyType(keys)
+        self._documents: dict[str, tuple[str, str]] = {}
+        for item in self._local_skills.values():
+            if item.name not in triggers:
+                continue
+            self._documents[item.name] = self._local_document(item, item.document_revision)
+        self._documents.update(
+            {
+                name: (skill.item.source_id, text_digest(f"{skill.item.uri}\0{skill.files[_SKILL_FILE_NAME].digest}"))
+                for name, skill in self._remote_skills.items()
+                if name in triggers
+            }
         )
-        ctx.deps._record_run_capability(SKILLS_CAPABILITY_ID, replacement)
-        await ctx.deps.events.emit(SkillCatalogResolvedEvent(catalog=catalog.model_copy(deep=True)))
+
+    async def _publish_catalog(self, ctx: RunContext[AgentContext]) -> None:
+        self._catalog.require_current(self._context.environment)
+        self._context.skill_paths.publish(
+            SKILLS_CAPABILITY_ID,
+            [
+                SkillPath(name=item.name, source_id=item.source_id, directory=item.directory)
+                for item in self._catalog.items
+            ],
+        )
+        items = (*self._catalog.items, *self._catalog.mcp_items)
+        await ctx.deps.events.emit(SkillCatalogResolvedEvent(catalog=self._catalog.model_copy(deep=True)))
         observe_skill_catalog([item.name for item in items[:16]], count=len(items))
         await ctx.deps.events.emit(
             HarnessExtensionEvent(
@@ -1023,79 +1116,37 @@ class SkillsCapability(AbstractCapability[AgentContext]):
                 },
             )
         )
-        return replacement
+        self._resolved = True
 
+    async def _prepare_background(self, ctx: RunContext[AgentContext]) -> None:
+        await self._source._prepare_catalog(ctx, self)
+        # Publish once, immediately before the first tool path consumes the catalog.
+        await self._tool_requested.wait()
+        await self._publish_catalog(ctx)
 
-@dataclass(init=False)
-class _SkillsRunCapability(SkillsCapability):
-    def __init__(
-        self,
-        catalog: BoundSkillCatalog,
-        *,
-        context: AgentContext,
-        manager: SkillManager,
-        remote_skills: dict[str, _MCPSkill],
-        exposure: SkillCatalogExposure,
-        gate: SkillGatePolicy,
-        overrides: Mapping[str, SkillOverride],
-    ) -> None:
-        self.manager = manager
-        self._catalog = catalog.model_copy(deep=True)
-        self._context = context
-        self._remote_skills = remote_skills
-        self._local_skills = {item.name: item for item in self._catalog.items}
-        self._max_file_bytes = manager.policy.max_file_bytes
-        self._gate = gate
-        items = (*self._catalog.items, *self._catalog.mcp_items)
-        self._triggers: dict[str, tuple[SkillTrigger, ...]] = {}
-        exposed: list[BoundSkillCatalogItem | MCPSkillCatalogItem] = []
-        for item in items:
-            override = overrides.get(item.name)
-            rules = item.triggers
-            if override is not None and override.trigger_override is not None:
-                try:
-                    rules = override.trigger_override.apply(rules)
-                except ValueError as exc:
-                    raise DefinitionError(str(exc), code="skill_catalog_invalid", details={"skill": item.name}) from exc
-            if rules and gate.delivery != "off":
-                self._triggers[item.name] = rules
-            explicit = override.expose_in_instructions if override is not None else None
-            if (
-                explicit
-                if explicit is not None
-                else exposure.exposes(item.name, item.expose_in_instructions, bool(rules))
-            ):
-                exposed.append(item)
-        self.catalog_measurement = self._render_catalog(exposed)
-        keys: dict[tuple[str, str], BoundSkillCatalogItem] = {}
-        skill_paths: list[SkillPath] = []
-        for item in self._catalog.items:
-            skill_paths.append(
-                SkillPath(
-                    name=item.name,
-                    source_id=item.source_id,
-                    directory=item.directory,
-                )
-            )
-            selection = context.environment.select_files(_join_logical_path(item.path, _SKILL_FILE_NAME))
-            keys[(item.document.mount_id, file_path_key(item.document.path, selection.mount_path))] = item
-        self._access_keys = MappingProxyType(keys)
-        self._documents: dict[str, tuple[str, str]] = {}
-        for item in self._local_skills.values():
-            if item.name not in self._triggers:
-                continue
-            self._documents[item.name] = self._local_document(item, item.document_revision)
-        self._documents.update(
-            {
-                name: (skill.item.source_id, text_digest(f"{skill.item.uri}\0{skill.files[_SKILL_FILE_NAME].digest}"))
-                for name, skill in self._remote_skills.items()
-                if name in self._triggers
-            }
-        )
-        self._decision_reads: dict[str, frozenset[str]] = {}
-        self._blocks: dict[str, int] = {}
-        self._checkpoints: dict[str, _SkillReviewDelivery] = {}
-        context.skill_paths.publish(SKILLS_CAPABILITY_ID, skill_paths)
+    async def wrap_run(self, ctx: RunContext[AgentContext], *, handler: Callable[[], Awaitable[Any]]) -> Any:
+        if self._resolved:
+            return await handler()
+        self._tool_requested.clear()
+        task = asyncio.create_task(self._prepare_background(ctx), name="skills-prepare")
+        self._resolution_task = task
+        try:
+            return await handler()
+        finally:
+            if not task.done():
+                task.cancel()
+            with CancelScope(shield=True):
+                await asyncio.gather(task, return_exceptions=True)
+            self._resolution_task = None
+
+    async def _ensure_resolved(self, ctx: RunContext[AgentContext]) -> None:
+        if not self._resolved:
+            task = self._resolution_task
+            if task is None:
+                raise DefinitionError("Skill preparation is outside its run scope.", code="capability_scope_invalid")
+            self._tool_requested.set()
+            await asyncio.shield(task)
+        self._require_current(ctx)
 
     async def for_run(self, ctx: RunContext[AgentContext]) -> AbstractCapability[AgentContext]:
         if ctx.deps is not self._context:
@@ -1197,11 +1248,13 @@ class _SkillsRunCapability(SkillsCapability):
         self, ctx: RunContext[AgentContext], *, request_context: ModelRequestContext, response: ModelResponse
     ) -> ModelResponse:
         attempt_id = ctx.deps._model_recovery.attempt_id
-        if self._triggers and not ctx.realtime and attempt_id is not None and ctx.run_id == attempt_id:
-            visible = visible_read_skills(request_context.messages, self._documents)
-            self._decision_reads.update(
-                (part.tool_call_id, visible) for part in response.parts if isinstance(part, ToolCallPart)
-            )
+        if not ctx.realtime and attempt_id is not None and ctx.run_id == attempt_id:
+            calls = [part.tool_call_id for part in response.parts if isinstance(part, ToolCallPart)]
+            if calls:
+                await self._ensure_resolved(ctx)
+                if self._trigger_index.names:
+                    visible = visible_read_skills(request_context.messages, self._documents)
+                    self._decision_reads.update((call_id, visible) for call_id in calls)
         return response
 
     def _local_document(self, item: BoundSkillCatalogItem, revision: str | None) -> tuple[str, str]:
@@ -1241,7 +1294,13 @@ class _SkillsRunCapability(SkillsCapability):
             skill=name, source=source, document=document, start=start, end=end, eof=eof, digest=text_digest(text)
         )
 
-    async def _preflight_tool(self, ctx: RunContext[AgentContext], tool_id: str, args: dict[str, Any]) -> None:
+    async def _preflight_tool(
+        self, ctx: RunContext[AgentContext], tool_def: ToolDefinition, args: dict[str, Any]
+    ) -> None:
+        await self._ensure_resolved(ctx)
+        if not self._trigger_index.names:
+            return
+        tool_id = tool_identity(tool_def).tool_id
         call_id = ctx.tool_call_id
         if call_id is None:
             return
@@ -1275,7 +1334,10 @@ class _SkillsRunCapability(SkillsCapability):
             if isinstance(name, str) and (name in self._local_skills or name in self._remote_skills):
                 record(())
                 return
-        matched = matching_skills(self._triggers, self._context.environment, tool_id, args)
+        membership = proxy_membership(tool_def)
+        matched = self._trigger_index.match(
+            self._context.environment, tool_id, args, group=membership.group if membership is not None else None
+        )
         missing = tuple(
             name
             for name in matched
@@ -1287,7 +1349,7 @@ class _SkillsRunCapability(SkillsCapability):
             record(matched)
             return
         self._require_current(ctx)
-        displayed = missing[:8]
+        displayed = missing[: self._gate.max_skills_per_checkpoint]
         targets = []
         for name in displayed:
             local = self._local_skills.get(name)
@@ -1389,7 +1451,7 @@ class _SkillsRunCapability(SkillsCapability):
         args: dict[str, Any],
     ) -> dict[str, Any]:
         del call, tool_def
-        self._require_current(ctx)
+        await self._ensure_resolved(ctx)
         return args
 
     async def wrap_tool_execute(
@@ -1402,6 +1464,7 @@ class _SkillsRunCapability(SkillsCapability):
         handler: WrapToolExecuteHandler,
     ) -> Any:
         del call
+        await self._ensure_resolved(ctx)
         raw_metadata = (tool_def.metadata or {}).get(HARNESS_TOOL_METADATA_KEY)
         try:
             tool_id = normalize_harness_tool_metadata(raw_metadata).tool_id if raw_metadata is not None else None
@@ -1454,7 +1517,8 @@ class _SkillsRunCapability(SkillsCapability):
     def _require_current(self, ctx: RunContext[AgentContext]) -> None:
         if ctx.deps is not self._context:
             raise DefinitionError("A frozen skill catalog cannot cross logical runs.", code="capability_scope_invalid")
-        self._catalog.require_current(ctx.deps.environment)
+        if self._resolved:
+            self._catalog.require_current(ctx.deps.environment)
 
 
 async def _read_environment_skill_document(
@@ -1556,8 +1620,8 @@ async def _preflight_skill_gate(ctx: RunContext[AgentContext], tool_def: ToolDef
     if ctx.realtime:
         return
     owner = ctx.deps._run_capability(SKILLS_CAPABILITY_ID)
-    if isinstance(owner, _SkillsRunCapability) and owner._triggers:
-        await owner._preflight_tool(ctx, tool_identity(tool_def).tool_id, args)
+    if isinstance(owner, _SkillsRunCapability):
+        await owner._preflight_tool(ctx, tool_def, args)
 
 
 def _take_skill_checkpoint(context: AgentContext, call_id: str) -> _SkillReviewDelivery | None:
@@ -1763,6 +1827,7 @@ def _parse_frontmatter(content: str, *, path: str) -> SkillCatalogItem:
 
 
 __all__ = [
+    "MAX_SKILL_TRIGGERS",
     "BoundSkillCatalog",
     "BoundSkillCatalogItem",
     "FilePathTrigger",
@@ -1781,6 +1846,7 @@ __all__ = [
     "SkillTriggerOverride",
     "SkillsCapability",
     "SkillsPolicy",
+    "ToolGroupTrigger",
     "ToolTrigger",
     "parse_skill_frontmatter_policy",
 ]

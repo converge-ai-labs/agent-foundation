@@ -90,6 +90,7 @@ triggers:
   - shell: [site-cli, build]
   - path: docs/**
   - tool: mcp/linear/*
+  - tool_group: site-release
 ---
 
 # Site release
@@ -129,7 +130,7 @@ Two common setups work transparently without changing trigger rules:
 - **Prefixed or renamed MCP tools:** Wrapping an MCP toolset in `PrefixedToolset` or `RenamedToolset` changes only the model-facing name (`lin_create_issue`). Harness strips those standard wrappers when resolving `tool_id`, so `- tool: mcp/linear/*` still matches. For a custom wrapper that renames tools, wrap the source in `ToolIdentityToolset` beforehand. If the upstream MCP server itself returns prefixed names in `tools/list`, match that upstream name or use `mcp/<source_id>/*`.
 - **Tool Search proxy (`ToolSearchCapability`):** Target the underlying tool (`mcp/linear/*`), omitting the outer proxy envelope (`call_tool`). Read-only discovery calls (`discover_tools`, `describe_tool`) run uninterrupted; when the model invokes `call_tool` for a matching target, Harness runs the review gate on the target and returns the structured review checkpoint directly through `call_tool`. The same boundary applies inside `CodeActCapability`.
 
-Because MCP schemas and Tool Search already advertise available tools, hiding MCP operational skills (`expose-in-instructions: false` or `mode="untriggered"`) saves prompt tokens with no loss of discoverability.
+Use `- tool_group: site-release` to match any target assigned to that named [Tool Search](tool-search.md) proxy group. Group names are case-sensitive and have 1–32 ASCII letters, digits, underscores, or hyphens. Start with a letter and avoid `__`. Pair a narrow group for related function or MCP tools with separate `shell` rules for the CLI commands that share the same workflow. Aim for one or two skills per call; with one short match, `reject_and_inline` saves a separate read. Broad groups that match dozens of skills add review round trips and can exceed the checkpoint's read-target budget.
 
 ### Configure exposure and delivery in Python
 
@@ -143,6 +144,7 @@ from a13n_harness.capabilities import (
     SkillOverride,
     SkillsCapability,
     SkillTriggerOverride,
+    ToolGroupTrigger,
     ToolTrigger,
 )
 
@@ -151,12 +153,10 @@ capability = SkillsCapability(
     gate=SkillGatePolicy(delivery="reject_and_inline", max_inline_bytes=12_000),
     overrides={
         "site-release": SkillOverride(
-            trigger_override=SkillTriggerOverride(
-                mode="append",
-                rules=(
-                    ShellCommandTrigger(kind="shell_command", executable="site-cli", subcommands=("preview",)),
-                    ToolTrigger(kind="tool", tool_id="mcp/linear/*"),
-                ),
+            trigger_override=SkillTriggerOverride.append(
+                ShellCommandTrigger.command("site-cli preview"),
+                ToolTrigger(tool_id="mcp/linear/*"),
+                ToolGroupTrigger(group="site-release"),
             ),
         ),
     },
@@ -165,6 +165,33 @@ capability = SkillsCapability(
 
 - **Exposure modes:** Omit `mode` (`None`) to respect each skill's `expose-in-instructions` field; pass `untriggered` to show only skills with no effective triggers, or `all`, `none`, or `selected` (`names=...`) for an explicit projection.
 - **Delivery modes:** `reject` (default) pauses execution and returns the `SKILL.md` path for `view`/`read_skill`; `reject_and_inline` includes the full `SKILL.md` in the review checkpoint when a single skill matches and fits within `max_inline_bytes` (up to `20,000` bytes); `off` disables trigger pauses.
-- **Override modes:** Each per-skill `trigger_override` chooses `inherit` (default), `none` (clear triggers), `replace`, or `append` (deduplicated, up to 16 triggers per skill).
+- **Override modes:** Each per-skill `trigger_override` chooses `inherit` (default), `none` (clear triggers), `replace`, or `append` (deduplicated, up to 128 triggers per skill). `SkillGatePolicy` controls how many consecutive blocks a skill can cause per run (`max_blocks_per_skill`, default 4) and how many review targets each checkpoint lists (`max_skills_per_checkpoint`, default 8).
 
 The review checkpoint reports `code: "skill_review_required"` and `executed: false`, reminding the model that the pause is for verification and supporting-file checks before deciding whether to reissue or adjust the call. Trigger pauses apply to request/response runs; Live realtime sessions keep the same skill catalog and read tools without trigger pauses. Tool execution permissions stay independent of skill review and run only after skill review succeeds.
+
+## Scale a catalog
+
+`SkillsPolicy.max_skills` defaults to 2,048 and accepts up to 10,000. `SkillManager.default(policy=...)` uses the same limit for its workspace root, with a 256-entry floor to leave room for files such as `README.md`. Keep the prompt small with `SkillCatalogExposure(mode="untriggered")` or show an explicit shortlist. If your host already validates package manifests, supply a `ManifestSkillSource` to reuse those catalog entries and place the files when their mount opens:
+
+```python
+from a13n_harness.capabilities import SkillCatalogExposure, SkillsCapability, SkillsPolicy
+from a13n_harness.capabilities.skills import ManifestSkillSource, SkillCatalogItem, SkillManager
+
+source = ManifestSkillSource(
+    source_id="organization",
+    roots=("/workspace/org-skills",),
+    items=(
+        SkillCatalogItem(
+            name="site-release",
+            description="Release the documentation site.",
+            path="/workspace/org-skills/site-release",
+        ),
+    ),
+)
+capability = SkillsCapability(
+    manager=SkillManager((source,), policy=SkillsPolicy(max_skills=5_000)),
+    exposure=SkillCatalogExposure(mode="untriggered"),
+)
+```
+
+For an Environment-backed agent whose catalog is completely hidden, set `SkillsPolicy(max_skills=5_000, preparation="background")` and `SkillCatalogExposure(mode="none")`. Leave skill visibility overrides and MCP skill servers unset. Scanning and trigger preparation overlap the first model request; the first tool call waits and surfaces preparation errors before execution. A text-only response can finish without waiting for the catalog. Keep the default `eager` mode if you include skills in the prompt or want preparation errors to surface before inference.

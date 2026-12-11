@@ -16192,10 +16192,20 @@ export interface components {
       /** Instruction Catalog */
       instruction_catalog?: ("all" | "none" | "untriggered") | null;
       /**
+       * Max Blocks Per Skill
+       * @default 4
+       */
+      max_blocks_per_skill?: number;
+      /**
        * Max Inline Bytes
        * @default 8192
        */
       max_inline_bytes?: number;
+      /**
+       * Max Skills Per Checkpoint
+       * @default 8
+       */
+      max_skills_per_checkpoint?: number;
     };
     /** SkillRevision */
     SkillRevision: {
@@ -16268,7 +16278,8 @@ export interface components {
     SkillTrigger:
       | components["schemas"]["ShellCommandTrigger"]
       | components["schemas"]["FilePathTrigger"]
-      | components["schemas"]["ToolTrigger"];
+      | components["schemas"]["ToolTrigger"]
+      | components["schemas"]["ToolGroupTrigger"];
     /**
      * SkillTriggerOverride
      * @description Inherit, clear, replace, or append to a skill's declared triggers.
@@ -17367,6 +17378,19 @@ export interface components {
       foreground_wait_seconds?: number | null;
       /** Mode */
       mode?: ("inline" | "auto") | null;
+    };
+    /**
+     * ToolGroupTrigger
+     * @description Match a prepared tool's ToolSearch group membership.
+     */
+    ToolGroupTrigger: {
+      /** Group */
+      group: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: "tool_group";
     };
     /** ToolInfo */
     ToolInfo: {

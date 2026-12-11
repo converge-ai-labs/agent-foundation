@@ -65,6 +65,7 @@ async def create_agent(ctx: ToolContext, *, body: AgentCreation) -> Agent:
         AgentCreate(name=body.name, description=body.description, labels=body.labels, config=config),
         registry=ctx.runtime.registry,
         plugins=ctx.runtime.plugins,
+        max_agent_skills=ctx.runtime.settings.control.max_agent_skills,
     )
 
 
@@ -78,6 +79,7 @@ async def validate_agent_configuration(ctx: ToolContext, *, body: AgentValidate)
         body,
         registry=ctx.runtime.registry,
         plugins=ctx.runtime.plugins,
+        max_agent_skills=ctx.runtime.settings.control.max_agent_skills,
     )
 
 
@@ -159,6 +161,7 @@ async def duplicate_agent(ctx: ToolContext, *, agent_id: str, body: AgentDuplica
         body,
         registry=ctx.runtime.registry,
         plugins=ctx.runtime.plugins,
+        max_agent_skills=ctx.runtime.settings.control.max_agent_skills,
     )
     return created
 
@@ -191,6 +194,7 @@ async def update_agent_configuration(
         expected_version=expected_version,
         registry=ctx.runtime.registry,
         plugins=ctx.runtime.plugins,
+        max_agent_skills=ctx.runtime.settings.control.max_agent_skills,
         base_revision_id=base_revision_id,
         make_default=make_default,
         note=note,
@@ -264,6 +268,7 @@ async def set_default_agent_revision(
         if_match=expected_version,
         registry=ctx.runtime.registry,
         plugins=ctx.runtime.plugins,
+        max_agent_skills=ctx.runtime.settings.control.max_agent_skills,
     )
     return updated
 

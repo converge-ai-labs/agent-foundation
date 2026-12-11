@@ -19,6 +19,7 @@ from a13n_service.providers.registry import Registry
 from a13n_service.resources.agents.configuration_tools import configuration_tools
 from a13n_service.resources.agents.schemas import Agent, AgentConfig
 from a13n_service.resources.agents.toolsets import ToolSelection, ToolsetSelection, default_toolsets
+from a13n_service.settings import DEFAULT_MAX_AGENT_SKILLS
 from a13n_service.tenancy.authorize import Principal
 
 NAME = "Agent Composer"
@@ -89,6 +90,7 @@ async def prepare(
     preferred: Sequence[str],
     registry: Registry,
     plugins: HarnessPluginFactoryCatalog,
+    max_agent_skills: int = DEFAULT_MAX_AGENT_SKILLS,
 ) -> Agent:
     from a13n_service.resources.agents import presets
 
@@ -103,4 +105,5 @@ async def prepare(
         preferred=preferred,
         registry=registry,
         plugins=plugins,
+        max_agent_skills=max_agent_skills,
     )

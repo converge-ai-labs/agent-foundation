@@ -5241,5 +5241,8 @@
   "Use literal subcommand tokens without spaces or shell operators.": "请填写字面子命令词元，不要包含空格或 shell 运算符。",
   "Enter a file path or glob such as docs/**.": "请输入文件路径或通配符，例如 docs/**。",
   "Use a POSIX path or glob starting with a literal directory or file name.": "请使用以具体目录或文件名开头的 POSIX 路径或通配符。",
-  "Choose a tool or enter a valid tool ID or namespace prefix.": "请选择工具，或填写有效的工具 ID / 命名空间前缀。"
+  "Choose a tool or enter a valid tool ID or namespace prefix.": "请选择工具，或填写有效的工具 ID / 命名空间前缀。",
+  "Tool group": "工具分组",
+  "Tool Search groups": "工具搜索分组",
+  "{{group}} · All tools in group": "{{group}} · 组内全部工具"
 }

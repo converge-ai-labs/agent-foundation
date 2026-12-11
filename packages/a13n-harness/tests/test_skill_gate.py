@@ -9,25 +9,30 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from a13n_harness import AgentContext, AgentSpec, DeferredToolResume, HarnessBuilder, RunBindings
+from a13n_harness import AgentContext, AgentSpec, DeferredToolResume, DefinitionError, HarnessBuilder, RunBindings
 from a13n_harness.capabilities import (
+    MAX_SKILL_TRIGGERS,
     CodeActCapability,
     CodeActConfig,
     FilePathTrigger,
     FileSkillSource,
+    ShellCommandTrigger,
     SkillCatalogExposure,
     SkillCatalogItem,
     SkillGatePolicy,
     SkillManager,
     SkillOverride,
     SkillsCapability,
+    SkillsPolicy,
+    SkillTrigger,
     SkillTriggerOverride,
     ToolExecutionCapability,
+    ToolGroupTrigger,
     ToolSearchCapability,
     ToolSearchGroup,
     ToolTrigger,
 )
-from a13n_harness.capabilities._skill_matching import _shell_calls, matching_skills
+from a13n_harness.capabilities._skill_matching import _shell_calls, _SkillTriggerIndex
 from a13n_harness.capabilities._skill_reads import _SkillPage, page_metadata, text_digest, visible_read_skills
 from a13n_harness.capabilities.skills import ManifestSkillSource, parse_skill_frontmatter_policy
 from a13n_harness.codeact.programs import load_program_source
@@ -35,10 +40,13 @@ from a13n_harness.codeact.state import CodeActStateOwner
 from a13n_harness.environment.coordinator import create_environment_runtime
 from a13n_harness.environment.dynamic import DynamicEnvironmentCapability, DynamicEnvironmentConfiguration
 from a13n_harness.filters.cold_start import COLD_START_RETENTION_METADATA_KEY
+from a13n_harness.mcp import MCPServer
 from a13n_harness.state import encode_messages
 from a13n_harness.tool_execution import ToolExecutionConfig, ToolExecutionRuntime
 from a13n_harness.tools import ToolPermissions, ToolPermissionsCapability
 from a13n_harness.tools.identity import TOOL_IDENTITY_KEY, ToolIdentity
+from jsonschema import Draft202012Validator
+from pydantic import TypeAdapter, ValidationError
 from pydantic_ai import RunContext, Tool, ToolApproved, ToolReturn
 from pydantic_ai.capabilities import AbstractCapability, Capability
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolReturnPart
@@ -53,6 +61,7 @@ from .test_live import _call as _live_call
 from .test_live import _collect as _live_collect
 from .test_live import _Model as _LiveModel
 from .test_skills import _binding, _runtime_mount
+from .test_tool_search import _group
 
 pytestmark = pytest.mark.anyio
 _SKILL_PATH = "/workspace/.agents/skills/alpha/SKILL.md"
@@ -168,10 +177,12 @@ async def test_exposure_projection_keeps_hidden_skill_paths(tmp_path: Path, mode
                 {"tool": ".*"},
                 {"tool": "*"},
                 {"tool": "foo.*.bar"},
+                {"tool_group": "no__group"},
+                {"tool_group": 42},
                 {"tool": "good", "path": "docs/**"},
             )
         ),
-        {"triggers": [{"tool": "some.tool"}] * 17},
+        {"triggers": [{"tool": "some.tool"}] * (MAX_SKILL_TRIGGERS + 1)},
     ],
 )
 def test_invalid_frontmatter_policy(raw: dict[str, Any]) -> None:
@@ -187,14 +198,16 @@ def test_frontmatter_shell_path_tool_rules_and_vendor_fields() -> None:
                 {"shell": ["lark-cli", "calendar"]},
                 {"path": "docs/**"},
                 {"tool": "mcp/linear/*"},
+                {"tool_group": "native-ops"},
             ],
             "vendor": {"enabled": True},
         }
     )
-    assert len(policy.triggers) == 3
+    assert len(policy.triggers) == 4
     assert policy.triggers[0].subcommands == ("calendar",)
     assert policy.triggers[1].path == "docs/**"
     assert policy.triggers[2].tool_id == "mcp/linear/*"
+    assert policy.triggers[3] == ToolGroupTrigger(group="native-ops")
 
 
 @pytest.mark.parametrize(
@@ -238,7 +251,7 @@ async def test_path_and_tool_matcher(tmp_path: Path, tool, args, expected) -> No
     async with _binding(tmp_path).bind(
         thread_id="thread-skill-path", run_id="run-skill-path", instance=RunBindings.embedded().instance, host_refs={}
     ) as environment:
-        assert bool(matching_skills({"alpha": rules}, environment, tool, args)) == expected
+        assert bool(_SkillTriggerIndex.build({"alpha": rules}, environment).match(environment, tool, args)) == expected
 
 
 @pytest.mark.parametrize("delivery", ["reject", "reject_and_inline", "off"])
@@ -836,7 +849,11 @@ async def test_skill_read_exemption_and_path_rule_respect_mount_case(tmp_path: P
         thread_id="thread-case", run_id="run-case", instance=RunBindings.embedded().instance, host_refs={}
     ) as env:
         assert (
-            bool(matching_skills({"alpha": (path_rule,)}, env, "filesystem.view", {"file_path": f"{root}/DOCS/a"}))
+            bool(
+                _SkillTriggerIndex.build({"alpha": (path_rule,)}, env).match(
+                    env, "filesystem.view", {"file_path": f"{root}/DOCS/a"}
+                )
+            )
             is windows
         )
     executable = HarnessBuilder().build(
@@ -882,7 +899,8 @@ async def test_live_skips_request_response_skill_gate(tmp_path: Path) -> None:
     assert "ran" in str(outcome) and "skill_review_required" not in str(outcome)
 
 
-async def test_checkpoint_budget_only_charges_displayed_targets(tmp_path: Path) -> None:
+@pytest.mark.parametrize("checkpoint_size", [5, 8])
+async def test_checkpoint_budget_only_charges_displayed_targets(tmp_path: Path, checkpoint_size: int) -> None:
     for index in range(10):
         _skill(tmp_path, name=f"skill-{index:02d}", fields=f"triggers:\n{_NATIVE_TRIGGER}")
     capture = []
@@ -895,16 +913,22 @@ async def test_checkpoint_budget_only_charges_displayed_targets(tmp_path: Path) 
         model=_model([[("act", {})], [("act", {})], [("act", {})]], capture),
         output_type=str,
         capabilities=(
-            SkillsCapability(gate=SkillGatePolicy(delivery="reject", max_blocks_per_skill=1)),
+            SkillsCapability(
+                gate=SkillGatePolicy(
+                    delivery="reject", max_blocks_per_skill=1, max_skills_per_checkpoint=checkpoint_size
+                )
+            ),
             Capability(toolsets=[FunctionToolset([act], id="business")]),
         ),
     )
     result = await executable.run("go", bindings=RunBindings.embedded(environment=_binding(tmp_path)))
     assert result.output_or_raise() == "done"
     first, second, third = [part.content for part in capture]
-    assert [target["name"] for target in first["skills"]] == [f"skill-{index:02d}" for index in range(8)]
-    assert first["omitted_skills"] == 2
-    assert [target["name"] for target in second["skills"]] == ["skill-08", "skill-09"]
+    assert [target["name"] for target in first["skills"]] == [f"skill-{index:02d}" for index in range(checkpoint_size)]
+    assert first["omitted_skills"] == 10 - checkpoint_size
+    assert [target["name"] for target in second["skills"]] == [
+        f"skill-{index:02d}" for index in range(checkpoint_size, 10)
+    ]
     assert second["omitted_skills"] == 0
     assert third == "ran"
 
@@ -1006,3 +1030,237 @@ async def test_inline_and_read_skill_verify_local_revision_before_minting_receip
     assert blocked_act.content["code"] == "skill_review_required"
     assert "a13n.skill-pages" in (stable_read.metadata or {})
     assert ran_act.content == "ran"
+
+
+@pytest.mark.parametrize(
+    "trigger",
+    [
+        ShellCommandTrigger.command("site-cli publish"),
+        FilePathTrigger(path="docs/**"),
+        ToolTrigger(tool_id="mcp/linear/*"),
+        ToolGroupTrigger(group="linear"),
+    ],
+)
+def test_trigger_constructor_keeps_serialized_discriminator_required(trigger: SkillTrigger) -> None:
+    adapter = TypeAdapter(SkillTrigger)
+    validator = Draft202012Validator(adapter.json_schema())
+    wire = trigger.model_dump(mode="json")
+    assert validator.is_valid(wire)
+    assert adapter.validate_json(json.dumps(wire)) == trigger
+    del wire["kind"]
+    assert not validator.is_valid(wire)
+    with pytest.raises(ValidationError, match="union_tag_not_found"):
+        adapter.validate_python(wire)
+    with pytest.raises(ValidationError, match="union_tag_not_found"):
+        adapter.validate_json(json.dumps(wire))
+
+
+def test_override_constructors_and_shared_trigger_limit() -> None:
+    rules = tuple(ToolTrigger(tool_id=f"tool/example/t{i}") for i in range(MAX_SKILL_TRIGGERS))
+    assert SkillTriggerOverride.replace(*rules).apply(()) == rules
+    assert SkillTriggerOverride.inherit().apply(rules) == rules
+    assert SkillTriggerOverride.none().apply(rules) == ()
+    assert SkillTriggerOverride.append(rules[-1]).apply(rules) == rules
+    assert parse_skill_frontmatter_policy({"triggers": [{"tool": rule.tool_id} for rule in rules]}).triggers == rules
+    with pytest.raises(ValueError, match="merged limit"):
+        SkillTriggerOverride.append(ToolGroupTrigger(group="example")).apply(rules)
+    with pytest.raises(ValidationError):
+        SkillTriggerOverride.replace(*rules, ToolGroupTrigger(group="example"))
+
+
+async def test_trigger_index_large_catalog_preserves_order_and_deduplicates(tmp_path: Path) -> None:
+    rules: dict[str, tuple[SkillTrigger, ...]] = {
+        f"skill-{i:04}": (
+            ToolTrigger(tool_id=f"mcp/source-{i}/lookup"),
+            ToolTrigger(tool_id=f"mcp/source-{i}/*"),
+            ToolGroupTrigger(group=f"group-{i}"),
+            ShellCommandTrigger.command(f"cli-{i} publish"),
+            FilePathTrigger(path=f"docs-{i}/**"),
+        )
+        for i in range(2000)
+    }
+    async with _binding(tmp_path).bind(
+        thread_id="thread-index", run_id="run-index", instance=RunBindings.embedded().instance, host_refs={}
+    ) as env:
+        index = _SkillTriggerIndex.build(rules, env)
+        assert index.match(env, "mcp/source-1900/lookup", {}, group="group-1850") == ("skill-1850", "skill-1900")
+        assert index.match(env, "mcp/source-1900/list", {}) == ("skill-1900",)
+        assert index.match(env, "mcp/source-19000/list", {}, group="group-18500") == ()
+        assert index.match(env, "environment.shell_exec", {"command": "cli-1999 publish | cli-42 publish"}) == (
+            "skill-0042",
+            "skill-1999",
+        )
+        assert index.match(env, "filesystem.write", {"file_path": "docs-19/new.md"}) == ("skill-0019",)
+
+
+@pytest.mark.parametrize("route", ["direct", "proxy", "codeact"])
+async def test_group_trigger_dispatch_routes(tmp_path: Path, route: str) -> None:
+    _skill(tmp_path, fields="triggers:\n  - tool_group: crm\n")
+    invoked = []
+    capture = []
+
+    def act() -> str:
+        invoked.append(True)
+        return "ran"
+
+    calls = {
+        "direct": ("crm__act", {}),
+        "proxy": ("call_tool", {"group": "crm", "tool": "act", "arguments": {}}),
+        "codeact": ("run_code", {"code": "await call_tool(group='crm', tool='act', arguments={})"}),
+    }
+    executable = HarnessBuilder().build(
+        AgentSpec(retries=0),
+        model=_model([[calls[route]]], capture),
+        output_type=str,
+        capabilities=(SkillsCapability(), _group(act), *((CodeActCapability(),) if route == "codeact" else ())),
+    )
+    result = await executable.run("go", bindings=RunBindings.embedded(environment=_binding(tmp_path)))
+    assert result.output_or_raise() == "done"
+    assert invoked == []
+    content = capture[0].content
+    checkpoint = content["skill_reviews"][0] if route == "codeact" else content
+    assert checkpoint["code"] == "skill_review_required"
+    assert [skill["name"] for skill in checkpoint["skills"]] == ["alpha"]
+
+
+async def test_group_trigger_rechecks_newly_selected_skill_on_approval_override(tmp_path: Path) -> None:
+    _skill(tmp_path, name="alpha", fields="triggers:\n  - tool_group: crm\n")
+    invoked = []
+    capture = []
+
+    def act(value: int) -> int:
+        invoked.append(value)
+        return value
+
+    executable = HarnessBuilder().build(
+        AgentSpec(retries=0),
+        model=_model([[("call_tool", {"group": "crm", "tool": "act", "arguments": {"value": 1}})]], capture),
+        output_type=str,
+        capabilities=(SkillsCapability(), _group(Tool(act, requires_approval=True))),
+    )
+    first = await executable.run(
+        "go",
+        bindings=RunBindings.embedded(environment=_binding(tmp_path), skill_selection=frozenset()),
+    )
+    assert first.status == "suspended" and first.deferred is not None
+    [request] = first.deferred.approvals
+    approvals = {request.target_call.tool_call_id: ToolApproved(override_args={"value": 2})}
+    second = await executable.run(
+        previous_state=first.state,
+        bindings=RunBindings.embedded(environment=_binding(tmp_path)),
+        deferred_resume=DeferredToolResume(first.deferred, first.deferred.build_results(approvals=approvals)),
+    )
+    assert second.output_or_raise() == "done"
+    assert invoked == []
+    assert capture[-1].content["code"] == "skill_review_required"
+    assert [skill["name"] for skill in capture[-1].content["skills"]] == ["alpha"]
+
+
+@pytest.mark.parametrize("incompatible", ["exposure", "mcp", "override"])
+def test_background_preparation_requires_hidden_local_catalog(incompatible: str) -> None:
+    args: dict[str, Any] = {"exposure": SkillCatalogExposure(mode="none")}
+    if incompatible == "exposure":
+        args["exposure"] = None
+    elif incompatible == "mcp":
+        args["mcp_servers"] = (MCPServer(id="remote", prepare=None),)
+    else:
+        args["overrides"] = {"alpha": SkillOverride(expose_in_instructions=True)}
+    with pytest.raises(ValueError, match="Background skill preparation requires"):
+        SkillsCapability(SkillManager.default(policy=SkillsPolicy(preparation="background")), **args)
+
+
+@pytest.mark.parametrize("outcome", ["text_only", "tool", "definition_error"])
+async def test_background_preparation_overlaps_first_request_and_fences_tools(
+    tmp_path: Path, monkeypatch, outcome: str
+) -> None:
+    _skill(tmp_path, fields=f"triggers:\n{_NATIVE_TRIGGER}")
+    manager = SkillManager.default(policy=SkillsPolicy(preparation="background"))
+    scan = manager.scan_environment
+    scan_started, release_scan, scan_stopped, model_started = (asyncio.Event() for _ in range(4))
+    invoked = []
+    capture = []
+
+    async def held_scan(**kwargs):
+        scan_started.set()
+        try:
+            await release_scan.wait()
+            return await scan(**kwargs)
+        finally:
+            scan_stopped.set()
+
+    def act() -> str:
+        invoked.append(True)
+        return "ran"
+
+    def inspect(info: AgentInfo) -> None:
+        assert "available-skills" not in str(info.instructions)
+        model_started.set()
+
+    monkeypatch.setattr(manager, "scan_environment", held_scan)
+    executable = HarnessBuilder().build(
+        AgentSpec(retries=0),
+        model=_model([] if outcome == "text_only" else [[("act", {})]], capture, inspect),
+        output_type=str,
+        capabilities=(
+            SkillsCapability(manager, exposure=SkillCatalogExposure(mode="none")),
+            Capability(toolsets=[FunctionToolset([act], id="business")]),
+        ),
+    )
+    selection = frozenset({"missing"}) if outcome == "definition_error" else None
+    events = []
+    bindings = RunBindings.embedded(
+        environment=_binding(tmp_path), skill_selection=selection, producer_observer=events.append
+    )
+    async with asyncio.timeout(5):
+        run = asyncio.create_task(executable.run("go", bindings=bindings))
+        try:
+            await scan_started.wait()
+            await model_started.wait()
+            assert not release_scan.is_set()
+            if outcome != "text_only":
+                assert not run.done()
+                assert invoked == []
+                release_scan.set()
+            if outcome == "definition_error":
+                with pytest.raises(DefinitionError, match="absent"):
+                    await run
+            else:
+                assert (await run).output_or_raise() == "done"
+        finally:
+            if not run.done():
+                run.cancel()
+                await asyncio.gather(run, return_exceptions=True)
+    assert scan_stopped.is_set()
+    assert invoked == []
+    if outcome == "tool":
+        assert capture[-1].content["code"] == "skill_review_required"
+    else:
+        assert not any(getattr(event, "catalog", None) is not None for event in events)
+
+
+async def test_default_skill_source_honors_manager_catalog_limit(tmp_path: Path) -> None:
+    for i in range(257):
+        _skill(tmp_path, name=f"skill-{i:03}")
+    async with _binding(tmp_path).bind(
+        thread_id="thread-skill-limit", run_id="run-skill-limit", instance=RunBindings.embedded().instance, host_refs={}
+    ) as environment:
+        manager = SkillManager.default(policy=SkillsPolicy(max_skills=257))
+        catalog = await manager.scan_environment(environment=environment)
+        assert len(catalog.items) == 257
+        assert len((await SkillManager.default().scan_environment(environment=environment)).items) == 257
+
+
+async def test_workspace_skill_source_accepts_multiline_trigger_budget_and_incidental_files(tmp_path: Path) -> None:
+    fields = "triggers:\n" + "".join(
+        f"  - shell:\n      - cli\n      - cmd{i:03}\n      - one\n      - two\n      - three\n"
+        for i in range(MAX_SKILL_TRIGGERS)
+    )
+    _skill(tmp_path, fields=fields)
+    (tmp_path / ".agents" / "skills" / "README.md").write_text("Overview", encoding="utf-8")
+    async with _binding(tmp_path).bind(
+        thread_id="thread-skill-limit", run_id="run-skill-limit", instance=RunBindings.embedded().instance, host_refs={}
+    ) as environment:
+        manager = SkillManager.default(policy=SkillsPolicy(max_skills=1))
+        catalog = await manager.scan_environment(environment=environment)
+    [item] = catalog.items
+    assert item.name == "alpha" and len(item.triggers) == MAX_SKILL_TRIGGERS
