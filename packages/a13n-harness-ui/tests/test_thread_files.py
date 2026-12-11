@@ -34,6 +34,39 @@ def _expire(path: Path) -> None:
 
 
 @pytest.mark.anyio
+async def test_attachment_copy_publishes_only_complete_directories(tmp_path: Path, monkeypatch) -> None:
+    from a13n_harness_ui import thread_files
+
+    files = ThreadFiles(tmp_path, retention_seconds=1)
+    source, target = "thread-source", "thread-target"
+    attachment = await files.stage(source, AttachmentUpload("notes.txt", b"draft"))
+    uploads = files.root / target / "tmp" / "uploads"
+    destination = uploads / attachment.attachment_id
+    original_write = thread_files._write_file
+
+    def fail_metadata(directory, name, data):
+        if name == "metadata.json":
+            assert not destination.exists()
+            raise OSError("injected metadata failure")
+        original_write(directory, name, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(thread_files, "_write_file", fail_metadata)
+        with pytest.raises(OSError, match="injected metadata failure"):
+            await files.copy_attachments_from(files, source, target, [attachment.attachment_id])
+    assert list(uploads.iterdir()) == []
+    assert (await files.read(source, attachment.attachment_id))[1] == b"draft"
+
+    # Empty or half-written leftover directories are not proof that this handle was copied.
+    destination.mkdir()
+    (destination / "content.txt").write_bytes(b"partial")
+    for _ in range(2):
+        await files.copy_attachments_from(files, source, target, [attachment.attachment_id])
+        assert (await files.read(target, attachment.attachment_id))[1] == b"draft"
+        assert list(uploads.iterdir()) == [destination]
+
+
+@pytest.mark.anyio
 async def test_scratch_is_lazy_reused_and_pruned_without_retained_inputs(tmp_path: Path) -> None:
     files = ThreadFiles(tmp_path, retention_seconds=1)
     assert not files.root.exists()

@@ -14,9 +14,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { ThreadRow } from "./thread-row";
 import { ResultTracker, ResultsContext } from "./results";
-import { NewConversationDrafts } from "./new-conversation";
+import { NewConversationDrafts } from "./composer-drafts";
 import { NewDraftStore } from "./new-draft";
-import { values } from "./draft";
 import { TransportContext } from "../transport/context";
 import { createTransport, type Schema } from "../transport/client";
 let requests: Request[];
@@ -238,37 +237,6 @@ it("does not archive an active operation or silently retry a metadata conflict",
     "/threads/thread-one",
   );
 });
-
-it.each([false, true])(
-  "detaches the singleton only after successful archive (failure=%s)",
-  async (failure) => {
-    fail = failure;
-    const draft = newDrafts.get(new Map());
-    draft.threadId = "thread-one";
-    draft.created = true;
-    draft.attempted = true;
-    draft.composer.doc.getText("text").insert(0, "Retained after rejection");
-    mount();
-    await userEvent.click(
-      screen.getByRole("button", { name: "Actions for Example" }),
-    );
-    await userEvent.click(
-      await screen.findByRole("menuitem", { name: "Archive chat" }),
-    );
-    if (failure) {
-      await screen.findByText("Chat changed. Try again after refreshing.");
-      expect(newDrafts.current).toBe(draft);
-    } else {
-      await waitFor(() =>
-        expect(newDrafts.current!.threadId).not.toBe("thread-one"),
-      );
-      expect(values(newDrafts.current!.composer.doc).prompt).toBe(
-        "Retained after rejection",
-      );
-      expect(newDrafts.current!.attempted).toBe(false);
-    }
-  },
-);
 
 it("keeps failed star changes explicit without showing an optimistic star", async () => {
   fail = true;
@@ -736,10 +704,6 @@ it("previews Coordinator workers and active items, resets errors on refresh, han
     }),
   );
 
-  const draft = newDrafts.get(new Map());
-  draft.coordinatorThreadId = "thread-one";
-  draft.composer.doc.getText("text").insert(0, "Unsent worker prompt");
-
   mount({
     coordinator: true,
     path: "/new?project=project-one&coordinator=thread-one",
@@ -849,10 +813,6 @@ it("previews Coordinator workers and active items, resets errors on refresh, han
   expect(finalUrl.searchParams.get("delete_workers")).toBe("true");
   expect(finalUrl.searchParams.get("workers_digest")).toBe("b".repeat(64));
   expect(finalUrl.searchParams.get("stop_active")).toBe("true");
-  expect(newDrafts.current?.coordinatorThreadId).toBeUndefined();
-  expect(values(newDrafts.current!.composer.doc).prompt).toBe(
-    "Unsent worker prompt",
-  );
 });
 
 it("disables confirmation and hides stale active items when preview refresh fails", async () => {

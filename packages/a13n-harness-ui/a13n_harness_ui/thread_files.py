@@ -10,7 +10,7 @@ import re
 import shutil
 import stat
 import time
-from collections.abc import AsyncGenerator, Iterator
+from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -236,9 +236,16 @@ class ThreadFiles:
     concurrent Apps can use the same Thread without serializing Runs.
     """
 
-    def __init__(self, root: Path, *, retention_seconds: float = 3 * 86400) -> None:
-        self.root = root / "threads"
-        self._locks = root / "thread-file-locks"
+    def __init__(
+        self,
+        root: Path,
+        *,
+        namespace: str = "threads",
+        locks_namespace: str = "thread-file-locks",
+        retention_seconds: float = 3 * 86400,
+    ) -> None:
+        self.root = root / namespace
+        self._locks = root / locks_namespace
         self._retention = retention_seconds
         self._held: dict[str, FileLock] = {}
         self._mutex = Lock()
@@ -299,6 +306,58 @@ class ThreadFiles:
                 await to_thread.run_sync(lambda: shutil.rmtree(destination))
             raise
 
+    async def copy_attachments_from(
+        self,
+        source: ThreadFiles,
+        source_id: str,
+        destination_id: str,
+        attachment_ids: Sequence[str],
+    ) -> None:
+        """Idempotently copy staged attachment handles from another namespace without deleting source."""
+        distinct = tuple(dict.fromkeys(attachment_ids))
+        if not distinct:
+            return
+        directory = await self.touch(destination_id)
+        for attachment_id in distinct:
+            attachment, data = await source.read(source_id, attachment_id)
+            await to_thread.run_sync(self._copy_staged_attachment, destination_id, directory, attachment, data)
+
+    def _copy_staged_attachment(
+        self, destination_id: str, directory: Path, attachment: ThreadAttachment, data: bytes
+    ) -> None:
+        with self._gate(destination_id):
+            try:
+                with self._open_attachment(destination_id, attachment.attachment_id):
+                    return
+            except ValueError:
+                pass
+            staging = f"copy-{uuid4().hex}"
+            with _directory(directory, ("tmp", "uploads"), create=True) as (parent, descriptor):
+                try:
+                    self._stage(directory, attachment, data, staging_name=staging)
+                    name = attachment.attachment_id
+                    target = parent / name
+                    try:
+                        existing = os.lstat(name, dir_fd=descriptor) if descriptor is not None else os.lstat(target)
+                    except FileNotFoundError:
+                        existing = None
+                    if existing is not None:
+                        if stat.S_ISLNK(existing.st_mode):
+                            raise ValueError("Refusing to follow symbolic links in thread storage.")
+                        if stat.S_ISDIR(existing.st_mode):
+                            shutil.rmtree(target)
+                        elif descriptor is not None:
+                            os.unlink(name, dir_fd=descriptor)
+                        else:
+                            os.unlink(target)
+                    if descriptor is None:
+                        os.replace(parent / staging, target)
+                    else:
+                        os.replace(staging, name, src_dir_fd=descriptor, dst_dir_fd=descriptor)
+                finally:
+                    if (parent / staging).exists():
+                        shutil.rmtree(parent / staging)
+
     async def stage(self, thread_id: str, upload: AttachmentUpload) -> ThreadAttachment:
         if len(upload.data) > MAX_ATTACHMENT_BYTES:
             raise ValueError("Attachments must not exceed 10 MiB.")
@@ -336,8 +395,8 @@ class ThreadFiles:
         return attachment
 
     @staticmethod
-    def _stage(directory: Path, attachment: ThreadAttachment, data: bytes) -> None:
-        with _directory(directory, ("tmp", "uploads", attachment.attachment_id), create=True) as target:
+    def _stage(directory: Path, attachment: ThreadAttachment, data: bytes, *, staging_name: str | None = None) -> None:
+        with _directory(directory, ("tmp", "uploads", staging_name or attachment.attachment_id), create=True) as target:
             _write_file(target, attachment.storage_name, data)
             # Only omit absent top-level metadata, not required nullable fields
             # inside captured provenance (for example an unborn Git HEAD).

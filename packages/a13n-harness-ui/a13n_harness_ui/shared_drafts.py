@@ -15,13 +15,15 @@ from anyio import Event, Lock
 from pycrdt import Doc, Map, Text
 from pydantic import Field
 
+from a13n_harness_ui.acp_sessions import AcpOptionSelection
 from a13n_harness_ui.environment_bindings import EnvironmentSelectionPatch
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.storage.drafts import StoredDraft
-from a13n_harness_ui.surfaces import RunModelOverrides, SurfaceModel
+from a13n_harness_ui.surfaces import NewThreadDefaults, RunModelOverrides, SurfaceModel, ThreadSummary
 
 MAX_DRAFT_BYTES = 512 * 1024
 DRAFT_PRESENCE_TIMEOUT_SECONDS = 30
+NEW_DRAFT_ID_PATTERN = r"^draft_[0-9a-f]{32}$"
 _INLINE_ATTACHMENT = re.compile(r"\ufffc(inline-[0-9a-f-]{36})\ufffc")
 
 
@@ -29,6 +31,65 @@ class DraftSummary(SurfaceModel):
     thread_id: str
     draft_id: str
     unsent_since: datetime
+
+
+class NewDraftSummary(SurfaceModel):
+    draft_id: str
+    project_id: str | None = None
+    coordinator: bool = False
+    coordinator_thread_id: str | None = None
+    config_version: int = Field(ge=1)
+    preview_text: str = ""
+    attachment_count: int = Field(default=0, ge=0)
+    unsent_since: datetime
+    created_at: datetime
+    updated_at: datetime
+
+
+class NewDraftDetail(SurfaceModel):
+    draft_id: str
+    defaults: NewThreadDefaults = Field(default_factory=NewThreadDefaults)
+    config_version: int = Field(ge=1)
+    coordinator: bool = False
+    coordinator_thread_id: str | None = None
+    acp_options: AcpOptionSelection | None = None
+    preview_text: str = ""
+    attachment_count: int = Field(default=0, ge=0)
+    unsent_since: datetime | None = None
+    converted_thread_id: str | None = None
+    conversion_source_id: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class NewDraftCreate(SurfaceModel):
+    draft_id: str | None = Field(default=None, pattern=NEW_DRAFT_ID_PATTERN)
+    defaults: NewThreadDefaults = Field(default_factory=NewThreadDefaults)
+    coordinator: bool = False
+    coordinator_thread_id: str | None = Field(default=None, min_length=1, max_length=80)
+    acp_options: AcpOptionSelection | None = None
+    update_base64: str | None = Field(default=None, max_length=700000)
+    options_update_base64: str | None = Field(default=None, max_length=700000)
+
+
+class NewDraftPatch(SurfaceModel):
+    expected_version: int = Field(ge=1)
+    defaults: NewThreadDefaults | None = None
+    coordinator: bool | None = None
+    coordinator_thread_id: str | None = Field(default=None, min_length=1, max_length=80)
+    acp_options: AcpOptionSelection | None = None
+
+
+class NewDraftPromoteRequest(SurfaceModel):
+    expected_version: int | None = Field(default=None, ge=1)
+    source_id: str | None = Field(default=None, pattern=r"^input[-_][0-9a-f]{32}$")
+
+
+class NewDraftPromoted(SurfaceModel):
+    draft_id: str
+    thread: ThreadSummary
+    created_now: bool
+    conversion_source_id: str | None = None
 
 
 class DraftCapture(SurfaceModel):
@@ -71,6 +132,7 @@ class DraftFrame(SurfaceModel):
     prediction: CachedInputPrediction | None = None
     participants: dict[str, DraftPresence]
     closed: bool = False
+    converted_thread_id: str | None = None
 
 
 class ComposerOptions(SurfaceModel):
@@ -132,6 +194,71 @@ def composer_values(document: Doc) -> tuple[str, tuple[str, ...]]:
     return prompt, tuple(values[key] for key in keys if key in values and values[key] not in {"pending", "failed"})
 
 
+def composer_preview(document: Doc, *, max_length: int = 120) -> tuple[str, int]:
+    """Extract a sanitized single-line preview and live inline attachment count."""
+    prompt = str(document.get("text", type=Text))
+    attachment_count = sum(1 for _ in _INLINE_ATTACHMENT.finditer(prompt))
+    plain = _INLINE_ATTACHMENT.sub(" ", prompt)
+    preview = ""
+    for line in plain.splitlines():
+        normalized = " ".join(line.split())
+        if normalized:
+            preview = normalized[:max_length]
+            break
+    return preview, attachment_count
+
+
+def composer_ready_attachment_ids(document: Doc, *, limit: int = 64) -> tuple[str, ...]:
+    """Return bounded ready attachment IDs (live in authored order, plus dormant undo handles)."""
+    _, live = composer_values(document)
+    attachments = document.get("attachments", type=Map[str]).to_py()
+    seen: list[str] = []
+    seen_set: set[str] = set()
+    for attachment_id in live:
+        if attachment_id not in seen_set:
+            seen_set.add(attachment_id)
+            seen.append(attachment_id)
+    for key in sorted(attachments):
+        value = attachments[key]
+        if isinstance(value, str) and value not in {"pending", "failed"} and value not in seen_set:
+            seen_set.add(value)
+            seen.append(value)
+            if len(seen) >= limit:
+                break
+    return tuple(seen[:limit])
+
+
+def initial_new_draft_documents(
+    update_base64: str | None, options_update_base64: str | None
+) -> tuple[bytes, bytes, str, int, bool]:
+    """Validate optional initial CRDT state for a brand-new pre-Thread draft."""
+    document = composer_document()
+    options = options_document()
+    if update_base64 is not None:
+        raw = base64.b64decode(update_base64, validate=True)
+        if len(raw) > MAX_DRAFT_BYTES:
+            raise ValueError("Shared draft exceeds 512 KiB of CRDT state.")
+        document.apply_update(raw)
+    if options_update_base64 is not None:
+        raw_options = base64.b64decode(options_update_base64, validate=True)
+        if len(raw_options) > MAX_DRAFT_BYTES:
+            raise ValueError("Shared draft exceeds 512 KiB of CRDT state.")
+        options.apply_update(raw_options)
+    prompt, ready_attachments = composer_values(document)
+    if ready_attachments:
+        raise ValueError("A new draft cannot reference pre-existing attachments before uploading them.")
+    if options.get("options", type=Map).get("prediction") is not None:
+        raise ValueError("The Host owns the composer prediction.")
+    composer_options(options)
+    doc_bytes = document.get_update()
+    options_bytes = options.get_update()
+    if len(doc_bytes) + len(options_bytes) > MAX_DRAFT_BYTES:
+        raise ValueError("Shared draft exceeds 512 KiB of CRDT state.")
+    preview_text, attachment_count = composer_preview(document)
+    nonempty = bool(prompt.strip())
+    return doc_bytes, options_bytes, preview_text, attachment_count, nonempty
+
+
 class SharedDraft:
     def __init__(
         self,
@@ -159,6 +286,7 @@ class SharedDraft:
         self._presence_updated: dict[str, float] = {}
         self.changed = Event()
         self.closed = False
+        self.converted_thread_id: str | None = None
         self._lock = Lock()
 
     def _notify(self) -> None:
@@ -198,6 +326,7 @@ class SharedDraft:
             prediction=None if include_options else self.prediction,
             participants=dict(self.participants),
             closed=self.closed,
+            converted_thread_id=self.converted_thread_id,
         )
 
     @property
@@ -400,8 +529,10 @@ class SharedDraft:
             self._notify()
             return was_unsent != (self.unsent_since is not None)
 
-    def close(self) -> None:
+    def close(self, *, converted_thread_id: str | None = None) -> None:
         self.closed = True
+        if converted_thread_id is not None:
+            self.converted_thread_id = converted_thread_id
         self.participants.clear()
         self._presence_updated.clear()
         self._notify()

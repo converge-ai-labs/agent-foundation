@@ -4497,5 +4497,21 @@
   "Codex included allowance unavailable": "Codex 包含额度已用尽",
   "Included allowance reached; paid credits may still be used.": "包含额度已用尽，仍可能使用付费额度。",
   "Manage in Subscriptions": "在订阅设置中管理",
-  "Manage subscriptions": "管理订阅"
+  "Manage subscriptions": "管理订阅",
+  "Drafts": "草稿箱",
+  "No drafts": "没有草稿",
+  "Untitled draft": "无标题草稿",
+  "Unsent reply": "未发送的回复",
+  "Loading drafts…": "正在加载草稿…",
+  "Filter drafts by project": "按项目筛选草稿",
+  "Show more drafts": "显示更多草稿",
+  "Show fewer drafts": "收起草稿",
+  "Discard draft: {{title}}": "丢弃草稿：{{title}}",
+  "Draft settings changed elsewhere. Review them before sending.": "草稿设置已在别处更改。发送前请检查设置。",
+  "This draft is no longer available.": "这份草稿已不可用。",
+  "View all": "查看全部",
+  "Check the previous chat before sending its recovered draft.": "发送恢复的草稿前，请先查看原聊天。",
+  "Unsent since {{time}}": "自 {{time}} 起未发送",
+  "{{count, number}} attachments_other": "{{count, number}} 个附件",
+  "{{count, number}} drafts_other": "{{count, number}} 份草稿"
 }

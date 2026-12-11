@@ -219,7 +219,18 @@ from a13n_harness_ui.share_models import (
     ShareScope,
     ShareUpdate,
 )
-from a13n_harness_ui.shared_drafts import DraftCapture, DraftCommand, DraftFrame, DraftSummary
+from a13n_harness_ui.shared_drafts import (
+    DraftCapture,
+    DraftCommand,
+    DraftFrame,
+    DraftSummary,
+    NewDraftCreate,
+    NewDraftDetail,
+    NewDraftPatch,
+    NewDraftPromoted,
+    NewDraftPromoteRequest,
+    NewDraftSummary,
+)
 from a13n_harness_ui.sharing import GuestToolEvents, forbidden, guest_thread_summary, guest_transcript
 from a13n_harness_ui.side import SideCancel, SideDelta, SideEvent, SideFrame, SideQuestion, SideTurn
 from a13n_harness_ui.storage.shares import unavailable
@@ -896,6 +907,9 @@ def create_webui(
             "side_turn_conflict",
             "side_session_stale",
             "side_parent_archived",
+            "draft_already_promoted",
+            "draft_discarded",
+            "draft_promoted_thread_deleted",
         }:
             status = 409
         elif code in {
@@ -931,9 +945,12 @@ def create_webui(
             status = 422
         elif code == "host_git_timeout":
             status = 504
-        elif code in {"connector_missing", "connector_setup_missing", "tool_execution_unavailable"} or code.endswith(
-            "not_found"
-        ):
+        elif code in {
+            "connector_missing",
+            "connector_setup_missing",
+            "tool_execution_unavailable",
+            "draft_missing",
+        } or code.endswith("not_found"):
             status = 404
         return _error(code, str(exc), status)
 
@@ -1380,6 +1397,159 @@ def create_webui(
     @server.get("/api/drafts", response_model=tuple[DraftSummary, ...])
     async def list_unsent_drafts() -> tuple[DraftSummary, ...]:
         return await app().list_unsent_drafts()
+
+    @server.get("/api/new-drafts", response_model=tuple[NewDraftSummary, ...])
+    async def list_new_drafts() -> tuple[NewDraftSummary, ...]:
+        return await app().list_new_drafts()
+
+    @server.post("/api/new-drafts", response_model=NewDraftDetail, openapi_extra=_body(NewDraftCreate))
+    async def create_new_draft(request: Request, response: Response) -> NewDraftDetail:
+        command = await _document(request, NewDraftCreate, max_bytes=1_500_000)
+        try:
+            detail, created = await app().create_new_draft(command)
+        except ValueError as exc:
+            raise HarnessUiError(str(exc), code="draft_invalid") from exc
+        response.status_code = 201 if created else 200
+        return detail
+
+    @server.get("/api/new-drafts/{draft_id}", response_model=NewDraftDetail)
+    async def get_new_draft(draft_id: str) -> NewDraftDetail:
+        return await app().get_new_draft(draft_id)
+
+    @server.patch("/api/new-drafts/{draft_id}", response_model=NewDraftDetail, openapi_extra=_body(NewDraftPatch))
+    async def update_new_draft(draft_id: str, request: Request) -> NewDraftDetail:
+        patch = await _document(request, NewDraftPatch)
+        try:
+            return await app().update_new_draft(draft_id, patch)
+        except ValueError as exc:
+            raise HarnessUiError(str(exc), code="draft_invalid") from exc
+
+    @server.delete("/api/new-drafts/{draft_id}", status_code=204)
+    async def discard_new_draft(draft_id: str) -> Response:
+        await app().discard_new_draft(draft_id)
+        return Response(status_code=204)
+
+    @server.post(
+        "/api/new-drafts/{draft_id}/attachments",
+        response_model=ThreadAttachment,
+        status_code=201,
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}},
+            }
+        },
+    )
+    async def upload_new_draft_attachment(
+        draft_id: str, request: Request, name: Annotated[str, Query(min_length=1, max_length=255)]
+    ) -> ThreadAttachment:
+        data = bytearray()
+        async for chunk in request.stream():
+            if len(data) + len(chunk) > MAX_ATTACHMENT_BYTES:
+                raise HarnessUiError("Attachment exceeds 10 MiB.", code="request_too_large")
+            data.extend(chunk)
+        media_type = request.headers.get("content-type", "").split(";", 1)[0]
+        try:
+            return await app().stage_new_draft_attachment(
+                draft_id=draft_id,
+                upload=AttachmentUpload(
+                    name, bytes(data), media_type if media_type and media_type != "application/octet-stream" else None
+                ),
+            )
+        except ValueError as exc:
+            raise HarnessUiError(str(exc), code="attachment_invalid") from exc
+
+    @server.get(
+        "/api/new-drafts/{draft_id}/attachments/{attachment_id}/metadata",
+        response_model=ThreadAttachment,
+    )
+    async def new_draft_attachment_metadata(draft_id: str, attachment_id: str) -> ThreadAttachment:
+        try:
+            attachment, _ = await app().read_new_draft_attachment(draft_id=draft_id, attachment_id=attachment_id)
+        except ValueError as exc:
+            raise HarnessUiError(str(exc), code="attachment_invalid") from exc
+        return attachment
+
+    @server.get("/api/new-drafts/{draft_id}/attachments/{attachment_id}")
+    async def download_new_draft_attachment(draft_id: str, attachment_id: str) -> Response:
+        try:
+            attachment, data = await app().read_new_draft_attachment(draft_id=draft_id, attachment_id=attachment_id)
+        except ValueError as exc:
+            raise HarnessUiError(str(exc), code="attachment_invalid") from exc
+        return Response(
+            data,
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": f"attachment; filename*=UTF-8''{quote(attachment.name, safe='')}",
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    @server.post(
+        "/api/new-drafts/{draft_id}/promote",
+        response_model=NewDraftPromoted,
+        openapi_extra=_body(NewDraftPromoteRequest),
+    )
+    async def promote_new_draft(draft_id: str, request: Request, response: Response) -> NewDraftPromoted:
+        body = await _document(request, NewDraftPromoteRequest)
+        promoted = await app().promote_new_draft(draft_id, body)
+        response.status_code = 201 if promoted.created_now else 200
+        return promoted
+
+    @server.websocket("/api/new-drafts/{draft_id}/connect")
+    async def connect_new_draft(socket: WebSocket, draft_id: str) -> None:
+        if not await authenticate_browser(socket):
+            return
+        delivery = InteractiveOutput(socket)
+        editors = AsyncExitStack()
+        try:
+            draft, participant = await editors.enter_async_context(app().new_draft_editor(draft_id))
+        except HarnessUiError as exc:
+            await delivery.send(ErrorEnvelope(error=ErrorBody(code=exc.code, message=str(exc))))
+            await delivery.close(code=4404)
+            return
+        try:
+            async with create_task_group() as group:
+
+                async def output() -> None:
+                    while True:
+                        changed = draft.changed
+                        frame = draft.frame(participant, include_options=True)
+                        await delivery.send(frame)
+                        if frame.closed:
+                            await delivery.close()
+                            group.cancel_scope.cancel()
+                            return
+                        while not changed.is_set():
+                            with move_on_after(1):
+                                await changed.wait()
+                            draft.expire_presence()
+
+                group.start_soon(output)
+                try:
+                    while True:
+                        try:
+                            command = DraftCommand.model_validate_json(await receive_text(socket, limit=710000))
+                            await app().edit_new_draft(draft_id, participant, command)
+                        except (ValidationError, ValueError):
+                            await delivery.send(
+                                ErrorEnvelope(
+                                    error=ErrorBody(
+                                        code="draft_invalid",
+                                        message="Invalid shared draft; local edits were not accepted.",
+                                    )
+                                )
+                            )
+                        except HarnessUiError as exc:
+                            await delivery.send(ErrorEnvelope(error=ErrorBody(code=exc.code, message=str(exc))))
+                except WebSocketDisconnect:
+                    pass
+                finally:
+                    group.cancel_scope.cancel()
+        finally:
+            with CancelScope(shield=True):
+                await editors.aclose()
 
     @server.websocket("/api/shared/{share_id}/threads/{thread_id}/draft/connect")
     @server.websocket("/api/threads/{thread_id}/draft/connect")
@@ -3460,10 +3630,11 @@ def create_webui(
             "settings/diagnostics",
             "settings/apps",
             "archived",
+            "drafts",
             "inbox",
             "memory",
             "usage",
-        } or (len(segments) == 2 and segments[0] in {"threads", "projects"} and bool(segments[1]))
+        } or (len(segments) == 2 and segments[0] in {"threads", "projects", "drafts"} and bool(segments[1]))
         recognized = recognized or (
             len(segments) >= 3 and all(segments[:3]) and (segments[0] == "apps" or segments[:2] == ["settings", "apps"])
         )
@@ -3574,6 +3745,12 @@ def openapi_document(server: FastAPI) -> dict[str, Any]:
         },
         "draft": {
             "path": "/api/threads/{thread_id}/draft/connect",
+            "input": {"$ref": "#/components/schemas/DraftCommand"},
+            "output": {"$ref": "#/components/schemas/DraftFrame"},
+            "error": {"$ref": "#/components/schemas/ErrorEnvelope"},
+        },
+        "new_draft": {
+            "path": "/api/new-drafts/{draft_id}/connect",
             "input": {"$ref": "#/components/schemas/DraftCommand"},
             "output": {"$ref": "#/components/schemas/DraftFrame"},
             "error": {"$ref": "#/components/schemas/ErrorEnvelope"},

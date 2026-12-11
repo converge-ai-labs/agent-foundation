@@ -202,6 +202,7 @@ export class ThreadDraft {
   }
 
   coordinatorUncertain = false;
+  convertedThreadId: string | undefined;
   replacement: Schema<"DraftFrame"> | undefined;
   private accepted: Y.Snapshot | undefined;
   private acceptedUpdate: string | undefined;
@@ -353,7 +354,17 @@ export class ThreadDraft {
     for (const key of this.uploads.keys())
       if (!this.doc.getMap("attachments").has(key)) this.uploads.delete(key);
   }
-  receive(frame: Schema<"DraftFrame">) {
+  mergeUnacknowledgedFrom(source: ThreadDraft) {
+    if (this === source || !this.draftId || this.draftId !== source.draftId)
+      return;
+    const unsentOptions =
+      source.acceptedOptions &&
+      !covers(source.acceptedOptions, Y.snapshot(source.optionsDoc));
+    if (!source.hasUnacknowledgedEdits && !unsentOptions) return;
+    Y.applyUpdate(this.doc, Y.encodeStateAsUpdate(source.doc));
+    Y.applyUpdate(this.optionsDoc, Y.encodeStateAsUpdate(source.optionsDoc));
+  }
+  receive(frame: Schema<"DraftFrame">, acceptsConversion = false) {
     if (this.draftId && this.draftId !== frame.draft_id) {
       this.replacement = frame;
       this.status = "Server restarted";
@@ -363,6 +374,8 @@ export class ThreadDraft {
     this.draftId = frame.draft_id;
     this.participantId = frame.participant_id;
     this.participants = frame.participants;
+    if (acceptsConversion && frame.converted_thread_id)
+      this.convertedThreadId = frame.converted_thread_id;
     if (frame.update_base64 !== this.acceptedUpdate) {
       const update = decode(frame.update_base64);
       const server = replica(update);
@@ -478,6 +491,8 @@ export class ThreadDraft {
     unauthorized: () => void,
     composerProtected = () => false,
   ) {
+    this.convertedThreadId = undefined;
+    const preThread = threadId.startsWith("draft_");
     let stopped = false;
     let socket: WebSocket | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
@@ -600,7 +615,9 @@ export class ThreadDraft {
       this.status = "Connecting";
       this.notify();
       const url = transport.socketUrl(
-        `/api/threads/${encodeURIComponent(threadId)}/draft/connect`,
+        preThread
+          ? `/api/new-drafts/${encodeURIComponent(threadId)}/connect`
+          : `/api/threads/${encodeURIComponent(threadId)}/draft/connect`,
       );
       const ws = new WebSocket(url);
       socket = ws;
@@ -653,7 +670,7 @@ export class ThreadDraft {
           const first = !joined;
           joined = true;
           if (frame.draft_id !== this.draftId) inFlight = undefined;
-          this.receive(frame as Schema<"DraftFrame">);
+          this.receive(frame as Schema<"DraftFrame">, preThread);
           if (socket !== ws) return;
           if (
             inFlight &&
@@ -695,6 +712,8 @@ export class ThreadDraft {
           unauthorized();
           return;
         }
+        if (preThread && (this.convertedThreadId || event.code === 4404))
+          return;
         scheduleRetry();
       };
     };

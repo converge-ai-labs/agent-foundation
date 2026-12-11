@@ -340,6 +340,7 @@ def test_migration_history_clean_upgrade_and_schema_parity(tmp_path: Path) -> No
             "web_push_subscription",
             "thread_link",
             "webui_draft",
+            "webui_new_draft",
         }
         with engine.connect() as connection:
             context = MigrationContext.configure(
