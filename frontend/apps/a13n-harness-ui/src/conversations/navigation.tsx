@@ -77,6 +77,7 @@ import { writePreference } from "../shell/preferences";
 import {
   NavigationDisplay,
   metadataFields,
+  guestMetadataFields,
   metadataIcons,
   readGrouping,
   readMetadata,
@@ -324,25 +325,22 @@ export function ConversationNavigation({
   const chatOrder = useChatOrder();
   const transport = useTransport();
   const guest = Boolean(transport.shareId);
-  const visibleFields = guest
-    ? metadataFields.filter(
-        (field) => field === "project" || field === "updated",
-      )
-    : metadataFields;
+  const visibleFields = guest ? guestMetadataFields : metadataFields;
   const display = useMemo(
     () => ({
       groupBy: view,
       metadata: guest
-        ? metadata.filter((field) => field === "project" || field === "updated")
+        ? metadata.filter((field) => visibleFields.includes(field))
         : metadata,
       projects: projectNames,
       projectsLoaded: projects.data !== undefined,
       now,
     }),
-    [view, metadata, guest, projectNames, projects.data, now],
+    [view, metadata, visibleFields, projectNames, projects.data, now],
   );
   const metadataLabels = {
     branch: t("Branch"),
+    link: t("Link"),
     project: t("Project"),
     host: t("Host"),
     updated: t("Updated time"),

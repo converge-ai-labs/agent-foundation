@@ -429,6 +429,12 @@ class HostGit:
         )
         return raw, _changes(raw)
 
+    async def is_default_branch(self, repository: GitRepository) -> bool:
+        prefix = "refs/remotes/origin/"
+        _, raw, _ = await _git(Path(repository.root), "symbolic-ref", "--quiet", f"{prefix}HEAD", accepted=(0, 1))
+        ref = _text(raw).removesuffix("\n")
+        return repository.branch == ref.removeprefix(prefix) if ref else repository.branch in {"main", "master"}
+
     async def _branch_base(self, repository: GitRepository) -> tuple[str | None, str | None]:
         if repository.head_oid is None:
             return None, None

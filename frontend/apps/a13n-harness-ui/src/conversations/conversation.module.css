@@ -373,14 +373,16 @@
   color: var(--a13n-secondary);
 }
 .threadDisclosure {
+  position: relative;
+  z-index: 1;
   cursor: pointer;
 }
 .threadPinIcon {
   color: var(--a13n-tertiary);
   pointer-events: none;
 }
-.threadRow:has(.threadDisclosure) .threadLink,
-.threadRow:has(.threadPinIcon) .threadLink {
+.threadRow:has(.threadDisclosure) .threadContent,
+.threadRow:has(.threadPinIcon) .threadContent {
   padding-inline-start: 8px;
 }
 .threadDisclosure:focus-visible {
@@ -400,6 +402,8 @@
   background: var(--a13n-selected);
 }
 .threadActions {
+  position: relative;
+  z-index: 1;
   flex-shrink: 0;
   margin-top: 0;
   margin-inline-end: 4px;
@@ -411,9 +415,8 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  width: 24px;
-  height: 30px;
-  margin-inline-end: 4px;
+  width: 16px;
+  height: 18px;
   color: var(--a13n-tertiary);
 }
 @media (hover: hover) and (pointer: fine) {
@@ -427,20 +430,6 @@
       top: 50%;
       translate: 0 -50%;
       inset-inline-end: 0;
-    }
-    &:not([data-metadata]):is(:hover, :focus-within, :has([data-popup-open]))
-      .threadLink {
-      padding-inline-end: 32px;
-    }
-    &:has(
-        .threadStar,
-        .coordinatorActivity,
-        .threadStatus,
-        .draftMarker,
-        .resultDot
-      ):not([data-metadata]):is(:hover, :focus-within, :has([data-popup-open]))
-      .threadLink {
-      padding-inline-end: 8px;
     }
     &:is(:hover, :focus-within, :has([data-popup-open]))
       :is(
@@ -469,28 +458,53 @@
   color: var(--a13n-text);
   background: transparent;
 }
-.threadLink {
+.threadContent {
   flex: 1;
   min-width: 0;
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 8px;
+  column-gap: 8px;
   min-height: 30px;
   padding: 4px 8px;
   padding-inline-start: var(--thread-label-inset, 32px);
-  border-radius: 8px;
   color: var(--a13n-text);
-  text-decoration: none;
   font-size: var(--harness-nav-font);
   line-height: 20px;
 }
-.threadLink:hover,
-.selected {
-  color: var(--a13n-text);
+.threadLink > strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 400;
+}
+.threadLink {
+  color: inherit;
+  text-decoration: none;
+}
+/* The chat link covers the row; the bookmark, disclosure and menu sit above it. */
+.threadLink::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 8px;
 }
 .threadLink:focus-visible {
+  outline: none;
+}
+.threadLink:focus-visible::after {
   outline: 1px solid var(--ring);
   outline-offset: -2px;
+}
+.threadMarkers {
+  display: flex;
+  align-items: center;
+}
+@media (hover: hover) and (pointer: fine) {
+  .threadMarkers {
+    min-width: 16px;
+  }
 }
 .threadStatus,
 .draftMarker {
@@ -506,44 +520,26 @@
   width: 14px;
   height: 14px;
 }
-.threadLink > span {
-  min-width: 0;
-}
-.threadLabel {
-  flex: 1;
-}
-.threadRow[data-metadata],
-.threadRow[data-metadata] .threadLink {
+.threadRow[data-metadata] {
   align-items: flex-start;
 }
-.threadRow[data-metadata]
-  :is(.threadStatus, .coordinatorActivity, .draftMarker, .resultDot) {
-  margin-block-start: 1px;
+.threadRow[data-metadata] .threadActions {
+  position: absolute;
+  top: 15px;
+  inset-inline-end: 0;
+  translate: 0 -50%;
 }
-.threadRow[data-metadata] .resultDot {
-  min-height: 18px;
-}
-@media (hover: hover) and (pointer: fine) {
-  .threadRow[data-metadata] .threadActions {
-    top: 15px;
-  }
-  .threadRow[data-metadata]:not(
-      :has(
-        .threadStar,
-        .coordinatorActivity,
-        .threadStatus,
-        .draftMarker,
-        .resultDot
-      )
-    )
-    .threadLink {
-    padding-inline-end: 32px;
+@media (hover: none), (pointer: coarse), (pointer: none) {
+  /* The always-visible menu reserves room on the title line only. */
+  .threadRow[data-metadata] .threadMarkers {
+    padding-inline-end: 28px;
   }
 }
 .threadMetadata {
+  grid-column: 1 / -1;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   width: max-content;
   max-width: 100%;
   min-width: 0;
@@ -572,28 +568,88 @@
 .threadMetadata > :is([data-field="branch"], [data-field="project"]) {
   flex: 1 1 0;
   max-width: max-content;
+  overflow: hidden;
 }
 .threadMetadata > [data-field="updated"] {
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
 }
-.threadLink strong {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 400;
+.threadMetadata > [data-field="host"] {
+  min-width: calc(14px + 5ch);
 }
-.threadLink small {
-  display: block;
-  color: var(--a13n-secondary);
-  font-size: var(--harness-nav-font);
-  margin-top: 4px;
+.threadMetadata .threadLinkChip {
+  position: relative;
+  z-index: 1;
+  pointer-events: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  text-decoration: none;
+  cursor: pointer;
 }
-.threadLink .coordinatorActivity {
+.threadLinkChip[data-compact] {
   flex-shrink: 0;
+}
+.threadLinkChip:not([data-compact]) {
+  flex: 3 1 0;
+  max-width: max-content;
+}
+.threadLinkChip:is(:hover, :focus-visible) {
+  color: var(--a13n-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.threadLinkChip:focus-visible {
+  outline: 1px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+.threadLinkPreview {
+  width: 288px;
+  max-width: var(--available-width);
+}
+.threadLinkPreview [data-slot="popover-viewport"] {
+  --viewport-inline-padding: 6px;
+  padding-block: 6px;
+}
+.threadLinkPreviewTitle {
+  padding: 4px 6px;
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-xs);
+  line-height: 16px;
+}
+.threadLinkPreviewList {
+  display: grid;
+  gap: 2px;
+}
+.threadLinkPreviewList a {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 5px 6px;
+  border-radius: 6px;
+  color: inherit;
+  font-size: var(--a13n-text-sm);
+  line-height: 17px;
+}
+.threadLinkPreviewList a:is(:hover, :focus-visible) {
+  background: var(--a13n-hover);
+}
+.threadLinkPreviewList a > svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+.threadLinkPreviewName {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.threadContent .coordinatorActivity {
   min-width: 18px;
-  margin: 0;
   padding: 0 5px;
   border-radius: 8px;
   background: var(--a13n-selected);
@@ -1001,13 +1057,12 @@
 }
 @media (pointer: coarse) {
   .groupToggle,
-  .threadLink {
+  .threadContent {
     min-height: 44px;
   }
   .groupActions button,
   .threadActions,
-  .threadDisclosure,
-  .threadStar {
+  .threadDisclosure {
     height: 44px;
   }
   .messageActions button {

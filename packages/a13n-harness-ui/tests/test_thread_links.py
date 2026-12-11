@@ -204,7 +204,7 @@ async def test_guest_cannot_read_unlink_or_probe_owner_status(tmp_path, monkeypa
         thread_id = (await app.create_thread()).thread_id
         url = "https://github.com/org/private/issues/23"
         body = {"kind": "url", "target": url}
-        await app._thread_links.link(thread_id, "url", url, None, allow_host_git=False)
+        await app._store.threads.link(thread_id, "url", url, None)
         owner_route = f"/api/threads/{thread_id}/links"
         prefix, guest = await create_link(client, "thread", thread_id, permission="prompt")
         for route in (owner_route, f"{prefix}/threads/{thread_id}/links"):
@@ -248,13 +248,21 @@ async def test_background_links_return_cached_targets_and_signal_only_changes(tm
         params = {"refresh": "background"}
         headers = {"Authorization": "Bearer owner-test-key"}
         for thread_id in (first, other, deferred):
-            await app._thread_links.link(thread_id, "url", target, None, allow_host_git=False)
+            await app._store.threads.link(thread_id, "url", target, None)
+        save_statuses = app._store.threads.save_url_link_statuses
+
+        async def save_with_cas_loss(thread_id, updates):
+            if thread_id == first:
+                return False
+            return await save_statuses(thread_id, updates)
+
+        monkeypatch.setattr(app._store.threads, "save_url_link_statuses", save_with_cas_loss)
         refreshed = Event()
         refresh = app._thread_links._refresh
 
-        async def observe_refresh(thread, *args):
-            await refresh(thread, *args)
-            if thread.thread_id == deferred:
+        async def observe_refresh(thread_id, *args):
+            await refresh(thread_id, *args)
+            if thread_id == deferred:
                 refreshed.set()
 
         monkeypatch.setattr(app._thread_links, "_refresh", observe_refresh)
@@ -277,6 +285,11 @@ async def test_background_links_return_cached_targets_and_signal_only_changes(tm
                 updated = await client.get(f"/api/threads/{deferred}/links", params=params, headers=headers)
                 assert updated.json()["refresh_deferred"] is False
                 assert updated.json()["urls"][0]["github"]["title"] == "Ready"
+                await refreshed.wait()
+                event = await summary.receive()
+                assert event.kind == "thread_links" and event.thread_id == deferred
+                refreshed = Event()
+                await client.get(f"/api/threads/{deferred}/links", params=params, headers=headers)
                 await refreshed.wait()
                 boundary = app._summary_hub.cursor.sequence
                 while event.sequence < boundary:

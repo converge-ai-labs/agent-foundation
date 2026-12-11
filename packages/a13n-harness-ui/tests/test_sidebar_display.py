@@ -1,11 +1,14 @@
 """Activity navigation partitions status before pagination and reads only retained metadata."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from itertools import count
 
 import httpx
+import httpx2
 import pytest
 from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection
 from a13n_harness_ui.errors import HarnessUiError
+from a13n_harness_ui.github_link_status import GitHubLinkStatus
 from a13n_harness_ui.host_git import HostGit
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.storage.contracts import (
@@ -15,7 +18,8 @@ from a13n_harness_ui.storage.contracts import (
     ThreadExecution,
 )
 from a13n_harness_ui.surfaces import NewThreadDefaults, ThreadMetadataMutation, ThreadMetadataPatch
-from a13n_harness_ui.thread_link_models import WorktreeLink
+from a13n_harness_ui.thread_link_models import GitHubLinkView, WorktreeLink
+from anyio import create_task_group
 
 from .protocol_test_support import listener_with_app
 from .test_app import _DeferredReconstructor, _write_configuration
@@ -195,7 +199,7 @@ async def test_branch_snapshot_precedence_updates_outside_activity_reads(tmp_pat
     linked = tmp_path / "linked"
     explicit = tmp_path / "explicit"
     git(primary, "worktree", "add", "-b", "linked-branch", str(linked))
-    git(primary, "worktree", "add", "-b", "explicit-branch", str(explicit))
+    git(primary, "worktree", "add", "-b", "main", str(explicit))
     configuration = _write_configuration(tmp_path)
 
     async def resolve(self, context, model_id):
@@ -231,12 +235,15 @@ async def test_branch_snapshot_precedence_updates_outside_activity_reads(tmp_pat
         assert (await row(worker.thread_id))["git_branch"] == "primary"
         await app.thread_links(worktree.thread_id)
         assert (await row(worktree.thread_id))["git_branch"] == "linked-branch"
+        implicit_main = await app.create_thread(defaults=defaults.model_copy(update={"local_roots": (str(explicit),)}))
+        await app.thread_links(implicit_main.thread_id)
+        assert (await row(implicit_main.thread_id))["git_branch"] == "main"
         await app._thread_links.link(worktree.thread_id, "worktree", str(explicit), None, allow_host_git=True)
-        assert (await row(worktree.thread_id))["git_branch"] == "explicit-branch"
+        assert (await row(worktree.thread_id))["git_branch"] == "main"
         await app._thread_links.link(
             worktree.thread_id, "worktree", str(tmp_path / "missing"), None, allow_host_git=True
         )
-        assert (await row(worktree.thread_id))["git_branch"] == "explicit-branch"
+        assert (await row(worktree.thread_id))["git_branch"] == "main"
         git(explicit, "checkout", "--detach")
         response = await client.get(
             "/api/host/git/status", params={"path": str(explicit), "thread_id": worktree.thread_id}, headers=owner
@@ -267,6 +274,27 @@ async def test_branch_snapshot_precedence_updates_outside_activity_reads(tmp_pat
         )
         assert (await row(worktree.thread_id))["git_branch"] == "linked-branch"
 
+        # A local-only main repository omits master unless origin/HEAD identifies another default.
+        git(primary, "checkout", "-b", "master")
+        await app.thread_links(coordinator.thread_id)
+        assert (await row(coordinator.thread_id))["git_branch"] is None
+        git(primary, "update-ref", "refs/remotes/origin/trunk", "HEAD")
+        git(primary, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+        await app.thread_links(coordinator.thread_id)
+        assert (await row(coordinator.thread_id))["git_branch"] == "master"
+        git(primary, "checkout", "-b", "trunk")
+        await app._thread_links.link(coordinator.thread_id, "worktree", str(linked), None, allow_host_git=True)
+        explicit_link = await app._thread_links.link(
+            coordinator.thread_id, "worktree", str(explicit), None, allow_host_git=True
+        )
+        assert (await row(coordinator.thread_id))["git_detached"]
+        git(primary, "worktree", "remove", str(explicit))
+        links = await app.thread_links(coordinator.thread_id)
+        assert next(link.state for link in links.worktrees if link.path == explicit_link.path) == "removed"
+        assert (await row(coordinator.thread_id))["git_branch"] == "linked-branch"
+        await app.unlink_thread_resource(coordinator.thread_id, "worktree", str(linked))
+        assert (await row(coordinator.thread_id))["git_branch"] is None
+
         async def forbidden_git(*args, **kwargs):
             pytest.fail("Activity reads must not probe Git")
 
@@ -279,6 +307,7 @@ async def test_branch_snapshot_precedence_updates_outside_activity_reads(tmp_pat
         )
         with monkeypatch.context() as patch:
             patch.setattr(HostGit, "discover", forbidden_git)
+            patch.setattr(HostGit, "is_default_branch", forbidden_git)
             response = await client.get("/api/threads/activity", params={"include_pending": True}, headers=owner)
             assert response.is_success, response.text
             assert (await row(worktree.thread_id))["git_branch"] == "linked-branch"
@@ -295,6 +324,105 @@ async def test_branch_snapshot_precedence_updates_outside_activity_reads(tmp_pat
             assert "git_branch" not in response.text and "linked-branch" not in response.text
             assert str(linked) not in response.text
         assert (await client.get("/api/threads/activity", headers=guest)).status_code in (401, 403, 404)
+
+
+async def test_activity_urls_merge_retained_status_without_enrichment_or_guest_exposure(tmp_path, monkeypatch):
+    pr = "https://github.com/example/project/pull/12"
+    newer_pr = "https://github.com/example/project/pull/13"
+    issue = "https://github.com/example/project/issues/14"
+    discussion = "https://github.com/example/project/discussions/15"
+    generic = "https://example.net/private"
+    title = "Private pull request title"
+    requests = []
+
+    async def fetch(self, client, resource, token):
+        requests.append((resource.kind, resource.number))
+        if resource.number == 12:
+            return GitHubLinkView(kind="pr", number=12, status="merged", title=title)
+        return None
+
+    monkeypatch.setattr(GitHubLinkStatus, "_fetch", fetch)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    async with shared_server(tmp_path) as (_, app, client):
+        thread = await app.create_thread()
+        other = await app.create_thread()
+        thread_id = thread.thread_id
+        before = await app._store.threads.get(thread_id)
+        owner = {"Authorization": "Bearer " + "owner-test-key"}
+        ticks = count()
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz):
+                return datetime(2026, 1, 1, tzinfo=tz) + timedelta(seconds=next(ticks))
+
+        async def no_worktrees(*args, **kwargs):
+            pytest.fail("Registering a URL must not probe worktrees")
+
+        with monkeypatch.context() as patch:
+            patch.setattr("a13n_harness_ui.storage.repositories.datetime", Clock)
+            patch.setattr(app._thread_links, "_worktrees", no_worktrees)
+            # Let the scheduled task finish by joining its group, without clock-based polling.
+            async with create_task_group() as tasks:
+                patch.setattr(app._thread_links, "_tasks", tasks)
+                await app._thread_links.link(thread_id, "url", generic, "Read me", allow_host_git=False)
+                assert app._thread_links._refresh_count == 0
+                original = await app._thread_links.link(thread_id, "url", pr, None, allow_host_git=False)
+            for url in (newer_pr, issue, discussion):
+                await app._store.threads.link(thread_id, "url", url, None)
+        assert requests == [("pr", 12)]
+        statuses = app._thread_links._github
+        statuses._statuses.clear()
+        saved = next(
+            link for link in (await app._store.threads.url_links_for_threads((thread_id,)))[thread_id] if link.url == pr
+        )
+        assert saved.updated_at == original.updated_at
+        assert saved.status_snapshot == GitHubLinkView(kind="pr", number=12, status="merged", title=title)
+        after = await app._store.threads.get(thread_id)
+        assert (after.touched_at, after.metadata_version) == (before.touched_at, before.metadata_version)
+
+        async def lookup():
+            response = await client.post(
+                "/api/threads/activity/lookup", headers=owner, json={"thread_ids": [thread_id, other.thread_id]}
+            )
+            assert response.is_success, response.text
+            return {row["thread"]["thread_id"]: row["url_links"] for row in response.json()}
+
+        async def forbidden(*args, **kwargs):
+            pytest.fail("Activity reads must not look up GitHub status")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(GitHubLinkStatus, "status", forbidden)
+            rows = await lookup()
+            links = rows[thread_id]
+            assert [link["url"] for link in links] == [newer_pr, pr, issue, discussion, generic]
+            assert [link["github"]["number"] if link["github"] else None for link in links] == [13, 12, 14, 15, None]
+            assert links[1]["github"]["title"] == title and links[1]["github"]["status"] == "merged"
+            assert links[-1]["label"] == "Read me"
+            assert rows[other.thread_id] == []
+            response = await client.get("/api/threads/activity", headers=owner)
+            assert response.is_success, response.text
+            assert (
+                next(row["url_links"] for row in response.json()["rows"] if row["thread"]["thread_id"] == thread_id)
+                == links
+            )
+
+        title = "Latest cached title"
+        async with httpx2.AsyncClient() as github:
+            await statuses.status(github, pr)
+        assert (await lookup())[thread_id][1]["github"]["title"] == title
+        await app.thread_links(thread_id, refresh="sync")
+        statuses._statuses.clear()
+        assert (await lookup())[thread_id][1]["github"]["title"] == title
+
+        prefix, guest = await create_link(client, "thread", thread_id)
+        for path in (prefix + "/threads", prefix + f"/threads/{thread_id}"):
+            response = await client.get(path, headers=guest)
+            assert response.is_success, response.text
+            assert "url_links" not in response.text and pr not in response.text and title not in response.text
+        response = await client.post("/api/threads/activity/lookup", headers=guest, json={"thread_ids": [thread_id]})
+        assert response.status_code in (401, 403, 404)
 
 
 async def test_activity_host_uses_accepted_devices_and_hides_them_from_guests(tmp_path):

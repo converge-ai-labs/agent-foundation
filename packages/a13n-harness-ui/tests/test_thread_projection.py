@@ -57,6 +57,7 @@ async def test_retained_review_accepts_transcript_text_and_preserves_truncation(
         store=Mock(spec=LocalStore),
         configurations=Mock(spec=CompositionAcceptanceService),
         threads=threads,
+        thread_links=None,
         thread_service=Mock(spec=ThreadService),
         root_runs=Mock(spec=RootRunCoordinator),
         children=Mock(spec=HarnessUiSubagentOperator),

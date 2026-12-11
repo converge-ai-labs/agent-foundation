@@ -447,21 +447,27 @@ def test_branch_snapshot_migration_preserves_thread_expression_indexes(tmp_path:
     previous = "7e7dff662336"
     migrator._run(lambda config: command.upgrade(config, previous), write=True)
     engine = create_engine(f"sqlite:///{path}")
-    indexes = text("SELECT name, sql FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'thread' ORDER BY name")
+    indexes = text(
+        "SELECT name, sql FROM sqlite_schema WHERE type = 'index' AND tbl_name IN ('thread', 'thread_link') ORDER BY name"
+    )
     try:
-        with engine.connect() as connection:
+        with engine.begin() as connection:
+            connection.execute(text("CREATE INDEX test_link_label ON thread_link (lower(label))"))
             before = connection.execute(indexes).all()
-        assert "ix_thread_root_touched" in {row.name for row in before}
+        assert {"ix_thread_root_touched", "test_link_label"} <= {row.name for row in before}
 
+        snapshot_columns = (("thread", "git_branch_snapshot"), ("thread_link", "status_snapshot_json"))
         migrator.upgrade()
         with engine.connect() as connection:
             assert connection.execute(indexes).all() == before
-            assert "git_branch_snapshot" in {column["name"] for column in inspect(connection).get_columns("thread")}
+            for table, column in snapshot_columns:
+                assert column in {item["name"] for item in inspect(connection).get_columns(table)}
 
         migrator._run(lambda config: command.downgrade(config, previous), write=True)
         with engine.connect() as connection:
             assert connection.execute(indexes).all() == before
-            assert "git_branch_snapshot" not in {column["name"] for column in inspect(connection).get_columns("thread")}
+            for table, column in snapshot_columns:
+                assert column not in {item["name"] for item in inspect(connection).get_columns(table)}
     finally:
         engine.dispose()
 

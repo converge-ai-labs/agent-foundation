@@ -38,6 +38,7 @@ from a13n_harness_ui.storage.contracts import (
     WorkingDirectoryMode,
 )
 from a13n_harness_ui.thread_files import ThreadAttachment
+from a13n_harness_ui.thread_link_models import UrlLinkView
 
 _MAX_FAILURE_MESSAGE = 32 * 1024
 _MAX_DEFERRED_RESPONSE_BYTES = 1024 * 1024
@@ -931,6 +932,7 @@ class ThreadActivityView(SurfaceModel):
     environment_name: str = Field(min_length=1, max_length=256)
     git_branch: str | None = None
     git_detached: bool = False
+    url_links: tuple[UrlLinkView, ...] = ()
     default_device_name: str | None = None
     default_device_remote: bool = False
     additional_device_count: int = Field(default=0, ge=0)

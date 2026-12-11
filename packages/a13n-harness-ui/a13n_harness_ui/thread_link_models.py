@@ -21,9 +21,17 @@ class WorktreeLink(_Link):
     path: str
 
 
+class GitHubLinkView(BaseModel):
+    kind: Literal["pr", "issue", "discussion"]
+    number: int
+    status: Literal["open", "draft", "merged", "closed", "answered"] | None = None
+    title: str | None = None
+
+
 class UrlLink(_Link):
     kind: Literal["url"] = "url"
     url: str
+    status_snapshot: GitHubLinkView | None = Field(default=None, exclude=True)
 
 
 type ThreadLink = WorktreeLink | UrlLink
@@ -36,13 +44,6 @@ class WorktreeLinkView(BaseModel):
     state: Literal["unavailable", "ready", "detached", "removed"] = "unavailable"
     branch: str | None = None
     head_oid: str | None = None
-
-
-class GitHubLinkView(BaseModel):
-    kind: Literal["pr", "issue", "discussion"]
-    number: int
-    status: Literal["open", "draft", "merged", "closed", "answered"] | None = None
-    title: str | None = None
 
 
 class UrlLinkView(UrlLink):
