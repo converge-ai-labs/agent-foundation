@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 550" role="img" aria-label="Illustrative timing for first model token and first tool start with 0.5, 2, and 5 seconds of sandbox wake time.">
+  <title>Modeled first-token and first-tool timing</title>
+  <desc>For each wake time, the chart compares eager, warmup with a snapshot, and on demand. Warmup overlaps the wake with up to 1.5 seconds of inference. The article’s table gives exact times.</desc>
+  <text class="pt ink" x="24" y="34" style="font-size: 21px">First model turn and sandbox readiness</text>
+  <text class="pt" x="24" y="61" style="font-size: 14px">Illustrative · 0.7 s model TTFT · tool requested at 1.5 s</text>
+  <path class="pl thick" d="M24 94H44"/>
+  <text class="pt ink" x="53" y="99" style="font-size: 13px">Sandbox wake</text>
+  <path class="pa thick" d="M190 94H210"/>
+  <text class="pt ink" x="219" y="99" style="font-size: 13px">Model turn</text>
+  <circle class="fi" cx="366" cy="94" r="4"/>
+  <text class="pt ink" x="378" y="99" style="font-size: 13px">First token</text>
+  <path class="fi" d="M525 88l6 6-6 6-6-6z"/>
+  <text class="pt ink" x="538" y="99" style="font-size: 13px">Tool can start</text>
+
+  <rect class="band" x="16" y="193" width="656" height="33" rx="4"/>
+  <rect class="band" x="16" y="317" width="656" height="33" rx="4"/>
+  <rect class="band" x="16" y="441" width="656" height="33" rx="4"/>
+  <path class="pf" d="M220 164V252M284 164V252M348 164V252M412 164V252M476 164V252M540 164V252M604 164V252M668 164V252 M220 288V376M284 288V376M348 288V376M412 288V376M476 288V376M540 288V376M604 288V376M668 288V376 M220 412V510M284 412V510M348 412V510M412 412V510M476 412V510M540 412V510M604 412V510M668 412V510"/>
+  <path class="pf" d="M24 125H696M24 252H696M24 376H696M24 510H696"/>
+
+  <g class="pt ink" style="font-size: 15px">
+    <text x="24" y="153">0.5 s · Warm container</text>
+    <text x="24" y="185">Eager</text>
+    <text x="24" y="214" class="pt acc" style="font-size: 15px">Warmup + snapshot</text>
+    <text x="24" y="244">On demand</text>
+    <text x="24" y="277">2.0 s · Paused microVM</text>
+    <text x="24" y="309">Eager</text>
+    <text x="24" y="338" class="pt acc" style="font-size: 15px">Warmup + snapshot</text>
+    <text x="24" y="368">On demand</text>
+    <text x="24" y="401">5.0 s · Cold resume</text>
+    <text x="24" y="433">Eager</text>
+    <text x="24" y="462" class="pt acc" style="font-size: 15px">Warmup + snapshot</text>
+    <text x="24" y="492">On demand</text>
+  </g>
+
+  <!-- One second is 64 units. In warmup rows, the two lanes run simultaneously. -->
+  <path class="pl thick" d="M220 180H252M220 215H252M316 239H348 M220 304H348M220 339H348M316 363H444 M220 428H540M220 463H540M316 487H636"/>
+  <path class="pa thick" d="M252 180H348M220 203H316M220 239H316 M348 304H444M220 327H316M220 363H316 M540 428H636M220 451H316M220 487H316"/>
+  <path class="pf dash" d="M316 327H348M316 451H540"/>
+  <g class="fi">
+    <circle cx="296.8" cy="180" r="4"/><circle cx="264.8" cy="203" r="4"/><circle cx="264.8" cy="239" r="4"/>
+    <circle cx="392.8" cy="304" r="4"/><circle cx="264.8" cy="327" r="4"/><circle cx="264.8" cy="363" r="4"/>
+    <circle cx="584.8" cy="428" r="4"/><circle cx="264.8" cy="451" r="4"/><circle cx="264.8" cy="487" r="4"/>
+    <path d="M348 174l6 6-6 6-6-6zM316 197l6 6-6 6-6-6zM348 233l6 6-6 6-6-6zM444 298l6 6-6 6-6-6zM348 333l6 6-6 6-6-6zM444 357l6 6-6 6-6-6zM636 422l6 6-6 6-6-6zM540 457l6 6-6 6-6-6zM636 481l6 6-6 6-6-6z"/>
+  </g>
+  <g class="pt" text-anchor="middle" style="font-size: 14px">
+    <text x="220" y="534">0</text><text x="284" y="534">1</text><text x="348" y="534">2</text><text x="412" y="534">3</text>
+    <text x="476" y="534">4</text><text x="540" y="534">5</text><text x="604" y="534">6</text><text x="668" y="534">7 s</text>
+  </g>
+</svg>

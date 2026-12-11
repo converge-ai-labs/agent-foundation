@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 360" role="img" aria-label="Inference starts from a saved workspace observation while the sandbox wakes in parallel.">
+  <title>Starting inference before the sandbox wakes</title>
+  <desc>A stack of workspace observations feeds an inference track. A separate track underneath shows sandbox preparation in progress.</desc>
+  <path class="pf" d="M40 65H680M40 301H680"/>
+  <text class="pt" x="70" y="49">SAVED WORKSPACE</text>
+  <text class="pt" x="357" y="49">NEXT RUN</text>
+  <rect class="pf" x="90" y="135" width="137" height="119" rx="5"/>
+  <rect class="pl" x="80" y="124" width="137" height="119" rx="5"/>
+  <rect class="band" x="70" y="113" width="137" height="119" rx="5"/>
+  <rect class="pa thin" x="70" y="113" width="137" height="119" rx="5"/>
+  <path class="pf" d="M70 140H207M111 161H180M111 179H170M111 197H184"/>
+  <path class="pa thin" d="M89 160l3 3 6-7M89 179h9M89 196l3 3 6-7"/>
+  <circle class="fa" cx="87" cy="127" r="3"/>
+  <circle class="ff" cx="100" cy="127" r="3"/>
+  <path class="pa" d="M207 170H285Q300 170 300 155V128Q300 113 315 113H345m-7-6 7 6-7 6"/>
+  <path class="pl" d="M279 183H285Q300 183 300 198V230Q300 245 315 245H348"/>
+  <path class="pf" d="M270 176H258V183H279"/>
+  <circle class="fi" cx="258" cy="183" r="3"/>
+  <rect class="band" x="355" y="86" width="295" height="54" rx="6"/>
+  <path class="pa" d="M369 115h28l12-15 14 28 13-19 12 6h26"/>
+  <path class="pa thick" d="M493 115h21m12 0h24m12 0h13m12 0h27m12 0h10"/>
+  <text class="pt acc" x="357" y="166">inference starts</text>
+  <path class="pl dash" d="M355 245H543"/>
+  <path class="pl" d="M538 239l7 6-7 6"/>
+  <rect class="pl" x="557" y="212" width="93" height="66" rx="5"/>
+  <path class="pf" d="M557 230H650M567 254H640"/>
+  <path class="pl thin" d="M571 241l6 5-6 5m12 0h10"/>
+  <circle class="fa" cx="570" cy="221" r="2.5"/>
+  <text class="pt ink" x="357" y="275">sandbox wakes</text>
+  <path class="pf" d="M139 254V301"/>
+  <circle class="fa" cx="139" cy="301" r="3"/>
+  <text class="pt ink" x="139" y="325" text-anchor="middle">bootstrap snapshot</text>
+</svg>

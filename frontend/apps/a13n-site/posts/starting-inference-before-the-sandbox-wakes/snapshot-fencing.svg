@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 408" role="img" aria-label="File context distinguishes present, absent, and unknown. PostgreSQL snapshot writes are fenced by generation and observed_at, with bounds of 256 KiB and eight directories per instance.">
+  <title>Observation states and PostgreSQL write fences</title>
+  <desc>A file may have a matching text prefix, confirmed absence, or no usable observation. Writes require current Attempt authority, current generation, and a timestamp at least as recent as the stored row for that generation. Unrepresentable captures advance the fence with an empty snapshot.</desc>
+  <text class="pt ink" x="24" y="35" style="font-size: 21px">What the record knows</text>
+  <path class="pf" d="M24 53H696"/>
+  <rect class="band" x="24" y="71" width="208" height="84" rx="5"/>
+  <rect class="pa thin" x="24" y="71" width="208" height="84" rx="5"/>
+  <circle class="fa" cx="43" cy="95" r="4"/>
+  <text class="pt acc" x="56" y="101" style="font-size: 16px">present</text>
+  <text class="pt" x="38" y="123" style="font-size: 13px">Text prefix for this</text>
+  <text class="pt" x="38" y="142" style="font-size: 13px">path and read profile</text>
+  <rect class="pl" x="256" y="71" width="208" height="84" rx="5"/>
+  <path class="pl" d="M271 95H279"/>
+  <text class="pt ink" x="288" y="101" style="font-size: 16px">absent</text>
+  <text class="pt" x="270" y="123" style="font-size: 13px">File confirmed missing</text>
+  <text class="pt" x="270" y="142" style="font-size: 13px">at this path</text>
+  <rect class="pl dash" x="488" y="71" width="208" height="84" rx="5"/>
+  <circle class="pf" cx="507" cy="95" r="4"/>
+  <text class="pt ink" x="520" y="101" style="font-size: 16px">unknown</text>
+  <text class="pt" x="502" y="123" style="font-size: 13px">No matching observation</text>
+  <text class="pt" x="502" y="142" style="font-size: 13px">Optional context defers</text>
+
+  <text class="pt ink" x="24" y="199" style="font-size: 21px">Which capture can update it</text>
+  <path class="pf" d="M24 217H696"/>
+  <rect class="pl" x="24" y="235" width="296" height="94" rx="5"/>
+  <text class="pt ink" x="38" y="260" style="font-size: 15px">Current Attempt authority</text>
+  <text class="pt" x="38" y="284" style="font-size: 13px">Generation matches instance</text>
+  <text class="pt" x="38" y="307" style="font-size: 13px">Same generation: observed_at ≥ row</text>
+  <path class="pa thin" d="M320 282H346m-6-5 6 5-6 5"/>
+  <rect class="band" x="356" y="235" width="340" height="94" rx="5"/>
+  <rect class="pa thin" x="356" y="235" width="340" height="94" rx="5"/>
+  <text class="pt acc" x="370" y="260" style="font-size: 15px">Write the bounded observation</text>
+  <text class="pt" x="370" y="284" style="font-size: 13px">256 KiB per snapshot</text>
+  <text class="pt" x="370" y="307" style="font-size: 13px">8 recent working dirs per instance</text>
+  <path class="pf" d="M526 329V353"/>
+  <rect class="pl dash" x="220" y="353" width="476" height="38" rx="5"/>
+  <text class="pt ink" x="234" y="377" style="font-size: 13px">Unrepresentable → empty snapshot, newer fence</text>
+</svg>
