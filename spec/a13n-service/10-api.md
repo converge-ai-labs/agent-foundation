@@ -54,10 +54,10 @@ Before Service 0.1, Service may make breaking changes and developers are respons
 
 ### Authentication
 
-Every route requires a credential except the health routes, the OpenAPI document (`/api/v1/openapi.json`), the API docs (`/api/v1/docs` and `/api/v1/docs/oauth2-redirect`) and the public account flows: authentication configuration, login, bootstrap while the Service is uninitialized ([03](03-tenancy.md#bootstrap)), password-reset request and confirmation, email-change confirmation, invitation acceptance and the connection OAuth callback. [03](03-tenancy.md#authentication) owns the credentials:
+Every route requires a credential except the health routes, the OpenAPI document (`/api/v1/openapi.json`), the API docs (`/api/v1/docs` and `/api/v1/docs/oauth2-redirect`) and the public account flows: authentication configuration, login, bootstrap while the Service is uninitialized ([03](03-tenancy.md#bootstrap)), password-reset request and confirmation, email-change confirmation, invitation acceptance, invite link registration and the connection OAuth callback. [03](03-tenancy.md#authentication) owns the credentials:
 
 - **Login session.** `POST /auth/login` sets the `__Host-a13n_session` cookie, or `a13n_session` when `server.public_url` is plain HTTP ([03](03-tenancy.md#authentication)). A cookie request with a method other than GET, HEAD or OPTIONS follows the [Origin and CSRF checks](03-tenancy.md#authentication). Login and the other public account `POST`s check `Origin` the same way.
-- **API key.** `Authorization: Bearer a13n_…`. A key is confined to exactly one workspace and holds only its principal's current verbs there, and at most `read` on its organization; account operations, issuing API keys or invitations and browser authorizations need a login session (403 `forbidden`, [03](03-tenancy.md#authorization)). When an `Authorization` header is present the cookie is ignored.
+- **API key.** `Authorization: Bearer a13n_…`. A key is confined to exactly one workspace and holds only its principal's current verbs there, and at most `read` on its organization; account operations and issuing API keys, invitations, invite links or browser authorizations require a login session (403 `forbidden`, [03](03-tenancy.md#authorization)). When an `Authorization` header is present the cookie is ignored.
 - **Run platform credential.** The Host privately supplies a short-lived bearer credential to its platform MCP client. Its selected operations, workspace, current authority and accepted authority ceiling apply to the internal business endpoint; direct HTTP and external management MCP refuse it; [03](03-tenancy.md#run-platform-credentials) owns issuance and invalidation. Models cannot supply or retrieve this credential.
 
 A missing or dead credential is 401 `unauthenticated`. Every authenticated response, a route's own response and an error after authentication included, carries `Cache-Control: no-store` (stored content keeps its own `private, no-store`, [representations](#representations)) and any renewed login cookie.
@@ -203,30 +203,32 @@ Paths are relative to `/api/v1` unless they start at the root. `{org}` is an org
 
 ### Authentication and account
 
-| Path                                          | Methods     | Owner                                              |
-| --------------------------------------------- | ----------- | -------------------------------------------------- |
-| `/auth/configuration`                         | GET         | [03](03-tenancy.md#identity-mail) (public)         |
-| `/auth/oidc/{provider_id}/start`              | GET         | [03](03-tenancy.md#openid-connect-sign-in)         |
-| `/auth/oidc/{provider_id}/callback`           | GET         | [03](03-tenancy.md#openid-connect-sign-in)         |
-| `/auth/oidc/{provider_id}/backchannel-logout` | POST        | [03](03-tenancy.md#openid-connect-logout) (public) |
-| `/auth/login`                                 | POST        | [03](03-tenancy.md#authentication) (public)        |
-| `/auth/bootstrap`                             | POST        | [03](03-tenancy.md#bootstrap) (public)             |
-| `/auth/logout`                                | POST        | [03](03-tenancy.md#openid-connect-logout)          |
-| `/auth/session`                               | GET         | [03](03-tenancy.md#authentication)                 |
-| `/auth/password-reset`                        | POST        | [03](03-tenancy.md#account-management) (public)    |
-| `/auth/password-reset/confirm`                | POST        | [03](03-tenancy.md#account-management) (public)    |
-| `/auth/email-change/confirm`                  | POST        | [03](03-tenancy.md#account-management) (public)    |
-| `/invitations/{invitation}/accept`            | POST        | [03](03-tenancy.md#invitations) (public)           |
-| `/users/me`                                   | GET, PATCH  | [03](03-tenancy.md#account-management)             |
-| `/users/me/password`                          | POST        | [03](03-tenancy.md#account-management)             |
-| `/users/me/disable`                           | POST        | [03](03-tenancy.md#disabling)                      |
-| `/users/me/login-sessions`                    | GET         | [03](03-tenancy.md#account-management)             |
-| `/users/me/login-sessions/{session}`          | DELETE      | [03](03-tenancy.md#account-management)             |
-| `/users/me/keys`                              | GET, POST   | [03](03-tenancy.md#api-keys)                       |
-| `/users/me/keys/{key}`                        | DELETE      | [03](03-tenancy.md#api-keys)                       |
-| `/users/me/audit-events`                      | GET         | [03](03-tenancy.md#audit)                          |
-| `/users/me/avatar`                            | PUT, DELETE | [03](03-tenancy.md#images)                         |
-| `/users/{user}/avatar`                        | GET         | [03](03-tenancy.md#images)                         |
+| Path                                          | Methods     | Owner                                                      |
+| --------------------------------------------- | ----------- | ---------------------------------------------------------- |
+| `/auth/configuration`                         | GET         | [03](03-tenancy.md#identity-mail) (public)                 |
+| `/auth/oidc/{provider_id}/start`              | GET         | [03](03-tenancy.md#openid-connect-sign-in)                 |
+| `/auth/oidc/{provider_id}/callback`           | GET         | [03](03-tenancy.md#openid-connect-sign-in)                 |
+| `/auth/oidc/{provider_id}/backchannel-logout` | POST        | [03](03-tenancy.md#openid-connect-logout) (public)         |
+| `/auth/login`                                 | POST        | [03](03-tenancy.md#authentication) (public)                |
+| `/auth/bootstrap`                             | POST        | [03](03-tenancy.md#bootstrap) (public)                     |
+| `/auth/logout`                                | POST        | [03](03-tenancy.md#openid-connect-logout)                  |
+| `/auth/session`                               | GET         | [03](03-tenancy.md#authentication)                         |
+| `/auth/password-reset`                        | POST        | [03](03-tenancy.md#account-management) (public)            |
+| `/auth/password-reset/confirm`                | POST        | [03](03-tenancy.md#account-management) (public)            |
+| `/auth/email-change/confirm`                  | POST        | [03](03-tenancy.md#account-management) (public)            |
+| `/invitations/{invitation}/accept`            | POST        | [03](03-tenancy.md#invitations) (public)                   |
+| `/invite-links/{link_id}/register`            | POST        | [03](03-tenancy.md#shareable-invite-links) (public)        |
+| `/invite-links/{link_id}/redeem`              | POST        | [03](03-tenancy.md#shareable-invite-links) (login session) |
+| `/users/me`                                   | GET, PATCH  | [03](03-tenancy.md#account-management)                     |
+| `/users/me/password`                          | POST        | [03](03-tenancy.md#account-management)                     |
+| `/users/me/disable`                           | POST        | [03](03-tenancy.md#disabling)                              |
+| `/users/me/login-sessions`                    | GET         | [03](03-tenancy.md#account-management)                     |
+| `/users/me/login-sessions/{session}`          | DELETE      | [03](03-tenancy.md#account-management)                     |
+| `/users/me/keys`                              | GET, POST   | [03](03-tenancy.md#api-keys)                               |
+| `/users/me/keys/{key}`                        | DELETE      | [03](03-tenancy.md#api-keys)                               |
+| `/users/me/audit-events`                      | GET         | [03](03-tenancy.md#audit)                                  |
+| `/users/me/avatar`                            | PUT, DELETE | [03](03-tenancy.md#images)                                 |
+| `/users/{user}/avatar`                        | GET         | [03](03-tenancy.md#images)                                 |
 
 ### Organizations, workspaces and members
 
@@ -248,6 +250,8 @@ Paths are relative to `/api/v1` unless they start at the root. `{org}` is an org
 | `/organizations/{org}/invitations`                     | GET, POST          | [03](03-tenancy.md#invitations)                            |
 | `/organizations/{org}/invitations/{invitation}/resend` | POST               | [03](03-tenancy.md#invitations)                            |
 | `/organizations/{org}/invitations/{invitation}/revoke` | POST               | [03](03-tenancy.md#invitations)                            |
+| `/organizations/{org}/invite-links`                    | GET, POST          | [03](03-tenancy.md#shareable-invite-links)                 |
+| `/organizations/{org}/invite-links/{link_id}/revoke`   | POST               | [03](03-tenancy.md#shareable-invite-links)                 |
 | `/organizations/{org}/audit-events`                    | GET                | [03](03-tenancy.md#audit)                                  |
 | `/workspaces`                                          | GET                | [03](03-tenancy.md#organizations-and-workspaces)           |
 | `/workspaces/{ws}`                                     | GET, PATCH         | [03](03-tenancy.md#organizations-and-workspaces)           |
@@ -258,6 +262,8 @@ Paths are relative to `/api/v1` unless they start at the root. `{org}` is an org
 | `/workspaces/{ws}/invitations`                         | GET, POST          | [03](03-tenancy.md#invitations)                            |
 | `/workspaces/{ws}/invitations/{invitation}/resend`     | POST               | [03](03-tenancy.md#invitations)                            |
 | `/workspaces/{ws}/invitations/{invitation}/revoke`     | POST               | [03](03-tenancy.md#invitations)                            |
+| `/workspaces/{ws}/invite-links`                        | GET, POST          | [03](03-tenancy.md#shareable-invite-links)                 |
+| `/workspaces/{ws}/invite-links/{link_id}/revoke`       | POST               | [03](03-tenancy.md#shareable-invite-links)                 |
 | `/workspaces/{ws}/service-accounts`                    | GET, POST          | [03](03-tenancy.md#service-accounts)                       |
 | `/workspaces/{ws}/service-accounts/{account}`          | GET, PATCH, DELETE | [03](03-tenancy.md#service-accounts)                       |
 | `/workspaces/{ws}/service-accounts/{account}/keys`     | GET, POST          | [03](03-tenancy.md#api-keys)                               |

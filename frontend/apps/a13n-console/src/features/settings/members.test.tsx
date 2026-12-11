@@ -614,3 +614,108 @@ it.each(["SSO member", "workspace administrator", "password sign-in disabled"])(
     ).toBeNull();
   },
 );
+
+it.each(["workspace", "organization"] as const)(
+  "creates, shows once, and revokes a shareable %s link even when passwords are disabled",
+  async (kind) => {
+    const target = kind === "workspace" ? scope : { kind, id: "org_acme" };
+    const api = `/api/v1/${kind}s/{${kind}_id}/invite-links`;
+    const path = { [`${kind}_id`]: target.id };
+    const inviteUrl =
+      "https://console.example.test/join/inl_new#token=disposable-test-token";
+    let item:
+      | {
+          id: string;
+          role: string;
+          version: number;
+          created_at: string;
+          expires_at: string;
+          revoked_at: string | null;
+        }
+      | undefined;
+    http.GET.mockImplementation(async (route: string) => ({
+      data: route.endsWith("/configuration")
+        ? { password_enabled: false }
+        : { items: route === api && item ? [item] : [], next_cursor: null },
+      response: new Response(),
+    }));
+    http.POST.mockImplementation(async (route: string) => {
+      if (route === api) {
+        item = {
+          id: "inl_new",
+          role: "admin",
+          version: 1,
+          created_at: new Date().toISOString(),
+          expires_at: new Date(Date.now() + 86400000).toISOString(),
+          revoked_at: null,
+        };
+        return {
+          data: { invite_link: item, invite_url: inviteUrl },
+          response: new Response(),
+        };
+      }
+      if (route === `${api}/{link_id}/revoke` && item) {
+        item = { ...item, version: 2, revoked_at: new Date().toISOString() };
+        return { data: item, response: new Response() };
+      }
+      throw new Error(`Unexpected POST: ${route}`);
+    });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={["/?tab=invitations"]}>
+          <MemberSettings scope={target} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const user = userEvent.setup();
+    await screen.findByText("No shareable links");
+    expect(
+      screen.getByRole("heading", { name: "Email invitations" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Invite" })).toBeNull();
+    await user.click(
+      screen.getByRole("button", { name: "Create invite link" }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Create invite link",
+    });
+    const role = within(dialog).getByRole("combobox", { name: "Role" });
+    expect(role.textContent).toContain("viewer");
+    await user.click(role);
+    await user.click(await screen.findByRole("option", { name: "admin" }));
+    await within(dialog).findByText(
+      /Anyone with this link can join with admin access/,
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "Create link" }),
+    );
+    await within(dialog).findByText(inviteUrl);
+    expect(within(dialog).getByRole("button", { name: "Copy" })).toBeTruthy();
+    expect(http.POST).toHaveBeenCalledWith(api, {
+      params: { path },
+      body: { role: "admin" },
+    });
+    await user.click(within(dialog).getByRole("button", { name: "Done" }));
+    const table = await screen.findByRole("table", { name: "Shareable links" });
+    await waitFor(() => expect(screen.queryByText(inviteUrl)).toBeNull());
+    expect(table.querySelector('[data-state="active"]')).toBeTruthy();
+    await user.click(
+      within(table).getByRole("button", { name: "Invite link actions" }),
+    );
+    await user.click(await screen.findByRole("menuitem", { name: "Revoke" }));
+    const confirmation = await screen.findByRole("dialog", {
+      name: "Revoke invite link",
+    });
+    await user.click(
+      within(confirmation).getByRole("button", { name: "Revoke invite link" }),
+    );
+    await waitFor(() =>
+      expect(table.querySelector('[data-state="revoked"]')).toBeTruthy(),
+    );
+    expect(within(table).getByRole("cell", { name: "—" })).toBeTruthy();
+    expect(http.POST).toHaveBeenLastCalledWith(`${api}/{link_id}/revoke`, {
+      params: { path: { ...path, link_id: "inl_new" } },
+      headers: { "If-Match": '"inl_new:1"' },
+    });
+  },
+);

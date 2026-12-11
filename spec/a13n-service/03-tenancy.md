@@ -12,6 +12,7 @@ Route paths and request/response shapes belong to [10: API](10-api.md); this cha
 - A **credential** proves that a request comes from a principal. There are three kinds: a password (one per user, verified, never looked up), an API key (long-lived, named, confined to one workspace) and a token (a login session or a one-use password-reset or email-change link: short-lived and looked up by hash).
 - A **grant** gives a principal a role at an organization or at one of its workspaces. A **role** is a named set of verbs.
 - An **invitation** is a pending grant for an email address, accepted through a one-use link.
+- A **shareable invite link** grants a role to eligible recipients at an organization or workspace until the link expires or is revoked.
 
 ## Tables
 
@@ -62,6 +63,11 @@ invitations
   CHECK (accepted_at IS NULL OR revoked_at IS NULL)
   CHECK ((accepted_at IS NULL) = (principal_id IS NULL))
 
+invite_links (inl)
+  id  organization_id  workspace_id NULL  role  token_hash  created_by_id
+  expires_at  revoked_at NULL  version  created_at  updated_at
+  UNIQUE (token_hash)
+
 audit_events
   id  organization_id NULL  workspace_id NULL  actor_id NULL  action  target_kind  target_id
   outcome  details  occurred_at
@@ -79,9 +85,9 @@ Notes on the shape:
 - `grants.workspace_id IS NULL` is an organization-scope grant; it applies to every workspace of the organization. `role` is validated text, not a database CHECK, because distributions add roles ([Roles and grant sources](#roles-and-grant-sources)). A role change replaces the row.
 - `workspaces.settings` holds workspace-wide defaults that are not resources; today only the media-understanding model defaults under `media`, owned by [04](04-resources.md). `organizations.settings.app_plugins` holds organization desired App enablement, owned by [15: App plugins](15-app-plugins.md#organization-policy-and-management).
 - `image` holds the reference to an organization's or workspace's icon or a user's avatar ([Images](#images)); service accounts have none. `description` is a service account's free text (at most 2048 characters, default empty).
-- `api_keys`, `grants`, `invitations` and `audit_events` reference their workspace by the pair `(organization_id, workspace_id)` ([Tenant integrity](#tenant-integrity)).
+- `api_keys`, `grants`, `invitations`, `invite_links` and `audit_events` reference their workspace by the pair `(organization_id, workspace_id)` ([Tenant integrity](#tenant-integrity)).
 - `audit_events.organization_id` is NULL only for account-wide events (a user's own account and login sessions), which belong to no tenant.
-- Principals, passwords, API keys and accepted invitations are never deleted; disabling and revocation are status columns, so history keeps every identity it names. Grants are deleted when an administrator removes them, and the [expiry sweep](#expiry) deletes dead tokens and dead unaccepted invitations.
+- Principals, passwords, API keys and accepted invitations are never deleted; disabling and revocation are status columns, so history keeps every identity it names. Grants are deleted when an administrator removes them, and the [expiry sweep](#expiry) deletes dead tokens, unaccepted invitations and shareable invite links.
 
 ## Authentication
 
@@ -317,6 +323,17 @@ Acceptance is public and proves possession of the link. A wrong token or unknown
 
 The invited role replaces any grant the principal already holds at that exact scope. The grant is recorded as the invitee's act, with `invitation_id` and `invited_by_id` in its audit details. Acceptance stamps `accepted_at` and `principal_id` and starts a login session.
 
+### Shareable invite links
+
+A signed-in administrator creates a link at their organization or active workspace with any registered role. Its expiry is `auth.invitation_seconds` after creation. The creation receipt shows `/join/{id}#token=…` once; Service stores only the token hash. Administrators list link metadata and revoke links with `If-Match`, including in archived workspaces. Archiving a workspace revokes all its unrevoked links in the same transaction.
+
+Recipients prove possession of the token. Missing or mismatched tokens and unknown IDs return `not_found`. Under the organization lock, both join paths require an unrevoked, unexpired link, a creator with current `admin` authority at the link's scope, and a still-registered role. An unusable link returns `conflict` with reason `revoked`, `expired`, or `inviter_lost_authority`, as applicable. Once the expiry sweep removes a link, its ID returns `not_found`.
+
+- **Register.** The recipient supplies an unused, case-normalized email, a new password and an optional name. The link authorizes registration without verifying ownership of the supplied address. Registration requires password sign-in and no external grant sources; otherwise it returns `forbidden`. The transaction creates the user, password, grant and login session together. An existing address returns `conflict` with reason `email_registered`; the recipient signs in separately. Registration rate limits apply per client address and normalized email.
+- **Redeem.** An active user presents a login session from password or OIDC sign-in. An effective grant at the exact scope returns `already_member` without a grant change or redemption event. For a workspace link, the same result applies when an inherited organization role already covers every requested verb in the workspace. The organization metadata `read` projected from a workspace grant does not satisfy an organization link. Otherwise Service adds the grant and returns `joined`. Redemption never replaces a grant, including an effective SSO or sourced grant at the same scope.
+
+Audit records `invite_link.create`, `invite_link.revoke` and successful `invite_link.redeem` with metadata. A grant created through a link names the recipient as actor and carries `invite_link_id` and `invited_by_id` in its audit details. Tokens and URLs do not enter audit events.
+
 ### Service accounts
 
 A workspace administrator creates a service account with a name, a description (default empty) and a role (default `runner`), granted at the workspace in the same transaction. Updating it changes its name or description, replaces its role (or grants one again to a retired account), or sets its status; re-enabling an account without a grant is `conflict` (reason `no_grant`). Deleting it retires it: all grants are removed, all keys revoked and the account disabled, and it stays listed as disabled. Service-account changes take effect synchronously.
@@ -363,7 +380,7 @@ Invitation, password-reset and email-change mail is staged in the outbox (kind `
 
 ### Expiry
 
-The `expire_credentials` sweep runs every `auth.expiry_scan_seconds` and deletes, in batches of `control.sweep_batch` per table, tokens that expired or were revoked and unaccepted invitations that expired or were revoked. It never deletes principals, passwords, keys, grants or accepted invitations. Scheduling is in [09](09-runtime.md#sweeps).
+The `expire_credentials` sweep runs every `auth.expiry_scan_seconds` and deletes, in batches of `control.sweep_batch` per table, expired or revoked tokens, unaccepted invitations, and shareable invite links. It never deletes principals, passwords, keys, grants or accepted invitations. Scheduling is in [09](09-runtime.md#sweeps).
 
 ## Credential encryption
 
@@ -404,11 +421,11 @@ Users have avatars, and organizations and workspaces have icons; agents use the 
 ## Invariants
 
 - A principal's verbs on a target never exceed the union of its grants in the target's organization; a confined principal holds nothing outside its workspace and only `read` on its organization.
-- Every API key names exactly one workspace of its organization; every issuance requires a user's login session, never an API key, and checks the target principal's current grants in that workspace. An API key never mints a key, an invitation or a browser authorization.
+- Every API key names exactly one workspace of its organization; every issuance requires a user's login session, never an API key, and checks the target principal's current grants in that workspace. An API key never mints a key, an invitation, a shareable invite link or a browser authorization.
 - Grant removal and self-disable never leave an organization without an active principal holding an organization-scope admin role.
 - A service account is granted and keyed only in its home workspace; without grants it is disabled and has no live key.
 - Administrative changes check `admin` on the actor's current grants inside the changing transaction, under the organization lock; every such denial leaves a `denied` audit row.
-- An archived workspace has no pending invitation, and a disabled user has no live login session or one-use link.
+- An archived workspace has no pending invitation or usable shareable invite link, and a disabled user has no live login session or one-use link.
 - Execution authority never widens after acceptance, and every use of it rechecks the principal's current status and grants and that the workspace is not archived.
 - No row can reference a workspace of another organization or a resource of another workspace.
 - Audit rows, grant rows and principal identities are immutable; a one-use link works at most once.

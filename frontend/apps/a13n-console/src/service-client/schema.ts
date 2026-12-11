@@ -2523,6 +2523,40 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/invite-links/{link_id}/redeem": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Redeem Invite Link */
+    post: operations["redeem_invite_link"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/invite-links/{link_id}/register": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Register With Invite Link */
+    post: operations["register_with_invite_link"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/mcp-servers": {
     parameters: {
       query?: never;
@@ -3681,6 +3715,41 @@ export interface paths {
     put?: never;
     /** Revoke Organization Invitation */
     post: operations["revoke_organization_invitation"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/organizations/{organization_id}/invite-links": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** List Organization Invite Links */
+    get: operations["list_organization_invite_links"];
+    put?: never;
+    /** Create Organization Invite Link */
+    post: operations["create_organization_invite_link"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/organizations/{organization_id}/invite-links/{link_id}/revoke": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Revoke Organization Invite Link */
+    post: operations["revoke_organization_invite_link"];
     delete?: never;
     options?: never;
     head?: never;
@@ -6023,6 +6092,41 @@ export interface paths {
     put?: never;
     /** Revoke Workspace Invitation */
     post: operations["revoke_workspace_invitation"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/workspaces/{workspace_id}/invite-links": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** List Workspace Invite Links */
+    get: operations["list_workspace_invite_links"];
+    put?: never;
+    /** Create Workspace Invite Link */
+    post: operations["create_workspace_invite_link"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/workspaces/{workspace_id}/invite-links/{link_id}/revoke": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Revoke Workspace Invite Link */
+    post: operations["revoke_workspace_invite_link"];
     delete?: never;
     options?: never;
     head?: never;
@@ -11391,6 +11495,92 @@ export interface components {
       invitation: components["schemas"]["Invitation"];
       /** Invitation Url */
       invitation_url: string | null;
+    };
+    /** InviteLink */
+    InviteLink: {
+      /**
+       * Created At
+       * Format: date-time
+       */
+      created_at: string;
+      /** Created By Id */
+      created_by_id: string;
+      /**
+       * Expires At
+       * Format: date-time
+       */
+      expires_at: string;
+      /** Id */
+      id: string;
+      /** Organization Id */
+      organization_id: string;
+      /** Revoked At */
+      revoked_at: string | null;
+      /** Role */
+      role: string;
+      /**
+       * Updated At
+       * Format: date-time
+       */
+      updated_at: string;
+      /** Version */
+      version: number;
+      /** Workspace Id */
+      workspace_id: string | null;
+    };
+    /** InviteLinkCreate */
+    InviteLinkCreate: {
+      /** Role */
+      role: string;
+    };
+    /** InviteLinkPage */
+    InviteLinkPage: {
+      /** Items */
+      items: components["schemas"]["InviteLink"][];
+      /** Next Cursor */
+      next_cursor: string | null;
+    };
+    /** InviteLinkReceipt */
+    InviteLinkReceipt: {
+      invite_link: components["schemas"]["InviteLink"];
+      /** Invite Url */
+      invite_url: string;
+    };
+    /** InviteLinkRedeem */
+    InviteLinkRedeem: {
+      /** Token */
+      token?: string | null;
+    };
+    /** InviteLinkRedeemResult */
+    InviteLinkRedeemResult: {
+      /** Organization Id */
+      organization_id: string;
+      /** Role */
+      role: string;
+      /**
+       * Status
+       * @enum {string}
+       */
+      status: "joined" | "already_member";
+      /** Workspace Id */
+      workspace_id: string | null;
+    };
+    /** InviteLinkRegister */
+    InviteLinkRegister: {
+      /**
+       * Email
+       * Format: email
+       */
+      email: string;
+      /** Name */
+      name?: string | null;
+      /**
+       * Password
+       * Format: password
+       */
+      password: string;
+      /** Token */
+      token?: string | null;
     };
     /**
      * IsolatedSkillSync
@@ -23626,6 +23816,62 @@ export interface operations {
       default: components["responses"]["Error"];
     };
   };
+  redeem_invite_link: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        link_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["InviteLinkRedeem"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["InviteLinkRedeemResult"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  register_with_invite_link: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        link_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["InviteLinkRegister"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LoginOutput"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
   list_mcp_servers: {
     parameters: {
       query?: {
@@ -26539,6 +26785,89 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["Invitation"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  list_organization_invite_links: {
+    parameters: {
+      query?: {
+        limit?: number;
+        cursor?: string | null;
+      };
+      header?: never;
+      path: {
+        organization_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["InviteLinkPage"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  create_organization_invite_link: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        organization_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["InviteLinkCreate"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["InviteLinkReceipt"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  revoke_organization_invite_link: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The resource's ETag: `"{id}:{version}"` of its current view, `"{key}:{version}"` for a model */
+        "If-Match"?: string | null;
+      };
+      path: {
+        organization_id: string;
+        link_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["InviteLink"];
         };
       };
       400: components["responses"]["Error"];
@@ -31595,6 +31924,89 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["Invitation"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  list_workspace_invite_links: {
+    parameters: {
+      query?: {
+        limit?: number;
+        cursor?: string | null;
+      };
+      header?: never;
+      path: {
+        workspace_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["InviteLinkPage"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  create_workspace_invite_link: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        workspace_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["InviteLinkCreate"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["InviteLinkReceipt"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  revoke_workspace_invite_link: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The resource's ETag: `"{id}:{version}"` of its current view, `"{key}:{version}"` for a model */
+        "If-Match"?: string | null;
+      };
+      path: {
+        workspace_id: string;
+        link_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["InviteLink"];
         };
       };
       400: components["responses"]["Error"];

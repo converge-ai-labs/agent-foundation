@@ -90,6 +90,15 @@ def test_revisions_downgrade_to_an_empty_schema_and_upgrade_again(database: Data
     check(database, OSS)
 
 
+def test_invite_links_migration_leaves_email_invitations_in_place(database: Database) -> None:
+    tables = "SELECT to_regclass('invite_links')::text, to_regclass('invitations')::text"
+    with migration_connection(database, OSS) as config:
+        command.downgrade(config, "e098f5597208")
+    assert rows(database, tables) == [(None, "invitations")]
+    upgrade(database, OSS)
+    assert rows(database, tables) == [("invite_links", "invitations")]
+
+
 @pytest.mark.anyio
 async def test_environment_downgrade_preserves_instance_policy(service):
     from .environments_support import reserve, with_fake_providers
@@ -475,8 +484,10 @@ async def test_ordered_browser_downgrade_rejects_plural_schedule_snapshots(servi
                 {"id": schedule["id"]},
             )
             connection.commit()
+    head_query = "SELECT version_num FROM alembic_version"
+    before = rows(database, head_query)
     with migration_connection(database, OSS) as config:
         with pytest.raises(DBAPIError, match="Cannot downgrade with ordered browser bindings"):
             command.downgrade(config, "b684f589e53b")
         config.attributes["connection"].rollback()
-    assert rows(database, "SELECT version_num FROM alembic_version") == [("e098f5597208",)]
+    assert rows(database, head_query) == before

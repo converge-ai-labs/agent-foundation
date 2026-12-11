@@ -797,5 +797,13 @@
   "Instruction catalog and review delivery for the Agent's bound skills.": "配置 Agent 已绑定 Skill 的指令目录和审阅提示方式。",
   "Inherit, clear, replace, or append to a skill's declared triggers.": "继承、清除、替换 Skill 声明的触发规则，或在其后追加规则。",
   "Match an exact stable tool ID or an explicit namespace prefix.": "精确匹配稳定的工具 ID，或匹配显式指定的命名空间前缀。",
-  "Match a prepared tool's ToolSearch group membership.": "按工具准备完成后的 Tool Search 分组匹配。"
+  "Match a prepared tool's ToolSearch group membership.": "按工具准备完成后的 Tool Search 分组匹配。",
+  "Redeem Invite Link": "通过邀请链接加入",
+  "Register With Invite Link": "通过邀请链接注册",
+  "List Organization Invite Links": "列出组织邀请链接",
+  "Create Organization Invite Link": "创建组织邀请链接",
+  "Revoke Organization Invite Link": "撤销组织邀请链接",
+  "List Workspace Invite Links": "列出工作区邀请链接",
+  "Create Workspace Invite Link": "创建工作区邀请链接",
+  "Revoke Workspace Invite Link": "撤销工作区邀请链接"
 }

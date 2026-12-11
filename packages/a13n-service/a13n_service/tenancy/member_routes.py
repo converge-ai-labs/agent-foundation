@@ -6,7 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, Response
 
 from a13n_service.infra.http import IfMatch, PageLimit, tagged
-from a13n_service.tenancy import api_keys, grants, invitations, service_accounts, users
+from a13n_service.tenancy import api_keys, grants, invitations, invite_links, service_accounts, users
 from a13n_service.tenancy.access import OrganizationPath, WorkspacePath
 from a13n_service.tenancy.requests import Actor, CurrentRuntime
 from a13n_service.tenancy.schemas import (
@@ -20,6 +20,10 @@ from a13n_service.tenancy.schemas import (
     InvitationCreate,
     InvitationPage,
     InvitationReceipt,
+    InviteLink,
+    InviteLinkCreate,
+    InviteLinkPage,
+    InviteLinkReceipt,
     IssuedKey,
     KeyCreate,
     MemberPage,
@@ -215,6 +219,77 @@ async def revoke_workspace_invitation(
         response,
         await invitations.revoke_invitation(
             runtime.storage, runtime.access, actor, path, invitation_id, if_match=if_match
+        ),
+    )
+
+
+# These admin listings are outside the MCP management surface, like email invitations.
+@router.get(ORGANIZATION + "/invite-links", response_model=InviteLinkPage)
+async def list_organization_invite_links(
+    organization_id: str, actor: Actor, runtime: CurrentRuntime, limit: PageLimit = 50, cursor: str | None = None
+) -> InviteLinkPage:
+    return await invite_links.list_invite_links(
+        runtime.storage, runtime.access, actor, OrganizationPath(organization_id), limit=limit, cursor=cursor
+    )
+
+
+@router.post(ORGANIZATION + "/invite-links", response_model=InviteLinkReceipt, status_code=201)
+async def create_organization_invite_link(
+    organization_id: str, body: InviteLinkCreate, actor: Actor, runtime: CurrentRuntime
+) -> InviteLinkReceipt:
+    return await invite_links.create_invite_link(
+        runtime.storage, runtime.access, runtime.settings, actor, OrganizationPath(organization_id), body
+    )
+
+
+@router.post(ORGANIZATION + "/invite-links/{link_id}/revoke", response_model=InviteLink)
+async def revoke_organization_invite_link(
+    response: Response,
+    organization_id: str,
+    link_id: str,
+    actor: Actor,
+    runtime: CurrentRuntime,
+    if_match: IfMatch = None,
+) -> InviteLink:
+    return tagged(
+        response,
+        await invite_links.revoke_invite_link(
+            runtime.storage, runtime.access, actor, OrganizationPath(organization_id), link_id, if_match=if_match
+        ),
+    )
+
+
+@router.get(WORKSPACE + "/invite-links", response_model=InviteLinkPage)
+async def list_workspace_invite_links(
+    workspace_id: str, actor: Actor, runtime: CurrentRuntime, limit: PageLimit = 50, cursor: str | None = None
+) -> InviteLinkPage:
+    return await invite_links.list_invite_links(
+        runtime.storage, runtime.access, actor, WorkspacePath(workspace_id), limit=limit, cursor=cursor
+    )
+
+
+@router.post(WORKSPACE + "/invite-links", response_model=InviteLinkReceipt, status_code=201)
+async def create_workspace_invite_link(
+    workspace_id: str, body: InviteLinkCreate, actor: Actor, runtime: CurrentRuntime
+) -> InviteLinkReceipt:
+    return await invite_links.create_invite_link(
+        runtime.storage, runtime.access, runtime.settings, actor, WorkspacePath(workspace_id), body
+    )
+
+
+@router.post(WORKSPACE + "/invite-links/{link_id}/revoke", response_model=InviteLink)
+async def revoke_workspace_invite_link(
+    response: Response,
+    workspace_id: str,
+    link_id: str,
+    actor: Actor,
+    runtime: CurrentRuntime,
+    if_match: IfMatch = None,
+) -> InviteLink:
+    return tagged(
+        response,
+        await invite_links.revoke_invite_link(
+            runtime.storage, runtime.access, actor, WorkspacePath(workspace_id), link_id, if_match=if_match
         ),
     )
 

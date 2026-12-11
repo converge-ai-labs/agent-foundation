@@ -1088,7 +1088,7 @@ async def test_archiving_revokes_pending_invitations(service, runs_kit) -> None:
     assert kept["id"] == organization_wide.json()["invitation"]["id"] and kept["revoked_at"] is None
     async with short_session(service.runtime.storage) as session:
         event = await session.scalar(select(AuditEventRow).where(AuditEventRow.action == "workspace.archive"))
-    assert event is not None and event.details == {"revoked_invitations": 1}
+    assert event is not None and event.details == {"revoked_invitations": 1, "revoked_invite_links": 0}
 
 
 async def test_disabling_an_account_ends_its_sessions_and_links(tenancy_http) -> None:  # type: ignore[no-untyped-def]

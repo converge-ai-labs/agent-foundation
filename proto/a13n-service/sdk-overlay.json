@@ -1198,6 +1198,24 @@
       ],
       "workspace_scoped": false
     },
+    "create_organization_invite_link": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "organizations",
+        "{organization_id}",
+        "invite_links"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/organizations/{organization_id}/invite-links",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": false
+    },
     "create_realtime_session": {
       "idempotency_key": false,
       "if_match": "none",
@@ -1468,6 +1486,24 @@
       ],
       "pagination": "none",
       "path": "/api/v1/workspaces/{workspace_id}/invitations",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": false
+    },
+    "create_workspace_invite_link": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "workspaces",
+        "{workspace_id}",
+        "invite_links"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/workspaces/{workspace_id}/invite-links",
       "retry": "none",
       "sdk_method": "create",
       "success_statuses": [
@@ -4723,6 +4759,24 @@
       ],
       "workspace_scoped": false
     },
+    "list_organization_invite_links": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "organizations",
+        "{organization_id}",
+        "invite_links"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/organizations/{organization_id}/invite-links",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
     "list_organization_workspaces": {
       "idempotency_key": false,
       "if_match": "none",
@@ -5329,6 +5383,24 @@
       ],
       "pagination": "cursor",
       "path": "/api/v1/workspaces/{workspace_id}/invitations",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "list_workspace_invite_links": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "workspaces",
+        "{workspace_id}",
+        "invite_links"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/workspaces/{workspace_id}/invite-links",
       "retry": "safe_read",
       "sdk_method": "list",
       "success_statuses": [
@@ -5987,6 +6059,24 @@
       ],
       "workspace_scoped": false
     },
+    "redeem_invite_link": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "auth",
+        "invite_links",
+        "{link_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/invite-links/{link_id}/redeem",
+      "retry": "none",
+      "sdk_method": "redeem",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
     "redeliver": {
       "idempotency_key": false,
       "if_match": "none",
@@ -6023,6 +6113,24 @@
         201
       ],
       "workspace_scoped": true
+    },
+    "register_with_invite_link": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "auth",
+        "invite_links",
+        "{link_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/invite-links/{link_id}/register",
+      "retry": "none",
+      "sdk_method": "register",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
     },
     "release_browser": {
       "idempotency_key": false,
@@ -6533,6 +6641,25 @@
       ],
       "workspace_scoped": false
     },
+    "revoke_organization_invite_link": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "organizations",
+        "{organization_id}",
+        "invite_links",
+        "{link_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/organizations/{organization_id}/invite-links/{link_id}/revoke",
+      "retry": "none",
+      "sdk_method": "revoke",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
     "revoke_user_key": {
       "idempotency_key": false,
       "if_match": "required",
@@ -6564,6 +6691,25 @@
       ],
       "pagination": "none",
       "path": "/api/v1/workspaces/{workspace_id}/invitations/{invitation_id}/revoke",
+      "retry": "none",
+      "sdk_method": "revoke",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "revoke_workspace_invite_link": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "workspaces",
+        "{workspace_id}",
+        "invite_links",
+        "{link_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/workspaces/{workspace_id}/invite-links/{link_id}/revoke",
       "retry": "none",
       "sdk_method": "revoke",
       "success_statuses": [
