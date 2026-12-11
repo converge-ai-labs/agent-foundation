@@ -1,6 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parse } from "yaml";
+import { postPath, type Locale } from "./identity.ts";
 import { render, type Heading } from "./markdown.ts";
 
 /** The site's posts/ directory: one folder per post, named by its slug. */
@@ -20,6 +21,8 @@ export interface SourceReport {
 
 export interface Post {
   slug: string;
+  locale: Locale;
+  hasTranslation: boolean;
   title: string;
   description: string;
   /** ISO date, YYYY-MM-DD */
@@ -41,49 +44,96 @@ const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const FRONT_MATTER = /^---\n([\s\S]*?)\n---\n/;
 
-/** Every post, newest first. */
-export async function loadPosts(dir = POSTS_DIR): Promise<Post[]> {
+export type Posts = Record<Locale, Post[]>;
+
+/** Published posts by language, newest first. A translation is optional. */
+export async function loadPosts(dir = POSTS_DIR): Promise<Posts> {
   const entries = await readdir(dir, { withFileTypes: true });
-  const posts = await Promise.all(
-    entries
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => loadPost(join(dir, entry.name), entry.name)),
-  );
-  return posts.sort(
-    (a, b) => b.date.localeCompare(a.date) || a.slug.localeCompare(b.slug),
-  );
+  const posts = (
+    await Promise.all(
+      entries
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => loadPost(join(dir, entry.name), entry.name)),
+    )
+  )
+    .flat()
+    .sort(
+      (a, b) => b.date.localeCompare(a.date) || a.slug.localeCompare(b.slug),
+    );
+  return {
+    en: posts.filter((post) => post.locale === "en"),
+    "zh-CN": posts.filter((post) => post.locale === "zh-CN"),
+  };
 }
 
-async function loadPost(dir: string, slug: string): Promise<Post> {
+async function loadPost(dir: string, slug: string): Promise<Post[]> {
   const source = `posts/${slug}/index.md`;
   if (!SLUG.test(slug))
     throw new Error(`${source}: the folder name must be a lowercase slug`);
-  const text = await readFile(join(dir, "index.md"), "utf8");
-  const match = FRONT_MATTER.exec(text);
-  if (!match) throw new Error(`${source}: missing front matter`);
-  const meta = frontMatter(parse(match[1]), source);
-  const { html, words, headings } = await render(
-    text.slice(match[0].length),
-    dir,
-  );
-  const names = await readdir(dir);
+  if (slug === "zh-cn")
+    throw new Error(
+      `${source}: the folder name is reserved for the Chinese blog`,
+    );
+  const names = (await readdir(dir, { withFileTypes: true }))
+    .filter((entry) => entry.isFile())
+    .map(({ name }) => name);
   if (names.includes("og.png"))
     throw new Error(
       `${source}: og.png is reserved for the generated social preview`,
     );
-  return {
-    slug,
-    ...meta,
-    // 230 words a minute, the usual pace for technical prose
-    minutes: Math.max(1, Math.round(words / 230)),
-    wordCount: words,
-    html,
-    headings,
-    cover: names.includes("cover.svg")
-      ? await readFile(join(dir, "cover.svg"), "utf8")
-      : null,
-    files: names.filter((name) => name !== "index.md" && name !== "cover.svg"),
-  };
+  const hasTranslation = names.includes("index.zh-CN.md");
+  const cover = names.includes("cover.svg")
+    ? await readFile(join(dir, "cover.svg"), "utf8")
+    : null;
+  const files = names.filter(
+    (name) => !["index.md", "index.zh-CN.md", "cover.svg"].includes(name),
+  );
+
+  async function edition(
+    locale: Locale,
+    canonicalHeadings?: Heading[],
+  ): Promise<Post> {
+    const filename = locale === "en" ? "index.md" : "index.zh-CN.md";
+    const source = `posts/${slug}/${filename}`;
+    const text = await readFile(join(dir, filename), "utf8");
+    const match = FRONT_MATTER.exec(text);
+    if (!match) throw new Error(`${source}: missing front matter`);
+    const meta = frontMatter(parse(match[1]), source);
+    const { html, words, han, headings } = await render(
+      text.slice(match[0].length),
+      dir,
+      {
+        locale,
+        assetPath: postPath({ slug, locale: "en" }),
+        canonicalHeadings,
+      },
+    );
+    if (
+      canonicalHeadings &&
+      (headings.length !== canonicalHeadings.length ||
+        headings.some(
+          (heading, index) => heading.depth !== canonicalHeadings[index].depth,
+        ))
+    )
+      throw new Error(
+        `${source}: section headings must match the order and levels in index.md`,
+      );
+    return {
+      slug,
+      locale,
+      hasTranslation,
+      cover,
+      files,
+      ...meta,
+      minutes: Math.max(1, Math.round(words / 230 + han / 400)),
+      wordCount: words + han,
+      html,
+      headings,
+    };
+  }
+
+  const en = await edition("en");
+  return hasTranslation ? [en, await edition("zh-CN", en.headings)] : [en];
 }
 
 function frontMatter(data: unknown, source: string) {

@@ -2,13 +2,15 @@ import { readFile } from "node:fs/promises";
 import { crc32, inflateSync } from "node:zlib";
 import { JSDOM } from "jsdom";
 import { expect, test } from "vitest";
-import { blogOg, homeOg, postOg } from "../blog/og.ts";
+import { blogOg, homeOg, postOg, wrapCjk } from "../blog/og.ts";
 import { indexPage, postPage } from "../blog/pages.ts";
 import { loadPosts } from "../blog/posts.ts";
 import { rssFeed } from "../blog/rss.ts";
 
 const post = {
   slug: "an-article",
+  locale: "en",
+  hasTranslation: false,
   title: 'A post with <angles>, "quotes" & an apostrophe\'',
   description: 'Why "a < b" & escaped text matter.',
   date: "2026-12-11",
@@ -119,6 +121,7 @@ test("post metadata and JSON-LD describe its own social card and article", () =>
   });
   expect(breadcrumbs).toEqual({
     "@type": "BreadcrumbList",
+    inLanguage: "en",
     itemListElement: [
       {
         "@type": "ListItem",
@@ -247,7 +250,7 @@ function expectPng(bytes) {
 }
 
 test("blog index, regular and benchmark cover cards, and a long no-cover title rasterize to distinct 1200×630 PNGs", async () => {
-  const posts = await loadPosts();
+  const { en: posts } = await loadPosts();
   const regular = posts.find(
     (post) => post.slug === "starting-inference-before-the-sandbox-wakes",
   );
@@ -284,3 +287,139 @@ test("the checked-in project card is the current renderer output", async () => {
   );
   expect(published.equals(Buffer.from(image))).toBe(true);
 });
+
+test("Chinese index and posts publish reciprocal alternates, locale-specific metadata and links", async () => {
+  const posts = await loadPosts();
+  const slug = "frontierharness-eval-kimi-k3";
+  const chinese = posts["zh-CN"].find((post) => post.slug === slug);
+  const english = posts.en.find((post) => post.slug === slug);
+  for (const [page, locale, suffix, kind] of [
+    [indexPage(posts["zh-CN"], "zh-CN"), "zh-CN", "", "Blog"],
+    [postPage(chinese, posts["zh-CN"]), "zh-CN", `${slug}/`, "BlogPosting"],
+    [postPage(english, posts.en), "en", `${slug}/`, "BlogPosting"],
+  ]) {
+    const zh = locale === "zh-CN";
+    const base = `https://a13n.dev/blog/${zh ? "zh-CN/" : ""}`;
+    const { document, meta, feed } = metadata(page);
+    expect(document.documentElement.lang).toBe(locale);
+    expect(document.querySelector('[rel="canonical"]').href).toBe(
+      `${base}${suffix}`,
+    );
+    expect(
+      Object.fromEntries(
+        [...document.head.querySelectorAll('[rel="alternate"][hreflang]')].map(
+          (link) => [link.hreflang, link.href],
+        ),
+      ),
+    ).toEqual({
+      en: `https://a13n.dev/blog/${suffix}`,
+      "zh-Hans": `https://a13n.dev/blog/zh-CN/${suffix}`,
+      "x-default": `https://a13n.dev/blog/${suffix}`,
+    });
+    expect(meta("og:locale")).toEqual([zh ? "zh_CN" : "en_US"]);
+    expect(meta("og:locale:alternate")).toEqual([zh ? "en_US" : "zh_CN"]);
+    expect(meta("og:image")).toEqual([`${base}${suffix}og.png`]);
+    expect(feed.href).toBe(`${base}rss.xml`);
+    const [data, crumbs] = JSON.parse(
+      document.head.querySelector('[type="application/ld+json"]').textContent,
+    )["@graph"];
+    expect(data).toMatchObject({
+      "@type": kind,
+      inLanguage: locale,
+      url: `${base}${suffix}`,
+    });
+    expect(crumbs).toMatchObject({
+      "@type": "BreadcrumbList",
+      inLanguage: locale,
+    });
+    expect(crumbs.itemListElement[1]).toMatchObject({
+      name: zh ? "博客" : "Blog",
+      item: base,
+    });
+    expect(
+      document.querySelector("[data-blog-locale]").getAttribute("href"),
+    ).toBe(`/blog/${zh ? "" : "zh-CN/"}${suffix}`);
+    for (const area of [".nav-links", ".foot"]) {
+      const links = [...document.querySelectorAll(`${area} a`)].map((link) =>
+        link.getAttribute("href"),
+      );
+      expect(links).toContain(zh ? "/docs/zh-CN/" : "/docs/");
+      expect(links).toContain(zh ? "/blog/zh-CN/" : "/blog/");
+    }
+    if (zh && kind === "BlogPosting") {
+      expect(document.querySelector("summary").textContent).toBe("本页内容");
+      expect(document.querySelector(".strip").textContent).toContain(
+        `${chinese.minutes} 分钟阅读`,
+      );
+      expect(document.querySelector(".report-label").textContent).toBe(
+        "原报告作者",
+      );
+    }
+  }
+});
+
+test("Chinese RSS publishes Chinese items, links and language", async () => {
+  const posts = (await loadPosts())["zh-CN"];
+  const xml = rssFeed(posts, "zh-CN");
+  const { document } = new JSDOM(xml, { contentType: "application/xml" })
+    .window;
+  const root = document.documentElement;
+  expect(root.getAttribute("version")).toBe("2.0");
+  expect(root.querySelector("channel > language").textContent).toBe("zh-CN");
+  expect(root.querySelector("channel > title").textContent).toBe("a13n 博客");
+  expect(
+    root
+      .getElementsByTagNameNS("http://www.w3.org/2005/Atom", "link")[0]
+      .getAttribute("href"),
+  ).toBe("https://a13n.dev/blog/zh-CN/rss.xml");
+  expect(
+    [...root.querySelectorAll("item")].map((item) => ({
+      title: item.querySelector("title").textContent,
+      url: item.querySelector("guid").textContent,
+    })),
+  ).toEqual(
+    posts.map((post) => ({
+      title: post.title,
+      url: `https://a13n.dev/blog/zh-CN/${post.slug}/`,
+    })),
+  );
+});
+
+test("Chinese headline wrapping preserves mixed words and keeps punctuation with its text", () => {
+  const value = "在沙箱唤醒前，启动 JIT 推理（混合标题）";
+  const width = (text) => [...text].length;
+  const lines = wrapCjk(value, 7, width);
+  expect(lines.length).toBeGreaterThan(1);
+  expect(lines.join("").replaceAll(" ", "")).toBe(value.replaceAll(" ", ""));
+  expect(lines.some((line) => line.includes("JIT"))).toBe(true);
+  for (const line of lines) {
+    expect(width(line)).toBeLessThanOrEqual(7);
+    expect(line).not.toMatch(/^[，。）]/u);
+    expect(line).not.toMatch(/[（]$/u);
+  }
+});
+
+test.each([
+  ["在沙箱唤醒前启动推理", 9, ["在沙箱唤醒前", "启动推理"]],
+  ["来自 a13n 团队的工程笔记", 11, ["来自 a13n 团队的", "工程笔记"]],
+])(
+  "keeps trailing particles with their phrase in %s",
+  (title, width, expected) => {
+    const widthOf = (line) =>
+      [...line].reduce(
+        (total, char) => total + (/\p{Script=Han}/u.test(char) ? 1 : 0.5),
+        0,
+      );
+    expect(wrapCjk(title, width, widthOf)).toEqual(expected);
+  },
+);
+
+test("Chinese index and mixed-language article have distinct 1200×630 social cards", async () => {
+  const posts = (await loadPosts())["zh-CN"];
+  const post = posts.find((post) => post.slug === "terminal-bench-4-benchmark");
+  expect(post.title).toMatch(/Terminal-Bench 4\.0.*\p{Script=Han}/u);
+  const [index, article] = await Promise.all([blogOg("zh-CN"), postOg(post)]);
+  expectPng(index);
+  expectPng(article);
+  expect(Buffer.from(index).equals(Buffer.from(article))).toBe(false);
+}, 15_000);
