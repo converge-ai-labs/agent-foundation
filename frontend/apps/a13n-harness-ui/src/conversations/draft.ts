@@ -10,6 +10,7 @@ import {
   inlinePattern,
   isReadyAttachment,
   orderedInput,
+  type OrderedInputPart,
 } from "./inline-attachments";
 
 const remote = Symbol("server draft");
@@ -92,6 +93,7 @@ export type Submission =
       kind: "accepted";
       action?: "send" | "steer";
       receipt: string;
+      retryParts?: OrderedInputPart[];
     }
   | { kind: "rejected"; message: string; raw?: boolean; skillCatalog?: true };
 

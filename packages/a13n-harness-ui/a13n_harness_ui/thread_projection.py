@@ -538,9 +538,9 @@ class ThreadProjectionService:
             return display
         cwd = configuration.local_roots[0] if configuration.local_roots else str(self._store.settings.data_root)
         scope = acp_options_scope(resource, cwd)
-        options = self._acp_sessions.options(thread.thread_id, scope=scope)
+        options = self._acp_sessions.live_options(thread.thread_id, scope=scope)
         model_name = model_id = thinking_summary = None
-        if options:
+        if options is not None:
             model_name, model_id, thinking_summary = _acp_option_display(options)
         elif (raw := await self._store.threads.acp_state(thread.thread_id)) is not None:
             saved = AcpSessionState.model_validate_json(raw)

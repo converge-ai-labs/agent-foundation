@@ -91,6 +91,7 @@ export async function submitDraft(
   retryParts?: OrderedInputPart[],
   acpCommands?: readonly Schema<"AcpCommand">[],
   projectId?: () => string | null | undefined,
+  retainSubmittedParts = false,
 ) {
   if (
     draft.submission.kind === "pending" ||
@@ -113,7 +114,7 @@ export async function submitDraft(
       attachments,
       preset ?? (retryParts ? "" : undefined),
       undefined,
-      true,
+      !(retainSubmittedParts || retryParts),
       excludedSlashNames,
     );
   if (retryParts)
@@ -219,7 +220,7 @@ export async function submitDraft(
           params: { path: { thread_id: threadId } },
           body: {
             parts,
-            draft: captured.snapshot,
+            ...(retryParts ? {} : { draft: captured.snapshot }),
             ...(!transport.shareId ? { mode } : {}),
             source_id: input.id,
             ...(references.length ? { skill_references: references } : {}),
@@ -273,6 +274,11 @@ export async function submitDraft(
       kind: "accepted",
       action,
       receipt: acceptedReceipt,
+      // ACP can fail before publishing any prompt history. Keep the exact
+      // accepted parts for an explicit retry of that receipt in this browser.
+      ...(action === "send" && (retainSubmittedParts || retryParts)
+        ? { retryParts: parts }
+        : {}),
     };
   } catch (error) {
     // A definite application rejection differs from a lost response/proxy failure.

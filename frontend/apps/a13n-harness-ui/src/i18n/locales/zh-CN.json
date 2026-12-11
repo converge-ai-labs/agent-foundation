@@ -1336,6 +1336,8 @@
   "Sign in to {{agent}} before sending.": "发送前请先登录 {{agent}}。",
   "The selected ACP agent is no longer available. Choose another agent or check Settings.": "所选 ACP 智能体已不可用。请选择其他智能体或检查设置。",
   "Could not load {{agent}} options.": "无法加载 {{agent}} 选项。",
+  "Choose a model for {{agent}} before sending.": "请先为 {{agent}} 选择模型，再发送消息。",
+  "No model is available for {{agent}}. Retry loading options.": "{{agent}} 暂无可用模型。请重新加载选项。",
   "Checking coordinator status…": "正在检查协调者状态…",
   "Remove assignment": "移除指派",
   "Could not load model settings.": "无法加载模型设置。",

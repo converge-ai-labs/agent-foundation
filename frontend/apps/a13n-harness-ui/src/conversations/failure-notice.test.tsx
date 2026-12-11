@@ -243,6 +243,31 @@ it("restores a durable failure after cold reload without fetching an expired rec
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+it("offers model setup retry for a failed first prompt with a selected checkpoint", () => {
+  vi.mocked(useOperation).mockReturnValue(
+    {} as ReturnType<typeof useOperation>,
+  );
+  const props = {
+    threadId: "thread",
+    display: new FocusDisplay(),
+    lastExecution: {
+      execution_id: "receipt-model-setup",
+      status: "failed",
+      submitted_at: "2026-01-01T00:00:00Z",
+      error_code: "acp_model_unavailable",
+      error_message: "No ACP model is selected.",
+    } satisfies Schema<"ThreadExecution">,
+    retry: vi.fn(),
+  };
+  const view = render(
+    <RootFailureNotice {...props} continuationId="prepared" />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(props.retry).toHaveBeenCalledOnce();
+  view.rerender(<RootFailureNotice {...props} continuationId={null} />);
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+});
+
 it("distinguishes an unknown outcome from confirmed failure without offering automatic retry", () => {
   vi.mocked(useOperation).mockReturnValue(
     {} as ReturnType<typeof useOperation>,

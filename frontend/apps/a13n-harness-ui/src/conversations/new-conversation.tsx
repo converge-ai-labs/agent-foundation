@@ -8,7 +8,9 @@ import {
 } from "../configuration/environment-selection";
 import {
   AcpOptionFields,
+  acpBoundModelId,
   acpModelOption,
+  hasSelectableAcpModel,
   acpOptionLabel,
   acpRunBlock,
   acpSelectedLabels,
@@ -545,7 +547,7 @@ function NewConversation({
     retry: false,
     refetchOnWindowFocus: false,
     staleTime: ({ state }) =>
-      acpModelOption(state.data?.options) ? Infinity : 0,
+      hasSelectableAcpModel(state.data?.options) ? Infinity : 0,
     queryFn: ({ signal }) =>
       result(
         transport.client.POST("/api/acp-agents/{agent_id}/options", {
@@ -562,7 +564,7 @@ function NewConversation({
     retry: false,
     refetchOnWindowFocus: false,
     staleTime: ({ state }) =>
-      acpModelOption(state.data?.options) ? Infinity : 0,
+      hasSelectableAcpModel(state.data?.options) ? Infinity : 0,
     queryFn: override
       ? ({ signal }) =>
           result(
@@ -592,7 +594,8 @@ function NewConversation({
     }
   }, [acpKey, composerDraft, draft, override, resettingOverride, queries]);
   const acp = override ? acpOverride : acpBase;
-  const hasAcpModel = !!acpModelOption(acp.data?.options);
+  const acpModel = acpModelOption(acp.data?.options);
+  const acpModelId = acpBoundModelId(acp.data?.options);
   const acpReadError = resettingOverride ? null : acp.error;
   const retryAcpOptions = () => void acp.refetch({ cancelRefetch: false });
   const acpChange = useMutation({
@@ -663,15 +666,9 @@ function NewConversation({
   const acpUpdating = acpEnabled && acpChange.isPending && acpChangeMatches;
   const acpUpdateError =
     acpEnabled && acpChangeMatches ? acpChange.error : null;
-  const acpModel = acpModelOption(acp.data?.options);
   const antigravityAgentId =
     effectiveAgent?.preset === "antigravity" && acpAgent ? acpAgent : undefined;
-  const antigravityModelId =
-    acpModel && acpModel.value !== "" ? String(acpModel.value) : undefined;
-  const acpQuotaAlert = useAcpQuotaAlert(
-    antigravityAgentId,
-    antigravityModelId,
-  );
+  const acpQuotaAlert = useAcpQuotaAlert(antigravityAgentId, acpModelId);
   const nativeModelId = !acpAgent
     ? (defaults.default_model_id ?? effectiveAgent?.model_id)
     : undefined;
@@ -730,7 +727,9 @@ function NewConversation({
     ? acpRunBlock({
         agentName: effectiveAgent?.name ?? acpAgent,
         hasData: acp.data !== undefined,
-        hasModel: hasAcpModel && !resettingOverride,
+        hasModel: !!acpModelId && !resettingOverride,
+        modelOption: acpModel,
+        preset: effectiveAgent?.preset,
         isFetching: acp.isFetching || resettingOverride,
         isError: !resettingOverride && acp.isError,
         error: acpReadError,
@@ -1066,7 +1065,11 @@ function NewConversation({
                     });
                   }}
                   onExternalOptionsOpen={() => {
-                    if (!draft.created && !acpUpdating && !hasAcpModel)
+                    if (
+                      !draft.created &&
+                      !acpUpdating &&
+                      (acp.isError || !hasSelectableAcpModel(acp.data?.options))
+                    )
                       retryAcpOptions();
                   }}
                   externalLoading={acpBlock?.kind === "loading"}
@@ -1087,7 +1090,7 @@ function NewConversation({
                     antigravityAgentId ? (
                       <AcpQuotaPanel
                         agentId={antigravityAgentId}
-                        modelId={antigravityModelId}
+                        modelId={acpModelId}
                       />
                     ) : codexSubscriptionGroupId ? (
                       <CodexQuotaPanel

@@ -1024,6 +1024,7 @@ export function Composer({
             threadId,
             "detail",
           ])?.thread.configuration?.project_id ?? skillDefaults?.project_id,
+        !!externalAgent,
       );
       reconcile();
       if (submitted && !controller.signal.aborted) await onSubmitted?.();

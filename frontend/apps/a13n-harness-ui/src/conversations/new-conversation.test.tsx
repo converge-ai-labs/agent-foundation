@@ -2710,7 +2710,13 @@ it("shares cached ACP defaults across drafts, separately from overrides, and res
   const getOptions = vi.fn(() => json(preview("default", {})));
   const postOptions = vi.fn(async () => {
     await pendingChange;
-    if (catalogIncomplete) return json({ ...preview("", {}), options: [] });
+    if (catalogIncomplete) {
+      const empty = preview("", {});
+      return json({
+        ...empty,
+        options: [{ ...empty.options[0], choices: [] }],
+      });
+    }
     return rejectOverride
       ? json(
           {
@@ -3023,16 +3029,8 @@ it("blocks sending while ACP options load, authenticate, update, or fail on New 
     if (pathname === "/api/acp-agents/acp-other/options")
       return json({
         scope: "s-other",
-        options: [
-          {
-            id: "model",
-            name: "Model",
-            category: "model",
-            value: "m-other",
-            choices: [{ name: "Other Model", value: "m-other" }],
-          },
-        ],
-        selections: { model: "m-other" },
+        options: [{ id: "mode", name: "Mode", value: "default", choices: [] }],
+        selections: {},
       });
     return originalFetch(input, init);
   });
@@ -3097,7 +3095,32 @@ it("blocks sending while ACP options load, authenticate, update, or fail on New 
   expect(within(composerRegion).queryByRole("alert")).toBeNull();
   expect(trigger.querySelector("[data-acp-loading]")).toBeTruthy();
 
-  // Resolve options -> Send unblocks and trigger spinner clears.
+  // A successful but mode-only catalog still cannot receive a prompt.
+  await act(async () => {
+    resolveRetry(
+      json({
+        scope: "s1",
+        options: [{ id: "mode", name: "Mode", value: "default", choices: [] }],
+        selections: {},
+      }),
+    );
+  });
+  await screen.findByText(
+    "No model is available for Antigravity. Retry loading options.",
+  );
+  expect(send.disabled).toBe(true);
+  fireEvent.keyDown(screen.getByRole("textbox", { name: "Message" }), {
+    key: "Enter",
+  });
+  expect(writes).toHaveLength(0);
+  fireEvent.click(
+    within(composerRegion).getByRole("button", { name: "Retry" }),
+  );
+  await waitFor(() =>
+    expect(trigger.querySelector("[data-acp-loading]")).toBeTruthy(),
+  );
+
+  // A bound model unblocks Send and clears the spinner.
   await act(async () => {
     resolveRetry(
       json({

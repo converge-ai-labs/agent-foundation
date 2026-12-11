@@ -1,19 +1,29 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import * as Y from "yjs";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
-import { ApiError, NetworkError, type Transport } from "../transport/client";
+import {
+  ApiError,
+  NetworkError,
+  type Schema,
+  type Transport,
+} from "../transport/client";
 import { TransportContext } from "../transport/context";
 import { Conversation } from "./conversation";
+import { acpOptionsKey } from "./acp-options";
 import { ComposerDrafts } from "./composer";
-import { ThreadDraft } from "./draft";
+import { encode, ThreadDraft } from "./draft";
 import { previewInput } from "./local-input";
 
 vi.mock("./live-threads", async () => {
@@ -172,10 +182,328 @@ it("owns a missing chat once despite dependent failures, keeps unsent input, and
   }
 });
 
+const acpRecoveryCases = [
+  "cached model before invalidation",
+  "cached model with a refresh in flight",
+  "cold reload",
+  "empty catalog before retry",
+  "unbound catalog before model selection",
+  "switch to a selectorless ACP peer",
+] as const;
+
+it.each(acpRecoveryCases)("recovers ACP sends: %s", async (scenario) => {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: false,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  const threadId = "acp-retry";
+  const started = "2026-01-02T00:00:00Z";
+  const original = "The original send";
+  const newer = "A newer unsent draft";
+  const failed = "The peer has no model selected.";
+  const selector = { id: "model", name: "Model", category: "model" };
+  const choices = [{ value: "recovered", name: "Recovered Model" }];
+  const recoveredOptions = [{ ...selector, value: "recovered", choices }];
+  const optionsKey = acpOptionsKey(threadId, "acp-agy", "previous");
+  const coldReload = scenario === "cold reload";
+  const alreadyFetching = scenario === "cached model with a refresh in flight";
+  const switchPeer = scenario === "switch to a selectorless ACP peer";
+  const emptyCatalog = switchPeer || scenario === "empty catalog before retry";
+  const needsSelection = scenario === "unbound catalog before model selection";
+  const retainedFailure = {
+    execution_id: "receipt-1",
+    status: "failed",
+    submitted_at: started,
+    error_code: "acp_model_unavailable",
+    error_message: failed,
+  };
+  let switched = false;
+  let finishFirstRead!: (response: { data: Schema<"AcpOption">[] }) => void;
+  const firstRead = new Promise<{ data: Schema<"AcpOption">[] }>((resolve) => {
+    finishFirstRead = resolve;
+  });
+  let optionsReads = 0;
+  const GET = vi.fn(
+    async (
+      path: string,
+      options?: { params: { path: { receipt_id: string } } },
+    ) => {
+      if (path === "/api/selectors")
+        return {
+          data: {
+            agents: [
+              { agent_id: "acp-agy", kind: "acp_agent", name: "ACP peer" },
+              {
+                agent_id: "acp-custom",
+                kind: "acp_agent",
+                name: "Custom ACP peer",
+              },
+            ],
+            models: [],
+            environments: [],
+          },
+        };
+      if (path === "/api/configuration/sources")
+        return { data: { sources: [] } };
+      if (
+        path === "/api/threads/{thread_id}/tool-executions" ||
+        path === "/api/threads/{thread_id}/acp-commands" ||
+        path === "/api/inbox/threads/{thread_id}"
+      )
+        return { data: [] };
+      if (path === "/api/threads/{thread_id}")
+        return {
+          data: {
+            thread: {
+              thread_id: threadId,
+              title: "ACP retry",
+              role: "ordinary",
+              archived: false,
+              metadata_version: 1,
+              root_activity: { state: "inactive" },
+              configuration: {
+                version: switched ? 2 : 1,
+                agent_source: {
+                  kind: "acp_agent",
+                  id: switched ? "acp-custom" : "acp-agy",
+                },
+                local_roots: [],
+              },
+              completion: { version: 1, continuation_id: "previous" },
+              // An Agent change keeps the preceding failure in Thread detail.
+              last_execution:
+                coldReload || switched
+                  ? retainedFailure
+                  : {
+                      execution_id: "previous",
+                      status: "completed",
+                      submitted_at: "2026-01-01T00:00:00Z",
+                    },
+            },
+            continuation_id: "previous",
+            available_actions: ["run"],
+            model_display: {
+              external: true,
+              model_identity: switched ? "custom" : "antigravity",
+              model_name: switched ? null : "Saved Model",
+              model_id: switched ? null : "saved",
+              thinking_summary: switched ? null : "High",
+            },
+          },
+        };
+      if (path === "/api/operations/{receipt_id}") {
+        if (coldReload) throw new ApiError("Receipt unavailable", 404);
+        return {
+          data: {
+            receipt: {
+              receipt_id: options?.params.path.receipt_id,
+              submitted_at: started,
+              thread_id: threadId,
+            },
+            status: "failed",
+            failure: { code: "acp_model_unavailable", message: failed },
+            outcome: null,
+          },
+        };
+      }
+      if (path === "/api/threads/{thread_id}/acp-options") {
+        optionsReads += 1;
+        return optionsReads === 1
+          ? firstRead
+          : { data: switched ? [] : recoveredOptions };
+      }
+      if (path === "/api/threads/{thread_id}/transcript")
+        return { data: { entries: [], turns: [], next_cursor: null } };
+      throw new ApiError("Not part of this fixture", 404);
+    },
+  );
+  const POST = vi.fn(async (_path: string, request: { body: unknown }) => {
+    return {
+      data: {
+        receipt_id: `receipt-${1 + POST.mock.calls.length}`,
+        thread_id: threadId,
+        submitted_at: started,
+      },
+    };
+  });
+  const PUT = vi.fn(async () => ({ data: recoveredOptions }));
+  const query = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  if (!coldReload)
+    query.setQueryData(optionsKey, [
+      {
+        ...selector,
+        value: "cached",
+        choices: [{ value: "cached", name: "Cached Model" }],
+      },
+    ]);
+  const draft = new ThreadDraft();
+  vi.spyOn(draft, "connect").mockReturnValue({ presence() {}, close() {} });
+  const syncDraft = () =>
+    draft.receive({
+      draft_id: "draft-acp-retry",
+      participant_id: "owner",
+      participants: {},
+      update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
+    });
+  draft.doc.getText("text").insert(0, newer);
+  syncDraft();
+  const showFailure = () => {
+    draft.submission = {
+      kind: "accepted",
+      action: "send",
+      receipt: "receipt-1",
+      retryParts: [original],
+    };
+    draft.notify();
+  };
+  const view = render(
+    <QueryClientProvider client={query}>
+      <TransportContext
+        value={{ client: { GET, POST, PUT } } as unknown as Transport}
+      >
+        <ComposerDrafts value={new Map([[threadId, draft]])}>
+          <MemoryRouter>
+            <Conversation
+              threadId={threadId}
+              profile={{ display_name: "Owner", color: "#666666" }}
+              unauthorized={() => {}}
+            />
+          </MemoryRouter>
+        </ComposerDrafts>
+      </TransportContext>
+    </QueryClientProvider>,
+  );
+  try {
+    const send = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Send",
+    });
+    if (!coldReload) {
+      await waitFor(() => expect(send.disabled).toBe(false));
+      expect(optionsReads).toBe(0);
+      if (alreadyFetching) {
+        act(() => {
+          void query.invalidateQueries({ queryKey: optionsKey, exact: true });
+        });
+        await waitFor(() => expect(optionsReads).toBe(1));
+      }
+      // Deliver the failed receipt independently of any settlement invalidation.
+      act(showFailure);
+    }
+    const notice = (await screen.findByText(failed)).closest(
+      "[role=alert]",
+    )! as HTMLElement;
+    expect(send.disabled).toBe(true);
+    await waitFor(() => expect(optionsReads).toBe(1));
+    expect(send.title).toBe("Loading ACP peer options…");
+    expect(send.disabled).toBe(true);
+    expect(POST).not.toHaveBeenCalled();
+    if (coldReload) {
+      expect(draft.submission.kind).toBe("idle");
+      expect(
+        within(notice).queryByRole("button", { name: "Retry" }),
+      ).toBeNull();
+      finishFirstRead({ data: recoveredOptions });
+      await waitFor(() => expect(send.disabled).toBe(false));
+      expect(
+        within(notice).queryByRole("button", { name: "Retry" }),
+      ).toBeNull();
+      return;
+    }
+    const retry = within(notice).getByRole<HTMLButtonElement>("button", {
+      name: "Retry",
+    });
+    expect(retry.disabled).toBe(true);
+    finishFirstRead({
+      data: emptyCatalog
+        ? []
+        : needsSelection
+          ? [{ ...selector, value: "", choices }]
+          : recoveredOptions,
+    });
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    if (emptyCatalog || needsSelection) {
+      const hint = await screen.findByText(
+        emptyCatalog ? /No model is available/ : /Choose a model for/,
+      );
+      expect(send.disabled).toBe(true);
+      expect(retry.disabled).toBe(true);
+      const picker = screen.getByRole("button", {
+        name: "Agent & Model settings",
+      });
+      expect(picker.textContent).not.toMatch(/Saved Model|High|Cached Model/);
+      if (switchPeer) {
+        switched = true;
+        await act(() =>
+          query.invalidateQueries({
+            queryKey: ["thread", threadId, "detail"],
+            exact: true,
+          }),
+        );
+        await waitFor(() =>
+          expect(
+            query.getQueryData(
+              acpOptionsKey(threadId, "acp-custom", "previous"),
+            ),
+          ).toEqual([]),
+        );
+      } else if (emptyCatalog) {
+        fireEvent.click(
+          within(hint.closest("[role=alert]")! as HTMLElement).getByRole(
+            "button",
+            { name: "Retry" },
+          ),
+        );
+      } else {
+        await user.click(picker);
+        await user.click(await screen.findByRole("button", { name: "Model" }));
+        await user.click(
+          await screen.findByRole("button", { name: "Recovered Model" }),
+        );
+        expect(PUT).toHaveBeenCalledWith(
+          "/api/threads/{thread_id}/acp-options",
+          expect.objectContaining({
+            body: { id: "model", value: "recovered" },
+          }),
+        );
+        expect(optionsReads).toBe(1);
+        await user.keyboard("{Escape}");
+      }
+    }
+    await waitFor(() => {
+      expect(send.disabled).toBe(false);
+      expect(retry.disabled).toBe(false);
+    });
+    fireEvent.click(retry);
+    await waitFor(() => expect(POST).toHaveBeenCalledTimes(1));
+    expect(POST.mock.calls[0][1].body).toMatchObject({ parts: [original] });
+    expect(POST.mock.calls[0][1].body).not.toHaveProperty("draft");
+    await waitFor(() => {
+      expect(draft.submission).toMatchObject({
+        kind: "accepted",
+        receipt: "receipt-2",
+        retryParts: [original],
+      });
+      expect(GET).toHaveBeenCalledWith(
+        "/api/operations/{receipt_id}",
+        expect.objectContaining({
+          params: { path: { receipt_id: "receipt-2" } },
+        }),
+      );
+    });
+    expect(draft.doc.getText("text").toString()).toBe(newer);
+    expect(draft.localInputs).toEqual([]);
+  } finally {
+    view.unmount();
+    query.clear();
+    draft.doc.destroy();
+  }
+});
+
 it("never blocks a prompt-permitted guest on an ACP thread", async () => {
   const { GuestAccessContext } = await import("../transport/context");
-  const { encode } = await import("./draft");
-  const Y = await import("yjs");
   vi.stubGlobal("matchMedia", () => ({
     matches: false,
     addEventListener() {},
