@@ -390,3 +390,11 @@
     padding: 16px;
   }
 }
+
+.skillPolicy {
+  margin-top: 12px;
+}
+.skillPolicyFields {
+  display: grid;
+  gap: 16px;
+}

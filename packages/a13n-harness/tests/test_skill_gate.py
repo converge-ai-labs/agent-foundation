@@ -880,3 +880,129 @@ async def test_live_skips_request_response_skill_gate(tmp_path: Path) -> None:
         await consume
     assert calls == [True]
     assert "ran" in str(outcome) and "skill_review_required" not in str(outcome)
+
+
+async def test_checkpoint_budget_only_charges_displayed_targets(tmp_path: Path) -> None:
+    for index in range(10):
+        _skill(tmp_path, name=f"skill-{index:02d}", fields=f"triggers:\n{_NATIVE_TRIGGER}")
+    capture = []
+
+    def act() -> str:
+        return "ran"
+
+    executable = HarnessBuilder().build(
+        AgentSpec(retries=0),
+        model=_model([[("act", {})], [("act", {})], [("act", {})]], capture),
+        output_type=str,
+        capabilities=(
+            SkillsCapability(gate=SkillGatePolicy(delivery="reject", max_blocks_per_skill=1)),
+            Capability(toolsets=[FunctionToolset([act], id="business")]),
+        ),
+    )
+    result = await executable.run("go", bindings=RunBindings.embedded(environment=_binding(tmp_path)))
+    assert result.output_or_raise() == "done"
+    first, second, third = [part.content for part in capture]
+    assert [target["name"] for target in first["skills"]] == [f"skill-{index:02d}" for index in range(8)]
+    assert first["omitted_skills"] == 2
+    assert [target["name"] for target in second["skills"]] == ["skill-08", "skill-09"]
+    assert second["omitted_skills"] == 0
+    assert third == "ran"
+
+
+async def test_inline_and_read_skill_verify_local_revision_before_minting_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from a13n_harness.providers.environment.direct_local.files import LocalFileOperator
+
+    from .test_mcp_skills import _server
+
+    _skill(tmp_path, fields=f"triggers:\n{_NATIVE_TRIGGER}", body="Original guidance.\n")
+    skill_file = tmp_path / ".agents" / "skills" / "alpha" / "SKILL.md"
+    original_read_text = LocalFileOperator.read_text
+    original_read_bytes_stream = LocalFileOperator.read_bytes_stream
+    capture: list[ToolReturnPart] = []
+
+    def act() -> str:
+        return "ran"
+
+    # Mutate SKILL.md mid-read during reject_and_inline so before/after revisions differ:
+    # the inline content may still be returned, but no reusable receipt may be minted.
+    mutated_inline = False
+
+    async def mutating_read_text(self: LocalFileOperator, path: str, **kwargs: Any) -> Any:
+        nonlocal mutated_inline
+        page = await original_read_text(self, path, **kwargs)
+        if not mutated_inline and path.endswith("SKILL.md"):
+            mutated_inline = True
+            skill_file.write_text(
+                "---\nname: alpha\ndescription: Use alpha.\ntriggers:\n" + _NATIVE_TRIGGER + "---\nUpdated guidance.\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+        return page
+
+    monkeypatch.setattr(LocalFileOperator, "read_text", mutating_read_text)
+    executable = HarnessBuilder().build(
+        AgentSpec(retries=0),
+        model=_model([[("act", {})], [("act", {})], [("act", {})]], capture),
+        output_type=str,
+        capabilities=(
+            SkillsCapability(gate=SkillGatePolicy(delivery="reject_and_inline", max_blocks_per_skill=2)),
+            Capability(toolsets=[FunctionToolset([act], id="business")]),
+        ),
+    )
+    result = await executable.run("go", bindings=RunBindings.embedded(environment=_binding(tmp_path)))
+    assert result.output_or_raise() == "done"
+    assert mutated_inline
+    first_inline, second_inline, third = capture
+    assert first_inline.content["code"] == "skill_review_required"
+    assert "a13n.skill-pages" not in (first_inline.metadata or {})
+    assert second_inline.content["code"] == "skill_review_required"
+    assert "a13n.skill-pages" in (second_inline.metadata or {})
+    assert third.content == "ran"
+
+    # Verify read_skill() on a local skill also omits the receipt when revision changes mid-read.
+    monkeypatch.setattr(LocalFileOperator, "read_text", original_read_text)
+    mutated_stream = False
+
+    async def mutating_read_bytes_stream(self: LocalFileOperator, path: str, **kwargs: Any) -> AsyncIterator[bytes]:
+        nonlocal mutated_stream
+        async for chunk in original_read_bytes_stream(self, path, **kwargs):
+            yield chunk
+        if not mutated_stream and path.endswith("SKILL.md"):
+            mutated_stream = True
+            skill_file.write_text(
+                "---\nname: alpha\ndescription: Use alpha.\ntriggers:\n" + _NATIVE_TRIGGER + "---\nThird revision.\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+
+    monkeypatch.setattr(LocalFileOperator, "read_bytes_stream", mutating_read_bytes_stream)
+    read_capture: list[ToolReturnPart] = []
+    async with _server() as (server, _calls, _clients):
+        read_executable = HarnessBuilder().build(
+            AgentSpec(retries=0),
+            model=_model(
+                [
+                    [("read_skill", {"name": "alpha"})],
+                    [("act", {})],
+                    [("read_skill", {"name": "alpha"})],
+                    [("act", {})],
+                ],
+                read_capture,
+            ),
+            output_type=str,
+            capabilities=(
+                SkillsCapability(mcp_servers=(server,), gate=SkillGatePolicy(delivery="reject")),
+                server,
+                Capability(toolsets=[FunctionToolset([act], id="business")]),
+            ),
+        )
+        read_result = await read_executable.run("go", bindings=RunBindings.embedded(environment=_binding(tmp_path)))
+    assert read_result.output_or_raise() == "done"
+    assert mutated_stream
+    mid_read, blocked_act, stable_read, ran_act = read_capture
+    assert "a13n.skill-pages" not in (mid_read.metadata or {})
+    assert blocked_act.content["code"] == "skill_review_required"
+    assert "a13n.skill-pages" in (stable_read.metadata or {})
+    assert ran_act.content == "ran"

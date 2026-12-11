@@ -20,6 +20,12 @@ import {
 } from "../../models/media-understanding-fields";
 import { requiresReviewer, validateReviewer } from "../reviewer";
 import {
+  DEFAULT_MAX_INLINE_BYTES,
+  MAX_INLINE_BYTES,
+  normalizeSkillPolicy,
+  type SkillPolicy,
+} from "./skill-triggers";
+import {
   advancedConfig,
   buildConfig,
   preparationMode,
@@ -91,6 +97,9 @@ export function useAgentDraft(
     [toolsets, setToolsets] = useState(initial.toolsets ?? {}),
     [reviewer, setReviewer] = useState(initial.reviewer),
     [skills, setSkills] = useState(initial.skills ?? []),
+    [skillPolicy, setSkillPolicy] = useState<SkillPolicy>(
+      initial.skill_policy ?? {},
+    ),
     [connections, setConnections] = useState(initial.connection_tools ?? []),
     [subagents, setSubagents] = useState(initial.subagents?.named ?? {}),
     [subagentMode, setSubagentMode] = useState(
@@ -147,6 +156,11 @@ export function useAgentDraft(
     settings !== initialSettingsText ||
     advanced !== advancedConfig(initial) ||
     JSON.stringify(skills) !== JSON.stringify(initial.skills ?? []) ||
+    JSON.stringify(normalizeSkillPolicy(skillPolicy, builtinSkills) ?? null) !==
+      JSON.stringify(
+        normalizeSkillPolicy(initial.skill_policy, initial.builtin_skills) ??
+          null,
+      ) ||
     JSON.stringify([...builtinSkills].sort()) !==
       JSON.stringify([...(initial.builtin_skills ?? [])].sort()) ||
     JSON.stringify(connections) !==
@@ -202,6 +216,8 @@ export function useAgentDraft(
     setReviewer,
     skills,
     setSkills,
+    skillPolicy,
+    setSkillPolicy,
     builtinSkills,
     connections,
     setConnections,
@@ -364,6 +380,24 @@ export function buildDraftConfig(
       stage: "compaction",
       error: new Error(t("Enter a percentage greater than 0 and at most 100.")),
     };
+  const maxInlineBytes =
+    draft.skillPolicy.max_inline_bytes ?? DEFAULT_MAX_INLINE_BYTES;
+  if (
+    !Number.isInteger(maxInlineBytes) ||
+    maxInlineBytes < 1 ||
+    maxInlineBytes > MAX_INLINE_BYTES
+  )
+    return {
+      ok: false,
+      stage: "advanced",
+      error: new Error(
+        t("Enter a maximum inline size between 1 B and 20,000 B."),
+      ),
+    };
+  const normalizedSkillPolicy = normalizeSkillPolicy(
+    draft.skillPolicy,
+    draft.builtinSkills,
+  );
   try {
     if (!validSpaceSelection(draft.memory))
       throw new Error(
@@ -386,6 +420,9 @@ export function buildDraftConfig(
           model_settings: modelSettings,
           skills: draft.skills,
           builtin_skills: draft.builtinSkills,
+          ...(normalizedSkillPolicy === undefined
+            ? {}
+            : { skill_policy: normalizedSkillPolicy }),
           // Absent, not empty, while every kind inherits: the saved configuration stays silent.
           ...(mediaSelected(draft.mediaUnderstanding).length
             ? { media_understanding: draft.mediaUnderstanding }

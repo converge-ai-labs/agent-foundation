@@ -108,18 +108,50 @@ Skill 列表支持 `label`、`q`、`archived` 和 `source` 筛选；`source` 描
 
 ## 配置目录展示和执行前检查
 
-如果需要 Agent 在匹配的工具调用前先查看操作说明，可以[为 `SKILL.md` 添加触发规则](../a13n-harness/skills.md#show-skills-on-demand)。导入时，这些默认设置会写入技能修订版。下面的 Agent 配置只展示没有生效规则的技能，并在检查提示中附上较短的技能正文：
+当 Agent 挂载较多专用技能时，可以将绑定具体工具或 CLI 的技能从首轮提示词中隐藏，只在匹配调用发生时触发执行前审阅。
+
+### 在 Console 中可视化配置
+
+打开 Agent 的\*\*技能（Skills）\*\*区域，即可直接配置全局策略与单技能触发条件，无需手写底层工具 ID：
+
+1. 展开**提示词可见性与审阅**，选择目录展示方式（`遵循各技能设置`、`展示全部技能`、`隐藏已配置触发器的技能` 或 `隐藏全部技能`）以及触发后的交付方式（`暂停并附 SKILL.md 路径`、`暂停并内联短 SKILL.md` 及其字节上限，或 `关闭`）。
+2. 点击任意工作空间技能或内置技能行上的**配置**，按技能覆盖提示词可见性与触发规则模式（`使用技能默认规则`、`关闭触发`、`在默认规则上追加` 或 `替换默认规则`）。
+3. 按类型添加触发条件：**工具**（直接选择已挂载的 MCP/连接器连接或内置工具集，支持全部工具或单个工具）、**命令**（填写命令与可选子命令，添加多条即可覆盖多个子命令）或**文件路径**（如 `docs/**`）。
+
+### 组合使用 CLI 命令与 MCP 连接
+
+对于跨工作空间通用的触发条件（如 CLI 命令 `- shell: [site-cli, publish]`、`- shell: [site-cli, build]` 或仓库路径 `- path: docs/**`），可以直接[在 `SKILL.md` 中声明 `expose-in-instructions` 与 `triggers`](../a13n-harness/skills.md#show-skills-on-demand)。导入时，Service 会将这些默认设置冻结进不可变的技能修订版清单中。
+
+在 Service 中，已挂载 MCP 连接的工具标识按当前工作空间的 `connection_id` 生成（MCP 服务器为 `mcp/<connection_id>/*`，连接器为 `tool/<connection_id>/*`），与展示前缀或 Tool Search 代理模式无关。共享的 `SKILL.md` 包保持与连接 ID 解耦，在 Agent 的 `skills` 条目中通过 `trigger_override` 绑定具体工作空间的连接：
 
 ```json
 {
+  "connection_tools": [
+    {"connection_id": "conn_01JLINEAR"}
+  ],
   "skill_policy": {
     "instruction_catalog": "untriggered",
-    "gate_mode": "reject_and_inline"
-  }
+    "gate_mode": "reject_and_inline",
+    "max_inline_bytes": 12000
+  },
+  "skills": [
+    {
+      "skill_id": "sk_01JRELEASE",
+      "expose_in_instructions": false,
+      "trigger_override": {
+        "mode": "append",
+        "rules": [
+          {"kind": "tool", "tool_id": "mcp/conn_01JLINEAR/*"}
+        ]
+      }
+    }
+  ]
 }
 ```
 
-对工作空间技能，可以在 `skills` 对应条目中设置 `expose_in_instructions` 或 `trigger_override`。对内置技能，则在 `skill_policy.builtin_overrides` 下按已选技能名称填写相同字段。触发规则可以用 `inherit` 继承、用 `none` 清除，也可以 `replace` 替换或 `append` 追加。单次 Run 可以通过 `options.overrides` 替换整个 `skill_policy`。检查提示会返回 `skill_review_required`，表示工具尚未执行；Agent 可查看说明后重新调用。
+使用 `"mode": "append"` 时，Agent 会保留技能包原本声明的 CLI 与路径触发规则，并在其上追加当前工作空间的 Linear MCP 连接。其他模式包括 `inherit`（继承技能包默认规则）、`none`（对此 Agent 关闭触发）以及 `replace`（替换为显式规则列表）。
+
+对内置技能，可在 `skill_policy.builtin_overrides` 下按已选技能名称填写相同的 `expose_in_instructions` 与 `trigger_override`。单次 Run 可通过 `options.overrides` 替换整个 `skill_policy`。审阅检查点在工具审批和执行前返回 `skill_review_required` 且 `executed: false`，方便 Agent 对照文档核对后决定重发或调整调用。
 
 ## 运行时同步
 

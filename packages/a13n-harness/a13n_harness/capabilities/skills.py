@@ -1133,7 +1133,9 @@ class _SkillsRunCapability(SkillsCapability):
                     if not matches:
                         return {"error": "Skill SKILL.md frontmatter differs from the frozen manifest."}
             elif local is not None:
-                text = await _read_environment_skill_text(ctx.deps.environment, local, path, self._max_file_bytes)
+                text, read_revision, revision_verified = await _read_environment_skill_document(
+                    ctx.deps.environment, local, path, self._max_file_bytes, check_revision=path == _SKILL_FILE_NAME
+                )
                 item = local
                 location = local.path
             else:
@@ -1151,6 +1153,9 @@ class _SkillsRunCapability(SkillsCapability):
         if remote is not None and path == _SKILL_FILE_NAME:
             result["files"] = sorted(remote.files)
         if path == _SKILL_FILE_NAME and name in self._documents:
+            if local is not None:
+                if not self._confirm_local_read(local, read_revision, revision_verified):
+                    return result
             return with_page(result, self._page(name, text))
         return result
 
@@ -1225,6 +1230,11 @@ class _SkillsRunCapability(SkillsCapability):
                 raise
             return None
 
+    def _confirm_local_read(self, item: BoundSkillCatalogItem, revision: str | None, verified: bool) -> bool:
+        if revision is not None:
+            self._documents[item.name] = self._local_document(item, revision)
+        return verified and (revision is not None or item.document_revision is None)
+
     def _page(self, name: str, text: str, *, start: int = 0, end: int = 0, eof: bool = True) -> _SkillPage:
         source, document = self._documents[name]
         return _SkillPage(
@@ -1277,8 +1287,9 @@ class _SkillsRunCapability(SkillsCapability):
             record(matched)
             return
         self._require_current(ctx)
+        displayed = missing[:8]
         targets = []
-        for name in missing[:8]:
+        for name in displayed:
             local = self._local_skills.get(name)
             source, _ = self._documents[name]
             targets.append(
@@ -1293,17 +1304,20 @@ class _SkillsRunCapability(SkillsCapability):
         )
         page = None
         if len(matched) == 1 and self._gate.delivery == "reject_and_inline":
-            if (text := await self._inline_text(matched[0])) is not None:
+            inlined = await self._inline_text(matched[0])
+            if inlined is not None:
+                text, receipt_verified = inlined
                 self._require_current(ctx)
                 inline = checkpoint.with_content(text)
                 if len(inline.model_dump_json(exclude_none=True)) <= FINAL_TOOL_OUTPUT_HARD_CHARS:
-                    checkpoint, page = inline, self._page(matched[0], text)
+                    checkpoint = inline
+                    page = self._page(matched[0], text) if receipt_verified else None
         # Inline I/O can yield to another call in this batch. Reserve the counter
         # before emitting the observation so parallel calls share the same ceiling.
-        if all(self._blocks.get(name, 0) >= self._gate.max_blocks_per_skill for name in missing):
+        if all(self._blocks.get(name, 0) >= self._gate.max_blocks_per_skill for name in displayed):
             record(matched)
             return
-        for name in missing:
+        for name in displayed:
             self._blocks[name] = min(self._blocks.get(name, 0) + 1, self._gate.max_blocks_per_skill)
         delivery = _SkillReviewDelivery(checkpoint, page)
         self._checkpoints[call_id] = delivery
@@ -1314,25 +1328,27 @@ class _SkillsRunCapability(SkillsCapability):
                     "type": "skill_gate_blocked",
                     "tool_call_id": call_id,
                     "tool_id": tool_id,
-                    "skills": list(missing[:8]),
-                    "omitted_skills": len(missing) - min(len(missing), 8),
-                    "inlined": page is not None,
+                    "skills": list(displayed),
+                    "omitted_skills": len(missing) - len(displayed),
+                    "inlined": checkpoint.content is not None,
                 },
             )
         )
         raise _SkillReviewRequired(delivery)
 
-    async def _inline_text(self, name: str) -> str | None:
+    async def _inline_text(self, name: str) -> tuple[str, bool] | None:
         limit = min(self._gate.max_inline_bytes, self._max_file_bytes, FINAL_TOOL_OUTPUT_HARD_CHARS)
         try:
             if (local := self._local_skills.get(name)) is not None:
-                text = await _read_environment_skill_text(
+                text, read_revision, revision_verified = await _read_environment_skill_document(
                     self._context.environment,
                     local,
                     _SKILL_FILE_NAME,
                     limit,
                     text_only=True,
+                    check_revision=True,
                 )
+                verified = self._confirm_local_read(local, read_revision, revision_verified)
             else:
                 remote = self._remote_skills[name]
                 text = await read_mcp_skill_text(remote, _SKILL_FILE_NAME, max_bytes=limit)
@@ -1342,6 +1358,7 @@ class _SkillsRunCapability(SkillsCapability):
                         return None
                 except (DefinitionError, RecursionError, ValueError):
                     return None
+                verified = True
         except (_MCPSkillReadError, UnicodeError):
             return None
         except EnvironmentError as exc:
@@ -1353,7 +1370,7 @@ class _SkillsRunCapability(SkillsCapability):
             }:
                 raise
             return None
-        return text if redact_bearer(text) == text else None
+        return (text, verified) if redact_bearer(text) == text else None
 
     def _accessed_item(self, path: str) -> BoundSkillCatalogItem | None:
         try:
@@ -1404,9 +1421,7 @@ class _SkillsRunCapability(SkillsCapability):
         await self._record_access(ctx, item.name, item.source_id, item.path, tool_id)
         if track:
             current = await self._file_read_revision(item)
-            if current is not None:
-                self._documents[item.name] = self._local_document(item, current)
-            if current == revision and not value.get("truncated_lines"):
+            if self._confirm_local_read(item, current, current == revision) and not value.get("truncated_lines"):
                 start, lines, more = value.get("line_offset"), value.get("lines_read"), value.get("has_more")
                 text = value.get("content", value.get("text"))
                 if (
@@ -1442,9 +1457,15 @@ class _SkillsRunCapability(SkillsCapability):
         self._catalog.require_current(ctx.deps.environment)
 
 
-async def _read_environment_skill_text(
-    environment: BoundEnvironment, item: BoundSkillCatalogItem, path: str, max_bytes: int, *, text_only: bool = False
-) -> str:
+async def _read_environment_skill_document(
+    environment: BoundEnvironment,
+    item: BoundSkillCatalogItem,
+    path: str,
+    max_bytes: int,
+    *,
+    text_only: bool = False,
+    check_revision: bool = False,
+) -> tuple[str, str | None, bool]:
     selection = environment.select_files(item.path)
     if (
         selection.resolved_path.mount_id != item.directory.mount_id
@@ -1459,6 +1480,7 @@ async def _read_environment_skill_text(
         current = item.path
         if (await files.stat(current)).kind != "directory":
             raise EnvironmentError("The skill directory is unavailable.", code="environment_denied")
+        before_revision: str | None = None
         for index, part in enumerate(parts, 1):
             current = _join_logical_path(current, part)
             resolved = environment.resolve_path(current)
@@ -1468,22 +1490,36 @@ async def _read_environment_skill_text(
             info = await files.stat(current)
             if info.kind != ("file" if index == len(parts) else "directory"):
                 raise EnvironmentError("The skill path is not a regular file path.", code="environment_denied")
-            if index == len(parts) and info.size is not None and info.size > max_bytes:
-                raise EnvironmentError("Skill file exceeds the byte limit.", code="environment_too_large")
+            if index == len(parts):
+                if info.size is not None and info.size > max_bytes:
+                    raise EnvironmentError("Skill file exceeds the byte limit.", code="environment_too_large")
+                before_revision = info.revision
         if text_only:
             page = await files.read_text(
                 current, line_limit=max_bytes + 1, max_line_length=max_bytes, max_bytes=max_bytes
             )
             if page.line_offset or page.has_more or page.truncated_lines or len(page.text.encode("utf-8")) > max_bytes:
                 raise EnvironmentError("Skill file exceeds the byte limit.", code="environment_too_large")
-            return page.text
-        data = bytearray()
-        async with closing_stream(files.read_bytes_stream(current, chunk_size=min(65_536, max_bytes))) as stream:
-            async for chunk in stream:
-                if len(data) + len(chunk) > max_bytes:
-                    raise EnvironmentError("Skill file exceeds the byte limit.", code="environment_too_large")
-                data.extend(chunk)
-    return data.decode("utf-8")
+            text = page.text
+        else:
+            data = bytearray()
+            async with closing_stream(files.read_bytes_stream(current, chunk_size=min(65_536, max_bytes))) as stream:
+                async for chunk in stream:
+                    if len(data) + len(chunk) > max_bytes:
+                        raise EnvironmentError("Skill file exceeds the byte limit.", code="environment_too_large")
+                    data.extend(chunk)
+            text = data.decode("utf-8")
+        if not check_revision:
+            return text, before_revision, True
+        after_revision = (await files.stat(current)).revision
+    return text, after_revision, before_revision == after_revision
+
+
+async def _read_environment_skill_text(
+    environment: BoundEnvironment, item: BoundSkillCatalogItem, path: str, max_bytes: int, *, text_only: bool = False
+) -> str:
+    text, _, _ = await _read_environment_skill_document(environment, item, path, max_bytes, text_only=text_only)
+    return text
 
 
 _SKILL_PREFLIGHT_KEY = "a13n.skill-preflight"
