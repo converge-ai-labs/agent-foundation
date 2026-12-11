@@ -21360,58 +21360,6 @@
         ],
         "title": "GitDiscovery"
       },
-      "GitHubLinkView": {
-        "properties": {
-          "kind": {
-            "type": "string",
-            "enum": [
-              "pr",
-              "issue",
-              "discussion"
-            ],
-            "title": "Kind"
-          },
-          "number": {
-            "type": "integer",
-            "title": "Number"
-          },
-          "status": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "open",
-                  "draft",
-                  "merged",
-                  "closed",
-                  "answered"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Status"
-          },
-          "title": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Title"
-          }
-        },
-        "type": "object",
-        "required": [
-          "kind",
-          "number"
-        ],
-        "title": "GitHubLinkView"
-      },
       "GitRepository": {
         "properties": {
           "root": {
@@ -22551,6 +22499,74 @@
           "bytes"
         ],
         "title": "LimitedMemoryLimit"
+      },
+      "LinkArtifactView": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "github",
+              "gitlab"
+            ],
+            "title": "Provider"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "pr",
+              "mr",
+              "issue",
+              "discussion",
+              "work_item"
+            ],
+            "title": "Kind"
+          },
+          "project_label": {
+            "type": "string",
+            "title": "Project Label"
+          },
+          "number": {
+            "type": "integer",
+            "title": "Number"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "open",
+                  "draft",
+                  "merged",
+                  "closed",
+                  "answered"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider",
+          "kind",
+          "project_label",
+          "number"
+        ],
+        "title": "LinkArtifactView"
       },
       "ListenerFeatures": {
         "properties": {
@@ -32626,10 +32642,10 @@
             "type": "string",
             "title": "Url"
           },
-          "github": {
+          "artifact": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/GitHubLinkView"
+                "$ref": "#/components/schemas/LinkArtifactView"
               },
               {
                 "type": "null"

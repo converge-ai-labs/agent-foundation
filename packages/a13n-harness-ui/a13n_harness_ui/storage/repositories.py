@@ -7,6 +7,7 @@ import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import batched
 from typing import Literal, TypedDict, cast
 
 from sqlalchemy import (
@@ -21,6 +22,7 @@ from sqlalchemy import (
     or_,
     select,
     true,
+    tuple_,
     update,
 )
 from sqlalchemy.dialects.sqlite import insert
@@ -32,8 +34,9 @@ from a13n_harness_ui.conversation import ConversationExcerpt
 from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection
 from a13n_harness_ui.errors import StoreConflictError, StoreIntegrityError
 from a13n_harness_ui.external_context import ExternalContext
+from a13n_harness_ui.link_status import legacy_github_reference
 from a13n_harness_ui.model_controls import ModelControlSelection
-from a13n_harness_ui.thread_link_models import GitHubLinkView, ThreadLink, ThreadLinkKind, UrlLink, WorktreeLink
+from a13n_harness_ui.thread_link_models import LinkArtifactView, ThreadLink, ThreadLinkKind, UrlLink, WorktreeLink
 
 from .compaction import CompactionSettlement, settle_compaction
 from .contracts import (
@@ -94,15 +97,34 @@ def _thread_link(row: ThreadLinkRecord) -> ThreadLink:
     return _url_link(row)
 
 
+def _url_status_snapshot(url: str, raw: str | None) -> tuple[LinkArtifactView | None, str | None]:
+    if raw is None:
+        return None, None
+    try:
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            return None, None
+        if "provider" not in data and "project_label" not in data:
+            reference = legacy_github_reference(url)
+            if reference is None or data.get("kind") != reference.kind or data.get("number") != reference.number:
+                return None, None
+            data.update(provider=reference.provider, project_label=reference.project_label)
+        scope = data.get("credential_scope")
+        return LinkArtifactView.model_validate(data, strict=True), scope if isinstance(scope, str) else None
+    except ValueError:
+        return None, None
+
+
 def _url_link(row: ThreadLinkRecord) -> UrlLink:
+    snapshot, scope = _url_status_snapshot(row.target, row.status_snapshot_json)
     return UrlLink(
         url=row.target,
         label=row.label,
         created_at=row.created_at,
         updated_at=row.updated_at,
-        status_snapshot=GitHubLinkView.model_validate_json(row.status_snapshot_json)
-        if row.status_snapshot_json
-        else None,
+        status_snapshot=snapshot,
+        status_snapshot_json=row.status_snapshot_json,
+        status_scope=scope,
     )
 
 
@@ -604,13 +626,19 @@ class ThreadRepository:
                 links.setdefault(row.thread_id, []).append(_url_link(row))
         return {thread_id: tuple(items) for thread_id, items in links.items()}
 
-    async def save_url_link_statuses(self, thread_id: str, updates: Sequence[tuple[UrlLink, GitHubLinkView]]) -> bool:
+    async def save_url_link_statuses(
+        self, thread_id: str, updates: Sequence[tuple[UrlLink, LinkArtifactView | None, str | None]]
+    ) -> bool:
         if not updates:
             return False
         changed = False
         async with transaction(self._sessions) as session:
-            for link, status in updates:
-                before = link.status_snapshot
+            for link, status, scope in updates:
+                raw = (
+                    json.dumps({**status.model_dump(), "credential_scope": scope}, separators=(",", ":"))
+                    if status is not None
+                    else None
+                )
                 result = await session.execute(
                     update(ThreadLinkRecord)
                     .where(
@@ -618,15 +646,39 @@ class ThreadRepository:
                         ThreadLinkRecord.kind == "url",
                         ThreadLinkRecord.target == link.url,
                         ThreadLinkRecord.created_at == link.created_at,
-                        ThreadLinkRecord.status_snapshot_json.is_not_distinct_from(
-                            before.model_dump_json() if before is not None else None
-                        ),
+                        # Compare the stored encoding, including legacy GitHub or malformed JSON.
+                        ThreadLinkRecord.status_snapshot_json.is_not_distinct_from(link.status_snapshot_json),
                     )
-                    .values(status_snapshot_json=status.model_dump_json())
+                    .values(status_snapshot_json=raw)
                     .returning(ThreadLinkRecord.target)
                 )
                 if result.scalar_one_or_none() is not None:
                     changed = True
+        return changed
+
+    async def clear_url_link_statuses(self, matches: Callable[[str, str | None], bool]) -> set[str]:
+        """Redact snapshots for a resource or a revoked binding across owner Threads."""
+        snapshot = ThreadLinkRecord.status_snapshot_json
+        retained = (ThreadLinkRecord.kind == "url", snapshot.is_not(None))
+        scope = case((func.json_valid(snapshot), func.json_extract(snapshot, "$.credential_scope")))
+        changed: set[str] = set()
+        async with transaction(self._sessions) as session:
+            rows = await session.execute(
+                select(ThreadLinkRecord.thread_id, ThreadLinkRecord.target, scope).where(*retained)
+            )
+            keys = (
+                (thread_id, target)
+                for thread_id, target, value in rows
+                if matches(target, value if isinstance(value, str) else None)
+            )
+            for batch in batched(keys, 400, strict=False):
+                threads = await session.scalars(
+                    update(ThreadLinkRecord)
+                    .where(*retained, tuple_(ThreadLinkRecord.thread_id, ThreadLinkRecord.target).in_(batch))
+                    .values(status_snapshot_json=None)
+                    .returning(ThreadLinkRecord.thread_id)
+                )
+                changed.update(threads)
         return changed
 
     async def link(self, thread_id: str, kind: ThreadLinkKind, target: str, label: str | None) -> ThreadLink:

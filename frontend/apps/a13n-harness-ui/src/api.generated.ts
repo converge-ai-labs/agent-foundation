@@ -7217,20 +7217,6 @@ export interface components {
             state: "repository" | "not_repository" | "bare";
             repository?: components["schemas"]["GitRepository"] | null;
         };
-        /** GitHubLinkView */
-        GitHubLinkView: {
-            /**
-             * Kind
-             * @enum {string}
-             */
-            kind: "pr" | "issue" | "discussion";
-            /** Number */
-            number: number;
-            /** Status */
-            status?: ("open" | "draft" | "merged" | "closed" | "answered") | null;
-            /** Title */
-            title?: string | null;
-        };
         /** GitRepository */
         GitRepository: {
             /** Root */
@@ -7641,6 +7627,27 @@ export interface components {
             kind: "limited";
             /** Bytes */
             bytes: number;
+        };
+        /** LinkArtifactView */
+        LinkArtifactView: {
+            /**
+             * Provider
+             * @enum {string}
+             */
+            provider: "github" | "gitlab";
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "pr" | "mr" | "issue" | "discussion" | "work_item";
+            /** Project Label */
+            project_label: string;
+            /** Number */
+            number: number;
+            /** Status */
+            status?: ("open" | "draft" | "merged" | "closed" | "answered") | null;
+            /** Title */
+            title?: string | null;
         };
         /**
          * ListenerFeatures
@@ -11339,7 +11346,7 @@ export interface components {
             kind?: "url";
             /** Url */
             url: string;
-            github?: components["schemas"]["GitHubLinkView"] | null;
+            artifact?: components["schemas"]["LinkArtifactView"] | null;
         };
         /** UsageAnalyticsView */
         UsageAnalyticsView: {

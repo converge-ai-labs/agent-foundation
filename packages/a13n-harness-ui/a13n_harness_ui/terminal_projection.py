@@ -322,7 +322,6 @@ class TerminalProjectionService:
             return ()
         thread_ids = tuple(item.thread_id for item in records)
         threads = await self._threads.summarize_records(records)
-        url_links = await self._store.threads.url_links_for_threads(thread_ids)
         latest = await self._root_runs.latest_summaries(thread_ids)
         counts, running = await self._store.child_executions.status_counts_for_roots(thread_ids)
         active_child_ids = await self._children.active_execution_ids()
@@ -334,6 +333,7 @@ class TerminalProjectionService:
             waiting_ids = set(await self._store.threads.waiting_root_ids()).difference(active_ids)
             waiting_worker_owners = await self._store.threads.unarchived_worker_owners(waiting_ids)
 
+        url_links = await self._thread_links.read_activity_urls(thread_ids)
         rows: list[ThreadActivityView] = []
         for thread, record in zip(threads, records, strict=True):
             read_model = record.read_model
@@ -411,7 +411,7 @@ class TerminalProjectionService:
                     environment_name=environment_name,
                     git_branch=branch_snapshot.branch if branch_snapshot is not None else None,
                     git_detached=branch_snapshot is not None and branch_snapshot.branch is None,
-                    url_links=self._thread_links.activity_urls(url_links.get(thread.thread_id, ())),
+                    url_links=url_links.get(thread.thread_id, ()),
                     default_device_name=device.name if device is not None else None,
                     default_device_remote=default_binding is not None,
                     additional_device_count=len(additional_device_ids),

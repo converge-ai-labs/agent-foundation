@@ -6,10 +6,12 @@ from itertools import count
 import httpx
 import httpx2
 import pytest
+from a13n_harness_ui import github_link_status as github
+from a13n_harness_ui import gitlab_link_status as gitlab
 from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection
 from a13n_harness_ui.errors import HarnessUiError
-from a13n_harness_ui.github_link_status import GitHubLinkStatus
 from a13n_harness_ui.host_git import HostGit
+from a13n_harness_ui.link_status import LinkStatus
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.storage.contracts import (
     GitBranchSnapshot,
@@ -18,7 +20,7 @@ from a13n_harness_ui.storage.contracts import (
     ThreadExecution,
 )
 from a13n_harness_ui.surfaces import NewThreadDefaults, ThreadMetadataMutation, ThreadMetadataPatch
-from a13n_harness_ui.thread_link_models import GitHubLinkView, WorktreeLink
+from a13n_harness_ui.thread_link_models import LinkArtifactView, WorktreeLink
 from anyio import create_task_group
 
 from .protocol_test_support import listener_with_app
@@ -327,21 +329,24 @@ async def test_branch_snapshot_precedence_updates_outside_activity_reads(tmp_pat
 
 
 async def test_activity_urls_merge_retained_status_without_enrichment_or_guest_exposure(tmp_path, monkeypatch):
-    pr = "https://github.com/example/project/pull/12"
+    mr = "https://gitlab.com/example/project/-/merge_requests/12/diffs#code"
     newer_pr = "https://github.com/example/project/pull/13"
-    issue = "https://github.com/example/project/issues/14"
+    issue = "https://enterprise-test.ghe.com/example/project/issues/14"
+    work_item = "https://gitlab.com/example/project/-/work_items/16"
     discussion = "https://github.com/example/project/discussions/15"
     generic = "https://example.net/private"
-    title = "Private pull request title"
+    title = "Private merge request title"
     requests = []
 
-    async def fetch(self, client, resource, token):
-        requests.append((resource.kind, resource.number))
-        if resource.number == 12:
-            return GitHubLinkView(kind="pr", number=12, status="merged", title=title)
-        return None
+    async def fetch_mr(client, target):
+        requests.append((target.artifact.kind, target.artifact.number))
+        return target.artifact.model_copy(update={"status": "merged", "title": title})
 
-    monkeypatch.setattr(GitHubLinkStatus, "_fetch", fetch)
+    async def fetch_github(client, resource, token):
+        raise httpx2.ConnectError("offline")
+
+    monkeypatch.setattr(gitlab, "fetch", fetch_mr)
+    monkeypatch.setattr(github, "fetch", fetch_github)
     monkeypatch.delenv("GH_TOKEN", raising=False)
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     async with shared_server(tmp_path) as (_, app, client):
@@ -368,17 +373,21 @@ async def test_activity_urls_merge_retained_status_without_enrichment_or_guest_e
                 patch.setattr(app._thread_links, "_tasks", tasks)
                 await app._thread_links.link(thread_id, "url", generic, "Read me", allow_host_git=False)
                 assert app._thread_links._refresh_count == 0
-                original = await app._thread_links.link(thread_id, "url", pr, None, allow_host_git=False)
+                await app._thread_links.link(thread_id, "url", work_item, None, allow_host_git=False)
+                assert app._thread_links._refresh_count == 0
+                original = await app._thread_links.link(thread_id, "url", mr, None, allow_host_git=False)
             for url in (newer_pr, issue, discussion):
                 await app._store.threads.link(thread_id, "url", url, None)
-        assert requests == [("pr", 12)]
-        statuses = app._thread_links._github
+        assert requests == [("mr", 12)]
+        statuses = app._thread_links._link_status
         statuses._statuses.clear()
         saved = next(
-            link for link in (await app._store.threads.url_links_for_threads((thread_id,)))[thread_id] if link.url == pr
+            link for link in (await app._store.threads.url_links_for_threads((thread_id,)))[thread_id] if link.url == mr
         )
         assert saved.updated_at == original.updated_at
-        assert saved.status_snapshot == GitHubLinkView(kind="pr", number=12, status="merged", title=title)
+        assert saved.status_snapshot == LinkArtifactView(
+            provider="gitlab", kind="mr", project_label="example/project", number=12, status="merged", title=title
+        )
         after = await app._store.threads.get(thread_id)
         assert (after.touched_at, after.metadata_version) == (before.touched_at, before.metadata_version)
 
@@ -390,15 +399,22 @@ async def test_activity_urls_merge_retained_status_without_enrichment_or_guest_e
             return {row["thread"]["thread_id"]: row["url_links"] for row in response.json()}
 
         async def forbidden(*args, **kwargs):
-            pytest.fail("Activity reads must not look up GitHub status")
+            pytest.fail("Activity reads must not look up artifact status")
 
         with monkeypatch.context() as patch:
-            patch.setattr(GitHubLinkStatus, "status", forbidden)
+            patch.setattr(LinkStatus, "observations", forbidden)
             rows = await lookup()
             links = rows[thread_id]
-            assert [link["url"] for link in links] == [newer_pr, pr, issue, discussion, generic]
-            assert [link["github"]["number"] if link["github"] else None for link in links] == [13, 12, 14, 15, None]
-            assert links[1]["github"]["title"] == title and links[1]["github"]["status"] == "merged"
+            assert [link["url"] for link in links] == [newer_pr, mr, issue, work_item, discussion, generic]
+            assert [link["artifact"]["number"] if link["artifact"] else None for link in links] == [
+                13,
+                12,
+                14,
+                16,
+                15,
+                None,
+            ]
+            assert links[1]["artifact"]["title"] == title and links[1]["artifact"]["status"] == "merged"
             assert links[-1]["label"] == "Read me"
             assert rows[other.thread_id] == []
             response = await client.get("/api/threads/activity", headers=owner)
@@ -409,18 +425,18 @@ async def test_activity_urls_merge_retained_status_without_enrichment_or_guest_e
             )
 
         title = "Latest cached title"
-        async with httpx2.AsyncClient() as github:
-            await statuses.status(github, pr)
-        assert (await lookup())[thread_id][1]["github"]["title"] == title
+        async with httpx2.AsyncClient() as provider_client:
+            await statuses.status(provider_client, mr)
+        assert (await lookup())[thread_id][1]["artifact"]["title"] == title
         await app.thread_links(thread_id, refresh="sync")
         statuses._statuses.clear()
-        assert (await lookup())[thread_id][1]["github"]["title"] == title
+        assert (await lookup())[thread_id][1]["artifact"]["title"] == title
 
         prefix, guest = await create_link(client, "thread", thread_id)
         for path in (prefix + "/threads", prefix + f"/threads/{thread_id}"):
             response = await client.get(path, headers=guest)
             assert response.is_success, response.text
-            assert "url_links" not in response.text and pr not in response.text and title not in response.text
+            assert "url_links" not in response.text and mr not in response.text and title not in response.text
         response = await client.post("/api/threads/activity/lookup", headers=guest, json={"thread_ids": [thread_id]})
         assert response.status_code in (401, 403, 404)
 

@@ -2307,3 +2307,111 @@ it("reports an active side in the header even after Back to main", async () => {
     fresh: false,
   });
 });
+
+it("renders GitHub and GitLab artifact identities and opens the saved URLs", async () => {
+  const cases = [
+    {
+      url: "https://code.example/gitlab/team/nested/proj/-/merge_requests/12/diffs?view=parallel#change",
+      artifact: {
+        provider: "gitlab",
+        kind: "mr",
+        project_label: "team/nested/proj",
+        number: 12,
+        title: "Update API",
+        status: "merged",
+      },
+      name: "Update API",
+      number: "!12",
+      badge: "Merged",
+    },
+    {
+      url: "https://gitlab.com/team/proj/-/issues/7#note",
+      artifact: {
+        provider: "gitlab",
+        kind: "issue",
+        project_label: "team/proj",
+        number: 7,
+        title: "Validate config",
+        status: "open",
+      },
+      name: "Validate config",
+      number: "#7",
+      badge: "Open",
+    },
+    {
+      url: "https://code.example/gitlab/team/nested/proj/-/work_items/4",
+      artifact: {
+        provider: "gitlab",
+        kind: "work_item",
+        project_label: "team/nested/proj",
+        number: 4,
+      },
+      name: "code.example",
+      number: "#4",
+      badge: null,
+    },
+    {
+      url: "https://github.com/team/proj/pull/5/files#diff",
+      artifact: {
+        provider: "github",
+        kind: "pr",
+        project_label: "team/proj",
+        number: 5,
+        title: "Review runtime",
+        status: "draft",
+      },
+      name: "Review runtime",
+      number: "#5",
+      badge: "Draft",
+    },
+    {
+      url: "https://github.com/team/proj/issues/6",
+      artifact: {
+        provider: "github",
+        kind: "issue",
+        project_label: "team/proj",
+        number: 6,
+        title: "Check runtime",
+        status: "closed",
+      },
+      name: "Check runtime",
+      number: "#6",
+      badge: "Closed",
+    },
+  ] as const;
+  setup(
+    "/threads/current?native=links",
+    true,
+    undefined,
+    "project-one",
+    "project-one",
+    ["/native"],
+    undefined,
+    undefined,
+    undefined,
+    {
+      worktrees: [],
+      worktree_mode_available: false,
+      urls: cases.map(({ url, artifact }) => ({
+        url,
+        artifact,
+        kind: "url",
+        label: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      })),
+    },
+  );
+  for (const { artifact, name, number, url, badge } of cases) {
+    const link = await screen.findByRole("link", { name: new RegExp(name) });
+    expect(link.getAttribute("href")).toBe(url);
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(within(link).getByText(artifact.project_label)).toBeTruthy();
+    expect(within(link).getByText(number)).toBeTruthy();
+    if (badge) expect(within(link).getByText(badge)).toBeTruthy();
+    else
+      expect(link.textContent).toBe(
+        `${name}${artifact.project_label}${number}`,
+      );
+  }
+});

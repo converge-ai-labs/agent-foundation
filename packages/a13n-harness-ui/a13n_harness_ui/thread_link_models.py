@@ -21,8 +21,10 @@ class WorktreeLink(_Link):
     path: str
 
 
-class GitHubLinkView(BaseModel):
-    kind: Literal["pr", "issue", "discussion"]
+class LinkArtifactView(BaseModel):
+    provider: Literal["github", "gitlab"]
+    kind: Literal["pr", "mr", "issue", "discussion", "work_item"]
+    project_label: str
     number: int
     status: Literal["open", "draft", "merged", "closed", "answered"] | None = None
     title: str | None = None
@@ -31,7 +33,9 @@ class GitHubLinkView(BaseModel):
 class UrlLink(_Link):
     kind: Literal["url"] = "url"
     url: str
-    status_snapshot: GitHubLinkView | None = Field(default=None, exclude=True)
+    status_snapshot: LinkArtifactView | None = Field(default=None, exclude=True)
+    status_snapshot_json: str | None = Field(default=None, exclude=True)
+    status_scope: str | None = Field(default=None, exclude=True)
 
 
 type ThreadLink = WorktreeLink | UrlLink
@@ -47,7 +51,7 @@ class WorktreeLinkView(BaseModel):
 
 
 class UrlLinkView(UrlLink):
-    github: GitHubLinkView | None = None
+    artifact: LinkArtifactView | None = None
 
 
 class ThreadLinksView(BaseModel):

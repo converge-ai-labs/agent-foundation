@@ -9,21 +9,20 @@ from html import escape
 from pathlib import Path
 from typing import Literal
 
-import httpx2
 from a13n_harness.model_context import ModelContextBlock, ModelContextHistory, ModelContextPlacement
 from a13n_logging import get_logger
-from anyio import CancelScope, CapacityLimiter, move_on_after
+from anyio import CancelScope, CapacityLimiter, Lock, move_on_after
 from anyio.abc import TaskGroup
 from pydantic import AnyHttpUrl, TypeAdapter, ValidationError
 
 from a13n_harness_ui.environment_bindings import default_local_root
 from a13n_harness_ui.errors import HarnessUiError, ThreadError
-from a13n_harness_ui.github_link_status import GitHubLinkStatus, github_link_reference, is_github_url
 from a13n_harness_ui.host_git import GitRepository, HostGit
+from a13n_harness_ui.link_status import LinkObservation, LinkStatus, SnapshotMatcher, is_refreshable_url
 from a13n_harness_ui.storage.contracts import GitBranchSnapshot, ResolvedThreadConfiguration, Thread
 from a13n_harness_ui.storage.repositories import ThreadRepository
 from a13n_harness_ui.thread_link_models import (
-    GitHubLinkView,
+    LinkArtifactView,
     ThreadLink,
     ThreadLinkKind,
     ThreadLinksView,
@@ -37,7 +36,7 @@ logger = get_logger(__name__)
 LinkRefresh = Literal["sync", "background"]
 GitObservation = tuple[GitRepository | None, Literal["observed", "removed", "unobserved"]]
 _MAX_REFRESHES = 16
-_URL_PRIORITY = {"pr": 0, "issue": 1, "discussion": 2, "url": 3}
+_URL_PRIORITY = {"pr": 0, "mr": 0, "issue": 1, "work_item": 1, "discussion": 2, "url": 3}
 
 WORKTREE_PRESET = (
     "Work in an isolated linked Git worktree for this task. Follow the repository's conventions for placement, "
@@ -106,7 +105,8 @@ class ThreadLinks:
         self._changed = changed
         self._resolve_configuration = resolve_configuration
         self._git_slots = CapacityLimiter(4)
-        self._github = GitHubLinkStatus(share_computer=host_git.enabled)
+        self._url_status_writes = Lock()
+        self._link_status = LinkStatus(share_computer=host_git.enabled, clear_snapshots=self._clear_url_statuses)
         self._tasks: TaskGroup | None = None
         self._refreshes: dict[str, CancelScope] = {}
         self._refresh_count = 0
@@ -189,7 +189,7 @@ class ThreadLinks:
         self._invalidate(thread_id, kind)
         if kind == "worktree" and allow_host_git:
             await self.observe_branch(await self._thread(thread_id))
-        elif isinstance(link, UrlLink) and is_github_url(link.url):
+        elif isinstance(link, UrlLink) and is_refreshable_url(link.url):
             self._schedule_refresh(thread_id, lambda: self._refresh_thread_urls(thread_id))
         return link
 
@@ -250,7 +250,9 @@ class ThreadLinks:
                 self._changed(thread_id)
             return result
         initial, _ = await self._view(thread, links, mode="cached")
-        if links or (self._native_git(thread) and (await self._configuration(thread)).local_roots):
+        if any(isinstance(link, WorktreeLink) or is_refreshable_url(link.url) for link in links) or (
+            self._native_git(thread) and (await self._configuration(thread)).local_roots
+        ):
             if not self._schedule_refresh(thread_id, lambda: self._refresh_view(thread, links, initial)):
                 return initial.model_copy(update={"refresh_deferred": True})
         return initial
@@ -285,46 +287,73 @@ class ThreadLinks:
         urls = [
             link
             for link in await self._threads.links(thread_id)
-            if isinstance(link, UrlLink) and is_github_url(link.url)
+            if isinstance(link, UrlLink) and is_refreshable_url(link.url)
         ]
         initial = tuple(self._url_view(link) for link in urls)
         result, saved = await self._refresh_urls(thread_id, urls)
         if saved or result != initial:
             self._changed(thread_id)
 
-    def _url_view(self, link: UrlLink, observation: GitHubLinkView | None = None) -> UrlLinkView:
-        status = observation or self._github.cached_status(link.url)
-        if link.status_snapshot is not None:
-            # Identity-only observations (for example after a failed request) don't erase retained metadata.
-            status = GitHubLinkView(
-                kind=link.status_snapshot.kind,
-                number=link.status_snapshot.number,
-                status=(status.status if status else None) or link.status_snapshot.status,
-                title=(status.title if status else None) or link.status_snapshot.title,
-            )
-        return UrlLinkView(**link.model_dump(), github=status or github_link_reference(link.url))
+    async def _clear_url_statuses(self, matches: SnapshotMatcher) -> None:
+        async with self._url_status_writes:
+            cleared = await self._threads.clear_url_link_statuses(matches)
+        for thread_id in cleared:
+            self._changed(thread_id)
+
+    def _url_view(self, link: UrlLink, observation: LinkObservation | None = None) -> UrlLinkView:
+        observation = self._link_status.latest_observation(link.url, observation)
+        artifact = observation.visible()
+        if (
+            not observation.cleared
+            and (artifact is None or artifact.status is None)
+            and not self._link_status.snapshot_clearing(link.url, link.status_scope)
+        ):
+            # Cold/static reads and transient failures preserve the last successful snapshot.
+            artifact = link.status_snapshot or artifact
+        return UrlLinkView(**link.model_dump(), artifact=artifact)
 
     def activity_urls(self, links: Iterable[UrlLink]) -> tuple[UrlLinkView, ...]:
         # The repository already orders by descending creation time. Stable sorting groups kinds.
         return tuple(
             sorted(
                 (self._url_view(link) for link in links),
-                key=lambda link: _URL_PRIORITY[link.github.kind if link.github else "url"],
+                key=lambda link: _URL_PRIORITY[link.artifact.kind if link.artifact else "url"],
             )
         )
 
+    async def read_activity_urls(self, thread_ids: tuple[str, ...]) -> dict[str, tuple[UrlLinkView, ...]]:
+        async with self._url_status_writes:
+            links = await self._threads.url_links_for_threads(thread_ids)
+            return {thread_id: self.activity_urls(items) for thread_id, items in links.items()}
+
     async def _refresh_urls(self, thread_id: str, urls: list[UrlLink]) -> tuple[tuple[UrlLinkView, ...], bool]:
-        if not urls:
-            return (), False
-        async with httpx2.AsyncClient(timeout=5, follow_redirects=False) as client:
-            statuses = await asyncio.gather(*(self._github.status(client, link.url) for link in urls))
-        views = tuple(self._url_view(link, status) for link, status in zip(urls, statuses, strict=True))
-        updates = [
-            (link, view.github)
-            for link, view, status in zip(urls, views, statuses, strict=True)
-            if status is not None and view.github is not None and view.github != link.status_snapshot
-        ]
-        return views, await self._threads.save_url_link_statuses(thread_id, updates)
+        refreshable = [link.url for link in urls if is_refreshable_url(link.url)]
+        if not refreshable:
+            return tuple(self._url_view(link) for link in urls), False
+        observed = dict(zip(refreshable, await self._link_status.observations(refreshable), strict=True))
+        async with self._url_status_writes:
+            # A clear may have changed these rows while the provider requests were running.
+            retained = {
+                link.url: link for link in (await self._threads.url_links_for_threads((thread_id,))).get(thread_id, ())
+            }
+            links = [
+                saved
+                for link in urls
+                if (saved := retained.get(link.url)) is not None and saved.created_at == link.created_at
+            ]
+            updates: list[tuple[UrlLink, LinkArtifactView | None, str | None]] = []
+            for link in links:
+                observation = self._link_status.latest_observation(link.url, observed.get(link.url))
+                # The clear callback already applies revocation using each durable row's own scope.
+                if (
+                    not observation.cleared
+                    and (artifact := observation.artifact) is not None
+                    and artifact.status is not None
+                    and (artifact != link.status_snapshot or observation.snapshot_scope != link.status_scope)
+                ):
+                    updates.append((link, artifact, observation.snapshot_scope))
+            saved = await self._threads.save_url_link_statuses(thread_id, updates)
+            return tuple(self._url_view(link, observed.get(link.url)) for link in links), saved
 
     async def _view(
         self, thread: Thread, links: tuple[ThreadLink, ...], *, mode: Literal["sync", "background", "cached"]
@@ -333,11 +362,12 @@ class ThreadLinks:
             thread, [link for link in links if isinstance(link, WorktreeLink)], mode=mode
         )
         urls = [link for link in links if isinstance(link, UrlLink)]
-        views, saved = (
-            (tuple(self._url_view(link) for link in urls), False)
-            if mode == "cached"
-            else await self._refresh_urls(thread.thread_id, urls)
-        )
+        if mode == "cached" and urls:
+            async with self._url_status_writes:
+                retained = await self._threads.url_links_for_threads((thread.thread_id,))
+                views, saved = tuple(self._url_view(link) for link in retained.get(thread.thread_id, ())), False
+        else:
+            views, saved = await self._refresh_urls(thread.thread_id, urls)
         return ThreadLinksView(worktrees=worktrees, worktree_mode_available=mode_available, urls=views), saved
 
     async def _configuration(self, thread: Thread) -> ResolvedThreadConfiguration:

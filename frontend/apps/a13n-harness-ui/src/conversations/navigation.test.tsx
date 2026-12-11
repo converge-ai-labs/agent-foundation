@@ -2536,18 +2536,32 @@ it("shows persistent opt-in metadata on Project, pinned, and expanded worker row
     label: null,
     created_at: "2026-10-30T01:00:00Z",
     updated_at: "2026-10-30T01:00:00Z",
-    github: {
+    artifact: {
+      provider: "github" as const,
       kind: "pr" as const,
+      project_label: "example/sample",
       number: 2225,
       status: "merged" as const,
       title: "Improve checkout",
+    },
+  };
+  const mr = {
+    ...pr,
+    url: "https://gitlab.com/group/sample/-/merge_requests/12/diffs#change",
+    artifact: {
+      provider: "gitlab" as const,
+      kind: "mr" as const,
+      project_label: "group/sample",
+      number: 12,
+      status: "open" as const,
+      title: "Improve pipelines",
     },
   };
   const docs = {
     ...pr,
     url: "https://www.example.com/guide",
     label: null,
-    github: null,
+    artifact: null,
   };
   const owner = {
     ...thread("Pinned lead"),
@@ -2569,7 +2583,7 @@ it("shows persistent opt-in metadata on Project, pinned, and expanded worker row
       default_device_remote: true,
       default_device_name: "Build Device",
       additional_device_count: 1,
-      url_links: [pr, docs],
+      url_links: [mr, pr, docs],
     },
     [workerThreads[0].thread_id]: {
       git_branch: workerBranch,
@@ -2583,7 +2597,7 @@ it("shows persistent opt-in metadata on Project, pinned, and expanded worker row
     "Pinned lead · One",
   );
   expect(pinned.queryByText(longBranch)).toBeNull();
-  expect(pinned.queryByText("#2225")).toBeNull();
+  expect(pinned.queryByText("!12")).toBeNull();
   await user.click(
     screen.getByRole("button", { name: "Conversation display" }),
   );
@@ -2607,7 +2621,7 @@ it("shows persistent opt-in metadata on Project, pinned, and expanded worker row
   expect(chatLink.getAttribute("title")).toContain(timestamp);
   expect(chatLink.getAttribute("title")).not.toContain("Pinned lead · One");
 
-  const multi = pinned.getByRole("button", { name: /#2225.*\+1/ });
+  const multi = pinned.getByRole("button", { name: /!12.*\+2/ });
   expect(chatLink.contains(multi)).toBe(false);
   await user.hover(multi);
   const hoverPreview = await screen.findByRole("dialog", {
@@ -2621,7 +2635,12 @@ it("shows persistent opt-in metadata on Project, pinned, and expanded worker row
   const preview = within(hoverPreview);
   expect(
     preview.getAllByRole("link").map((link) => link.getAttribute("href")),
-  ).toEqual([pr.url, docs.url]);
+  ).toEqual([mr.url, pr.url, docs.url]);
+  expect(
+    preview
+      .getByRole("link", { name: /!12 Improve pipelines Open/ })
+      .getAttribute("href"),
+  ).toBe(mr.url);
   expect(
     preview
       .getByRole("link", { name: /#2225 Improve checkout Merged/ })
@@ -2669,9 +2688,7 @@ it("shows persistent opt-in metadata on Project, pinned, and expanded worker row
   view.unmount();
   mount();
   expect(await screen.findByText(longBranch)).toBeTruthy();
-  expect(
-    await screen.findByRole("button", { name: /#2225.*\+1/ }),
-  ).toBeTruthy();
+  expect(await screen.findByRole("button", { name: /!12.*\+2/ })).toBeTruthy();
 });
 
 it("never enables Branch, Link, or Host controls or row metadata for guest views", async () => {

@@ -112,11 +112,6 @@ function pathBasename(path: string) {
   return path.split(/[/\\]/).filter(Boolean).at(-1) ?? path;
 }
 
-function githubRepoSlug(url: string) {
-  const parts = new URL(url).pathname.split("/").filter(Boolean);
-  return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : null;
-}
-
 function WorktreeItems({
   items,
   actions,
@@ -234,8 +229,7 @@ function UrlItems({
     <ul className={styles.list}>
       {items.map((link) => {
         const host = urlHostname(link.url);
-        const artifact = link.github;
-        const repo = artifact ? githubRepoSlug(link.url) : null;
+        const artifact = link.artifact;
         const name = artifact?.title || link.label || host;
         return (
           <li key={link.url} className={`${styles.row} ${styles.linkRow}`}>
@@ -253,7 +247,7 @@ function UrlItems({
               {(artifact || name !== host) && (
                 <span className={styles.detail}>
                   <span className={styles.detailText}>
-                    {artifact ? (repo ?? host) : host}
+                    {artifact?.project_label ?? host}
                   </span>
                   {artifact && (
                     <span className={styles.artifactNumber}>

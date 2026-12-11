@@ -16,13 +16,14 @@ export function urlHostname(url: string) {
 }
 
 export function compactUrlLabel(link: Schema<"UrlLinkView">) {
-  return link.github
-    ? `#${link.github.number}`
+  const artifact = link.artifact;
+  return artifact
+    ? `${artifact.kind === "mr" ? "!" : "#"}${artifact.number}`
     : link.label || urlHostname(link.url);
 }
 
 const statusBadge = {
-  open: ["GitHub Open", "success"],
+  open: ["Artifact open", "success"],
   draft: ["Draft", "secondary"],
   merged: ["Merged", "info"],
   closed: ["Closed", "secondary"],
@@ -32,7 +33,7 @@ const statusBadge = {
 export function UrlStatusBadge({
   artifact,
 }: {
-  artifact?: Schema<"GitHubLinkView"> | null;
+  artifact?: Schema<"LinkArtifactView"> | null;
 }) {
   const { t } = useTranslation();
   const badge = artifact?.status && statusBadge[artifact.status];
@@ -47,7 +48,7 @@ export function UrlIcon({
   artifact,
   className,
 }: {
-  artifact?: Schema<"GitHubLinkView"> | null;
+  artifact?: Schema<"LinkArtifactView"> | null;
   className?: string;
 }) {
   const tone =
@@ -57,14 +58,14 @@ export function UrlIcon({
         ? styles.toneInfo
         : undefined;
   const classes = [className, tone].filter(Boolean).join(" ") || undefined;
-  if (artifact?.kind === "pr") {
+  if (artifact?.kind === "pr" || artifact?.kind === "mr") {
     return artifact.status === "merged" ? (
       <GitMerge className={classes} aria-hidden />
     ) : (
       <GitPullRequest className={classes} aria-hidden />
     );
   }
-  if (artifact?.kind === "issue") {
+  if (artifact?.kind === "issue" || artifact?.kind === "work_item") {
     return artifact.status === "closed" ? (
       <CheckCircle className={classes} aria-hidden />
     ) : (
