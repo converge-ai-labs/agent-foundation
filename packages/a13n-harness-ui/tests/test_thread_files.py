@@ -11,6 +11,7 @@ import pytest
 from a13n_harness.image_formats import register_heif_opener
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.cli import CliRequest
+from a13n_harness_ui.environment_bindings import local_root_aliases
 from a13n_harness_ui.input_images import image_bytes
 from a13n_harness_ui.interactive.attachments import read_attachment
 from a13n_harness_ui.interactive.backend import SessionBackend
@@ -565,7 +566,9 @@ async def test_root_and_child_tool_results_use_their_own_thread_scratch(
             (scratch / "tool-results").as_posix() if canonical_paths else "/environment/thread-files/tmp/tool-results"
         )
         assert deps.tool_result_directory == expected_directory
-        assert deps.environment.snapshot.default_mount == ("workspace" if with_project else "thread-files")
+        assert deps.environment.snapshot.default_mount == (
+            local_root_aliases((str(tmp_path / "workspace"),))[0] if with_project else "thread-files"
+        )
         sentinel = scratch / "keep.txt"
         sentinel.write_text("ordinary scratch")
         disclosure = await create_tool_output_disclosure(deps, payload, content_complete=True)

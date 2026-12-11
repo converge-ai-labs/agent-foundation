@@ -95,10 +95,12 @@ Override the environment, model, or reasoning settings for a single `/submit` ca
     "environment_profile_id": "environment-sandbox",
     "local_roots": ["/absolute/path/to/code"],
     "environment_bindings": [],
-    "default_environment": "workspace"
+    "default_environment": "code"
   }
 }
 ```
+
+Use the directory alias for `default_environment`. `/absolute/path/to/code` derives `code`; saved `workspace` and `workspace-N` selections still address local folders by position.
 
 `/submit` also accepts optional `model_id`, `thinking`, `fast`, and `reasoning_mode`.
 

@@ -42,7 +42,7 @@ from a13n_harness_ui.app_plugin_types import AppPluginConfiguration
 from a13n_harness_ui.content_plugins import InstalledContentPlugin
 from a13n_harness_ui.environment_bindings import (
     EnvironmentBindingSelection,
-    validate_binding_aliases,
+    validate_environment_bindings,
     validate_environment_selection,
 )
 from a13n_harness_ui.environment_profiles import built_in_environment_profile
@@ -1510,7 +1510,7 @@ class ProjectDefaults(ConfigurationModel):
         ):
             if values is not None and len(values) != len(set(values)):
                 raise ValueError(f"Project defaults.{name} must be unique and ordered")
-        validate_binding_aliases(self.environment_bindings or ())
+        validate_environment_bindings(self.environment_bindings or ())
         return self
 
 
@@ -1532,7 +1532,7 @@ class ProjectResource(ConfigurationModel):
         if not paths and not self.defaults.environment_bindings:
             raise ValueError("A Project requires local roots or Device Environment bindings")
         validate_environment_selection(
-            self.defaults.environment_bindings or (), self.defaults.default_environment, local_root_count=len(paths)
+            self.defaults.environment_bindings or (), self.defaults.default_environment, local_roots=paths
         )
         return self
 

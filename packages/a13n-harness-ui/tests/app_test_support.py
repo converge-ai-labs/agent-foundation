@@ -19,9 +19,13 @@ def _settings(root: Path, *, shutdown_timeout_seconds: float = 1.0) -> HarnessUi
 
 
 def _write_configuration(
-    tmp_path: Path, *, instructions: str = "Help the user.", allow_agent_creation: bool = False
+    tmp_path: Path,
+    *,
+    instructions: str = "Help the user.",
+    allow_agent_creation: bool = False,
+    workspace_name: str = "workspace",
 ) -> Path:
-    workspace = tmp_path / "workspace"
+    workspace = tmp_path / workspace_name
     workspace.mkdir(exist_ok=True)
     root = tmp_path / "a13n-harness-ui.yaml"
     root.write_text('schema_version: "1"\ndefaults:\n  project: project-main\n  agent: agent-assistant\n')

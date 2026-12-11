@@ -21,6 +21,7 @@ from a13n_harness_ui.configuration import (
     ResourceMutationRequest,
 )
 from a13n_harness_ui.configuration.models import MEDIA_KINDS
+from a13n_harness_ui.environment_bindings import local_root_aliases
 from a13n_harness_ui.environment_profiles import (
     environment_profile_id_for_mode,
     local_sandbox_supported,
@@ -618,11 +619,12 @@ class SessionBackend:
             source = await self.app.current_configuration()
             assert source is not None
             if thread.configuration.working_directory_mode == "custom" and thread.configuration.environment_bindings:
+                roots = tuple(root.path for root in source.projects[project_id].roots)
                 patch = ThreadConfigurationPatch(
                     project_id=project_id,
                     working_directory_mode="custom",
-                    local_roots=tuple(root.path for root in source.projects[project_id].roots),
-                    default_environment="workspace",
+                    local_roots=roots,
+                    default_environment=local_root_aliases(roots)[0],
                 )
             else:
                 patch = ThreadConfigurationPatch(project_id=project_id, working_directory_mode="project")

@@ -149,7 +149,7 @@ export function ProjectFolders({
             }
           >
             <PlusIcon />
-            {t("Add folder")}
+            {t("Add directory")}
           </Button>
         </div>
       </div>
@@ -332,7 +332,7 @@ function DirectoryBrowser({
           onClick={() => navigate(parentPath(current || path))}
         >
           <ArrowUpIcon />
-          {t("Parent folder")}
+          {t("Parent directory")}
         </Button>
         <span className={styles.path} title={current || path}>
           {basename(current || path)}
@@ -367,8 +367,8 @@ function DirectoryBrowser({
         {listing.isSuccess && !entries.length && (
           <small className={styles.hint}>
             {listing.hasNextPage
-              ? t("No folders in this page. Load more to continue.")
-              : t("No subfolders.")}
+              ? t("No directories on this page. Load more to continue.")
+              : t("No subdirectories.")}
           </small>
         )}
         {listing.hasNextPage && (

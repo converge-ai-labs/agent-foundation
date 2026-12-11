@@ -53,6 +53,7 @@ from a13n_harness_ui.configuration.models import DeviceResource, HttpDeviceTrans
 from a13n_harness_ui.devices import DeviceConnections
 from a13n_harness_ui.envd_runtime import EnvdRuntimeManager, EnvdStatus
 from a13n_harness_ui.envd_sessions import AdmittedSession, SessionBinding
+from a13n_harness_ui.environment_bindings import local_root_aliases, local_root_index, resolve_default_environment
 from a13n_harness_ui.environment_monitoring import MonitoringSource
 from a13n_harness_ui.environment_paths import (
     BUILTIN_COORDINATOR_SKILLS_PATH,
@@ -332,14 +333,15 @@ class EnvironmentRunService:
         """Freeze Session selections before scheduling, without opening Device connections."""
         profile = composition.environment_profile
         if profile.adapter_key == LocalEnvdProjectAdapter.key:
-            roots = await normalize_project_roots(composition.project_roots) if composition.project_roots else ()
+            roots = await _normalized_captured_roots(composition)
+            admitted_roots = tuple(os.fspath(root) for root in roots)
             thread_root = await self._thread_files.touch(composition.thread_id)
             profile = await self._reconstructor.envd.session_profile(profile, roots, thread_files_root=thread_root)
             composition = composition.model_copy(
                 update={
                     "environment_profile": profile,
                     "base_environment_profile": composition.environment_profile,
-                    "project_roots": tuple(str(root) for root in roots),
+                    "admitted_project_roots": admitted_roots if admitted_roots != composition.project_roots else None,
                 }
             )
         digests: dict[str, str] = {}
@@ -389,7 +391,7 @@ class EnvironmentRunService:
                 admitted = await self.admit(_target_composition(composition, target))
                 target = target.model_copy(
                     update={
-                        "project_roots": admitted.project_roots,
+                        "admitted_project_roots": admitted.admitted_project_roots,
                         "environment_profile": admitted.environment_profile,
                         "session_versions": admitted.session_versions,
                     }
@@ -423,7 +425,7 @@ class EnvironmentRunService:
             (thread_root / "tmp").mkdir()
             profile = composition.environment_profile
             if profile.adapter_key == LocalEnvdProjectAdapter.key:
-                roots = await normalize_project_roots(composition.project_roots) if composition.project_roots else ()
+                roots = await _normalized_captured_roots(composition)
                 profile = await self._reconstructor.envd.session_profile(profile, roots, thread_files_root=thread_root)
                 composition = composition.model_copy(update={"environment_profile": profile})
             yield await self._assemble(composition, thread_root=thread_root, preview=True)
@@ -452,12 +454,13 @@ class EnvironmentRunService:
         live = composition.root.source_kind == "live"
         profile = composition.environment_profile
         reconstructed = self._reconstructor.reconstruct(profile)
-        roots = await normalize_project_roots(composition.project_roots) if composition.project_roots else ()
+        roots = await _normalized_captured_roots(composition)
         canonical_host_paths = reconstructed.adapter.preserves_host_paths
         content_plugins = tuple((item.plugin_id, item.path, item.skills_path) for item in composition.content_plugins)
         path_layout = EnvironmentPathLayout.resolve(
             canonical_host_paths=canonical_host_paths,
-            project_roots=roots,
+            project_roots=composition.project_roots,
+            resolved_project_roots=roots,
             device_bindings=tuple(
                 (item.selection.alias, item.selection.working_directory) for item in composition.environment_bindings
             ),
@@ -471,13 +474,13 @@ class EnvironmentRunService:
         )
         mounts: list[_PreparedMount] = []
         publications: list[EnvironmentStatePublication] = []
-        for index, root in enumerate(roots, start=1):
+        for root, (alias, path) in zip(roots, path_layout.project_mounts, strict=True):
             mount, publication = await self._prepare_project_mount(
                 composition,
                 reconstructed,
                 root=root,
-                alias="workspace" if index == 1 else f"workspace-{index}",
-                mount_path=path_layout.project_mounts[index - 1] if canonical_host_paths else None,
+                alias=alias,
+                mount_path=path if canonical_host_paths else None,
                 local_runtime=local_runtime,
                 persistent=not preview,
             )
@@ -556,6 +559,9 @@ class EnvironmentRunService:
         else:
             mounts.insert(0, thread_mount)
         extensions = await self._reconstructor.create_extensions(composition)
+        default = resolve_default_environment(
+            tuple(alias for alias, _ in path_layout.project_mounts), composition.default_environment
+        )
         runtime = create_environment_runtime(
             mounts={
                 item.alias: EnvironmentMount(
@@ -567,7 +573,7 @@ class EnvironmentRunService:
                 )
                 for item in mounts
             },
-            default_mount=composition.default_environment or mounts[0].alias,
+            default_mount=default,
             extensions=extensions,
         )
         return EnvironmentRunPlan(
@@ -577,7 +583,7 @@ class EnvironmentRunService:
             profile=profile,
             mounts=mounts,
             runtime=runtime,
-            default_environment=composition.default_environment or mounts[0].alias,
+            default_environment=default,
             tool_result_directory=(
                 f"{(thread_mount.mount_path or '/environment/thread-files').rstrip('/')}/tmp/tool-results"
             ),
@@ -604,15 +610,17 @@ class EnvironmentRunService:
         if not pending:
             return
         reconstructed = self._reconstructor.reconstruct(selected.environment_profile)
-        roots = await normalize_project_roots(selected.project_roots) if selected.project_roots else ()
+        roots = await _normalized_captured_roots(selected)
         local_runtime = (
             await self._reconstructor.sandbox_runtime(profile=selected.environment_profile)
             if roots and isinstance(reconstructed.adapter, LocalEnvdProjectAdapter)
             else None
         )
         prepared = []
-        for index, root in enumerate(roots, start=1):
-            local = "workspace" if index == 1 else f"workspace-{index}"
+        local_aliases = local_root_aliases(
+            selected.project_roots, reserved=(item.selection.alias for item in selected.environment_bindings)
+        )
+        for root, local in zip(roots, local_aliases, strict=True):
             if local in pending:
                 mount, _ = await self._prepare_project_mount(
                     selected,
@@ -672,15 +680,21 @@ class EnvironmentRunService:
                 composition.run_configuration.authorize_url(binding.device.transport.configuration.endpoint)
             mount, _ = await self._prepare_device_mount(composition, binding, original_session_id=original_session_id)
         else:
-            roots = {
-                "workspace" if index == 1 else f"workspace-{index}": Path(root)
-                for index, root in enumerate(composition.project_roots, start=1)
-            }
-            thread_root = self._thread_files.directory(composition.thread_id)
-            roots["thread-files"] = thread_root
-            if alias not in roots:
-                raise EnvironmentLifecycleError("The captured Shell mount is unavailable.", code="shell_mount_missing")
-            root = (await normalize_project_roots((roots[alias],)))[0]
+            if alias == "thread-files":
+                selected_root = self._thread_files.directory(composition.thread_id)
+            else:
+                local_aliases = local_root_aliases(
+                    composition.project_roots,
+                    reserved=(item.selection.alias for item in composition.environment_bindings),
+                )
+                index = local_root_index(local_aliases, alias)
+                if index is None:
+                    raise EnvironmentLifecycleError(
+                        "The captured Shell mount is unavailable.", code="shell_mount_missing"
+                    )
+                roots = composition.admitted_project_roots or composition.project_roots
+                selected_root = Path(roots[index])
+            root = (await normalize_project_roots((selected_root,)))[0]
             profile = composition.environment_profile
             reconstructed = self._reconstructor.reconstruct(profile)
             local_runtime = (
@@ -1082,6 +1096,7 @@ def _target_composition(
         update={
             "project_id": target.project_id,
             "project_roots": target.project_roots,
+            "admitted_project_roots": target.admitted_project_roots,
             "environment_profile": target.environment_profile,
             "base_environment_profile": None,
             "environment_bindings": target.environment_bindings,
@@ -1095,10 +1110,15 @@ def _target_composition(
 
 def target_mount_aliases(target: ResolvedEnvironmentTarget) -> dict[str, str]:
     """Map captured local aliases to stable, collision-free Bot mount routes."""
-    local = ["workspace" if index == 1 else f"workspace-{index}" for index in range(1, len(target.project_roots) + 1)]
-    local.extend(binding.selection.alias for binding in target.environment_bindings)
+    remote = tuple(binding.selection.alias for binding in target.environment_bindings)
+    local = (*local_root_aliases(target.project_roots, reserved=remote), *remote)
     prefix = hashlib.sha256(target.target_id.encode()).hexdigest()[:20]
     return {alias: f"bot-{prefix}-{index}" for index, alias in enumerate(local, start=1)}
+
+
+async def _normalized_captured_roots(composition: ResolvedRunComposition) -> tuple[Path, ...]:
+    roots = composition.admitted_project_roots or composition.project_roots
+    return await normalize_project_roots(roots) if roots else ()
 
 
 async def normalize_project_roots(roots: Sequence[Path | str]) -> tuple[Path, ...]:

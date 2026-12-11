@@ -1,9 +1,15 @@
 import { expect, it } from "vitest";
+import aliases from "../../../../../packages/a13n-harness-ui/tests/fixtures/directory-aliases.json";
 import {
   changeLocalRoots,
   invalidEnvironments,
   deviceEnvironments,
+  localAliases,
+  selectedWorkingDirectory,
+  suggestAlias,
   replaceDeviceEnvironment,
+  remapLocalDefault,
+  selectedLocalDirectory,
   type EnvironmentBinding,
 } from "./environment-selection";
 import { fullControl, readOnly } from "./environment-permissions";
@@ -16,11 +22,11 @@ it("preserves selected local directory identity across reordering and removal", 
   };
   expect(changeLocalRoots(value, ["/two", "/three"])).toEqual({
     local_roots: ["/two", "/three"],
-    default_environment: "workspace",
+    default_environment: "two",
   });
   expect(
     changeLocalRoots(value, ["/three", "/one", "/two"]).default_environment,
-  ).toBe("workspace-3");
+  ).toBe("two");
   const removed = { ...value, ...changeLocalRoots(value, ["/one", "/three"]) };
   expect(invalidEnvironments(removed)).toBe(true);
   expect(
@@ -42,7 +48,7 @@ it("keeps an unspecified default when the automatic first directory stays select
       expect(changeLocalRoots(value, roots)).toEqual({ local_roots: roots });
     expect(changeLocalRoots(value, ["/two", "/one"])).toEqual({
       local_roots: ["/two", "/one"],
-      default_environment: "workspace-2",
+      default_environment: "one",
     });
   }
 });
@@ -95,6 +101,12 @@ it("groups only equal Device policies without mutating legacy selections", () =>
     alias: "notes",
     working_directory: "/notes",
     permission_ceiling: { operations: [...fullControl].reverse() },
+    session: {
+      commands: null,
+      egress: null,
+      egress_mode: null,
+      file_operations: null,
+    },
   };
   const others: EnvironmentBinding[] = [
     remote,
@@ -151,4 +163,83 @@ it("round-trips legacy binding order and retargets only an explicitly renamed de
     environment_bindings: [remote, other, next[1], next[2]],
     default_environment: "references",
   });
+});
+
+it.each(aliases.cases)(
+  "generates the shared directory alias: $name",
+  ({ path, used, options, expected }) => {
+    expect(suggestAlias(path, new Set(used), options)).toBe(expected);
+  },
+);
+
+it.each(aliases.local)(
+  "derives shared local aliases for $roots",
+  ({ roots, reserved, expected }) => {
+    expect(localAliases(roots, reserved)).toEqual(expected);
+  },
+);
+
+it("reserves a persisted remote alias while resolving legacy mixed local defaults", () => {
+  const local_roots = ["/code/project", "/nested/build"];
+  const value = { local_roots, environment_bindings: [remote] };
+  expect(
+    selectedWorkingDirectory({ ...value, default_environment: "workspace" }),
+  ).toBe("project");
+  expect(
+    selectedWorkingDirectory({ ...value, default_environment: "workspace-2" }),
+  ).toBe("nested-build");
+  expect(selectedLocalDirectory(local_roots, "nested-build", ["build"])).toBe(
+    "/nested/build",
+  );
+  expect(
+    selectedLocalDirectory(local_roots, "build", ["build"]),
+  ).toBeUndefined();
+  expect(
+    invalidEnvironments({ ...value, default_environment: "workspace-2" }),
+  ).toBe(false);
+  expect(remapLocalDefault(local_roots, [remote], [], "nested-build")).toBe(
+    "build",
+  );
+});
+
+it("groups authored and typed nested defaults without conflating explicit command denial", () => {
+  const raw: EnvironmentBinding = {
+    ...remote,
+    session: {
+      sandbox: { mode: "restricted" },
+      egress_mode: "controlled",
+      egress: { destinations: { mode: "allowlist" } },
+    },
+    expected_boundary: {
+      sandbox: { mode: "restricted" },
+      egress: "controlled",
+    },
+  };
+  const typed: EnvironmentBinding = {
+    ...raw,
+    alias: "typed",
+    session: {
+      ...raw.session,
+      commands: null,
+      sandbox: { mode: "restricted", grants: [], full_disk_read: false },
+      egress: { destinations: { mode: "allowlist", hosts: [] }, secrets: [] },
+    },
+    expected_boundary: {
+      sandbox: { mode: "restricted", grants: [], full_disk_read: false },
+      egress: "controlled",
+      privilege_gain_blocked: null,
+    },
+  };
+  const noCommands = {
+    ...raw,
+    alias: "no-commands",
+    session: { ...raw.session, commands: false },
+  };
+  const authored = JSON.stringify(raw);
+  expect(
+    deviceEnvironments([raw, typed, noCommands]).map(
+      (group) => group.directories,
+    ),
+  ).toEqual([[raw, typed], [noCommands]]);
+  expect(JSON.stringify(raw)).toBe(authored);
 });

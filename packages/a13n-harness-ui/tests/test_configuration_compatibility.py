@@ -23,6 +23,7 @@ from a13n_harness_ui.configuration.models import (
     StrictModel,
 )
 from a13n_harness_ui.configuration.setup import preview_setup, publish_setup
+from a13n_harness_ui.environment_bindings import local_root_aliases
 from a13n_harness_ui.errors import CompositionError, EnvironmentLifecycleError, HarnessUiError
 from a13n_harness_ui.extensions import LOCAL_ENVD_ADAPTER_KEY
 from a13n_harness_ui.file_context import GitContextSource
@@ -479,13 +480,19 @@ async def test_source_path_normalization_affects_generation_not_original_byte_di
     project = tmp_path / "projects/main.yaml"
     raw = yaml.safe_load(project.read_text())
     raw["roots"][0]["path"] = str(link)
+    raw.setdefault("defaults", {})["default_environment"] = "alias"
     project.write_text(json.dumps(raw))
     before = await load_harness_ui_configuration(root)
+    assert (
+        before.projects["project-main"].defaults.default_environment
+        == local_root_aliases((str(tmp_path / "workspace"),))[0]
+    )
     other = tmp_path / "other"
     other.mkdir()
     link.unlink()
     link.symlink_to(other, target_is_directory=True)
     after = await load_harness_ui_configuration(root)
+    assert after.projects["project-main"].defaults.default_environment == "other"
     assert before.source("projects/main.yaml").source_digest == after.source("projects/main.yaml").source_digest
     assert before.source_digest != after.source_digest
     assert before.projects["project-main"].roots[0].path != after.projects["project-main"].roots[0].path
@@ -589,7 +596,7 @@ async def test_unavailable_project_is_local_to_selected_run_and_history_survives
         executor = app._root_runs._executor
         published = await executor._compositions.publish(source, selection)
         plan = await executor._environments.prepare(published.value)
-        assert "workspace" in plan.environments
+        assert local_root_aliases((str(tmp_path / "workspace"),))[0] in plan.environments
         assert not (plan.finalization).cleanup_errors
         (tmp_path / "workspace").rmdir()
         assert await app.current_configuration() == source

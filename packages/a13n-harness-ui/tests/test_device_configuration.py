@@ -1,6 +1,7 @@
 """Device recipes and exact working-directory selections remain inert and durable."""
 
 import json
+from pathlib import Path
 
 import pytest
 from a13n_harness_ui.composition import (
@@ -9,15 +10,26 @@ from a13n_harness_ui.composition import (
     ThreadCompositionSelection,
 )
 from a13n_harness_ui.configuration import load_harness_ui_configuration
-from a13n_harness_ui.configuration.models import DeviceResource
-from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection, validate_environment_selection
-from a13n_harness_ui.errors import ThreadError
+from a13n_harness_ui.configuration.models import DeviceResource, ProjectDefaults, ProjectResource
+from a13n_harness_ui.environment_bindings import (
+    EnvironmentBindingSelection,
+    EnvironmentSelectionPatch,
+    default_local_root,
+    local_root_aliases,
+    resolve_default_environment,
+    suggest_directory_alias,
+    validate_environment_selection,
+)
+from a13n_harness_ui.environment_paths import EnvironmentPathLayout
+from a13n_harness_ui.errors import ConfigurationError, ThreadError
 from a13n_harness_ui.settings import StorageSettings
 from a13n_harness_ui.storage import ThreadConfigurationMutation, ThreadConfigurationPatch, open_local_store
 from a13n_harness_ui.thread_service import RootThreadDefaults, ThreadService
 from pydantic import ValidationError
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
+FIXTURES = Path(__file__).parent / "fixtures"
+ALIAS_CASES = json.loads((FIXTURES / "directory-aliases.json").read_text(encoding="utf-8"))
 
 
 def device():
@@ -93,16 +105,144 @@ def test_device_binding_rejects_host_aliases(alias):
 
 def test_binding_selection_requires_exact_default_and_unique_aliases():
     with pytest.raises(ValueError, match="explicit"):
-        validate_environment_selection((binding(),), None, local_root_count=0)
+        validate_environment_selection((binding(),), None, local_roots=())
     with pytest.raises(ValueError, match="unique"):
-        validate_environment_selection((binding(), binding()), "build", local_root_count=0)
+        validate_environment_selection((binding(), binding()), "build", local_roots=())
     with pytest.raises(ValueError, match="available"):
-        validate_environment_selection((binding(),), "workspace", local_root_count=0)
-    validate_environment_selection((binding(),), "workspace", local_root_count=1)
+        validate_environment_selection((binding(),), "workspace", local_roots=())
+    validate_environment_selection((binding(),), "workspace", local_roots=("/work/source",))
     with pytest.raises(ValidationError):
         binding("relative")
     with pytest.raises(ValidationError):
         DeviceResource.model_validate({**device().model_dump(), "token": "forbidden"})
+
+
+@pytest.mark.parametrize("case", ALIAS_CASES["cases"], ids=[case["name"] for case in ALIAS_CASES["cases"]])
+def test_directory_alias_fixture_matches_webui(case):
+    options = case["options"]
+    alias = suggest_directory_alias(
+        case["path"],
+        set(case["used"]),
+        device_id=options.get("deviceId"),
+        device_label=options.get("deviceLabel", ""),
+        bindings=tuple(EnvironmentBindingSelection.model_validate(item) for item in options.get("bindings", [])),
+    )
+    assert alias == case["expected"]
+    EnvironmentBindingSelection(device_id="device-build", working_directory="/work", alias=alias)
+
+
+@pytest.mark.parametrize("case", ALIAS_CASES["local"])
+def test_local_alias_fixture_matches_webui(case):
+    assert local_root_aliases(case["roots"], reserved=case.get("reserved", ())) == tuple(case["expected"])
+
+
+def test_readable_and_legacy_local_defaults_resolve_to_the_same_root():
+    roots = ("/work/frontend/app", "/work/backend/app")
+    aliases = local_root_aliases(roots)
+    assert resolve_default_environment(aliases, None) == "app"
+    assert resolve_default_environment(aliases, "workspace") == "app"
+    assert resolve_default_environment(aliases, "workspace-2") == "backend-app"
+    for default in ("workspace-2", "backend-app"):
+        assert default_local_root(roots, default) == roots[1]
+        validate_environment_selection((), default, local_roots=roots)
+    for default in ("workspace-1", "workspace-3", "workspace-02"):
+        with pytest.raises(ValueError, match="available"):
+            validate_environment_selection((), default, local_roots=roots)
+
+
+def test_remote_alias_grammar_rejects_underscores():
+    with pytest.raises(ValidationError):
+        EnvironmentBindingSelection(device_id="device-build", working_directory="/work", alias="my_repo")
+
+
+async def test_legacy_mixed_project_and_thread_reserve_the_persisted_remote_alias(tmp_path):
+    await source(tmp_path)
+    path = tmp_path / "projects/remote.yaml"
+    raw = json.loads(path.read_text())
+    root = tmp_path / "me/build"
+    root.mkdir(parents=True)
+    raw["roots"] = [{"path": str(root)}]
+    raw["defaults"]["default_environment"] = "workspace"
+    path.write_text(json.dumps(raw))
+    loaded = await load_harness_ui_configuration(tmp_path / "a13n-harness-ui.yaml")
+    assert loaded.projects["project-remote"].defaults.environment_bindings == (binding(),)
+    resolver = AgentCompositionResolver()
+    async with open_local_store(StorageSettings(data_root=tmp_path / "data")) as store:
+        accepted = CompositionAcceptanceService(store, resolver)
+        await accepted.accept(loaded, expected_current_digest=None)
+        service = ThreadService(store=store, configurations=accepted)
+        thread = await service.create(defaults=RootThreadDefaults(project_id="project-remote"))
+        for configuration in (
+            await service.effective_configuration(thread),
+            (
+                await service.update_configuration(
+                    thread_id=thread.thread_id,
+                    mutation=ThreadConfigurationMutation(
+                        expected_version=1,
+                        patch=ThreadConfigurationPatch(
+                            local_roots=(str(root),),
+                            environment_bindings=(binding(),),
+                            default_environment="workspace",
+                        ),
+                    ),
+                )
+            ).configuration,
+        ):
+            capture = resolver.resolve_run(
+                loaded, ThreadCompositionSelection.from_configuration(thread.thread_id, configuration)
+            )
+            remote_alias = capture.environment_bindings[0].selection.alias
+            assert remote_alias == "build"
+            assert capture.project_roots == (str(root),)
+            assert capture.default_environment == "workspace"
+            layout = EnvironmentPathLayout.resolve(
+                canonical_host_paths=False,
+                project_roots=capture.project_roots,
+                device_bindings=((remote_alias, "/C:/work"),),
+            )
+            assert layout.project_mounts == (("me-build", "/environment/me-build"),)
+            assert resolve_default_environment(("me-build",), capture.default_environment) == "me-build"
+            assert default_local_root(configuration.local_roots, "me-build", reserved=(remote_alias,)) == str(root)
+
+
+@pytest.mark.parametrize("model", [EnvironmentSelectionPatch, ThreadConfigurationPatch, ProjectDefaults])
+@pytest.mark.parametrize(
+    "conflict",
+    [
+        {"session": {"commands": False}},
+        {
+            "expected_boundary": {"sandbox": {"mode": "disabled"}, "egress": "inherit"},
+        },
+    ],
+)
+def test_conflicting_device_policy_is_rejected_before_admission(model, conflict):
+    first = binding("/work").model_dump(mode="json")
+    first["session"] = {}
+    second = {**first, "alias": "other", "working_directory": "/other", **conflict}
+    with pytest.raises(ValidationError, match="Session configuration and expected boundary"):
+        model.model_validate_json(json.dumps({"environment_bindings": [first, second], "default_environment": "build"}))
+    second.update(device_id="device-other")
+    model.model_validate_json(json.dumps({"environment_bindings": [first, second], "default_environment": "build"}))
+
+
+async def test_structured_webui_multi_directory_yaml_loads_in_real_configuration(tmp_path):
+    await source(tmp_path)
+    path = tmp_path / "projects/remote.yaml"
+    content = (FIXTURES / "project-multi-directory.yaml").read_text(encoding="utf-8")
+    path.write_text(content, encoding="utf-8")
+    loaded = await load_harness_ui_configuration(tmp_path / "a13n-harness-ui.yaml")
+    project = loaded.projects["project-multi-directory"]
+    assert isinstance(project, ProjectResource)
+    assert project.defaults.default_environment == "build"
+    first, second = project.defaults.environment_bindings or ()
+    assert (first.alias, first.working_directory) == ("build", "/work")
+    assert (second.alias, second.working_directory) == ("agent-runtime", "/work/agent-runtime")
+    assert first.session == second.session and first.session.commands is False
+    assert first.permission_ceiling == second.permission_ceiling
+
+    path.write_text(content.replace("      session:\n", "      session: &session\n", 1), encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="forbids anchors and aliases"):
+        await load_harness_ui_configuration(tmp_path / "a13n-harness-ui.yaml")
 
 
 async def test_thread_binding_roundtrip_patch_and_capture(tmp_path):

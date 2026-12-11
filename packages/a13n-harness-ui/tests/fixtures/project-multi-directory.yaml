@@ -1,0 +1,24 @@
+schema_version: "1"
+kind: project
+id: project-multi-directory
+name: Remote project
+roots: []
+defaults:
+  environment_bindings:
+    - device_id: device-build
+      alias: build
+      working_directory: /work
+      session:
+        commands: false
+      permission_ceiling:
+        operations:
+          - environment.file.read_text
+    - device_id: device-build
+      alias: agent-runtime
+      working_directory: /work/agent-runtime
+      session:
+        commands: false
+      permission_ceiling:
+        operations:
+          - environment.file.read_text
+  default_environment: build

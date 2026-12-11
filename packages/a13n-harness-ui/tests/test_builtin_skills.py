@@ -10,6 +10,7 @@ from a13n_harness.environment.commands import CommandRequest, ShellCommand
 from a13n_harness.environment.retention import EnvironmentOutputPolicy
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.composition import AgentReconstructor, ThreadCompositionSelection
+from a13n_harness_ui.environment_bindings import local_root_aliases
 from a13n_harness_ui.environment_paths import (
     BUILTIN_COORDINATOR_SKILLS_PATH,
     BUILTIN_COORDINATOR_SKILLS_SOURCE_ID,
@@ -70,7 +71,9 @@ async def test_builtin_skill_discovery_and_read_only_environment(
         plan = await executor._environments.prepare(composition)
         try:
             assert ("builtin-skills" in plan.environments) is skills_enabled
-            assert plan.default_environment == ("workspace" if with_project else "thread-files")
+            assert plan.default_environment == (
+                local_root_aliases((str(tmp_path / "workspace"),))[0] if with_project else "thread-files"
+            )
             async with plan.runtime.bind(
                 thread_id=thread.thread_id,
                 run_id="run-builtin-skills",
@@ -149,7 +152,11 @@ async def test_user_and_project_skills_override_builtin_in_preview_and_runtime(
         assert warning.levelname == "WARNING"
         assert warning.path == invalid.parent.as_posix()
         assert warning.code == "skill_catalog_invalid"
-        expected_source = f"a13n-harness-ui:{'user-skills' if override_source == 'user' else 'project:workspace'}"
+        expected_source = (
+            "a13n-harness-ui:user-skills"
+            if override_source == "user"
+            else f"a13n-harness-ui:project:{local_root_aliases((str(root),))[0]}"
+        )
         assert item.source_id == warning.source_id == expected_source
         thread = await app.create_thread()
         executor = app._root_runs._executor
@@ -248,7 +255,7 @@ async def test_linked_project_skills_preserve_paths_in_preview_and_root_run(tmp_
         preview = await app.skill_catalog()
         item = next(item for item in preview.items if item.name == "review")
         assert item.logical_path == expected
-        assert item.source_id == "a13n-harness-ui:project:workspace"
+        assert item.source_id == f"a13n-harness-ui:project:{local_root_aliases((str(tmp_path / 'workspace'),))[0]}"
         thread = await app.create_thread()
         receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Read the review skill.")
         operation = await app.wait_root_operation(receipt.receipt_id)
@@ -645,5 +652,5 @@ async def test_coordinator_builtin_skills_are_isolated_to_coordinator_roots(tmp_
         override.write_text("---\nname: coordinate-parallel\ndescription: Project parallel workflow.\n---\n")
         overridden = await app.skill_catalog(thread_id=ordinary.thread_id)
         item = next(entry for entry in overridden.items if entry.name == "coordinate-parallel")
-        assert item.source_id == "a13n-harness-ui:project:workspace"
+        assert item.source_id == f"a13n-harness-ui:project:{local_root_aliases((str(tmp_path / 'workspace'),))[0]}"
         assert item.description == "Project parallel workflow."

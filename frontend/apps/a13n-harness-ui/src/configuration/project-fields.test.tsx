@@ -1,14 +1,24 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { URL as NodeURL } from "node:url";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
-import { parse } from "yaml";
+import { parse, parseDocument } from "yaml";
 import type { Transport } from "../transport/client";
 import { TransportContext } from "../transport/context";
 import { ProjectFields } from "./project-fields";
+
+const multiDirectory = readFileSync(
+  new NodeURL(
+    "../../../../../packages/a13n-harness-ui/tests/fixtures/project-multi-directory.yaml",
+    import.meta.url,
+  ),
+  "utf8",
+);
 
 const source = `kind: project
 id: project-one
@@ -84,13 +94,29 @@ function mountProject(initial = source, globalAgent = "agent-native") {
                       "kind: acp_agent\nid: acp-demo\nmcp_servers: [mcp-acp]\n",
                   }[args?.params.path.relative_path ?? ""],
                 }
-              : {},
+              : path === "/api/devices"
+                ? [
+                    {
+                      id: "device-build",
+                      name: "Build machine",
+                      transport: "http",
+                    },
+                  ]
+                : path === "/api/devices/{device_id}"
+                  ? {
+                      id: "device-build",
+                      available: true,
+                      directory_discovery: false,
+                    }
+                  : {},
     }),
   );
   const post = vi.fn();
   let updated = initial;
+  let replaceSource!: (text: string) => void;
   function Project() {
     const [text, setText] = useState(initial);
+    replaceSource = setText;
     return (
       <ProjectFields
         source={text}
@@ -116,7 +142,13 @@ function mountProject(initial = source, globalAgent = "agent-native") {
       </TransportContext>
     </QueryClientProvider>,
   );
-  return { current: () => updated, get, post, user: userEvent.setup() };
+  return {
+    current: () => updated,
+    replaceSource,
+    get,
+    post,
+    user: userEvent.setup(),
+  };
 }
 
 it("moves whole YAML folder nodes and keeps the selected default by identity", async () => {
@@ -129,7 +161,7 @@ it("moves whole YAML folder nodes and keeps the selected default by identity", a
       { path: "/work/scratch", keep: true },
       { path: "/work/main", access: "read-only" },
     ],
-    defaults: { default_environment: "workspace-2" },
+    defaults: { default_environment: "main" },
   });
   expect(current()).toMatch(
     /# Main working folder\n\s+- path: \/work\/main # path comment/,
@@ -153,30 +185,43 @@ it("moves whole YAML folder nodes and keeps the selected default by identity", a
   expect(current()).toMatch(
     /# Main working folder\n\s+- path: \/work\/changed # path comment/,
   );
-  expect(parse(current()).defaults.default_environment).toBe("workspace-2");
+  expect(parse(current()).defaults.default_environment).toBe("changed");
 });
 
-it("reorders a root with an aliased path without expanding the alias or dropping its comment", async () => {
-  const initial = source
-    .replace("roots:\n", "scratch: &scratch /work/scratch\nroots:\n")
-    .replace(
-      "  - path: /work/scratch",
-      "  - path: *scratch # retain the alias",
-    );
-  const { current, user } = mountProject(initial);
+it("resolves a legacy default and keeps the same directory selected after reordering", async () => {
+  const { current, user } = mountProject(
+    `${source}defaults:\n  default_environment: workspace-2\n`,
+  );
+  expect(
+    screen.getByRole("combobox", { name: "Default directory" }).textContent,
+  ).toContain("/work/scratch");
   await user.click(
     screen.getByRole("button", { name: "Move directory 2 to first" }),
   );
-  expect(current()).toMatch(
-    /# Scratch working folder\n\s+- path: \*scratch # retain the alias/,
+  expect(parse(current()).defaults.default_environment).toBe("scratch");
+});
+
+it("writes backend-loadable YAML when adding a directory after a Project source reparse", async () => {
+  const firstDirectory = parseDocument(multiDirectory);
+  firstDirectory.deleteIn(["defaults", "environment_bindings", 1]);
+  const initial = firstDirectory.toString();
+  const { current, replaceSource, user } = mountProject(initial);
+  await user.click(
+    await screen.findByRole("button", {
+      name: "Add directory to Build machine",
+    }),
   );
-  expect(parse(current())).toMatchObject({
-    roots: [
-      { path: "/work/scratch", keep: true },
-      { path: "/work/main", access: "read-only" },
-    ],
-    defaults: { default_environment: "workspace-2" },
-  });
+  // An independent YAML edit reparses the Project and replaces every binding object.
+  act(() => replaceSource(`${initial}# Project source was refreshed\n`));
+  await user.type(
+    screen.getByRole("textbox", { name: "Working directory 2" }),
+    "/work/agent-runtime",
+  );
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(screen.queryByRole("dialog", { name: "Edit environment" })).toBeNull();
+  expect(current()).toContain("# Project source was refreshed");
+  expect(current()).not.toMatch(/[&*]a\d/);
+  expect(parse(current())).toEqual(parse(multiDirectory));
 });
 
 it("resolves the Project Agent before instance defaults and treats ACP as MCP-only", async () => {
@@ -234,7 +279,7 @@ it("ignores a local readiness response after the draft's first root has changed"
   );
   await user.click(screen.getByRole("button", { name: "Check readiness" }));
   resolveOld({ data: { ready: true, message: "Old result" } });
-  await screen.findByText("Folder access was not checked: /work/scratch");
+  await screen.findByText("Directory access was not checked: /work/scratch");
   await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
   expect(screen.queryByText("Old result")).toBeNull();
   await user.click(screen.getByRole("button", { name: "Dismiss" }));

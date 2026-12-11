@@ -649,7 +649,7 @@ export function ResourceFields({
                   />
                   <p className={layout.hint}>
                     {t(
-                      "Choose folders and project-specific overrides in each project's settings.",
+                      "Choose directories and project-specific overrides in each project's settings.",
                     )}
                   </p>
                   <SettingsSection

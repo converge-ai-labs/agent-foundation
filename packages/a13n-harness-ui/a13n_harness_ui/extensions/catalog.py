@@ -553,7 +553,7 @@ def _construct_capability(
                 configuration,
                 path_layout=path_layout
                 or EnvironmentPathLayout(
-                    project_mounts=("/workspace",),
+                    project_mounts=(("workspace", "/workspace"),),
                     user_skills="/environment/user-skills",
                 ),
                 include_coordinator_skills=include_coordinator_skills,
@@ -616,22 +616,14 @@ def create_skill_manager(
         )
         for plugin_id, path in path_layout.content_plugin_skills
     )
-    for index in range(len(path_layout.project_mounts), 1, -1):
-        sources.append(
-            FileSkillSource(
-                f"a13n-harness-ui:project:workspace-{index}",
-                (_join_mount_path(path_layout.project_mounts[index - 1], ".agents/skills"),),
-                required=False,
-            )
+    sources.extend(
+        FileSkillSource(
+            f"a13n-harness-ui:project:{alias}",
+            (_join_mount_path(path, ".agents/skills"),),
+            required=False,
         )
-    if path_layout.project_mounts:
-        sources.append(
-            FileSkillSource(
-                "a13n-harness-ui:project:workspace",
-                (_join_mount_path(path_layout.project_mounts[0], ".agents/skills"),),
-                required=False,
-            )
-        )
+        for alias, path in reversed(path_layout.project_mounts)
+    )
     sources.extend(
         FileSkillSource(
             f"a13n-harness-ui:device:{alias}",

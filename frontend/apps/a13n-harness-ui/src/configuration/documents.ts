@@ -186,7 +186,15 @@ export function updateDocument(
   if (!document) throw new Error("Fix the YAML syntax before editing fields.");
   if (value === undefined) {
     if (document.hasIn(path)) document.deleteIn(path);
-  } else document.setIn(path, value);
+  } else if (value !== null && typeof value === "object") {
+    document.setIn(
+      path,
+      document.createNode(value, { aliasDuplicateObjects: false }),
+    );
+  } else {
+    // Let YAML update an existing Scalar node in place, retaining its comment.
+    document.setIn(path, value);
+  }
   return document.toString();
 }
 
@@ -220,11 +228,17 @@ export function applyAgentCapabilityUpgrade(
           JSON.stringify(value.configuration ?? {}) ===
             JSON.stringify(item.configuration ?? {})),
     );
-    if (index < 0) return document.createNode(item);
+    if (index < 0)
+      return document.createNode(item, { aliasDuplicateObjects: false });
     available.delete(index);
     const node = existing.items[index];
     if (isMap(node) && item.capability === "web") {
-      node.set("configuration", document.createNode(item.configuration ?? {}));
+      node.set(
+        "configuration",
+        document.createNode(item.configuration ?? {}, {
+          aliasDuplicateObjects: false,
+        }),
+      );
     }
     return node;
   });

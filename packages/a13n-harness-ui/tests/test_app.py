@@ -460,7 +460,7 @@ async def test_environment_run_service_prepares_sandbox_with_canonical_host_path
     config_root = tmp_path / "config"
     config_root.mkdir()
     root = _write_configuration(config_root)
-    workspace = tmp_path / "workspace"
+    workspace = tmp_path / "project"
     workspace.mkdir()
     project = config_root / "projects" / "main.yaml"
     project.write_text(project.read_text().replace((config_root / "workspace").as_posix(), workspace.as_posix()))
@@ -499,13 +499,13 @@ async def test_environment_run_service_prepares_sandbox_with_canonical_host_path
         project_root = Path(published.value.project_roots[0]).as_posix()
 
         assert tuple(plan.environments) == (
-            "workspace",
+            "project",
             "builtin-skills",
             "user-skills",
             "configuration",
             "thread-files",
         )
-        assert isinstance(plan.environments["workspace"], EnvironmentConnector)
+        assert isinstance(plan.environments["project"], EnvironmentConnector)
         assert tuple(item.mount_path for item in plan._mounts) == (
             project_root,
             "/environment/builtin-skills",
@@ -513,7 +513,7 @@ async def test_environment_run_service_prepares_sandbox_with_canonical_host_path
             root.parent.resolve().as_posix(),
             (tmp_path / "state/threads" / published.value.thread_id).as_posix(),
         )
-        local_envd = plan.environments["workspace"]
+        local_envd = plan.environments["project"]
         assert isinstance(local_envd, EnvironmentConnector)
         assert prepared == []  # Host preparation constructs inert connectors.
         from a13n_harness.providers.environment.local_envd.configuration import local_envd_path
@@ -626,7 +626,7 @@ async def test_environment_run_service_directly_prepares_and_finalizes_native_pr
 
 @pytest.mark.parametrize("skills_enabled", [True, False])
 async def test_environment_run_service_mounts_plugin_files_read_write(tmp_path: Path, skills_enabled: bool) -> None:
-    root = _write_configuration(tmp_path)
+    root = _write_configuration(tmp_path, workspace_name="project")
     agent = tmp_path / "agents" / "assistant.yaml"
     if skills_enabled:
         agent.write_text(f"{agent.read_text()}capabilities:\n  - capability: skills\n")
@@ -670,12 +670,12 @@ async def test_environment_run_service_mounts_plugin_files_read_write(tmp_path: 
 
         plan = await executor._environments.prepare(composition)
 
-        expected_aliases = ("workspace", "content-plugin-1") + (
+        expected_aliases = ("project", "content-plugin-1") + (
             ("builtin-skills", "user-skills") if skills_enabled else ()
         )
         assert tuple(plan.environments) == (*expected_aliases, "configuration", "thread-files")
         assert tuple(item.mount_path for item in plan._mounts) == (
-            (tmp_path / "workspace").resolve().as_posix(),
+            (tmp_path / "project").resolve().as_posix(),
             plugin_skills.parent.resolve().as_posix(),
         ) + (("/environment/builtin-skills", user_skills.resolve().as_posix()) if skills_enabled else ()) + (
             root.parent.resolve().as_posix(),

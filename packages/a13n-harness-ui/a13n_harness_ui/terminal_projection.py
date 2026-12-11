@@ -24,7 +24,7 @@ from a13n_harness_ui.composition import (
 )
 from a13n_harness_ui.configuration import LoadedHarnessUiConfiguration
 from a13n_harness_ui.configuration.models import CodexSubscriptionAuthentication, ModelResource
-from a13n_harness_ui.environment_bindings import EnvironmentSelectionPatch, default_local_root
+from a13n_harness_ui.environment_bindings import EnvironmentSelectionPatch, default_local_root, local_root_aliases
 from a13n_harness_ui.environment_profiles import built_in_environment_profile
 from a13n_harness_ui.environment_runtime import EnvironmentRunService
 from a13n_harness_ui.errors import AppStateError, ThreadError
@@ -366,7 +366,11 @@ class TerminalProjectionService:
                 and (
                     not configuration.working_directories_available
                     or branch_snapshot.primary_root
-                    != default_local_root(configuration.local_roots, configuration.default_environment)
+                    != default_local_root(
+                        configuration.local_roots,
+                        configuration.default_environment,
+                        reserved=(binding.alias for binding in configuration.environment_bindings),
+                    )
                 )
             ):
                 branch_snapshot = None
@@ -680,9 +684,10 @@ class TerminalProjectionService:
         items, truncated = await to_thread.run_sync(
             _scan_project_paths,
             project_id,
-            tuple(Path(item.path) for item in project.roots),
+            tuple(item.path for item in project.roots),
             query,
             limit,
+            tuple(binding.alias for binding in project.defaults.environment_bindings or ()),
         )
         return ProjectPathCompletionPage(
             project_id=project_id,
@@ -1039,16 +1044,17 @@ def _latest_activity(
 
 def _scan_project_paths(
     project_id: str,
-    roots: tuple[Path, ...],
+    roots: tuple[str, ...],
     query: str,
     limit: int,
+    remote_aliases: tuple[str, ...] = (),
 ) -> tuple[tuple[ProjectPathCompletion, ...], bool]:
     normalized = query.strip().casefold()
     candidates: list[tuple[tuple[int, int, str], ProjectPathCompletion]] = []
     scanned = 0
     truncated = False
-    for index, root in enumerate(roots, start=1):
-        mount = "workspace" if index == 1 else f"workspace-{index}"
+    for path, mount in zip(roots, local_root_aliases(roots, reserved=remote_aliases), strict=True):
+        root = Path(path)
         for current, directories, files in os.walk(root, followlinks=False):
             directories[:] = sorted(item for item in directories if not (Path(current) / item).is_symlink())
             entries: list[tuple[str, Literal["file", "directory"]]] = [(item, "directory") for item in directories]

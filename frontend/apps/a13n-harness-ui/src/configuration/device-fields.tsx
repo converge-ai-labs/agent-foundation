@@ -53,7 +53,7 @@ export function DeviceFields({
       variant="grouped"
       title={t("Device connection")}
       description={t(
-        "Save the connection here. Choose folders in each project or chat.",
+        "Save the connection here. Choose directories in each project or chat.",
       )}
     >
       <TextField

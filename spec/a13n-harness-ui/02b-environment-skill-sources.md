@@ -42,7 +42,7 @@ class SkillsConfiguration(BaseModel):
     roots: tuple[EnvironmentLogicalPath, ...] = ()
 ```
 
-`roots` contains ordered unique canonical absolute paths in the Harness aggregate Environment namespace. These are additional required sources and not replacements for automatic discovery. Full Control, Sandbox, and any other Host-path-preserving adapter use the canonical Host filesystem path of a mounted Project or user Skill root. A virtual-layout adapter uses a route such as `/workspace/team-skills` or `/environment/workspace-2/product-skills`; that route is never a Provider-internal path. Roots cannot name `~`, a relative path, or a path outside the current Run's routes. Each path must resolve when the catalog is prepared, so switching between Host-preserving and virtual layouts can require a corresponding explicit-root configuration change.
+`roots` contains ordered unique canonical absolute paths in the Harness aggregate Environment namespace. These are additional required sources and not replacements for automatic discovery. Full Control, Sandbox, and any other Host-path-preserving adapter use the canonical Host filesystem path of a mounted Project or user Skill root. A virtual-layout adapter uses a route such as `/workspace/team-skills` or `/environment/reference-project/product-skills`; that route is never a Provider-internal path. Roots cannot name `~`, a relative path, or a path outside the current Run's routes. Each path must resolve when the catalog is prepared, so switching between Host-preserving and virtual layouts can require a corresponding explicit-root configuration change.
 
 Capability omission disables Skill discovery and omits the built-in and dedicated user Skill mounts for that Agent Run. An empty `roots` list keeps automatic sources enabled.
 
@@ -51,7 +51,7 @@ Capability omission disables Skill discovery and omits the built-in and dedicate
 For a Run whose root Agent selects `skills`, Harness UI constructs sources from the captured initial mount set in this precedence order, from highest to lowest:
 
 1. additional explicit roots, with a later configured root winning over an earlier root;
-2. the first captured local root's `/.agents/skills` directory, addressed through mount alias `workspace`;
+2. the first captured local root's `/.agents/skills` directory;
 3. later captured local roots' `/.agents/skills` directories in selection order;
 4. installed Content Plugin Skill roots, with lexicographically later plugin IDs winning over earlier IDs;
 5. the dedicated user Skill mount backed by `~/.agents/skills`;
@@ -71,16 +71,16 @@ For Full Control, Sandbox, and other Host-path-preserving adapters, automatic lo
 ...
 ```
 
-For virtual-layout adapters, they retain the compatibility routes:
+For virtual-layout adapters, automatic sources use the [derived local root aliases](04a-devices-and-environment-bindings.md#directory-aliases):
 
 ```text
-/workspace/.agents/skills
-/environment/workspace-2/.agents/skills
-/environment/workspace-3/.agents/skills
+/environment/main-project/.agents/skills
+/environment/reference-project/.agents/skills
+/environment/operations/.agents/skills
 ...
 ```
 
-The deterministic source IDs continue to use `workspace`, `workspace-2`, and later mount aliases in either layout; changing presentation paths does not change Skill precedence or provenance identity. A missing automatic Project or user Skill directory contributes no Skills. An unavailable, unroutable, or unreadable explicit root fails catalog preparation. Harness per-root and total catalog bounds apply independently of the number of mounted local roots; exceeding a bound fails rather than truncating an ambiguous catalog.
+Automatic local source IDs use `a13n-harness-ui:project:<alias>` in either layout. Changing between Host-preserving and virtual paths does not change precedence or source identity. A missing automatic Project or user Skill directory contributes no Skills. An unavailable, unroutable, or unreadable explicit root fails catalog preparation. Harness per-root and total catalog bounds apply independently of the number of mounted local roots; exceeding a bound fails rather than truncating an ambiguous catalog.
 
 Plugin files use the whole-directory mount defined by [Skill and File Access](01b-content-plugin-repositories.md#skill-and-file-access), including editable subagent files. Skill sources resolve the manifest-declared subdirectory beneath that mount. Mount availability does not depend on selecting `skills`; catalog construction does. Plugin Skill sources are optional and skip invalid individual entries with diagnostics without hiding valid siblings.
 

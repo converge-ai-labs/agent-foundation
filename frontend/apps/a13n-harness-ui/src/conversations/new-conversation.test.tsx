@@ -1808,7 +1808,7 @@ it("preserves inherited project directories after applying projectless settings 
   expect(
     screen.queryByRole("group", { name: "Working directory source" }),
   ).toBeNull();
-  expect(screen.getByRole("button", { name: "Add folder" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Add directory" })).toBeTruthy();
 
   await user.click(screen.getByRole("button", { name: "Apply" }));
   await user.click(screen.getByRole("combobox", { name: "Project" }));
@@ -1881,7 +1881,7 @@ it("only uses inherited directories from a Project preview when the Project list
   expect(dialog.getByText("/project-root")).toBeTruthy();
   expect(dialog.queryByText("Working directories unavailable")).toBeNull();
 
-  await user.click(dialog.getByRole("button", { name: "Add folder" }));
+  await user.click(dialog.getByRole("button", { name: "Add directory" }));
   await user.type(
     dialog.getByRole("textbox", {
       name: "Additional server directory 1",

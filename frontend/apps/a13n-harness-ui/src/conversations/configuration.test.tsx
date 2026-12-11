@@ -158,7 +158,7 @@ it("repairs incompatible environments and drops the model override on a native-t
   expect(save.disabled).toBe(true);
   await user.click(
     screen.getByRole("button", {
-      name: "Use Full Control and remove remote selections",
+      name: "Use Full Control and remove remote environments",
     }),
   );
   expect(save.disabled).toBe(false);
@@ -243,7 +243,7 @@ it("detaches a followed ACP chat by removing inherited remote selections", async
   ).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Use Full Control/ })).toBeNull();
   await user.click(
-    screen.getByRole("button", { name: "Remove remote selections" }),
+    screen.getByRole("button", { name: "Remove remote environments" }),
   );
   expect(
     screen.getByRole("button", { name: "Custom", pressed: true }),

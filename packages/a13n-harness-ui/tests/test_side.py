@@ -317,7 +317,7 @@ async def test_warm_side_prefers_pinned_account_but_falls_back_when_unavailable(
 
 @pytest.mark.anyio
 async def test_side_tool_calls_are_not_executed_and_do_not_poison_followups(tmp_path, monkeypatch):
-    path = _write_configuration(tmp_path)
+    path = _write_configuration(tmp_path, workspace_name="project")
     calls = []
 
     async def stream(messages, info):

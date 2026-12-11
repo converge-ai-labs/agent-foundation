@@ -18,6 +18,7 @@ from anyio import to_thread
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from a13n_harness_ui.content_plugins import ContentPluginStore, InstalledContentPlugin
+from a13n_harness_ui.environment_bindings import local_root_aliases
 from a13n_harness_ui.errors import ConfigurationError
 
 from .models import (
@@ -491,17 +492,38 @@ def _parse_complete_tree(
 def _normalize_project_roots(raw: dict[str, Any], path: Path) -> None:
     """Canonicalize source paths once, without requiring available directories."""
     roots = raw.get("roots")
-    if isinstance(roots, list):
-        for root in roots:
-            if isinstance(root, dict) and isinstance(root.get("path"), str):
-                try:
-                    expanded = Path(root["path"]).expanduser()
-                    if expanded.is_absolute():
-                        root["path"] = str(expanded.resolve(strict=False))
-                except (OSError, RuntimeError, ValueError) as exc:
-                    raise _error(
-                        "configuration_resource_invalid", "A Project root cannot be normalized.", path
-                    ) from exc
+    if not isinstance(roots, list):
+        return
+    before = []
+    after = []
+    for root in roots:
+        if isinstance(root, dict) and isinstance(root.get("path"), str):
+            original = root["path"]
+            before.append(original)
+            try:
+                expanded = Path(original).expanduser()
+                if expanded.is_absolute():
+                    root["path"] = str(expanded.resolve(strict=False))
+            except (OSError, RuntimeError, ValueError) as exc:
+                raise _error("configuration_resource_invalid", "A Project root cannot be normalized.", path) from exc
+            after.append(root["path"])
+
+    # Keep the selected directory when canonicalization changes its readable alias.
+    defaults = raw.get("defaults")
+    if (
+        before != after
+        and isinstance(defaults, dict)
+        and isinstance(selected := defaults.get("default_environment"), str)
+    ):
+        bindings = defaults.get("environment_bindings")
+        reserved = (
+            {item["alias"] for item in bindings if isinstance(item, dict) and isinstance(item.get("alias"), str)}
+            if isinstance(bindings, list)
+            else set()
+        )
+        aliases = local_root_aliases(before, reserved=reserved)
+        if selected in aliases:
+            defaults["default_environment"] = local_root_aliases(after, reserved=reserved)[aliases.index(selected)]
 
 
 def _warn_unknown_fields(value: object, path: str = "configuration") -> None:

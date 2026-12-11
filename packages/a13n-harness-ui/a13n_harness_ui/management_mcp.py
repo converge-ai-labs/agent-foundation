@@ -66,17 +66,20 @@ def build_management_mcp(controller: Callable[[], ThreadToolController]) -> Star
     ) -> dict[str, Any]:
         """Create a Project from absolute local roots and/or remote Device directories; creates no Thread or Run.
 
-        Name defaults to the first directory's name. Remote aliases are remote-1, remote-2, etc.
-        Default is workspace with local roots, otherwise remote-1; default_environment overrides it.
+        Names and aliases derive from directory names. A collision adds distinguishing context.
+        The first local directory, or the first remote directory if none are local, is the default
+        unless default_environment selects another mount.
         """
         try:
+            app = controller()
             return await create_project_from_roots(
-                controller().create_project,
+                app.create_project,
                 roots=roots,
                 name=name,
                 remote_roots=remote_roots,
                 default_environment=default_environment,
                 environment_profile_id=environment_profile_id,
+                device_names=await app.project_device_names() if remote_roots else None,
             )
         except HarnessUiError as exc:
             return thread_tool_failure(exc, "project_creation_failed")

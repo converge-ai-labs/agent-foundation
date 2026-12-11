@@ -221,6 +221,9 @@ class ResolvedEnvironmentTarget(CompositionModel):
     name: str = Field(min_length=1)
     project_id: str | None = None
     project_roots: tuple[str, ...] = Field(default=(), max_length=64)
+    admitted_project_roots: tuple[str, ...] | None = Field(
+        default=None, max_length=64, exclude_if=lambda value: value is None
+    )
     environment_profile: ResolvedEnvironmentProfile
     environment_bindings: tuple[ResolvedEnvironmentBinding, ...] = Field(default=(), max_length=64)
     default_environment: str | None = None
@@ -337,6 +340,9 @@ class ResolvedRunComposition(CompositionModel):
     coordinator_configuration_version: int | None = Field(default=None, ge=1)
     project_id: str | None = Field(default=None, min_length=1, max_length=128)
     project_roots: tuple[str, ...] = Field(default=(), max_length=64)
+    admitted_project_roots: tuple[str, ...] | None = Field(
+        default=None, max_length=64, exclude_if=lambda value: value is None
+    )
     memory_organization: bool = Field(default=False, exclude_if=lambda value: not value)
     new_run_summary_reminder: bool = Field(default=False, exclude_if=lambda value: not value)
     background_compaction: BackgroundCompactionConfiguration = Field(
@@ -423,10 +429,12 @@ class ResolvedRunComposition(CompositionModel):
 
     @model_validator(mode="after")
     def _valid_environment_selection(self) -> Self:
+        if self.admitted_project_roots is not None and len(self.admitted_project_roots) != len(self.project_roots):
+            raise ValueError("Admitted roots must match the ordered Project root selection")
         validate_environment_selection(
             tuple(item.selection for item in self.environment_bindings),
             self.default_environment,
-            local_root_count=len(self.project_roots),
+            local_roots=self.project_roots,
         )
         return self
 

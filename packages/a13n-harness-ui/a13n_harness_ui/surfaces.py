@@ -17,7 +17,11 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, m
 from a13n_harness_ui.app_cards import AppCard
 from a13n_harness_ui.configuration.models import DictationConfiguration, ProjectDefaults
 from a13n_harness_ui.conversation import ConversationExcerpt
-from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection, LocalRoots, validate_binding_aliases
+from a13n_harness_ui.environment_bindings import (
+    EnvironmentBindingSelection,
+    LocalRoots,
+    validate_environment_bindings,
+)
 from a13n_harness_ui.goal import GoalView
 from a13n_harness_ui.live import LiveEvent, RootStreamSummary
 from a13n_harness_ui.mcp_apps.models import AppReference
@@ -1031,7 +1035,7 @@ class ThreadConfigurationPatch(SurfaceModel):
                 raise ValueError(f"{name} cannot be null when supplied")
             if name != "environment_bindings" and isinstance(value, tuple) and len(value) != len(set(value)):
                 raise ValueError(f"{name} must be unique and ordered")
-        validate_binding_aliases(self.environment_bindings or ())
+        validate_environment_bindings(self.environment_bindings or ())
         return self
 
 

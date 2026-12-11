@@ -23,8 +23,14 @@ import {
 import {
   deviceEnvironments,
   directoryCount,
+  hasCustomDeviceRules,
+  localAliases,
   replaceDeviceEnvironment,
+  remapLocalDefault,
+  sessionPolicyKey,
   selectedWorkingDirectory,
+  suggestAlias,
+  validDirectoryAlias,
   workingDirectories,
   type DeviceEnvironment,
   type EnvironmentBinding,
@@ -57,8 +63,9 @@ export function DefaultWorkingDirectory({
   const devices = useDevices(!!value.environment_bindings?.length);
   const choices = workingDirectories(value, devices.data);
   const selected =
-    value.default_environment ??
-    (allowUnsetDefault ? "" : selectedWorkingDirectory(value));
+    value.default_environment == null && allowUnsetDefault
+      ? ""
+      : selectedWorkingDirectory(value);
   const missing =
     !!selected && !choices.some((item) => item.value === selected);
   const showChoice = choices.length > 1 || missing || allowUnsetDefault;
@@ -67,7 +74,7 @@ export function DefaultWorkingDirectory({
     <div className={styles.defaultDirectory}>
       {showChoice && (
         <ChoiceField
-          label={t("Default folder")}
+          label={t("Default directory")}
           popupClassName={styles.directoryOptions}
           value={selected}
           onValueChange={(alias) => onChange(alias || null)}
@@ -94,7 +101,7 @@ export function DefaultWorkingDirectory({
         />
       )}
       {missing && (
-        <p role="alert">{t("Choose a default folder before saving.")}</p>
+        <p role="alert">{t("Choose a default directory before saving.")}</p>
       )}
       {children}
     </div>
@@ -170,6 +177,9 @@ export function EnvironmentBindings({
   const choices = workingDirectories(value, devices.data);
   const selectedDefault = selectedWorkingDirectory(value);
   const removingDefault = removing?.alias === selectedDefault;
+  const editedAliases = new Set(
+    editing?.group?.directories.map((binding) => binding.alias),
+  );
   return (
     <section className={styles.remote} aria-label={t("Remote environments")}>
       <ErrorNotice error={devices.error} />
@@ -181,9 +191,7 @@ export function EnvironmentBindings({
         const customPermissions =
           !!policy.permission_ceiling &&
           !permissionPreset(policy.permission_ceiling);
-        const customRules =
-          Object.keys(policy.session ?? {}).length > 0 ||
-          !!policy.expected_boundary;
+        const customRules = hasCustomDeviceRules(policy);
         return (
           <section
             key={group.key}
@@ -240,7 +248,7 @@ export function EnvironmentBindings({
                       <p className="break-all">{binding.working_directory}</p>
                       {binding.alias === selectedDefault && (
                         <span className="text-xs text-muted-foreground">
-                          {t("Default folder")}
+                          {t("Default directory")}
                         </span>
                       )}
                     </div>
@@ -306,16 +314,26 @@ export function EnvironmentBindings({
             addDirectory={editing.addDirectory}
             devices={devices.data ?? []}
             otherBindings={bindings.filter(
-              (binding) => !editing.group?.directories.includes(binding),
+              (binding) => !editedAliases.has(binding.alias),
             )}
+            localRoots={localRoots}
             save={(next) => {
               const patch = replaceDeviceEnvironment(
                 bindings,
                 editing.group?.directories ?? [],
                 next,
-                selectedDefault,
+                defaultEnvironment ??
+                  (localRoots.length ? selectedDefault : null),
               );
-              onChange(patch.environment_bindings, patch.default_environment);
+              onChange(
+                patch.environment_bindings,
+                remapLocalDefault(
+                  localRoots,
+                  bindings,
+                  patch.environment_bindings,
+                  patch.default_environment,
+                ),
+              );
               setEditing(undefined);
             }}
             cancel={() => setEditing(undefined)}
@@ -327,9 +345,9 @@ export function EnvironmentBindings({
         onOpenChange={(open) => {
           if (!open) setRemoving(undefined);
         }}
-        title={t("Remove directory selection?")}
+        title={t("Remove directory?")}
         description={t(
-          "Remove this folder from the selection? Files, the device connection and run history are kept.",
+          "Remove this directory from the environment? Files, the device connection, and run history are kept.",
         )}
         closeLabel={t("Close")}
         footer={
@@ -345,14 +363,24 @@ export function EnvironmentBindings({
               type="button"
               disabled={removingDefault && !replacement}
               onClick={() => {
+                const next = bindings.filter(
+                  (item) => item.alias !== removing?.alias,
+                );
                 onChange(
-                  bindings.filter((item) => item.alias !== removing?.alias),
-                  removingDefault ? replacement : selectedDefault,
+                  next,
+                  remapLocalDefault(
+                    localRoots,
+                    bindings,
+                    next,
+                    removingDefault
+                      ? replacement
+                      : (defaultEnvironment ?? selectedDefault),
+                  ),
                 );
                 setRemoving(undefined);
               }}
             >
-              {t("Remove selection")}
+              {t("Remove")}
             </Button>
           </>
         }
@@ -360,7 +388,7 @@ export function EnvironmentBindings({
         <p className="break-all">{removing?.working_directory}</p>
         {removingDefault && (
           <ChoiceField
-            label={t("Replacement default")}
+            label={t("New default directory")}
             placeholder={t("Choose a directory")}
             value={replacement}
             onValueChange={setReplacement}
@@ -377,6 +405,7 @@ function DeviceEnvironmentEditor({
   addDirectory = false,
   devices,
   otherBindings,
+  localRoots,
   save,
   cancel,
 }: {
@@ -384,6 +413,7 @@ function DeviceEnvironmentEditor({
   addDirectory?: boolean;
   devices: Schema<"DeviceSummary">[];
   otherBindings: EnvironmentBinding[];
+  localRoots: readonly string[];
   save: (bindings: EnvironmentBinding[]) => void;
   cancel: () => void;
 }) {
@@ -406,8 +436,16 @@ function DeviceEnvironmentEditor({
     connected && !devices.some((item) => item.id === connected.id)
       ? [...devices, connected]
       : devices;
-  const name =
-    availableDevices.find((item) => item.id === deviceId)?.name ?? deviceId;
+  const deviceLabel = availableDevices.find(
+    (item) => item.id === deviceId,
+  )?.name;
+  const devicePolicy = otherBindings.find(
+    (item) => item.device_id === deviceId,
+  );
+  const conflictingPolicy =
+    first &&
+    devicePolicy &&
+    sessionPolicyKey(first) !== sessionPolicyKey(devicePolicy);
   const selectDevice = (id: string) => {
     setDeviceId(id);
     // Existing directory references are retained; changing a Device is an explicit group edit.
@@ -469,14 +507,14 @@ function DeviceEnvironmentEditor({
             description={
               permission === "full"
                 ? t(
-                    "Applies to the folders below. Allows files, commands and any enabled desktop controls. Desktop access extends beyond these folders. Screenshots may be sent to the model and saved in chat history.",
+                    "Allows file access, commands, and any enabled desktop controls. Desktop access extends beyond the directories below. Screenshots may be sent to the model and saved in chat history.",
                   )
                 : permission === "read_only"
                   ? t(
-                      "Read files in the folders below. No file changes, commands or desktop access.",
+                      "Read files allowed by the device and its sandbox. No file changes, commands, or desktop access.",
                     )
                   : t(
-                      "Keep each folder's current permissions unless you choose an option.",
+                      "Keep each directory's current permissions unless you choose an option.",
                     )
             }
           />
@@ -515,7 +553,7 @@ function DeviceEnvironmentEditor({
                 value={directory.alias}
                 onChange={(alias) => updateDirectory(index, { alias })}
                 description={t(
-                  "An internal name for this connection. Leave blank to generate one.",
+                  "The alias the agent uses for this directory. Leave blank to use the directory name.",
                 )}
               />
             </details>
@@ -529,7 +567,7 @@ function DeviceEnvironmentEditor({
                     setDirectories(directories.filter((_, i) => i !== index))
                   }
                 >
-                  {t("Discard directory")}
+                  {t("Remove directory")}
                 </Button>
               )}
           </div>
@@ -546,7 +584,7 @@ function DeviceEnvironmentEditor({
             }
           >
             <PlusIcon />
-            {t("Add folder")}
+            {t("Add directory")}
           </Button>
         </div>
       )}
@@ -555,45 +593,73 @@ function DeviceEnvironmentEditor({
           invalidAlias
             ? new Error(
                 t(
-                  "Choose unique directory aliases using lowercase letters, numbers, hyphens or underscores. Host mount names are reserved.",
+                  "Use a unique alias with lowercase letters, numbers, and hyphens. Built-in names and local directory aliases are reserved.",
                 ),
               )
             : undefined
         }
       />
+      {conflictingPolicy && (
+        <p role="alert">
+          {t(
+            "This device already uses a different session configuration or expected boundary.",
+          )}
+        </p>
+      )}
       <div data-a13n-form-actions className={styles.actions}>
         <Button type="button" variant="outline" onClick={cancel}>
           {t("Cancel")}
         </Button>
         <Button
           type="button"
-          disabled={!deviceId || directories.some((item) => !item.path.trim())}
+          disabled={
+            !deviceId ||
+            conflictingPolicy ||
+            directories.some((item) => !item.path.trim())
+          }
           onClick={() => {
-            const aliases = [...otherBindings.map((item) => item.alias)];
+            const aliases = new Set([
+              ...localAliases(
+                localRoots,
+                [...otherBindings, ...initial].map((item) => item.alias),
+              ),
+              ...otherBindings.map((item) => item.alias),
+            ]);
+            const explicit = directories
+              .filter((item) => item.alias)
+              .map((item) => ({
+                alias: item.alias,
+                working_directory: item.path,
+                device_id: deviceId,
+              }));
+            const used = new Set([
+              ...aliases,
+              ...explicit.map((item) => item.alias),
+            ]);
             const next: EnvironmentBinding[] = [];
             for (const [index, directory] of directories.entries()) {
               const alias =
                 directory.alias ||
-                suggestAlias(name, [
-                  ...aliases,
-                  ...directories.map((item) => item.alias),
-                ]);
-              if (
-                aliases.includes(alias) ||
-                reservedAlias(alias) ||
-                !/^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*$/.test(alias) ||
-                alias.length > 63
-              ) {
+                suggestAlias(directory.path, used, {
+                  deviceId,
+                  deviceLabel,
+                  bindings: [...otherBindings, ...explicit, ...next],
+                });
+              if (aliases.has(alias) || !validDirectoryAlias(alias)) {
                 setInvalidAlias(true);
                 return;
               }
-              aliases.push(alias);
+              aliases.add(alias);
+              used.add(alias);
               const existing = initial[index] ?? first;
               next.push({
                 ...existing,
                 device_id: deviceId,
                 alias,
                 working_directory: directory.path,
+                session: (first ? existing : devicePolicy)?.session,
+                expected_boundary: (first ? existing : devicePolicy)
+                  ?.expected_boundary,
                 permission_ceiling:
                   permission === permissionPreset(existing?.permission_ceiling)
                     ? existing?.permission_ceiling
@@ -607,39 +673,11 @@ function DeviceEnvironmentEditor({
             save(next);
           }}
         >
-          {t("Use environment")}
+          {initial.length ? t("Save") : t("Add environment")}
         </Button>
       </div>
     </div>
   );
-}
-
-function reservedAlias(alias: string) {
-  return (
-    [
-      "workspace",
-      "thread-files",
-      "configuration",
-      "builtin-skills",
-      "builtin-coordinator-skills",
-      "user-skills",
-    ].includes(alias) || /^(workspace|content-plugin)-[0-9]+$/.test(alias)
-  );
-}
-
-export function suggestAlias(name: string, used: readonly string[]) {
-  const base =
-    name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .replace(/^[^a-z]+/, "")
-      .slice(0, 50)
-      .replace(/-+$/, "") || "device";
-  let alias = base;
-  for (let suffix = 2; reservedAlias(alias) || used.includes(alias); suffix++)
-    alias = `${base}-${suffix}`;
-  return alias;
 }
 
 function BindingStatus({ deviceId }: { deviceId: string }) {
@@ -655,8 +693,8 @@ function BindingStatus({ deviceId }: { deviceId: string }) {
     >
       {info.data
         ? info.data.available
-          ? t("Online - Check")
-          : t("Offline - Retry")
+          ? t("Online · Recheck")
+          : t("Offline · Retry")
         : t("Check connection")}
     </Button>
   );

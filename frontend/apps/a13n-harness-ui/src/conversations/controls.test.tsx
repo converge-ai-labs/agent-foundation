@@ -486,7 +486,7 @@ it("recovers a missing inherited source directly from the saved Composer", async
   await user.click(screen.getByRole("button", { name: "Environments" }));
   expect(screen.getByText("Working directories unavailable")).toBeTruthy();
   expect(screen.queryByTitle("/stale")).toBeNull();
-  await user.click(screen.getByRole("button", { name: "Add folder" }));
+  await user.click(screen.getByRole("button", { name: "Add directory" }));
   await user.type(
     screen.getByRole("textbox", { name: "Server directory" }),
     "/recovered{Enter}",
@@ -559,11 +559,13 @@ it("keeps the reviewed directory bundle after a Composer configuration conflict"
       pressed: true,
     }),
   ).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Add folder" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Add directory" })).toBeTruthy();
   expect(
     screen.getByRole("button", { name: "Add remote environment" }),
   ).toBeTruthy();
-  expect(screen.getByRole("combobox", { name: "Default folder" })).toBeTruthy();
+  expect(
+    screen.getByRole("combobox", { name: "Default directory" }),
+  ).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Edit directory 1" }));
   const path = screen.getByRole("textbox", { name: "Server directory" });
   await user.clear(path);
@@ -576,7 +578,7 @@ it("keeps the reviewed directory bundle after a Composer configuration conflict"
     working_directory_mode: "custom",
     local_roots: ["/edited", "/default"],
     environment_bindings: [],
-    default_environment: "workspace-2",
+    default_environment: "default",
   };
   expect(save).toHaveBeenCalledWith(1, patch);
   await screen.findByText("Latest selections - version 2");
@@ -672,7 +674,7 @@ it("keeps an edited custom bundle when the latest details settings follow Projec
       working_directory_mode: "custom",
       local_roots: ["/edited", "/second"],
       environment_bindings: [],
-      default_environment: "workspace-2",
+      default_environment: "second",
     }),
   );
 });

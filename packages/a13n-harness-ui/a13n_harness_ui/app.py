@@ -873,6 +873,7 @@ class HarnessUiApp:
             # A single budget covers the optional scope lookup and the local filesystem.
             with move_on_after(_DICTATION_REFERENCE_SECONDS):
                 default_environment = None
+                bindings = ()
                 if request.thread_id is not None:
                     thread = await self._dictation_thread(request.thread_id)
                     if thread is not None:
@@ -881,11 +882,15 @@ class HarnessUiApp:
                         project = selected_project.name if selected_project else ""
                         roots = configuration.local_roots
                         default_environment = configuration.default_environment
+                        bindings = configuration.environment_bindings
                 elif selected_project := source.projects.get(request.project_id or ""):
                     project = selected_project.name
                     roots = tuple(item.path for item in selected_project.roots)
                     default_environment = selected_project.defaults.default_environment
-                if selected_root := default_local_root(roots, default_environment):
+                    bindings = selected_project.defaults.environment_bindings or ()
+                if selected_root := default_local_root(
+                    roots, default_environment, reserved=(binding.alias for binding in bindings)
+                ):
                     path = Path(selected_root)
                     root = path.name
                     if self._host_files.enabled:
@@ -4119,6 +4124,9 @@ class HarnessUiApp:
                     selection.environment_profile_id or configuration.environment_profile_id,
                     selection.local_roots if selection.local_roots is not None else configuration.local_roots,
                     default_environment,
+                    selection.environment_bindings
+                    if selection.environment_bindings is not None
+                    else configuration.environment_bindings,
                 )
             draft_clear = await self._prepare_draft_clear(thread_id, draft, reset_mode=True)
             selected_context = await self._apps().capture_context(thread_id, app_context) if app_context else ()

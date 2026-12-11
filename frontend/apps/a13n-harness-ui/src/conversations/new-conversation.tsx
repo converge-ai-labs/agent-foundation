@@ -3,7 +3,7 @@ import { useWorktreeMode } from "../native/thread-links";
 import { AcpQuotaPanel, useAcpQuotaAlert } from "../configuration/acp-usage";
 import { CodexQuotaPanel, useCodexQuotaAlert } from "./codex-quota";
 import {
-  localAlias,
+  selectedLocalDirectory,
   selectedWorkingDirectory,
 } from "../configuration/environment-selection";
 import {
@@ -375,9 +375,12 @@ function NewConversation({
       selectedWorkingDirectory({
         local_roots: dictationProject.roots,
         default_environment: dictationProject.defaults?.default_environment,
+        environment_bindings: dictationProject.defaults?.environment_bindings,
       });
-  const effectiveRoot = effectiveRoots.find(
-    (_, index) => localAlias(index) === effectiveDefault,
+  const effectiveRoot = selectedLocalDirectory(
+    effectiveRoots,
+    effectiveDefault,
+    effective?.environment_bindings?.map((item) => item.alias),
   );
   const worktreeAvailable = useWorktreeMode(
     effective?.project_id &&

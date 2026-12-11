@@ -15,7 +15,7 @@ from anyio import CancelScope, CapacityLimiter, Lock, move_on_after
 from anyio.abc import TaskGroup
 from pydantic import AnyHttpUrl, TypeAdapter, ValidationError
 
-from a13n_harness_ui.environment_bindings import default_local_root
+from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection, default_local_root
 from a13n_harness_ui.errors import HarnessUiError, ThreadError
 from a13n_harness_ui.host_git import GitRepository, HostGit
 from a13n_harness_ui.link_status import LinkObservation, LinkStatus, SnapshotMatcher, is_refreshable_url
@@ -150,8 +150,9 @@ class ThreadLinks:
         environment_profile_id: str,
         roots: tuple[str, ...],
         default_environment: str | None = None,
+        bindings: tuple[EnvironmentBindingSelection, ...] = (),
     ) -> None:
-        root = default_local_root(roots, default_environment)
+        root = default_local_root(roots, default_environment, reserved=(binding.alias for binding in bindings))
         if (
             thread.configuration.project_id
             and environment_profile_id == "environment-native"
@@ -388,7 +389,15 @@ class ThreadLinks:
     ) -> tuple[tuple[WorktreeLinkView, ...], bool]:
         native = self._native_git(thread)
         configuration = await self._configuration(thread) if native else thread.configuration
-        root = default_local_root(configuration.local_roots, configuration.default_environment) if native else None
+        root = (
+            default_local_root(
+                configuration.local_roots,
+                configuration.default_environment,
+                reserved=(binding.alias for binding in configuration.environment_bindings),
+            )
+            if native
+            else None
+        )
         paths = dict.fromkeys(link.path for link in links) if native else {}
         if root is not None:
             paths[_path(root)] = None
@@ -425,7 +434,9 @@ class ThreadLinks:
                     if primary_state != "unobserved":
                         latest_configuration = await self._configuration(thread)
                         if root == default_local_root(
-                            latest_configuration.local_roots, latest_configuration.default_environment
+                            latest_configuration.local_roots,
+                            latest_configuration.default_environment,
+                            reserved=(binding.alias for binding in latest_configuration.environment_bindings),
                         ):
                             await self._save_branch(thread, links, await self._primary_branch(primary, root))
             except Exception:
