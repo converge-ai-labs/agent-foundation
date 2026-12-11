@@ -1,19 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowSquareOut,
-  ChatsCircle,
-  CheckCircle,
   Folder,
   GitBranch,
   GitDiff,
-  GitMerge,
-  GitPullRequest,
   LinkSimple,
   LinkSimpleBreak,
-  Record,
   Terminal,
 } from "@phosphor-icons/react";
-import { Badge, Button, ScrollArea } from "a13n-ui";
+import { Button, ScrollArea } from "a13n-ui";
 import { useTranslation } from "../i18n";
 import { ErrorNotice } from "../shell/ui";
 import { scheduleRefresh } from "../conversations/refresh";
@@ -25,6 +20,12 @@ import {
   type LinkSection,
 } from "../conversations/background-work";
 import { ViewLink } from "./view-link";
+import {
+  compactUrlLabel,
+  UrlIcon,
+  urlHostname,
+  UrlStatusBadge,
+} from "./url-link-display";
 import { result, type Schema } from "../transport/client";
 import { useStatus, useTransport } from "../transport/context";
 import backgroundStyles from "../conversations/background.module.css";
@@ -107,14 +108,6 @@ function useUnlinkThreadResource(threadId: string) {
   });
 }
 
-const statusBadge = {
-  open: ["GitHub Open", "success"],
-  draft: ["Draft", "secondary"],
-  merged: ["Merged", "info"],
-  closed: ["Closed", "secondary"],
-  answered: ["Answered", "success"],
-} as const;
-
 function pathBasename(path: string) {
   return path.split(/[/\\]/).filter(Boolean).at(-1) ?? path;
 }
@@ -122,40 +115,6 @@ function pathBasename(path: string) {
 function githubRepoSlug(url: string) {
   const parts = new URL(url).pathname.split("/").filter(Boolean);
   return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : null;
-}
-
-function UrlIcon({
-  artifact,
-  className,
-}: {
-  artifact?: Schema<"GitHubLinkView"> | null;
-  className?: string;
-}) {
-  const tone =
-    artifact?.status === "open" || artifact?.status === "answered"
-      ? styles.toneSuccess
-      : artifact?.status === "merged"
-        ? styles.toneInfo
-        : undefined;
-  const classes = [className, tone].filter(Boolean).join(" ") || undefined;
-  if (artifact?.kind === "pr") {
-    return artifact.status === "merged" ? (
-      <GitMerge className={classes} aria-hidden />
-    ) : (
-      <GitPullRequest className={classes} aria-hidden />
-    );
-  }
-  if (artifact?.kind === "issue") {
-    return artifact.status === "closed" ? (
-      <CheckCircle className={classes} aria-hidden />
-    ) : (
-      <Record className={classes} aria-hidden />
-    );
-  }
-  if (artifact?.kind === "discussion") {
-    return <ChatsCircle className={classes} aria-hidden />;
-  }
-  return <LinkSimple className={classes} aria-hidden />;
 }
 
 function WorktreeItems({
@@ -274,10 +233,9 @@ function UrlItems({
   return (
     <ul className={styles.list}>
       {items.map((link) => {
-        const host = new URL(link.url).hostname;
+        const host = urlHostname(link.url);
         const artifact = link.github;
         const repo = artifact ? githubRepoSlug(link.url) : null;
-        const badge = artifact?.status && statusBadge[artifact.status];
         const name = artifact?.title || link.label || host;
         return (
           <li key={link.url} className={`${styles.row} ${styles.linkRow}`}>
@@ -285,7 +243,7 @@ function UrlItems({
             <a
               href={link.url}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               className={styles.identity}
             >
               <span className={styles.name} title={link.url}>
@@ -299,14 +257,10 @@ function UrlItems({
                   </span>
                   {artifact && (
                     <span className={styles.artifactNumber}>
-                      #{artifact.number}
+                      {compactUrlLabel(link)}
                     </span>
                   )}
-                  {badge && (
-                    <Badge size="sm" variant={badge[1]}>
-                      {t(badge[0])}
-                    </Badge>
-                  )}
+                  <UrlStatusBadge artifact={artifact} />
                 </span>
               )}
             </a>

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from html import escape
 from pathlib import Path
 from typing import Literal
@@ -18,11 +18,12 @@ from pydantic import AnyHttpUrl, TypeAdapter, ValidationError
 
 from a13n_harness_ui.environment_bindings import default_local_root
 from a13n_harness_ui.errors import HarnessUiError, ThreadError
-from a13n_harness_ui.github_link_status import GitHubLinkStatus
+from a13n_harness_ui.github_link_status import GitHubLinkStatus, github_link_reference, is_github_url
 from a13n_harness_ui.host_git import GitRepository, HostGit
 from a13n_harness_ui.storage.contracts import GitBranchSnapshot, ResolvedThreadConfiguration, Thread
 from a13n_harness_ui.storage.repositories import ThreadRepository
 from a13n_harness_ui.thread_link_models import (
+    GitHubLinkView,
     ThreadLink,
     ThreadLinkKind,
     ThreadLinksView,
@@ -36,6 +37,7 @@ logger = get_logger(__name__)
 LinkRefresh = Literal["sync", "background"]
 GitObservation = tuple[GitRepository | None, Literal["observed", "removed", "unobserved"]]
 _MAX_REFRESHES = 16
+_URL_PRIORITY = {"pr": 0, "issue": 1, "discussion": 2, "url": 3}
 
 WORKTREE_PRESET = (
     "Work in an isolated linked Git worktree for this task. Follow the repository's conventions for placement, "
@@ -187,6 +189,8 @@ class ThreadLinks:
         self._invalidate(thread_id, kind)
         if kind == "worktree" and allow_host_git:
             await self.observe_branch(await self._thread(thread_id))
+        elif isinstance(link, UrlLink) and is_github_url(link.url):
+            self._schedule_refresh(thread_id, lambda: self._refresh_thread_urls(thread_id))
         return link
 
     async def unlink(self, thread_id: str, kind: ThreadLinkKind, target: str, *, allow_host_git: bool = False) -> bool:
@@ -241,29 +245,30 @@ class ThreadLinks:
         thread = await self._thread(thread_id)
         links = await self._threads.links(thread_id)
         if refresh == "sync":
-            return await self._view(thread, links, mode="sync")
-        initial = await self._view(thread, links, mode="cached")
-        if (
-            self._tasks is not None
-            and thread_id not in self._refreshes
-            and (links or (self._native_git(thread) and (await self._configuration(thread)).local_roots))
-        ):
-            if self._refresh_count >= _MAX_REFRESHES:
+            result, saved = await self._view(thread, links, mode="sync")
+            if saved:
+                self._changed(thread_id)
+            return result
+        initial, _ = await self._view(thread, links, mode="cached")
+        if links or (self._native_git(thread) and (await self._configuration(thread)).local_roots):
+            if not self._schedule_refresh(thread_id, lambda: self._refresh_view(thread, links, initial)):
                 return initial.model_copy(update={"refresh_deferred": True})
-            scope = self._refreshes[thread_id] = CancelScope()
-            self._refresh_count += 1
-            self._tasks.start_soon(self._refresh, thread, links, initial, scope)
         return initial
 
-    async def _refresh(
-        self, thread: Thread, links: tuple[ThreadLink, ...], initial: ThreadLinksView, scope: CancelScope
-    ) -> None:
-        thread_id = thread.thread_id
+    def _schedule_refresh(self, thread_id: str, refresh: Callable[[], Awaitable[None]]) -> bool:
+        if self._tasks is None or thread_id in self._refreshes:
+            return True
+        if self._refresh_count >= _MAX_REFRESHES:
+            return False
+        scope = self._refreshes[thread_id] = CancelScope()
+        self._refresh_count += 1
+        self._tasks.start_soon(self._refresh, thread_id, refresh, scope)
+        return True
+
+    async def _refresh(self, thread_id: str, refresh: Callable[[], Awaitable[None]], scope: CancelScope) -> None:
         try:
             with scope:
-                result = await self._view(thread, links, mode="background")
-                if result != initial and self._refreshes.get(thread_id) is scope:
-                    self._changed(thread_id)
+                await refresh()
         except Exception:
             logger.warning("Could not refresh thread link status: %s", thread_id, exc_info=True)
         finally:
@@ -271,25 +276,69 @@ class ThreadLinks:
             if self._refreshes.get(thread_id) is scope:
                 del self._refreshes[thread_id]
 
+    async def _refresh_view(self, thread: Thread, links: tuple[ThreadLink, ...], initial: ThreadLinksView) -> None:
+        result, saved = await self._view(thread, links, mode="background")
+        if saved or result != initial:
+            self._changed(thread.thread_id)
+
+    async def _refresh_thread_urls(self, thread_id: str) -> None:
+        urls = [
+            link
+            for link in await self._threads.links(thread_id)
+            if isinstance(link, UrlLink) and is_github_url(link.url)
+        ]
+        initial = tuple(self._url_view(link) for link in urls)
+        result, saved = await self._refresh_urls(thread_id, urls)
+        if saved or result != initial:
+            self._changed(thread_id)
+
+    def _url_view(self, link: UrlLink, observation: GitHubLinkView | None = None) -> UrlLinkView:
+        status = observation or self._github.cached_status(link.url)
+        if link.status_snapshot is not None:
+            # Identity-only observations (for example after a failed request) don't erase retained metadata.
+            status = GitHubLinkView(
+                kind=link.status_snapshot.kind,
+                number=link.status_snapshot.number,
+                status=(status.status if status else None) or link.status_snapshot.status,
+                title=(status.title if status else None) or link.status_snapshot.title,
+            )
+        return UrlLinkView(**link.model_dump(), github=status or github_link_reference(link.url))
+
+    def activity_urls(self, links: Iterable[UrlLink]) -> tuple[UrlLinkView, ...]:
+        # The repository already orders by descending creation time. Stable sorting groups kinds.
+        return tuple(
+            sorted(
+                (self._url_view(link) for link in links),
+                key=lambda link: _URL_PRIORITY[link.github.kind if link.github else "url"],
+            )
+        )
+
+    async def _refresh_urls(self, thread_id: str, urls: list[UrlLink]) -> tuple[tuple[UrlLinkView, ...], bool]:
+        if not urls:
+            return (), False
+        async with httpx2.AsyncClient(timeout=5, follow_redirects=False) as client:
+            statuses = await asyncio.gather(*(self._github.status(client, link.url) for link in urls))
+        views = tuple(self._url_view(link, status) for link, status in zip(urls, statuses, strict=True))
+        updates = [
+            (link, view.github)
+            for link, view, status in zip(urls, views, statuses, strict=True)
+            if status is not None and view.github is not None and view.github != link.status_snapshot
+        ]
+        return views, await self._threads.save_url_link_statuses(thread_id, updates)
+
     async def _view(
         self, thread: Thread, links: tuple[ThreadLink, ...], *, mode: Literal["sync", "background", "cached"]
-    ) -> ThreadLinksView:
+    ) -> tuple[ThreadLinksView, bool]:
         worktrees, mode_available = await self._worktrees(
             thread, [link for link in links if isinstance(link, WorktreeLink)], mode=mode
         )
         urls = [link for link in links if isinstance(link, UrlLink)]
-        if mode == "cached" or not urls:
-            statuses = [self._github.cached_status(link.url) for link in urls]
-        else:
-            async with httpx2.AsyncClient(timeout=5, follow_redirects=False) as client:
-                statuses = await asyncio.gather(*(self._github.status(client, link.url) for link in urls))
-        return ThreadLinksView(
-            worktrees=worktrees,
-            worktree_mode_available=mode_available,
-            urls=tuple(
-                UrlLinkView(**link.model_dump(), github=status) for link, status in zip(urls, statuses, strict=True)
-            ),
+        views, saved = (
+            (tuple(self._url_view(link) for link in urls), False)
+            if mode == "cached"
+            else await self._refresh_urls(thread.thread_id, urls)
         )
+        return ThreadLinksView(worktrees=worktrees, worktree_mode_available=mode_available, urls=views), saved
 
     async def _configuration(self, thread: Thread) -> ResolvedThreadConfiguration:
         if self._resolve_configuration is not None:
@@ -348,11 +397,7 @@ class ThreadLinks:
                         if root == default_local_root(
                             latest_configuration.local_roots, latest_configuration.default_environment
                         ):
-                            await self._save_branch(
-                                thread,
-                                links,
-                                GitBranchSnapshot(branch=primary.branch, primary_root=root) if primary else None,
-                            )
+                            await self._save_branch(thread, links, await self._primary_branch(primary, root))
             except Exception:
                 logger.warning("Could not save thread branch: %s", thread.thread_id, exc_info=True)
         if primary is not None and _path(primary.git_dir) != _path(primary.common_dir):
@@ -360,6 +405,15 @@ class ThreadLinks:
             if path not in worktrees:
                 worktrees[path] = _worktree_view(path, None, primary, implicit=True)
         return tuple(worktrees.values()), primary is not None and thread.configuration.project_id is not None
+
+    async def _primary_branch(self, repository: GitRepository | None, root: str | None) -> GitBranchSnapshot | None:
+        if repository is None:
+            return None
+        if repository.branch is not None and _path(repository.git_dir) == _path(repository.common_dir):
+            async with self._git_slots:
+                if await self._git.is_default_branch(repository):
+                    return None
+        return GitBranchSnapshot(branch=repository.branch, primary_root=root)
 
     async def _save_branch(self, thread: Thread, links: list[WorktreeLink], snapshot: GitBranchSnapshot | None) -> None:
         if await self._threads.save_git_branch_snapshot(thread, links, snapshot):

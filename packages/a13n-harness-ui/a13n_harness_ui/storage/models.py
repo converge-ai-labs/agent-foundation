@@ -216,6 +216,7 @@ class ThreadLinkRecord(Base):
     kind: Mapped[str] = mapped_column(String(16), primary_key=True)
     target: Mapped[str] = mapped_column(Text, primary_key=True)
     label: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status_snapshot_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False)
 

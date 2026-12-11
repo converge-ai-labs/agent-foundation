@@ -1704,11 +1704,12 @@ it("retains Coordinator summaries during delayed refresh and failed worker disco
   mount();
   fireEvent.click(await screen.findByRole("button", { name: "One" }));
   const owner = await screen.findByRole("link", { name: /owner.*Running/ });
-  const summary = within(owner)
+  const ownerRow = owner.closest<HTMLElement>("[data-nav-thread]")!;
+  const summary = within(ownerRow)
     .getByLabelText("2 workers active")
     .closest("small")!;
-  const spinner = within(owner).getByTitle("Running").querySelector("svg");
-  await within(owner).findByRole("img", { name: "Draft - Unsent input" });
+  const spinner = within(ownerRow).getByTitle("Running").querySelector("svg");
+  await within(ownerRow).findByRole("img", { name: "Draft - Unsent input" });
   fireEvent.click(
     screen.getByRole("button", { name: "Expand workers for owner" }),
   );
@@ -1731,7 +1732,7 @@ it("retains Coordinator summaries during delayed refresh and failed worker disco
       .getAttribute("aria-expanded"),
   ).toBe("true");
   expect(summary.textContent).toBe("2");
-  expect(within(owner).getByTitle("Running").querySelector("svg")).toBe(
+  expect(within(ownerRow).getByTitle("Running").querySelector("svg")).toBe(
     spinner,
   );
   expect(screen.getByRole("link", { name: /owner.*Running/ })).toBe(owner);
@@ -1745,7 +1746,7 @@ it("retains Coordinator summaries during delayed refresh and failed worker disco
   });
   await waitFor(() => expect(summary.textContent).toBe("1"));
   expect(summary.querySelector("svg")).toBeNull();
-  expect(owner.contains(summary)).toBe(true);
+  expect(ownerRow.contains(summary)).toBe(true);
   fireEvent.click(
     screen.getByRole("button", { name: "Collapse workers for owner" }),
   );
@@ -2529,6 +2530,25 @@ it("groups status across Projects, keeps workers nested, and acknowledges only u
 it("shows persistent opt-in metadata on Project, pinned, and expanded worker rows", async () => {
   const longBranch = "feature/a-branch-name-that-needs-room";
   const workerBranch = "worker-branch";
+  const pr = {
+    kind: "url" as const,
+    url: "https://github.com/example/sample/pull/2225",
+    label: null,
+    created_at: "2026-10-30T01:00:00Z",
+    updated_at: "2026-10-30T01:00:00Z",
+    github: {
+      kind: "pr" as const,
+      number: 2225,
+      status: "merged" as const,
+      title: "Improve checkout",
+    },
+  };
+  const docs = {
+    ...pr,
+    url: "https://www.example.com/guide",
+    label: null,
+    github: null,
+  };
   const owner = {
     ...thread("Pinned lead"),
     role: "coordinator" as const,
@@ -2549,8 +2569,12 @@ it("shows persistent opt-in metadata on Project, pinned, and expanded worker row
       default_device_remote: true,
       default_device_name: "Build Device",
       additional_device_count: 1,
+      url_links: [pr, docs],
     },
-    [workerThreads[0].thread_id]: { git_branch: workerBranch },
+    [workerThreads[0].thread_id]: {
+      git_branch: workerBranch,
+      url_links: [docs],
+    },
   };
   const user = userEvent.setup({ pointerEventsCheck: 0 });
   const view = mount();
@@ -2559,10 +2583,11 @@ it("shows persistent opt-in metadata on Project, pinned, and expanded worker row
     "Pinned lead · One",
   );
   expect(pinned.queryByText(longBranch)).toBeNull();
+  expect(pinned.queryByText("#2225")).toBeNull();
   await user.click(
     screen.getByRole("button", { name: "Conversation display" }),
   );
-  for (const name of ["Branch", "Project", "Host", "Updated time"]) {
+  for (const name of ["Branch", "Link", "Project", "Host", "Updated time"]) {
     const item = screen.getByRole("menuitemcheckbox", { name });
     expect(item.querySelector("svg")).toBeTruthy();
     expect(item.getAttribute("aria-checked")).toBe("false");
@@ -2570,24 +2595,70 @@ it("shows persistent opt-in metadata on Project, pinned, and expanded worker row
     expect(item.getAttribute("aria-checked")).toBe("true");
   }
   await user.keyboard("{Escape}");
-  const branchItem = pinned.getByTitle(longBranch);
+  const branchItem = pinned.getByText(longBranch).closest("[data-field]")!;
   expect(branchItem.getAttribute("data-field")).toBe("branch");
   expect(branchItem.querySelector("svg")).toBeTruthy();
   expect(pinned.getByText("Build Device +1")).toBeTruthy();
+  const chatLink = pinned.getByRole("link", { name: /Pinned lead/ });
+  const timestamp = new Intl.DateTimeFormat("en", {
+    dateStyle: "full",
+    timeStyle: "long",
+  }).format(new Date(pinnedThreads[0].touched_at!));
+  expect(chatLink.getAttribute("title")).toContain(timestamp);
+  expect(chatLink.getAttribute("title")).not.toContain("Pinned lead · One");
+
+  const multi = pinned.getByRole("button", { name: /#2225.*\+1/ });
+  expect(chatLink.contains(multi)).toBe(false);
+  await user.hover(multi);
+  const hoverPreview = await screen.findByRole("dialog", {
+    name: "Linked URLs",
+  });
+  // Clicking right after hover opens should keep the popover open (stickIfOpen).
+  await user.click(multi);
+  expect(screen.getByRole("dialog", { name: "Linked URLs" })).toBe(
+    hoverPreview,
+  );
+  const preview = within(hoverPreview);
   expect(
-    pinned
-      .getByText("Pinned lead")
-      .closest("[data-metadata]")
-      ?.querySelector('[data-field="updated"][title]'),
-  ).toBeTruthy();
-  expect(pinned.getByText("Pinned lead").getAttribute("title")).toBe(
-    "Pinned lead",
-  );
+    preview.getAllByRole("link").map((link) => link.getAttribute("href")),
+  ).toEqual([pr.url, docs.url]);
+  expect(
+    preview
+      .getByRole("link", { name: /#2225 Improve checkout Merged/ })
+      .getAttribute("target"),
+  ).toBe("_blank");
+  await user.keyboard("{Escape}");
+
   await user.click(pinned.getByRole("button", { name: /expand workers/i }));
-  expect((await pinned.findByTitle(workerBranch)).textContent).toBe(
-    workerBranch,
+  expect(await pinned.findByText(workerBranch)).toBeTruthy();
+  const single = pinned.getByRole("link", { name: "example.com" });
+  expect(single.getAttribute("href")).toBe(docs.url);
+  expect(single.getAttribute("target")).toBe("_blank");
+  expect(single.getAttribute("rel")).toBe("noopener noreferrer");
+  expect(single.parentElement?.closest("a")).toBeNull();
+  // jsdom does not track keyboard modality for :focus-visible after clicking.
+  const matches = single.matches.bind(single);
+  const focusVisible = vi
+    .spyOn(single, "matches")
+    .mockImplementation(
+      (selector) => selector === ":focus-visible" || matches(selector),
+    );
+  act(() => single.focus());
+  const singlePreview = await screen.findByRole("dialog", {
+    name: "Linked URLs",
+  });
+  act(() => within(singlePreview).getByRole("link").focus());
+  expect(screen.getByRole("dialog", { name: "Linked URLs" })).toBe(
+    singlePreview,
   );
-  await user.click(screen.getByRole("button", { name: "One" }));
+  const project = screen.getByRole("button", { name: "One" });
+  act(() => project.focus());
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "Linked URLs" })).toBeNull(),
+  );
+  expect(document.activeElement).toBe(project);
+  focusVisible.mockRestore();
+  await user.click(project);
   const group = within(screen.getByRole("region", { name: "One" }));
   expect(
     (await group.findAllByText("One")).some(
@@ -2598,16 +2669,31 @@ it("shows persistent opt-in metadata on Project, pinned, and expanded worker row
   view.unmount();
   mount();
   expect(await screen.findByText(longBranch)).toBeTruthy();
+  expect(
+    await screen.findByRole("button", { name: /#2225.*\+1/ }),
+  ).toBeTruthy();
 });
 
-it("never enables Branch or Host controls or row metadata for guest views", async () => {
-  localStorage.setItem("a13n-harness-ui.navigation-metadata", "branch,host");
+it("never enables Branch, Link, or Host controls or row metadata for guest views", async () => {
+  localStorage.setItem(
+    "a13n-harness-ui.navigation-metadata",
+    "branch,link,host",
+  );
   pinnedThreads = [{ ...thread("Pinned sample"), pinned: true }];
   metadataRows = {
     "Pinned sample": {
       git_branch: "private-branch",
       default_device_remote: true,
       default_device_name: "Private device",
+      url_links: [
+        {
+          kind: "url",
+          url: "https://example.com/private",
+          label: "Private link",
+          created_at: "2026-10-30T01:00:00Z",
+          updated_at: "2026-10-30T01:00:00Z",
+        },
+      ],
     },
   };
   const user = userEvent.setup({ pointerEventsCheck: 0 });
@@ -2623,4 +2709,5 @@ it("never enables Branch or Host controls or row metadata for guest views", asyn
   ).toEqual(["Project", "Updated time"]);
   expect(screen.queryByText("private-branch")).toBeNull();
   expect(screen.queryByText("Private device")).toBeNull();
+  expect(screen.queryByText("Private link")).toBeNull();
 });

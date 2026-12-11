@@ -71,6 +71,7 @@ from a13n_harness_ui.surfaces import (
     ThreadSelectorCatalog,
     ThreadSummary,
 )
+from a13n_harness_ui.thread_links import ThreadLinks
 from a13n_harness_ui.thread_projection import ThreadProjectionService
 from a13n_harness_ui.thread_service import (
     RootThreadDefaults,
@@ -100,6 +101,7 @@ class TerminalProjectionService:
         configurations: CompositionAcceptanceService,
         thread_service: ThreadService,
         threads: ThreadProjectionService,
+        thread_links: ThreadLinks,
         root_runs: RootRunCoordinator,
         children: HarnessUiSubagentOperator,
         configuration_path: Path | None,
@@ -110,6 +112,7 @@ class TerminalProjectionService:
         self._configurations = configurations
         self._thread_service = thread_service
         self._threads = threads
+        self._thread_links = thread_links
         self._root_runs = root_runs
         self._children = children
         self._configuration_path = configuration_path
@@ -319,6 +322,7 @@ class TerminalProjectionService:
             return ()
         thread_ids = tuple(item.thread_id for item in records)
         threads = await self._threads.summarize_records(records)
+        url_links = await self._store.threads.url_links_for_threads(thread_ids)
         latest = await self._root_runs.latest_summaries(thread_ids)
         counts, running = await self._store.child_executions.status_counts_for_roots(thread_ids)
         active_child_ids = await self._children.active_execution_ids()
@@ -407,6 +411,7 @@ class TerminalProjectionService:
                     environment_name=environment_name,
                     git_branch=branch_snapshot.branch if branch_snapshot is not None else None,
                     git_detached=branch_snapshot is not None and branch_snapshot.branch is None,
+                    url_links=self._thread_links.activity_urls(url_links.get(thread.thread_id, ())),
                     default_device_name=device.name if device is not None else None,
                     default_device_remote=default_binding is not None,
                     additional_device_count=len(additional_device_ids),

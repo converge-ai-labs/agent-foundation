@@ -591,6 +591,8 @@ class HarnessUiApp:
         threads: ThreadService,
         projections: ThreadProjectionService,
         terminal_projections: TerminalProjectionService,
+        host_git: HostGit,
+        thread_links: ThreadLinks,
         work: ThreadWorkService,
         root_runs: RootRunCoordinator,
         root_executor: RootRunExecutor,
@@ -681,13 +683,8 @@ class HarnessUiApp:
         self._work = work
         self._thread_files = thread_files
         self._host_files = HostFiles(enabled=share_computer)
-        self._host_git = HostGit(enabled=share_computer)
-        self._thread_links = ThreadLinks(
-            store.threads,
-            self._host_git,
-            resolve_configuration=threads.effective_configuration,
-            changed=lambda thread_id: summary_hub.publish_nowait(kind="thread_links", thread_id=thread_id),
-        )
+        self._host_git = host_git
+        self._thread_links = thread_links
         self._host_terminal = HostTerminal(enabled=share_computer)
         self._shared_drafts: dict[str, SharedDraft] = {}
         self._shared_drafts_lock = Lock()
@@ -5779,7 +5776,15 @@ async def open_harness_ui_app(
                 root_activities=root_runs.activities,
                 active_thread_ids=root_runs.active_thread_ids,
             )
+            host_git = HostGit(enabled=share_computer)
+            thread_links = ThreadLinks(
+                store.threads,
+                host_git,
+                resolve_configuration=threads.effective_configuration,
+                changed=lambda thread_id: summary_hub.publish_nowait(kind="thread_links", thread_id=thread_id),
+            )
             terminal_projections = TerminalProjectionService(
+                thread_links=thread_links,
                 thread_service=threads,
                 store=store,
                 configurations=configurations,
@@ -5838,6 +5843,8 @@ async def open_harness_ui_app(
                 threads=threads,
                 projections=projections,
                 terminal_projections=terminal_projections,
+                host_git=host_git,
+                thread_links=thread_links,
                 work=work,
                 root_runs=root_runs,
                 root_executor=root_executor,

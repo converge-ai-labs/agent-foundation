@@ -10332,6 +10332,11 @@ export interface components {
              * @default false
              */
             git_detached?: boolean;
+            /**
+             * Url Links
+             * @default []
+             */
+            url_links?: components["schemas"]["UrlLinkView"][];
             /** Default Device Name */
             default_device_name?: string | null;
             /**

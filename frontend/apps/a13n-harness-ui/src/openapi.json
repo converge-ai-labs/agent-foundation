@@ -30023,6 +30023,14 @@
             "title": "Git Detached",
             "default": false
           },
+          "url_links": {
+            "items": {
+              "$ref": "#/components/schemas/UrlLinkView"
+            },
+            "type": "array",
+            "title": "Url Links",
+            "default": []
+          },
           "default_device_name": {
             "anyOf": [
               {

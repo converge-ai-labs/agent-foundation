@@ -33,7 +33,7 @@ from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection
 from a13n_harness_ui.errors import StoreConflictError, StoreIntegrityError
 from a13n_harness_ui.external_context import ExternalContext
 from a13n_harness_ui.model_controls import ModelControlSelection
-from a13n_harness_ui.thread_link_models import ThreadLink, ThreadLinkKind, UrlLink, WorktreeLink
+from a13n_harness_ui.thread_link_models import GitHubLinkView, ThreadLink, ThreadLinkKind, UrlLink, WorktreeLink
 
 from .compaction import CompactionSettlement, settle_compaction
 from .contracts import (
@@ -91,7 +91,19 @@ def _thread_link(row: ThreadLinkRecord) -> ThreadLink:
     details = _LinkFields(label=row.label, created_at=row.created_at, updated_at=row.updated_at)
     if row.kind == "worktree":
         return WorktreeLink(path=row.target, **details)
-    return UrlLink(url=row.target, **details)
+    return _url_link(row)
+
+
+def _url_link(row: ThreadLinkRecord) -> UrlLink:
+    return UrlLink(
+        url=row.target,
+        label=row.label,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+        status_snapshot=GitHubLinkView.model_validate_json(row.status_snapshot_json)
+        if row.status_snapshot_json
+        else None,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -580,6 +592,43 @@ class ThreadRepository:
             )
             return tuple(_thread_link(row) for row in rows)
 
+    async def url_links_for_threads(self, thread_ids: Sequence[str]) -> dict[str, tuple[UrlLink, ...]]:
+        links: dict[str, list[UrlLink]] = {}
+        async with short_session(self._sessions) as session:
+            rows = await session.scalars(
+                select(ThreadLinkRecord)
+                .where(ThreadLinkRecord.thread_id.in_(thread_ids), ThreadLinkRecord.kind == "url")
+                .order_by(ThreadLinkRecord.created_at.desc(), ThreadLinkRecord.target)
+            )
+            for row in rows:
+                links.setdefault(row.thread_id, []).append(_url_link(row))
+        return {thread_id: tuple(items) for thread_id, items in links.items()}
+
+    async def save_url_link_statuses(self, thread_id: str, updates: Sequence[tuple[UrlLink, GitHubLinkView]]) -> bool:
+        if not updates:
+            return False
+        changed = False
+        async with transaction(self._sessions) as session:
+            for link, status in updates:
+                before = link.status_snapshot
+                result = await session.execute(
+                    update(ThreadLinkRecord)
+                    .where(
+                        ThreadLinkRecord.thread_id == thread_id,
+                        ThreadLinkRecord.kind == "url",
+                        ThreadLinkRecord.target == link.url,
+                        ThreadLinkRecord.created_at == link.created_at,
+                        ThreadLinkRecord.status_snapshot_json.is_not_distinct_from(
+                            before.model_dump_json() if before is not None else None
+                        ),
+                    )
+                    .values(status_snapshot_json=status.model_dump_json())
+                    .returning(ThreadLinkRecord.target)
+                )
+                if result.scalar_one_or_none() is not None:
+                    changed = True
+        return changed
+
     async def link(self, thread_id: str, kind: ThreadLinkKind, target: str, label: str | None) -> ThreadLink:
         now = datetime.now(UTC)
         statement = insert(ThreadLinkRecord).values(
@@ -713,6 +762,7 @@ class ThreadRepository:
                     kind=link.kind,
                     target=link.target,
                     label=link.label,
+                    status_snapshot_json=link.status_snapshot_json,
                     created_at=link.created_at,
                     updated_at=link.updated_at,
                 )

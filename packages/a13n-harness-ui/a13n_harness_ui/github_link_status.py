@@ -63,6 +63,17 @@ class _Resource:
 _KIND: dict[str, Literal["pr", "issue", "discussion"]] = {"pull": "pr", "issues": "issue", "discussions": "discussion"}
 
 
+def is_github_url(url: str) -> bool:
+    return _Resource.parse(url) is not None
+
+
+def github_link_reference(url: str) -> GitHubLinkView | None:
+    resource = _Resource.parse(url)
+    if resource is not None and (resource.host == "github.com" or resource.host.endswith(".ghe.com")):
+        return GitHubLinkView(kind=resource.kind, number=resource.number)
+    return None
+
+
 async def _host_token(host: str) -> str | None:
     gh = shutil.which("gh")
     if gh is None:
@@ -118,8 +129,6 @@ class GitHubLinkStatus:
         if (cached := self._statuses.get(resource)) is not None:
             self._statuses.move_to_end(resource)
             return cached[1]
-        if resource.host == "github.com":
-            return GitHubLinkView(kind=resource.kind, number=resource.number)
         return None
 
     async def status(self, client: httpx2.AsyncClient, url: str) -> GitHubLinkView | None:

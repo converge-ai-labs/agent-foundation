@@ -1,13 +1,30 @@
 import { createContext } from "react";
-import { Clock, Folder, GitBranch, Monitor } from "@phosphor-icons/react";
+import {
+  Clock,
+  Folder,
+  GitBranch,
+  LinkSimple,
+  Monitor,
+} from "@phosphor-icons/react";
 import { readPreference } from "../shell/preferences";
 
-export const metadataFields = ["branch", "project", "host", "updated"] as const;
+export const metadataFields = [
+  "branch",
+  "link",
+  "project",
+  "host",
+  "updated",
+] as const;
 export type MetadataField = (typeof metadataFields)[number];
+export const guestMetadataFields: readonly MetadataField[] = [
+  "project",
+  "updated",
+];
 export type GroupBy = "projects" | "status" | "recent";
 
 export const metadataIcons = {
   branch: GitBranch,
+  link: LinkSimple,
   project: Folder,
   host: Monitor,
   updated: Clock,

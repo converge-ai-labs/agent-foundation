@@ -59,6 +59,7 @@ import {
 } from "./coordinator-settings";
 
 import { NavigationDragContext } from "./navigation-drag";
+import { ThreadLinkChip } from "./thread-link-chip";
 
 function threadState(row: ActivityRow, t: TFunction) {
   if (row.pending_decision) return t("Needs your answer");
@@ -144,6 +145,7 @@ function ThreadRowView({
   const newDrafts = useContext(NewConversationDrafts);
   const composers = useContext(ComposerDrafts);
   const unsentStore = useUnsentStore();
+  const titleId = useId();
   const title = conversationTitle(
     row.thread,
     composers.get(row.thread.thread_id)?.localInputs,
@@ -161,8 +163,15 @@ function ThreadRowView({
   const showProjectTooltip =
     !display?.metadata.includes("project") &&
     (pinnedSection || (display != null && display.groupBy !== "projects"));
-  const metadata: { field: MetadataField; text: string; tooltip?: string }[] =
-    [];
+  const metadata: (
+    | { field: Exclude<MetadataField, "link">; text: string }
+    | {
+        field: "link";
+        primary: Schema<"UrlLinkView">;
+        others: Schema<"UrlLinkView">[];
+      }
+  )[] = [];
+  let updatedTooltip: string | undefined;
   if (
     display?.metadata.includes("branch") &&
     (row.git_branch || row.git_detached)
@@ -171,6 +180,10 @@ function ThreadRowView({
       field: "branch",
       text: row.git_branch || t("Detached HEAD"),
     });
+  }
+  if (display?.metadata.includes("link") && !transport.shareId) {
+    const [primary, ...others] = row.url_links ?? [];
+    if (primary) metadata.push({ field: "link", primary, others });
   }
   if (display?.metadata.includes("project"))
     metadata.push({ field: "project", text: project });
@@ -194,11 +207,11 @@ function ThreadRowView({
       metadata.push({
         field: "updated",
         text: compactUpdated(t, timestamp, display.now),
-        tooltip: new Intl.DateTimeFormat(i18n.resolvedLanguage, {
-          dateStyle: "full",
-          timeStyle: "long",
-        }).format(timestamp),
       });
+      updatedTooltip = new Intl.DateTimeFormat(i18n.resolvedLanguage, {
+        dateStyle: "full",
+        timeStyle: "long",
+      }).format(timestamp);
     }
   }
   const isCoordinator = row.thread.role === "coordinator";
@@ -312,7 +325,12 @@ function ThreadRowView({
         className={styles.threadRow}
         data-metadata={metadata.length > 0 || undefined}
         onContextMenu={(event) => {
-          if (!event.currentTarget.contains(event.target as Node)) return;
+          if (
+            !event.currentTarget.contains(event.target as Node) ||
+            (event.target instanceof Element &&
+              event.target.closest('a[target="_blank"]'))
+          )
+            return;
           event.preventDefault();
           actionsMenu.open(actionsId);
         }}
@@ -345,120 +363,165 @@ function ThreadRowView({
             </span>
           )
         )}
-        <NavLink
-          draggable={false}
-          onPointerDown={
-            sortable
-              ? (event) =>
-                  drag.begin(event, {
-                    kind: "thread",
-                    id: row.thread.thread_id,
-                    label: title,
-                    thread: row.thread,
-                  })
-              : undefined
-          }
-          onKeyDown={
-            sortable
-              ? (event) => {
-                  if (
-                    event.altKey &&
-                    ["ArrowUp", "ArrowDown"].includes(event.key)
-                  ) {
-                    event.preventDefault();
-                    drag.moveThread(
-                      row.thread,
-                      rowElement.current!,
-                      event.key === "ArrowUp" ? -1 : 1,
-                    );
-                    requestAnimationFrame(() =>
-                      rowElement.current
-                        ?.querySelector<HTMLElement>("a")
-                        ?.focus(),
-                    );
+        <div className={styles.threadContent}>
+          <NavLink
+            draggable={false}
+            onPointerDown={
+              sortable
+                ? (event) =>
+                    drag.begin(event, {
+                      kind: "thread",
+                      id: row.thread.thread_id,
+                      label: title,
+                      thread: row.thread,
+                    })
+                : undefined
+            }
+            onKeyDown={
+              sortable
+                ? (event) => {
+                    if (
+                      event.altKey &&
+                      ["ArrowUp", "ArrowDown"].includes(event.key)
+                    ) {
+                      event.preventDefault();
+                      drag.moveThread(
+                        row.thread,
+                        rowElement.current!,
+                        event.key === "ArrowUp" ? -1 : 1,
+                      );
+                      requestAnimationFrame(() =>
+                        rowElement.current
+                          ?.querySelector<HTMLElement>("a")
+                          ?.focus(),
+                      );
+                    }
                   }
-                }
-              : undefined
-          }
-          aria-keyshortcuts={sortable ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
-          to={`/threads/${encodeURIComponent(row.thread.thread_id)}`}
-          className={({ isActive }) =>
-            `${styles.threadLink} ${isActive ? styles.selected : ""}`
-          }
-        >
-          <span className={styles.threadLabel}>
+                : undefined
+            }
+            aria-keyshortcuts={
+              sortable ? "Alt+ArrowUp Alt+ArrowDown" : undefined
+            }
+            to={`/threads/${encodeURIComponent(row.thread.thread_id)}`}
+            aria-labelledby={[
+              titleId,
+              isCoordinator &&
+                title !== t("Coordinator") &&
+                `${titleId}-coordinator`,
+              workerActivity && `${titleId}-workers`,
+              unsent && `${titleId}-draft`,
+              state && `${titleId}-status`,
+              unread && `${titleId}-unread`,
+            ]
+              .filter(Boolean)
+              .join(" ")}
+            title={[
+              showProjectTooltip ? `${title} · ${project}` : title,
+              ...metadata.flatMap((item) => {
+                if (item.field === "link") return [];
+                return item.field === "updated"
+                  ? (updatedTooltip ?? item.text)
+                  : item.text;
+              }),
+              state || workerActivity,
+            ]
+              .filter(Boolean)
+              .join("\n")}
+            className={({ isActive }) =>
+              `${styles.threadLink} ${isActive ? styles.selected : ""}`
+            }
+          >
             <strong
+              id={titleId}
               title={showProjectTooltip ? `${title} · ${project}` : title}
             >
               {title}
             </strong>
-            {metadata.length > 0 && (
-              <span className={styles.threadMetadata}>
-                {metadata.map(({ field, text, tooltip }) => {
-                  const Icon = metadataIcons[field];
-                  return (
-                    <span
-                      key={field}
-                      className={styles.metadataItem}
-                      data-field={field}
-                      title={tooltip ?? text}
-                    >
-                      <Icon aria-hidden="true" />
-                      <span className={styles.metadataValue}>{text}</span>
-                    </span>
-                  );
-                })}
+            {isCoordinator && title !== t("Coordinator") && (
+              <span className={styles.srOnly} id={`${titleId}-coordinator`}>
+                {t("Coordinator")}
               </span>
             )}
-            {row.thread.role === "coordinator" &&
-              title !== t("Coordinator") && (
-                <span className={styles.srOnly}>{t("Coordinator")}</span>
-              )}
-          </span>
-          {isCoordinator && workerActivity && (
-            <small
-              className={styles.coordinatorActivity}
-              title={workerActivity}
-              aria-label={workerActivity}
-            >
-              {t("{{count, number}}", { count: activeWorkerCount })}
-            </small>
+          </NavLink>
+          <div className={styles.threadMarkers}>
+            {isCoordinator && workerActivity && (
+              <small
+                id={`${titleId}-workers`}
+                className={styles.coordinatorActivity}
+                title={workerActivity}
+                aria-label={workerActivity}
+              >
+                {t("{{count, number}}", { count: activeWorkerCount })}
+              </small>
+            )}
+            {unsent && (
+              <span
+                id={`${titleId}-draft`}
+                className={styles.draftMarker}
+                role="img"
+                aria-label={t("Draft - Unsent input")}
+                title={t("Unsent input")}
+              >
+                <PencilSimple size={12} aria-hidden="true" />
+              </span>
+            )}
+            {state && (
+              <span
+                id={`${titleId}-status`}
+                className={styles.threadStatus}
+                title={state}
+              >
+                <ThreadStateIcon row={row} />
+                <span className={styles.srOnly}>{state}</span>
+              </span>
+            )}
+            {unread && (
+              <span
+                id={`${titleId}-unread`}
+                className={styles.resultDot}
+                role="img"
+                aria-label={t("New result")}
+                title={t("New result")}
+              />
+            )}
+            {canStar && row.thread.starred && (
+              <span
+                className={styles.threadStar}
+                role="img"
+                aria-label={t("Starred chat: {{title}}", { title })}
+                title={t("Starred - Shared with everyone in this project")}
+              >
+                <Star size={12} weight="fill" aria-hidden="true" />
+              </span>
+            )}
+          </div>
+          {metadata.length > 0 && (
+            <div className={styles.threadMetadata}>
+              {metadata.map((item) => {
+                if (item.field === "link") {
+                  return (
+                    <ThreadLinkChip
+                      key="link"
+                      primary={item.primary}
+                      others={item.others}
+                    />
+                  );
+                }
+                const Icon = metadataIcons[item.field];
+                return (
+                  <span
+                    key={item.field}
+                    className={styles.metadataItem}
+                    data-field={item.field}
+                  >
+                    <Icon aria-hidden="true" />
+                    <span className={styles.metadataValue}>{item.text}</span>
+                  </span>
+                );
+              })}
+            </div>
           )}
-          {unsent && (
-            <span
-              className={styles.draftMarker}
-              role="img"
-              aria-label={t("Draft - Unsent input")}
-              title={t("Unsent input")}
-            >
-              <PencilSimple size={12} aria-hidden="true" />
-            </span>
-          )}
-          {state && (
-            <span className={styles.threadStatus} title={state}>
-              <ThreadStateIcon row={row} />
-              <span className={styles.srOnly}>{state}</span>
-            </span>
-          )}
-          {unread && (
-            <span
-              className={styles.resultDot}
-              role="img"
-              aria-label={t("New result")}
-              title={t("New result")}
-            />
-          )}
-        </NavLink>
-        {canStar && row.thread.starred && (
-          <span
-            className={styles.threadStar}
-            role="img"
-            aria-label={t("Starred chat: {{title}}", { title })}
-            title={t("Starred - Shared with everyone in this project")}
-          >
-            <Star size={12} weight="fill" aria-hidden="true" />
-          </span>
-        )}
+        </div>
         <Menu handle={actionsMenu}>
           <MenuTrigger
             id={actionsId}
@@ -655,6 +718,7 @@ export const ThreadRow = memo(
     before.row.project_name === after.row.project_name &&
     before.row.git_branch === after.row.git_branch &&
     before.row.git_detached === after.row.git_detached &&
+    before.row.url_links === after.row.url_links &&
     before.row.default_device_remote === after.row.default_device_remote &&
     before.row.default_device_name === after.row.default_device_name &&
     before.row.additional_device_count === after.row.additional_device_count &&
