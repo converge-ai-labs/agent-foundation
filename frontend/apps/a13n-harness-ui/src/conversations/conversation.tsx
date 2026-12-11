@@ -1125,6 +1125,36 @@ function ConversationContent({
     acpAgent,
     detail.data?.continuation_id,
   );
+  const modelRecoveryKey = acpModelFailure
+    ? JSON.stringify([acpOptionsScope, acpFailureReceipt])
+    : undefined;
+  // Query invalidation retains cached data. Track successful cache writes since
+  // observing this failure, without comparing browser and server timestamps.
+  const optionsRevision =
+    queries.getQueryState(optionsKey)?.dataUpdateCount ?? 0;
+  const [modelRecovery, setModelRecovery] = useState<{
+    key: string;
+    baseline: number;
+  }>();
+  const recovery =
+    modelRecovery?.key === modelRecoveryKey
+      ? modelRecovery
+      : modelRecoveryKey
+        ? { key: modelRecoveryKey, baseline: optionsRevision }
+        : undefined;
+  if (recovery !== modelRecovery) setModelRecovery(recovery);
+  const awaitingModelRecovery =
+    recovery !== undefined && optionsRevision <= recovery.baseline;
+  const refetchAcpOptions = acpOptions.refetch;
+  useEffect(() => {
+    if (acpOptionsFetchEnabled && awaitingModelRecovery)
+      void refetchAcpOptions({ cancelRefetch: false });
+  }, [
+    acpOptionsFetchEnabled,
+    awaitingModelRecovery,
+    recovery,
+    refetchAcpOptions,
+  ]);
   const ownerCanCompose = !guest && !readOnly && !thread?.archived;
   const modelOption = acpModelOption(acpOptions.data);
   const thinkingOption = acpThinkingOption(acpOptions.data);
@@ -1385,17 +1415,17 @@ function ConversationContent({
             ?.name ??
           acpAgent ??
           "",
-        hasData: !!savedExternalModel || acpOptions.data !== undefined,
-        hasModel:
-          !!effectiveExternalModelId &&
-          (!acpModelFailure || acpOptions.data !== undefined),
+        hasData:
+          !awaitingModelRecovery &&
+          (!!savedExternalModel || acpOptions.data !== undefined),
+        hasModel: !awaitingModelRecovery && !!effectiveExternalModelId,
         modelOption,
         preset: acpPreset,
         isFetching: acpOptions.isFetching,
         isError: acpOptions.isError,
         error: acpOptions.error,
         connectionBlocked: owns(acpOptions.error),
-        onRetryLoad: () => void acpOptions.refetch(),
+        onRetryLoad: () => void refetchAcpOptions({ cancelRefetch: false }),
         updating: acpChange.isPending,
         updateError: acpChange.error,
         onRetryUpdate: acpChange.retry,
