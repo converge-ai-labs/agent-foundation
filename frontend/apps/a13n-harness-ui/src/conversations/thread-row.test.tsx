@@ -225,7 +225,7 @@ function holdNextRequest() {
   return finish;
 }
 
-it("keeps both archive entry points disabled while quick archive is pending", async () => {
+it("keeps quick archive focusable and ignores repeated activation while pending", async () => {
   const finishPatch = holdNextRequest();
   mount();
   const user = userEvent.setup();
@@ -234,8 +234,14 @@ it("keeps both archive entry points disabled while quick archive is pending", as
   });
   try {
     await user.click(quickArchive);
-    await waitFor(() => expect(quickArchive.disabled).toBe(true));
-    expect(quickArchive.getAttribute("aria-busy")).toBe("true");
+    await waitFor(() =>
+      expect(quickArchive.getAttribute("aria-busy")).toBe("true"),
+    );
+    expect(quickArchive.disabled).toBe(false);
+    expect(quickArchive.getAttribute("aria-disabled")).toBe("true");
+    await user.click(quickArchive);
+    expect(document.activeElement).toBe(quickArchive);
+    await user.keyboard("{Enter}[Space]");
     await user.click(
       screen.getByRole("button", { name: "Actions for Example" }),
     );
@@ -247,38 +253,55 @@ it("keeps both archive entry points disabled while quick archive is pending", as
   } finally {
     finishPatch();
   }
-  await waitFor(() => expect(quickArchive.disabled).toBe(false));
-  expect(requests).toHaveLength(1);
+  await waitFor(() =>
+    expect(quickArchive.hasAttribute("aria-busy")).toBe(false),
+  );
+  expect(quickArchive.hasAttribute("aria-disabled")).toBe(false);
+  expect(requests.map((request) => request.method)).toEqual(["PATCH"]);
 });
 
-it("restores keyboard focus to quick archive after a conflict", async () => {
-  fail = true;
-  const finishPatch = holdNextRequest();
-  mount({ selected: false });
-  const user = userEvent.setup();
-  const quickArchive = screen.getByRole<HTMLButtonElement>("button", {
-    name: "Archive chat: Example",
-  });
-  const chatLink = screen.getByRole("link", { name: "Example" });
-  chatLink.focus();
-  await user.tab();
-  expect(document.activeElement).toBe(quickArchive);
-  try {
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(quickArchive.disabled).toBe(true));
-    // Reproduce the browser dropping focus when it disables the button.
-    chatLink.focus();
-    chatLink.blur();
-    expect(document.activeElement).toBe(document.body);
-  } finally {
-    finishPatch();
-  }
-  await screen.findByText("Chat changed. Try again after refreshing.");
-  await waitFor(() => expect(document.activeElement).toBe(quickArchive));
-  expect(quickArchive.disabled).toBe(false);
-  expect(screen.getByLabelText("Location").textContent).toBe("/settings");
-  expect(requests).toHaveLength(1);
-});
+it.each([
+  { scenario: "focus stays on quick archive", moveFocusAway: false },
+  { scenario: "another control receives and loses focus", moveFocusAway: true },
+])(
+  "leaves keyboard focus unchanged after a conflict when $scenario",
+  async ({ moveFocusAway }) => {
+    fail = true;
+    const finishPatch = holdNextRequest();
+    mount({ selected: false, secondRow: moveFocusAway });
+    const user = userEvent.setup();
+    const quickArchive = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Archive chat: Example",
+    });
+    screen.getByRole("link", { name: "Example" }).focus();
+    await user.tab();
+    expect(document.activeElement).toBe(quickArchive);
+    const expectedFocus = moveFocusAway ? document.body : quickArchive;
+    try {
+      await user.keyboard("{Enter}");
+      await waitFor(() =>
+        expect(quickArchive.getAttribute("aria-busy")).toBe("true"),
+      );
+      expect(document.activeElement).toBe(quickArchive);
+      if (moveFocusAway) {
+        await user.tab();
+        await user.tab();
+        const anotherChat = screen.getByRole("link", { name: "Another chat" });
+        expect(document.activeElement).toBe(anotherChat);
+        anotherChat.blur();
+        expect(document.activeElement).toBe(document.body);
+      }
+    } finally {
+      finishPatch();
+    }
+    await screen.findByText("Chat changed. Try again after refreshing.");
+    expect(quickArchive.hasAttribute("aria-busy")).toBe(false);
+    expect(quickArchive.hasAttribute("aria-disabled")).toBe(false);
+    expect(document.activeElement).toBe(expectedFocus);
+    expect(screen.getByLabelText("Location").textContent).toBe("/settings");
+    expect(requests).toHaveLength(1);
+  },
+);
 
 it("omits archive actions on Live rows", async () => {
   mount({ live: true });

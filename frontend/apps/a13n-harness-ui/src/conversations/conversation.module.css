@@ -400,8 +400,7 @@
   height: 12px;
   transition: transform 120ms ease;
 }
-.threadRow:hover,
-.threadRow:has(:not(.quickArchive)[data-popup-open]) {
+.threadRow:where(:hover, :has(:not(.quickArchive)[data-popup-open])) {
   background: var(--a13n-hover);
 }
 .threadRow:has(.selected) {
@@ -420,6 +419,10 @@
   color: var(--a13n-secondary);
   background: transparent;
   scale: none;
+}
+.threadActions > button[aria-disabled="true"] {
+  opacity: 0.64;
+  cursor: default;
 }
 .threadActions > .quickArchive {
   display: none;
@@ -493,7 +496,12 @@
     opacity: 1;
   }
 }
-.threadActions > button:not(:disabled):is(:hover, :active, [data-popup-open]),
+.threadActions
+  > button:not(:disabled, [aria-disabled="true"]):is(
+    :hover,
+    :active,
+    [data-popup-open]
+  ),
 .groupActions button:hover,
 .groupActions button[data-popup-open] {
   color: var(--a13n-text);

@@ -6,7 +6,7 @@ import {
   metadataIcons,
   type MetadataField,
 } from "./navigation-display";
-import { memo, useContext, useEffect, useId, useRef, useState } from "react";
+import { memo, useContext, useId, useRef, useState } from "react";
 import { NavLink, useNavigate, useLocation } from "react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -223,8 +223,6 @@ function ThreadRowView({
   const [actionsMenu] = useState(() => MenuCreateHandle());
   const actionsId = useId();
   const actionsButton = useRef<HTMLButtonElement>(null);
-  const quickArchiveButton = useRef<HTMLButtonElement>(null);
-  const restoreQuickArchiveFocus = useRef(false);
   const canStar = row.thread.role !== "worker" && !row.thread.parent_thread_id;
   const canPin =
     canStar &&
@@ -324,19 +322,10 @@ function ThreadRowView({
     row.thread.thread_id !== "thread_bot" &&
     !row.thread.memory_scope &&
     !row.thread.parent_thread_id;
-  const archiveDisabled =
-    archive.isPending ||
+  const archiveBlocked =
     row.thread.root_activity.state !== "inactive" ||
     (!row.thread.archived && activeWorkerCount > 0);
-  useEffect(() => {
-    if (!restoreQuickArchiveFocus.current) return;
-    restoreQuickArchiveFocus.current = false;
-    if (row.thread.archived || document.activeElement !== document.body) return;
-    const button = quickArchiveButton.current;
-    if (button && !button.disabled) button.focus();
-    if (document.activeElement === document.body)
-      actionsButton.current?.focus();
-  }, [archive.status, archive.submittedAt, row.thread.archived]);
+  const archiveDisabled = archive.isPending || archiveBlocked;
   return (
     <div>
       <div
@@ -546,22 +535,17 @@ function ThreadRowView({
           <div className={styles.threadActions}>
             {canArchive && !row.thread.archived && (
               <Button
-                ref={quickArchiveButton}
                 variant="ghost"
                 size="icon-xs"
                 className={styles.quickArchive}
-                disabled={archiveDisabled}
-                aria-busy={archive.isPending}
+                disabled={archiveBlocked}
+                aria-disabled={archiveDisabled || undefined}
+                aria-busy={archive.isPending || undefined}
                 aria-label={t("Archive chat: {{name}}", { name: title })}
                 title={t("Archive chat")}
                 onClick={() => {
                   if (archiveDisabled) return;
-                  archive.mutate(true, {
-                    onSettled: () => {
-                      // Restore lost focus after the updated button commits.
-                      restoreQuickArchiveFocus.current = true;
-                    },
-                  });
+                  archive.mutate(true);
                 }}
               >
                 <Archive className="size-3.5" aria-hidden="true" />
