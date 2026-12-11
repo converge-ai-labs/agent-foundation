@@ -130,6 +130,29 @@ test("a translated API reference page stays out of search results in favor of th
   );
 });
 
+test("English and Chinese documentation pages share the large project preview", async () => {
+  for (const path of ["", "zh-CN/", "a13n-harness/", "zh-CN/a13n-harness/"]) {
+    const html = await readFile(new URL(`${path}index.html`, output), "utf8");
+    assert.match(
+      html,
+      /<meta name="twitter:card" content="summary_large_image"\/>/,
+      path,
+    );
+    assert.ok(
+      html.includes(
+        '<meta name="twitter:image" content="https://a13n.dev/social-preview.png"/>',
+      ),
+      path,
+    );
+    assert.ok(
+      html.includes(
+        '<meta name="twitter:image:alt" content="a13n: Open-source managed AI agents"/>',
+      ),
+      path,
+    );
+  }
+});
+
 test("every page describes itself to search results under a title of its own", async () => {
   const sitemap = await readFile(new URL("sitemap.xml", output), "utf8");
   const titles = new Map();

@@ -147,7 +147,7 @@ export function pageMetadata(slug: string[], locale: Locale): Metadata {
       alternateLocale: locale === "zh-CN" ? "en_US" : "zh_CN",
     },
     twitter: {
-      card: "summary",
+      ...baseMetadata.twitter,
       title: `${title} | ${site.name}`,
       description,
     },

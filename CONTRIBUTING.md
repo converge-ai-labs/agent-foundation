@@ -367,7 +367,7 @@ Run migration graph, clean-upgrade, schema-parity, and relevant PostgreSQL lock/
 - An image alone in its paragraph becomes a figure captioned by the image title; a leading `Figure 1.` is the caption's label, as in `![Timeline of a session moving between workers](timeline.svg "Figure 1. Worker A stops.")`. Keep images beside `index.md`.
 - Draw diagrams and the optional `cover.svg` as SVG with the site's drawing classes instead of colors, so they take the page's faces and lines: `pf` faint, `pl` ink, and `pa` indigo lines; `fa` indigo, `fi` ink, and `ff` gray fills; `band` for an indigo tint; and `pt` for mono labels, with `ink` or `acc` for emphasis. `dash`, `thin`, and `thick` modify a line. The post page shows the cover's drawing alone, cropped to its lines; the index shows its labels where they stay readable. Diagrams keep their drawn width on phones and scroll sideways.
 - Benchmark covers retain their numbers and labels using `class="benchmark-cover"`; `cover-detailed` and `cover-compact` groups provide the wide and narrow layouts. Their original view box is preserved so the labels remain part of the composition.
-- Preview with `make site-serve` at `/blog/`; edits reload the page. Run the site tests and `make site-build`, which also adds the posts to `/sitemap.xml`.
+- Preview with `make site-serve` at `/blog/`; edits reload the page. Each post gets a generated social card at `/blog/<slug>/og.png`, so keep `og.png` out of the source folder. Run the site tests and `make site-build`, which also publishes `/blog/rss.xml` and adds the posts to `/sitemap.xml`.
 
 ## Specification Changes
 

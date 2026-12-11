@@ -62,6 +62,7 @@ describe("posts", () => {
     expect(posts.map((p) => p.slug)).toEqual(["newer", "older"]);
     expect(posts[0]).toMatchObject({
       minutes: 3,
+      wordCount: 690,
       cover: "<svg></svg>",
       files: ["shot.png"],
     });
@@ -111,6 +112,13 @@ describe("posts", () => {
       post: { front: { authors: JSON.stringify([author]) } },
     });
     await expect(loadPosts(dir)).rejects.toThrow(message);
+  });
+
+  test("reserve og.png for the generated preview", async () => {
+    const dir = await blogDir({
+      post: { files: { "og.png": "not a preview" } },
+    });
+    await expect(loadPosts(dir)).rejects.toThrow("og.png is reserved");
   });
 
   test("reject a folder that is not a slug", async () => {
@@ -243,7 +251,7 @@ describe("pages", () => {
     expect(page).not.toContain("Read original report");
     const [, data] =
       /<script type="application\/ld\+json">(.+?)<\/script>/.exec(page)!;
-    const structured = JSON.parse(data);
+    const [structured] = JSON.parse(data)["@graph"];
     expect(structured.author).toEqual([
       {
         "@type": "Person",
@@ -278,7 +286,7 @@ describe("pages", () => {
     );
     const [, data] =
       /<script type="application\/ld\+json">(.+?)<\/script>/.exec(page)!;
-    expect(JSON.parse(data)).toMatchObject({
+    expect(JSON.parse(data)["@graph"][0]).toMatchObject({
       author: [{ "@type": "Organization", name: "a13n team" }],
       citation: {
         "@type": "DiscussionForumPosting",
@@ -326,7 +334,7 @@ describe("pages", () => {
     );
     const [, data] =
       /<script type="application\/ld\+json">(.+?)<\/script>/.exec(page)!;
-    expect(JSON.parse(data)).toMatchObject({
+    expect(JSON.parse(data)["@graph"][0]).toMatchObject({
       "@type": "BlogPosting",
       headline: "A </script> <b>title</b>",
       datePublished: "2026-10-14",

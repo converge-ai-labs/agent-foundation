@@ -1,7 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { Plugin } from "vite";
+import { BLOG_PATH, ogPath, postPath, RSS_PATH } from "./identity.ts";
+import { blogOg, postOg } from "./og.ts";
 import { indexPage, postPage } from "./pages.ts";
+import { rssFeed } from "./rss.ts";
 import { loadPosts, POSTS_DIR, type Post } from "./posts.ts";
 
 // The image types a post may serve beside its page
@@ -17,10 +20,13 @@ const TYPES: Record<string, string> = {
 /** Each blog page by its path under the site root, such as blog/index.html. */
 function pages(posts: Post[]) {
   return new Map([
-    ["blog/index.html", indexPage(posts)],
+    [`${BLOG_PATH.slice(1)}index.html`, indexPage(posts)],
     ...posts.map(
       (post) =>
-        [`blog/${post.slug}/index.html`, postPage(post, posts)] as const,
+        [
+          `${postPath(post).slice(1)}index.html`,
+          postPage(post, posts),
+        ] as const,
     ),
   ]);
 }
@@ -52,13 +58,29 @@ export function blog(): Plugin {
       return built.get(id.slice(root.length + 1));
     },
     async generateBundle() {
-      for (const post of posts)
+      this.emitFile({
+        type: "asset",
+        fileName: RSS_PATH.slice(1),
+        source: rssFeed(posts),
+      });
+      this.emitFile({
+        type: "asset",
+        fileName: ogPath(BLOG_PATH).slice(1),
+        source: await blogOg(),
+      });
+      for (const post of posts) {
+        this.emitFile({
+          type: "asset",
+          fileName: ogPath(postPath(post)).slice(1),
+          source: await postOg(post),
+        });
         for (const name of post.files)
           this.emitFile({
             type: "asset",
             fileName: `blog/${post.slug}/${name}`,
             source: await readFile(join(POSTS_DIR, post.slug, name)),
           });
+      }
     },
     configureServer(server) {
       server.watcher.on("all", (_event, path) => {
@@ -72,12 +94,25 @@ export function blog(): Plugin {
             res.writeHead(301, { Location: `${path}/` }).end();
             return;
           }
+          if (path === ogPath(BLOG_PATH)) {
+            res.setHeader("Content-Type", TYPES.png);
+            res.end(await blogOg());
+            return;
+          }
           const fresh = await loadPosts();
+          if (path === RSS_PATH) {
+            res.setHeader("Content-Type", "application/rss+xml; charset=utf-8");
+            res.end(rssFeed(fresh));
+            return;
+          }
           const file = /^\/blog\/([^/]+)\/([^/]+)$/.exec(path);
-          if (
-            file &&
-            fresh.some((p) => p.slug === file[1] && p.files.includes(file[2]))
-          ) {
+          const post = file && fresh.find((p) => p.slug === file[1]);
+          if (post && path === ogPath(postPath(post))) {
+            res.setHeader("Content-Type", TYPES.png);
+            res.end(await postOg(post));
+            return;
+          }
+          if (file && post?.files.includes(file[2])) {
             const type = TYPES[file[2].split(".").pop()!.toLowerCase()];
             if (type) res.setHeader("Content-Type", type);
             res.end(await readFile(join(POSTS_DIR, file[1], file[2])));

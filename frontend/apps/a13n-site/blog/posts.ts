@@ -28,6 +28,7 @@ export interface Post {
   /** Original report credited separately from the adapted article's authors. */
   report?: SourceReport;
   minutes: number;
+  wordCount: number;
   html: string;
   headings: Heading[];
   /** The cover drawing's SVG markup, from cover.svg beside the post. */
@@ -66,11 +67,16 @@ async function loadPost(dir: string, slug: string): Promise<Post> {
     dir,
   );
   const names = await readdir(dir);
+  if (names.includes("og.png"))
+    throw new Error(
+      `${source}: og.png is reserved for the generated social preview`,
+    );
   return {
     slug,
     ...meta,
     // 230 words a minute, the usual pace for technical prose
     minutes: Math.max(1, Math.round(words / 230)),
+    wordCount: words,
     html,
     headings,
     cover: names.includes("cover.svg")
