@@ -1347,7 +1347,7 @@
   "Loading Bot status…": "正在加载 Bot 状态…",
   "Could not load Bot status.": "无法加载 Bot 状态。",
   "Keep working until the goal is done or the follow-up limit is reached.": "持续工作，直到完成目标或达到后续执行次数上限。",
-  "GitHub Open": "开放中",
+  "Artifact open": "开放中",
   "Linked URLs": "已关联链接",
   "Thread links": "对话链接",
   "Worktree": "工作树",

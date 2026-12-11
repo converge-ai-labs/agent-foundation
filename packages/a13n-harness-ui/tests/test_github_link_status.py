@@ -7,6 +7,7 @@ import subprocess
 import httpx2
 import pytest
 from a13n_harness_ui import github_link_status as github
+from a13n_harness_ui import link_status
 
 pytestmark = pytest.mark.anyio
 
@@ -21,7 +22,7 @@ def clear_token_env(monkeypatch):
 async def test_public_rest_reuses_status_and_keeps_stale_on_failure(monkeypatch, failure):
     now = 0.0
     responses = [200, failure]
-    monkeypatch.setattr(github, "monotonic", lambda: now)
+    monkeypatch.setattr(link_status, "monotonic", lambda: now)
 
     def handle(request):
         assert str(request.url) == "https://api.github.com/repos/org/repo/pulls/4"
@@ -31,7 +32,7 @@ async def test_public_rest_reuses_status_and_keeps_stale_on_failure(monkeypatch,
             raise httpx2.ConnectError("offline", request=request)
         return httpx2.Response(code, json={"title": "A pull request", "state": "open", "draft": True})
 
-    status = github.GitHubLinkStatus(share_computer=False)
+    status = link_status.LinkStatus(share_computer=False)
     url = "https://github.com/org/repo/pull/4/files#diff-1"
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
         first = await status.status(client, url)
@@ -56,7 +57,7 @@ async def test_public_static_and_non_github_fallback(monkeypatch):
         calls.append(request.url.path)
         return httpx2.Response(403)
 
-    statuses = github.GitHubLinkStatus(share_computer=False)
+    statuses = link_status.LinkStatus(share_computer=False)
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
         assert await statuses.status(client, "https://gitlab.example/org/repo/issues/1") is None
         discussion = await statuses.status(client, "https://github.com/org/repo/discussions/2")
@@ -106,7 +107,7 @@ async def test_uses_host_scoped_gh_token_for_enterprise_graphql_and_expires_on_4
             },
         )
 
-    statuses = github.GitHubLinkStatus(share_computer=True)
+    statuses = link_status.LinkStatus(share_computer=True)
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
         public = await statuses.status(client, "https://github.com/team/repo/issues/1")
         discussion = await statuses.status(client, "https://git.corp.example/team/repo/discussions/6")
@@ -114,9 +115,11 @@ async def test_uses_host_scoped_gh_token_for_enterprise_graphql_and_expires_on_4
         assert discussion is not None and discussion.status == "answered"
         pr = await statuses.status(client, "https://git.corp.example/team/repo/pull/7")
         assert pr is not None and pr.status is None
-        await statuses.status(client, "https://git.corp.example/team/repo/discussions/6?other=1")
+        revoked = await statuses.status(client, "https://git.corp.example/team/repo/discussions/6?other=1")
+        assert revoked == statuses.cached_status("https://git.corp.example/team/repo/discussions/6")
+        assert revoked is not None and revoked.status is None and revoked.title is None
     assert calls == [["gh", "auth", "token", "--hostname", "git.corp.example"]]
-    assert "git.corp.example" not in statuses._tokens
+    assert "git.corp.example" not in statuses._github._tokens
 
 
 @pytest.mark.parametrize("host", ["api.github.com", "x.github.localhost", "api.org.ghe.com"])
@@ -128,7 +131,7 @@ async def test_github_cli_aliases_never_receive_credentials(monkeypatch, host):
         pytest.fail("Alias must not receive a request")
 
     monkeypatch.setattr(github, "_host_token", token)
-    statuses = github.GitHubLinkStatus(share_computer=True)
+    statuses = link_status.LinkStatus(share_computer=True)
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
         assert await statuses.status(client, f"https://{host}/org/repo/issues/3") is None
 
@@ -136,7 +139,7 @@ async def test_github_cli_aliases_never_receive_credentials(monkeypatch, host):
 @pytest.mark.parametrize("response_code", [200, 429])
 async def test_concurrent_refresh_shares_request_and_preserves_cached_status_on_failure(monkeypatch, response_code):
     now = 0.0
-    monkeypatch.setattr(github, "monotonic", lambda: now)
+    monkeypatch.setattr(link_status, "monotonic", lambda: now)
     started = asyncio.Event()
     joined = asyncio.Event()
     release = asyncio.Event()
@@ -151,7 +154,7 @@ async def test_concurrent_refresh_shares_request_and_preserves_cached_status_on_
         await release.wait()
         return httpx2.Response(response_code, json={"title": "Merged now", "state": "closed", "merged": True})
 
-    statuses = github.GitHubLinkStatus(share_computer=False)
+    statuses = link_status.LinkStatus(share_computer=False)
     url = "https://github.com/org/repo/pull/3"
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
         cached = await statuses.status(client, url)

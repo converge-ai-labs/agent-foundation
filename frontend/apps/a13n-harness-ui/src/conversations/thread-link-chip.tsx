@@ -74,9 +74,9 @@ export function ThreadLinkChip({
         onBlur={closeOnBlur}
         className={`${styles.metadataItem} ${styles.threadLinkChip}`}
         data-field="link"
-        data-compact={!!primary.github || label.length <= 12 || undefined}
+        data-compact={!!primary.artifact || label.length <= 12 || undefined}
       >
-        <UrlIcon artifact={primary.github} />
+        <UrlIcon artifact={primary.artifact} />
         <span className={styles.metadataValue}>{label}</span>
         {!single && (
           <span className={styles.threadLinkCount}>
@@ -105,20 +105,20 @@ export function ThreadLinkChip({
                 rel="noopener noreferrer"
                 title={link.url}
               >
-                <UrlIcon artifact={link.github} />
+                <UrlIcon artifact={link.artifact} />
                 <span className={styles.threadLinkPreviewName}>
-                  {link.github?.title ? (
+                  {link.artifact?.title ? (
                     <>
                       <span className={styles.threadLinkPreviewRef}>
                         {compactUrlLabel(link)}
                       </span>{" "}
-                      {link.github.title}
+                      {link.artifact.title}
                     </>
                   ) : (
                     compactUrlLabel(link)
                   )}
                 </span>{" "}
-                <UrlStatusBadge artifact={link.github} />
+                <UrlStatusBadge artifact={link.artifact} />
               </a>
             </li>
           ))}

@@ -190,19 +190,22 @@ async def test_worktree_status_canonicalization_and_mode_do_not_expand_roots(tmp
         assert error.value.code == "worktree_mode_unavailable"
 
 
-async def test_guest_cannot_read_unlink_or_probe_owner_status(tmp_path, monkeypatch):
-    from a13n_harness_ui.github_link_status import GitHubLinkStatus
+@pytest.mark.parametrize(
+    "url", ["https://github.com/org/private/issues/23", "https://gitlab.com/org/private/-/issues/23"]
+)
+async def test_guest_cannot_read_unlink_or_probe_owner_status(tmp_path, monkeypatch, url):
+    from a13n_harness_ui.link_status import LinkStatus
 
     probes = []
 
-    async def status(self, client, url):
-        probes.append(url)
-        return None
+    async def statuses(self, urls):
+        targets = list(urls)
+        probes.extend(targets)
+        return [None for _ in targets]
 
-    monkeypatch.setattr(GitHubLinkStatus, "status", status)
+    monkeypatch.setattr(LinkStatus, "observations", statuses)
     async with shared_server(tmp_path, share_computer=True) as (_, app, client):
         thread_id = (await app.create_thread()).thread_id
-        url = "https://github.com/org/private/issues/23"
         body = {"kind": "url", "target": url}
         await app._store.threads.link(thread_id, "url", url, None)
         owner_route = f"/api/threads/{thread_id}/links"
@@ -222,26 +225,25 @@ async def test_guest_cannot_read_unlink_or_probe_owner_status(tmp_path, monkeypa
 
 
 async def test_background_links_return_cached_targets_and_signal_only_changes(tmp_path, monkeypatch):
+    from a13n_harness_ui import github_link_status as github
     from a13n_harness_ui import thread_links
-    from a13n_harness_ui.github_link_status import GitHubLinkStatus
-    from a13n_harness_ui.thread_link_models import GitHubLinkView
     from anyio import Event, fail_after
 
     monkeypatch.setattr(thread_links, "_MAX_REFRESHES", 2)
     started, release = Event(), Event()
     calls = []
 
-    async def fetch(self, client, resource, token):
+    async def fetch(client, resource, token):
         calls.append(resource)
         started.set()
         await release.wait()
-        return GitHubLinkView(kind="pr", number=8, status="open", title="Ready")
+        return resource.artifact().model_copy(update={"status": "open", "title": "Ready"})
 
     async def no_token(self, host):
         return None
 
-    monkeypatch.setattr(GitHubLinkStatus, "_fetch", fetch)
-    monkeypatch.setattr(GitHubLinkStatus, "_token", no_token)
+    monkeypatch.setattr(github, "fetch", fetch)
+    monkeypatch.setattr(github.Credentials, "token", no_token)
     async with shared_server(tmp_path, share_computer=True) as (_, app, client):
         first, other, deferred = [(await app.create_thread()).thread_id for _ in range(3)]
         target = "https://github.com/example/project/pull/8"
@@ -271,7 +273,7 @@ async def test_background_links_return_cached_targets_and_signal_only_changes(tm
                 for thread_id in (first, first, other):
                     response = await client.get(f"/api/threads/{thread_id}/links", params=params, headers=headers)
                     assert response.status_code == 200, response.text
-                    assert response.json()["urls"][0]["github"]["title"] is None
+                    assert response.json()["urls"][0]["artifact"]["title"] is None
                 await started.wait()
                 waiting = await client.get(f"/api/threads/{deferred}/links", params=params, headers=headers)
                 assert waiting.json()["refresh_deferred"] is True
@@ -284,7 +286,7 @@ async def test_background_links_return_cached_targets_and_signal_only_changes(tm
                 assert set(observed) == {first, other}
                 updated = await client.get(f"/api/threads/{deferred}/links", params=params, headers=headers)
                 assert updated.json()["refresh_deferred"] is False
-                assert updated.json()["urls"][0]["github"]["title"] == "Ready"
+                assert updated.json()["urls"][0]["artifact"]["title"] == "Ready"
                 await refreshed.wait()
                 event = await summary.receive()
                 assert event.kind == "thread_links" and event.thread_id == deferred
@@ -296,3 +298,288 @@ async def test_background_links_return_cached_targets_and_signal_only_changes(tm
                     event = await summary.receive()
                     assert event.kind != "thread_links"
             assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("provider", "failure", "cold"),
+    [
+        ("github", 401, False),
+        ("github", 403, True),
+        ("github", 404, True),
+        ("gitlab", 401, False),
+        ("gitlab", 403, False),
+        ("gitlab", 404, True),
+        ("gitlab", 429, True),
+        ("gitlab", "network", True),
+    ],
+)
+async def test_provider_errors_update_retained_sidebar_snapshots(tmp_path, monkeypatch, provider, failure, cold):
+    import httpx2
+    from a13n_harness_ui import link_status
+    from a13n_harness_ui.host_git import HostGit
+    from a13n_harness_ui.thread_link_models import UrlLink
+    from a13n_harness_ui.thread_links import ThreadLinks
+
+    monkeypatch.setenv("GH_TOKEN", "github-fixture")
+    monkeypatch.setenv("GITLAB_TOKEN", "gitlab-fixture")
+    monkeypatch.delenv("GITLAB_HOST", raising=False)
+    monkeypatch.delenv("GITLAB_SUBFOLDER", raising=False)
+    now, failing = 0.0, False
+    monkeypatch.setattr(link_status, "monotonic", lambda: now)
+    base = (
+        "https://github.com/team/private/issues" if provider == "github" else "https://gitlab.com/team/private/-/issues"
+    )
+    target, sibling, cold_sibling = (f"{base}/{number}" for number in (7, 8, 9))
+    alias = target + "?tab=discussion#comment"
+    if provider == "gitlab":
+        alias = alias.replace("/private/", "/%70rivate/")
+    other = (
+        "https://gitlab.com/team/other/-/issues/10"
+        if provider == "github"
+        else "https://github.com/team/other/issues/10"
+    )
+    original_client = httpx2.AsyncClient
+
+    def handle(request):
+        number = int(request.url.path.rsplit("/", 1)[1])
+        assert request.headers["authorization"] == (
+            "Bearer github-fixture" if "github" in request.url.host else "Bearer gitlab-fixture"
+        )
+        if failing and number == 7:
+            if failure == "network":
+                raise httpx2.ConnectError("offline", request=request)
+            return httpx2.Response(failure)
+        return httpx2.Response(200, json={"title": f"Private title {number}", "state": "closed"})
+
+    class ProviderClient(original_client):
+        def __init__(self, **kwargs):
+            super().__init__(transport=httpx2.MockTransport(handle), **kwargs)
+
+    monkeypatch.setattr(link_status.httpx2, "AsyncClient", ProviderClient)
+    async with shared_server(tmp_path) as (_, app, client):
+        repo = app._store.threads
+        thread_id = (await app.create_thread()).thread_id
+        sibling_thread_id = (await app.create_thread()).thread_id
+        await repo.link(thread_id, "url", target, "Bookmark label")
+        for url in (alias, sibling, cold_sibling, other):
+            await repo.link(sibling_thread_id, "url", url, None)
+        await app.thread_links(thread_id)
+        await app.thread_links(sibling_thread_id)
+        statuses = app._thread_links._link_status
+        if cold:
+            statuses._statuses.clear()
+        else:
+            resource = link_status._parse(cold_sibling)
+            del statuses._statuses[resource]
+
+        now, failing = 61.0, True
+        response = (await app.thread_links(thread_id)).urls[0]
+        cleared = failure == 401 or (provider == "gitlab" and failure in (403, 404))
+        assert response.artifact is not None and response.artifact.number == 7 and response.label == "Bookmark label"
+        assert (response.artifact.title, response.artifact.status) == (
+            (None, None) if cleared else ("Private title 7", "closed")
+        )
+        expected = {
+            target: not cleared,
+            alias: not cleared,
+            sibling: failure != 401,
+            cold_sibling: failure != 401,
+            other: True,
+        }
+        ids = (thread_id, sibling_thread_id)
+        retained = await repo.url_links_for_threads(ids)
+        # A fresh service instance has no observations or revoked bindings to mask retained snapshots.
+        fresh = ThreadLinks(repo, HostGit(enabled=False), changed=lambda _: None)
+        owner = {"Authorization": "Bearer " + "owner-test-key"}
+        activity = await client.post("/api/threads/activity/lookup", headers=owner, json={"thread_ids": ids})
+        assert activity.is_success, activity.text
+        sidebar = {url["url"]: url["artifact"] for row in activity.json() for url in row["url_links"]}
+        for links in retained.values():
+            for link in links:
+                assert isinstance(link, UrlLink) and (link.status_snapshot is not None) is expected[link.url]
+            for view in fresh.activity_urls(links):
+                assert view.artifact is not None
+                assert (view.artifact.title is not None) is expected[view.url]
+                assert (view.artifact.status is not None) is expected[view.url]
+                assert sidebar[view.url] == view.artifact.model_dump()
+
+
+async def test_successful_refresh_replaces_retained_gitlab_title_and_unmapped_state(tmp_path, monkeypatch):
+    import httpx2
+    from a13n_harness_ui import gitlab_link_status as gitlab
+    from a13n_harness_ui import link_status
+    from a13n_harness_ui.host_git import HostGit
+    from a13n_harness_ui.thread_links import ThreadLinks
+
+    monkeypatch.setenv("GITLAB_TOKEN", "gitlab-fixture")
+    monkeypatch.delenv("GITLAB_HOST", raising=False)
+    monkeypatch.delenv("GITLAB_SUBFOLDER", raising=False)
+    now = 0.0
+    monkeypatch.setattr(link_status, "monotonic", lambda: now)
+    replies = iter(
+        [
+            (200, {"title": "Original title", "state": "opened"}),
+            (200, {"title": "Renamed title", "state": "locked"}),
+            (429, None),
+            (429, None),
+            ("network", None),
+        ]
+    )
+    requests = []
+
+    def handle(request):
+        code, data = next(replies)
+        requests.append(code)
+        if code == "network":
+            raise httpx2.ConnectError("offline", request=request)
+        return httpx2.Response(code, json=data)
+
+    fetch = gitlab.fetch
+    async with (
+        httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as provider,
+        shared_server(tmp_path) as (_, app, _),
+    ):
+
+        async def fetch_fixture(_client, target):
+            return await fetch(provider, target)
+
+        monkeypatch.setattr(gitlab, "fetch", fetch_fixture)
+        repo = app._store.threads
+        thread_id = (await app.create_thread()).thread_id
+        url = "https://gitlab.com/group/project/-/merge_requests/12"
+        await repo.link(thread_id, "url", url, None)
+        await app.thread_links(thread_id)
+        retained = (await repo.url_links_for_threads((thread_id,)))[thread_id][0].status_snapshot
+        assert retained is not None and (retained.title, retained.status) == ("Original title", "open")
+
+        now = 61.0
+        refreshed = (await app.thread_links(thread_id)).urls[0].artifact
+        assert refreshed is not None and (refreshed.title, refreshed.status) == ("Renamed title", None)
+        cold = ThreadLinks(repo, HostGit(enabled=False), changed=lambda _: None)
+        assert (await cold.read_activity_urls((thread_id,)))[thread_id][0].artifact == refreshed
+
+        now = 122.0
+        assert (await app.thread_links(thread_id)).urls[0].artifact == refreshed
+        assert app._thread_links._link_status.cached_observation(url).fetched
+        for _ in (429, "network"):
+            cold = ThreadLinks(repo, HostGit(enabled=False), changed=lambda _: None)
+            assert (await cold.view(thread_id)).urls[0].artifact == refreshed
+            assert not cold._link_status.cached_observation(url).fetched
+        assert (await repo.url_links_for_threads((thread_id,)))[thread_id][0].status_snapshot == refreshed
+        assert requests == [200, 200, 429, 429, "network"]
+
+
+async def test_unavailable_snapshot_cannot_return_from_an_older_batch_after_eviction(tmp_path, monkeypatch):
+    import httpx2
+    from a13n_harness_ui import gitlab_link_status as gitlab
+    from a13n_harness_ui import link_status
+    from anyio import Event, create_task_group, fail_after
+
+    clock = 0.0
+    monkeypatch.setattr(link_status, "monotonic", lambda: clock)
+    monkeypatch.setattr(link_status, "_CACHE_LIMIT", 1)
+    base = "https://gitlab.com/group/project/-/issues"
+    target, slow, extra = (f"{base}/{number}" for number in (7, 8, 9))
+    started, cached_read, release = Event(), Event(), Event()
+
+    async def fetch(client, resource):
+        number = resource.artifact.number
+        if number == 8:
+            started.set()
+            await release.wait()
+        if number == 7 and clock > 0:
+            httpx2.Response(404, request=httpx2.Request("GET", resource.request_url)).raise_for_status()
+        return resource.artifact.model_copy(update={"title": "Private title", "status": "open"})
+
+    monkeypatch.setattr(gitlab, "fetch", fetch)
+    async with shared_server(tmp_path) as (_, app, _):
+        repo = app._store.threads
+        pending, unavailable, evict = [(await app.create_thread()).thread_id for _ in range(3)]
+        await repo.link(unavailable, "url", target, None)
+        await app.thread_links(unavailable)
+        await repo.link(pending, "url", target, None)
+        await app.thread_links(pending)
+        await repo.link(pending, "url", slow, None)
+        await repo.link(evict, "url", extra, None)
+        sync, cached = [], []
+        worktrees = app._thread_links._worktrees
+
+        async def resolve_worktrees(*args, mode):
+            if mode == "cached":
+                cached_read.set()
+                await release.wait()
+            return await worktrees(*args, mode=mode)
+
+        monkeypatch.setattr(app._thread_links, "_worktrees", resolve_worktrees)
+        monkeypatch.setattr(app._thread_links, "_tasks", None)
+
+        async def refresh():
+            sync.extend((await app.thread_links(pending)).urls)
+
+        async def preview():
+            cached.extend((await app.thread_links(pending, refresh="background")).urls)
+
+        with fail_after(5):
+            async with create_task_group() as tasks:
+                tasks.start_soon(refresh)
+                tasks.start_soon(preview)
+                await started.wait()
+                await cached_read.wait()
+                clock = 61.0
+                assert (await app.thread_links(unavailable)).urls[0].artifact.title is None
+                await app.thread_links(evict)
+                release.set()
+        for result in (sync, cached):
+            view = next(link for link in result if link.url == target)
+            assert view.artifact.title is None and view.artifact.status is None
+        links = await repo.url_links_for_threads((pending, unavailable))
+        assert all(link.status_snapshot_json is None for rows in links.values() for link in rows if link.url == target)
+
+
+async def test_revocation_uses_each_retained_gitlab_binding_after_config_changes(tmp_path, monkeypatch):
+    import httpx2
+    from a13n_harness_ui import gitlab_link_status as gitlab
+    from a13n_harness_ui import link_status
+    from anyio import Event, create_task_group, fail_after
+
+    origin = gitlab.Origin("code.example")
+    original = gitlab.Binding(origin, (), gitlab.Origin("old-api.example"))
+    updated = gitlab.Binding(origin, (), gitlab.Origin("new-api.example"))
+    chosen, clock = original, 0.0
+    started, release = Event(), Event()
+    monkeypatch.setattr(link_status, "monotonic", lambda: clock)
+
+    async def resolve(self, resource):
+        return gitlab._target(resource, resource.artifact(), chosen, "fixture")
+
+    async def fetch(client, target):
+        if target.artifact.number == 7:
+            assert target.binding == original
+            started.set()
+            await release.wait()
+            httpx2.Response(401, request=httpx2.Request("GET", target.request_url)).raise_for_status()
+        title = "Old private title" if target.binding == original else "New private title"
+        return target.artifact.model_copy(update={"title": title, "status": "open"})
+
+    monkeypatch.setattr(gitlab.Credentials, "resolve", resolve)
+    monkeypatch.setattr(gitlab, "fetch", fetch)
+    async with shared_server(tmp_path) as (_, app, _):
+        repo = app._store.threads
+        revoked, old, new = [(await app.create_thread()).thread_id for _ in range(3)]
+        sibling = "https://code.example/group/project/-/issues/8"
+        await repo.link(revoked, "url", "https://code.example/group/project/-/issues/7", None)
+        await repo.link(old, "url", sibling, None)
+        await repo.link(new, "url", sibling, None)
+        assert (await app.thread_links(old)).urls[0].artifact.title == "Old private title"
+
+        with fail_after(5):
+            async with create_task_group() as tasks:
+                tasks.start_soon(app.thread_links, revoked)
+                await started.wait()
+                clock, chosen = 61.0, updated
+                assert (await app.thread_links(new)).urls[0].artifact.title == "New private title"
+                release.set()
+        app._thread_links._link_status._statuses.clear()
+        rows = await app._thread_links.read_activity_urls((old, new))
+        assert rows[old][0].artifact.title is None and rows[old][0].artifact.status is None
+        assert rows[new][0].artifact.title == "New private title" and rows[new][0].artifact.status == "open"

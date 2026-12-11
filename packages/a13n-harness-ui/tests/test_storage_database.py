@@ -17,6 +17,7 @@ from a13n_harness_ui.storage.metadata import harness_ui_metadata
 from a13n_harness_ui.storage.migration import DatabaseMigrator, DatabaseSchemaError
 from a13n_harness_ui.storage.models import AcceptedConfigurationRecord
 from a13n_harness_ui.storage.repositories import ChildExecutionRepository, ThreadRepository
+from a13n_harness_ui.thread_link_models import LinkArtifactView, UrlLink
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
@@ -155,6 +156,43 @@ async def test_writer_can_commit_while_read_connections_are_saturated(
                 release_readers.set()
             with fail_after(5):
                 await queued_reader.wait()
+
+
+async def test_url_link_snapshot_reads_legacy_github_json_and_tolerates_corrupt_data(
+    tmp_path: Path, migrated_database_template: bytes
+) -> None:
+    path = tmp_path / "metadata.sqlite3"
+    path.write_bytes(migrated_database_template)
+    url = "https://enterprise-test.ghe.com/team/project/pull/4/files?plain=1#diff"
+    unknown_url = "https://gitlab.com/team/project/-/merge_requests/4"
+    legacy = '{"kind": "pr", "number": 4, "status": "draft", "title": "Legacy"}'
+    async with open_database(path, StorageSettings(data_root=tmp_path)) as database:
+        repository = ThreadRepository(database.sessions)
+        await repository.create(thread_id="thread-0", configuration=_configuration(), initial_state=_initial())
+        corrupt = "https://github.com/team/project/issues/5"
+        for target in (url, unknown_url, corrupt):
+            await repository.link("thread-0", "url", target, None)
+        async with transaction(database.sessions) as session:
+            for target, raw in ((url, legacy), (unknown_url, legacy), (corrupt, "[broken")):
+                await session.execute(
+                    text("UPDATE thread_link SET status_snapshot_json = :raw WHERE target = :target"),
+                    {"raw": raw, "target": target},
+                )
+
+        links = {link.url: link for link in await repository.links("thread-0") if isinstance(link, UrlLink)}
+        original = links[url]
+        assert original.status_snapshot == LinkArtifactView(
+            provider="github", project_label="team/project", kind="pr", number=4, status="draft", title="Legacy"
+        )
+        assert "status_snapshot" not in original.model_dump() and "status_snapshot_json" not in original.model_dump()
+        assert links[unknown_url].status_snapshot is None and links[corrupt].status_snapshot is None
+        updated = original.status_snapshot.model_copy(update={"status": "merged"})
+        assert await repository.save_url_link_statuses(
+            "thread-0", [(original, updated, "github:enterprise-test.ghe.com")]
+        )
+        assert not await repository.save_url_link_statuses("thread-0", [(original, None, None)])
+        saved = (await repository.url_links_for_threads(("thread-0",)))["thread-0"]
+        assert next(link.status_snapshot for link in saved if link.url == url) == updated
 
 
 @pytest.mark.parametrize("include_children", [False, True])
