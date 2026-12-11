@@ -25,6 +25,87 @@ async def register(service, device_id="laptop"):
     )
 
 
+async def test_instance_files_require_owner_and_registration_permissions(service):
+    other = await builder(service)
+    device = await clients.register(
+        service.runtime,
+        other,
+        service.tenant.workspace_id,
+        Registration(device_id="private-files", name="Laptop", default_working_directory="/work"),
+    )
+    identity = device.client.environment.id
+    url = f"{service.api}/environments/{identity}/files"
+    body = {"action": "list", "environment_id": identity, "path": ""}
+    assert (await service.client.post(url, json=body)).status_code == 404
+
+    registered = await service.client.post(
+        f"{service.api}/client-environments",
+        json={
+            "device_id": "limited-files",
+            "name": "Laptop",
+            "default_working_directory": "/work",
+            "permission_ceiling": {"operations": ["environment.file.stat", "environment.file.list"]},
+            "declared_capabilities": {"operations": ["environment.file.stat", "environment.file.read_bytes"]},
+        },
+    )
+    identity = registered.json()["client"]["environment"]["id"]
+    url = f"{service.api}/environments/{identity}/files"
+    assert (await service.client.post(url, json=body)).status_code == 400
+    for action in ["list", "read"]:
+        denied = await service.client.post(url, json={**body, "action": action, "environment_id": identity})
+        assert denied.status_code == 403, denied.text
+
+
+async def test_instance_files_worker_rechecks_binding_and_operation(service):
+    from datetime import UTC, datetime, timedelta
+
+    from a13n_harness.environment.models import EnvironmentAction as Action
+    from a13n_harness.environment.models import EnvironmentError
+    from a13n_service.infra.db import transaction
+    from a13n_service.runs.environments.clients import authority
+    from a13n_service.runs.environments.clients.routing import InstanceFileCaller, Request
+    from a13n_service.runs.environments.project_files import instance_selection
+    from a13n_service.tenancy.access import workspace_scope
+
+    from .test_agent_configuration_changes import actor
+
+    registration = (await register(service)).json()
+    identity = registration["client"]["environment"]["id"]
+    attachment = await clients.authenticate(service.runtime, identity, registration["token"])
+    owner = actor(service)
+    workspace = service.tenant.workspace_id
+    async with short_session(service.runtime.storage) as session:
+        env = await session.get_one(EnvironmentRow, identity)
+        scope = await workspace_scope(session, owner, workspace, "run")
+        mount = await instance_selection(session, owner, scope, env, "list")
+    caller = InstanceFileCaller(
+        principal_id=owner.id, workspace_id=workspace, action="list", directory="/work", binding=mount.session_binding
+    )
+    request = Request(
+        environment_id=identity,
+        mount_name=mount.name,
+        scope_id="a" * 32,
+        epoch="b" * 32,
+        caller=caller,
+        method="file.list",
+        params={},
+        expires_at=datetime.now(UTC) + timedelta(seconds=30),
+    )
+    listing = frozenset({Action.FILE_LIST})
+    assert await authority.resolve(service.runtime, request, attachment, listing) == mount
+    for method, action in [("file.open_reader", Action.FILE_READ_BYTES), ("shell.exec", Action.SHELL_EXEC)]:
+        with pytest.raises(EnvironmentError, match="no longer authorized"):
+            await authority.resolve(
+                service.runtime, request.model_copy(update={"method": method}), attachment, frozenset({action})
+            )
+    # A request already admitted by the route cannot follow a changed registration root.
+    async with transaction(service.runtime.storage) as session:
+        config = await session.get_one(ClientSettingsRow, identity)
+        config.default_working_directory = "/other"
+    with pytest.raises(EnvironmentError, match="no longer authorized"):
+        await authority.resolve(service.runtime, request, attachment, listing)
+
+
 async def test_offline_registration_is_idempotent_and_keeps_secrets_private(service):
     responses = await asyncio.gather(*(register(service) for _ in range(3)))
     assert sorted(response.status_code for response in responses) == [200, 200, 201]
