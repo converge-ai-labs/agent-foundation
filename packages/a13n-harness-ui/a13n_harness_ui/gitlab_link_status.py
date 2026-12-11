@@ -229,6 +229,11 @@ def _file_revision(metadata: os.stat_result) -> tuple[int, ...] | None:
 
 def _config_revision(path: Path) -> tuple[int, ...] | None:
     try:
+        if sys.platform == "win32":
+            # Windows path stat reports creation time as ctime. Use the same
+            # descriptor metadata as the reader to retain change-time checks.
+            with path.open("rb") as source:
+                return _file_revision(os.fstat(source.fileno()))
         return _file_revision(path.stat())
     except OSError:
         return None
